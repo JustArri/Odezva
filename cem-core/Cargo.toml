@@ -1,0 +1,18 @@
+[package]
+name = "cem-core"
+version = "0.1.0"
+edition = "2024"
+
+[features]
+default = []
+single-precision = []
+
+[dependencies]
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "sync"] }
+serde = { version = "1", features = ["derive"] }
+axum = { version = "0.8", features = ["ws"] }
+serde_json = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+anyhow = "1.0.103"
