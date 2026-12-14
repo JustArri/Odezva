@@ -670,18 +670,38 @@ non-uniform Yee grid along z.
 - **Mesh:** breakpoints at the extent's ends and the object edges, so
   material interfaces fall on nodes; breakpoints closer than
   `min_cell_size` merge. Each segment gets uniform cells no longer than its
-  material's wavelength at the highest frequency (the project's, or a used
+  material's shortest wavelength (largest index) at the highest frequency (the project's, or a used
   signal's band end if higher), divided by `cells_per_wavelength`. Nodes on
   an interface average ε and σ of the cells beside them.
 - **Time step:** 0.95 of the stability limit, from the largest Gershgorin
-  row sum of the update operator; on a uniform grid that is the Courant
+  row sum of the update operator plus the squared natural frequencies of
+  dispersion; on a uniform grid that is the Courant
   limit h/c, and on a non-uniform one each region runs near its own limit.
 - **Boundaries:** `open` adds 20 cells of graded (cubic) matched PML,
   backed by an electric wall; `electric` holds E = 0 at the face; `magnetic`
   holds H = 0 there; `periodic` wraps the grid around.
-- **Materials:** constant ε_r, μ_r, σ, σ_m, and PEC (E = 0 on its nodes).
-  Varying properties and dispersion come in step 11: until then such a job
-  fails with "… are not supported yet".
+- **Materials:** constant or varying ε_r, μ_r, σ, σ_m, Debye, Lorentz and
+  Drude dispersion (electric and magnetic), and PEC (E = 0 on its nodes).
+  Points in constant, non-dispersive materials use the classic update with
+  fixed coefficients; the others use the general update, which advances D
+  (B) and recovers E (H) from it, so the flux stays continuous when ε (μ)
+  changes in time. Conductivity is centred in time; Debye terms use the
+  trapezoid rule, Lorentz and Drude ones a central difference. Varying
+  properties are evaluated at each node (ε, σ) and cell centre (μ, σ_m),
+  every step if they depend on `$t`: ε and σ_m at whole steps, μ and σ at
+  half steps. An interface node averages its two cells.
+- **Sampling before the run:** each material is sampled over the space it
+  fills (33 points per region) and, if time-varying, over the run (201
+  times: the duration, or for energy decay twice the longest signal plus
+  50 vacuum transits). Values outside the allowed ranges (ε_r, μ_r
+  positive, σ, σ_m not negative) fail the job, naming material, place and
+  time. The smallest ε and μ set the time step, the largest index (also
+  over the band, with dispersion) sets the cell size. If during the run ε
+  or μ falls below 0.95² of its sampled minimum, the run fails rather than
+  go unstable.
+- **Open faces** need a constant, non-dispersive material at the face (the
+  PML and the TFSF source assume one); otherwise the job fails and asks for
+  padding of another material.
 - **Sources:** each excitation is solved on its own. Plane waves and ports
   enter through a total-field/scattered-field plane at their face; behind
   it is the PML. A port launches an x-polarized wave of 1 √(W/m²) at the
@@ -695,7 +715,8 @@ non-uniform Yee grid along z.
   Frequency monitors run a DFT of the fields and of the signal and divide:
   the phasor is the steady-state field for the signal replaced by
   `cos(2πft)`, amplitude kept, with x(t) = Re(X e^{jωt}). Power flow is
-  ½ E × H* (z component), current density σE. Time monitors take a
+  ½ E × H* (z component), current density σE (its transform is taken of
+  σE itself, so a time-varying σ counts). Time monitors take a
   snapshot at the first step at or after each sample time, with H half a
   step later. Monitors cover the extent's nodes; H is interpolated to them.
   S-parameters come in step 12 and produce no result yet.
@@ -708,8 +729,12 @@ non-uniform Yee grid along z.
   directions and polarizations; the PML reflects less than 10⁻⁴; electric
   and magnetic walls give standing waves with reflection −1 and +1; slabs
   (lossless, lossy, magnetic, and with both conductivities) match the
-  analytic Fabry–Pérot field within 1 % at 3, 5 and 8 GHz; power flow and
-  port power match their definitions.
+  analytic Fabry–Pérot field within 1 % at 3, 5 and 8 GHz, and so do
+  Debye, Lorentz, Drude and magnetic Lorentz slabs and a lossy magnetic
+  slab run through the general update; a slab whose ε_r rises linearly in
+  z matches a transfer-matrix solution; a pulse in a medium whose ε_r
+  jumps from 1 to 4 splits into 0.375 forward and −0.125 backward, as D
+  and B continuity say; power flow and port power match their definitions.
 
 ## Saved files
 
@@ -784,7 +809,7 @@ Running projects:
     boundaries, plane-wave and port excitations, probes, monitors and both
     stop criteria. Checked against the analytic reflection and transmission
     of a slab.
-11. FDTD with varying materials: `$t` and `$z` through the
+11. (Done.) FDTD with varying materials: `$t` and `$z` through the
     `ExpressionRuntime`, and Debye, Lorentz and Drude dispersion.
 12. S-parameters from port runs, and spectra of probe signals.
 

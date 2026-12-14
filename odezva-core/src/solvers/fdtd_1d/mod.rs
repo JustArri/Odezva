@@ -7,7 +7,12 @@
 //!
 //! Each excitation is solved on its own. Plane waves and ports enter through
 //! a total-field/scattered-field plane at the face they come from.
+//!
+//! Nodes and cells of constant, non-dispersive materials use the classic
+//! update with precomputed coefficients; those of varying or dispersive
+//! ones the general update in [`general`].
 
+mod general;
 mod grid;
 mod medium;
 mod record;
@@ -31,8 +36,9 @@ use crate::{
         solver::{RunContext, Solver, SolverError, SolverInput},
     },
 };
+use general::General;
 use grid::{End, Grid, Layout, MeshSettings};
-use medium::Medium;
+use medium::{C_0, Materials};
 use record::Recorder;
 use signal::Waveform;
 
@@ -76,9 +82,17 @@ fn constant(value: &ExpressionValue, what: &str) -> Result<f64, String> {
         .ok_or_else(|| format!("{what} has no constant value"))
 }
 
-/// What all excitation runs share: the grid and the stop criterion.
+/// The run time over which time-varying materials are sampled before an
+/// energy-decay run: twice the longest signal plus this many vacuum
+/// transits of the extent. A value outside the sampled range that would
+/// make the run unstable fails it.
+const SAMPLED_TRANSITS: f64 = 50.0;
+
+/// What all excitation runs share: the materials, the grid and the stop
+/// criterion.
 struct Problem<'a> {
     model: &'a Model,
+    materials: Materials,
     grid: Grid,
     stop: StopCriterion<f64>,
 }
@@ -98,30 +112,12 @@ impl<'a> Problem<'a> {
             },
         };
 
-        let media = medium::media(model)?;
-        let medium_of = |id| {
-            media
-                .get(&id)
-                .copied()
-                .ok_or_else(|| format!("material {id} is not in the model"))
-        };
-        let objects = model
-            .objects
-            .iter()
-            .map(|object| {
-                let Shape::Interval { start, end } = &object.shape;
-                Ok((
-                    constant(start, "an object start")?,
-                    constant(end, "an object end")?,
-                    medium_of(object.material)?,
-                ))
-            })
-            .collect::<Result<Vec<_>, String>>()?;
         let extent = model.domain.extent.ok_or("the domain has no extent")?;
 
         // Resolve the project band and the band of every signal the run
         // uses.
         let mut max_frequency = constant(&model.frequency_range.end, "the frequency range")?;
+        let mut longest_signal: f64 = 0.0;
         let selected = input.setup.setup.excitations().unwrap_or_default();
         for excitation in model
             .excitations
@@ -136,17 +132,46 @@ impl<'a> Problem<'a> {
             {
                 max_frequency = max_frequency.max(band.end);
             }
+            longest_signal =
+                longest_signal.max(Waveform::of(input, model, excitation.signal)?.end());
         }
         if max_frequency <= 0.0 {
             return Err("the highest frequency must be positive".into());
         }
+
+        // Sample every material over the space it fills.
+        let materials = Materials::new(input, model)?;
+        let mut regions = vec![Vec::new(); materials.list.len()];
+        regions[materials.index(model.domain.background)?].push((extent.start, extent.end));
+        let mut objects = Vec::new();
+        for object in &model.objects {
+            let Shape::Interval { start, end } = &object.shape;
+            let (start, end) = (
+                constant(start, "an object start")?,
+                constant(end, "an object end")?,
+            );
+            let material = materials.index(object.material)?;
+            regions[material].push((start, end));
+            objects.push((start, end, material));
+        }
+        let duration = match stop {
+            StopCriterion::Duration { time } => time,
+            StopCriterion::EnergyDecay { .. } => {
+                2.0 * longest_signal + SAMPLED_TRANSITS * (extent.end - extent.start) / C_0
+            }
+        };
+        let media = materials.media(input, &regions, duration, max_frequency)?;
+        let objects: Vec<_> = objects
+            .into_iter()
+            .map(|(start, end, material)| (start, end, media[material]))
+            .collect();
 
         let grid = Grid::build(
             &Layout {
                 start: extent.start,
                 end: extent.end,
                 objects: &objects,
-                background: medium_of(model.domain.background)?,
+                background: media[materials.index(model.domain.background)?],
             },
             &MeshSettings {
                 cells_per_wavelength: constant(&mesh.cells_per_wavelength, "cells per wavelength")?,
@@ -155,7 +180,28 @@ impl<'a> Problem<'a> {
             },
             (model.domain.boundaries.z_min, model.domain.boundaries.z_max),
         )?;
-        Ok(Self { model, grid, stop })
+
+        // The PML and the sources assume a constant medium at open faces.
+        let faces = [
+            (grid.first > 0, grid.first, "z_min"),
+            (grid.last + 1 < grid.nodes(), grid.last - 1, "z_max"),
+        ];
+        for (open, cell, face) in faces {
+            let material = &materials.list[grid.cells[cell].material];
+            if open && (material.general_electric() || material.general_magnetic()) {
+                return Err(format!(
+                    "material '{}' touches the open face {face}, which needs a constant, \
+                     non-dispersive material; add padding of another background or an object",
+                    material.name
+                ));
+            }
+        }
+        Ok(Self {
+            model,
+            materials,
+            grid,
+            stop,
+        })
     }
 
     /// Solves one excitation and returns the results of every output that
@@ -183,10 +229,21 @@ impl<'a> Problem<'a> {
             .map(|output| Recorder::new(grid, &output.kind, source.polarization))
             .collect();
 
+        let materials = &self.materials;
+        let failed = SolverError::Failed;
+        let mut general = General::new(input, grid, materials).map_err(failed)?;
         let dt = grid.dt;
         let (nodes, cells) = (grid.nodes(), grid.h.len());
         let mut e = vec![0.0; nodes];
         let mut h = vec![0.0; cells];
+        // The conductivity of each node, for the current density.
+        let mut sigma: Vec<f64> = (0..nodes).map(|i| grid.node_sigma_material(i)).collect();
+        let update_sigma = |sigma: &mut [f64], general: &General| {
+            for (i, value) in general.node_sigma() {
+                sigma[i] = value;
+            }
+        };
+        update_sigma(&mut sigma, &general);
 
         // When to stop.
         let signal_end = waveform.end();
@@ -194,7 +251,7 @@ impl<'a> Problem<'a> {
             .cells
             .iter()
             .filter(|medium| !medium.pec)
-            .map(Medium::speed)
+            .map(|medium| medium.mesh_speed())
             .fold(f64::INFINITY, f64::min);
         let transit = (grid.x[grid.last] - grid.x[grid.first]) / slowest;
         let (end_time, decay) = match self.stop {
@@ -210,7 +267,7 @@ impl<'a> Problem<'a> {
 
         let mut signal_now = waveform.value(0.0).map_err(SolverError::Failed)?;
         for recorder in &mut recorders {
-            recorder.record_e(grid, &e, &h, 0.0, signal_now);
+            recorder.record_e(grid, &e, &h, &sigma, 0.0, signal_now);
         }
 
         let mut decayed = false;
@@ -221,11 +278,16 @@ impl<'a> Problem<'a> {
             }
 
             // H to t + dt/2, from E at t.
+            let half = t + dt / 2.0;
+            if !general.is_empty() {
+                general.half_step(materials, half).map_err(failed)?;
+                general.step_h(grid, &e, &h);
+            }
             for j in 0..cells {
                 h[j] = grid.da[j] * h[j] - grid.db[j] * (e[j + 1] - e[j]);
             }
+            general.store_h(&mut h);
             source.correct_h(grid, &mut h, signal_now);
-            let half = t + dt / 2.0;
             let signal_half = source
                 .h_signal(&mut waveform, half)
                 .map_err(SolverError::Failed)?;
@@ -239,6 +301,11 @@ impl<'a> Problem<'a> {
             h[source.cell] = scattered;
 
             // E to t + dt, from H at t + dt/2.
+            let time = t + dt;
+            if !general.is_empty() {
+                general.whole_step(materials, time).map_err(failed)?;
+                general.step_e(grid, &e, &h);
+            }
             for i in 1..nodes - 1 {
                 e[i] = grid.ca[i] * e[i] - grid.cb[i] * (h[i] - h[i - 1]);
             }
@@ -249,6 +316,7 @@ impl<'a> Problem<'a> {
             e[0] = grid.ca[0] * e[0] - grid.cb[0] * (h[0] - left);
             e[nodes - 1] =
                 grid.ca[nodes - 1] * e[nodes - 1] - grid.cb[nodes - 1] * (0.0 - h[cells - 1]);
+            general.store_e(&mut e);
             source.correct_e(grid, &mut e, signal_half);
             for (value, pec) in e.iter_mut().zip(&grid.node_pec) {
                 if *pec {
@@ -259,11 +327,13 @@ impl<'a> Problem<'a> {
                 e[nodes - 1] = e[0];
             }
 
-            let time = t + dt;
             signal_now = waveform.value(time).map_err(SolverError::Failed)?;
+            if materials.time_varying() {
+                update_sigma(&mut sigma, &general);
+            }
             h[source.cell] += source.incident_h(signal_half);
             for recorder in &mut recorders {
-                recorder.record_e(grid, &e, &h, time, signal_now);
+                recorder.record_e(grid, &e, &h, &sigma, time, signal_now);
             }
             h[source.cell] = scattered;
 

@@ -97,12 +97,20 @@ fn run_with(
     project: &mut Project,
     stop: StopCriterion<String>,
 ) -> Result<Results<crate::jobs::results::Array>, JobError> {
+    run_meshed(project, "30", stop)
+}
+
+fn run_meshed(
+    project: &mut Project,
+    cells_per_wavelength: &str,
+    stop: StopCriterion<String>,
+) -> Result<Results<crate::jobs::results::Array>, JobError> {
     let setup = project
         .create_setup(SetupInput {
             name: format!("td {}", project.revision()),
             setup: SolverSetup::TimeDomain {
                 mesh: Mesh {
-                    cells_per_wavelength: "30".into(),
+                    cells_per_wavelength: cells_per_wavelength.into(),
                     min_cell_size: "0.01".into(),
                 },
                 stop,
@@ -498,28 +506,294 @@ fn expression_signals_are_evaluated_in_project_time_units() {
     assert!(error < 0.1, "off by {error}");
 }
 
-#[test]
-fn varying_materials_fail_clearly_until_supported() {
-    let mut project = project("100");
-    let pumped = project
+fn material(project: &mut Project, name: &str, kind: NormalMaterial<String>) -> MaterialId {
+    project
         .create_material(MaterialInput {
-            name: "pumped".into(),
+            name: name.into(),
             color: None,
-            kind: MaterialKind::Normal(NormalMaterial {
-                epsilon_r: "2 + sin($t)".into(),
-                mu_r: "1".into(),
-                sigma: "0".into(),
-                sigma_m: "0".into(),
-                electric_dispersion: Vec::new(),
-                magnetic_dispersion: Vec::new(),
-            }),
+            kind: MaterialKind::Normal(kind),
         })
-        .unwrap();
+        .unwrap()
+}
+
+fn normal(epsilon_r: &str) -> NormalMaterial<String> {
+    NormalMaterial {
+        epsilon_r: epsilon_r.into(),
+        mu_r: "1".into(),
+        sigma: "0".into(),
+        sigma_m: "0".into(),
+        electric_dispersion: Vec::new(),
+        magnetic_dispersion: Vec::new(),
+    }
+}
+
+/// Lays `(name, material, start, end)` objects (mm) over the project's
+/// "space" object, which shrinks to the first one's start.
+fn layers(project: &mut Project, layers: &[(&str, MaterialId, &str, &str)]) {
     project
         .update_object(
             crate::data::object::ObjectId(0),
             crate::data::object::ObjectPatch {
-                material: Some(pumped),
+                shape: Some(Shape::interval("0", layers[0].2)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    for &(name, material, start, end) in layers {
+        project
+            .create_object(ObjectInput::new(
+                name,
+                material,
+                Shape::interval(start, end),
+            ))
+            .unwrap();
+    }
+}
+
+/// The worst error of the E monitors at 3, 5 and 8 GHz outside 40–50 mm
+/// against `expected(frequency, z)`, where that gives a value. The mesh is
+/// finer than elsewhere: the slabs reach higher indices, and dispersion
+/// adds phase error of its own.
+fn slab_errors(
+    project: &mut Project,
+    mut expected: impl FnMut(f64, f64) -> Option<Complex>,
+) -> [f64; 3] {
+    plane_wave(project, Direction::PlusZ, Polarization::X);
+    for frequency in ["3", "5", "8"] {
+        monitor(project, MonitorField::E, frequency);
+    }
+    let stop = StopCriterion::EnergyDecay {
+        level_db: "-60".into(),
+    };
+    let results = run_meshed(project, "45", stop).unwrap();
+    [3e9, 5e9, 8e9]
+        .into_iter()
+        .enumerate()
+        .map(|(index, frequency)| {
+            let (positions, [ex, _, _]) = snapshot(&results, index);
+            positions
+                .iter()
+                .zip(&ex)
+                .filter(|(z, _)| !(40e-3..=50e-3).contains(*z))
+                .filter_map(|(z, value)| Some((*value - expected(frequency, *z)?).abs()))
+                .fold(0.0, f64::max)
+        })
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap()
+}
+
+#[test]
+fn dispersive_slabs_follow_their_permittivity_and_permeability() {
+    use crate::data::material::DispersionTerm;
+    let debye = DispersionTerm::Debye {
+        delta: "3".into(),
+        relaxation_time: "0.02".into(),
+    };
+    let lorentz = DispersionTerm::Lorentz {
+        delta: "3".into(),
+        resonance_frequency: "20".into(),
+        damping: "2".into(),
+    };
+    let drude = DispersionTerm::Drude {
+        plasma_frequency: "5".into(),
+        collision_frequency: "2".into(),
+    };
+    // The analytic susceptibility of each, at ω (rad/s).
+    let chi = |term: &DispersionTerm<String>, w: f64| -> Complex {
+        let tau = 0.02e-9;
+        let (w0, gamma) = (2.0 * PI * 20e9, 2.0 * PI * 2e9);
+        let (wp, collision) = (2.0 * PI * 5e9, 2.0 * PI * 2e9);
+        match term {
+            DispersionTerm::Debye { .. } => Complex::new(3.0, 0.0) / Complex::new(1.0, w * tau),
+            DispersionTerm::Lorentz { .. } => {
+                Complex::new(3.0 * w0 * w0, 0.0) / Complex::new(w0 * w0 - w * w, w * gamma)
+            }
+            DispersionTerm::Drude { .. } => {
+                Complex::ZERO - Complex::new(wp * wp, 0.0) / Complex::new(w * w, -w * collision)
+            }
+        }
+    };
+    for (name, electric, magnetic) in [
+        ("debye", Some(&debye), None),
+        ("lorentz", Some(&lorentz), None),
+        ("drude", Some(&drude), None),
+        ("magnetic lorentz", None, Some(&lorentz)),
+    ] {
+        let mut project = project("100");
+        let slab = material(
+            &mut project,
+            name,
+            NormalMaterial {
+                epsilon_r: "2".into(),
+                electric_dispersion: electric.cloned().into_iter().collect(),
+                magnetic_dispersion: magnetic.cloned().into_iter().collect(),
+                ..normal("2")
+            },
+        );
+        layers(
+            &mut project,
+            &[("slab", slab, "40", "50"), ("behind", VACUUM, "50", "100")],
+        );
+        let errors = slab_errors(&mut project, |frequency, z| {
+            let w = 2.0 * PI * frequency;
+            let mut eps = Complex::new(2.0, 0.0);
+            let mut mu = Complex::new(1.0, 0.0);
+            if let Some(term) = electric {
+                eps += chi(term, w);
+            }
+            if let Some(term) = magnetic {
+                mu += chi(term, w);
+            }
+            Some(slab_field(frequency, eps, mu, 40e-3, 50e-3, z))
+        });
+        assert!(
+            errors.iter().all(|error| *error < 0.01),
+            "{name}: off by {errors:?} at 3, 5 and 8 GHz"
+        );
+    }
+}
+
+#[test]
+fn the_general_update_agrees_with_the_classic_one_on_lossy_magnetic_slabs() {
+    // `0 * $z` makes every property varying, so the slab runs through the
+    // general update, conductivities included.
+    let mut project = project("100");
+    let slab = material(
+        &mut project,
+        "slab",
+        NormalMaterial {
+            epsilon_r: "2 + 0 * $z".into(),
+            mu_r: "2 + 0 * $z".into(),
+            sigma: "0.1 + 0 * $z".into(),
+            sigma_m: "20000 + 0 * $z".into(),
+            ..normal("1")
+        },
+    );
+    layers(
+        &mut project,
+        &[("slab", slab, "40", "50"), ("behind", VACUUM, "50", "100")],
+    );
+    let errors = slab_errors(&mut project, |frequency, z| {
+        let w = 2.0 * PI * frequency;
+        let eps = Complex::new(2.0, -0.1 / (w * super::medium::EPS_0));
+        let mu = Complex::new(2.0, -20_000.0 / (w * super::medium::MU_0));
+        Some(slab_field(frequency, eps, mu, 40e-3, 50e-3, z))
+    });
+    assert!(
+        errors.iter().all(|error| *error < 0.01),
+        "off by {errors:?} at 3, 5 and 8 GHz"
+    );
+}
+
+/// The field at `z` behind lossless non-magnetic `layers` of
+/// `(ε_r, thickness)` (m) from `z1`, for a unit plane wave from z = 0; by
+/// transfer matrices.
+fn layered_transmission(frequency: f64, z1: f64, layers: &[(f64, f64)], z: f64) -> Complex {
+    let k = 2.0 * PI * frequency / C_0;
+    let eta_0 = super::medium::MU_0 * C_0;
+    let j = Complex::new(0.0, 1.0);
+    // E and H at the back for a unit transmitted wave, walked to the front.
+    let (mut e, mut h) = (Complex::new(1.0, 0.0), Complex::new(1.0 / eta_0, 0.0));
+    for &(eps, thickness) in layers.iter().rev() {
+        let n = eps.sqrt();
+        let eta = eta_0 / n;
+        let (cos, sin) = ((k * n * thickness).cos(), (k * n * thickness).sin());
+        (e, h) = (e * cos + j * h * (eta * sin), h * cos + j * e * (sin / eta));
+    }
+    let incident = (e + h * eta_0) * 0.5;
+    let z2 = z1 + layers.iter().map(|(_, thickness)| thickness).sum::<f64>();
+    Complex::cis(-k * z1) / incident * Complex::cis(-k * (z - z2))
+}
+
+#[test]
+fn a_graded_slab_matches_the_transfer_matrix_solution() {
+    let mut project = project("100");
+    // ε_r rises from 1 to 4 across 40–50 mm.
+    let ramp = material(&mut project, "ramp", normal("1 + 3 * ($z - 40) / 10"));
+    layers(
+        &mut project,
+        &[("ramp", ramp, "40", "50"), ("behind", VACUUM, "50", "100")],
+    );
+    const SLICES: usize = 2000;
+    let slices: Vec<(f64, f64)> = (0..SLICES)
+        .map(|n| {
+            (
+                1.0 + 3.0 * (n as f64 + 0.5) / SLICES as f64,
+                10e-3 / SLICES as f64,
+            )
+        })
+        .collect();
+    // Only the transmitted side: the function gives no reflection.
+    let errors = slab_errors(&mut project, |frequency, z| {
+        (z > 50e-3).then(|| layered_transmission(frequency, 40e-3, &slices, z))
+    });
+    assert!(
+        errors.iter().all(|error| *error < 0.01),
+        "off by {errors:?} at 3, 5 and 8 GHz"
+    );
+}
+
+#[test]
+fn a_sudden_permittivity_switch_splits_a_pulse_as_d_and_b_continuity_say() {
+    // ε_r jumps from 1 to 4 at 2 ns, everywhere in 100–1900 mm, while the
+    // pulse is inside. D and B are kept, so the pulse splits into
+    // E_f = (ε₁/ε₂ + n₁/n₂)/2 = 0.375 and E_b = (ε₁/ε₂ − n₁/n₂)/2 = −0.125
+    // of the incident E.
+    let mut project = project("2000");
+    let switched = material(
+        &mut project,
+        "switched",
+        normal("2.5 + 1.5 * tanh(($t - 2) / 0.005)"),
+    );
+    layers(
+        &mut project,
+        &[
+            ("switched", switched, "100", "1900"),
+            ("exit", VACUUM, "1900", "2000"),
+        ],
+    );
+    plane_wave(&mut project, Direction::PlusZ, Polarization::X);
+    probe(&mut project, ProbeField::E, Component::X, "200");
+    probe(&mut project, ProbeField::E, Component::X, "800");
+    let results = run_with(&mut project, StopCriterion::Duration { time: "4.8".into() }).unwrap();
+
+    let peak = |index: usize, from: f64, to: f64| {
+        let (start, step, values) = signal(&results, index);
+        values
+            .iter()
+            .enumerate()
+            .filter(|(n, _)| (from..to).contains(&(start + *n as f64 * step)))
+            .map(|(_, value)| value.abs())
+            .fold(0.0, f64::max)
+    };
+    let incident = peak(0, 0.0, 2e-9);
+    assert!((incident - 1.0).abs() < 0.01, "incident peak {incident}");
+    let backward = peak(0, 2.5e-9, 4.8e-9) / incident;
+    let forward = peak(1, 2.5e-9, 4.8e-9) / incident;
+    assert!((forward - 0.375).abs() < 0.01, "forward {forward}");
+    assert!((backward - 0.125).abs() < 0.01, "backward {backward}");
+}
+
+#[test]
+fn open_faces_need_a_constant_material() {
+    let mut project = project("100");
+    let water = material(
+        &mut project,
+        "water",
+        NormalMaterial {
+            electric_dispersion: vec![crate::data::material::DispersionTerm::Debye {
+                delta: "74".into(),
+                relaxation_time: "0.008".into(),
+            }],
+            ..normal("5")
+        },
+    );
+    project
+        .update_object(
+            crate::data::object::ObjectId(0),
+            crate::data::object::ObjectPatch {
+                material: Some(water),
                 ..Default::default()
             },
         )
@@ -531,6 +805,7 @@ fn varying_materials_fail_clearly_until_supported() {
     };
     assert_eq!(
         message,
-        "varying materials are not supported yet ('pumped' epsilon_r)"
+        "material 'water' touches the open face z_min, which needs a constant, non-dispersive \
+         material; add padding of another background or an object"
     );
 }

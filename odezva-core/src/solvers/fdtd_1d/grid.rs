@@ -170,8 +170,10 @@ impl Grid {
 
         // The stability limit: dt ≤ 2/ω_max, with ω_max² bounded by the
         // largest Gershgorin row sum of the E-to-E update operator,
-        // 2/(ε_i d_i) · Σ 1/(μ_j h_j) over the node's cells. On a uniform
-        // grid this is exactly the Courant limit h/c.
+        // 2/(ε_i d_i) · Σ 1/(μ_j h_j) over the node's cells, plus the
+        // square of the highest natural frequency of its dispersion. On a
+        // uniform, non-dispersive grid this is exactly the Courant limit
+        // h/c. ε and μ are the smallest a material takes.
         let mut max_row: f64 = 0.0;
         for i in 0..nodes {
             if node_pec[i] {
@@ -183,13 +185,11 @@ impl Grid {
                 _ => Some(i - 1),
             };
             let right = (i < cell_count).then_some(i);
-            let coupling: f64 = left
-                .into_iter()
-                .chain(right)
-                .filter(|&j| !cells[j].pec)
-                .map(|j| 1.0 / (cells[j].mu * h[j]))
-                .sum();
-            max_row = max_row.max(2.0 * coupling / (node_eps[i] * dual[i]));
+            let sides = || left.into_iter().chain(right).filter(|&j| !cells[j].pec);
+            let coupling: f64 = sides().map(|j| 1.0 / (cells[j].mu * h[j])).sum();
+            // Dispersion adds its own oscillations.
+            let natural = sides().map(|j| cells[j].natural).fold(0.0, f64::max);
+            max_row = max_row.max(2.0 * coupling / (node_eps[i] * dual[i]) + natural);
         }
         if max_row == 0.0 {
             return Err("the whole domain is a perfect conductor".into());
@@ -290,7 +290,7 @@ fn mesh_extent(layout: &Layout, mesh: &MeshSettings) -> (Vec<f64>, Vec<Medium>) 
     for pair in kept.windows(2) {
         let (a, b) = (pair[0], pair[1]);
         let medium = layout.medium_at((a + b) / 2.0);
-        let wavelength = medium.speed() / mesh.max_frequency;
+        let wavelength = medium.mesh_speed() / mesh.max_frequency;
         let longest = wavelength / mesh.cells_per_wavelength;
         let count = (((b - a) / longest) - 1e-9).ceil().max(1.0) as usize;
         for n in 1..=count {

@@ -168,9 +168,17 @@ impl Recorder {
         }
     }
 
-    /// After an E update; `time` is E's time and `signal` the signal's
-    /// value then.
-    pub fn record_e(&mut self, grid: &Grid, e: &[f64], h: &[f64], time: f64, signal: f64) {
+    /// After an E update; `time` is E's time, `signal` the signal's value
+    /// then and `sigma` the conductivity of each node (without the PML's).
+    pub fn record_e(
+        &mut self,
+        grid: &Grid,
+        e: &[f64],
+        h: &[f64],
+        sigma: &[f64],
+        time: f64,
+        signal: f64,
+    ) {
         match self {
             Recorder::Probe {
                 electric: true,
@@ -184,14 +192,23 @@ impl Recorder {
                 values.push(*factor * interpolate(e, *at));
             }
             Recorder::Frequency {
+                field,
                 e: sums,
                 frequency,
                 spectrum,
                 ..
             } => {
                 let phase = Complex::cis(-2.0 * PI * *frequency * time);
-                for (sum, value) in sums.iter_mut().zip(e) {
-                    *sum += phase * *value;
+                // The current density's transform is taken of σE itself, so
+                // a conductivity that changes in time is accounted for.
+                if *field == MonitorField::CurrentDensity {
+                    for ((sum, value), sigma) in sums.iter_mut().zip(e).zip(sigma) {
+                        *sum += phase * (*value * *sigma);
+                    }
+                } else {
+                    for (sum, value) in sums.iter_mut().zip(e) {
+                        *sum += phase * *value;
+                    }
                 }
                 *spectrum += phase * signal;
             }
@@ -205,13 +222,8 @@ impl Recorder {
                 while times.len() < targets.len() && time >= targets[times.len()] - grid.dt / 2.0 {
                     times.push(time);
                     for (i, &e) in e.iter().enumerate().take(grid.last + 1).skip(grid.first) {
-                        let values = components(
-                            *field,
-                            *polarization,
-                            e,
-                            node_h(grid, h, i, 0.0),
-                            grid.node_sigma_material(i),
-                        );
+                        let values =
+                            components(*field, *polarization, e, node_h(grid, h, i, 0.0), sigma[i]);
                         for (row, value) in rows.iter_mut().zip(values) {
                             row.push(value);
                         }
@@ -251,7 +263,8 @@ impl Recorder {
                         polarization,
                         e / spectrum,
                         node_h(grid, &h, i, Complex::ZERO) / spectrum,
-                        grid.node_sigma_material(i),
+                        // The E sums already hold σE.
+                        1.0,
                     );
                     for (column, value) in columns.iter_mut().zip(values) {
                         column.push(value);
