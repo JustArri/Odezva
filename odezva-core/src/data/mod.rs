@@ -1,0 +1,54 @@
+use serde::{Deserialize, Serialize};
+
+pub mod error;
+pub mod geometry;
+pub mod material;
+pub mod model;
+pub mod project;
+pub mod siv;
+pub mod units;
+
+pub use crate::Real;
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+pub struct GlobalCoords {
+    pub x: Real,
+    pub y: Real,
+    pub z: Real,
+}
+
+impl GlobalCoords {
+    pub fn new(x: Real, y: Real, z: Real) -> Self {
+        Self { x, y, z }
+    }
+}
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+pub struct LocalCoords {
+    pub u: Real,
+    pub v: Real,
+    pub w: Real,
+}
+
+impl LocalCoords {
+    pub fn new(u: Real, v: Real, w: Real) -> Self {
+        Self { u, v, w }
+    }
+}
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+pub struct SystemVars {
+    pub time: Real,
+    pub global_coords: GlobalCoords,
+    pub local_coords: LocalCoords,
+}
+
+impl SystemVars {
+    pub fn new(time: Real, global_coords: GlobalCoords, local_coords: LocalCoords) -> Self {
+        Self {
+            time,
+            global_coords,
+            local_coords,
+        }
+    }
+}
