@@ -34,7 +34,8 @@ pub type ApiError = (StatusCode, String);
 pub type ApiResult<T> = Result<T, ApiError>;
 
 /// The whole HTTP router: the API, its OpenAPI document at
-/// `/api/openapi.json` and interactive docs at `/api/docs`.
+/// `/api/openapi.json`, interactive docs at `/api/docs`, and the front end
+/// for every other path.
 pub fn router() -> axum::Router<AppState> {
     let (router, openapi) = api_router().split_for_parts();
     let openapi_json = openapi.clone();
@@ -45,6 +46,7 @@ pub fn router() -> axum::Router<AppState> {
             axum::routing::get(move || async move { axum::Json(openapi_json) }),
         )
         .merge(Scalar::with_url("/api/docs", openapi))
+        .fallback(crate::frontend::serve)
 }
 
 pub fn api_router() -> OpenApiRouter<AppState> {
@@ -52,7 +54,7 @@ pub fn api_router() -> OpenApiRouter<AppState> {
     #[openapi(info(title = "Odezva API"), components(schemas(Notification)))]
     struct Api;
 
-    let api = OpenApiRouter::with_openapi(Api::openapi())
+    let api = OpenApiRouter::new()
         .routes(routes!(health))
         .routes(routes!(version))
         .routes(routes!(solvers))
@@ -74,7 +76,9 @@ pub fn api_router() -> OpenApiRouter<AppState> {
         )
         .nest("/jobs", jobs::router());
 
-    OpenApiRouter::new().nest("/api", api)
+    let mut router = OpenApiRouter::with_openapi(Api::openapi()).nest("/api", api);
+    router.get_openapi_mut().info.version = VERSION.to_owned();
+    router
 }
 
 #[derive(Deserialize, IntoParams)]

@@ -1,0 +1,78 @@
+@import 'tailwindcss';
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* Colours by role; `.dark` swaps them. Components use the Tailwind names
+   from `@theme` below (bg-panel, text-muted, border-line, …). */
+:root {
+    --c-canvas: #eef1f4;
+    --c-panel: #f8fafb;
+    --c-raised: #ffffff;
+    --c-inset: #e6eaee;
+    --c-hover: #e2e7ec;
+    --c-line: #d3dae1;
+    --c-line-strong: #b9c3cc;
+    --c-fg: #121a22;
+    --c-muted: #5b6875;
+    --c-faint: #85919c;
+    --c-accent: #0f8fd1;
+    --c-accent-soft: rgb(15 143 209 / 0.12);
+    --c-on-accent: #ffffff;
+    --c-ok: #1d8a5b;
+    --c-warn: #b7791f;
+    --c-danger: #c2414f;
+    --c-danger-soft: rgb(194 65 79 / 0.1);
+    color-scheme: light;
+}
+
+.dark {
+    --c-canvas: #0c1218;
+    --c-panel: #121a22;
+    --c-raised: #18222c;
+    --c-inset: #0a0f14;
+    --c-hover: #1f2b37;
+    --c-line: #24313d;
+    --c-line-strong: #33424f;
+    --c-fg: #dde5ec;
+    --c-muted: #8c9aa7;
+    --c-faint: #5e6c79;
+    --c-accent: #5cc8ff;
+    --c-accent-soft: rgb(92 200 255 / 0.12);
+    --c-on-accent: #04121b;
+    --c-ok: #46c08a;
+    --c-warn: #e3a447;
+    --c-danger: #f07583;
+    --c-danger-soft: rgb(240 117 131 / 0.12);
+    color-scheme: dark;
+}
+
+@theme inline {
+    --color-canvas: var(--c-canvas);
+    --color-panel: var(--c-panel);
+    --color-raised: var(--c-raised);
+    --color-inset: var(--c-inset);
+    --color-hover: var(--c-hover);
+    --color-line: var(--c-line);
+    --color-line-strong: var(--c-line-strong);
+    --color-fg: var(--c-fg);
+    --color-muted: var(--c-muted);
+    --color-faint: var(--c-faint);
+    --color-accent: var(--c-accent);
+    --color-accent-soft: var(--c-accent-soft);
+    --color-on-accent: var(--c-on-accent);
+    --color-ok: var(--c-ok);
+    --color-warn: var(--c-warn);
+    --color-danger: var(--c-danger);
+    --color-danger-soft: var(--c-danger-soft);
+    --font-sans: 'Inter', ui-sans-serif, system-ui, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, 'SFMono-Regular', Menlo, monospace;
+}
+
+html,
+body {
+    height: 100%;
+}
+
+body {
+    @apply bg-canvas text-fg font-sans text-sm antialiased;
+}

@@ -1,0 +1,25 @@
+<script lang="ts">
+    import Icon from '@iconify/svelte';
+    import { page } from '$app/state';
+    import { sections } from '$lib/sections';
+
+    let { projectId }: { projectId: string } = $props();
+</script>
+
+<nav
+    class="border-line bg-panel flex w-44 shrink-0 flex-col gap-px border-r py-2"
+    aria-label="Project">
+    {#each sections as section (section.id)}
+        {@const active = page.params.section === section.id}
+        <a
+            href="/projects/{projectId}/{section.id}"
+            class={[
+                'mx-1.5 flex items-center gap-2.5 rounded px-2.5 py-1.5',
+                active ? 'bg-accent-soft text-fg' : 'text-muted hover:bg-hover hover:text-fg'
+            ]}
+            aria-current={active ? 'page' : undefined}>
+            <Icon icon={section.icon} class={['size-4', active && 'text-accent']} />
+            {section.label}
+        </a>
+    {/each}
+</nav>

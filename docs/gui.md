@@ -1,0 +1,154 @@
+# Odezva GUI
+
+Status: accepted (2026-12-14); step 1 done.
+
+The GUI is one more client of the HTTP API that agents and scripts use. It
+adds no endpoints of its own: anything the GUI can do, a script can do the
+same way, and the GUI shows changes that scripts make while it is open.
+
+## Stack
+
+The same as aaw, which works and which the API already follows:
+
+- **Backend:** the existing `odezva-app` (Rust, Axum 0.8, utoipa). It
+  serves the built front end from the binary (`rust-embed`, with an
+  `index.html` fallback for client routes), next to `/api`.
+- **Front end:** SvelteKit 2 with Svelte 5 runes, `adapter-static` (a
+  single-page app, no server rendering), TypeScript, Tailwind CSS 4, bun.
+- **API client:** generated from the OpenAPI document by orval (`fetch`
+  client): `generate-api` writes `openapi.json`, orval writes
+  `src/lib/generated`. A schema change breaks `svelte-check`, not the user.
+- **Live updates:** the `/api/events` SSE stream (project changes, job
+  states, job progress), as in aaw.
+
+Additions to the aaw stack, for what a field solver needs:
+
+- **Charts: uPlot.** Canvas, about 50 KB, fast with 10⁵-point time
+  signals, built-in zoom and cursor. Probe signals, spectra, S-parameters
+  (dB and phase) and field profiles all fit it. A Smith chart, when wanted,
+  is a small custom canvas.
+- **Arrays as `.npy`.** Results are fetched with `Accept: application/x-npy`
+  and parsed in the browser into typed arrays (a small reader, the format
+  is simple), not as JSON numbers: a 20 000-step probe or a field series is
+  much smaller and faster that way.
+- **Geometry view per dimension.** 1D is an SVG strip along z. 2D and 3D
+  later replace that one component (Threlte/three.js for 3D); nothing else
+  depends on the dimension.
+
+Not proposed: a desktop shell (Tauri) or a native toolkit. The browser
+client served by the binary is enough now and keeps one code path; Tauri
+can wrap the same build later if a desktop app is wanted.
+
+## Layout
+
+```
+┌──────────────────────────────────────────────────────────────────────┐
+│ Odezva   [Slab ×] [Filter ×] [+]            dirty ● [Update model]   │  project tabs
+├──────────────┬───────────────────────────────────────────────────────┤
+│ Parameters   │  geometry view: z strip with objects (material         │
+│ Materials    │  colours), padding, boundaries, ports, plane waves,    │
+│ Domain       │  probes                                                │
+│ Objects      ├───────────────────────────────────────────────────────┤
+│ Signals      │  editor of the selected section: a table of the        │
+│ Excitations  │  entities and a form for the selected one              │
+│ Outputs      │                                                        │
+│ Setups       │                                                        │
+│ Jobs         │                                                        │
+│ Results      │                                                        │
+├──────────────┴───────────────────────────────────────────────────────┤
+│ Issues (3)   │  Jobs: td #4 running 42 % · td #3 finished             │  bottom panel
+└──────────────────────────────────────────────────────────────────────┘
+```
+
+- **Several open projects** as tabs; a start page lists saved projects
+  (open, create, delete) and open ones.
+- **Dirty workflow:** edits mark the project dirty; the model (issues,
+  values the geometry view draws) changes only on **Update model**, as the
+  API does. The tab shows the state.
+- **Expression fields:** one input component for every expression: the
+  source text, the evaluated value with its unit (project units), and the
+  field's error (syntax, unknown parameter, out of range) inline. Values
+  that vary with `$t`/`$z` show as such.
+- **Issues panel:** model and setup issues, each linking to the entity and
+  field it names.
+- **Selection is shared:** selecting an object, port or probe in the
+  geometry view selects it in its editor and back.
+
+## Results
+
+- **Jobs:** per project, with live state and progress (SSE), cancel, rerun,
+  delete, and an *outdated* mark when the project changed since.
+- **Probes:** time signal; spectrum (magnitude in dB and phase, or
+  real/imaginary).
+- **Field monitors:** a frequency snapshot as |·|, real and imaginary parts
+  along z, drawn over the geometry; a time series with a time slider and
+  play.
+- **S-parameters:** chosen entries in dB and phase over frequency.
+- Every dataset can be downloaded as `.npy`.
+
+## State in the front end
+
+- One store per open project: the project as the API returns it, replaced
+  piece by piece from `ProjectChange` events (they carry the new data); a
+  revision gap or reconnect refetches the project.
+- Edits call the API and wait for its event, so the GUI and scripts edit
+  the same way and see each other's changes.
+- Jobs and their progress come from `Job` and `JobProgress` events.
+
+## Layout of the code
+
+```
+odezva-app/
+├── frontend/            SvelteKit app (bun)
+│   ├── src/lib/generated  orval output (not edited by hand)
+│   ├── src/lib/api        events stream, npy reader, request helpers
+│   ├── src/lib/state      open projects, jobs
+│   ├── src/lib/components shared inputs, charts, geometry view
+│   └── src/routes         start page, /projects/[id]/[section]
+└── src/frontend.rs      embedded assets
+```
+
+`bun run build` makes `frontend/build` (it first regenerates
+`openapi.json` and the client); no Rust build script runs bun. Release
+builds embed `frontend/build`; debug builds read it from disk at run time,
+so a rebuilt front end shows on reload. Without a build, every page says
+how to make one, and the Rust build still succeeds.
+
+Development: run the app (`cargo run -p odezva-app`, port 8080) and
+`bun run dev` in `odezva-app/frontend` (port 5173, proxying `/api`), or
+`bun run build` and use the app's own port. `bun run check` and
+`bun run lint` check the front end.
+
+### Decisions in step 1
+
+- **Errors:** the API answers errors as plain text. The generated client
+  goes through `apiFetch` (`src/lib/api/fetch.ts`, an orval mutator), which
+  returns `{ data, status, headers }` and throws `ApiError` (status and the
+  server's message) or `OfflineError`, so callers use `try`/`catch`.
+- **Connection:** one loop asks `/api/version`, then holds the event
+  stream; state modules register `onNotification` handlers and `onResync`
+  refetches, which run whenever the stream (re)opens. A dropped stream
+  shows *Server unreachable* and retries every 3 s.
+- **Colours** are CSS variables by role (`canvas`, `panel`, `raised`,
+  `line`, `fg`, `muted`, `accent`, `ok`, `warn`, `danger`), swapped by the
+  `.dark` class; the theme (auto, light, dark) is kept in local storage.
+- The OpenAPI document is titled *Odezva API* and carries the app version.
+
+## Steps
+
+1. (Done.) **Scaffold:** SvelteKit, Tailwind, orval from `generate-api`, embedded
+   serving with fallback, dev proxy to the app, `check`/`lint`, the event
+   stream and the app shell (tabs, navigation, bottom panel).
+2. **Projects:** start page, create, open, save, close, rename, units,
+   frequency range, dirty state and Update model, issues panel.
+3. **Expression input and parameters.**
+4. **Materials** (with dispersion terms), **domain** (extent, padding,
+   background, boundaries), **objects**, and the 1D geometry view with
+   selection.
+5. **Signals** (with a waveform preview), **excitations**, **outputs**,
+   **setups**.
+6. **Jobs:** run, live progress, cancel, rerun, delete, outdated.
+7. **Results:** npy reader, uPlot charts for probes, spectra, monitors and
+   S-parameters, downloads.
+
+Each step ends usable and checked in the browser against a running app.
