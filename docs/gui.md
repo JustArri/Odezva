@@ -1,6 +1,6 @@
 # Odezva GUI
 
-Status: accepted (2026-12-14); steps 1 and 2 done.
+Status: accepted (2026-12-14); steps 1–3 done.
 
 The GUI is one more client of the HTTP API that agents and scripts use. It
 adds no endpoints of its own: anything the GUI can do, a script can do the
@@ -154,6 +154,23 @@ Development: run the app (`cargo run -p odezva-app`, port 8080) and
   `GHz`, …) rather than the Rust variant names, and the rename body is a
   JSON string.
 
+### Decisions in step 3
+
+- **Expression input** (`components/ExprInput.svelte`): commits on Enter
+  or blur, reverts on Escape, and shows the value with its unit, `~ $t, $z`
+  for a varying value (the value at zero in a tooltip), or the error under
+  the field. It suggests parameters (with their values), the built-in
+  constants and functions, and after `$` the variables; ↑/↓ choose, Tab or
+  Enter insert (functions with their `(`). The list is the client's copy of
+  the engine's built-ins (`lib/expressions.ts`); the server checks whether
+  a field allows a variable.
+- **The project store reaches nested inputs by context**
+  (`state/context.ts`), so any field can suggest the project's parameters.
+- **Parameters editor:** a table edited in place (name, expression,
+  description), a filter, an add row and delete with confirmation.
+- A rejected value stays in its field with the server's message; after
+  Enter the focus returns, so Escape reverts it.
+
 ## Steps
 
 1. (Done.) **Scaffold:** SvelteKit, Tailwind, orval from `generate-api`, embedded
@@ -161,7 +178,7 @@ Development: run the app (`cargo run -p odezva-app`, port 8080) and
    stream and the app shell (tabs, navigation, bottom panel).
 2. (Done.) **Projects:** start page, create, open, save, close, rename, units,
    frequency range, dirty state and Update model, issues panel.
-3. **Expression input and parameters.**
+3. (Done.) **Expression input and parameters.**
 4. **Materials** (with dispersion terms), **domain** (extent, padding,
    background, boundaries), **objects**, and the 1D geometry view with
    selection.

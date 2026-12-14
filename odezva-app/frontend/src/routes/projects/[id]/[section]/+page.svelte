@@ -3,6 +3,7 @@
     import { projectStore } from '$lib/state/project.svelte';
     import Placeholder from '$lib/components/Placeholder.svelte';
     import ProjectSettings from '$lib/components/ProjectSettings.svelte';
+    import ParametersEditor from '$lib/components/ParametersEditor.svelte';
 
     let { data } = $props();
 
@@ -11,6 +12,8 @@
 
 {#if data.section.id === 'project'}
     <ProjectSettings {store} />
+{:else if data.section.id === 'parameters'}
+    <ParametersEditor {store} />
 {:else}
     <Placeholder title={data.section.label}>
         This editor comes in a later step of the GUI plan (docs/gui.md).

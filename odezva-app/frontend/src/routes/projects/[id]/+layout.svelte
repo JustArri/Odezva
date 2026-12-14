@@ -5,12 +5,15 @@
     import SectionNav from '$lib/components/SectionNav.svelte';
     import BottomPanel from '$lib/components/BottomPanel.svelte';
     import ProjectBar from '$lib/components/ProjectBar.svelte';
+    import { provideProject } from '$lib/state/context';
 
     let { children } = $props();
 
     const id = $derived(page.params.id ?? '');
     const summary = $derived(openProject(id));
     const store = $derived(summary ? projectStore(id) : null);
+
+    provideProject(() => store);
 </script>
 
 <svelte:head>
