@@ -47,6 +47,21 @@ impl ExpressionValue {
             _ => None,
         }
     }
+
+    /// The value multiplied by `factor`, for unit conversion. States without
+    /// a value are kept as they are.
+    pub fn scaled(self, factor: Real) -> Self {
+        match self {
+            ExpressionValue::Value { value } => ExpressionValue::Value {
+                value: value * factor,
+            },
+            ExpressionValue::Varying { preview, variables } => ExpressionValue::Varying {
+                preview: preview * factor,
+                variables,
+            },
+            other => other,
+        }
+    }
 }
 
 impl Engine {

@@ -1,11 +1,18 @@
 use serde::{Deserialize, Serialize};
 
+pub mod capability;
+pub mod collection;
+pub mod domain;
 pub mod error;
+pub mod excitation;
 pub mod field;
-pub mod geometry;
 pub mod material;
 pub mod model;
+pub mod object;
+pub mod output;
 pub mod project;
+pub mod setup;
+pub mod signal;
 pub mod siv;
 pub mod units;
 

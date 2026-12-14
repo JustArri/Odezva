@@ -1,9 +1,16 @@
 use crate::api::projects::ProjectSummary;
 use odezva_core::data::{
-    geometry::one_d::LayerInfo,
+    domain::DomainInfo,
+    excitation::{ExcitationId, ExcitationInfo},
+    field::ExprInfo,
+    material::{MaterialId, MaterialInfo},
     model::Model,
+    object::{ObjectId, ObjectInfo},
+    output::{OutputId, OutputInfo},
     project::{ParameterChanges, ProjectId},
-    units::{Frequency, Interval},
+    setup::{SetupId, SetupInfo},
+    signal::{SignalId, SignalInfo},
+    units::{Interval, Units},
 };
 use serde::Serialize;
 use utoipa::ToSchema;
@@ -29,6 +36,8 @@ pub struct ProjectChange {
     pub kind: ProjectChangeKind,
 }
 
+// Built once per edit and serialized at once, so variant sizes do not matter.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(tag = "type", content = "data")]
 pub enum ProjectChangeKind {
@@ -40,14 +49,48 @@ pub enum ProjectChangeKind {
     Name {
         name: String,
     },
+    Units {
+        units: Units,
+    },
     FrequencyRange {
-        frequency_range: Interval<Frequency>,
+        frequency_range: Interval<ExprInfo>,
     },
     Parameters {
         changes: ParameterChanges,
     },
-    Layers {
-        layers: Vec<LayerInfo>,
+    /// Materials created or changed, with their full new state, and deleted.
+    Materials {
+        updated: Vec<MaterialInfo>,
+        deleted: Vec<MaterialId>,
+    },
+    Domain {
+        domain: DomainInfo,
+    },
+    /// Objects created or changed, with their full new state, and deleted.
+    Objects {
+        updated: Vec<ObjectInfo>,
+        deleted: Vec<ObjectId>,
+    },
+    /// Signals created or changed, with their full new state, and deleted.
+    Signals {
+        updated: Vec<SignalInfo>,
+        deleted: Vec<SignalId>,
+    },
+    /// Excitations created or changed, with their full new state, and
+    /// deleted.
+    Excitations {
+        updated: Vec<ExcitationInfo>,
+        deleted: Vec<ExcitationId>,
+    },
+    /// Outputs created or changed, with their full new state, and deleted.
+    Outputs {
+        updated: Vec<OutputInfo>,
+        deleted: Vec<OutputId>,
+    },
+    /// Setups created or changed, with their full new state, and deleted.
+    Setups {
+        updated: Vec<SetupInfo>,
+        deleted: Vec<SetupId>,
     },
     Model {
         model: Model,

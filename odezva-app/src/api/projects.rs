@@ -7,9 +7,16 @@ use axum::{
 };
 use odezva_core::{
     data::{
-        geometry::one_d::LayerInfo,
+        domain::{Dimension, DomainInfo},
+        excitation::ExcitationInfo,
+        field::ExprInfo,
+        material::MaterialInfo,
+        object::ObjectInfo,
+        output::OutputInfo,
         project::{ParameterInfo, Project, ProjectId},
-        units::{Frequency, Interval},
+        setup::SetupInfo,
+        signal::SignalInfo,
+        units::{Interval, Units},
     },
     project_files,
     projects::{InsertError, RemoveError},
@@ -24,6 +31,7 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(project, close_project))
         .routes(routes!(save_project))
         .routes(routes!(set_name))
+        .routes(routes!(units, set_units))
         .routes(routes!(set_frequency_range))
 }
 
@@ -62,15 +70,30 @@ impl ProjectSummary {
 pub struct ProjectDetails {
     #[serde(flatten)]
     pub summary: ProjectSummary,
-    pub frequency_range: Interval<Frequency>,
+    pub units: Units,
+    /// In the project's frequency unit.
+    pub frequency_range: Interval<ExprInfo>,
     pub parameters: Vec<ParameterInfo>,
-    pub layers: Vec<LayerInfo>,
+    pub materials: Vec<MaterialInfo>,
+    pub domain: DomainInfo,
+    pub objects: Vec<ObjectInfo>,
+    pub signals: Vec<SignalInfo>,
+    pub excitations: Vec<ExcitationInfo>,
+    pub outputs: Vec<OutputInfo>,
+    pub setups: Vec<SetupInfo>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct CreateProject {
     pub name: String,
-    pub frequency_range: Interval<Frequency>,
+    /// Fixed for the project's lifetime. Defaults to 1D.
+    #[serde(default)]
+    pub dimension: Dimension,
+    /// Defaults to mm, GHz and ns.
+    #[serde(default)]
+    pub units: Units,
+    /// Expressions in the project's frequency unit; they must be constant.
+    pub frequency_range: Interval<String>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -111,14 +134,20 @@ async fn list_projects(State(state): State<AppState>) -> Json<Vec<ProjectSummary
     request_body = CreateProject,
     responses(
         (status = CREATED, body = ProjectSummary, description = "Project created and open"),
-        (status = BAD_REQUEST, body = String, description = "Invalid name or frequency range"),
+        (status = BAD_REQUEST, body = String, description = "Empty name, or a frequency range bound uses $t, $x, $y or $z"),
     ),
 )]
 async fn create_project(
     State(state): State<AppState>,
     Json(request): Json<CreateProject>,
 ) -> ApiResult<(StatusCode, Json<ProjectSummary>)> {
-    let project = Project::new(request.name, request.frequency_range).map_err(project_error)?;
+    let project = Project::new(
+        request.name,
+        request.dimension,
+        request.units,
+        request.frequency_range,
+    )
+    .map_err(project_error)?;
     let id = ProjectId::random();
     let summary = open(&state, id, project).await?;
     Ok((StatusCode::CREATED, Json(summary)))
@@ -143,9 +172,16 @@ async fn project(
     let project = project.read().await;
     Ok(Json(ProjectDetails {
         summary: ProjectSummary::new(project_id, &project),
+        units: project.units(),
         frequency_range: project.frequency_range(),
         parameters: project.parameters(),
-        layers: project.layers(),
+        materials: project.materials(),
+        domain: project.domain(),
+        objects: project.objects(),
+        signals: project.signals(),
+        excitations: project.excitations(),
+        outputs: project.outputs(),
+        setups: project.setups(),
     }))
 }
 
@@ -234,32 +270,88 @@ async fn set_name(
 //--------------------------------------------------------------------------------------------------
 
 #[utoipa::path(
+    get,
+    path = "/{project_id}/units",
+    params(ProjectPath),
+    responses(
+        (status = OK, body = Units, description = "The units expressions are written in"),
+        (status = NOT_FOUND, body = String, description = "Project is not open"),
+    ),
+)]
+async fn units(
+    State(state): State<AppState>,
+    Path(ProjectPath { project_id }): Path<ProjectPath>,
+) -> ApiResult<Json<Units>> {
+    let project = get_project(&state, project_id).await?;
+    Ok(Json(project.read().await.units()))
+}
+
+//--------------------------------------------------------------------------------------------------
+
+#[utoipa::path(
+    put,
+    path = "/{project_id}/units",
+    params(ProjectPath),
+    request_body = Units,
+    description = "Sets the units expressions are written in. Stored expressions are not \
+                   rescaled: `2` stays `2` and now means 2 of the new unit.",
+    responses(
+        (status = NO_CONTENT, description = "Units set"),
+        (status = NOT_FOUND, body = String, description = "Project is not open"),
+    ),
+)]
+async fn set_units(
+    State(state): State<AppState>,
+    Path(ProjectPath { project_id }): Path<ProjectPath>,
+    Json(units): Json<Units>,
+) -> ApiResult<StatusCode> {
+    let project = get_project(&state, project_id).await?;
+    let mut project = project.write().await;
+    let revision = project.revision();
+    project.set_units(units);
+    if project.revision() != revision {
+        state.publish(project_id, &project, ProjectChangeKind::Units { units });
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+//--------------------------------------------------------------------------------------------------
+
+#[utoipa::path(
     put,
     path = "/{project_id}/frequency-range",
     params(ProjectPath),
-    request_body = Interval<Frequency>,
+    request_body = Interval<String>,
+    description = "Sets both bounds, as expressions in the project's frequency unit. A range \
+                   that is negative or reversed is accepted and reported by the model.",
     responses(
-        (status = NO_CONTENT, description = "Frequency range set"),
-        (status = BAD_REQUEST, body = String, description = "Invalid frequency range"),
+        (status = OK, body = Interval<ExprInfo>, description = "The new frequency range"),
+        (status = BAD_REQUEST, body = String, description = "A bound uses $t, $x, $y or $z; nothing changes"),
         (status = NOT_FOUND, body = String, description = "Project is not open"),
     ),
 )]
 async fn set_frequency_range(
     State(state): State<AppState>,
     Path(ProjectPath { project_id }): Path<ProjectPath>,
-    Json(frequency_range): Json<Interval<Frequency>>,
-) -> ApiResult<StatusCode> {
+    Json(frequency_range): Json<Interval<String>>,
+) -> ApiResult<Json<Interval<ExprInfo>>> {
     let project = get_project(&state, project_id).await?;
     let mut project = project.write().await;
+    let revision = project.revision();
     project
         .set_frequency_range(frequency_range)
         .map_err(project_error)?;
-    state.publish(
-        project_id,
-        &project,
-        ProjectChangeKind::FrequencyRange { frequency_range },
-    );
-    Ok(StatusCode::NO_CONTENT)
+    let frequency_range = project.frequency_range();
+    if project.revision() != revision {
+        state.publish(
+            project_id,
+            &project,
+            ProjectChangeKind::FrequencyRange {
+                frequency_range: frequency_range.clone(),
+            },
+        );
+    }
+    Ok(Json(frequency_range))
 }
 
 //--------------------------------------------------------------------------------------------------

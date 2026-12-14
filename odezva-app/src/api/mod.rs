@@ -5,7 +5,10 @@ use axum::{
     response::sse::{Event, KeepAlive, Sse},
 };
 use futures_util::{Stream, StreamExt, stream};
-use odezva_core::data::project::{Project, ProjectError, ProjectId};
+use odezva_core::data::{
+    capability::SolverInfo,
+    project::{Project, ProjectError, ProjectId},
+};
 use serde::Deserialize;
 use std::{convert::Infallible, sync::Arc};
 use tokio::sync::{RwLock, broadcast::error::RecvError};
@@ -13,10 +16,16 @@ use utoipa::{IntoParams, OpenApi};
 use utoipa_axum::{router::OpenApiRouter, routes};
 use utoipa_scalar::{Scalar, Servable};
 
-mod layers;
+mod domain;
+mod excitations;
+mod materials;
 mod model;
+mod objects;
+mod outputs;
 mod parameters;
 pub mod projects;
+mod setups;
+mod signals;
 
 const VERSION: &str = env!("APP_VERSION");
 
@@ -45,13 +54,20 @@ pub fn api_router() -> OpenApiRouter<AppState> {
     let api = OpenApiRouter::with_openapi(Api::openapi())
         .routes(routes!(health))
         .routes(routes!(version))
+        .routes(routes!(solvers))
         .routes(routes!(events))
         .nest("/saved-projects", projects::saved_router())
         .nest(
             "/projects",
             projects::router()
                 .merge(parameters::router())
-                .merge(layers::router())
+                .merge(materials::router())
+                .merge(domain::router())
+                .merge(objects::router())
+                .merge(signals::router())
+                .merge(excitations::router())
+                .merge(outputs::router())
+                .merge(setups::router())
                 .merge(model::router()),
         );
 
@@ -76,10 +92,16 @@ pub fn project_error(error: ProjectError) -> ApiError {
 
     let status = match &error {
         ProjectError::ParameterNotFound(_)
-        | ProjectError::LayerNotFound(_)
+        | ProjectError::MaterialNotFound(_)
+        | ProjectError::ObjectNotFound(_)
+        | ProjectError::SignalNotFound(_)
+        | ProjectError::ExcitationNotFound(_)
+        | ProjectError::OutputNotFound(_)
+        | ProjectError::SetupNotFound(_)
         | ProjectError::Engine(
             EngineError::InvalidParameterId | EngineError::InvalidExpressionId,
         ) => StatusCode::NOT_FOUND,
+        ProjectError::InUse { .. } | ProjectError::Builtin { .. } => StatusCode::CONFLICT,
         _ => StatusCode::BAD_REQUEST,
     };
     (status, error.to_string())
@@ -94,6 +116,19 @@ pub fn project_error(error: ProjectError) -> ApiError {
 )]
 async fn health() -> &'static str {
     "ok"
+}
+
+//--------------------------------------------------------------------------------------------------
+
+#[utoipa::path(
+    get,
+    path = "/solvers",
+    description = "Every solver kind with what it supports. The model reports what a setup's \
+        solver does not support as `unsupported` issues in `setup_issues`.",
+    responses((status = OK, body = Vec<SolverInfo>, description = "Solver kinds")),
+)]
+async fn solvers() -> axum::Json<Vec<SolverInfo>> {
+    axum::Json(SolverInfo::all())
 }
 
 //--------------------------------------------------------------------------------------------------
@@ -159,7 +194,14 @@ mod tests {
             "/api/projects",
             "/api/projects/{project_id}",
             "/api/projects/{project_id}/parameters/{parameter_id}",
-            "/api/projects/{project_id}/layers/{layer_id}",
+            "/api/projects/{project_id}/materials/{material_id}",
+            "/api/projects/{project_id}/objects/{object_id}",
+            "/api/projects/{project_id}/domain",
+            "/api/projects/{project_id}/signals/{signal_id}",
+            "/api/projects/{project_id}/excitations/{excitation_id}",
+            "/api/projects/{project_id}/outputs/{output_id}",
+            "/api/projects/{project_id}/setups/{setup_id}",
+            "/api/solvers",
             "/api/projects/{project_id}/model/update",
             "/api/saved-projects/{project_id}/open",
         ] {
@@ -171,6 +213,14 @@ mod tests {
             "Notification",
             "ProjectChangeKind",
             "ExpressionValue",
+            "MaterialInfo",
+            "ObjectInfo",
+            "DomainInfo",
+            "SignalInfo",
+            "ExcitationInfo",
+            "OutputInfo",
+            "SetupInfo",
+            "SolverInfo",
             "Model",
         ] {
             assert!(schemas[schema].is_object(), "missing schema {schema}");

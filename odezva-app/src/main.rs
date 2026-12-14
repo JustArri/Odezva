@@ -2,9 +2,11 @@ use clap::{ArgAction, Parser};
 use odezva_app::{api, app_state::AppState};
 use odezva_core::{
     data::{
-        geometry::one_d::Layer,
+        domain::Dimension,
+        material::MaterialId,
+        object::{ObjectInput, Shape},
         project::Project,
-        units::{Frequency, Interval},
+        units::{Interval, Units},
     },
     project_files,
 };
@@ -83,7 +85,9 @@ async fn main() {
 async fn open_test_project(state: &AppState) {
     let mut project = Project::new(
         "Test project".into(),
-        Interval::new(Frequency(200.0e6), Frequency(400.0e6)),
+        Dimension::One,
+        Units::default(),
+        Interval::new("0.2".into(), "0.4".into()),
     )
     .expect("valid test project");
     project
@@ -95,7 +99,13 @@ async fn open_test_project(state: &AppState) {
     project
         .create_parameter("z".into(), "Just a 'z' value.".into(), "y".into())
         .unwrap();
-    project.add_layer(Layer::new("0", "x")).unwrap();
+    project
+        .create_object(ObjectInput::new(
+            "Slab",
+            MaterialId(1),
+            Shape::interval("0", "x"),
+        ))
+        .unwrap();
 
     let id = uuid::Uuid::parse_str("3c8c693d-15b8-4a00-abf8-f54efad2c2a2")
         .unwrap()

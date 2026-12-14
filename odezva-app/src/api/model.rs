@@ -53,7 +53,7 @@ async fn model(
     path = "/{project_id}/model/update",
     params(ProjectPath),
     description = "Rebuilds the model from the current definition and clears the dirty flag. \
-        Problems such as overlapping or unevaluable layers are reported in the model's `issues`.",
+        Problems such as overlapping objects or unevaluable fields are reported in the model's `issues`.",
     responses(
         (status = OK, body = Model, description = "The rebuilt model"),
         (status = NOT_FOUND, body = String, description = "Project is not open"),

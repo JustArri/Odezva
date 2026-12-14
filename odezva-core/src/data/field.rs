@@ -7,9 +7,12 @@
 //! variables it may use. Fields are constant unless their spec allows a
 //! variable (see `docs/project-model.md`, "Constant fields").
 
-use crate::expressions::{
-    ExpressionId,
-    engine::{ChangeSet, Engine, ExpressionErrorKind, ExpressionValue, VariableDependencies},
+use crate::{
+    Real,
+    expressions::{
+        ExpressionId,
+        engine::{ChangeSet, Engine, ExpressionErrorKind, ExpressionValue, VariableDependencies},
+    },
 };
 use serde::{Deserialize, Serialize};
 
@@ -27,6 +30,44 @@ pub enum Quantity {
     Conductivity,
     /// Magnetic conductivity, Ω/m.
     MagneticConductivity,
+    /// Electric field strength, V/m.
+    ElectricField,
+    /// Impedance, Ω.
+    Impedance,
+}
+
+/// The values a field may take, checked by the model on constant values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ValueRange {
+    Any,
+    NonNegative,
+    Positive,
+    Negative,
+    /// A whole number of at least 1.
+    Count,
+}
+
+impl ValueRange {
+    pub fn contains(self, value: Real) -> bool {
+        match self {
+            ValueRange::Any => true,
+            ValueRange::NonNegative => value >= 0.0,
+            ValueRange::Positive => value > 0.0,
+            ValueRange::Negative => value < 0.0,
+            ValueRange::Count => value >= 1.0 && value.fract() == 0.0,
+        }
+    }
+
+    /// What the range requires, for messages: "must be positive".
+    pub fn requirement(self) -> &'static str {
+        match self {
+            ValueRange::Any => "may be anything",
+            ValueRange::NonNegative => "must not be negative",
+            ValueRange::Positive => "must be positive",
+            ValueRange::Negative => "must be negative",
+            ValueRange::Count => "must be a whole number of at least 1",
+        }
+    }
 }
 
 /// What a field holds and which application variables it may use.
@@ -35,6 +76,7 @@ pub struct FieldSpec {
     pub name: &'static str,
     pub quantity: Quantity,
     pub variables: VariableDependencies,
+    pub range: ValueRange,
 }
 
 impl FieldSpec {
@@ -44,6 +86,39 @@ impl FieldSpec {
             name,
             quantity,
             variables: VariableDependencies::NONE,
+            range: ValueRange::Any,
+        }
+    }
+
+    /// The same field, restricted to values above zero.
+    pub const fn positive(self) -> Self {
+        Self {
+            range: ValueRange::Positive,
+            ..self
+        }
+    }
+
+    /// The same field, restricted to values below zero.
+    pub const fn negative(self) -> Self {
+        Self {
+            range: ValueRange::Negative,
+            ..self
+        }
+    }
+
+    /// The same field, restricted to whole numbers of at least 1.
+    pub const fn count(self) -> Self {
+        Self {
+            range: ValueRange::Count,
+            ..self
+        }
+    }
+
+    /// The same field, restricted to values of zero or more.
+    pub const fn non_negative(self) -> Self {
+        Self {
+            range: ValueRange::NonNegative,
+            ..self
         }
     }
 
@@ -57,6 +132,7 @@ impl FieldSpec {
             name,
             quantity,
             variables,
+            range: ValueRange::Any,
         }
     }
 
@@ -73,7 +149,7 @@ impl FieldSpec {
             Ok(())
         } else {
             Err(FieldError {
-                field: self.name,
+                field: self.name.to_owned(),
                 variables: forbidden.names(),
             })
         }
@@ -83,8 +159,18 @@ impl FieldSpec {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{field} may not use {}", .variables.join(", "))]
 pub struct FieldError {
-    pub field: &'static str,
+    /// The field's path, such as `end` or `electric_dispersion[0].delta`.
+    pub field: String,
     pub variables: Vec<&'static str>,
+}
+
+impl FieldError {
+    pub(crate) fn at(self, path: String) -> Self {
+        Self {
+            field: path,
+            ..self
+        }
+    }
 }
 
 /// A field as clients see it: its source and its current value.
@@ -177,6 +263,125 @@ impl ExprField {
             value: self.value(spec, engine),
         }
     }
+}
+
+/// A group of fields, such as a material's properties or a shape, written
+/// once and used with different field types: `String` sources in requests,
+/// [`ExprField`]s in saved projects, [`ExprInfo`] for clients and
+/// [`ExpressionValue`]s in the model.
+pub trait FieldSet<F>: Sized {
+    type With<G>: FieldSet<G>;
+
+    /// Every field with its spec and path, such as `epsilon_r` or
+    /// `electric_dispersion[0].delta`, in a fixed order.
+    fn fields(&self) -> Vec<(String, &'static FieldSpec, &F)>;
+
+    /// The same group with each field converted.
+    fn map<G>(self, f: &mut impl FnMut(&'static FieldSpec, F) -> G) -> Self::With<G>;
+}
+
+/// Checks every source of a group, so an edit can be rejected before
+/// anything changes.
+pub fn check_fields<T: FieldSet<String>>(input: &T) -> Result<(), FieldError> {
+    for (path, spec, source) in input.fields() {
+        spec.check(source).map_err(|error| error.at(path))?;
+    }
+    Ok(())
+}
+
+/// Creates an expression for every field of a group.
+pub fn create_fields<T: FieldSet<String>>(
+    input: T,
+    engine: &mut Engine,
+) -> Result<(T::With<ExprField>, ChangeSet), FieldError> {
+    check_fields(&input)?;
+    let mut changes = ChangeSet::default();
+    let created = input.map(&mut |spec, source| {
+        let (field, created) = ExprField::create(spec, source, engine).expect("checked");
+        changes.merge(created);
+        field
+    });
+    Ok((created, changes))
+}
+
+/// Replaces a group's sources. When the old and new group have the same
+/// fields, each expression is updated in place and keeps its id; otherwise
+/// the old expressions are deleted and new ones created.
+pub fn replace_fields<S, I>(
+    stored: &mut S,
+    input: I,
+    engine: &mut Engine,
+) -> Result<ChangeSet, FieldError>
+where
+    S: FieldSet<ExprField>,
+    I: FieldSet<String, With<ExprField> = S>,
+{
+    check_fields(&input)?;
+
+    let old: Vec<_> = stored
+        .fields()
+        .into_iter()
+        .map(|(path, _, field)| (path, *field))
+        .collect();
+    let same_fields = {
+        let new = input.fields();
+        old.len() == new.len() && old.iter().zip(&new).all(|(old, new)| old.0 == new.0)
+    };
+
+    if !same_fields {
+        let mut changes = delete_fields(stored, engine);
+        let (created, created_changes) = create_fields(input, engine)?;
+        changes.merge(created_changes);
+        *stored = created;
+        return Ok(changes);
+    }
+
+    let mut changes = ChangeSet::default();
+    let mut old = old.into_iter().map(|(_, field)| field);
+    *stored = input.map(&mut |spec, source| {
+        let field = old.next().expect("same fields");
+        changes.merge(field.set(spec, source, engine).expect("checked"));
+        field
+    });
+    Ok(changes)
+}
+
+pub fn delete_fields<T: FieldSet<ExprField>>(stored: &T, engine: &mut Engine) -> ChangeSet {
+    let mut changes = ChangeSet::default();
+    for (_, _, field) in stored.fields() {
+        changes.merge(field.delete(engine));
+    }
+    changes
+}
+
+pub fn field_ids<T: FieldSet<ExprField>>(stored: &T) -> Vec<ExpressionId> {
+    stored
+        .fields()
+        .into_iter()
+        .map(|(_, _, field)| field.expression_id())
+        .collect()
+}
+
+/// The group as clients see it, in project units.
+pub fn field_infos<T: FieldSet<ExprField> + Clone>(
+    stored: &T,
+    engine: &Engine,
+) -> T::With<ExprInfo> {
+    stored
+        .clone()
+        .map(&mut |spec, field| field.info(spec, engine))
+}
+
+/// The group's values with the field rules applied, converted to SI by
+/// `si_factor`.
+pub fn field_values<T: FieldSet<ExprField> + Clone>(
+    stored: &T,
+    engine: &Engine,
+    si_factor: impl Fn(Quantity) -> Real,
+) -> T::With<ExpressionValue> {
+    stored
+        .clone()
+        .map(&mut |spec, field| field.value(spec, engine).scaled(si_factor(spec.quantity)))
 }
 
 #[cfg(test)]

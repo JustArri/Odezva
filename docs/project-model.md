@@ -45,15 +45,32 @@ coefficients or a time step belong to a solver, not to the project.
 
 Implemented in `odezva-core` and `odezva-app`:
 
-- Project: name, frequency range, revision, dirty flag; saved files are
-  versioned and migrated on load.
+- Project: name, units (default mm, GHz, ns), frequency range as constant
+  expressions, revision, dirty flag; saved files are versioned and migrated
+  on load.
 - Parameters: the expression `Engine`, with per-expression status and
   variable dependencies.
-- Expression fields (`ExprField`) with allowed variables, used by layer
-  bounds.
-- Geometry: 1D layers with constant expression bounds.
-- Model: evaluated layer bounds and issues with target, field and code.
-- API: projects, parameters, layers, model, saved projects, events.
+- Expression fields (`ExprField`) with allowed variables and value ranges,
+  used by every section through the `FieldSet` trait.
+- Materials: built-in Vacuum and PEC, normal materials with varying bulk
+  properties and constant dispersion terms.
+- Domain: 1D, background material, padding and boundaries per face.
+- Objects: 1D intervals with a material, replacing layers.
+- Signals: built-in Gaussian, modulated Gaussian, waveform expressions of
+  `$t`.
+- Excitations: 1D plane waves and ports.
+- Outputs: field probes, field monitors and S-parameters.
+- Simulation setups (time and frequency domain) and solver capabilities.
+- Every collection (materials, objects, signals, excitations, outputs, setups) uses one
+  `Collection<Id, T>` for stable ids, unique names and id order.
+- Model: SI values of the frequency range, the domain with its extent, the
+  used materials, the objects, the used signals with their bands, the
+  excitations and the outputs, and issues with target, field and code.
+- API: projects, units, frequency range, parameters, materials, domain,
+  objects, signals, excitations, outputs,
+  model, saved
+  projects, events. `generate-api <dir>` writes `openapi.json` for the
+  frontend's orval client, as in aaw.
 
 This document generalizes layers into objects with materials and adds the
 missing sections.
@@ -82,15 +99,20 @@ people, agents and error messages.
 
 ## Expression fields
 
-All numeric inputs are expression fields. One shared type implements the
-pattern layers use today:
+All numeric inputs are expression fields (`ExprField`). Each section
+describes its fields once, as a type generic over the field (`Shape<F>`,
+`MaterialKind<F>`), and the `FieldSet` trait handles them for every section:
 
 - The owning entity holds the field's `ExpressionId`; the Engine holds the
   source.
 - Creating, updating and deleting the entity creates, updates and deletes its
   expressions, so nothing leaks.
 - Each field has a **quantity** (length, frequency, time, dimensionless,
-  conductivity, …) and a set of **allowed variables**.
+  conductivity, …), a set of **allowed variables** and a **value range**
+  that the model checks.
+- The same type serves requests (`String` sources), saved projects
+  (`ExprField`), clients (`ExprInfo`) and the model (`ExpressionValue` in
+  SI).
 - The API takes a field as a source string and returns
   `{ "expression": "2*w", "value": ExpressionValue }`.
 
@@ -175,11 +197,21 @@ DispersionTerm
 - Property expressions may use `$t` and `$x/$y/$z`: this is how time- and
   space-varying materials are defined. Dispersion terms must be constant (see
   "Constant fields").
-- Every project starts with two built-in materials: **Vacuum** (the default
-  background) and **PEC**. They can be renamed and recoloured but not
-  deleted or changed in kind.
-- Deleting a material that an object or the domain uses is rejected; the
-  error lists the users.
+- Every project starts with two built-in materials: **Vacuum** (id 0, the
+  default background) and **PEC** (id 1). They can be renamed and recoloured
+  but not deleted or otherwise changed.
+- Value ranges, checked by the model on constant values: `epsilon_r` and
+  `mu_r` positive, `sigma` and `sigma_m` not negative; relaxation times and
+  resonance and plasma frequencies positive, damping and collision
+  frequencies not negative. Dispersion frequencies are ordinary frequencies
+  (Hz in SI), not angular ones.
+- The model includes, and checks, only the materials something uses, so a
+  half-finished material in the library does not block a run.
+- A material patch with a new `kind` that has the same fields updates the
+  expressions in place; a kind with other fields (another dispersion term,
+  PEC) replaces them.
+- Deleting a material that an object or the domain uses is rejected (409)
+  and the error lists the users. The domain joins this check in step 4.
 - Later kinds fit the same enum: anisotropic (tensor properties), lossy metal
   (surface impedance), nonlinear, tabulated dispersion data.
 
@@ -205,6 +237,22 @@ Boundary: Electric | Magnetic | Open | Periodic | Symmetry
 - The dimension is fixed at creation because changing it would invalidate the
   geometry.
 
+Implemented so far:
+
+- Only `Dimension::One` exists; `Two` and `Three` arrive with 2D/3D shapes,
+  together with their extra faces. Per-face values are `Faces<T>` with
+  `z_min` and `z_max`.
+- Boundaries are `electric`, `magnetic`, `open` and `periodic`. `Symmetry`
+  comes with 2D/3D: in 1D a symmetry plane is the same as an electric or
+  magnetic wall.
+- New projects get the Vacuum background, zero padding and open boundaries.
+- Padding is constant and not negative. The model computes the domain's
+  `extent` (in metres) when every object and padding value is known.
+- Model issues: `empty_domain` when there are no objects, and
+  `boundary_mismatch` when only one of two opposite faces is periodic.
+- The background material counts as used: it is in the model's materials,
+  and deleting it is rejected.
+
 ## Objects
 
 ```
@@ -219,8 +267,10 @@ Shape
 - A shape must match the domain dimension; a mismatch is a model issue.
 - Overlapping objects are a model issue, as today. Boolean shapes will be the
   way to combine objects in 2D/3D.
-- Today's layers become `Interval` objects with a material. The API renames
-  `layers` to `objects`.
+- Layers became `Interval` objects with a material; the API's `layers` are
+  now `objects`.
+- An object must refer to an existing material; unknown materials are
+  rejected (400) and checked again on load.
 
 ## Signals
 
@@ -240,6 +290,21 @@ SignalKind
 - Frequency-domain solvers use only the band (frequency range or the
   Gaussian's band). Time-domain solvers use the waveform.
 
+Implemented:
+
+- The built-in signal is a `gaussian` named "Gaussian" (id 0). Its band is
+  the project frequency range. It can be renamed, but not deleted or changed
+  in kind.
+- `modulated_gaussian { center, bandwidth }`: constant, positive
+  frequencies; the band is `center ± bandwidth / 2`, so the model reports a
+  bandwidth over twice the centre as `out_of_range`.
+- `expression { waveform, duration }`: the waveform may use `$t` only; the
+  duration is a constant, positive time. Its band is not analysed (`None`).
+- Signals are unit-free; excitations scale them.
+- The model includes and checks only the signals excitations use, with their
+  band in Hz.
+- Deleting a signal an excitation uses is rejected (409) and lists the users.
+
 ## Excitations
 
 ```
@@ -256,6 +321,17 @@ ExcitationKind
   plane-wave (TEM) mode. Ports define S-parameters: every project with ports
   can request them.
 - Later: discrete (lumped) ports, current sources, field imports.
+
+Implemented:
+
+- `plane_wave { direction: plus_z | minus_z, polarization: x | y,
+  amplitude }`; the amplitude is the peak electric field in V/m.
+- `port { face: z_min | z_max, reference_impedance }`, in Ω (positive). The
+  1D port has the single TEM mode, so there is no mode list yet.
+- An excitation without `signal` uses the built-in Gaussian; an unknown
+  signal is rejected (400) and checked again on load.
+- Model issues: a port on a face whose boundary is not `open`
+  (`boundary_mismatch`) and two ports on one face (`port_conflict`).
 
 ## Outputs
 
@@ -276,6 +352,21 @@ OutputKind
   times.
 - Later: far field, energy, voltage and current integrals.
 
+Implemented:
+
+- `field_probe { field: e | h, component: x | y | z, position }`; the
+  position is z in 1D, a constant length. A `z` component in 1D is a
+  `dimension_mismatch` issue (1D fields are transverse), and a position
+  outside the domain extent is `outside_domain`.
+- `field_monitor { field: e | h | power_flow | current_density, at }` with
+  `at` either `frequency { frequency }` or `times { start, end, step }`;
+  all constant. A monitor ending before it starts is `invalid_interval`.
+- `s_parameters { ports }`: a list of excitation ids, or absent for every
+  port. Listed excitations must exist (400) and cannot be deleted while
+  listed (409). In the model, `ports` is always the resolved list; a listed
+  excitation that is not a port, or no ports at all, is
+  `invalid_reference`.
+
 ## Simulation setups
 
 ```
@@ -295,6 +386,20 @@ SolverSetup
 - A project can hold several setups, for example a coarse and a fine
   time-domain run, or time and frequency domain for comparison.
 
+Implemented:
+
+- `{ name, setup }` with `setup` tagged by `solver`:
+  `time_domain { mesh, stop, excitations }` and
+  `frequency_domain { mesh, points, excitations }`.
+- `mesh { cells_per_wavelength, min_cell_size }`; `stop` is
+  `energy_decay { level_db }` (negative) or `duration { time }`; `points` is
+  a whole number of at least 1, spread over the project frequency range.
+  All fields are constant expressions.
+- `excitations` lists the excitations a run uses, or is absent for all of
+  them. Listed excitations must exist (400) and cannot be deleted while
+  listed (409). In the model the list is always resolved; an empty one is
+  `invalid_reference`.
+
 ## Capabilities
 
 Each solver kind declares what it supports:
@@ -308,6 +413,16 @@ Capabilities {
 
 The model check runs the general checks once, then checks each setup against
 its solver's capabilities.
+
+Implemented: `GET /api/solvers` lists every solver kind with its
+capabilities (`dimensions`, `time_varying_materials`,
+`space_varying_materials`, `dispersion`, `boundaries`, `excitations`,
+`signals`, `outputs`). The frequency-domain solver rejects time-varying
+materials, expression signals and time-sampled monitors. Each setup gets a
+`setup_issues` entry with its own field issues and `unsupported` issues
+targeting the material, signal, output or domain the solver cannot handle;
+only the excitations the setup selects are checked. A setup can run when
+the model has no `issues` and its entry is empty.
 
 ## Model
 
@@ -362,12 +477,13 @@ A project file is the serialized `ProjectDefinition`, versioned with the
   ownership, references between sections) and rejected with an error if it is
   broken, never loaded half-broken.
 
-Version 1 is the first versioned format. Files saved before it have no
-`version` field and are rejected; the only such files are empty stubs.
+Until the first release, every stored format stays at version 1 and changes
+in place, without migrations; files saved by an older development build may
+fail to load. Migrations start with the first change after the release.
 
 ## API
 
-Each section follows the pattern parameters and layers use today:
+Each section follows the pattern parameters, materials and objects use:
 
 | Resource | Methods |
 |---|---|
