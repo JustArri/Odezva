@@ -25,7 +25,7 @@ coefficients or a time step belong to a solver, not to the project.
    way.
 3. **Solver settings live in simulation setups.** A project holds any number
    of setups, each for one solver kind. A solver job is a snapshot of the
-   project plus one setup, and runs on a worker (see "Jobs").
+   project plus one setup, and runs on a worker (see "Jobs, workers and results").
 4. **Solvers declare capabilities.** The model check reports what a chosen
    setup cannot handle ("the frequency-domain solver does not support
    time-varying ε"). The project itself never forbids a feature because some
@@ -331,7 +331,10 @@ Implemented:
 - An excitation without `signal` uses the built-in Gaussian; an unknown
   signal is rejected (400) and checked again on load.
 - Model issues: a port on a face whose boundary is not `open`
-  (`boundary_mismatch`) and two ports on one face (`port_conflict`).
+  (`boundary_mismatch`), two ports on one face (`port_conflict`), and a
+  plane wave entering through a face that is not `open` (`boundary_mismatch`:
+  a wave cannot come from behind a wall, and periodic domains have no
+  outside).
 
 ## Outputs
 
@@ -378,7 +381,8 @@ SolverSetup
 │       stop: EnergyDecay { level_db } | Duration { time },
 │       excitations: all | list,
 │   }
-├── (later) FrequencyDomain { sweep: points | adaptive, tolerance, … }
+├── FrequencyDomain { mesh, points, excitations: all | list }
+│       (later: adaptive sweep, tolerance, …)
 └── (later) Eigenmode { mode_count, target_frequency, … }
 ```
 
@@ -450,13 +454,262 @@ ModelIssue {
 The GUI renders the model; agents read `issues` to fix a project before
 running it.
 
-## Jobs
+## Jobs, workers and results
 
-A solver job is `{ project: saved project snapshot, setup: SetupId }`. It
-uses the saved form because that is self-contained and validated on load. The
-worker loads the snapshot, builds the model, checks the setup and compiles
-its own `ExpressionRuntime` for the expressions it needs. Workers need
-`odezva-core` only, without the HTTP server.
+Status: implemented (steps 8–10): the core side in `odezva-core/src/jobs`,
+the worker pool and endpoints in `odezva-app/src/jobs.rs` and
+`odezva-app/src/api/jobs.rs`, the 1D time-domain solver in
+`odezva-core/src/solvers/fdtd_1d` (see "1D time-domain solver"). There is no
+frequency-domain solver yet: submitting such a setup answers 501.
+`--test-solver` replaces every solver with the test solver.
+
+### Jobs
+
+A job runs one setup of one project. It is created from the project as it is
+when submitted, and does not change when the project changes afterwards.
+
+```
+JobSpec {                        what a worker needs, nothing else
+    project: ProjectDefinition,  the saved form, version 1
+    setup: SetupId,
+}
+
+Job {
+    id: JobId,                   UUID, unique across projects
+    project: ProjectId, project_name,
+    setup: SetupId, setup_name, solver: SolverKind,
+    fingerprint,                 the project's fingerprint at submission
+    submitted_at,
+    state: JobState,
+}
+
+JobState
+├── Queued
+├── Running   { started_at, progress: Progress }
+├── Finished  { started_at, finished_at }
+├── Failed    { finished_at, error }
+└── Cancelled { finished_at }
+
+Progress {
+    phase: preparing | meshing | solving | post_processing,
+    fraction: Option<f64>,      0..1 when the solver can estimate it
+    excitation: Option<ExcitationId>,
+    message: String,            "t = 1.2 ns, energy −23 dB", …
+}
+```
+
+- `JobSpec` uses the saved form because it is self-contained, versioned and
+  validated on load. It serializes to JSON, so the same spec runs on a local
+  or remote worker.
+- Submitting builds the model from the current definition, not from the last
+  `model/update`; the dirty flag does not matter. It is rejected (409, with
+  the issues in the body) unless `can_run(setup)` holds, so a queued job
+  never fails on a problem the model check could have found.
+- A job keeps its spec, so it can be rerun exactly, and its results stay
+  meaningful after the project changes. A job is `outdated` while the
+  project's `fingerprint` differs from the job's: a stable hash of the saved
+  form (64-bit FNV-1a over its JSON). Unlike the revision, which restarts
+  when a project opens, it can be stored. API responses add `outdated`,
+  `null` when the project is not open.
+
+### Workers
+
+A worker runs a `JobSpec` and reports what happens as a stream of events:
+
+```
+WorkerEvent
+├── Started
+├── Progress(Progress)
+├── Finished(Results)
+└── Failed(error)
+```
+
+The worker side lives in `odezva-core` only, without the HTTP server:
+
+1. Load the snapshot (`ProjectDefinition` with its validation).
+2. Build the model and check `can_run(setup)` again.
+3. Hand the snapshot, its model and the setup to the solver for the
+   setup's kind. The solver compiles an `ExpressionRuntime` for the varying
+   expressions it needs (`SolverInput::runtime`), because the runtime samples
+   them at the solver's own points, known only after meshing:
+
+```
+trait Solver {
+    fn kind(&self) -> SolverKind;
+    fn run(&self, input: &SolverInput, context: &mut RunContext) -> Result<Results<Array>, SolverError>;
+}
+```
+
+`RunContext` reports progress and says whether the job was cancelled; a
+solver calls `context.check()?` at least once per time step or frequency
+point. `run_job(spec, solver, context)` does steps 1–3.
+
+`TestSolver` (`jobs::test_solver`) has no physics: it writes results of the
+right shapes and units (a Gaussian pulse at probes, zeros elsewhere), reports
+progress and can be slowed down, for testing everything around solvers.
+
+The app runs a local worker pool: a FIFO queue, one job at a time by default
+(`--workers`; solvers parallelise internally), on worker threads. Queued and
+running jobs are kept in memory with their progress and saved on every state
+change, not on every progress report. The `queued` event is sent before a
+worker can start the job, so events always arrive in state order. Cancelling a
+queued job removes it; cancelling a running one sets its flag, and the job
+ends as `Cancelled` with no results. Stopping the app fails queued and running
+jobs as interrupted; a crash leaves them for the next start to fail. A remote
+worker later receives the same
+`JobSpec` and sends back the same events; nothing else changes.
+
+### Excitations in a run
+
+Each excitation a setup selects is solved on its own, as CST does by
+default. Results are kept per excitation, so a probe in a run with two ports
+has two time signals. S-parameters need this: column *j* of the S-matrix
+comes from exciting port *j* alone. Solving selected excitations together
+(superposition) can come later as a setup option.
+
+### Results
+
+Results are physical and solver-agnostic: what an output asked for, in SI
+units, whatever produced it.
+
+```
+Results {
+    job: JobId,
+    outputs: Vec<OutputResult>,
+}
+
+OutputResult { output: OutputId, name, data: OutputData }
+
+OutputData
+├── FieldProbe   { per excitation: TimeSignal | Spectrum }
+├── FieldMonitor { per excitation: FieldSnapshot | FieldSeries }
+└── SParameters  { ports: [ExcitationId], reference_impedances, frequencies,
+                   values: [port i][port j][frequency] complex }
+
+TimeSignal    { start, step, values }                 real, sampled evenly
+Spectrum      { frequencies, values }                 complex
+FieldSnapshot { frequency, positions, x, y, z }      complex phasors
+FieldSeries   { times, positions, x, y, z }          real, [times, points]
+```
+
+- A time-domain solver gives probes a `TimeSignal` and frequency monitors a
+  `FieldSnapshot` (a running DFT); a frequency-domain solver gives probes a
+  `Spectrum`.
+- S-parameters are always over the frequencies of the project's frequency
+  range; a time-domain solver gets them from DFTs of the port signals.
+- Positions are the solver's sample points (cell centres in FDTD), in
+  metres. Results never expose the mesh otherwise.
+- The result types are generic over the array: `Results<Array>` holds the
+  data (shape, SI unit, `real` or `complex` values); `Results<ArrayRef>` is
+  the stored index, naming each array's dataset with its shape, unit and
+  dtype. Datasets are named by array, prefixed with the excitation:
+  `e0.values`, or `values` for S-parameters.
+
+### Storage
+
+Jobs and results are kept on disk, next to the projects:
+
+```
+<data dir>/jobs/<job id>/
+├── job.json        Job, with its state
+├── spec.json       JobSpec
+├── results.json    the Results index: every dataset with its shape and file
+└── data/<output id>/<dataset>.npy
+```
+
+- Arrays are NumPy `.npy` files (format 1.0, byte-for-byte what
+  `numpy.save` writes): scripts read them with `numpy.load` and Rust writes
+  them without a NumPy dependency. Complex values are `complex128`.
+- JSON files are written through a temporary file and renamed, so a crash
+  never leaves half a file. Datasets are looked up in the index, never
+  used as paths unchecked.
+- Small arrays could be returned inline, but the format is the same for
+  every size.
+- When the app starts, any job left `Queued` or `Running` becomes `Failed`
+  with "interrupted"; it can be rerun.
+- Results stay until their job is deleted. Closing or deleting a project
+  leaves its jobs.
+
+### API
+
+| Resource | Methods |
+|---|---|
+| `/projects/{id}/setups/{setup_id}/run` | POST: submit a job, 201 with the job, 409 with `{ message, issues }`, or 501 when no solver of the kind is available |
+| `/projects/{id}/jobs` | GET: the project's jobs, newest first; the project need not be open |
+| `/jobs` | GET: every job, newest first |
+| `/jobs/{job_id}` | GET, DELETE (deletes its results; a running job must be cancelled first) |
+| `/jobs/{job_id}/cancel` | POST: a queued job ends at once; a running one is returned running and ends at the solver's next check. 409 once ended |
+| `/jobs/{job_id}/rerun` | POST: a new job from the same spec |
+| `/jobs/{job_id}/results` | GET: the results index with dataset URLs |
+| `/jobs/{job_id}/results/{output_id}/{dataset}` | GET: JSON by default, `.npy` with `Accept: application/x-npy` |
+
+Events: `Job` with the full job whenever its state changes, and
+`JobProgress { job_id, progress }` at most every 250 ms per job (phase
+changes always). Store work runs off the async runtime
+(`spawn_blocking`).
+
+### Decisions
+
+Agreed on 2026-12-14:
+
+1. Each selected excitation is solved on its own; solving them together
+   can come later as a setup option.
+2. Arrays are `.npy` files.
+3. A job is outdated when the project differs from its snapshot, compared
+   by fingerprint. (Agreed as the revision first; revisions restart when a
+   project opens, so they cannot be stored.)
+4. One job runs at a time by default, configurable.
+
+## 1D time-domain solver
+
+`odezva-core/src/solvers/fdtd_1d`, the `time_domain` solver kind. FDTD on a
+non-uniform Yee grid along z.
+
+- **Fields:** an x-polarized run has Eₓ and Hᵧ, a y-polarized one Eᵧ and Hₓ.
+  E sits on nodes at whole time steps, H on cells half a step later.
+- **Mesh:** breakpoints at the extent's ends and the object edges, so
+  material interfaces fall on nodes; breakpoints closer than
+  `min_cell_size` merge. Each segment gets uniform cells no longer than its
+  material's wavelength at the highest frequency (the project's, or a used
+  signal's band end if higher), divided by `cells_per_wavelength`. Nodes on
+  an interface average ε and σ of the cells beside them.
+- **Time step:** 0.95 of the stability limit, from the largest Gershgorin
+  row sum of the update operator; on a uniform grid that is the Courant
+  limit h/c, and on a non-uniform one each region runs near its own limit.
+- **Boundaries:** `open` adds 20 cells of graded (cubic) matched PML,
+  backed by an electric wall; `electric` holds E = 0 at the face; `magnetic`
+  holds H = 0 there; `periodic` wraps the grid around.
+- **Materials:** constant ε_r, μ_r, σ, σ_m, and PEC (E = 0 on its nodes).
+  Varying properties and dispersion come in step 11: until then such a job
+  fails with "… are not supported yet".
+- **Sources:** each excitation is solved on its own. Plane waves and ports
+  enter through a total-field/scattered-field plane at their face; behind
+  it is the PML. A port launches an x-polarized wave of 1 √(W/m²) at the
+  signal's peak (E = √η·s(t)).
+- **Signals:** a Gaussian signal is `exp(-((t−t₀)/τ)²) cos(2πf_c(t−t₀))`
+  whose spectrum falls to −20 dB (amplitude) at the band edges and which
+  starts at −120 dB; the built-in one covers the frequency range, a
+  modulated one `center ± bandwidth/2`. Expression signals are evaluated
+  with `$t` in project time units, zero after `duration`.
+- **Outputs:** probes record every step (H probes start at dt/2).
+  Frequency monitors run a DFT of the fields and of the signal and divide:
+  the phasor is the steady-state field for the signal replaced by
+  `cos(2πft)`, amplitude kept, with x(t) = Re(X e^{jωt}). Power flow is
+  ½ E × H* (z component), current density σE. Time monitors take a
+  snapshot at the first step at or after each sample time, with H half a
+  step later. Monitors cover the extent's nodes; H is interpolated to them.
+  S-parameters come in step 12 and produce no result yet.
+- **Stop:** `duration` runs to that time. `energy_decay` checks the
+  energy in the extent every 16 steps and stops once the signal has ended
+  and the energy is `level_db` below its peak; it gives up (with a warning
+  in the log) at 100 × (signal + one transit of the domain), and no run
+  exceeds 20 million steps.
+- **Validation** (tests): a pulse crosses vacuum unchanged in both
+  directions and polarizations; the PML reflects less than 10⁻⁴; electric
+  and magnetic walls give standing waves with reflection −1 and +1; slabs
+  (lossless, lossy, magnetic, and with both conductivities) match the
+  analytic Fabry–Pérot field within 1 % at 3, 5 and 8 GHz; power flow and
+  port power match their definitions.
 
 ## Saved files
 
@@ -517,6 +770,26 @@ Each section follows the pattern parameters, materials and objects use:
 7. Simulation setups and capability checks.
 
 Each step comes with core tests, API endpoints, events and the model check.
+
+Running projects:
+
+8. (Done.) Jobs, results and storage in `odezva-core`: `JobSpec`, `Job`, `Results`,
+   `.npy` writing, the `Solver` trait, and a test solver that writes
+   synthetic results (a Gaussian at every probe, zero fields elsewhere).
+9. (Done.) Local worker pool in the app: submit, cancel, rerun, delete, job events,
+   result endpoints, and recovery after a restart. Tested end to end with
+   the test solver.
+10. (Done.) 1D FDTD: meshing from `cells_per_wavelength` and `min_cell_size`,
+    constant materials, electric, magnetic, open (PML) and periodic
+    boundaries, plane-wave and port excitations, probes, monitors and both
+    stop criteria. Checked against the analytic reflection and transmission
+    of a slab.
+11. FDTD with varying materials: `$t` and `$z` through the
+    `ExpressionRuntime`, and Debye, Lorentz and Drude dispersion.
+12. S-parameters from port runs, and spectra of probe signals.
+
+Later: remote workers (an `odezva-worker` binary reading a `JobSpec`), a
+frequency-domain solver, 2D and 3D.
 
 ## Decisions
 

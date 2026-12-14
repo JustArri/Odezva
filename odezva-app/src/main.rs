@@ -1,15 +1,21 @@
 use clap::{ArgAction, Parser};
-use odezva_app::{api, app_state::AppState};
+use odezva_app::{
+    api,
+    app_state::{AppState, JobsConfig},
+};
 use odezva_core::{
     data::{
+        capability::SolverKind,
         domain::Dimension,
         material::MaterialId,
         object::{ObjectInput, Shape},
         project::Project,
         units::{Interval, Units},
     },
-    project_files,
+    jobs::{solver::Solver, store::JobStore, test_solver::TestSolver},
+    project_files, solvers,
 };
+use std::{sync::Arc, time::Duration};
 use tokio_util::sync::CancellationToken;
 use tower_http::compression::CompressionLayer;
 use tracing::{error, info};
@@ -30,6 +36,21 @@ struct Args {
     /// Address to serve the API on.
     #[arg(long, default_value = "0.0.0.0:8080")]
     bind: String,
+
+    /// Jobs running at once.
+    #[arg(long, default_value_t = 1)]
+    workers: usize,
+
+    /// Run jobs of every solver kind with the test solver instead of the
+    /// real ones; it has no physics and writes placeholder results. For
+    /// development only.
+    #[arg(long)]
+    test_solver: bool,
+
+    /// Milliseconds the test solver sleeps per step (10 steps per
+    /// excitation), to watch progress and cancellation.
+    #[arg(long, default_value_t = 0, requires = "test_solver")]
+    test_solver_step_ms: u64,
 }
 
 #[tokio::main]
@@ -49,8 +70,29 @@ async fn main() {
         info!("Projects directory: {dir:?}");
     }
 
+    let store = JobStore::open_default().expect("failed to open the jobs directory");
+    let solvers: Vec<Arc<dyn Solver>> = if args.test_solver {
+        info!("Running jobs with the test solver: results are placeholders");
+        let delay = Duration::from_millis(args.test_solver_step_ms);
+        SolverKind::ALL
+            .into_iter()
+            .map(|kind| Arc::new(TestSolver::new(kind).with_step_delay(delay)) as Arc<dyn Solver>)
+            .collect()
+    } else {
+        solvers::available()
+    };
+
     let stop = CancellationToken::new();
-    let state = AppState::new(stop.clone());
+    let state = AppState::new(
+        stop.clone(),
+        JobsConfig {
+            store,
+            solvers,
+            workers: args.workers,
+        },
+    )
+    .expect("failed to start the job workers");
+    let jobs = state.jobs.clone();
     open_test_project(&state).await;
 
     let router = api::router()
@@ -75,6 +117,11 @@ async fn main() {
     stop_on_ctrl_c(stop).await;
 
     if let Err(e) = server_handle.await {
+        error!("{e}");
+    }
+
+    info!("stopping jobs...");
+    if let Err(e) = tokio::task::spawn_blocking(move || jobs.stop()).await {
         error!("{e}");
     }
 

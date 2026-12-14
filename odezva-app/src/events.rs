@@ -1,16 +1,19 @@
 use crate::api::projects::ProjectSummary;
-use odezva_core::data::{
-    domain::DomainInfo,
-    excitation::{ExcitationId, ExcitationInfo},
-    field::ExprInfo,
-    material::{MaterialId, MaterialInfo},
-    model::Model,
-    object::{ObjectId, ObjectInfo},
-    output::{OutputId, OutputInfo},
-    project::{ParameterChanges, ProjectId},
-    setup::{SetupId, SetupInfo},
-    signal::{SignalId, SignalInfo},
-    units::{Interval, Units},
+use odezva_core::{
+    data::{
+        domain::DomainInfo,
+        excitation::{ExcitationId, ExcitationInfo},
+        field::ExprInfo,
+        material::{MaterialId, MaterialInfo},
+        model::Model,
+        object::{ObjectId, ObjectInfo},
+        output::{OutputId, OutputInfo},
+        project::{ParameterChanges, ProjectId},
+        setup::{SetupId, SetupInfo},
+        signal::{SignalId, SignalInfo},
+        units::{Interval, Units},
+    },
+    jobs::{Job, JobId, Progress},
 };
 use serde::Serialize;
 use utoipa::ToSchema;
@@ -20,6 +23,16 @@ use utoipa::ToSchema;
 #[serde(tag = "type", content = "data")]
 pub enum Notification {
     ProjectChange(ProjectChange),
+    /// A job was queued or changed state; carries the full job.
+    Job(Job),
+    /// A running job's progress, at most a few times per second per job.
+    JobProgress(JobProgress),
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct JobProgress {
+    pub job_id: JobId,
+    pub progress: Progress,
 }
 
 /// A change of an open project. Changes carry the new data, so clients need

@@ -18,6 +18,7 @@ use utoipa_scalar::{Scalar, Servable};
 
 mod domain;
 mod excitations;
+mod jobs;
 mod materials;
 mod model;
 mod objects;
@@ -68,8 +69,10 @@ pub fn api_router() -> OpenApiRouter<AppState> {
                 .merge(excitations::router())
                 .merge(outputs::router())
                 .merge(setups::router())
-                .merge(model::router()),
-        );
+                .merge(model::router())
+                .merge(jobs::project_router()),
+        )
+        .nest("/jobs", jobs::router());
 
     OpenApiRouter::new().nest("/api", api)
 }
@@ -202,6 +205,14 @@ mod tests {
             "/api/projects/{project_id}/outputs/{output_id}",
             "/api/projects/{project_id}/setups/{setup_id}",
             "/api/solvers",
+            "/api/projects/{project_id}/setups/{setup_id}/run",
+            "/api/projects/{project_id}/jobs",
+            "/api/jobs",
+            "/api/jobs/{job_id}",
+            "/api/jobs/{job_id}/cancel",
+            "/api/jobs/{job_id}/rerun",
+            "/api/jobs/{job_id}/results",
+            "/api/jobs/{job_id}/results/{output_id}/{dataset}",
             "/api/projects/{project_id}/model/update",
             "/api/saved-projects/{project_id}/open",
         ] {
@@ -222,6 +233,8 @@ mod tests {
             "SetupInfo",
             "SolverInfo",
             "Model",
+            "JobView",
+            "RunRejected",
         ] {
             assert!(schemas[schema].is_object(), "missing schema {schema}");
         }

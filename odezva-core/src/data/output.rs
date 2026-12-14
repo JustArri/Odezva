@@ -58,6 +58,18 @@ pub enum MonitorField {
     CurrentDensity,
 }
 
+impl MonitorField {
+    /// The SI unit of the recorded quantity.
+    pub fn unit(self) -> &'static str {
+        match self {
+            MonitorField::E => "V/m",
+            MonitorField::H => "A/m",
+            MonitorField::PowerFlow => "W/m^2",
+            MonitorField::CurrentDensity => "A/m^2",
+        }
+    }
+}
+
 /// When a monitor records.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

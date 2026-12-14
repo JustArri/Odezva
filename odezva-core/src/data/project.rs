@@ -369,6 +369,21 @@ impl Project {
         )
     }
 
+    /// A hash of the saved form: equal fingerprints mean equal projects.
+    /// Stable across runs and builds (64-bit FNV-1a over the JSON), so it can
+    /// be stored, unlike the revision, which restarts when a project opens.
+    pub fn fingerprint(&self) -> String {
+        let json = serde_json::to_vec(self).expect("a project always serializes");
+        let hash = json.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, &byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        });
+        format!("{hash:016x}")
+    }
+
+    pub(crate) fn definition(&self) -> &ProjectDefinition {
+        &self.definition
+    }
+
     pub fn expressions(&self) -> &Engine {
         &self.definition.expressions
     }

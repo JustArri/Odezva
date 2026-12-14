@@ -12,7 +12,7 @@ use crate::{
     data::{
         capability::Capabilities,
         domain::{Boundary, Dimension, Face, Faces},
-        excitation::{ExcitationId, ExcitationKind, Excitations},
+        excitation::{Direction, ExcitationId, ExcitationKind, Excitations},
         field::{FieldSet, FieldSpec, Quantity, field_values},
         material::{MaterialId, MaterialKind},
         object::{ObjectId, Shape},
@@ -481,6 +481,28 @@ fn build_excitations(
         let kind = field_values(excitation.kind(), engine, si);
         check_fields(target, "", &kind, issues);
 
+        if let ExcitationKind::PlaneWave { direction, .. } = kind {
+            // A plane wave comes from outside the domain, through the face
+            // it travels away from.
+            let face = match direction {
+                Direction::PlusZ => Face::ZMin,
+                Direction::MinusZ => Face::ZMax,
+            };
+            let boundary = *boundaries.get(face);
+            if boundary != Boundary::Open {
+                issues.push(ModelIssue {
+                    target,
+                    field: Some("direction".into()),
+                    code: IssueCode::BoundaryMismatch,
+                    message: format!(
+                        "plane wave '{}' enters through {}, which must be open, not {}",
+                        excitation.name(),
+                        face.name(),
+                        boundary.name()
+                    ),
+                });
+            }
+        }
         if let ExcitationKind::Port { face, .. } = kind {
             let boundary = *boundaries.get(face);
             if boundary != Boundary::Open {
