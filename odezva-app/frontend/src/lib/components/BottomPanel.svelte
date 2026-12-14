@@ -1,11 +1,19 @@
 <script lang="ts">
+    import Icon from '@iconify/svelte';
+    import alert from '@iconify-icons/lucide/circle-alert';
     import { allJobs } from '$lib/state/jobs.svelte';
+    import { ui } from '$lib/state/ui.svelte';
+    import type { ProjectStore } from '$lib/state/project.svelte';
+    import { describeTarget, sectionOf } from '$lib/issues';
     import JobState from './JobState.svelte';
 
-    let { projectId }: { projectId: string } = $props();
+    let { store }: { store: ProjectStore } = $props();
 
-    let tab = $state<'issues' | 'jobs'>('jobs');
+    const projectId = $derived(store.id);
     const jobs = $derived(allJobs().filter((job) => job.project === projectId));
+    const issues = $derived(store.issues);
+    const setupName = (id: number) =>
+        store.details?.setups.find((setup) => setup.id === id)?.name ?? `setup ${id}`;
     const active = $derived(
         jobs.filter((job) => job.state.type === 'queued' || job.state.type === 'running').length
     );
@@ -13,26 +21,60 @@
 
 <section class="border-line bg-panel flex h-44 shrink-0 flex-col border-t">
     <div class="border-line flex h-8 shrink-0 items-stretch border-b text-xs" role="tablist">
-        {#each [['issues', 'Issues'], ['jobs', `Jobs${active ? ` (${active} active)` : ''}`]] as [id, label] (id)}
+        {#each [['issues', `Issues${issues.length ? ` (${issues.length})` : ''}`], ['jobs', `Jobs${active ? ` (${active} active)` : ''}`]] as [id, label] (id)}
             <button
                 type="button"
                 role="tab"
-                aria-selected={tab === id}
+                aria-selected={ui.bottomTab === id}
                 class={[
                     'px-3',
-                    tab === id
+                    ui.bottomTab === id
                         ? 'text-fg shadow-[inset_0_-2px_0_var(--c-accent)]'
                         : 'text-muted hover:text-fg'
                 ]}
-                onclick={() => (tab = id as typeof tab)}>
+                onclick={() => (ui.bottomTab = id as typeof ui.bottomTab)}>
                 {label}
             </button>
         {/each}
     </div>
 
     <div class="min-h-0 flex-1 overflow-auto px-3 py-2">
-        {#if tab === 'issues'}
-            <p class="text-muted">Model issues will show here.</p>
+        {#if ui.bottomTab === 'issues'}
+            {#if store.model == null}
+                <p class="text-muted">Update the model to check the project.</p>
+            {:else if issues.length === 0}
+                <p class="text-muted">
+                    No issues{store.dirty ? ' in the last model; it misses the latest edits' : ''}.
+                </p>
+            {:else}
+                {#if store.dirty}
+                    <p class="text-warn mb-1 text-xs">
+                        These are the last model's issues; it misses the latest edits.
+                    </p>
+                {/if}
+                <ul>
+                    {#each issues as issue, index (index)}
+                        <li>
+                            <a
+                                href="/projects/{projectId}/{sectionOf(issue.target)}"
+                                class="hover:bg-hover flex items-baseline gap-2 rounded px-1 py-0.5">
+                                <Icon
+                                    icon={alert}
+                                    class="text-danger size-3.5 shrink-0 self-center" />
+                                <span class="text-muted shrink-0 text-xs">
+                                    {issue.setup != null
+                                        ? `${setupName(issue.setup)}: `
+                                        : ''}{describeTarget(
+                                        issue.target,
+                                        store.details
+                                    )}{issue.field ? ` · ${issue.field}` : ''}
+                                </span>
+                                <span>{issue.message}</span>
+                            </a>
+                        </li>
+                    {/each}
+                </ul>
+            {/if}
         {:else if jobs.length === 0}
             <p class="text-muted">No jobs for this project yet.</p>
         {:else}

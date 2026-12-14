@@ -39,6 +39,7 @@ pub fn saved_router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(list_saved_projects))
         .routes(routes!(open_saved_project))
+        .routes(routes!(delete_saved_project))
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -248,7 +249,7 @@ async fn save_project(
     put,
     path = "/{project_id}/name",
     params(ProjectPath),
-    request_body = String,
+    request_body(content = String, content_type = "application/json", description = "The new name, as a JSON string"),
     responses(
         (status = NO_CONTENT, description = "Name set"),
         (status = BAD_REQUEST, body = String, description = "Empty name"),
@@ -399,6 +400,38 @@ async fn open_saved_project(
         .await
         .map_err(|error| (StatusCode::BAD_REQUEST, error.to_string()))?;
     Ok(Json(open(&state, project_id, project).await?))
+}
+
+#[utoipa::path(
+    delete,
+    path = "/{project_id}",
+    params(ProjectPath),
+    description = "Deletes a saved project's file. An open project must be closed first.",
+    responses(
+        (status = NO_CONTENT, description = "Saved project deleted"),
+        (status = NOT_FOUND, body = String, description = "No saved project with this id"),
+        (status = CONFLICT, body = String, description = "Project is open"),
+        (status = INTERNAL_SERVER_ERROR, body = String, description = "File could not be deleted"),
+    ),
+)]
+async fn delete_saved_project(
+    State(state): State<AppState>,
+    Path(ProjectPath { project_id }): Path<ProjectPath>,
+) -> ApiResult<StatusCode> {
+    if state.projects.get(project_id).await.is_some() {
+        return Err((
+            StatusCode::CONFLICT,
+            format!("project {project_id} is open; close it first"),
+        ));
+    }
+    match project_files::delete(project_id).await {
+        Ok(true) => Ok(StatusCode::NO_CONTENT),
+        Ok(false) => Err((
+            StatusCode::NOT_FOUND,
+            format!("no saved project {project_id}"),
+        )),
+        Err(error) => Err((StatusCode::INTERNAL_SERVER_ERROR, error.to_string())),
+    }
 }
 
 async fn open(state: &AppState, id: ProjectId, project: Project) -> ApiResult<ProjectSummary> {

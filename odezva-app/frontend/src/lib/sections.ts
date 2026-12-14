@@ -1,4 +1,5 @@
 import type { IconifyIcon } from '@iconify/svelte';
+import settings from '@iconify-icons/lucide/settings';
 import variable from '@iconify-icons/lucide/variable';
 import palette from '@iconify-icons/lucide/palette';
 import ruler from '@iconify-icons/lucide/ruler-dimension-line';
@@ -12,6 +13,7 @@ import chart from '@iconify-icons/lucide/chart-line';
 
 /** The editors of a project, in navigation order. */
 export const sections = [
+    { id: 'project', label: 'Project', icon: settings },
     { id: 'parameters', label: 'Parameters', icon: variable },
     { id: 'materials', label: 'Materials', icon: palette },
     { id: 'domain', label: 'Domain', icon: ruler },

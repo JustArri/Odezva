@@ -136,8 +136,11 @@ impl Units {
     }
 }
 
+// `$serde` is a `tt`: a `literal` fragment reaches derives wrapped in an
+// invisible group, which utoipa does not read as a rename, so the OpenAPI
+// schema showed the variant names instead of the symbols.
 macro_rules! unit_enum {
-    ($(#[$meta:meta])* $name:ident { $($variant:ident = ($serde:literal, $symbol:literal, $factor:expr)),+ $(,)? }) => {
+    ($(#[$meta:meta])* $name:ident { $($variant:ident = ($serde:tt, $symbol:literal, $factor:expr)),+ $(,)? }) => {
         $(#[$meta])*
         #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

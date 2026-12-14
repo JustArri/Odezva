@@ -191,6 +191,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn openapi_names_units_as_they_are_serialized() {
+        let openapi = serde_json::to_value(api_router().into_openapi()).unwrap();
+        let schemas = &openapi["components"]["schemas"];
+        assert_eq!(
+            schemas["LengthUnit"]["enum"],
+            serde_json::json!(["m", "cm", "mm", "um", "nm"])
+        );
+        assert_eq!(
+            schemas["TimeUnit"]["enum"],
+            serde_json::json!(["s", "ms", "us", "ns", "ps", "fs"])
+        );
+    }
+
+    #[test]
     fn openapi_describes_every_route_and_the_notification_schema() {
         let openapi = serde_json::to_value(api_router().into_openapi()).unwrap();
         let paths = openapi["paths"].as_object().unwrap();

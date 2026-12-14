@@ -1,6 +1,6 @@
 # Odezva GUI
 
-Status: accepted (2026-12-14); step 1 done.
+Status: accepted (2026-12-14); steps 1 and 2 done.
 
 The GUI is one more client of the HTTP API that agents and scripts use. It
 adds no endpoints of its own: anything the GUI can do, a script can do the
@@ -134,12 +134,32 @@ Development: run the app (`cargo run -p odezva-app`, port 8080) and
   `.dark` class; the theme (auto, light, dark) is kept in local storage.
 - The OpenAPI document is titled *Odezva API* and carries the app version.
 
+### Decisions in step 2
+
+- **Project section:** a *Project* entry heads the navigation, for units
+  and the frequency range; issues about the frequency range link there.
+- **Project store** (`state/project.svelte.ts`): the project's details and
+  last model, patched from events. A `Parameters` change refetches the
+  project, since the fields that use the parameters were re-evaluated and
+  the event does not carry them.
+- **Saved projects** can be deleted: `DELETE /api/saved-projects/{id}`
+  removes the file, and answers 409 while the project is open.
+- **Close** asks whether to save first; the API cannot tell whether a
+  project has unsaved edits, so the GUI always asks.
+- **Update model** switches the bottom panel to *Issues*. Issues of an
+  outdated model stay, marked as such.
+- Generated response types include error statuses; `ok()` narrows them to
+  the success variants, which `apiFetch` guarantees.
+- Fixed in the API spec: unit enums now list their wire names (`mm`,
+  `GHz`, …) rather than the Rust variant names, and the rename body is a
+  JSON string.
+
 ## Steps
 
 1. (Done.) **Scaffold:** SvelteKit, Tailwind, orval from `generate-api`, embedded
    serving with fallback, dev proxy to the app, `check`/`lint`, the event
    stream and the app shell (tabs, navigation, bottom panel).
-2. **Projects:** start page, create, open, save, close, rename, units,
+2. (Done.) **Projects:** start page, create, open, save, close, rename, units,
    frequency range, dirty state and Update model, issues panel.
 3. **Expression input and parameters.**
 4. **Materials** (with dispersion terms), **domain** (extent, padding,

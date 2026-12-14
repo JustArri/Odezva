@@ -61,3 +61,13 @@ export async function apiFetch<T>(url: string, options?: RequestInit): Promise<T
 export function errorMessage(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
 }
+
+type Success = { status: 200 | 201 | 202 | 204 };
+
+/**
+ * Narrows a generated response to its success variants: `apiFetch` has
+ * thrown for every other status already.
+ */
+export function ok<R extends { status: number }>(response: R): Extract<R, Success> {
+    return response as Extract<R, Success>;
+}

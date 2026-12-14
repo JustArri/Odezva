@@ -5,6 +5,10 @@
     import '$lib/state/jobs.svelte';
     import '$lib/state/theme.svelte';
     import TopBar from '$lib/components/TopBar.svelte';
+    import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
+    import { pendingDialog } from '$lib/state/dialog.svelte';
+    import '$lib/state/saved.svelte';
+    import '$lib/state/project.svelte';
 
     let { children } = $props();
 
@@ -21,3 +25,8 @@
         {@render children()}
     </main>
 </div>
+
+{#if pendingDialog()}
+    {@const request = pendingDialog()!}
+    <ConfirmDialog {...request} />
+{/if}

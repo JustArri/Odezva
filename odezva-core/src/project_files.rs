@@ -81,6 +81,16 @@ pub async fn save(id: ProjectId, project: &Project) -> Result<(), ProjectFileErr
     Ok(())
 }
 
+/// Deletes a saved project's file. Answers `false` when there is none.
+pub async fn delete(id: ProjectId) -> io::Result<bool> {
+    let path = projects_dir().await?.join(format!("{id}.json"));
+    match fs::remove_file(path).await {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 pub async fn projects_dir() -> io::Result<PathBuf> {
     let dirs = ProjectDirs::from("", "", APP_ID).ok_or_else(|| {
         io::Error::new(

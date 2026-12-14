@@ -1,23 +1,27 @@
 <script lang="ts">
     import { page } from '$app/state';
     import { openProject, projectsLoaded } from '$lib/state/projects.svelte';
+    import { projectStore } from '$lib/state/project.svelte';
     import SectionNav from '$lib/components/SectionNav.svelte';
     import BottomPanel from '$lib/components/BottomPanel.svelte';
+    import ProjectBar from '$lib/components/ProjectBar.svelte';
 
     let { children } = $props();
 
     const id = $derived(page.params.id ?? '');
-    const project = $derived(openProject(id));
+    const summary = $derived(openProject(id));
+    const store = $derived(summary ? projectStore(id) : null);
 </script>
 
 <svelte:head>
-    <title>{project ? `${project.name} · Odezva` : 'Odezva'}</title>
+    <title>{summary ? `${summary.name} · Odezva` : 'Odezva'}</title>
 </svelte:head>
 
-{#if project}
+{#if store?.details}
     <div class="flex min-h-0 flex-1">
         <SectionNav projectId={id} />
         <div class="flex min-w-0 flex-1 flex-col">
+            <ProjectBar {store} />
             <div
                 class="border-line bg-inset text-faint flex h-28 shrink-0 items-center justify-center border-b text-xs">
                 Geometry view
@@ -27,8 +31,13 @@
             </div>
         </div>
     </div>
-    <BottomPanel projectId={id} />
-{:else if projectsLoaded()}
+    <BottomPanel {store} />
+{:else if store?.error}
+    <div class="p-8">
+        <h1 class="text-base font-semibold">The project could not be loaded</h1>
+        <p class="text-danger mt-2">{store.error}</p>
+    </div>
+{:else if projectsLoaded() && !summary}
     <div class="p-8">
         <h1 class="text-base font-semibold">This project is not open</h1>
         <p class="text-muted mt-2">
