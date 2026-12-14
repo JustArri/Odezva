@@ -63,6 +63,7 @@ async fn list_layers(
     request_body = Layer,
     responses(
         (status = CREATED, body = LayerInfo, description = "Layer added"),
+        (status = BAD_REQUEST, body = String, description = "A bound uses $t, $x, $y or $z; layer bounds must be constant"),
         (status = NOT_FOUND, body = String, description = "Project is not open"),
     ),
 )]
@@ -73,7 +74,7 @@ async fn add_layer(
 ) -> ApiResult<(StatusCode, Json<LayerInfo>)> {
     let project = get_project(&state, project_id).await?;
     let mut project = project.write().await;
-    let id = project.add_layer(layer);
+    let id = project.add_layer(layer).map_err(project_error)?;
     publish_layers(&state, project_id, &project);
     let info = project.layer(id).expect("added layer exists");
     Ok((StatusCode::CREATED, Json(info)))
@@ -89,6 +90,7 @@ async fn add_layer(
     description = "Replaces all layers. The new layers get ids 0, 1, … in request order.",
     responses(
         (status = OK, body = Vec<LayerInfo>, description = "The new layers"),
+        (status = BAD_REQUEST, body = String, description = "A bound of any layer uses $t, $x, $y or $z; nothing changes"),
         (status = NOT_FOUND, body = String, description = "Project is not open"),
     ),
 )]
@@ -99,7 +101,7 @@ async fn replace_layers(
 ) -> ApiResult<Json<Vec<LayerInfo>>> {
     let project = get_project(&state, project_id).await?;
     let mut project = project.write().await;
-    project.replace_layers(layers);
+    project.replace_layers(layers).map_err(project_error)?;
     publish_layers(&state, project_id, &project);
     Ok(Json(project.layers()))
 }
@@ -137,6 +139,7 @@ async fn layer(
     request_body = Layer,
     responses(
         (status = OK, body = LayerInfo, description = "Layer updated"),
+        (status = BAD_REQUEST, body = String, description = "A bound uses $t, $x, $y or $z; layer bounds must be constant"),
         (status = NOT_FOUND, body = String, description = "Project is not open or layer not found"),
     ),
 )]

@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 pub mod error;
+pub mod field;
 pub mod geometry;
 pub mod material;
 pub mod model;

@@ -166,6 +166,60 @@ pub struct VariableDependencies {
 }
 
 impl VariableDependencies {
+    /// No variables.
+    pub const NONE: Self = Self {
+        time: false,
+        x: false,
+        y: false,
+        z: false,
+    };
+
+    /// Time only.
+    pub const TIME: Self = Self {
+        time: true,
+        ..Self::NONE
+    };
+
+    /// Time and all three coordinates.
+    pub const ALL: Self = Self {
+        time: true,
+        x: true,
+        y: true,
+        z: true,
+    };
+
+    /// The variables of `self` that are not in `allowed`.
+    pub fn excluding(self, allowed: Self) -> Self {
+        Self {
+            time: self.time && !allowed.time,
+            x: self.x && !allowed.x,
+            y: self.y && !allowed.y,
+            z: self.z && !allowed.z,
+        }
+    }
+
+    /// Variable names as written in expressions, for example `["$t", "$x"]`.
+    pub fn names(self) -> Vec<&'static str> {
+        [
+            (self.time, "$t"),
+            (self.x, "$x"),
+            (self.y, "$y"),
+            (self.z, "$z"),
+        ]
+        .into_iter()
+        .filter_map(|(used, name)| used.then_some(name))
+        .collect()
+    }
+
+    /// Variables an expression source uses directly, not through parameters.
+    /// `None` when the source does not parse.
+    pub fn of_source(source: &str) -> Option<Self> {
+        let ast = parse_expression(source).ok()?;
+        let mut variables = Self::NONE;
+        dependency::collect_variable_dependencies(&ast, &mut variables);
+        Some(variables)
+    }
+
     pub fn is_constant(self) -> bool {
         !self.time && !self.x && !self.y && !self.z
     }

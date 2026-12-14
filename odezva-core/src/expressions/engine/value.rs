@@ -35,6 +35,8 @@ pub enum ExpressionErrorKind {
     CircularDependency,
     Numerical,
     Invalid,
+    /// The value depends on an application variable the field may not use.
+    VariableNotAllowed,
 }
 
 impl ExpressionValue {

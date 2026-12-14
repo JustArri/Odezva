@@ -1,11 +1,18 @@
 use crate::{
-    data::{siv::StableIndexVector, units::Interval},
+    data::{
+        field::{ExprField, ExprInfo, FieldError, FieldSpec, Quantity},
+        siv::StableIndexVector,
+        units::Interval,
+    },
     expressions::{
         ExpressionId,
-        engine::{ChangeSet, Engine},
+        engine::{ChangeSet, Engine, ExpressionValue},
     },
 };
 use serde::{Deserialize, Serialize};
+
+pub const LAYER_START: FieldSpec = FieldSpec::constant("start", Quantity::Length);
+pub const LAYER_END: FieldSpec = FieldSpec::constant("end", Quantity::Length);
 
 /// An editable layer: its bounds as expression sources.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -22,19 +29,26 @@ impl Layer {
             end: end.into(),
         }
     }
+
+    /// Checks both bounds before anything is changed, so layer edits are
+    /// atomic.
+    fn check(&self) -> Result<(), FieldError> {
+        LAYER_START.check(&self.start)?;
+        LAYER_END.check(&self.end)
+    }
 }
 
-/// A layer as clients see it: its id and current bound sources.
+/// A layer as clients see it: its id and its bounds with their values.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct LayerInfo {
     pub id: usize,
-    pub start: String,
-    pub end: String,
+    pub start: ExprInfo,
+    pub end: ExprInfo,
 }
 
-/// 1D geometry bound to an [`Engine`]: each layer bound is an Engine
-/// expression owned by this geometry.
+/// 1D geometry bound to an [`Engine`]: each layer bound is an expression field
+/// owned by this geometry.
 ///
 /// Every layer operation creates, updates or deletes the layer's expressions,
 /// so the Engine never keeps expressions of layers that no longer exist and a
@@ -54,25 +68,37 @@ impl CompiledGeometry1D {
     }
 
     /// Adds a layer and returns its id.
-    pub fn add_layer(&mut self, layer: Layer, engine: &mut Engine) -> (usize, ChangeSet) {
-        let (layer, changes) = CompiledLayer::create(layer, engine);
-        (self.layers.push(layer), changes)
+    pub fn add_layer(
+        &mut self,
+        layer: Layer,
+        engine: &mut Engine,
+    ) -> Result<(usize, ChangeSet), FieldError> {
+        let (layer, changes) = CompiledLayer::create(layer, engine)?;
+        Ok((self.layers.push(layer), changes))
     }
 
     /// Replaces a layer's bounds in place, keeping its expression ids. Returns
     /// `None` when the layer does not exist.
-    pub fn set_layer(&mut self, id: usize, layer: Layer, engine: &mut Engine) -> Option<ChangeSet> {
+    pub fn set_layer(
+        &mut self,
+        id: usize,
+        layer: Layer,
+        engine: &mut Engine,
+    ) -> Option<Result<ChangeSet, FieldError>> {
         let interval = *self.layers.get(id)?.interval();
-
-        let mut changes = engine
-            .set_expression(interval.start, layer.start)
-            .expect("layer start expression disappeared");
-        changes.merge(
-            engine
-                .set_expression(interval.end, layer.end)
-                .expect("layer end expression disappeared"),
-        );
-        Some(changes)
+        Some(layer.check().map(|()| {
+            let mut changes = interval
+                .start
+                .set(&LAYER_START, layer.start, engine)
+                .expect("checked");
+            changes.merge(
+                interval
+                    .end
+                    .set(&LAYER_END, layer.end, engine)
+                    .expect("checked"),
+            );
+            changes
+        }))
     }
 
     /// Removes a layer and its expressions. Returns `None` when the layer does
@@ -83,28 +109,32 @@ impl CompiledGeometry1D {
     }
 
     /// Replaces all layers, deleting the expressions of the old ones. The new
-    /// layers get ids in iteration order, starting from 0.
+    /// layers get ids in iteration order, starting from 0. Nothing changes if
+    /// any layer is rejected.
     pub fn replace(
         &mut self,
-        layers: impl IntoIterator<Item = Layer>,
+        layers: Vec<Layer>,
         engine: &mut Engine,
-    ) -> ChangeSet {
-        let mut changes = ChangeSet::default();
+    ) -> Result<ChangeSet, FieldError> {
+        for layer in &layers {
+            layer.check()?;
+        }
 
+        let mut changes = ChangeSet::default();
         for (_, layer) in std::mem::take(&mut self.layers) {
             changes.merge(layer.delete(engine));
         }
 
         for layer in layers {
-            let (layer, created) = CompiledLayer::create(layer, engine);
+            let (layer, created) = CompiledLayer::create(layer, engine).expect("checked");
             changes.merge(created);
             self.layers.push(layer);
         }
 
-        changes
+        Ok(changes)
     }
 
-    /// All layers with their current sources, in id order.
+    /// All layers with their current bounds, in id order.
     pub fn layer_infos(&self, engine: &Engine) -> Vec<LayerInfo> {
         let mut layers: Vec<_> = (&self.layers)
             .into_iter()
@@ -118,61 +148,60 @@ impl CompiledGeometry1D {
         Some(self.layers.get(id)?.info(id, engine))
     }
 
-    /// Every expression id the layers own.
+    /// Every expression the layers own.
     pub(crate) fn expression_ids(&self) -> impl Iterator<Item = ExpressionId> + '_ {
-        self.layers
-            .iter_values()
-            .flat_map(|layer| [layer.interval.start, layer.interval.end])
+        self.layers.iter_values().flat_map(|layer| {
+            [
+                layer.interval.start.expression_id(),
+                layer.interval.end.expression_id(),
+            ]
+        })
     }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct CompiledLayer {
-    interval: Interval<ExpressionId>,
+    interval: Interval<ExprField>,
 }
 
 impl CompiledLayer {
-    pub fn interval(&self) -> &Interval<ExpressionId> {
+    pub fn interval(&self) -> &Interval<ExprField> {
         &self.interval
     }
 
-    fn create(layer: Layer, engine: &mut Engine) -> (Self, ChangeSet) {
-        let (start, mut changes) = engine.create_expression(layer.start);
-        let (end, end_changes) = engine.create_expression(layer.end);
+    /// Both bounds with the field rules applied.
+    pub fn values(&self, engine: &Engine) -> Interval<ExpressionValue> {
+        Interval::new(
+            self.interval.start.value(&LAYER_START, engine),
+            self.interval.end.value(&LAYER_END, engine),
+        )
+    }
+
+    fn create(layer: Layer, engine: &mut Engine) -> Result<(Self, ChangeSet), FieldError> {
+        layer.check()?;
+        let (start, mut changes) =
+            ExprField::create(&LAYER_START, layer.start, engine).expect("checked");
+        let (end, end_changes) = ExprField::create(&LAYER_END, layer.end, engine).expect("checked");
         changes.merge(end_changes);
-        (
+        Ok((
             Self {
                 interval: Interval { start, end },
             },
             changes,
-        )
+        ))
     }
 
     fn delete(self, engine: &mut Engine) -> ChangeSet {
-        let mut changes = engine
-            .delete_expression(self.interval.start)
-            .expect("layer start expression disappeared");
-        changes.merge(
-            engine
-                .delete_expression(self.interval.end)
-                .expect("layer end expression disappeared"),
-        );
+        let mut changes = self.interval.start.delete(engine);
+        changes.merge(self.interval.end.delete(engine));
         changes
     }
 
     fn info(&self, id: usize, engine: &Engine) -> LayerInfo {
-        let source = |id| {
-            engine
-                .expression(id)
-                .expect("layer expression disappeared")
-                .source()
-                .to_owned()
-        };
-
         LayerInfo {
             id,
-            start: source(self.interval.start),
-            end: source(self.interval.end),
+            start: self.interval.start.info(&LAYER_START, engine),
+            end: self.interval.end.info(&LAYER_END, engine),
         }
     }
 }
@@ -186,16 +215,22 @@ mod tests {
         let mut engine = Engine::default();
         let mut geometry = CompiledGeometry1D::new();
 
-        let (id, _) = geometry.add_layer(Layer::new("0", "1"), &mut engine);
+        let (id, _) = geometry
+            .add_layer(Layer::new("0", "1"), &mut engine)
+            .unwrap();
         let before = *geometry.layers().get(id).unwrap().interval();
         assert_eq!(engine.expressions().count(), 2);
 
         geometry
             .set_layer(id, Layer::new("0", "2"), &mut engine)
+            .unwrap()
             .unwrap();
         assert_eq!(*geometry.layers().get(id).unwrap().interval(), before);
         assert_eq!(engine.expressions().count(), 2);
-        assert_eq!(geometry.layer_info(id, &engine).unwrap().end, "2");
+        assert_eq!(
+            geometry.layer_info(id, &engine).unwrap().end.expression,
+            "2"
+        );
 
         assert!(
             geometry
@@ -215,22 +250,62 @@ mod tests {
         let (unrelated, _) = engine.create_expression("5");
         let mut geometry = CompiledGeometry1D::new();
 
-        geometry.replace([Layer::new("0", "1"), Layer::new("1", "2")], &mut engine);
+        geometry
+            .replace(
+                vec![Layer::new("0", "1"), Layer::new("1", "2")],
+                &mut engine,
+            )
+            .unwrap();
         assert_eq!(engine.expressions().count(), 5);
 
-        let changes = geometry.replace([Layer::new("0", "w")], &mut engine);
+        let changes = geometry
+            .replace(vec![Layer::new("0", "w")], &mut engine)
+            .unwrap();
+        engine.evaluate_pending();
         assert_eq!(engine.expressions().count(), 3);
         assert_eq!(changes.deleted_expressions().len(), 4);
         assert_eq!(changes.created_expressions().len(), 2);
         assert!(engine.expression(unrelated).is_some());
 
-        assert_eq!(
-            geometry.layer_infos(&engine),
-            [LayerInfo {
-                id: 0,
-                start: "0".into(),
-                end: "w".into(),
-            }]
+        let layers = geometry.layer_infos(&engine);
+        assert_eq!(layers.len(), 1);
+        assert_eq!(layers[0].id, 0);
+        assert_eq!(layers[0].start.value.constant(), Some(0.0));
+        assert_eq!(layers[0].end.expression, "w");
+    }
+
+    #[test]
+    fn layer_bounds_must_be_constant_and_rejected_edits_change_nothing() {
+        let mut engine = Engine::default();
+        let mut geometry = CompiledGeometry1D::new();
+        let (id, _) = geometry
+            .add_layer(Layer::new("0", "1"), &mut engine)
+            .unwrap();
+
+        assert!(
+            geometry
+                .add_layer(Layer::new("0", "$x"), &mut engine)
+                .is_err()
         );
+        let error = geometry
+            .set_layer(id, Layer::new("5", "1 + $t"), &mut engine)
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(error.field, "end");
+        assert_eq!(
+            geometry.layer_info(id, &engine).unwrap().start.expression,
+            "0"
+        );
+
+        assert!(
+            geometry
+                .replace(
+                    vec![Layer::new("0", "1"), Layer::new("$z", "2")],
+                    &mut engine
+                )
+                .is_err()
+        );
+        assert_eq!(geometry.layers().len(), 1);
+        assert_eq!(engine.expressions().count(), 2);
     }
 }

@@ -7,7 +7,7 @@
 use crate::{
     Real,
     data::geometry::one_d::CompiledGeometry1D,
-    expressions::engine::{Engine, ExpressionValue},
+    expressions::engine::{Engine, ExpressionErrorKind, ExpressionValue},
 };
 use serde::{Deserialize, Serialize};
 
@@ -30,12 +30,39 @@ pub struct ModelLayer {
     pub end: ExpressionValue,
 }
 
+/// A problem that makes the model unusable for a solver run.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelIssue {
-    /// The layer the issue concerns, if any.
-    pub layer: Option<usize>,
+    /// The entity the issue concerns.
+    pub target: IssueTarget,
+    /// The entity's field the issue concerns, if one: `start`, `end`, …
+    pub field: Option<String>,
+    pub code: IssueCode,
     pub message: String,
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum IssueTarget {
+    Layer { id: usize },
+}
+
+/// Machine-readable kind of a [`ModelIssue`].
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IssueCode {
+    /// A field depends on an application variable it may not use.
+    VariableNotAllowed,
+    /// A field has no value: a syntax error, unknown parameter, cycle,
+    /// numerical error or similar.
+    Unevaluable,
+    /// An interval's start is not below its end.
+    InvalidInterval,
+    /// Two objects occupy the same space.
+    Overlap,
 }
 
 impl Model {
@@ -44,19 +71,16 @@ impl Model {
     }
 
     pub(crate) fn build(revision: u64, geometry: &CompiledGeometry1D, engine: &Engine) -> Self {
-        let value = |id| {
-            engine
-                .expression_value(id)
-                .expect("layer expression disappeared")
-        };
-
         let mut layers: Vec<_> = geometry
             .layers()
             .into_iter()
-            .map(|(&id, layer)| ModelLayer {
-                id,
-                start: value(layer.interval().start),
-                end: value(layer.interval().end),
+            .map(|(&id, layer)| {
+                let values = layer.values(engine);
+                ModelLayer {
+                    id,
+                    start: values.start,
+                    end: values.end,
+                }
             })
             .collect();
         layers.sort_unstable_by_key(|layer| layer.id);
@@ -65,31 +89,35 @@ impl Model {
         let mut bounded: Vec<(usize, Real, Real)> = Vec::new();
 
         for layer in &layers {
-            let mut bound = |name: &str, value: &ExpressionValue| match value {
-                ExpressionValue::Value { value } => Some(*value),
-                ExpressionValue::Varying { .. } => {
-                    issues.push(ModelIssue {
-                        layer: Some(layer.id),
-                        message: format!(
-                            "layer {name} depends on time or position; geometry must be constant"
-                        ),
-                    });
-                    None
-                }
-                ExpressionValue::Unevaluated => {
-                    issues.push(ModelIssue {
-                        layer: Some(layer.id),
-                        message: format!("layer {name} could not be evaluated"),
-                    });
-                    None
-                }
-                ExpressionValue::Error { message, .. } => {
-                    issues.push(ModelIssue {
-                        layer: Some(layer.id),
-                        message: format!("layer {name}: {message}"),
-                    });
-                    None
-                }
+            let target = IssueTarget::Layer { id: layer.id };
+            let mut bound = |field: &str, value: &ExpressionValue| {
+                let (code, message) = match value {
+                    ExpressionValue::Value { value } => return Some(*value),
+                    ExpressionValue::Error {
+                        error: ExpressionErrorKind::VariableNotAllowed,
+                        message,
+                    } => (IssueCode::VariableNotAllowed, message.clone()),
+                    ExpressionValue::Error { message, .. } => {
+                        (IssueCode::Unevaluable, format!("{field}: {message}"))
+                    }
+                    ExpressionValue::Unevaluated => (
+                        IssueCode::Unevaluable,
+                        format!("{field} could not be evaluated"),
+                    ),
+                    // Fields apply their variable rules, so a layer bound
+                    // never reports a varying value.
+                    ExpressionValue::Varying { .. } => (
+                        IssueCode::VariableNotAllowed,
+                        format!("{field} must be constant"),
+                    ),
+                };
+                issues.push(ModelIssue {
+                    target,
+                    field: Some(field.to_owned()),
+                    code,
+                    message,
+                });
+                None
             };
 
             let (Some(start), Some(end)) = (bound("start", &layer.start), bound("end", &layer.end))
@@ -99,7 +127,9 @@ impl Model {
 
             if start >= end {
                 issues.push(ModelIssue {
-                    layer: Some(layer.id),
+                    target,
+                    field: None,
+                    code: IssueCode::InvalidInterval,
                     message: format!("layer start {start} is not below its end {end}"),
                 });
                 continue;
@@ -113,7 +143,9 @@ impl Model {
             let ((left, _, left_end), (right, right_start, _)) = (pair[0], pair[1]);
             if right_start < left_end {
                 issues.push(ModelIssue {
-                    layer: Some(right),
+                    target: IssueTarget::Layer { id: right },
+                    field: None,
+                    code: IssueCode::Overlap,
                     message: format!("layer {right} overlaps layer {left}"),
                 });
             }

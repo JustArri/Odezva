@@ -1,6 +1,6 @@
 [workspace]
 members = [
-    "odezva-core", "odezva-app", "expr-test", "api-test",
+    "odezva-core", "odezva-app", "expr-test", "api-test", "crates/migrations-derive",
 ]
 resolver = "2"
 

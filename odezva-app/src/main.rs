@@ -95,7 +95,7 @@ async fn open_test_project(state: &AppState) {
     project
         .create_parameter("z".into(), "Just a 'z' value.".into(), "y".into())
         .unwrap();
-    project.add_layer(Layer::new("0", "x"));
+    project.add_layer(Layer::new("0", "x")).unwrap();
 
     let id = uuid::Uuid::parse_str("3c8c693d-15b8-4a00-abf8-f54efad2c2a2")
         .unwrap()
