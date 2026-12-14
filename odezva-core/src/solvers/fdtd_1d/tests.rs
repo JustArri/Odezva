@@ -841,14 +841,15 @@ fn probe_spectra_are_the_plane_wave_phasors() {
     }
 }
 
-fn port(project: &mut Project, name: &str, face: Face, reference_impedance: &str) {
+/// A port referred to `reference_impedance` (Ω), or to its own line.
+fn port(project: &mut Project, name: &str, face: Face, reference_impedance: Option<f64>) {
     project
         .create_excitation(ExcitationInput {
             name: name.into(),
             signal: None,
             kind: ExcitationKind::Port {
                 face,
-                reference_impedance: reference_impedance.into(),
+                reference_impedance: reference_impedance.map(|value| value.to_string()),
             },
         })
         .unwrap();
@@ -887,10 +888,12 @@ fn s_matrix(results: &Results<crate::jobs::results::Array>) -> (Vec<f64>, Vec<[[
 #[test]
 fn an_empty_line_is_a_line_between_its_reference_impedances() {
     let eta_0 = super::medium::MU_0 * C_0;
-    for reference in [eta_0, 50.0] {
+    // No reference impedance means the line's own, η₀.
+    for given in [None, Some(eta_0), Some(50.0)] {
+        let reference = given.unwrap_or(eta_0);
         let mut project = project("100");
-        port(&mut project, "p1", Face::ZMin, &reference.to_string());
-        port(&mut project, "p2", Face::ZMax, &reference.to_string());
+        port(&mut project, "p1", Face::ZMin, given);
+        port(&mut project, "p2", Face::ZMax, given);
         s_parameters(&mut project);
         let results = run(&mut project);
         let (frequencies, matrices) = s_matrix(&results);
@@ -917,7 +920,11 @@ fn an_empty_line_is_a_line_between_its_reference_impedances() {
                 .fold(0.0, f64::max)
             })
             .fold(0.0, f64::max);
-        assert!(worst < 0.01, "{reference} Ω: off by {worst}");
+        assert!(worst < 0.01, "{given:?} Ω: off by {worst}");
+        let OutputData::SMatrix(matrix) = &results.outputs[results.outputs.len() - 1].data else {
+            panic!("an S-matrix last");
+        };
+        assert_eq!(matrix.reference_impedances, [reference; 2]);
     }
 }
 
@@ -929,9 +936,8 @@ fn a_slab_between_two_ports_has_the_analytic_s_parameters() {
         &mut project,
         &[("slab", slab, "40", "50"), ("behind", VACUUM, "50", "100")],
     );
-    let eta_0 = (super::medium::MU_0 * C_0).to_string();
-    port(&mut project, "p1", Face::ZMin, &eta_0);
-    port(&mut project, "p2", Face::ZMax, &eta_0);
+    port(&mut project, "p1", Face::ZMin, None);
+    port(&mut project, "p2", Face::ZMax, None);
     s_parameters(&mut project);
     let stop = StopCriterion::EnergyDecay {
         level_db: "-60".into(),
@@ -966,8 +972,8 @@ fn a_slab_between_two_ports_has_the_analytic_s_parameters() {
 #[test]
 fn s_parameters_need_every_port_excited() {
     let mut project = project("100");
-    port(&mut project, "p1", Face::ZMin, "50");
-    port(&mut project, "p2", Face::ZMax, "50");
+    port(&mut project, "p1", Face::ZMin, None);
+    port(&mut project, "p2", Face::ZMax, None);
     s_parameters(&mut project);
     let p1 = crate::data::excitation::ExcitationId(0);
     let setup = project

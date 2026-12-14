@@ -25,6 +25,8 @@ use std::time::Duration;
 
 /// Points along the domain in field monitors.
 const POINTS: usize = 51;
+/// The wave impedance of vacuum, Ω.
+const VACUUM_IMPEDANCE: f64 = 376.730_313_668;
 /// Samples in probe time signals.
 const SAMPLES: usize = 200;
 /// At most this many monitor snapshots.
@@ -117,10 +119,13 @@ impl Solver for TestSolver {
                             ExcitationKind::Port {
                                 reference_impedance,
                                 ..
-                            } => reference_impedance.constant(),
+                            } => reference_impedance
+                                .as_ref()
+                                .and_then(|value| value.constant()),
                             ExcitationKind::PlaneWave { .. } => None,
                         })
-                        .unwrap_or(50.0)
+                        // No media here: a port's own impedance is vacuum's.
+                        .unwrap_or(VACUUM_IMPEDANCE)
                 })
                 .collect();
             let frequencies = self.frequencies(input.setup, band);

@@ -187,7 +187,8 @@ fn the_test_solver_produces_results_per_excitation() {
         panic!("S-matrix expected");
     };
     assert_eq!(s.values.shape, [1001, 2, 2]);
-    assert_eq!(s.reference_impedances, [50.0, 50.0]);
+    // Ports without a reference impedance use their own line's.
+    assert_eq!(s.reference_impedances, [376.730_313_668; 2]);
 
     let phases = phases.into_inner().unwrap();
     assert_eq!(phases.first(), Some(&Phase::Preparing));

@@ -56,8 +56,19 @@ pub enum ExcitationKind<F> {
         amplitude: F,
     },
     /// A port on a domain face, driving its TEM mode with the signal.
-    /// `reference_impedance` is in Ω.
-    Port { face: Face, reference_impedance: F },
+    /// S-parameters are referred to `reference_impedance` (Ω); absent means
+    /// the port's own line impedance, which in 1D is the wave impedance of
+    /// the medium at the face.
+    Port {
+        face: Face,
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        reference_impedance: Option<F>,
+    },
+}
+
+/// `None`, without the `Default` bound `#[serde(default)]` puts on `F`.
+fn none<T>() -> Option<T> {
+    None
 }
 
 pub static AMPLITUDE: FieldSpec = FieldSpec::constant("amplitude", Quantity::ElectricField);
@@ -75,11 +86,16 @@ impl<F> FieldSet<F> for ExcitationKind<F> {
             ExcitationKind::Port {
                 reference_impedance,
                 ..
-            } => vec![(
-                "reference_impedance".to_owned(),
-                &REFERENCE_IMPEDANCE,
-                reference_impedance,
-            )],
+            } => reference_impedance
+                .iter()
+                .map(|value| {
+                    (
+                        "reference_impedance".to_owned(),
+                        &REFERENCE_IMPEDANCE,
+                        value,
+                    )
+                })
+                .collect(),
         }
     }
 
@@ -99,18 +115,19 @@ impl<F> FieldSet<F> for ExcitationKind<F> {
                 reference_impedance,
             } => ExcitationKind::Port {
                 face,
-                reference_impedance: f(&REFERENCE_IMPEDANCE, reference_impedance),
+                reference_impedance: reference_impedance
+                    .map(|value| f(&REFERENCE_IMPEDANCE, value)),
             },
         }
     }
 }
 
 impl ExcitationKind<String> {
-    /// A port on `face` with a 50 Ω reference impedance.
+    /// A port on `face`, referred to its own line impedance.
     pub fn port(face: Face) -> Self {
         ExcitationKind::Port {
             face,
-            reference_impedance: "50".to_owned(),
+            reference_impedance: None,
         }
     }
 }

@@ -258,11 +258,15 @@ impl<'a> Problem<'a> {
                 Face::ZMin => (grid.first, grid.first),
                 Face::ZMax => (grid.last, grid.last - 1),
             };
+            let eta = grid.cells[cell].eta();
             ports.push(Port {
                 id: excitation.id,
                 node,
-                eta: grid.cells[cell].eta(),
-                reference_impedance: constant(reference_impedance, "a reference impedance")?,
+                eta,
+                reference_impedance: match reference_impedance {
+                    Some(value) => constant(value, "a reference impedance")?,
+                    None => eta,
+                },
             });
         }
         Ok(Self {

@@ -326,8 +326,11 @@ Implemented:
 
 - `plane_wave { direction: plus_z | minus_z, polarization: x | y,
   amplitude }`; the amplitude is the peak electric field in V/m.
-- `port { face: z_min | z_max, reference_impedance }`, in Ω (positive). The
-  1D port has the single TEM mode, so there is no mode list yet.
+- `port { face: z_min | z_max, reference_impedance? }`. S-parameters are
+  referred to `reference_impedance` (Ω, positive); absent means the port's
+  own line impedance, in 1D the wave impedance of the medium at the face
+  (377 Ω in vacuum), so an empty line is a plain delay. The 1D port has the
+  single TEM mode, so there is no mode list yet.
 - An excitation without `signal` uses the built-in Gaussian; an unknown
   signal is rejected (400) and checked again on load.
 - Model issues: a port on a face whose boundary is not `open`
@@ -741,8 +744,10 @@ non-uniform Yee grid along z.
   port's medium η. It is then renormalized to the reference impedances,
   S' = C (S − Γ)(I − ΓS)⁻¹ C⁻¹ with Γᵢ = (Rᵢ − ηᵢ)/(Rᵢ + ηᵢ) and
   Cᵢ = (ηᵢ + Rᵢ)/(2√(ηᵢRᵢ)). The 1D line is a unit-aspect TEM line, so its
-  impedance is η: with the default 50 Ω reference, an empty vacuum line is
-  a 377 Ω line between 50 Ω references and reflects.
+  impedance is η, and a port without a reference impedance is referred to
+  it (the result's `reference_impedances` lists the values used). With a
+  50 Ω reference, an empty vacuum line is a 377 Ω line between 50 Ω
+  references and reflects.
 - **Stop:** `duration` runs to that time. `energy_decay` checks the
   energy in the extent every 16 steps and stops once the signal has ended
   and the energy is `level_db` below its peak; it gives up (with a warning
