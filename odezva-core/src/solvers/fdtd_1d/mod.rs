@@ -8,6 +8,9 @@
 //! Each excitation is solved on its own. Plane waves and ports enter through
 //! a total-field/scattered-field plane at the face they come from.
 //!
+//! Probes get spectra and S-parameters come from the ports' outgoing waves,
+//! both divided by the signal's spectrum (see [`spectral`]).
+//!
 //! Nodes and cells of constant, non-dispersive materials use the classic
 //! update with precomputed coefficients; those of varying or dispersive
 //! ones the general update in [`general`].
@@ -17,6 +20,7 @@ mod grid;
 mod medium;
 mod record;
 mod signal;
+mod spectral;
 #[cfg(test)]
 mod tests;
 
@@ -27,12 +31,13 @@ use crate::{
         excitation::{Direction, ExcitationId, ExcitationKind, Polarization},
         model::Model,
         object::Shape,
+        output::OutputKind,
         setup::{SolverSetup, StopCriterion},
     },
     expressions::engine::ExpressionValue,
     jobs::{
         Phase, Progress,
-        results::{Array, OutputResult, Results},
+        results::{Array, ArrayData, Complex, OutputData, OutputResult, Results, SMatrix},
         solver::{RunContext, Solver, SolverError, SolverInput},
     },
 };
@@ -41,6 +46,8 @@ use grid::{End, Grid, Layout, MeshSettings};
 use medium::{C_0, Materials};
 use record::Recorder;
 use signal::Waveform;
+use spectral::Dft;
+use std::collections::HashMap;
 
 /// Steps between energy checks of the energy-decay criterion.
 const ENERGY_INTERVAL: usize = 16;
@@ -67,14 +74,43 @@ impl Solver for Fdtd1d {
         context.report(Progress::new(Phase::Meshing));
         let problem = Problem::new(input).map_err(SolverError::Failed)?;
         let mut results = Results::default();
+        let mut columns = HashMap::new();
         for &excitation in input.setup.setup.excitations().unwrap_or_default() {
-            results
-                .outputs
-                .extend(problem.solve(input, excitation, context)?);
+            let (outputs, column) = problem.solve(input, excitation, context)?;
+            results.outputs.extend(outputs);
+            if let Some(column) = column {
+                columns.insert(excitation, column);
+            }
+        }
+        for output in &problem.model.outputs {
+            if let OutputKind::SParameters { ports: Some(ports) } = &output.kind {
+                let data = problem
+                    .s_matrix(ports, &columns)
+                    .map_err(SolverError::Failed)?;
+                results.outputs.push(OutputResult {
+                    output: output.id,
+                    name: output.name.clone(),
+                    excitation: None,
+                    data,
+                });
+            }
         }
         Ok(results)
     }
 }
+
+/// A port as the solver sees it: where its waves are taken and its
+/// medium's wave impedance.
+struct Port {
+    id: ExcitationId,
+    node: usize,
+    eta: f64,
+    reference_impedance: f64,
+}
+
+/// One column of an S-matrix before renormalization: each port's outgoing
+/// wave over the frequencies, for the excited port's unit incident wave.
+type Column = HashMap<ExcitationId, Vec<Complex>>;
 
 fn constant(value: &ExpressionValue, what: &str) -> Result<f64, String> {
     value
@@ -95,6 +131,10 @@ struct Problem<'a> {
     materials: Materials,
     grid: Grid,
     stop: StopCriterion<f64>,
+    /// Of probe spectra and S-parameters, Hz.
+    frequencies: Vec<f64>,
+    /// Every port, if an output wants S-parameters.
+    ports: Vec<Port>,
 }
 
 impl<'a> Problem<'a> {
@@ -196,22 +236,100 @@ impl<'a> Problem<'a> {
                 ));
             }
         }
+        let frequencies = spectral::linspace(
+            constant(&model.frequency_range.start, "the frequency range")?,
+            constant(&model.frequency_range.end, "the frequency range")?,
+            input.setup.setup.frequency_points(),
+        );
+        let wants_s = model
+            .outputs
+            .iter()
+            .any(|output| matches!(output.kind, OutputKind::SParameters { .. }));
+        let mut ports = Vec::new();
+        for excitation in model.excitations.iter().filter(|_| wants_s) {
+            let ExcitationKind::Port {
+                face,
+                reference_impedance,
+            } = &excitation.kind
+            else {
+                continue;
+            };
+            let (node, cell) = match face {
+                Face::ZMin => (grid.first, grid.first),
+                Face::ZMax => (grid.last, grid.last - 1),
+            };
+            ports.push(Port {
+                id: excitation.id,
+                node,
+                eta: grid.cells[cell].eta(),
+                reference_impedance: constant(reference_impedance, "a reference impedance")?,
+            });
+        }
         Ok(Self {
             model,
             materials,
             grid,
             stop,
+            frequencies,
+            ports,
         })
     }
 
+    /// The S-matrix of `ports` from the columns of their runs, renormalized
+    /// to their reference impedances.
+    fn s_matrix(
+        &self,
+        ports: &[ExcitationId],
+        columns: &HashMap<ExcitationId, Column>,
+    ) -> Result<OutputData<Array>, String> {
+        let ports: Vec<&Port> = ports
+            .iter()
+            .map(|id| {
+                self.ports
+                    .iter()
+                    .find(|port| port.id == *id)
+                    .ok_or_else(|| format!("excitation {id} is not a port"))
+            })
+            .collect::<Result<_, _>>()?;
+        let n = ports.len();
+        let column = |j: &Port| {
+            columns
+                .get(&j.id)
+                .ok_or_else(|| format!("port {} was not excited", j.id))
+        };
+        let eta: Vec<f64> = ports.iter().map(|port| port.eta).collect();
+        let reference: Vec<f64> = ports.iter().map(|port| port.reference_impedance).collect();
+        let mut values = Vec::with_capacity(self.frequencies.len() * n * n);
+        for k in 0..self.frequencies.len() {
+            let mut s = vec![Complex::ZERO; n * n];
+            for (j, port_j) in ports.iter().enumerate() {
+                let column = column(port_j)?;
+                for (i, port_i) in ports.iter().enumerate() {
+                    s[i * n + j] = column[&port_i.id][k];
+                }
+            }
+            values.extend(spectral::renormalize(&s, &eta, &reference));
+        }
+        Ok(OutputData::SMatrix(SMatrix {
+            ports: ports.iter().map(|port| port.id).collect(),
+            reference_impedances: reference,
+            frequencies: Array::real("Hz", self.frequencies.clone()),
+            values: Array::new(
+                vec![self.frequencies.len(), n, n],
+                "",
+                ArrayData::Complex(values),
+            ),
+        }))
+    }
+
     /// Solves one excitation and returns the results of every output that
-    /// has some per excitation.
+    /// has some per excitation, and the S-matrix column if it is a port.
     fn solve(
         &self,
         input: &SolverInput,
         id: ExcitationId,
         context: &mut RunContext,
-    ) -> Result<Vec<OutputResult<Array>>, SolverError> {
+    ) -> Result<(Vec<OutputResult<Array>>, Option<Column>), SolverError> {
         let grid = &self.grid;
         let excitation = self
             .model
@@ -226,8 +344,24 @@ impl<'a> Problem<'a> {
             .model
             .outputs
             .iter()
-            .map(|output| Recorder::new(grid, &output.kind, source.polarization))
+            .map(|output| Recorder::new(grid, &output.kind, source.polarization, &self.frequencies))
             .collect();
+        // The signal's spectrum, sampled with E, and each port's outgoing
+        // wave: the total E at its node, less the incident one at the
+        // excited port.
+        let mut signal_dft = Dft::new(&self.frequencies, 0.0, grid.dt);
+        let excited_port = self.ports.iter().position(|port| port.id == id);
+        let mut port_dfts = vec![signal_dft.clone(); self.ports.len()];
+        let record_ports = |dfts: &mut [Dft], e: &[f64], signal: f64| {
+            for (index, (port, dft)) in self.ports.iter().zip(dfts).enumerate() {
+                let incident = if Some(index) == excited_port {
+                    source.amplitude * signal
+                } else {
+                    0.0
+                };
+                dft.add(e[port.node] - incident);
+            }
+        };
 
         let materials = &self.materials;
         let failed = SolverError::Failed;
@@ -269,6 +403,8 @@ impl<'a> Problem<'a> {
         for recorder in &mut recorders {
             recorder.record_e(grid, &e, &h, &sigma, 0.0, signal_now);
         }
+        signal_dft.add(signal_now);
+        record_ports(&mut port_dfts, &e, signal_now);
 
         let mut decayed = false;
         for n in 0..steps {
@@ -336,6 +472,8 @@ impl<'a> Problem<'a> {
                 recorder.record_e(grid, &e, &h, &sigma, time, signal_now);
             }
             h[source.cell] = scattered;
+            signal_dft.add(signal_now);
+            record_ports(&mut port_dfts, &e, signal_now);
 
             if let Some(level) = decay
                 && n % ENERGY_INTERVAL == 0
@@ -377,7 +515,23 @@ impl<'a> Problem<'a> {
             excitation: Some(id),
             ..Progress::new(Phase::PostProcessing)
         });
-        Ok(self
+        // b_i / a_j with power waves a = E_inc/√η, b = E_out/√η; a port's
+        // incident E is √η times the signal, so a_j is the signal itself.
+        let column = excited_port.map(|_| {
+            self.ports
+                .iter()
+                .zip(&port_dfts)
+                .map(|(port, dft)| {
+                    let wave = dft
+                        .divided_by(&signal_dft)
+                        .into_iter()
+                        .map(|value| value / Complex::new(port.eta.sqrt(), 0.0))
+                        .collect();
+                    (port.id, wave)
+                })
+                .collect()
+        });
+        let outputs = self
             .model
             .outputs
             .iter()
@@ -387,10 +541,11 @@ impl<'a> Problem<'a> {
                     output: output.id,
                     name: output.name.clone(),
                     excitation: Some(id),
-                    data: recorder.finish(grid)?,
+                    data: recorder.finish(grid, &signal_dft, &self.frequencies)?,
                 })
             })
-            .collect())
+            .collect();
+        Ok((outputs, column))
     }
 }
 

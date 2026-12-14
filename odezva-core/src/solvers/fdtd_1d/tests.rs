@@ -109,6 +109,7 @@ fn run_meshed(
         .create_setup(SetupInput {
             name: format!("td {}", project.revision()),
             setup: SolverSetup::TimeDomain {
+                frequency_points: None,
                 mesh: Mesh {
                     cells_per_wavelength: cells_per_wavelength.into(),
                     min_cell_size: "0.01".into(),
@@ -367,6 +368,7 @@ fn a_plane_wave_cannot_enter_through_a_wall() {
         .create_setup(SetupInput {
             name: "td".into(),
             setup: SolverSetup::TimeDomain {
+                frequency_points: None,
                 mesh: Mesh {
                     cells_per_wavelength: "20".into(),
                     min_cell_size: "0.01".into(),
@@ -807,5 +809,187 @@ fn open_faces_need_a_constant_material() {
         message,
         "material 'water' touches the open face z_min, which needs a constant, non-dispersive \
          material; add padding of another background or an object"
+    );
+}
+
+#[test]
+fn probe_spectra_are_the_plane_wave_phasors() {
+    let mut project = project("100");
+    plane_wave(&mut project, Direction::PlusZ, Polarization::X);
+    probe(&mut project, ProbeField::E, Component::X, "80");
+    probe(&mut project, ProbeField::H, Component::Y, "80");
+    let results = run(&mut project);
+    let eta_0 = super::medium::MU_0 * C_0;
+    for (index, scale) in [(0, 1.0), (1, 1.0 / eta_0)] {
+        let OutputData::TimeSignal(signal) = &results.outputs[index].data else {
+            panic!("time signal expected");
+        };
+        let spectrum = signal.spectrum.as_ref().expect("a spectrum");
+        let frequencies = real(&spectrum.frequencies.data);
+        let values = complex(&spectrum.values.data);
+        assert_eq!(frequencies.len(), 1001);
+        assert_eq!((frequencies[0], frequencies[1000]), (1e9, 10e9));
+        let worst = frequencies
+            .iter()
+            .zip(values)
+            .map(|(f, value)| {
+                let k = 2.0 * PI * f / C_0;
+                (*value * (1.0 / scale) - Complex::cis(-k * 80e-3)).abs()
+            })
+            .fold(0.0, f64::max);
+        assert!(worst < 0.01, "probe {index} is off by {worst}");
+    }
+}
+
+fn port(project: &mut Project, name: &str, face: Face, reference_impedance: &str) {
+    project
+        .create_excitation(ExcitationInput {
+            name: name.into(),
+            signal: None,
+            kind: ExcitationKind::Port {
+                face,
+                reference_impedance: reference_impedance.into(),
+            },
+        })
+        .unwrap();
+}
+
+fn s_parameters(project: &mut Project) {
+    project
+        .create_output(OutputInput {
+            name: "S".into(),
+            kind: OutputKind::SParameters { ports: None },
+        })
+        .unwrap();
+}
+
+/// `(frequencies, S[f][i][j])` of the run's S-matrix.
+fn s_matrix(results: &Results<crate::jobs::results::Array>) -> (Vec<f64>, Vec<[[Complex; 2]; 2]>) {
+    let OutputData::SMatrix(matrix) = &results
+        .outputs
+        .iter()
+        .find(|output| matches!(output.data, OutputData::SMatrix(_)))
+        .expect("an S-matrix")
+        .data
+    else {
+        unreachable!()
+    };
+    assert_eq!(matrix.values.shape[1..], [2, 2]);
+    let values = complex(&matrix.values.data);
+    let frequencies = real(&matrix.frequencies.data).to_vec();
+    let matrices = values
+        .chunks(4)
+        .map(|s| [[s[0], s[1]], [s[2], s[3]]])
+        .collect();
+    (frequencies, matrices)
+}
+
+#[test]
+fn an_empty_line_is_a_line_between_its_reference_impedances() {
+    let eta_0 = super::medium::MU_0 * C_0;
+    for reference in [eta_0, 50.0] {
+        let mut project = project("100");
+        port(&mut project, "p1", Face::ZMin, &reference.to_string());
+        port(&mut project, "p2", Face::ZMax, &reference.to_string());
+        s_parameters(&mut project);
+        let results = run(&mut project);
+        let (frequencies, matrices) = s_matrix(&results);
+        // A line of impedance η₀ and length L between references R:
+        // S11 = Γ(1 − P²)/(1 − Γ²P²), S21 = P(1 − Γ²)/(1 − Γ²P²), with
+        // Γ = (η₀ − R)/(η₀ + R) and P = e^{-jkL}. For R = η₀, a delay.
+        let gamma = (eta_0 - reference) / (eta_0 + reference);
+        let one = Complex::new(1.0, 0.0);
+        let worst = frequencies
+            .iter()
+            .zip(&matrices)
+            .map(|(f, s)| {
+                let p = Complex::cis(-2.0 * PI * f * 0.1 / C_0);
+                let denominator = one - p * p * (gamma * gamma);
+                let s11 = (one - p * p) * gamma / denominator;
+                let s21 = p * (1.0 - gamma * gamma) / denominator;
+                [
+                    (s[0][0] - s11).abs(),
+                    (s[1][1] - s11).abs(),
+                    (s[1][0] - s21).abs(),
+                    (s[0][1] - s21).abs(),
+                ]
+                .into_iter()
+                .fold(0.0, f64::max)
+            })
+            .fold(0.0, f64::max);
+        assert!(worst < 0.01, "{reference} Ω: off by {worst}");
+    }
+}
+
+#[test]
+fn a_slab_between_two_ports_has_the_analytic_s_parameters() {
+    let mut project = project("100");
+    let slab = material(&mut project, "slab", normal("4"));
+    layers(
+        &mut project,
+        &[("slab", slab, "40", "50"), ("behind", VACUUM, "50", "100")],
+    );
+    let eta_0 = (super::medium::MU_0 * C_0).to_string();
+    port(&mut project, "p1", Face::ZMin, &eta_0);
+    port(&mut project, "p2", Face::ZMax, &eta_0);
+    s_parameters(&mut project);
+    let stop = StopCriterion::EnergyDecay {
+        level_db: "-60".into(),
+    };
+    let results = run_meshed(&mut project, "45", stop).unwrap();
+    let (frequencies, matrices) = s_matrix(&results);
+    let (eps, mu) = (Complex::new(4.0, 0.0), Complex::new(1.0, 0.0));
+    let one = Complex::new(1.0, 0.0);
+    let worst = frequencies
+        .iter()
+        .zip(&matrices)
+        .filter(|(f, _)| **f <= 8e9)
+        .map(|(&f, s)| {
+            // Port 1 sees the slab at 40–50 mm, port 2 at 50–60 mm from its
+            // side; both reference planes are the faces.
+            let s11 = slab_field(f, eps, mu, 40e-3, 50e-3, 0.0) - one;
+            let s22 = slab_field(f, eps, mu, 50e-3, 60e-3, 0.0) - one;
+            let s21 = slab_field(f, eps, mu, 40e-3, 50e-3, 100e-3 + 1e-12);
+            [
+                (s[0][0] - s11).abs(),
+                (s[1][1] - s22).abs(),
+                (s[1][0] - s21).abs(),
+                (s[0][1] - s21).abs(),
+            ]
+            .into_iter()
+            .fold(0.0, f64::max)
+        })
+        .fold(0.0, f64::max);
+    assert!(worst < 0.01, "off by {worst}");
+}
+
+#[test]
+fn s_parameters_need_every_port_excited() {
+    let mut project = project("100");
+    port(&mut project, "p1", Face::ZMin, "50");
+    port(&mut project, "p2", Face::ZMax, "50");
+    s_parameters(&mut project);
+    let p1 = crate::data::excitation::ExcitationId(0);
+    let setup = project
+        .create_setup(SetupInput {
+            name: "only p1".into(),
+            setup: SolverSetup::TimeDomain {
+                frequency_points: None,
+                mesh: Mesh {
+                    cells_per_wavelength: "20".into(),
+                    min_cell_size: "0.01".into(),
+                },
+                stop: StopCriterion::Duration { time: "1".into() },
+                excitations: Some(vec![p1]),
+            },
+        })
+        .unwrap();
+    let Err(crate::jobs::SubmitError::NotRunnable { issues }) = JobSpec::new(&project, setup)
+    else {
+        panic!("the setup should not run");
+    };
+    assert_eq!(
+        issues[0].message,
+        "S-parameters 'S' need port 'p2', which the setup does not excite"
     );
 }

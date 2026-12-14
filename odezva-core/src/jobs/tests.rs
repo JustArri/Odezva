@@ -91,6 +91,7 @@ fn project() -> Project {
         .create_setup(SetupInput {
             name: "td".into(),
             setup: SolverSetup::TimeDomain {
+                frequency_points: None,
                 mesh: mesh(),
                 stop: StopCriterion::EnergyDecay {
                     level_db: "-40".into(),
@@ -185,7 +186,7 @@ fn the_test_solver_produces_results_per_excitation() {
     let OutputData::SMatrix(s) = &results.outputs[4].data else {
         panic!("S-matrix expected");
     };
-    assert_eq!(s.values.shape, [101, 2, 2]);
+    assert_eq!(s.values.shape, [1001, 2, 2]);
     assert_eq!(s.reference_impedances, [50.0, 50.0]);
 
     let phases = phases.into_inner().unwrap();
@@ -263,7 +264,7 @@ fn the_store_keeps_jobs_and_results() {
     );
     let s = &index.outputs[4];
     let read = store.dataset(job.id, s.output, "values").unwrap();
-    assert_eq!(read.data, ArrayData::Complex(vec![Complex::ZERO; 101 * 4]));
+    assert_eq!(read.data, ArrayData::Complex(vec![Complex::ZERO; 1001 * 4]));
     assert!(matches!(
         store.dataset(job.id, s.output, "../job"),
         Err(StoreError::DatasetNotFound { .. })

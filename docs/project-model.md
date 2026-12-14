@@ -379,6 +379,7 @@ SolverSetup
 ├── TimeDomain {
 │       mesh: { cells_per_wavelength, min_cell_size },
 │       stop: EnergyDecay { level_db } | Duration { time },
+│       frequency_points: default 1001,
 │       excitations: all | list,
 │   }
 ├── FrequencyDomain { mesh, points, excitations: all | list }
@@ -393,12 +394,17 @@ SolverSetup
 Implemented:
 
 - `{ name, setup }` with `setup` tagged by `solver`:
-  `time_domain { mesh, stop, excitations }` and
+  `time_domain { mesh, stop, frequency_points?, excitations }` and
   `frequency_domain { mesh, points, excitations }`.
 - `mesh { cells_per_wavelength, min_cell_size }`; `stop` is
   `energy_decay { level_db }` (negative) or `duration { time }`; `points` is
   a whole number of at least 1, spread over the project frequency range.
-  All fields are constant expressions.
+  `frequency_points` (optional, default 1001, at least 1) does the same for
+  the S-parameters and probe spectra of a time-domain run. All fields are
+  constant expressions.
+- A setup that does not excite every port of an S-parameter output has an
+  `invalid_reference` issue on `excitations`: column *j* of an S-matrix
+  needs port *j* excited.
 - `excitations` lists the excitations a run uses, or is absent for all of
   them. Listed excitations must exist (400) and cannot be deleted while
   listed (409). In the model the list is always resolved; an empty one is
@@ -586,17 +592,23 @@ OutputData
 └── SParameters  { ports: [ExcitationId], reference_impedances, frequencies,
                    values: [port i][port j][frequency] complex }
 
-TimeSignal    { start, step, values }                 real, sampled evenly
+TimeSignal    { start, step, values,                 real, sampled evenly
+                spectrum?: Spectrum }
 Spectrum      { frequencies, values }                 complex
 FieldSnapshot { frequency, positions, x, y, z }      complex phasors
 FieldSeries   { times, positions, x, y, z }          real, [times, points]
 ```
 
-- A time-domain solver gives probes a `TimeSignal` and frequency monitors a
-  `FieldSnapshot` (a running DFT); a frequency-domain solver gives probes a
-  `Spectrum`.
+- A time-domain solver gives probes a `TimeSignal` with its spectrum
+  (datasets `e0.values`, `e0.frequencies`, `e0.spectrum`) and frequency
+  monitors a `FieldSnapshot` (a running DFT); a frequency-domain solver
+  gives probes a `Spectrum`. Spectra, like monitor phasors and
+  S-parameters, are divided by the excitation signal's spectrum, so they
+  mean the same whichever solver made them.
 - S-parameters are always over the frequencies of the project's frequency
-  range; a time-domain solver gets them from DFTs of the port signals.
+  range (the setup's `frequency_points` or `points`); a time-domain solver
+  gets them from DFTs of the port signals. They are referred to each
+  port's `reference_impedance` with power waves.
 - Positions are the solver's sample points (cell centres in FDTD), in
   metres. Results never expose the mesh otherwise.
 - The result types are generic over the array: `Results<Array>` holds the
@@ -719,7 +731,18 @@ non-uniform Yee grid along z.
   σE itself, so a time-varying σ counts). Time monitors take a
   snapshot at the first step at or after each sample time, with H half a
   step later. Monitors cover the extent's nodes; H is interpolated to them.
-  S-parameters come in step 12 and produce no result yet.
+  Probes keep a DFT of their samples over the setup's frequency points
+  (phasors advanced by rotation, so a step costs one complex product per
+  frequency), divided by the signal's DFT at E's steps.
+- **S-parameters:** each port's outgoing wave is the total E at its face
+  node, less the incident E (√η times the signal) at the excited port.
+  With power waves a = E_inc/√η, b = E_out/√η, column *j* is b_i/a_j from
+  port *j*'s run, referred to the faces as reference planes and to each
+  port's medium η. It is then renormalized to the reference impedances,
+  S' = C (S − Γ)(I − ΓS)⁻¹ C⁻¹ with Γᵢ = (Rᵢ − ηᵢ)/(Rᵢ + ηᵢ) and
+  Cᵢ = (ηᵢ + Rᵢ)/(2√(ηᵢRᵢ)). The 1D line is a unit-aspect TEM line, so its
+  impedance is η: with the default 50 Ω reference, an empty vacuum line is
+  a 377 Ω line between 50 Ω references and reflects.
 - **Stop:** `duration` runs to that time. `energy_decay` checks the
   energy in the extent every 16 steps and stops once the signal has ended
   and the energy is `level_db` below its peak; it gives up (with a warning
@@ -734,7 +757,12 @@ non-uniform Yee grid along z.
   slab run through the general update; a slab whose ε_r rises linearly in
   z matches a transfer-matrix solution; a pulse in a medium whose ε_r
   jumps from 1 to 4 splits into 0.375 forward and −0.125 backward, as D
-  and B continuity say; power flow and port power match their definitions.
+  and B continuity say; power flow and port power match their definitions;
+  probe spectra in vacuum are e^{-jkz} (and e^{-jkz}/η₀ for H) over the
+  whole band; an empty line between ports has the S-parameters of a
+  transmission line between its reference impedances (η₀ and 50 Ω), and a
+  slab between ports all four analytic S-parameters within 1 % up to
+  8 GHz.
 
 ## Saved files
 
@@ -811,7 +839,7 @@ Running projects:
     of a slab.
 11. (Done.) FDTD with varying materials: `$t` and `$z` through the
     `ExpressionRuntime`, and Debye, Lorentz and Drude dispersion.
-12. S-parameters from port runs, and spectra of probe signals.
+12. (Done.) S-parameters from port runs, and spectra of probe signals.
 
 Later: remote workers (an `odezva-worker` binary reading a `JobSpec`), a
 frequency-domain solver, 2D and 3D.

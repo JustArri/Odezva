@@ -439,6 +439,7 @@ mod tests {
             .create_setup(SetupInput {
                 name: "td".into(),
                 setup: SolverSetup::TimeDomain {
+                    frequency_points: None,
                     mesh: mesh(),
                     stop: StopCriterion::Duration { time: "1".into() },
                     excitations: None,

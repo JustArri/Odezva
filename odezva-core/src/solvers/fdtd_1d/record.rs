@@ -1,12 +1,15 @@
 //! Recording outputs during a run.
 //!
-//! Probes keep every time step. Frequency monitors run a DFT of the field
+//! Probes keep every time step, and a DFT for their spectrum. Frequency monitors run a DFT of the field
 //! and of the signal, and divide: the result is the steady-state phasor for
 //! the excitation's signal replaced by `cos(2πft)` (amplitude kept), with
 //! `x(t) = Re(X e^{jωt})`. Time monitors take snapshots at the first step at
 //! or after each sample time; H is half a step later than E.
 
-use super::grid::{End, Grid};
+use super::{
+    grid::{End, Grid},
+    spectral::Dft,
+};
 use crate::{
     data::{
         excitation::Polarization,
@@ -14,7 +17,7 @@ use crate::{
     },
     expressions::engine::ExpressionValue,
     jobs::results::{
-        Array, ArrayData, Complex, FieldSeries, FieldSnapshot, OutputData, TimeSignal,
+        Array, ArrayData, Complex, FieldSeries, FieldSnapshot, OutputData, Spectrum, TimeSignal,
     },
 };
 use std::{
@@ -37,6 +40,7 @@ pub(super) enum Recorder {
         start: Option<f64>,
         step: f64,
         values: Vec<f64>,
+        dft: Dft,
     },
     Frequency {
         field: MonitorField,
@@ -58,10 +62,12 @@ pub(super) enum Recorder {
 }
 
 impl Recorder {
+    /// `frequencies` are those of probe spectra, Hz.
     pub fn new(
         grid: &Grid,
         kind: &OutputKind<ExpressionValue>,
         polarization: Polarization,
+        frequencies: &[f64],
     ) -> Self {
         let value = |value: &ExpressionValue| value.constant().unwrap_or_default();
         match kind {
@@ -97,6 +103,8 @@ impl Recorder {
                         )
                     }
                 };
+                // E is sampled from t = 0, H from dt/2.
+                let first = if electric { 0.0 } else { grid.dt / 2.0 };
                 Recorder::Probe {
                     electric,
                     unit,
@@ -105,6 +113,7 @@ impl Recorder {
                     start: None,
                     step: grid.dt,
                     values: Vec::new(),
+                    dft: Dft::new(frequencies, first, grid.dt),
                 }
             }
             OutputKind::FieldMonitor {
@@ -151,10 +160,13 @@ impl Recorder {
                 at,
                 start,
                 values,
+                dft,
                 ..
             } => {
                 start.get_or_insert(time);
-                values.push(*factor * interpolate(h, *at));
+                let value = *factor * interpolate(h, *at);
+                values.push(value);
+                dft.add(value);
             }
             Recorder::Frequency {
                 h: sums, frequency, ..
@@ -186,10 +198,13 @@ impl Recorder {
                 at,
                 start,
                 values,
+                dft,
                 ..
             } => {
                 start.get_or_insert(time);
-                values.push(*factor * interpolate(e, *at));
+                let value = *factor * interpolate(e, *at);
+                values.push(value);
+                dft.add(value);
             }
             Recorder::Frequency {
                 field,
@@ -234,7 +249,14 @@ impl Recorder {
         }
     }
 
-    pub fn finish(self, grid: &Grid) -> Option<OutputData<Array>> {
+    /// `signal` is the DFT of the excitation signal at E's steps, over
+    /// `frequencies`.
+    pub fn finish(
+        self,
+        grid: &Grid,
+        signal: &Dft,
+        frequencies: &[f64],
+    ) -> Option<OutputData<Array>> {
         let positions = || Array::real("m", grid.x[grid.first..=grid.last].to_vec());
         Some(match self {
             Recorder::Probe {
@@ -242,11 +264,16 @@ impl Recorder {
                 start,
                 step,
                 values,
+                dft,
                 ..
             } => OutputData::TimeSignal(TimeSignal {
                 start: start.unwrap_or_default(),
                 step,
                 values: Array::real(unit, values),
+                spectrum: Some(Spectrum {
+                    frequencies: Array::real("Hz", frequencies.to_vec()),
+                    values: Array::complex(unit, dft.divided_by(signal)),
+                }),
             }),
             Recorder::Frequency {
                 field,

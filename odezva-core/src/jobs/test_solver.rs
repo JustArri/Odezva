@@ -10,7 +10,6 @@ use crate::{
         excitation::ExcitationKind,
         model::{ModelOutput, ModelSetup},
         output::{OutputKind, ProbeField, Sampling},
-        setup::SolverSetup,
     },
     expressions::engine::ExpressionValue,
     jobs::{
@@ -28,8 +27,6 @@ use std::time::Duration;
 const POINTS: usize = 51;
 /// Samples in probe time signals.
 const SAMPLES: usize = 200;
-/// Frequencies of S-parameters from a time-domain run.
-const FREQUENCIES: usize = 101;
 /// At most this many monitor snapshots.
 const MAX_TIMES: usize = 1000;
 
@@ -150,13 +147,7 @@ impl Solver for TestSolver {
 
 impl TestSolver {
     fn frequencies(&self, setup: &ModelSetup, (start, end): (f64, f64)) -> Vec<f64> {
-        let count = match &setup.setup {
-            SolverSetup::FrequencyDomain { points, .. } => {
-                points.constant().unwrap_or(1.0) as usize
-            }
-            SolverSetup::TimeDomain { .. } => FREQUENCIES,
-        };
-        linspace(start, end, count)
+        linspace(start, end, setup.setup.frequency_points())
     }
 
     /// One output's data for one excitation; `None` for S-parameters, which
@@ -181,10 +172,16 @@ impl TestSolver {
                         let values = (0..SAMPLES)
                             .map(|n| (-((n as f64 * step - center) / width).powi(2)).exp())
                             .collect();
+                        let frequencies = self.frequencies(setup, band);
+                        let spectrum = vec![Complex::new(1.0, 0.0); frequencies.len()];
                         OutputData::TimeSignal(TimeSignal {
                             start: 0.0,
                             step,
                             values: Array::real(unit, values),
+                            spectrum: Some(Spectrum {
+                                frequencies: Array::real("Hz", frequencies),
+                                values: Array::complex(unit, spectrum),
+                            }),
                         })
                     }
                     SolverKind::FrequencyDomain => {

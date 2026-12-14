@@ -55,9 +55,14 @@ pub enum StopCriterion<F> {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "solver", rename_all = "snake_case")]
 pub enum SolverSetup<F> {
+    /// S-parameters and probe spectra are given at `frequency_points`
+    /// frequencies spread evenly over the project frequency range; absent
+    /// means [`DEFAULT_FREQUENCY_POINTS`].
     TimeDomain {
         mesh: Mesh<F>,
         stop: StopCriterion<F>,
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        frequency_points: Option<F>,
         #[serde(default)]
         excitations: Option<Vec<ExcitationId>>,
     },
@@ -79,6 +84,11 @@ pub static LEVEL_DB: FieldSpec =
     FieldSpec::constant("level_db", Quantity::Dimensionless).negative();
 pub static TIME: FieldSpec = FieldSpec::constant("time", Quantity::Time).positive();
 pub static POINTS: FieldSpec = FieldSpec::constant("points", Quantity::Dimensionless).count();
+pub static FREQUENCY_POINTS: FieldSpec =
+    FieldSpec::constant("frequency_points", Quantity::Dimensionless).count();
+
+/// Frequency points of a time-domain setup that does not give them.
+pub const DEFAULT_FREQUENCY_POINTS: usize = 1001;
 
 impl<F> Mesh<F> {
     fn fields(&self) -> Vec<(String, &'static FieldSpec, &F)> {
@@ -109,7 +119,12 @@ impl<F> FieldSet<F> for SolverSetup<F> {
 
     fn fields(&self) -> Vec<(String, &'static FieldSpec, &F)> {
         match self {
-            SolverSetup::TimeDomain { mesh, stop, .. } => {
+            SolverSetup::TimeDomain {
+                mesh,
+                stop,
+                frequency_points,
+                ..
+            } => {
                 let mut fields = mesh.fields();
                 fields.push(match stop {
                     StopCriterion::EnergyDecay { level_db } => {
@@ -117,6 +132,9 @@ impl<F> FieldSet<F> for SolverSetup<F> {
                     }
                     StopCriterion::Duration { time } => ("stop.time".to_owned(), &TIME, time),
                 });
+                if let Some(points) = frequency_points {
+                    fields.push(("frequency_points".to_owned(), &FREQUENCY_POINTS, points));
+                }
                 fields
             }
             SolverSetup::FrequencyDomain { mesh, points, .. } => {
@@ -132,6 +150,7 @@ impl<F> FieldSet<F> for SolverSetup<F> {
             SolverSetup::TimeDomain {
                 mesh,
                 stop,
+                frequency_points,
                 excitations,
             } => SolverSetup::TimeDomain {
                 mesh: mesh.map(f),
@@ -143,6 +162,7 @@ impl<F> FieldSet<F> for SolverSetup<F> {
                         time: f(&TIME, time),
                     },
                 },
+                frequency_points: frequency_points.map(|points| f(&FREQUENCY_POINTS, points)),
                 excitations,
             },
             SolverSetup::FrequencyDomain {
@@ -174,11 +194,47 @@ impl<F> SolverSetup<F> {
         }
     }
 
+    /// How many frequencies results over the frequency range have; a
+    /// value without a number counts as one.
+    pub fn frequency_points(&self) -> usize
+    where
+        F: AsConstant,
+    {
+        let points = match self {
+            SolverSetup::TimeDomain {
+                frequency_points, ..
+            } => frequency_points.as_ref(),
+            SolverSetup::FrequencyDomain { points, .. } => Some(points),
+        };
+        match points {
+            Some(points) => points
+                .as_constant()
+                .map_or(1, |value| value.max(1.0) as usize),
+            None => DEFAULT_FREQUENCY_POINTS,
+        }
+    }
+
     pub(crate) fn excitations_mut(&mut self) -> &mut Option<Vec<ExcitationId>> {
         match self {
             SolverSetup::TimeDomain { excitations, .. }
             | SolverSetup::FrequencyDomain { excitations, .. } => excitations,
         }
+    }
+}
+
+/// `None`, without the `Default` bound `#[serde(default)]` puts on `F`.
+fn none<T>() -> Option<T> {
+    None
+}
+
+/// A value that may be a known number.
+pub trait AsConstant {
+    fn as_constant(&self) -> Option<f64>;
+}
+
+impl AsConstant for crate::expressions::engine::ExpressionValue {
+    fn as_constant(&self) -> Option<f64> {
+        self.constant()
     }
 }
 

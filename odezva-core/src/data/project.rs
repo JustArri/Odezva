@@ -1921,6 +1921,7 @@ mod tests {
         SetupInput {
             name: name.into(),
             setup: SolverSetup::TimeDomain {
+                frequency_points: None,
                 mesh: mesh(),
                 stop: StopCriterion::EnergyDecay {
                     level_db: "-40".into(),
@@ -1975,6 +1976,7 @@ mod tests {
             project.create_setup(SetupInput {
                 name: "bad".into(),
                 setup: SolverSetup::TimeDomain {
+                    frequency_points: None,
                     mesh: mesh(),
                     stop: StopCriterion::Duration { time: "$t".into() },
                     excitations: None,

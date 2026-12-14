@@ -377,6 +377,27 @@ impl Model {
                     message: "a run needs at least one excitation".into(),
                 });
             }
+            // Column j of an S-matrix comes from exciting port j.
+            for output in &model_outputs {
+                let OutputKind::SParameters { ports: Some(ports) } = &output.kind else {
+                    continue;
+                };
+                for port in ports.iter().filter(|port| !selected.contains(port)) {
+                    let name = model_excitations
+                        .iter()
+                        .find(|excitation| excitation.id == *port)
+                        .map_or_else(|| port.to_string(), |excitation| excitation.name.clone());
+                    issues.push(ModelIssue {
+                        target,
+                        field: Some("excitations".into()),
+                        code: IssueCode::InvalidReference,
+                        message: format!(
+                            "S-parameters '{}' need port '{name}', which the setup does not excite",
+                            output.name
+                        ),
+                    });
+                }
+            }
             let solver = values.kind();
             check_capabilities(
                 solver.name(),

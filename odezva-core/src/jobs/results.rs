@@ -197,6 +197,17 @@ pub struct TimeSignal<A> {
     pub step: f64,
     /// `[samples]`, real.
     pub values: A,
+    /// The spectrum, divided by the excitation signal's: the steady-state
+    /// phasor for the signal replaced by `cos(2πft)`, amplitude kept. Time-
+    /// domain solvers give it over the setup's frequency points; datasets
+    /// `frequencies` and `spectrum`.
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub spectrum: Option<Spectrum<A>>,
+}
+
+/// `None`, without the `Default` bound `#[serde(default)]` puts on `A`.
+fn none<T>() -> Option<T> {
+    None
 }
 
 /// Complex values at frequencies.
@@ -272,7 +283,14 @@ impl<A> OutputData<A> {
     /// Every array with its name, in a fixed order.
     pub fn arrays(&self) -> Vec<(&'static str, &A)> {
         match self {
-            OutputData::TimeSignal(data) => vec![("values", &data.values)],
+            OutputData::TimeSignal(data) => {
+                let mut arrays = vec![("values", &data.values)];
+                if let Some(spectrum) = &data.spectrum {
+                    arrays.push(("frequencies", &spectrum.frequencies));
+                    arrays.push(("spectrum", &spectrum.values));
+                }
+                arrays
+            }
             OutputData::Spectrum(data) => {
                 vec![("frequencies", &data.frequencies), ("values", &data.values)]
             }
@@ -306,6 +324,13 @@ impl<A> OutputData<A> {
                 start: data.start,
                 step: data.step,
                 values: f("values", data.values)?,
+                spectrum: match data.spectrum {
+                    Some(spectrum) => Some(Spectrum {
+                        frequencies: f("frequencies", spectrum.frequencies)?,
+                        values: f("spectrum", spectrum.values)?,
+                    }),
+                    None => None,
+                },
             }),
             OutputData::Spectrum(data) => OutputData::Spectrum(Spectrum {
                 frequencies: f("frequencies", data.frequencies)?,
