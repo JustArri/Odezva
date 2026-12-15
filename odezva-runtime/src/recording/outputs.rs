@@ -140,6 +140,8 @@ pub(super) enum TimeOutput {
     },
     /// Built by the run's energy balance.
     Balance,
+    /// Built by the run's waves.
+    PortSignals,
     /// Nothing per run (S-parameters).
     Nothing,
 }
@@ -154,6 +156,7 @@ impl TimeOutput {
         let Some((tap, grid)) = tap else {
             return match kind {
                 OutputKind::EnergyBalance {} => TimeOutput::Balance,
+                OutputKind::PortSignals { .. } => TimeOutput::PortSignals,
                 _ => TimeOutput::Nothing,
             };
         };
@@ -224,7 +227,9 @@ impl TimeOutput {
                 times: Vec::new(),
                 rows: Default::default(),
             },
-            OutputKind::SParameters { .. } | OutputKind::EnergyBalance {} => TimeOutput::Nothing,
+            OutputKind::SParameters { .. }
+            | OutputKind::EnergyBalance {}
+            | OutputKind::PortSignals { .. } => TimeOutput::Nothing,
         }
     }
 
@@ -331,7 +336,7 @@ impl TimeOutput {
                     }
                 }
             }
-            TimeOutput::Balance | TimeOutput::Nothing => {}
+            TimeOutput::Balance | TimeOutput::PortSignals | TimeOutput::Nothing => {}
         }
     }
 
@@ -415,7 +420,7 @@ impl TimeOutput {
                     z,
                 })
             }
-            TimeOutput::Balance | TimeOutput::Nothing => return None,
+            TimeOutput::Balance | TimeOutput::PortSignals | TimeOutput::Nothing => return None,
         })
     }
 }

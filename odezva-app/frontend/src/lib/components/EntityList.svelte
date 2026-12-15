@@ -74,6 +74,6 @@
         {/each}
     </ul>
     {#if footer}
-        <div class="border-line flex shrink-0 gap-1 border-t p-2">{@render footer()}</div>
+        <div class="border-line flex shrink-0 flex-wrap gap-1 border-t p-2">{@render footer()}</div>
     {/if}
 </div>

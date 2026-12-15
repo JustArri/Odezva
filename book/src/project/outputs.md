@@ -13,7 +13,8 @@ kind
 ├── field_probe   { field, component, position, band?, conversion? }
 ├── field_monitor { field, at: frequency { frequency } | times { start, end?, step }, region? }
 ├── s_parameters  { ports?, conversion? }
-└── energy_balance {}
+├── energy_balance {}
+└── port_signals  { ports?, band? }
 ```
 
 ## Field probe
@@ -175,6 +176,36 @@ into those orders:
 - The solver resolves frequencies up to the end of the frequencies of
   interest plus the furthest order times f_m.
 - It needs the `conversion` [capability](../solvers/capabilities.md).
+
+## Port signals
+
+Each listed port mode's incident and outgoing power waves over the run,
+and their absolute spectra: the Fourier transforms as they are, not
+divided by the excitation signal's spectrum. S-parameters and F-parameters
+are transfer functions, which hold only for a linear structure; with a
+diode or a time-varying material, the port signals show what it sends to
+DC, to harmonics and to sidebands.
+
+```json
+{ "name": "ports", "kind": { "type": "port_signals", "band": { "start": "0", "end": "20" } } }
+```
+
+| Field | Values |
+|---|---|
+| `ports` | excitation ids of ports, as S-parameters' (absent or `null`: every port) |
+| `band` | optional, as a [probe's](#absolute-spectra) (absent: the frequencies of interest) |
+
+- The waves are power waves referred to each port's reference impedance:
+  a = (V + R I)/(2√R) and b = (V − R I)/(2√R), √(W/m²) in 1D, at the
+  port itself (a reference plane does not move them). A port no drive
+  feeds has a = 0, unless its reference impedance differs from its line's.
+- The spectra are X(f) = Σ x(t) e^{−j2πft} Δt, √(W/m²)·s in 1D. A tone of
+  amplitude A over a time T gives |X| ≈ A T/2.
+- It gives one result per run, like a probe; a joint run gives one.
+- A band beyond the frequencies of interest makes the mesh finer.
+- It needs the `port_signals` output [capability](../solvers/capabilities.md):
+  only time-domain solvers have the signals. See the
+  [design](../design/port-signals.md).
 
 ## Energy balance
 

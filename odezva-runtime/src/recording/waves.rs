@@ -9,9 +9,11 @@ use crate::{
     data::{
         capability::DiagnosticSpec,
         excitation::{ExcitationId, Terminal},
+        output::OutputKind,
     },
     jobs::results::{
-        ActiveSParameters, Array, ArrayData, Complex, DiagnosticResult, OutputData, SMatrix,
+        ActiveSParameters, Array, ArrayData, Complex, DiagnosticResult, OutputData, PortSignals,
+        SMatrix,
     },
 };
 use std::collections::HashMap;
@@ -69,7 +71,7 @@ pub struct Drive {
 
 /// Per step: the incident E of each driven port mode, and each port mode's
 /// outgoing one (b √η).
-struct PortSignals {
+struct PortSignalsDiagnostic {
     incident: Vec<(Terminal, Vec<f64>)>,
     outgoing: Vec<Vec<f64>>,
 }
@@ -88,6 +90,146 @@ struct Driven {
     series: Option<Vec<f64>>,
 }
 
+/// One port mode of a port signals output: its exit, the drive feeding
+/// it, and the matrix taking its own power waves to those referred to its
+/// reference impedance.
+struct RecordedPort {
+    terminal: Terminal,
+    exit: usize,
+    drive: Option<usize>,
+    reference: f64,
+    /// `[[a from a, a from b], [b from a, b from b]]`.
+    to_reference: [[f64; 2]; 2],
+}
+
+/// A port signals output being recorded.
+struct PortRecording {
+    ports: Vec<RecordedPort>,
+    /// Per port, per step.
+    incident: Vec<Vec<f64>>,
+    outgoing: Vec<Vec<f64>>,
+    frequencies: Vec<f64>,
+    incident_dfts: Vec<Dft>,
+    outgoing_dfts: Vec<Dft>,
+}
+
+impl PortRecording {
+    /// `None` for outputs of another kind.
+    fn new(
+        plan: &Plan,
+        kind: &OutputKind<crate::expressions::engine::ExpressionValue>,
+        drives: &[Driven],
+        dt: f64,
+    ) -> Option<Self> {
+        let OutputKind::PortSignals {
+            ports: Some(ids),
+            band,
+        } = kind
+        else {
+            return None;
+        };
+        let frequencies = match band {
+            Some(band) => spectral::linspace(
+                band.start.constant().unwrap_or_default(),
+                band.end.constant().unwrap_or_default(),
+                plan.frequencies.len(),
+            ),
+            None => plan.frequencies.clone(),
+        };
+        let ports: Vec<RecordedPort> = plan
+            .ports_of(ids)
+            .ok()?
+            .into_iter()
+            .map(|(exit, terminal, found)| {
+                let ExitKind::Port {
+                    reference_impedance: r,
+                    ..
+                } = found.kind
+                else {
+                    unreachable!("ports_of gives ports");
+                };
+                // V = √η (a + b), I = (a − b)/√η, then (V ± R I)/(2√R).
+                let eta = found.eta;
+                let scale = 1.0 / (2.0 * (eta * r).sqrt());
+                RecordedPort {
+                    terminal,
+                    exit,
+                    drive: drives.iter().position(|driven| driven.exit == Some(exit)),
+                    reference: r,
+                    to_reference: [
+                        [(eta + r) * scale, (eta - r) * scale],
+                        [(eta - r) * scale, (eta + r) * scale],
+                    ],
+                }
+            })
+            .collect();
+        let n = ports.len();
+        let dft = Dft::new(&frequencies, 0.0, dt);
+        Some(Self {
+            ports,
+            incident: vec![Vec::new(); n],
+            outgoing: vec![Vec::new(); n],
+            incident_dfts: vec![dft.clone(); n],
+            outgoing_dfts: vec![dft; n],
+            frequencies,
+        })
+    }
+
+    fn record(&mut self, drives: &[Driven], values: &[f64], outgoing: &[f64]) {
+        for (i, port) in self.ports.iter().enumerate() {
+            let a = port.drive.map_or(0.0, |index| {
+                unit_wave(drives[index].drive.incident) * values[index]
+            });
+            let b = outgoing[port.exit];
+            let [[aa, ab], [ba, bb]] = port.to_reference;
+            let (a, b) = (aa * a + ab * b, ba * a + bb * b);
+            self.incident[i].push(a);
+            self.outgoing[i].push(b);
+            self.incident_dfts[i].add(a);
+            self.outgoing_dfts[i].add(b);
+        }
+    }
+
+    fn data(&self, dt: f64, unit: &str) -> OutputData<Array> {
+        let n = self.ports.len();
+        let times = self.incident.first().map_or(0, Vec::len);
+        let interleave = |series: &[Vec<f64>]| {
+            let mut values = vec![0.0; times * n];
+            for (i, series) in series.iter().enumerate() {
+                for (t, &value) in series.iter().enumerate() {
+                    values[t * n + i] = value;
+                }
+            }
+            Array::new(vec![times, n], unit, ArrayData::Real(values))
+        };
+        let count = self.frequencies.len();
+        let spectra = |dfts: &[Dft]| {
+            let mut values = vec![Complex::ZERO; count * n];
+            for (i, dft) in dfts.iter().enumerate() {
+                for (k, &sum) in dft.sums().iter().enumerate() {
+                    values[k * n + i] = sum * dt;
+                }
+            }
+            Array::new(
+                vec![count, n],
+                &format!("{unit}·s"),
+                ArrayData::Complex(values),
+            )
+        };
+        OutputData::PortSignals(PortSignals {
+            terminals: self.ports.iter().map(|port| port.terminal).collect(),
+            reference_impedances: self.ports.iter().map(|port| port.reference).collect(),
+            start: 0.0,
+            step: dt,
+            incident: interleave(&self.incident),
+            outgoing: interleave(&self.outgoing),
+            frequencies: Array::real("Hz", self.frequencies.clone()),
+            incident_spectrum: spectra(&self.incident_dfts),
+            outgoing_spectrum: spectra(&self.outgoing_dfts),
+        })
+    }
+}
+
 pub(super) struct TimeWaves {
     drives: Vec<Driven>,
     dt: f64,
@@ -102,7 +244,9 @@ pub(super) struct TimeWaves {
     /// Per S-parameter conversion, each port mode's outgoing wave at its
     /// shifted frequencies.
     conversions: Vec<Vec<Dft>>,
-    port_signals: Option<PortSignals>,
+    port_signals: Option<PortSignalsDiagnostic>,
+    /// One per port signals output, in the outputs' order.
+    recordings: Vec<PortRecording>,
 }
 
 impl TimeWaves {
@@ -135,13 +279,22 @@ impl TimeWaves {
                 .iter()
                 .map(|shifted| vec![Dft::new(&shifted.frequencies, 0.0, dt); ports])
                 .collect(),
-            port_signals: (plan.input.wants(PORT_SIGNALS) && ports > 0).then(|| PortSignals {
-                incident: drives
-                    .iter()
-                    .filter(|driven| driven.exit.is_some())
-                    .map(|driven| (driven.drive.terminal, Vec::new()))
-                    .collect(),
-                outgoing: vec![Vec::new(); ports],
+            recordings: plan
+                .input
+                .model
+                .outputs
+                .iter()
+                .filter_map(|output| PortRecording::new(plan, &output.kind, &drives, dt))
+                .collect(),
+            port_signals: (plan.input.wants(PORT_SIGNALS) && ports > 0).then(|| {
+                PortSignalsDiagnostic {
+                    incident: drives
+                        .iter()
+                        .filter(|driven| driven.exit.is_some())
+                        .map(|driven| (driven.drive.terminal, Vec::new()))
+                        .collect(),
+                    outgoing: vec![Vec::new(); ports],
+                }
             }),
             drives,
         }
@@ -184,6 +337,9 @@ impl TimeWaves {
                 dft.add(self.outgoing[index]);
             }
         }
+        for recording in &mut self.recordings {
+            recording.record(&self.drives, values, &self.outgoing);
+        }
         if let Some(signals) = &mut self.port_signals {
             let mut incident = signals.incident.iter_mut();
             for (driven, &value) in self.drives.iter().zip(values) {
@@ -201,6 +357,31 @@ impl TimeWaves {
 
     pub fn signal(&self) -> &Dft {
         &self.signal
+    }
+
+    /// Per port signals output in the outputs' order, its result; `None`
+    /// for one whose ports are not the plan's.
+    pub fn port_signals(&self, plan: &Plan) -> Vec<Option<OutputData<Array>>> {
+        let unit = wave_unit(plan.input.model.domain.dimension);
+        let mut recordings = self.recordings.iter();
+        plan.input
+            .model
+            .outputs
+            .iter()
+            .filter(|output| matches!(output.kind, OutputKind::PortSignals { .. }))
+            .map(|output| {
+                let OutputKind::PortSignals {
+                    ports: Some(ids), ..
+                } = &output.kind
+                else {
+                    return None;
+                };
+                plan.ports_of(ids).ok()?;
+                recordings
+                    .next()
+                    .map(|recording| recording.data(self.dt, unit))
+            })
+            .collect()
     }
 
     /// Each exit's outgoing wave over the frequencies, divided by the
@@ -339,7 +520,7 @@ impl TimeWaves {
             false => format!("{name}.{terminal}"),
         };
         let mut diagnostics = Vec::new();
-        if let Some(PortSignals { incident, outgoing }) = self.port_signals {
+        if let Some(PortSignalsDiagnostic { incident, outgoing }) = self.port_signals {
             let samples = outgoing.first().map_or(0, Vec::len);
             let mut result = DiagnosticResult::new(PORT_SIGNALS, "Port signals", terminal).array(
                 "time",

@@ -39,7 +39,7 @@ comes per run or one per job, `cost` how large it is.
 | `conversion` | [Conversion](../project/outputs.md#conversion) functions and matrices |
 | `excitations` | Excitation types (`plane_wave`, `waveguide_port`, `discrete_port`, `voltage_source`, `current_source`) |
 | `signals` | Signal types (`gaussian`, `modulated_gaussian`, `gaussian_pulse`, `ricker`, `tone_burst`, `sine`, `expression`) |
-| `outputs` | Output types (`field_probe`, `field_monitor_frequency`, `field_monitor_times`, `s_parameters`, `energy_balance`) |
+| `outputs` | Output types (`field_probe`, `field_monitor_frequency`, `field_monitor_times`, `s_parameters`, `energy_balance`, `port_signals`) |
 
 ## Settings
 

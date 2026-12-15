@@ -14,10 +14,11 @@ data (tagged by `type`)
 ├── field_series     a time monitor
 ├── s_matrix         S-parameters: terminals, reference_impedances, frequencies, values
 ├── active_s_parameters  of a joint run: F-parameters, and active S-parameters and impedances
-└── energy_balance   where a run's power went, per frequency, and its energies
+├── energy_balance   where a run's power went, per frequency, and its energies
+└── port_signals     port modes' waves over time and their absolute spectra
 ```
 
-Probes, monitors and energy balances have one result per terminal, with `terminal` set to the
+Probes, monitors, energy balances and port signals have one result per terminal, with `terminal` set to the
 one solved, `{ excitation, mode }` (mode 0 for a plane wave); S-parameters
 have one result for the whole run (`terminal` is null).
 
@@ -29,6 +30,7 @@ have one result for the whole run (`terminal` is null).
 | `FieldSeries` | `times`, a `grid`, components `x`, `y`, `z` (real, `[times, …the grid's shape]`) |
 | `SMatrix` | `terminals`, `reference_impedances` (Ω), `frequencies`, `values` (complex, `[frequency, i, j]`: S_ij with terminal j excited); `wave_impedances` (Ω, each port's own, which a conversion is referred to); `reference_delays` (s, how far each port's waves were moved to its reference plane); with a conversion, `conversion` |
 | `ActiveSParameters` | `terminals` (the listed port modes), `reference_impedances` (Ω), `frequencies`; the F-parameters `incident` and `outgoing` (complex, √(W/m²) in 1D, `[frequency, terminal]`: aᵢ and bᵢ over the reference signal); `driven` (indices into `terminals`), and their `values` (complex, `[frequency, driven]`: Sᵢ = bᵢ/aᵢ) and `impedances` (complex, Ω, `[frequency, driven]`) |
+| `PortSignals` | `terminals` (the listed port modes), `reference_impedances` (Ω), `start` and `step` (s); `incident` and `outgoing` (real, √(W/m²) in 1D, `[time, terminal]`); `frequencies` (the band) and `incident_spectrum` and `outgoing_spectrum` (complex, √(W/m²)·s, `[frequency, terminal]`, not divided by any signal) |
 | `ConversionData` | `modulation_frequency` (Hz), `orders` (real, `[order]`), `frequencies` (the input frequencies) and `values` (complex, `[order, frequency]` for a probe, `[order, frequency, i, j]` for S-parameters); datasets `conversion_orders`, `conversion_frequencies`, `conversion` |
 | `EnergyBalance` | `frequencies`; `incident` and `residual` (`[frequency]`); `ports` (`[port mode, frequency]`, rows named by `port_terminals`), `faces` (`[face, frequency]`, by `face_names`) and `materials` (`[material, frequency]`, by `material_ids`, each `{ id, name }`), all real, W/m² in 1D; in runs a port drives `radiation_efficiency` and `total_efficiency` (`[frequency]`, fractions); in time-domain runs `totals`: `injected`, `ports`, `radiated`, `absorbed`, `stored`, `modulation`, `residual` in `unit` (J/m² in 1D), and in port runs `radiation_efficiency` and `total_efficiency` |
 

@@ -3862,6 +3862,7 @@ fn combining_runs_matches_solving_them_together() {
     // Both ways of de-embedding must agree too.
     reference_plane(&mut project, p1, Face::ZMin, "-25");
     s_parameters(&mut project);
+    port_signals(&mut project, Some(("0", "12")));
     monitor(&mut project, MonitorField::E, "5");
     monitor(&mut project, MonitorField::PowerFlow, "5");
     energy_balance(&mut project);
@@ -3942,6 +3943,20 @@ fn combining_runs_matches_solving_them_together() {
         "outgoing F",
         complex(&c.outgoing.data),
         complex(&t.outgoing.data),
+        3e-3,
+    );
+
+    let (c, t) = (port_data(&combined, None), port_data(&together, None));
+    close(
+        "absolute outgoing",
+        complex(&c.outgoing_spectrum.data),
+        complex(&t.outgoing_spectrum.data),
+        3e-3,
+    );
+    close(
+        "absolute incident",
+        complex(&c.incident_spectrum.data),
+        complex(&t.incident_spectrum.data),
         3e-3,
     );
 
@@ -4094,4 +4109,220 @@ fn reference_planes_move_the_s_parameters_along_the_lines() {
         }
         assert!((s[1][0] - s[0][1]).abs() < 1e-3, "{f} Hz");
     }
+}
+
+/// Port signals of every port over `band` (GHz), or the frequencies of
+/// interest.
+fn port_signals(project: &mut Project, band: Option<(&str, &str)>) {
+    project
+        .create_output(OutputInput {
+            name: "port signals".into(),
+            kind: OutputKind::PortSignals {
+                ports: None,
+                band: band.map(|(start, end)| Band {
+                    start: start.into(),
+                    end: end.into(),
+                }),
+            },
+        })
+        .unwrap();
+}
+
+/// The port signals result of the run of `terminal`, or of the joint run.
+fn port_data(
+    results: &Results<crate::jobs::results::Array>,
+    terminal: Option<crate::data::excitation::Terminal>,
+) -> &crate::jobs::results::PortSignals<crate::jobs::results::Array> {
+    results
+        .outputs
+        .iter()
+        .find_map(|result| match &result.data {
+            OutputData::PortSignals(data) if result.terminal == terminal => Some(data),
+            _ => None,
+        })
+        .expect("port signals")
+}
+
+/// Column `i` of a `[rows, n]` array.
+fn column<T: Copy>(values: &[T], n: usize, i: usize) -> Vec<T> {
+    values.iter().skip(i).step_by(n).copied().collect()
+}
+
+#[test]
+fn port_signals_follow_a_wave_down_an_empty_line() {
+    use crate::data::excitation::Terminal;
+    let mut project = project("100");
+    port(&mut project, "p1", Face::ZMin, None);
+    port(&mut project, "p2", Face::ZMax, None);
+    port_signals(&mut project, None);
+    let results = run_meshed(
+        &mut project,
+        "60",
+        StopCriterion::EnergyDecay {
+            level_db: "-80".into(),
+        },
+    )
+    .unwrap();
+    let data = port_data(&results, Some(Terminal::new(ExcitationId(0), 0)));
+    assert_eq!(data.incident.unit, "√(W/m²)");
+    assert_eq!(data.incident_spectrum.unit, "√(W/m²)·s");
+    let (a, b) = (real(&data.incident.data), real(&data.outgoing.data));
+    let (a1, a2, b1, b2) = (
+        column(a, 2, 0),
+        column(a, 2, 1),
+        column(b, 2, 0),
+        column(b, 2, 1),
+    );
+    let peak = a1.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+    // A unit wave: 1 √(W/m²) at the signal's peak.
+    assert!((peak - 1.0).abs() < 1e-3, "peak {peak}");
+    assert!(a2.iter().all(|&value| value == 0.0));
+    assert!(b1.iter().all(|value| value.abs() < 1e-3 * peak));
+    let top = |values: &[f64]| {
+        let (index, value) = values
+            .iter()
+            .enumerate()
+            .fold((0, 0.0_f64), |best, (n, &x)| {
+                if x.abs() > best.1.abs() { (n, x) } else { best }
+            });
+        (index as f64 * data.step, value)
+    };
+    let ((t1, p1), (t2, p2)) = (top(&a1), top(&b2));
+    assert!(
+        ((t2 - t1) * C_0 / 0.1 - 1.0).abs() < 0.01,
+        "delay {}",
+        t2 - t1
+    );
+    assert!((p2 / p1 - 1.0).abs() < 0.01, "{p2} after {p1}");
+
+    // B₂ = A₁ e^{−j2πfL/c}, absolute.
+    let frequencies = real(&data.frequencies.data);
+    let (sa, sb) = (
+        complex(&data.incident_spectrum.data),
+        complex(&data.outgoing_spectrum.data),
+    );
+    let largest = column(sa, 2, 0).iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+    for (k, &f) in frequencies.iter().enumerate() {
+        let expected = sa[2 * k] * Complex::cis(-2.0 * PI * f * 0.1 / C_0);
+        let error = (sb[2 * k + 1] - expected).abs() / largest;
+        assert!(error < 0.02, "{f} Hz: off by {error}");
+    }
+}
+
+#[test]
+fn port_signals_against_a_reference_impedance_give_the_port_voltage() {
+    let mut project = project("100");
+    let slab = material(&mut project, "slab", normal("4"));
+    layers(
+        &mut project,
+        &[("slab", slab, "40", "60"), ("behind", VACUUM, "60", "100")],
+    );
+    port(&mut project, "p1", Face::ZMin, Some(50.0));
+    port(&mut project, "p2", Face::ZMax, None);
+    port_signals(&mut project, Some(("1", "10")));
+    project
+        .create_output(OutputInput {
+            name: "at p1".into(),
+            kind: OutputKind::FieldProbe {
+                field: ProbeField::E,
+                component: Component::X,
+                position: Point::z("0".into()),
+                band: Some(Band {
+                    start: "1".into(),
+                    end: "10".into(),
+                }),
+                conversion: None,
+            },
+        })
+        .unwrap();
+    let results = run(&mut project);
+    let terminal = crate::data::excitation::Terminal::new(ExcitationId(0), 0);
+    let data = port_data(&results, Some(terminal));
+    assert_eq!(data.reference_impedances[0], 50.0);
+    let probe = results
+        .outputs
+        .iter()
+        .find_map(|result| match &result.data {
+            OutputData::TimeSignal(signal) if result.terminal == Some(terminal) => {
+                signal.band.as_ref()
+            }
+            _ => None,
+        })
+        .unwrap();
+    // V = √R (a + b), as E in 1D.
+    let (a, b) = (
+        complex(&data.incident_spectrum.data),
+        complex(&data.outgoing_spectrum.data),
+    );
+    let e = complex(&probe.values.data);
+    let peak = e.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+    let worst = e
+        .iter()
+        .enumerate()
+        .map(|(k, &e)| ((a[2 * k] + b[2 * k]) * 50f64.sqrt() - e).abs())
+        .fold(0.0, f64::max);
+    assert!(worst < 2e-3 * peak, "V off by {worst} of {peak}");
+    // Against 50 Ω the 377 Ω line itself reflects (η − R)/(η + R) ≈ 77 %
+    // of the wave, more than the slab does.
+    let largest = |values: Vec<f64>| values.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+    let a1 = largest(column(real(&data.incident.data), 2, 0));
+    let b1 = largest(column(real(&data.outgoing.data), 2, 0));
+    assert!(b1 > 0.6 * a1, "b₁ {b1} against a₁ {a1}");
+}
+
+#[test]
+fn a_diode_shows_harmonics_only_in_the_absolute_spectra() {
+    let harmonics = |circuit: Circuit<String>| {
+        let mut project = project("100");
+        element(&mut project, "sheet", "50", circuit);
+        port(&mut project, "p1", Face::ZMin, None);
+        port(&mut project, "p2", Face::ZMax, None);
+        let burst = project
+            .create_signal(SignalInput {
+                name: "burst".into(),
+                kind: SignalKind::ToneBurst {
+                    frequency: "3".into(),
+                    cycles: "12".into(),
+                },
+            })
+            .unwrap();
+        for id in [ExcitationId(0), ExcitationId(1)] {
+            project
+                .update_excitation(
+                    id,
+                    ExcitationPatch {
+                        signal: Some(burst),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+        }
+        port_signals(&mut project, Some(("0", "12")));
+        let results = run(&mut project);
+        let data = port_data(
+            &results,
+            Some(crate::data::excitation::Terminal::new(ExcitationId(0), 0)),
+        );
+        let frequencies = real(&data.frequencies.data);
+        let b2 = column(complex(&data.outgoing_spectrum.data), 2, 1);
+        let at = |f: f64| {
+            let k = frequencies
+                .iter()
+                .position(|&x| (x - f).abs() < 1e6)
+                .unwrap();
+            b2[k].abs()
+        };
+        (at(0.0) / at(3e9), at(6e9) / at(3e9))
+    };
+    let (dc, second) = harmonics(rlc(Topology::Parallel, Some("200"), None, None));
+    let (diode_dc, diode_second) = harmonics(diode(
+        "0",
+        "50",
+        &[("IS", "1e-9"), ("N", "1.05"), ("CJO", "0.05")],
+    ));
+    assert!(diode_dc > 20.0 * dc, "DC: {diode_dc} against {dc}");
+    assert!(
+        diode_second > 20.0 * second,
+        "2f: {diode_second} against {second}"
+    );
 }

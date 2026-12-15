@@ -5,8 +5,8 @@
 use super::{
     Combination, JobSpec,
     results::{
-        Array, ArrayData, Complex, FieldSnapshot, OutputData, OutputResult, Results, Spectrum,
-        TimeSignal,
+        Array, ArrayData, Complex, FieldSnapshot, OutputData, OutputResult, PortSignals, Results,
+        Spectrum, TimeSignal,
     },
     solver::{JobError, RunContext, SolverError},
 };
@@ -334,6 +334,18 @@ fn combine_data(
             "an energy balance is quadratic in the fields; solve the drives together for one"
                 .into(),
         )),
+        OutputData::PortSignals(_) => {
+            let list: Vec<&PortSignals<Array>> = runs
+                .iter()
+                .filter_map(|data| match data {
+                    OutputData::PortSignals(signals) => Some(signals),
+                    _ => None,
+                })
+                .collect();
+            Ok(Ok(OutputData::PortSignals(combine_port_signals(
+                &list, drives,
+            )?)))
+        }
         OutputData::SMatrix(_) | OutputData::ActiveSParameters(_) => {
             Ok(Err("unexpected result kind".into()))
         }
@@ -359,28 +371,8 @@ fn combine_time_signals(
     for signal in signals {
         series.push(real(&signal.values)?);
     }
-    let length = series
-        .iter()
-        .zip(drives)
-        .map(|(values, drive)| values.len() + (drive.delay / step).ceil() as usize)
-        .max()
-        .unwrap_or(0);
-    let mut values = vec![0.0; length];
-    for (run, drive) in series.iter().zip(drives) {
-        let shift = drive.delay / step;
-        for (n, sum) in values.iter_mut().enumerate() {
-            let at = n as f64 - shift;
-            if at < 0.0 {
-                continue;
-            }
-            let (index, fraction) = (at.floor() as usize, at.fract());
-            let Some(&before) = run.get(index) else {
-                continue;
-            };
-            let after = run.get(index + 1).copied().unwrap_or(0.0);
-            *sum += drive.amplitude * (before + fraction * (after - before));
-        }
-    }
+    let values = delayed_sum(&series, drives, step);
+    let length = values.len();
     let spectrum = match signals
         .iter()
         .map(|signal| signal.spectrum.as_ref())
@@ -397,15 +389,7 @@ fn combine_time_signals(
     {
         Some(list) => {
             let frequencies = real(&list[0].frequencies)?.to_vec();
-            let factors: Vec<Vec<Complex>> = drives
-                .iter()
-                .map(|drive| {
-                    frequencies
-                        .iter()
-                        .map(|&f| Complex::cis(-2.0 * PI * f * drive.delay) * drive.amplitude)
-                        .collect()
-                })
-                .collect();
+            let factors = absolute_factors(drives, &frequencies);
             let arrays: Vec<_> = list.iter().map(|band| &band.values).collect();
             Some(Spectrum {
                 values: weighted(&arrays, &factors, |k| k)?,
@@ -508,4 +492,111 @@ fn s_parameters(
         ports,
         wave_unit(model.domain.dimension),
     )))
+}
+
+/// Each drive's amplitude and delay at `frequencies`, for absolute spectra.
+fn absolute_factors(drives: &[Drive], frequencies: &[f64]) -> Vec<Vec<Complex>> {
+    drives
+        .iter()
+        .map(|drive| {
+            frequencies
+                .iter()
+                .map(|&f| Complex::cis(-2.0 * PI * f * drive.delay) * drive.amplitude)
+                .collect()
+        })
+        .collect()
+}
+
+/// Σ Aⱼ xⱼ(t − τⱼ) over runs sampled every `step`, each delayed by linear
+/// interpolation and zero outside its run.
+fn delayed_sum(series: &[&[f64]], drives: &[Drive], step: f64) -> Vec<f64> {
+    let length = series
+        .iter()
+        .zip(drives)
+        .map(|(values, drive)| values.len() + (drive.delay / step).ceil() as usize)
+        .max()
+        .unwrap_or(0);
+    let mut values = vec![0.0; length];
+    for (run, drive) in series.iter().zip(drives) {
+        let shift = drive.delay / step;
+        for (n, sum) in values.iter_mut().enumerate() {
+            let at = n as f64 - shift;
+            if at < 0.0 {
+                continue;
+            }
+            let (index, fraction) = (at.floor() as usize, at.fract());
+            let Some(&before) = run.get(index) else {
+                continue;
+            };
+            let after = run.get(index + 1).copied().unwrap_or(0.0);
+            *sum += drive.amplitude * (before + fraction * (after - before));
+        }
+    }
+    values
+}
+
+/// Port signals: each port's waves delayed and summed, the absolute
+/// spectra by amplitude and delay.
+fn combine_port_signals(
+    runs: &[&PortSignals<Array>],
+    drives: &[Drive],
+) -> Result<PortSignals<Array>, String> {
+    let first = runs[0];
+    let step = first.step;
+    if runs.iter().any(|run| {
+        (run.step - step).abs() > 1e-9 * step
+            || run.start != first.start
+            || run.terminals != first.terminals
+    }) {
+        return Err("the runs were sampled differently".into());
+    }
+    let n = first.terminals.len();
+    let combine = |pick: fn(&PortSignals<Array>) -> &Array| -> Result<Array, String> {
+        let mut columns = Vec::with_capacity(n);
+        for i in 0..n {
+            let mut series = Vec::with_capacity(runs.len());
+            for run in runs {
+                let values = real(pick(run))?;
+                series.push(
+                    values
+                        .iter()
+                        .skip(i)
+                        .step_by(n)
+                        .copied()
+                        .collect::<Vec<_>>(),
+                );
+            }
+            let slices: Vec<&[f64]> = series.iter().map(Vec::as_slice).collect();
+            columns.push(delayed_sum(&slices, drives, step));
+        }
+        let times = columns.iter().map(Vec::len).max().unwrap_or(0);
+        let mut values = vec![0.0; times * n];
+        for (i, column) in columns.iter().enumerate() {
+            for (t, &value) in column.iter().enumerate() {
+                values[t * n + i] = value;
+            }
+        }
+        Ok(Array::new(
+            vec![times, n],
+            &pick(first).unit,
+            ArrayData::Real(values),
+        ))
+    };
+    let frequencies = real(&first.frequencies)?.to_vec();
+    let factors = absolute_factors(drives, &frequencies);
+    let spectrum = |pick: fn(&PortSignals<Array>) -> &Array| {
+        let arrays: Vec<&Array> = runs.iter().map(|run| pick(run)).collect();
+        weighted(&arrays, &factors, |k| k / n)
+    };
+    Ok(PortSignals {
+        terminals: first.terminals.clone(),
+        reference_impedances: first.reference_impedances.clone(),
+        start: first.start,
+        step,
+        incident: combine(|run| &run.incident)?,
+        outgoing: combine(|run| &run.outgoing)?,
+        frequencies: Array::real("Hz", frequencies.clone()),
+        incident_spectrum: spectrum(|run| &run.incident_spectrum)?,
+        outgoing_spectrum: spectrum(|run| &run.outgoing_spectrum)?,
+    })
 }

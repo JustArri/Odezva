@@ -417,6 +417,32 @@ pub struct ActiveSParameters<A> {
     pub impedances: A,
 }
 
+/// Port modes' power waves as they are, for runs whose spectra are not
+/// transfer functions: over time, and their Fourier transforms. Waves are
+/// referred to each port's reference impedance, at its port.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PortSignals<A> {
+    /// The listed port modes.
+    pub terminals: Vec<Terminal>,
+    /// Ω, one per terminal.
+    pub reference_impedances: Vec<f64>,
+    /// s: the first sample's time and the time between samples.
+    pub start: f64,
+    pub step: f64,
+    /// `[times, terminals]`, real: aᵢ(t), √(W/m²) in 1D.
+    pub incident: A,
+    /// `[times, terminals]`, real: bᵢ(t).
+    pub outgoing: A,
+    /// `[frequencies]`, Hz: the band.
+    pub frequencies: A,
+    /// `[frequencies, terminals]`, complex: Aᵢ(f) = Σ aᵢ(t) e^{−j2πft} Δt,
+    /// √(W/m²)·s in 1D.
+    pub incident_spectrum: A,
+    /// `[frequencies, terminals]`, complex: Bᵢ(f).
+    pub outgoing_spectrum: A,
+}
+
 /// Where one run's power goes, per frequency: the steady state for the
 /// signal replaced by `cos(2πft)`, as spectra are. Powers are per unit area
 /// in 1D, W/m².
@@ -521,6 +547,7 @@ pub struct EnergyTotals {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum OutputData<A> {
     TimeSignal(TimeSignal<A>),
+    PortSignals(PortSignals<A>),
     Spectrum(Spectrum<A>),
     FieldSnapshot(FieldSnapshot<A>),
     FieldSeries(FieldSeries<A>),
@@ -569,6 +596,13 @@ impl<A> OutputData<A> {
                 }
                 arrays
             }
+            OutputData::PortSignals(data) => vec![
+                ("incident", &data.incident),
+                ("outgoing", &data.outgoing),
+                ("frequencies", &data.frequencies),
+                ("incident_spectrum", &data.incident_spectrum),
+                ("outgoing_spectrum", &data.outgoing_spectrum),
+            ],
             OutputData::ActiveSParameters(data) => vec![
                 ("frequencies", &data.frequencies),
                 ("incident", &data.incident),
@@ -664,6 +698,17 @@ impl<A> OutputData<A> {
                     .transpose()?,
                 wave_impedances: data.wave_impedances,
                 reference_delays: data.reference_delays,
+            }),
+            OutputData::PortSignals(data) => OutputData::PortSignals(PortSignals {
+                terminals: data.terminals,
+                reference_impedances: data.reference_impedances,
+                start: data.start,
+                step: data.step,
+                incident: f("incident", data.incident)?,
+                outgoing: f("outgoing", data.outgoing)?,
+                frequencies: f("frequencies", data.frequencies)?,
+                incident_spectrum: f("incident_spectrum", data.incident_spectrum)?,
+                outgoing_spectrum: f("outgoing_spectrum", data.outgoing_spectrum)?,
             }),
             OutputData::ActiveSParameters(data) => {
                 OutputData::ActiveSParameters(ActiveSParameters {

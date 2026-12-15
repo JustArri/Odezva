@@ -328,7 +328,7 @@ impl<'a> Plan<'a> {
                     taps.push(None);
                     continue;
                 }
-                OutputKind::SParameters { .. } => {
+                OutputKind::SParameters { .. } | OutputKind::PortSignals { .. } => {
                     taps.push(None);
                     continue;
                 }
@@ -546,9 +546,11 @@ impl TimeRun<'_> {
                 },
             )
         });
+        let mut port_signals = self.waves.port_signals(plan).into_iter();
         for (output, recorded) in plan.input.model.outputs.iter().zip(self.outputs) {
             let data = match recorded {
                 TimeOutput::Balance => balance.take(),
+                TimeOutput::PortSignals => port_signals.next().flatten(),
                 recorded => recorded.finish(signal, &plan.frequencies),
             };
             if let Some(data) = data {

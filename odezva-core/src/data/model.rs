@@ -1386,6 +1386,10 @@ fn build_outputs(
             );
         }
 
+        let what = match kind {
+            OutputKind::PortSignals { .. } => "port signals",
+            _ => "S-parameters",
+        };
         match &mut kind {
             OutputKind::FieldProbe {
                 component,
@@ -1434,7 +1438,7 @@ fn build_outputs(
                 }
             }
             OutputKind::FieldMonitor { .. } | OutputKind::EnergyBalance {} => {}
-            OutputKind::SParameters { ports, .. } => {
+            OutputKind::SParameters { ports, .. } | OutputKind::PortSignals { ports, .. } => {
                 for &excitation in ports.iter().flatten() {
                     let found = excitations.iter().find(|e| e.id == excitation);
                     if let Some(found) = found
@@ -1459,7 +1463,7 @@ fn build_outputs(
                     issue(
                         Some("ports"),
                         IssueCode::InvalidReference,
-                        "S-parameters need at least one port".into(),
+                        format!("{what} need at least one port"),
                     );
                 }
                 *ports = Some(resolved);
