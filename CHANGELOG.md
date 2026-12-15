@@ -50,6 +50,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
  - Project model
 
 ### Changed
+ - Projects open with their model built
  - Every API error is JSON with a machine-readable code; refused runs are not_runnable with their issues
  - Material color is now preview_color; American spelling throughout
  - Solvers record outputs through one shared recording layer; the test solver now records a traveling wave instead of made-up results.
