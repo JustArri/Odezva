@@ -3,6 +3,7 @@
     import { errorMessage } from '$lib/api/fetch';
     import type {
         CircuitString,
+        DiodeString,
         ElementInfo,
         ElementPatch,
         Topology
@@ -13,7 +14,13 @@
     import type { ProjectStore } from '$lib/state/project.svelte';
     import { select, selectedId } from '$lib/selection';
     import { toSource } from '$lib/source';
-    import { capacitanceUnits, formatNumber, inductanceUnits, lengthUnits } from '$lib/units';
+    import {
+        capacitanceUnits,
+        formatNumber,
+        inductanceUnits,
+        lengthUnits,
+        timeUnits
+    } from '$lib/units';
     import EntityList from './EntityList.svelte';
     import ExprInput from './ExprInput.svelte';
     import OptionalExpr from './OptionalExpr.svelte';
@@ -27,7 +34,8 @@
     const units = $derived({
         length: lengthUnits[details.units.length],
         inductance: inductanceUnits[details.units.inductance ?? 'nH'],
-        capacitance: capacitanceUnits[details.units.capacitance ?? 'pF']
+        capacitance: capacitanceUnits[details.units.capacitance ?? 'pF'],
+        time: timeUnits[details.units.time]
     });
     let error = $state<string | null>(null);
 
@@ -58,14 +66,75 @@
 
     const patch = (id: number, fields: ElementPatch) => edits.elements.update(store, id, fields);
 
-    /** The circuit with one part changed, `undefined` removing it. */
+    /** The RLC circuit with one part changed, `undefined` removing it. */
     function circuitWith(
         target: ElementInfo,
         changes: Partial<Record<Part, string | undefined>> & { topology?: Topology }
     ): CircuitString {
         const circuit = { ...(toSource(target.circuit) as CircuitString), ...changes };
-        for (const part of parts) if (circuit[part] === undefined) delete circuit[part];
+        for (const part of parts) {
+            if ((circuit as Record<string, unknown>)[part] === undefined) {
+                delete (circuit as Record<string, unknown>)[part];
+            }
+        }
         return circuit;
+    }
+
+    type DiodeParameter = Exclude<keyof DiodeString, 'angle' | 'pitch'>;
+
+    /** A diode's optional parameters: label, SPICE name, unit, SPICE's default and a value to start from. */
+    const diodeParameters = $derived<[DiodeParameter, string, string, string, string, string][]>([
+        ['saturation_current', 'Saturation current', 'IS', 'A', '1e-14 A', '1e-14'],
+        ['emission_coefficient', 'Emission coefficient', 'N', '', '1', '1'],
+        ['series_resistance', 'Series resistance', 'RS', 'Ω', '0 Ω', '1'],
+        [
+            'junction_capacitance',
+            'Junction capacitance',
+            'CJO',
+            units.capacitance,
+            `0 ${units.capacitance}`,
+            '0.1'
+        ],
+        ['junction_potential', 'Junction potential', 'VJ', 'V', '1 V', '1'],
+        ['grading_coefficient', 'Grading coefficient', 'M', '', '0.5', '0.5'],
+        ['depletion_coefficient', 'Depletion coefficient', 'FC', '', '0.5', '0.5'],
+        ['transit_time', 'Transit time', 'TT', units.time, `0 ${units.time}`, '0'],
+        ['breakdown_voltage', 'Breakdown voltage', 'BV', 'V', 'No breakdown', '10'],
+        ['breakdown_current', 'Breakdown current', 'IBV', 'A', '1e-3 A', '1e-3']
+    ]);
+
+    /** The diode with fields changed, `undefined` removing an optional one. */
+    function diodeWith(
+        target: ElementInfo,
+        changes: Partial<Record<keyof DiodeString, string | undefined>>
+    ): CircuitString {
+        const circuit: Record<string, unknown> = {
+            ...(toSource(target.circuit) as Record<string, unknown>),
+            ...changes
+        };
+        for (const key of Object.keys(changes)) {
+            if (circuit[key] === undefined) delete circuit[key];
+        }
+        return circuit as CircuitString;
+    }
+
+    type Kind = 'parallel' | 'series' | 'diode';
+
+    const kindOf = (target: ElementInfo): Kind =>
+        target.circuit.type === 'diode' ? 'diode' : target.circuit.topology;
+
+    /** The element as a circuit of another kind, keeping what carries over. */
+    function asKind(target: ElementInfo, kind: Kind): CircuitString {
+        if (kind === 'diode') {
+            return {
+                type: 'diode',
+                angle: '0',
+                pitch: formatNumber(1),
+                saturation_current: '1e-14'
+            };
+        }
+        if (target.circuit.type === 'rlc') return circuitWith(target, { topology: kind });
+        return { type: 'rlc', topology: kind, resistance: '50' };
     }
 
     async function remove(target: ElementInfo) {
@@ -82,17 +151,23 @@
     const symbols: Record<Part, string> = { resistance: 'R', inductance: 'L', capacitance: 'C' };
 
     function summary(target: ElementInfo): string {
+        const z = `z = ${target.position.z?.expression ?? '?'} ${units.length}`;
+        if (target.circuit.type === 'diode') {
+            const circuit = target.circuit;
+            return `Diode at ${circuit.angle.expression}°, pitch ${circuit.pitch.expression} ${units.length} · ${z}`;
+        }
+        const circuit = target.circuit;
         const unitOf: Record<Part, string> = {
             resistance: 'Ω',
             inductance: units.inductance,
             capacitance: units.capacitance
         };
         const values = parts.flatMap((part) => {
-            const field = target.circuit[part];
+            const field = circuit[part];
             return field ? [`${symbols[part]} ${field.expression} ${unitOf[part]}`] : [];
         });
-        const joint = target.circuit.topology === 'series' ? ' – ' : ' ∥ ';
-        return `${values.join(joint)} · z = ${target.position.z?.expression ?? '?'} ${units.length}`;
+        const joint = circuit.topology === 'series' ? ' – ' : ' ∥ ';
+        return `${values.join(joint)} · ${z}`;
     }
 </script>
 
@@ -125,20 +200,19 @@
                             commit={(name) => patch(target.id, { name: name.trim() })} />
                     </div>
                     <label class="flex flex-col gap-1">
-                        <span class="label">Topology</span>
+                        <span class="label">Kind</span>
                         <select
                             class="control"
-                            value={target.circuit.topology}
+                            value={kindOf(target)}
                             onchange={(event) =>
                                 attempt(() =>
                                     patch(target.id, {
-                                        circuit: circuitWith(target, {
-                                            topology: event.currentTarget.value as Topology
-                                        })
+                                        circuit: asKind(target, event.currentTarget.value as Kind)
                                     })
                                 )}>
                             <option value="parallel">Parallel RLC</option>
                             <option value="series">Series RLC</option>
+                            <option value="diode">Diode</option>
                         </select>
                     </label>
                     <button type="button" class="btn btn-danger" onclick={() => remove(target)}>
@@ -159,34 +233,84 @@
                     </div>
                     <p class="text-muted text-xs">
                         Constant, and strictly inside the domain. In 1D an element is a sheet across
-                        the domain at z, its values per square.
+                        the domain at z: RLC values per square, or an array of diodes.
                     </p>
                 </section>
-                <section class="grid gap-2">
-                    <h3 class="font-semibold">Circuit</h3>
-                    <div class="grid grid-cols-3 gap-3">
-                        {#each [['resistance', 'Resistance', 'Ω', '50'], ['inductance', 'Inductance', units.inductance, '1'], ['capacitance', 'Capacitance', units.capacitance, '1']] as const as [part, label, unit, initial] (part)}
-                            <OptionalExpr
-                                {label}
-                                {unit}
-                                info={target.circuit[part]}
-                                fallback={target.circuit.topology === 'series' ? 'Short' : 'Open'}
-                                {initial}
-                                clearLabel="Remove"
-                                commit={(value) =>
-                                    patch(target.id, {
-                                        circuit: circuitWith(target, { [part]: value })
-                                    })} />
-                        {/each}
-                    </div>
-                    <p class="text-muted text-xs">
-                        {target.circuit.topology === 'series'
-                            ? 'Z = R + jωL + 1/(jωC); a part without a value is a short.'
-                            : 'Y = 1/R + 1/(jωL) + jωC; a part without a value is open.'}
-                        At least one part needs a value, and every value must stay positive. Values may
-                        vary in time with $t, as switches and varactors do.
-                    </p>
-                </section>
+                {#if target.circuit.type === 'diode'}
+                    {@const circuit = target.circuit}
+                    <section class="grid gap-2">
+                        <h3 class="font-semibold">Diode</h3>
+                        <div class="grid grid-cols-2 gap-3">
+                            <ExprInput
+                                label="Direction"
+                                unit="°"
+                                info={circuit.angle}
+                                commit={(angle) =>
+                                    patch(target.id, { circuit: diodeWith(target, { angle }) })} />
+                            <ExprInput
+                                label="Pitch"
+                                unit={units.length}
+                                info={circuit.pitch}
+                                commit={(pitch) =>
+                                    patch(target.id, { circuit: diodeWith(target, { pitch }) })} />
+                        </div>
+                        <p class="text-muted text-xs">
+                            Forward current flows along the direction, from +x towards +y. In 1D the
+                            sheet is a square array of diodes, one per pitch²: each sees E·pitch and
+                            carries J·pitch. A run polarized along the direction drives them; across
+                            it they are not there; at another angle the run fails.
+                        </p>
+                    </section>
+                    <section class="grid gap-2">
+                        <h3 class="font-semibold">SPICE parameters</h3>
+                        <div class="grid grid-cols-2 gap-3">
+                            {#each diodeParameters as [key, label, spice, unit, fallback, initial] (key)}
+                                <OptionalExpr
+                                    label={`${label} (${spice})`}
+                                    {unit}
+                                    info={circuit[key]}
+                                    {fallback}
+                                    {initial}
+                                    commit={(value) =>
+                                        patch(target.id, {
+                                            circuit: diodeWith(target, { [key]: value })
+                                        })} />
+                            {/each}
+                        </div>
+                        <p class="text-muted text-xs">
+                            The SPICE level-1 junction diode at 27 °C; a parameter without a value
+                            takes SPICE's default. Parameters may vary in time with $t; M and FC
+                            stay at least 0 and below 1.
+                        </p>
+                    </section>
+                {:else}
+                    {@const circuit = target.circuit}
+                    <section class="grid gap-2">
+                        <h3 class="font-semibold">Circuit</h3>
+                        <div class="grid grid-cols-3 gap-3">
+                            {#each [['resistance', 'Resistance', 'Ω', '50'], ['inductance', 'Inductance', units.inductance, '1'], ['capacitance', 'Capacitance', units.capacitance, '1']] as const as [part, label, unit, initial] (part)}
+                                <OptionalExpr
+                                    {label}
+                                    {unit}
+                                    info={circuit[part]}
+                                    fallback={circuit.topology === 'series' ? 'Short' : 'Open'}
+                                    {initial}
+                                    clearLabel="Remove"
+                                    commit={(value) =>
+                                        patch(target.id, {
+                                            circuit: circuitWith(target, { [part]: value })
+                                        })} />
+                            {/each}
+                        </div>
+                        <p class="text-muted text-xs">
+                            {circuit.topology === 'series'
+                                ? 'Z = R + jωL + 1/(jωC); a part without a value is a short.'
+                                : 'Y = 1/R + 1/(jωL) + jωC; a part without a value is open.'}
+                            At least one part needs a value, and every value must stay positive. Values
+                            may vary in time with $t, as switches and varactors do.
+                        </p>
+                    </section>
+                {/if}
             </div>
         {:else}
             <p class="text-muted p-5">Select an element, or create one.</p>

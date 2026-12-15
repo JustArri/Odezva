@@ -149,7 +149,9 @@ impl Units {
             | Quantity::Conductivity
             | Quantity::MagneticConductivity
             | Quantity::ElectricField
-            | Quantity::Impedance => 1.0,
+            | Quantity::Impedance
+            | Quantity::Voltage
+            | Quantity::Current => 1.0,
             Quantity::Angle => std::f64::consts::PI / 180.0,
         }
     }

@@ -39,6 +39,9 @@ pub struct Capabilities {
     /// Lumped elements, their values constant or varying in time.
     #[serde(default)]
     pub lumped_elements: bool,
+    /// Diode elements, by the SPICE level-1 model.
+    #[serde(default)]
+    pub diodes: bool,
     pub boundaries: Vec<Boundary>,
     pub excitations: Vec<ExcitationType>,
     pub signals: Vec<SignalType>,

@@ -20,6 +20,7 @@
 //! nodes, solved with them in [`elements`].
 
 mod diagnose;
+mod diode;
 mod elements;
 mod general;
 mod grid;
@@ -89,6 +90,7 @@ impl Solver for Fdtd1d {
                 output_bands: true,
                 conversion: true,
                 lumped_elements: true,
+                diodes: true,
                 boundaries: vec![
                     Boundary::Electric,
                     Boundary::Magnetic,
@@ -525,7 +527,10 @@ impl<'a> Problem<'a> {
         let materials = &self.materials;
         let failed = SolverError::Failed;
         let mut general = General::new(input, grid, materials).map_err(failed)?;
-        let mut lumped = self.elements.run(input).map_err(failed)?;
+        let mut lumped = self
+            .elements
+            .run(input, (source.polarization.cos, source.polarization.sin))
+            .map_err(failed)?;
         let dt = grid.dt;
         let (nodes, cells) = (grid.nodes(), grid.h.len());
         let mut e = vec![0.0; nodes];

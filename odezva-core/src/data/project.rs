@@ -2774,6 +2774,99 @@ mod tests {
     }
 
     #[test]
+    fn diodes_are_checked_and_reach_the_model_in_si() {
+        use crate::data::element::Diode;
+        let mut project = project();
+        add(&mut project, "0", "10");
+        let diode: Diode<String> = serde_json::from_value(serde_json::json!({
+            "angle": "90", "pitch": "0.5", "junction_capacitance": "0.2",
+            "transit_time": "0.01", "grading_coefficient": "1",
+            "saturation_current": "1e-12 * (1 + 0.1 * sin($t))"
+        }))
+        .unwrap();
+        let detector = project
+            .create_element(element("detector", "5", Circuit::Diode(Box::new(diode))))
+            .unwrap();
+        let model = project.update_model();
+        let issues: Vec<_> = model
+            .issues
+            .iter()
+            .map(|issue| (issue.field.as_deref(), issue.code))
+            .collect();
+        assert_eq!(
+            issues,
+            [(Some("circuit.grading_coefficient"), IssueCode::OutOfRange)],
+            "{:?}",
+            model.issues
+        );
+        let Circuit::Diode(diode) = &model.elements[0].circuit else {
+            panic!("a diode")
+        };
+        // Degrees, mm, pF and ns by default; absent parameters stay absent.
+        let constant = |value: &ExpressionValue| value.constant().unwrap();
+        assert!((constant(&diode.angle) - std::f64::consts::FRAC_PI_2).abs() < 1e-15);
+        assert_eq!(constant(&diode.pitch), 5e-4);
+        assert_eq!(
+            constant(diode.junction_capacitance.as_ref().unwrap()),
+            2e-13
+        );
+        assert!((constant(diode.transit_time.as_ref().unwrap()) - 1e-11).abs() < 1e-24);
+        assert!(diode.breakdown_voltage.is_none());
+        assert!(matches!(
+            diode.saturation_current,
+            Some(ExpressionValue::Varying { variables, .. }) if variables.time
+        ));
+
+        // Its direction and pitch are constant; parameters vary only in time.
+        let mut refused = |circuit: serde_json::Value| {
+            let diode: Diode<String> = serde_json::from_value(circuit).unwrap();
+            project
+                .update_element(
+                    detector,
+                    ElementPatch {
+                        circuit: Some(Circuit::Diode(Box::new(diode))),
+                        ..Default::default()
+                    },
+                )
+                .unwrap_err()
+                .to_string()
+        };
+        assert_eq!(
+            refused(serde_json::json!({ "angle": "$t", "pitch": "1" })),
+            "circuit.angle may not use $t"
+        );
+        assert_eq!(
+            refused(serde_json::json!({ "angle": "0", "pitch": "1", "series_resistance": "$z" })),
+            "circuit.series_resistance may not use $z"
+        );
+        let unknown = serde_json::from_value::<Circuit<String>>(serde_json::json!({
+            "type": "diode", "angle": "0", "pitch": "1", "is": "1e-12"
+        }));
+        assert!(unknown.is_err());
+        let written = serde_json::to_value(Circuit::Diode(Box::new(Diode {
+            angle: "0".to_owned(),
+            pitch: "1".to_owned(),
+            saturation_current: None,
+            emission_coefficient: Some("1.1".to_owned()),
+            series_resistance: None,
+            junction_capacitance: None,
+            junction_potential: None,
+            grading_coefficient: None,
+            depletion_coefficient: None,
+            transit_time: None,
+            breakdown_voltage: None,
+            breakdown_current: None,
+        })))
+        .unwrap();
+        assert_eq!(
+            written,
+            serde_json::json!({
+                "type": "diode", "angle": "0", "pitch": "1", "emission_coefficient": "1.1"
+            })
+        );
+    }
+
+    #[test]
     fn elements_are_checked_and_reach_the_model_in_si() {
         let mut project = project();
         add(&mut project, "0", "10");
@@ -2799,7 +2892,10 @@ mod tests {
             inductance,
             capacitance,
             ..
-        } = &model.elements[1].circuit;
+        } = &model.elements[1].circuit
+        else {
+            panic!("an RLC circuit")
+        };
         // nH and pF by default.
         assert_eq!(inductance.as_ref().unwrap().constant(), Some(2e-9));
         assert!(matches!(

@@ -87,12 +87,21 @@ asks for padding of another material.
   the node solves for its new E exactly. That is second order and stable
   for any values, a short or an open included.
 - Time-varying values are evaluated at every whole step.
+- A **diode** sheet advances its junction voltage with the node: its
+  charge by the change over the step, its current and series resistance
+  by the trapezoidal rule. That gives one equation in the junction voltage
+  that always has one root; a Newton iteration bracketed by bisection
+  finds it to 10⁻¹³ relative. The energy books close to the order of the
+  scheme.
 - An element may not sit on a node of a time-varying, space-varying or
   dispersive material, on a perfect conductor, on the domain's faces, or
   on another element's node: the run fails and says which element.
 - Sheets between ports, a Salisbury screen, a resistive sheet's balance
   and a modulated capacitance (against the modulated thin slab) match
-  their closed forms within 1 %.
+  their closed forms within 1 %. A diode sheet at rest matches its
+  small-signal circuit within 1 %, and one driven into breakdown and
+  forward bias matches its circuit equation, integrated apart, within 2 %
+  of the peak field.
 
 ### Sampling before the run
 

@@ -30,7 +30,9 @@ const siUnits: Record<Quantity, string> = {
     impedance: 'Ω',
     angle: 'rad',
     inductance: 'H',
-    capacitance: 'F'
+    capacitance: 'F',
+    voltage: 'V',
+    current: 'A'
 };
 
 /** How a quantity is written in the project: its unit symbol and how many SI units one is. */

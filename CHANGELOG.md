@@ -6,6 +6,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 ### Added
+ - Diode elements by the SPICE level-1 model, constant or varying in time, as arrays of diodes of a given pitch and direction in 1D; a diodes solver capability; voltage and current units; a diode editor in the GUI
  - Radiation and total efficiencies in the energy balances of port runs, per frequency and over the whole run, with a chart and totals in the GUI
  - Discrete ports: a source in series with its impedance (50 Ω by default) inside the domain, a sheet across it in 1D, with S-parameters referred to its impedance and mixing with waveguide ports in one S-matrix
  - A roadmap of what is left to build
@@ -57,6 +58,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
  - Project model
 
 ### Changed
+ - Refused element updates name the field with its circuit. or position. prefix
  - Face ports are now waveguide ports (waveguide_port); projects and requests with port still load
  - A loss tangent fit names its value at infinite frequency infinite instead of epsilon_inf
  - Parameters are a tab of the bottom panel, editable from any section; projects open on Geometry

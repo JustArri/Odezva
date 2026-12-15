@@ -13,13 +13,20 @@
 //! A discrete port is a sheet too: a resistor R in series with a source
 //! V_s, so J = (E − V_s)/R. Its resistance belongs to the port, so it is
 //! left out of the elements' books and energy balance rows.
+//!
+//! A diode sheet is a square array of diodes of period p along a direction
+//! in the plane: each sees V = ±E·p and carries ±J·p, the sign by its
+//! direction against the run's polarization. Its junction voltage solves
+//! the step with a bracketed Newton iteration: the junction charge by the
+//! change over the step, its current and the series resistance by the
+//! trapezoidal rule.
 
-use super::{grid::Grid, medium::Property};
+use super::{diode::Diode, grid::Grid, medium::Property};
 use crate::{
     data::{
-        element::{Circuit, ElementId, Topology},
+        element::{Circuit, DIODE_PARAMETERS, ElementId, Topology},
         excitation::{ExcitationId, ExcitationKind},
-        field::Quantity,
+        field::{ExprField, Quantity},
         model::Model,
     },
     expressions::{
@@ -45,10 +52,28 @@ pub(super) struct Lumped {
     pub z: f64,
     /// The node it sits on, once the grid is built.
     pub node: usize,
-    topology: Topology,
-    resistance: Option<Property>,
-    inductance: Option<Property>,
-    capacitance: Option<Property>,
+    kind: Kind,
+}
+
+/// What a sheet holds.
+enum Kind {
+    Rlc {
+        topology: Topology,
+        resistance: Option<Property>,
+        inductance: Option<Property>,
+        capacitance: Option<Property>,
+    },
+    Diode(Box<DiodeSheet>),
+}
+
+/// A sheet of diodes: their direction and period, and their parameters in
+/// the order of [`element::Diode::parameters`], absent ones `None`.
+struct DiodeSheet {
+    /// Radians from +x towards +y.
+    angle: f64,
+    /// m.
+    pitch: f64,
+    parameters: Vec<Option<Property>>,
 }
 
 impl Lumped {
@@ -68,16 +93,32 @@ impl Lumped {
 /// A discrete port's impedance when the project gives none, Ω.
 const DEFAULT_IMPEDANCE: f64 = 50.0;
 
+/// A sheet's values at one time.
+#[derive(Debug, Clone, Copy)]
+enum Values {
+    Rlc(RlcValues),
+    Diode(Diode),
+}
+
+impl Values {
+    fn rlc(&self) -> RlcValues {
+        match self {
+            Values::Rlc(values) => *values,
+            Values::Diode(_) => RlcValues::default(),
+        }
+    }
+}
+
 /// Resistance (Ω), inductance (H) and capacitance (F) at one time; absent
 /// parts are `None`.
 #[derive(Debug, Clone, Copy, Default)]
-struct Values {
+struct RlcValues {
     resistance: Option<f64>,
     inductance: Option<f64>,
     capacitance: Option<f64>,
 }
 
-impl Values {
+impl RlcValues {
     /// 1/R, 1/L and C of a parallel circuit, absent parts open.
     fn parallel(self) -> (f64, f64, f64) {
         (
@@ -115,20 +156,8 @@ impl Elements {
             let defined = definitions
                 .get(element.id)
                 .ok_or_else(|| format!("element '{}' is not in the project", element.name))?;
-            let Circuit::Rlc {
-                resistance: defined_r,
-                inductance: defined_l,
-                capacitance: defined_c,
-                ..
-            } = defined.circuit();
-            let Circuit::Rlc {
-                topology,
-                resistance,
-                inductance,
-                capacitance,
-            } = &element.circuit;
-            let mut property = |value: &Option<ExpressionValue>,
-                                field: &Option<crate::data::field::ExprField>,
+            let mut property = |value: Option<&ExpressionValue>,
+                                field: Option<&ExprField>,
                                 quantity: Quantity|
              -> Result<Option<Property>, String> {
                 let (Some(value), Some(field)) = (value, field) else {
@@ -157,9 +186,65 @@ impl Elements {
                         }),
                 }
             };
-            let resistance = property(resistance, defined_r, Quantity::Impedance)?;
-            let inductance = property(inductance, defined_l, Quantity::Inductance)?;
-            let capacitance = property(capacitance, defined_c, Quantity::Capacitance)?;
+            let kind = match (defined.circuit(), &element.circuit) {
+                (
+                    Circuit::Rlc {
+                        resistance: defined_r,
+                        inductance: defined_l,
+                        capacitance: defined_c,
+                        ..
+                    },
+                    Circuit::Rlc {
+                        topology,
+                        resistance,
+                        inductance,
+                        capacitance,
+                    },
+                ) => Kind::Rlc {
+                    topology: *topology,
+                    resistance: property(
+                        resistance.as_ref(),
+                        defined_r.as_ref(),
+                        Quantity::Impedance,
+                    )?,
+                    inductance: property(
+                        inductance.as_ref(),
+                        defined_l.as_ref(),
+                        Quantity::Inductance,
+                    )?,
+                    capacitance: property(
+                        capacitance.as_ref(),
+                        defined_c.as_ref(),
+                        Quantity::Capacitance,
+                    )?,
+                },
+                (Circuit::Diode(defined), Circuit::Diode(diode)) => {
+                    let constant = |value: &ExpressionValue, what: &str| {
+                        value.constant().ok_or_else(|| {
+                            format!("element '{}' has no constant {what}", element.name)
+                        })
+                    };
+                    let parameters = defined
+                        .parameters()
+                        .into_iter()
+                        .zip(diode.parameters())
+                        .map(|((spec, field), (_, value))| {
+                            property(value.as_ref(), field.as_ref(), spec.quantity)
+                        })
+                        .collect::<Result<_, _>>()?;
+                    Kind::Diode(Box::new(DiodeSheet {
+                        angle: constant(&diode.angle, "angle")?,
+                        pitch: constant(&diode.pitch, "pitch")?,
+                        parameters,
+                    }))
+                }
+                _ => {
+                    return Err(format!(
+                        "element '{}' changed its kind since the model was built",
+                        element.name
+                    ));
+                }
+            };
             let z = element
                 .position
                 .z
@@ -171,10 +256,7 @@ impl Elements {
                 name: element.name.clone(),
                 z,
                 node: 0,
-                topology: *topology,
-                resistance,
-                inductance,
-                capacitance,
+                kind,
             });
         }
         for excitation in &model.excitations {
@@ -201,10 +283,12 @@ impl Elements {
                 name: excitation.name.clone(),
                 z,
                 node: 0,
-                topology: Topology::Parallel,
-                resistance: Some(Property::Constant(resistance)),
-                inductance: None,
-                capacitance: None,
+                kind: Kind::Rlc {
+                    topology: Topology::Parallel,
+                    resistance: Some(Property::Constant(resistance)),
+                    inductance: None,
+                    capacitance: None,
+                },
             });
         }
         Ok(Self {
@@ -220,14 +304,19 @@ impl Elements {
 
     /// The sheet of the discrete port `id`, and its resistance, Ω.
     pub fn port(&self, id: ExcitationId) -> Option<(usize, f64)> {
-        self.list.iter().enumerate().find_map(|(index, sheet)| {
-            match (sheet.owner, &sheet.resistance) {
-                (Owner::Port(owner), Some(Property::Constant(r))) if owner == id => {
-                    Some((index, *r))
-                }
+        self.list
+            .iter()
+            .enumerate()
+            .find_map(|(index, sheet)| match (sheet.owner, &sheet.kind) {
+                (
+                    Owner::Port(owner),
+                    Kind::Rlc {
+                        resistance: Some(Property::Constant(r)),
+                        ..
+                    },
+                ) if owner == id => Some((index, *r)),
                 _ => None,
-            }
-        })
+            })
     }
 
     /// Where the elements are, m, for the mesh.
@@ -277,8 +366,10 @@ impl Elements {
         Ok(())
     }
 
-    /// The state of every element for one run, its values at time 0.
-    pub fn run(&self, input: &SolverInput) -> Result<Run<'_>, String> {
+    /// The state of every element for one run, its values at time 0. A
+    /// run's E points along `polarization`, (cos α, sin α); a diode must
+    /// lie along it or across it.
+    pub fn run(&self, input: &SolverInput, polarization: (f64, f64)) -> Result<Run<'_>, String> {
         let runtime = if self.expressions.is_empty() {
             None
         } else {
@@ -291,10 +382,34 @@ impl Elements {
                     .map_err(|error| format!("element expressions: {error}"))?,
             )
         };
+        let signs = self
+            .list
+            .iter()
+            .map(|element| match &element.kind {
+                Kind::Rlc { .. } => Ok(1.0),
+                Kind::Diode(sheet) => {
+                    let (sin, cos) = sheet.angle.sin_cos();
+                    let along = cos * polarization.0 + sin * polarization.1;
+                    if (along.abs() - 1.0).abs() < 1e-9 {
+                        Ok(along.signum())
+                    } else if along.abs() < 1e-9 {
+                        Ok(0.0)
+                    } else {
+                        Err(format!(
+                            "{} is at {:.1}° to the run's polarization; in 1D a diode \
+                             must lie along E or across it",
+                            element.what(),
+                            along.clamp(-1.0, 1.0).acos().to_degrees()
+                        ))
+                    }
+                }
+            })
+            .collect::<Result<_, String>>()?;
         let mut run = Run {
             elements: self,
             runtime,
-            values: vec![Values::default(); self.list.len()],
+            signs,
+            values: Vec::new(),
             states: vec![State::default(); self.list.len()],
         };
         run.values = run.evaluate(0.0)?;
@@ -302,8 +417,9 @@ impl Elements {
     }
 }
 
-/// An element's state: the flux of a parallel inductance, or the current
-/// and charge of a series branch, and its books.
+/// An element's state: the flux of a parallel inductance, the current
+/// and charge of a series branch, or a diode's junction voltage, and its
+/// books.
 #[derive(Debug, Clone, Copy, Default)]
 struct State {
     /// Parallel: ∫E dt, V·s/m.
@@ -312,6 +428,8 @@ struct State {
     current: f64,
     /// Series: the charge on its capacitance, C/m.
     charge: f64,
+    /// Diode: the junction voltage, V.
+    junction: f64,
     /// The current over the last step, A/m.
     last: f64,
     /// E and the current one step back, both at a whole step: the current
@@ -328,6 +446,9 @@ struct State {
 pub(super) struct Run<'a> {
     elements: &'a Elements,
     runtime: Option<ExpressionRuntime>,
+    /// Per sheet: a diode's V over E·p, ±1 along the run's polarization, 0
+    /// across it; 1 for the rest.
+    signs: Vec<f64>,
     /// At the last whole step.
     values: Vec<Values>,
     states: Vec<State>,
@@ -345,26 +466,80 @@ impl Run<'_> {
             .list
             .iter()
             .map(|element| {
-                let value = |property: &Option<Property>, what: &str| {
+                let checked = |property: &Option<Property>,
+                               what: &str,
+                               allowed: fn(f64) -> bool,
+                               requirement: &str| {
                     let Some(property) = property else {
                         return Ok(None);
                     };
                     let value = property.value(runtime, 0);
-                    if value > 0.0 {
+                    if allowed(value) {
                         Ok(Some(value))
                     } else {
                         Err(format!(
-                            "element '{}' has {what} {value} at t = {time} s; it must stay \
-                             positive",
-                            element.name
+                            "{} has {what} {value} at t = {time} s; it must {requirement}",
+                            element.what()
                         ))
                     }
                 };
-                Ok(Values {
-                    resistance: value(&element.resistance, "resistance")?,
-                    inductance: value(&element.inductance, "inductance")?,
-                    capacitance: value(&element.capacitance, "capacitance")?,
-                })
+                let positive = |value: f64| value > 0.0;
+                match &element.kind {
+                    Kind::Rlc {
+                        resistance,
+                        inductance,
+                        capacitance,
+                        ..
+                    } => Ok(Values::Rlc(RlcValues {
+                        resistance: checked(resistance, "resistance", positive, "stay positive")?,
+                        inductance: checked(inductance, "inductance", positive, "stay positive")?,
+                        capacitance: checked(
+                            capacitance,
+                            "capacitance",
+                            positive,
+                            "stay positive",
+                        )?,
+                    })),
+                    Kind::Diode(sheet) => {
+                        let mut values = [None; 10];
+                        for ((value, property), spec) in values
+                            .iter_mut()
+                            .zip(&sheet.parameters)
+                            .zip(DIODE_PARAMETERS)
+                        {
+                            let range = spec.range;
+                            *value = match property {
+                                None => None,
+                                Some(property) => {
+                                    let value = property.value(runtime, 0);
+                                    if !range.contains(value) {
+                                        return Err(format!(
+                                            "{} has {} {value} at t = {time} s; it {}",
+                                            element.what(),
+                                            spec.name,
+                                            range.requirement()
+                                        ));
+                                    }
+                                    Some(value)
+                                }
+                            };
+                        }
+                        let defaults = Diode::default();
+                        let [is, n, rs, cjo, vj, m, fc, tt, bv, ibv] = values;
+                        Ok(Values::Diode(Diode {
+                            saturation_current: is.unwrap_or(defaults.saturation_current),
+                            emission_coefficient: n.unwrap_or(defaults.emission_coefficient),
+                            series_resistance: rs.unwrap_or(defaults.series_resistance),
+                            junction_capacitance: cjo.unwrap_or(defaults.junction_capacitance),
+                            junction_potential: vj.unwrap_or(defaults.junction_potential),
+                            grading_coefficient: m.unwrap_or(defaults.grading_coefficient),
+                            depletion_coefficient: fc.unwrap_or(defaults.depletion_coefficient),
+                            transit_time: tt.unwrap_or(defaults.transit_time),
+                            breakdown_voltage: bv,
+                            breakdown_current: ibv.unwrap_or(defaults.breakdown_current),
+                        }))
+                    }
+                }
             })
             .collect()
     }
@@ -397,16 +572,26 @@ impl Run<'_> {
             .zip(before)
             .enumerate()
         {
-            // A driven port's source, as the current −V̄_s/R.
-            let source = match drive {
-                Some((sheet, v0, v1)) if sheet == index => -(v0 + v1) / 2.0 * new.parallel().0,
-                _ => 0.0,
-            };
             let i = element.node;
             let cb = grid.cb[i];
             let free = e[i];
-            let (e1, current) = match element.topology {
-                Topology::Parallel => {
+            let (e1, current) = match (&element.kind, old, new) {
+                (
+                    Kind::Rlc {
+                        topology: Topology::Parallel,
+                        ..
+                    },
+                    old,
+                    new,
+                ) => {
+                    let (old, new) = (old.rlc(), new.rlc());
+                    // A driven port's source, as the current −V̄_s/R.
+                    let source = match drive {
+                        Some((sheet, v0, v1)) if sheet == index => {
+                            -(v0 + v1) / 2.0 * new.parallel().0
+                        }
+                        _ => 0.0,
+                    };
                     let (g0, gamma0, c0) = old.parallel();
                     let (g1, gamma1, c1) = new.parallel();
                     // J̄ = (G₁E⁺ + G₀E)/2 + (C₁E⁺ − C₀E)/Δt + (Φ⁺/L₁ + Φ/L₀)/2,
@@ -423,7 +608,15 @@ impl Run<'_> {
                     state.flux += dt * mean;
                     (e1, current)
                 }
-                Topology::Series => {
+                (
+                    Kind::Rlc {
+                        topology: Topology::Series,
+                        ..
+                    },
+                    old,
+                    new,
+                ) => {
+                    let (old, new) = (old.rlc(), new.rlc());
                     let (r0, _, s0) = old.series();
                     let (r1, l1, s1) = new.series();
                     // L₁I⁺ − LI = Δt [Ē − (R₁I⁺ + R₀I)/2 − (S₁q⁺ + S₀q)/2],
@@ -444,6 +637,29 @@ impl Run<'_> {
                     state.current = i1;
                     (e1, current)
                 }
+                (Kind::Diode(sheet), Values::Diode(old), Values::Diode(new)) => {
+                    let sign = self.signs[index];
+                    if sign == 0.0 {
+                        (free, 0.0)
+                    } else {
+                        let p = sheet.pitch;
+                        let step = diode_step(
+                            old,
+                            new,
+                            state.junction,
+                            sign * p * (e0 + free) / 2.0,
+                            cb,
+                            dt,
+                        )
+                        .map_err(|error| format!("{} at t = {time} s: {error}", element.what()))?;
+                        let area = p * p;
+                        state.dissipated += dt * step.dissipated / area;
+                        state.junction = step.junction;
+                        let current = sign * step.current / p;
+                        (free - cb * current, current)
+                    }
+                }
+                _ => unreachable!("a sheet's values match its kind"),
             };
             e[i] = e1;
             state.delivered += dt * (e1 + e0) / 2.0 * current;
@@ -461,16 +677,32 @@ impl Run<'_> {
             &self.states[index],
             &self.values[index],
         );
-        match element.topology {
-            Topology::Parallel => {
-                let (_, gamma, c) = values.parallel();
+        match (&element.kind, values) {
+            (
+                Kind::Rlc {
+                    topology: Topology::Parallel,
+                    ..
+                },
+                values,
+            ) => {
+                let (_, gamma, c) = values.rlc().parallel();
                 let v = e[element.node];
                 (c * v * v + gamma * state.flux * state.flux) / 2.0
             }
-            Topology::Series => {
-                let (_, l, s) = values.series();
+            (
+                Kind::Rlc {
+                    topology: Topology::Series,
+                    ..
+                },
+                values,
+            ) => {
+                let (_, l, s) = values.rlc().series();
                 (l * state.current * state.current + s * state.charge * state.charge) / 2.0
             }
+            (Kind::Diode(sheet), Values::Diode(diode)) => {
+                diode.energy(state.junction) / (sheet.pitch * sheet.pitch)
+            }
+            _ => unreachable!("a sheet's values match its kind"),
         }
     }
 
@@ -483,7 +715,7 @@ impl Run<'_> {
     /// signal of `signal`: V_s = 2√R per unit signal, so that it brings in
     /// a = 1 √(W/m²).
     pub fn source_voltage(&self, index: usize, signal: f64) -> f64 {
-        2.0 * self.values[index].resistance.unwrap_or(0.0).sqrt() * signal
+        2.0 * self.values[index].rlc().resistance.unwrap_or(0.0).sqrt() * signal
     }
 
     /// An element's E and current one step back, for the energy balance.
@@ -506,6 +738,117 @@ impl Run<'_> {
         }
         totals
     }
+}
+
+/// One diode over one step.
+struct DiodeStep {
+    /// The junction voltage after the step, V.
+    junction: f64,
+    /// The diode's current averaged over the step, A.
+    current: f64,
+    /// What its junction and series resistance turned to heat, W averaged
+    /// over the step.
+    dissipated: f64,
+}
+
+/// Solves one diode over a step: `old` and `new` its parameters before and
+/// after, `junction` its junction voltage before, `applied` the mean of its
+/// voltage before and of the voltage the node would have without it, and
+/// `cb` the node's update coefficient, so that its voltage after is
+/// `applied`-based less cb·Ī/2 per unit pitch.
+///
+/// With V̄ = Ē·p, the mean junction voltage V̄j, the mean current
+/// Ī = (Id + Id⁺)/2 + (q⁺ − q)/Δt and R̄s the mean series resistance,
+/// V̄ = V̄j + R̄s Ī and E⁺ = E_free − cb Ī/p give one equation in the
+/// junction voltage after the step, g(V⁺j) = applied − V̄j − (cb/2 + R̄s) Ī = 0,
+/// whose g is strictly decreasing: a bracket around its root always exists,
+/// and Newton steps that leave it are replaced by bisection.
+fn diode_step(
+    old: &Diode,
+    new: &Diode,
+    junction: f64,
+    applied: f64,
+    cb: f64,
+    dt: f64,
+) -> Result<DiodeStep, String> {
+    let (id0, _) = old.current(junction);
+    let (q0, _) = old.charge(junction);
+    let rs = (old.series_resistance + new.series_resistance) / 2.0;
+    let k = cb / 2.0 + rs;
+    let current = |v: f64| {
+        let (id, gd) = new.current(v);
+        let (q, c) = new.charge(v);
+        ((id0 + id) / 2.0 + (q - q0) / dt, gd / 2.0 + c / dt)
+    };
+    let g = |v: f64| {
+        let (i, di) = current(v);
+        (applied - (junction + v) / 2.0 - k * i, -0.5 - k * di)
+    };
+    // A bracket [lo, hi] with g(lo) > 0 > g(hi), widened from the last
+    // junction voltage.
+    let (value, _) = g(junction);
+    let (mut lo, mut hi) = (junction, junction);
+    let mut reach = 0.1;
+    let mut widened = 0;
+    if value > 0.0 {
+        loop {
+            hi = junction + reach;
+            if g(hi).0 <= 0.0 {
+                break;
+            }
+            lo = hi;
+            reach *= 2.0;
+            widened += 1;
+            if widened > 200 {
+                return Err("its junction voltage found no bound".into());
+            }
+        }
+    } else {
+        loop {
+            lo = junction - reach;
+            if g(lo).0 >= 0.0 {
+                break;
+            }
+            hi = lo;
+            reach *= 2.0;
+            widened += 1;
+            if widened > 200 {
+                return Err("its junction voltage found no bound".into());
+            }
+        }
+    }
+    let mut v = junction.clamp(lo, hi);
+    for _ in 0..200 {
+        let (value, slope) = g(v);
+        if value == 0.0 {
+            lo = v;
+            hi = v;
+        } else if value > 0.0 {
+            lo = v;
+        } else {
+            hi = v;
+        }
+        let newton = v - value / slope;
+        let next = if newton > lo && newton < hi {
+            newton
+        } else {
+            (lo + hi) / 2.0
+        };
+        let tolerance = 1e-13 * (1.0 + next.abs());
+        if (next - v).abs() <= tolerance || hi - lo <= tolerance {
+            v = next;
+            let (mean, _) = current(v);
+            let (id1, _) = new.current(v);
+            let junction_mean = (junction + v) / 2.0;
+            return Ok(DiodeStep {
+                junction: v,
+                current: mean,
+                dissipated: junction_mean * (id0 + id1) / 2.0 + rs * mean * mean,
+            });
+        }
+        v = next;
+    }
+    Err("its junction voltage did not converge".into())
 }
 
 /// What the elements did over a run, J/m².

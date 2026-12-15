@@ -1484,13 +1484,16 @@ fn check_capabilities(
         }
     }
 
-    if !capabilities.lumped_elements {
-        for element in selection.elements {
+    for element in selection.elements {
+        let target = IssueTarget::Element { id: element.id };
+        if !capabilities.lumped_elements {
             unsupported(
-                IssueTarget::Element { id: element.id },
+                target,
                 None,
                 format!("lumped elements ('{}')", element.name),
             );
+        } else if element.circuit.is_diode() && !capabilities.diodes {
+            unsupported(target, None, format!("diodes ('{}')", element.name));
         }
     }
 

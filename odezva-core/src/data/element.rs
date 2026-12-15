@@ -1,8 +1,9 @@
 //! Lumped elements: circuits at one place in the domain.
 //!
 //! An element is a resistor, inductor and capacitor, in series or in
-//! parallel. In 1D it is a sheet across the domain at one z, its values per
-//! square. Values may vary in time, as switches and varactors do.
+//! parallel, or a diode. In 1D it is a sheet across the domain at one z:
+//! RLC values per square, or an array of diodes. Values may vary in time,
+//! as switches and varactors do.
 
 use crate::{
     data::{
@@ -52,6 +53,53 @@ pub enum Circuit<F> {
         #[serde(default = "none", skip_serializing_if = "Option::is_none")]
         capacitance: Option<F>,
     },
+    /// A junction diode by the SPICE level-1 model, at 27 °C. Absent
+    /// parameters take SPICE's defaults.
+    Diode(Box<Diode<F>>),
+}
+
+/// A diode's orientation and SPICE level-1 parameters.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Diode<F> {
+    /// The direction of forward current, from anode to cathode, in degrees
+    /// from +x towards +y.
+    pub angle: F,
+    /// In 1D, the period of the square array of diodes the sheet is: each
+    /// sees V = E·pitch and carries J·pitch.
+    pub pitch: F,
+    /// IS, A; 10⁻¹⁴ by default.
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub saturation_current: Option<F>,
+    /// N; 1 by default.
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub emission_coefficient: Option<F>,
+    /// RS, Ω; 0 by default.
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub series_resistance: Option<F>,
+    /// CJO, the zero-bias junction capacitance; 0 by default.
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub junction_capacitance: Option<F>,
+    /// VJ, V; 1 by default.
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub junction_potential: Option<F>,
+    /// M; 0.5 by default.
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub grading_coefficient: Option<F>,
+    /// FC, where the depletion capacitance turns linear, as a fraction of
+    /// VJ; 0.5 by default.
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub depletion_coefficient: Option<F>,
+    /// TT; 0 by default.
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub transit_time: Option<F>,
+    /// BV, V; no breakdown by default.
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub breakdown_voltage: Option<F>,
+    /// IBV, A, the current at −BV; 10⁻³ by default.
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub breakdown_current: Option<F>,
 }
 
 /// `None`, without the `Default` bound `#[serde(default)]` puts on `F`.
@@ -78,38 +126,185 @@ pub static CAPACITANCE: FieldSpec = FieldSpec::varying(
 )
 .positive();
 
+pub static ANGLE: FieldSpec = FieldSpec::constant("angle", Quantity::Angle);
+pub static PITCH: FieldSpec = FieldSpec::constant("pitch", Quantity::Length).positive();
+pub static SATURATION_CURRENT: FieldSpec = FieldSpec::varying(
+    "saturation_current",
+    Quantity::Current,
+    VariableDependencies::TIME,
+)
+.positive();
+pub static EMISSION_COEFFICIENT: FieldSpec = FieldSpec::varying(
+    "emission_coefficient",
+    Quantity::Dimensionless,
+    VariableDependencies::TIME,
+)
+.positive();
+pub static SERIES_RESISTANCE: FieldSpec = FieldSpec::varying(
+    "series_resistance",
+    Quantity::Impedance,
+    VariableDependencies::TIME,
+)
+.non_negative();
+pub static JUNCTION_CAPACITANCE: FieldSpec = FieldSpec::varying(
+    "junction_capacitance",
+    Quantity::Capacitance,
+    VariableDependencies::TIME,
+)
+.non_negative();
+pub static JUNCTION_POTENTIAL: FieldSpec = FieldSpec::varying(
+    "junction_potential",
+    Quantity::Voltage,
+    VariableDependencies::TIME,
+)
+.positive();
+pub static GRADING_COEFFICIENT: FieldSpec = FieldSpec::varying(
+    "grading_coefficient",
+    Quantity::Dimensionless,
+    VariableDependencies::TIME,
+)
+.fraction();
+pub static DEPLETION_COEFFICIENT: FieldSpec = FieldSpec::varying(
+    "depletion_coefficient",
+    Quantity::Dimensionless,
+    VariableDependencies::TIME,
+)
+.fraction();
+pub static TRANSIT_TIME: FieldSpec =
+    FieldSpec::varying("transit_time", Quantity::Time, VariableDependencies::TIME).non_negative();
+pub static BREAKDOWN_VOLTAGE: FieldSpec = FieldSpec::varying(
+    "breakdown_voltage",
+    Quantity::Voltage,
+    VariableDependencies::TIME,
+)
+.positive();
+pub static BREAKDOWN_CURRENT: FieldSpec = FieldSpec::varying(
+    "breakdown_current",
+    Quantity::Current,
+    VariableDependencies::TIME,
+)
+.positive();
+
+/// A diode's optional parameters, in SPICE's order: IS, N, RS, CJO, VJ, M,
+/// FC, TT, BV, IBV.
+pub static DIODE_PARAMETERS: [&FieldSpec; 10] = [
+    &SATURATION_CURRENT,
+    &EMISSION_COEFFICIENT,
+    &SERIES_RESISTANCE,
+    &JUNCTION_CAPACITANCE,
+    &JUNCTION_POTENTIAL,
+    &GRADING_COEFFICIENT,
+    &DEPLETION_COEFFICIENT,
+    &TRANSIT_TIME,
+    &BREAKDOWN_VOLTAGE,
+    &BREAKDOWN_CURRENT,
+];
+
+impl<F> Diode<F> {
+    /// Its optional parameters with their specs, in [`DIODE_PARAMETERS`]'
+    /// order.
+    pub fn parameters(&self) -> [(&'static FieldSpec, &Option<F>); 10] {
+        let values = [
+            &self.saturation_current,
+            &self.emission_coefficient,
+            &self.series_resistance,
+            &self.junction_capacitance,
+            &self.junction_potential,
+            &self.grading_coefficient,
+            &self.depletion_coefficient,
+            &self.transit_time,
+            &self.breakdown_voltage,
+            &self.breakdown_current,
+        ];
+        std::array::from_fn(|k| (DIODE_PARAMETERS[k], values[k]))
+    }
+}
+
 impl<F> FieldSet<F> for Circuit<F> {
     type With<G> = Circuit<G>;
 
     fn fields(&self) -> Vec<(String, &'static FieldSpec, &F)> {
-        let Circuit::Rlc {
-            resistance,
-            inductance,
-            capacitance,
-            ..
-        } = self;
-        [
-            (&RESISTANCE, resistance),
-            (&INDUCTANCE, inductance),
-            (&CAPACITANCE, capacitance),
-        ]
-        .into_iter()
-        .filter_map(|(spec, value)| Some((spec.name.to_owned(), spec, value.as_ref()?)))
-        .collect()
+        fn named<'a, F>(
+            spec: &'static FieldSpec,
+            value: &'a Option<F>,
+        ) -> Option<(String, &'static FieldSpec, &'a F)> {
+            value
+                .as_ref()
+                .map(|value| (spec.name.to_owned(), spec, value))
+        }
+        match self {
+            Circuit::Rlc {
+                resistance,
+                inductance,
+                capacitance,
+                ..
+            } => [
+                (&RESISTANCE, resistance),
+                (&INDUCTANCE, inductance),
+                (&CAPACITANCE, capacitance),
+            ]
+            .into_iter()
+            .filter_map(|(spec, value)| named(spec, value))
+            .collect(),
+            Circuit::Diode(diode) => {
+                let mut fields = vec![
+                    (ANGLE.name.to_owned(), &ANGLE, &diode.angle),
+                    (PITCH.name.to_owned(), &PITCH, &diode.pitch),
+                ];
+                fields.extend(
+                    diode
+                        .parameters()
+                        .into_iter()
+                        .filter_map(|(spec, value)| named(spec, value)),
+                );
+                fields
+            }
+        }
     }
 
     fn map<G>(self, f: &mut impl FnMut(&'static FieldSpec, F) -> G) -> Circuit<G> {
-        let Circuit::Rlc {
-            topology,
-            resistance,
-            inductance,
-            capacitance,
-        } = self;
-        Circuit::Rlc {
-            topology,
-            resistance: resistance.map(|value| f(&RESISTANCE, value)),
-            inductance: inductance.map(|value| f(&INDUCTANCE, value)),
-            capacitance: capacitance.map(|value| f(&CAPACITANCE, value)),
+        match self {
+            Circuit::Rlc {
+                topology,
+                resistance,
+                inductance,
+                capacitance,
+            } => Circuit::Rlc {
+                topology,
+                resistance: resistance.map(|value| f(&RESISTANCE, value)),
+                inductance: inductance.map(|value| f(&INDUCTANCE, value)),
+                capacitance: capacitance.map(|value| f(&CAPACITANCE, value)),
+            },
+            Circuit::Diode(diode) => {
+                let diode = *diode;
+                let angle = f(&ANGLE, diode.angle);
+                let pitch = f(&PITCH, diode.pitch);
+                let mut optional =
+                    |spec: &'static FieldSpec, value: Option<F>| value.map(|value| f(spec, value));
+                Circuit::Diode(Box::new(Diode {
+                    angle,
+                    pitch,
+                    saturation_current: optional(&SATURATION_CURRENT, diode.saturation_current),
+                    emission_coefficient: optional(
+                        &EMISSION_COEFFICIENT,
+                        diode.emission_coefficient,
+                    ),
+                    series_resistance: optional(&SERIES_RESISTANCE, diode.series_resistance),
+                    junction_capacitance: optional(
+                        &JUNCTION_CAPACITANCE,
+                        diode.junction_capacitance,
+                    ),
+                    junction_potential: optional(&JUNCTION_POTENTIAL, diode.junction_potential),
+                    grading_coefficient: optional(&GRADING_COEFFICIENT, diode.grading_coefficient),
+                    depletion_coefficient: optional(
+                        &DEPLETION_COEFFICIENT,
+                        diode.depletion_coefficient,
+                    ),
+                    transit_time: optional(&TRANSIT_TIME, diode.transit_time),
+                    breakdown_voltage: optional(&BREAKDOWN_VOLTAGE, diode.breakdown_voltage),
+                    breakdown_current: optional(&BREAKDOWN_CURRENT, diode.breakdown_current),
+                }))
+            }
         }
     }
 }
@@ -117,18 +312,23 @@ impl<F> FieldSet<F> for Circuit<F> {
 impl<F> Circuit<F> {
     /// Checks what fields cannot: an RLC circuit has at least one part.
     pub fn check_shape(&self) -> Result<(), ProjectError> {
-        let Circuit::Rlc {
-            resistance,
-            inductance,
-            capacitance,
+        if let Circuit::Rlc {
+            resistance: None,
+            inductance: None,
+            capacitance: None,
             ..
-        } = self;
-        if resistance.is_none() && inductance.is_none() && capacitance.is_none() {
+        } = self
+        {
             return Err(ProjectError::InvalidElement(
                 "an RLC circuit needs a resistance, an inductance or a capacitance".into(),
             ));
         }
         Ok(())
+    }
+
+    /// Whether this is a diode, which needs a solver's `diodes` capability.
+    pub fn is_diode(&self) -> bool {
+        matches!(self, Circuit::Diode(_))
     }
 }
 
@@ -324,11 +524,17 @@ impl Elements {
             position
                 .check_axes(dimension, "position")
                 .map_err(ProjectError::DimensionMismatch)?;
-            check_fields(position)?;
+            check_fields(position).map_err(|error| {
+                let path = format!("position.{}", error.field);
+                error.at(path)
+            })?;
         }
         if let Some(circuit) = &patch.circuit {
             circuit.check_shape()?;
-            check_fields(circuit)?;
+            check_fields(circuit).map_err(|error| {
+                let path = format!("circuit.{}", error.field);
+                error.at(path)
+            })?;
         }
 
         let element = self.items.get_mut(id).expect("checked");
