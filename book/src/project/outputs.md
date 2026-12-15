@@ -9,7 +9,7 @@ Output { name, kind }
 
 kind
 ├── field_probe   { field, component, position }
-├── field_monitor { field, at: frequency { frequency } | times { start, end, step }, region? }
+├── field_monitor { field, at: frequency { frequency } | times { start, end?, step }, region? }
 └── s_parameters  { ports? }
 ```
 
@@ -42,7 +42,7 @@ A field over the domain, or over a region of it.
 |---|---|
 | `field` | `e`, `h`, `power_flow`, `current_density` |
 | `at` | `frequency { frequency }`: the steady-state phasor at one frequency |
-|  | `times { start, end, step }`: snapshots at those times |
+|  | `times { start, end?, step }`: snapshots at those times; without `end`, until the run stops |
 | `region` | optional `{ min, max }`, two points of constant lengths: the box it records; absent, the whole domain |
 
 ```json
@@ -69,7 +69,9 @@ amplitude, with x(t) = Re(X e^{jωt}). Time-domain solvers compute it with a
 running Fourier transform, divided by the signal's.
 
 At **times**, the result is a series of snapshots (`start` to `end` by
-`step`). A monitor whose end is before its start is `invalid_interval`.
+`step`). Leave `end` out to record until the run stops, however long it
+runs: an energy-decay run ends when it ends, not at a time you know in
+advance. A monitor whose end is before its start is `invalid_interval`.
 Frequency-domain solvers cannot give time snapshots.
 
 The result gives its values on a [grid](../results.md#field-grids): the

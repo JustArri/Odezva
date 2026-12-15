@@ -67,7 +67,7 @@ fn project() -> Project {
                 field: MonitorField::E,
                 at: Sampling::Times {
                     start: "0".into(),
-                    end: "1".into(),
+                    end: Some("1".into()),
                     step: "0.25".into(),
                 },
                 region: None,

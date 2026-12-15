@@ -826,7 +826,7 @@ fn build_outputs(
     for (id, output) in outputs.iter() {
         let target = IssueTarget::Output { id };
         let mut kind = field_values(output.kind(), engine, si);
-        let values = check_fields(target, "", &kind, issues);
+        check_fields(target, "", &kind, issues);
         let mut issue = |field: Option<&str>, code, message: String| {
             issues.push(ModelIssue {
                 target,
@@ -874,10 +874,15 @@ fn build_outputs(
                 }
             }
             OutputKind::FieldMonitor {
-                at: Sampling::Times { .. },
+                at:
+                    Sampling::Times {
+                        start,
+                        end: Some(end),
+                        ..
+                    },
                 ..
             } => {
-                if let [Some(start), Some(end), _] = values[..]
+                if let (Some(start), Some(end)) = (start.constant(), end.constant())
                     && end < start
                 {
                     issue(

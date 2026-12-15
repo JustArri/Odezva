@@ -103,7 +103,8 @@ the signal's peak: E = √η · s(t).
   signal) and divide.
   Power flow is ½ E × H\*, current density σE (a time-varying σ counts).
 - **Time monitors** take a snapshot at the first step at or after each
-  sample time, with H half a step later.
+  sample time, with H half a step later; without an end, until the run
+  stops. A series holds at most 100 million values.
 
 ## S-parameters
 

@@ -434,8 +434,8 @@ Implemented:
   `dimension_mismatch` issue (1D fields are transverse), and a position
   outside the domain extent is `outside_domain`.
 - `field_monitor { field: e | h | power_flow | current_density, at }` with
-  `at` either `frequency { frequency }` or `times { start, end, step }`;
-  all constant. A monitor ending before it starts is `invalid_interval`.
+  `at` either `frequency { frequency }` or `times { start, end?, step }`
+  (no end: until the run stops); all constant. A monitor ending before it starts is `invalid_interval`.
   `region { min, max }` is optional (absent: the whole domain); a region
   ending before it starts along an axis is `invalid_interval`, one not
   inside the extent `outside_domain`.
