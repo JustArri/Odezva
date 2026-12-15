@@ -20,6 +20,7 @@
         timeUnits
     } from '$lib/units';
     import DatasetDownloads from './DatasetDownloads.svelte';
+    import Playback from './Playback.svelte';
     import Plot from './Plot.svelte';
 
     let {
@@ -193,26 +194,13 @@
                         xLabel="{group.axes[1]} ({unitLabel(along.unit)})"
                         yLabel={unitLabel(group.unit)}
                         yRange={range(group.names)} />
-                    <div class="flex items-center gap-3 text-xs">
-                        <input
-                            type="range"
-                            class="range flex-1"
-                            style:--fill="{count > 1 ? (index / (count - 1)) * 100 : 0}%"
-                            min="0"
-                            max={count - 1}
-                            value={index}
-                            aria-label={group.axes[0]}
-                            oninput={(event) =>
-                                (frames = {
-                                    ...frames,
-                                    [group.key]: Number(event.currentTarget.value)
-                                })} />
-                        <span class="w-36 text-right tabular-nums">
-                            {group.axes[0]} = {formatNumber(first.data[index] / firstUnit.scale)}
-                            {firstUnit.unit}
-                            <span class="text-faint">({index + 1}/{count})</span>
-                        </span>
-                    </div>
+                    <Playback
+                        times={scaled(first, firstUnit.scale)}
+                        unit={firstUnit.unit}
+                        axis={group.axes[0]}
+                        bind:index={
+                            () => index, (value) => (frames = { ...frames, [group.key]: value })
+                        } />
                 {/if}
             </div>
         {/each}
