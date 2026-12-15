@@ -24,20 +24,42 @@
     } = $props();
 
     let dialog: HTMLDialogElement;
-    let cancelButton: HTMLButtonElement;
 
     const danger = $derived(choices.some((choice) => choice.tone === 'danger'));
 
+    // What Enter picks: the primary choice, else the last one; with no
+    // choices, Close.
+    const confirm = $derived(
+        choices.find((choice) => choice.tone === 'primary') ?? choices.at(-1) ?? null
+    );
+
     $effect(() => {
         dialog.showModal();
-        // A destructive choice is never the default; Enter then cancels.
-        const primary = dialog.querySelector<HTMLButtonElement>('[data-primary]');
-        (danger ? cancelButton : (primary ?? cancelButton)).focus();
+        dialog.querySelector<HTMLButtonElement>('[data-confirm]')?.focus();
     });
 
+    let answered = false;
     function choose(value: string | null) {
+        if (answered) return;
+        answered = true;
         dialog.close();
         resolve(value);
+    }
+
+    // Enter confirms and Escape cancels. Handled here rather than left to the
+    // browser, which skips the cancel event for a dialog opened without a
+    // user gesture. A held key's repeats don't answer.
+    function keydown(event: KeyboardEvent) {
+        if (event.key === 'Escape') {
+            event.preventDefault();
+            choose(null);
+        } else if (event.key === 'Enter') {
+            event.preventDefault();
+            if (event.repeat) return;
+            const focused = event.target;
+            if (focused instanceof HTMLButtonElement && dialog.contains(focused)) focused.click();
+            else choose(confirm?.value ?? null);
+        }
     }
 
     // Only a press that starts and ends on the backdrop cancels, not a text
@@ -53,10 +75,12 @@
     onclick={(event) => {
         if (pressedBackdrop && event.target === dialog) choose(null);
     }}
+    onkeydown={keydown}
     oncancel={(event) => {
         event.preventDefault();
         choose(null);
-    }}>
+    }}
+    onclose={() => choose(null)}>
     <div class="flex gap-3.5 p-5">
         <div
             class={[
@@ -72,8 +96,8 @@
     </div>
     <div class="border-line bg-inset/60 flex justify-end gap-2 rounded-b-xl border-t px-5 py-3">
         <button
-            bind:this={cancelButton}
             type="button"
+            data-confirm={!confirm || undefined}
             class="btn btn-ghost"
             onclick={() => choose(null)}>
             {choices.length ? 'Cancel' : 'Close'}
@@ -81,7 +105,7 @@
         {#each choices as choice (choice.value)}
             <button
                 type="button"
-                data-primary={choice.tone === 'primary' || undefined}
+                data-confirm={choice === confirm || undefined}
                 class={[
                     'btn',
                     choice.tone === 'danger' && 'btn-destructive',
