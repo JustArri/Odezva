@@ -52,7 +52,8 @@
   The palette button draws one color per material instead. Field results
   draw the map of the job's own snapshot behind the field, at the field's
   time, unless "Sampled colors" is off.
-- Escape cancels a drag. The mouse wheel zooms, Shift+wheel pans.
+- Escape cancels a drag. The mouse wheel zooms, Shift+wheel pans; the view
+  stays where you put it until *Reset view* frames the domain again.
 - A **disabled** object (the Enabled box in its form) is not drawn; the
   object list marks it "disabled".
 
