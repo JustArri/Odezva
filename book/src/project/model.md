@@ -65,6 +65,7 @@ Warnings have the same shape as issues.
 | Code | Meaning |
 |---|---|
 | `band_not_covered` | A signal whose [band](signals.md) does not cover the frequencies of interest: outside it, spectral results are divided by a spectrum more than 20 dB below its peak and may be noisy. Signals whose band is not analyzed (expressions) are not checked |
+| `sidebands_overlap` | A [conversion](outputs.md#conversion) whose modulation frequency is not above the band of a signal an excitation uses: the orders overlap, so one run mixes them |
 | `color_out_of_range` | A constant [preview color](materials.md#preview-color) channel outside 0 to 1: it is drawn clamped. Hue wraps instead, so it is never out of range |
 
 Problems with a material's preview color are always warnings, since colors never

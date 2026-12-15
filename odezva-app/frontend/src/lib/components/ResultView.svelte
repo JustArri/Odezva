@@ -1,8 +1,10 @@
 <script lang="ts">
+    import type { Snippet } from 'svelte';
     import { terminalLabel } from '$lib/excitations';
     import type { NpyArray } from '$lib/api/npy';
     import type {
         ArrayRef,
+        ConversionDataArrayRef,
         GridArrayRef,
         Job,
         OutputResultArrayRef,
@@ -68,6 +70,18 @@
         });
     }
 
+    /** A conversion's arrays, named like their datasets. */
+    function conversionRefs(
+        conversion: ConversionDataArrayRef | null | undefined
+    ): { name: string; ref: ArrayRef }[] {
+        if (!conversion) return [];
+        return [
+            { name: 'conversion_orders', ref: conversion.orders },
+            { name: 'conversion_frequencies', ref: conversion.frequencies },
+            { name: 'conversion', ref: conversion.values }
+        ];
+    }
+
     /** Every array of the result, by the name it is downloaded under. */
     const refs = $derived.by((): { name: string; ref: ArrayRef }[] => {
         const data = result.data;
@@ -80,7 +94,14 @@
                               { name: 'frequencies', ref: data.spectrum.frequencies },
                               { name: 'spectrum', ref: data.spectrum.values }
                           ]
-                        : [])
+                        : []),
+                    ...(data.band
+                        ? [
+                              { name: 'band_frequencies', ref: data.band.frequencies },
+                              { name: 'band_spectrum', ref: data.band.values }
+                          ]
+                        : []),
+                    ...conversionRefs(data.conversion)
                 ];
             case 'spectrum':
                 return [
@@ -105,7 +126,8 @@
             case 's_matrix':
                 return [
                     { name: 'frequencies', ref: data.frequencies },
-                    { name: 'values', ref: data.values }
+                    { name: 'values', ref: data.values },
+                    ...conversionRefs(data.conversion)
                 ];
             case 'energy_balance':
                 return [
@@ -232,6 +254,32 @@
     let entries = $state<string[] | null>(null);
     let sMode = $state<'db' | 'phase'>('db');
 
+    // The conversion's view, and for S-parameters its entry as "i,j".
+    let conversionMode = $state<'db' | 'phase'>('db');
+    let conversionEntry = $state<string | null>(null);
+
+    /** One series per order of `conversion`, `[orders, frequencies, …]`, at `offset` within
+     * each frequency's `stride` values. */
+    function orderSeries(
+        orders: NpyArray,
+        conversion: NpyArray,
+        count: number,
+        offset = 0,
+        stride = 1
+    ): PlotSeries[] {
+        return Array.from(orders.data, (order, index) => ({
+            label: `n = ${order > 0 ? '+' : ''}${order}`,
+            values: complexPart(
+                conversion,
+                conversionMode,
+                index * count * stride + offset,
+                count,
+                stride
+            ),
+            dash: order === 0
+        }));
+    }
+
     // Energy balances as shares of the incident power, or as powers.
     let balanceMode = $state<'share' | 'power'>('share');
 
@@ -281,6 +329,24 @@
                 frequencyScale={units.frequency.scale}
                 frequencyUnit={units.frequency.name}
                 band={frequencyBand} />
+        {/if}
+        {#if data.band && arrays.band_frequencies && arrays.band_spectrum}
+            <SpectrumChart
+                title="Absolute spectrum"
+                frequencies={arrays.band_frequencies}
+                values={arrays.band_spectrum}
+                unit={data.band.values.unit}
+                frequencyScale={units.frequency.scale}
+                frequencyUnit={units.frequency.name}
+                band={frequencyBand} />
+        {/if}
+        {#if data.conversion && arrays.conversion}
+            {@const count = arrays.conversion_frequencies.data.length}
+            {@render conversionChart(
+                data.conversion.modulation_frequency,
+                orderSeries(arrays.conversion_orders, arrays.conversion, count),
+                data.conversion.values.unit
+            )}
         {/if}
     {:else if result.data.type === 'spectrum'}
         <SpectrumChart
@@ -414,6 +480,39 @@
                 {/each}
             </p>
         </div>
+        {#if data.conversion && arrays.conversion}
+            {@const frequencies = arrays.conversion_frequencies.data.length}
+            {@const entry = conversionEntry ?? (count > 1 ? '1,0' : '0,0')}
+            {@const [i, j] = entry.split(',').map(Number)}
+            {@render conversionChart(
+                data.conversion.modulation_frequency,
+                orderSeries(
+                    arrays.conversion_orders,
+                    arrays.conversion,
+                    frequencies,
+                    i * count + j,
+                    count * count
+                ),
+                '',
+                entryPicker
+            )}
+            {#snippet entryPicker()}
+                <select
+                    class="control py-0.5 text-xs"
+                    aria-label="Conversion matrix entry"
+                    value={entry}
+                    onchange={(event) => (conversionEntry = event.currentTarget.value)}>
+                    {#each all as key (key)}
+                        {@const [row, column] = key.split(',').map(Number)}
+                        <option value={key}>S{row + 1}{column + 1}</option>
+                    {/each}
+                </select>
+            {/snippet}
+            <p class="text-muted text-xs">
+                Referred to each port’s own wave impedance:
+                {data.wave_impedances?.map((value) => `${formatNumber(value)} Ω`).join(', ')}.
+            </p>
+        {/if}
     {:else if result.data.type === 'energy_balance'}
         {@const data = result.data}
         {@const count = arrays.frequencies.data.length}
@@ -483,10 +582,18 @@
                     ['Radiated', totals.radiated],
                     ['Absorbed', totals.absorbed],
                     ['Left in the domain', totals.stored],
+                    ...(totals.modulation ? [['Given by modulation', totals.modulation]] : []),
                     ['Residual', totals.residual]
-                ] as const}
+                ] as [string, number][]}
                 <div class="grid gap-1">
                     <h4 class="eyebrow">Over the whole run</h4>
+                    {#if totals.modulation}
+                        <p class="text-muted text-xs">
+                            A time-varying material moves energy between frequencies, so the balance
+                            above does not hold frequency by frequency; these totals do, with what
+                            the modulation gave the field.
+                        </p>
+                    {/if}
                     <table class="w-fit text-xs tabular-nums">
                         <tbody>
                             {#each rows as [label, value] (label)}
@@ -512,6 +619,40 @@
 
     <DatasetDownloads job={job.id} output={result.output} arrays={refs} {fileName} />
 </div>
+
+{#snippet conversionChart(modulation: number, series: PlotSeries[], unit: string, picker?: Snippet)}
+    <div class="grid gap-1">
+        <div class="flex flex-wrap items-center gap-3">
+            <h4 class="eyebrow">
+                Conversion · fm = {formatNumber(modulation / units.frequency.scale)}
+                {units.frequency.name}
+            </h4>
+            {@render picker?.()}
+            <div class="ml-auto flex gap-1 text-xs" role="group" aria-label="Conversion view">
+                {#each [['db', 'dB'], ['phase', 'Phase']] as [id, label] (id)}
+                    <button
+                        type="button"
+                        class={[
+                            'rounded-md px-2 py-0.5',
+                            conversionMode === id
+                                ? 'bg-accent-soft text-accent'
+                                : 'text-muted hover:bg-hover'
+                        ]}
+                        aria-pressed={conversionMode === id}
+                        onclick={() => (conversionMode = id as typeof conversionMode)}>
+                        {label}
+                    </button>
+                {/each}
+            </div>
+        </div>
+        <Plot
+            x={scaled(arrays!.conversion_frequencies, units.frequency.scale)}
+            {series}
+            xLabel="input f ({units.frequency.name})"
+            yLabel={conversionMode === 'db' ? `dB re 1 ${unit}`.trim() : '°'} />
+        <p class="text-muted text-xs">What leaves at f + n·fm for each unit coming in at f.</p>
+    </div>
+{/snippet}
 
 {#snippet componentPicker()}
     <label

@@ -82,6 +82,8 @@ impl Solver for Fdtd1d {
                 space_varying_materials: true,
                 dispersion: true,
                 loss_tangent: true,
+                output_bands: true,
+                conversion: true,
                 boundaries: vec![
                     Boundary::Electric,
                     Boundary::Magnetic,
@@ -332,6 +334,10 @@ impl<'a> Problem<'a> {
             longest_signal = longest_signal
                 .max(Waveform::of_model(input.project, model, excitation.signal)?.end());
         }
+        // Bands and conversions may reach above both.
+        if let Some(reach) = model.output_reach() {
+            max_frequency = max_frequency.max(reach);
+        }
         if max_frequency <= 0.0 {
             return Err("the highest frequency must be positive".into());
         }
@@ -564,6 +570,9 @@ impl<'a> Problem<'a> {
 
         let mut decayed = false;
         let mut taken = steps;
+        let time_varying = materials.time_varying();
+        // What time-varying materials gave the field, J/m².
+        let mut modulation = 0.0;
         for n in 0..steps {
             let t = n as f64 * dt;
             if n % 64 == 0 {
@@ -574,6 +583,9 @@ impl<'a> Problem<'a> {
             let half = t + dt / 2.0;
             if !general.is_empty() {
                 general.half_step(materials, half).map_err(failed)?;
+                if time_varying {
+                    modulation += general.modulation(grid, &h, false);
+                }
                 general.step_h(grid, &e, &h);
             }
             for j in 0..cells {
@@ -590,6 +602,9 @@ impl<'a> Problem<'a> {
             let time = t + dt;
             if !general.is_empty() {
                 general.whole_step(materials, time).map_err(failed)?;
+                if time_varying {
+                    modulation += general.modulation(grid, &e, true);
+                }
                 general.step_e(grid, &e, &h);
             }
             for i in 1..nodes - 1 {
@@ -631,7 +646,7 @@ impl<'a> Problem<'a> {
             h[source.cell] = scattered;
 
             if (decay.is_some() || energy_series.is_some()) && n % ENERGY_INTERVAL == 0 {
-                let energy = energy(grid, &e, &h);
+                let energy = energy(grid, &general, &e, &h);
                 peak_energy = peak_energy.max(energy);
                 energy_db = 10.0 * (energy / peak_energy).log10();
                 if let Some(series) = &mut energy_series {
@@ -682,7 +697,7 @@ impl<'a> Problem<'a> {
             terminal: Some(terminal),
             ..Progress::new(Phase::PostProcessing)
         });
-        let recorded = run.finish(energy(grid, &e, &h));
+        let recorded = run.finish(energy(grid, &general, &e, &h), modulation);
 
         let mut diagnostics = Vec::new();
         if let Some(series) = material_series {
@@ -700,15 +715,26 @@ impl<'a> Problem<'a> {
     }
 }
 
-/// The electromagnetic energy in the extent per unit area, J/m².
-fn energy(grid: &Grid, e: &[f64], h: &[f64]) -> f64 {
+/// The electromagnetic energy in the extent per unit area, J/m², with the
+/// permittivities and permeabilities of the general points as they are now.
+fn energy(grid: &Grid, general: &General, e: &[f64], h: &[f64]) -> f64 {
     let electric: f64 = (grid.first..=grid.last)
         .map(|i| grid.node_eps[i] * e[i] * e[i] * grid.dual[i])
         .sum();
     let magnetic: f64 = (grid.first..grid.last)
         .map(|j| grid.cells[j].mu * h[j] * h[j] * grid.h[j])
         .sum();
-    (electric + magnetic) / 2.0
+    // The general points' own values replace the grid's.
+    let (nodes, cells) = general.absolutes();
+    let nodes: f64 = nodes
+        .filter(|&(i, _)| (grid.first..=grid.last).contains(&i))
+        .map(|(i, eps)| (eps - grid.node_eps[i]) * e[i] * e[i] * grid.dual[i])
+        .sum();
+    let cells: f64 = cells
+        .filter(|&(j, _)| (grid.first..grid.last).contains(&j))
+        .map(|(j, mu)| (mu - grid.cells[j].mu) * h[j] * h[j] * grid.h[j])
+        .sum();
+    (electric + magnetic + nodes + cells) / 2.0
 }
 
 /// A one-sided total-field/scattered-field plane: the incident wave exists

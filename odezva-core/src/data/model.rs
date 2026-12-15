@@ -20,7 +20,7 @@ use crate::{
             loss_tangent, wraps,
         },
         object::{ObjectId, Shape},
-        output::{Component, OutputId, OutputKind, Outputs, Sampling},
+        output::{Component, MAX_ORDER, Orders, OutputId, OutputKind, Outputs, Sampling},
         project::{FREQUENCY_END, FREQUENCY_START, ProjectDefinition},
         setup::{SetupId, SolverSetup},
         signal::{SignalId, SignalKind, Signals},
@@ -296,6 +296,9 @@ pub enum IssueCode {
     /// interest,
     /// so results divided by its spectrum are noisy where it is weak.
     BandNotCovered,
+    /// A warning: a signal whose band is as wide as a conversion's
+    /// modulation frequency or wider, so the orders overlap.
+    SidebandsOverlap,
 }
 
 /// Checks what each loss tangent needs beyond its fields' ranges: a
@@ -354,6 +357,25 @@ fn check_loss_tangent(material: &ModelMaterial, issues: &mut Vec<ModelIssue>) {
 }
 
 impl Model {
+    /// The highest frequency the outputs need, Hz: a band's end, or the end
+    /// of the frequencies of interest plus a conversion's furthest order.
+    /// `None` when no output needs more than the frequencies of interest.
+    pub fn output_reach(&self) -> Option<f64> {
+        let end = self.frequencies_of_interest.end.constant();
+        self.outputs
+            .iter()
+            .flat_map(|output| {
+                let (band, conversion) = output.kind.spectral();
+                let band = band.and_then(|band| band.end.constant());
+                let conversion = conversion.and_then(|conversion| {
+                    let modulation = conversion.modulation_frequency.constant()?;
+                    Some(end? + f64::from(conversion.orders.reach()) * modulation)
+                });
+                band.into_iter().chain(conversion)
+            })
+            .reduce(f64::max)
+    }
+
     /// The terminals of `excitations`, in order: each port mode, each plane
     /// wave. Each is one run.
     pub fn terminals(&self, excitations: &[ExcitationId]) -> Vec<Terminal> {
@@ -646,6 +668,12 @@ impl Model {
         let model_signals =
             build_signals(signals, &model_excitations, band, engine, si, &mut issues);
         let mut warnings = check_coverage(&model_signals, band, units.frequency);
+        warnings.extend(check_sidebands(
+            &model_outputs,
+            &model_signals,
+            &model_excitations,
+            units.frequency,
+        ));
         warnings.extend(color_warnings);
 
         let mut model_setups = Vec::new();
@@ -672,7 +700,10 @@ impl Model {
             }
             // Column j of an S-matrix comes from exciting port j.
             for output in &model_outputs {
-                let OutputKind::SParameters { ports: Some(ports) } = &output.kind else {
+                let OutputKind::SParameters {
+                    ports: Some(ports), ..
+                } = &output.kind
+                else {
                     continue;
                 };
                 for port in ports.iter().filter(|port| !selected.contains(port)) {
@@ -1036,6 +1067,48 @@ fn check_coverage(
         .collect()
 }
 
+/// A `sidebands_overlap` warning for each conversion whose modulation
+/// frequency is not above the band of a signal an excitation uses.
+fn check_sidebands(
+    outputs: &[ModelOutput],
+    signals: &[ModelSignal],
+    excitations: &[ModelExcitation],
+    unit: FrequencyUnit,
+) -> Vec<ModelIssue> {
+    let mut warnings = Vec::new();
+    for output in outputs {
+        let Some(modulation) = output
+            .kind
+            .spectral()
+            .1
+            .and_then(|conversion| conversion.modulation_frequency.constant())
+        else {
+            continue;
+        };
+        let widest = signals
+            .iter()
+            .filter(|signal| excitations.iter().any(|e| e.signal == signal.id))
+            .filter_map(|signal| Some((signal, signal.band?)))
+            .max_by(|a, b| (a.1.end - a.1.start).total_cmp(&(b.1.end - b.1.start)));
+        if let Some((signal, band)) = widest
+            && band.end - band.start >= modulation
+        {
+            warnings.push(ModelIssue {
+                target: IssueTarget::Output { id: output.id },
+                field: Some("conversion.modulation_frequency".into()),
+                code: IssueCode::SidebandsOverlap,
+                message: format!(
+                    "signal '{}' spans {}, as wide as the modulation frequency or wider: its \
+                     orders overlap, so the conversion mixes them",
+                    signal.name,
+                    span(band, unit)
+                ),
+            });
+        }
+    }
+    warnings
+}
+
 /// `start–end unit`, to four significant figures, from Hz.
 fn span(interval: Interval<Real>, unit: FrequencyUnit) -> String {
     let show = |hz: Real| {
@@ -1126,6 +1199,31 @@ fn build_outputs(
             check_region(&bounds, extent, &mut issue);
         }
 
+        let (band, conversion) = kind.spectral();
+        if let Some(band) = band
+            && let (Some(start), Some(end)) = (band.start.constant(), band.end.constant())
+            && start >= end
+        {
+            issue(
+                Some("band"),
+                IssueCode::InvalidInterval,
+                format!("the band starts at {start} Hz, not below its end {end} Hz"),
+            );
+        }
+        if let Some(conversion) = conversion
+            && !conversion.orders.is_valid()
+        {
+            let Orders { min, max } = conversion.orders;
+            issue(
+                Some("conversion.orders"),
+                IssueCode::OutOfRange,
+                format!(
+                    "orders {min} to {max}: the first may not be above the last, and each is \
+                     within ±{MAX_ORDER}"
+                ),
+            );
+        }
+
         match &mut kind {
             OutputKind::FieldProbe {
                 component,
@@ -1174,7 +1272,7 @@ fn build_outputs(
                 }
             }
             OutputKind::FieldMonitor { .. } | OutputKind::EnergyBalance {} => {}
-            OutputKind::SParameters { ports } => {
+            OutputKind::SParameters { ports, .. } => {
                 for &excitation in ports.iter().flatten() {
                     let found = excitations.iter().find(|e| e.id == excitation);
                     if let Some(found) = found
@@ -1388,11 +1486,27 @@ fn check_capabilities(
 
     for output in selection.outputs {
         let kind = output.kind.kind_type();
+        let target = IssueTarget::Output { id: output.id };
         if !capabilities.outputs.contains(&kind) {
             unsupported(
-                IssueTarget::Output { id: output.id },
+                target,
                 None,
                 format!("{} outputs ('{}')", api_name(&kind), output.name),
+            );
+        }
+        let (band, conversion) = output.kind.spectral();
+        if band.is_some() && !capabilities.output_bands {
+            unsupported(
+                target,
+                Some("band"),
+                format!("absolute spectra over a band ('{}')", output.name),
+            );
+        }
+        if conversion.is_some() && !capabilities.conversion {
+            unsupported(
+                target,
+                Some("conversion"),
+                format!("conversions ('{}')", output.name),
             );
         }
     }

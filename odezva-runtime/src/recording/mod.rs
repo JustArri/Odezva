@@ -25,11 +25,13 @@ use crate::{
         excitation::{ExcitationId, Terminal},
         geometry::{Point, Region},
         material::MaterialId,
-        output::{OutputKind, Sampling},
+        output::{Conversion, OutputKind, Sampling},
     },
     expressions::engine::ExpressionValue,
     jobs::{
-        results::{Array, Complex, DiagnosticResult, Grid, OutputResult},
+        results::{
+            Array, ArrayData, Complex, ConversionData, DiagnosticResult, Grid, OutputResult,
+        },
         solver::SolverInput,
     },
 };
@@ -174,11 +176,76 @@ pub struct Plan<'a> {
     taps: Vec<Option<(usize, Grid<Array>)>>,
     exits: Vec<Exit>,
     lossy: Vec<Lossy>,
+    /// The conversions of S-parameters, in the order of the outputs.
+    conversions: Vec<Shifted>,
+}
+
+/// A conversion's orders and the frequencies it transforms at: every input
+/// frequency shifted by every order, order-major.
+#[derive(Debug, Clone)]
+pub(crate) struct Shifted {
+    modulation: f64,
+    orders: Vec<i32>,
+    frequencies: Vec<f64>,
+}
+
+impl Shifted {
+    fn new(conversion: &Conversion<ExpressionValue>, frequencies: &[f64]) -> Self {
+        let modulation = conversion
+            .modulation_frequency
+            .constant()
+            .unwrap_or_default();
+        let orders: Vec<i32> = conversion.orders.all().collect();
+        let frequencies = orders
+            .iter()
+            .flat_map(|&n| {
+                frequencies
+                    .iter()
+                    .map(move |f| f + f64::from(n) * modulation)
+            })
+            .collect();
+        Self {
+            modulation,
+            orders,
+            frequencies,
+        }
+    }
+
+    /// The conversion of `sums`, a transform at the shifted frequencies,
+    /// by `signal`, the signal's at the input frequencies:
+    /// `[orders, frequencies]`.
+    fn divide(&self, sums: &[Complex], signal: &[Complex]) -> Vec<Complex> {
+        let count = signal.len();
+        sums.iter()
+            .enumerate()
+            .map(|(index, &sum)| sum / signal[index % count])
+            .collect()
+    }
+
+    fn data(
+        &self,
+        frequencies: &[f64],
+        unit: &str,
+        shape: Vec<usize>,
+        values: Vec<Complex>,
+    ) -> ConversionData<Array> {
+        ConversionData {
+            modulation_frequency: self.modulation,
+            orders: Array::real("", self.orders.iter().map(|&n| f64::from(n)).collect()),
+            frequencies: Array::real("Hz", frequencies.to_vec()),
+            values: Array::new(shape, unit, ArrayData::Complex(values)),
+        }
+    }
 }
 
 /// One S-matrix column: each port mode's outgoing wave over the
-/// frequencies, for the excited one's unit incident wave.
-pub type Column = HashMap<Terminal, Vec<Complex>>;
+/// frequencies, for the excited one's unit incident wave, and the same at
+/// the shifted frequencies of each S-parameter conversion.
+#[derive(Debug, Clone, Default)]
+pub struct Column {
+    pub waves: HashMap<Terminal, Vec<Complex>>,
+    pub conversions: Vec<HashMap<Terminal, Vec<Complex>>>,
+}
 
 /// What one run gives.
 pub struct Run {
@@ -205,6 +272,18 @@ impl<'a> Plan<'a> {
         let mut taps = Vec::new();
         let mut count = 0;
         let mut balance = false;
+        let conversions = input
+            .model
+            .outputs
+            .iter()
+            .filter_map(|output| match &output.kind {
+                OutputKind::SParameters {
+                    conversion: Some(conversion),
+                    ..
+                } => Some(Shifted::new(conversion, &frequencies)),
+                _ => None,
+            })
+            .collect();
         for output in &input.model.outputs {
             let placement = match &output.kind {
                 OutputKind::FieldProbe { position, .. } => Placement::Point(point(position)),
@@ -234,6 +313,7 @@ impl<'a> Plan<'a> {
             taps,
             exits: mesh.exits(),
             lossy: if balance { mesh.lossy() } else { Vec::new() },
+            conversions,
         })
     }
 
@@ -329,13 +409,22 @@ impl<'a> Plan<'a> {
         columns: &HashMap<Terminal, Column>,
     ) -> Result<Vec<OutputResult<Array>>, String> {
         let mut results = Vec::new();
+        let mut conversion = 0;
         for output in &self.input.model.outputs {
-            if let OutputKind::SParameters { ports: Some(ports) } = &output.kind {
+            if let OutputKind::SParameters {
+                ports: Some(ports),
+                conversion: wanted,
+            } = &output.kind
+            {
+                let index = wanted.is_some().then(|| {
+                    conversion += 1;
+                    conversion - 1
+                });
                 results.push(OutputResult {
                     output: output.id,
                     name: output.name.clone(),
                     terminal: None,
-                    data: waves::s_matrix(self, ports, columns)?,
+                    data: waves::s_matrix(self, ports, columns, index)?,
                 });
             }
         }
@@ -401,16 +490,17 @@ impl TimeRun<'_> {
         }
     }
 
-    /// The run's results; `stored` is the energy still in the domain, in
-    /// the energy unit of the dimension.
-    pub fn finish(self, stored: f64) -> Run {
+    /// The run's results; `stored` is the energy still in the domain and
+    /// `modulation` what time-varying materials gave the field over the
+    /// run, both in the energy unit of the dimension.
+    pub fn finish(self, stored: f64, modulation: f64) -> Run {
         let plan = self.plan;
         let signal = self.waves.signal();
         let dimension = plan.input.model.domain.dimension;
         let mut outputs = Vec::new();
         let mut balance = self
             .balance
-            .map(|balance| balance.finish(plan, &self.waves, units(dimension), stored));
+            .map(|balance| balance.finish(plan, &self.waves, units(dimension), stored, modulation));
         for (output, recorded) in plan.input.model.outputs.iter().zip(self.outputs) {
             let data = match recorded {
                 TimeOutput::Balance => balance.take(),

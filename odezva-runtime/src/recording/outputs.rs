@@ -5,7 +5,10 @@
 //! time monitors take snapshots at the first step at or after each sample
 //! time.
 
-use super::{Fields, Frame, Times, spectral::Dft};
+use super::{
+    Fields, Frame, Shifted, Times,
+    spectral::{self, Dft},
+};
 use crate::{
     data::output::{Component, MonitorField, OutputKind, ProbeField, Sampling},
     expressions::engine::ExpressionValue,
@@ -38,6 +41,44 @@ fn probe_unit(field: ProbeField) -> &'static str {
     }
 }
 
+/// The unit of a probe's absolute spectrum.
+fn spectrum_unit(field: ProbeField) -> &'static str {
+    match field {
+        ProbeField::E => "V·s/m",
+        ProbeField::H => "A·s/m",
+    }
+}
+
+/// A Fourier transform of a probe's samples at its own frequencies, started
+/// at the first sample.
+pub(super) struct Transform {
+    frequencies: Vec<f64>,
+    dft: Option<Dft>,
+}
+
+impl Transform {
+    fn new(frequencies: Vec<f64>) -> Self {
+        Self {
+            frequencies,
+            dft: None,
+        }
+    }
+
+    fn add(&mut self, value: f64, time: f64, step: f64) {
+        let frequencies = &self.frequencies;
+        self.dft
+            .get_or_insert_with(|| Dft::new(frequencies, time, step))
+            .add(value);
+    }
+
+    fn sums(&self) -> Vec<Complex> {
+        match &self.dft {
+            Some(dft) => dft.sums().to_vec(),
+            None => vec![Complex::ZERO; self.frequencies.len()],
+        }
+    }
+}
+
 /// What a frequency monitor needs transformed.
 #[derive(Debug, Clone, Copy)]
 struct Needs {
@@ -66,6 +107,11 @@ pub(super) enum TimeOutput {
         values: Vec<f64>,
         dft: Option<Dft>,
         frequencies: Vec<f64>,
+        /// The absolute spectrum over the output's band.
+        band: Option<Transform>,
+        /// The conversion's shifted frequencies and their transform.
+        conversion: Option<(Shifted, Transform)>,
+        absolute_unit: &'static str,
     },
     Frequency {
         field: MonitorField,
@@ -116,6 +162,8 @@ impl TimeOutput {
             OutputKind::FieldProbe {
                 field,
                 component: which,
+                band,
+                conversion,
                 ..
             } => TimeOutput::Probe {
                 electric: *field == ProbeField::E,
@@ -128,6 +176,19 @@ impl TimeOutput {
                 values: Vec::new(),
                 dft: None,
                 frequencies: frequencies.to_vec(),
+                band: band.as_ref().map(|band| {
+                    Transform::new(spectral::linspace(
+                        constant(&band.start),
+                        constant(&band.end),
+                        frequencies.len(),
+                    ))
+                }),
+                conversion: conversion.as_ref().map(|conversion| {
+                    let shifted = Shifted::new(conversion, frequencies);
+                    let transform = Transform::new(shifted.frequencies.clone());
+                    (shifted, transform)
+                }),
+                absolute_unit: spectrum_unit(*field),
             },
             OutputKind::FieldMonitor {
                 field,
@@ -179,6 +240,8 @@ impl TimeOutput {
                 values,
                 dft,
                 frequencies,
+                band,
+                conversion,
                 ..
             } => {
                 let time = if *electric { times.e } else { times.h };
@@ -195,6 +258,12 @@ impl TimeOutput {
                 values.push(value);
                 dft.get_or_insert_with(|| Dft::new(frequencies, time, *step))
                     .add(value);
+                if let Some(band) = band {
+                    band.add(value, time, *step);
+                }
+                if let Some((_, transform)) = conversion {
+                    transform.add(value, time, *step);
+                }
             }
             TimeOutput::Frequency {
                 field,
@@ -276,6 +345,9 @@ impl TimeOutput {
                 step,
                 values,
                 dft,
+                band,
+                conversion,
+                absolute_unit,
                 ..
             } => {
                 let spectrum = match dft {
@@ -289,6 +361,19 @@ impl TimeOutput {
                     spectrum: Some(Spectrum {
                         frequencies: Array::real("Hz", frequencies.to_vec()),
                         values: Array::complex(unit, spectrum),
+                    }),
+                    // Σ x e^{-jωt} dt: the Fourier transform of the samples.
+                    band: band.map(|band| Spectrum {
+                        values: Array::complex(
+                            absolute_unit,
+                            band.sums().into_iter().map(|sum| sum * step).collect(),
+                        ),
+                        frequencies: Array::real("Hz", band.frequencies),
+                    }),
+                    conversion: conversion.map(|(shifted, transform)| {
+                        let values = shifted.divide(&transform.sums(), signal.sums());
+                        let shape = vec![shifted.orders.len(), frequencies.len()];
+                        shifted.data(frequencies, unit, shape, values)
                     }),
                 })
             }

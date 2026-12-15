@@ -3,7 +3,10 @@
     import * as edits from '$lib/edits';
     import { errorMessage } from '$lib/api/fetch';
     import type {
+        BandExprInfo,
         Component,
+        ConversionExprInfo,
+        Orders,
         OutputInfo,
         OutputKindString,
         RegionString,
@@ -78,6 +81,26 @@
         return { min: { z: start }, max: { z: end } };
     }
 
+    /** From zero to twice the end of the frequencies of interest. */
+    function bandDefaults() {
+        const end = constant(details.frequencies_of_interest.end.value);
+        return { start: '0', end: end != null ? formatNumber(2 * end) : '1' };
+    }
+
+    /** Orders −1 to 1 of a modulation at the width of the frequencies of interest. */
+    function conversionDefaults() {
+        const start = constant(details.frequencies_of_interest.start.value);
+        const end = constant(details.frequencies_of_interest.end.value);
+        const width = start != null && end != null && end > start ? end - start : 1;
+        return { modulation_frequency: formatNumber(width), orders: { min: -1, max: 1 } };
+    }
+
+    function setOrder(target: OutputInfo, orders: Orders, key: keyof Orders, text: string) {
+        const value = Number(text);
+        if (!Number.isInteger(value)) return;
+        return run(() => patchKind(target, ['conversion', 'orders'], { ...orders, [key]: value }));
+    }
+
     function samplingDefaults(type: SamplingString['type']): SamplingString {
         if (type === 'frequency') return (defaults('field_monitor') as { at: SamplingString }).at;
         return { type, start: '0', step: '0.01' };
@@ -86,8 +109,10 @@
     function summary(entry: OutputInfo): string {
         const kind = entry.kind;
         switch (kind.type) {
-            case 'field_probe':
-                return `${probeFields[kind.field]}${kind.component} at z = ${kind.position.z?.expression} ${units.length}`;
+            case 'field_probe': {
+                const probe = `${probeFields[kind.field]}${kind.component} at z = ${kind.position.z?.expression} ${units.length}`;
+                return kind.conversion ? `${probe} · conversion` : probe;
+            }
             case 'field_monitor': {
                 const at =
                     kind.at.type === 'frequency'
@@ -100,7 +125,8 @@
             }
             case 's_parameters': {
                 const count = kind.ports?.length ?? ports.length;
-                return `S-parameters · ${kind.ports ? count : 'all'} ${count === 1 ? 'port' : 'ports'}`;
+                const matrix = `S-parameters · ${kind.ports ? count : 'all'} ${count === 1 ? 'port' : 'ports'}`;
+                return kind.conversion ? `${matrix} · conversion` : matrix;
             }
             case 'energy_balance':
                 return 'Where each run’s power goes';
@@ -158,6 +184,96 @@
 
     const select_ = 'control';
 </script>
+
+{#snippet bandSection(target: OutputInfo, band: BandExprInfo | null)}
+    <section class="grid gap-3">
+        <label class="flex items-center gap-1.5">
+            <input
+                type="checkbox"
+                class="accent-(--c-accent)"
+                checked={!!band}
+                onchange={(event) =>
+                    run(() =>
+                        patchKind(
+                            target,
+                            ['band'],
+                            event.currentTarget.checked ? bandDefaults() : undefined
+                        )
+                    )} />
+            <span class="eyebrow">Absolute spectrum</span>
+        </label>
+        {#if band}
+            <p class="text-muted">
+                The Fourier transform of the recorded signal over a band of its own, not divided by
+                the excitation’s spectrum. It shows where a time-varying material sends energy, also
+                outside the frequencies of interest. The mesh is made fine enough for the band’s
+                end.
+            </p>
+            <div class="grid grid-cols-2 gap-3">
+                <ExprInput
+                    label="From"
+                    unit={units.frequency}
+                    info={band.start}
+                    commit={(value) => patchKind(target, ['band', 'start'], value)} />
+                <ExprInput
+                    label="To"
+                    unit={units.frequency}
+                    info={band.end}
+                    commit={(value) => patchKind(target, ['band', 'end'], value)} />
+            </div>
+        {/if}
+    </section>
+{/snippet}
+
+{#snippet conversionSection(target: OutputInfo, conversion: ConversionExprInfo | null)}
+    <section class="grid gap-3">
+        <label class="flex items-center gap-1.5">
+            <input
+                type="checkbox"
+                class="accent-(--c-accent)"
+                checked={!!conversion}
+                onchange={(event) =>
+                    run(() =>
+                        patchKind(
+                            target,
+                            ['conversion'],
+                            event.currentTarget.checked ? conversionDefaults() : undefined
+                        )
+                    )} />
+            <span class="eyebrow">Conversion</span>
+        </label>
+        {#if conversion}
+            {@const orders = conversion.orders}
+            <p class="text-muted">
+                For a material modulated periodically: what leaves at f + n·fm for each unit that
+                comes in at f, per order n, over the frequencies of interest. The excitation’s band
+                must be narrower than fm, or the orders overlap.
+            </p>
+            <div class="grid grid-cols-3 gap-3">
+                <ExprInput
+                    label="Modulation frequency fm"
+                    unit={units.frequency}
+                    info={conversion.modulation_frequency}
+                    commit={(value) =>
+                        patchKind(target, ['conversion', 'modulation_frequency'], value)} />
+                {#each [['min', 'From order'], ['max', 'To order']] as const as [key, label] (key)}
+                    <label class="flex flex-col gap-1">
+                        <span class="label">{label}</span>
+                        <input
+                            type="number"
+                            step="1"
+                            min="-64"
+                            max="64"
+                            class="control"
+                            value={orders[key]}
+                            onchange={(event) =>
+                                setOrder(target, orders, key, event.currentTarget.value)} />
+                    </label>
+                {/each}
+            </div>
+        {/if}
+    </section>
+{/snippet}
 
 <div class="flex h-full min-h-0">
     <EntityList
@@ -264,6 +380,8 @@
                             info={kind.position.z!}
                             commit={(value) => patchKind(target, ['position', 'z'], value)} />
                     </div>
+                    {@render bandSection(target, kind.band ?? null)}
+                    {@render conversionSection(target, kind.conversion ?? null)}
                 {:else if kind.type === 'field_monitor'}
                     <p class="text-muted">
                         Records a field along the domain, or a region of it, at one frequency or at
@@ -394,7 +512,8 @@
                         Where each run’s power goes over the frequencies of interest: to each port,
                         out through each open face without a port, and into each lossy material.
                         What none of them accounts for is the residual, small in a converged run.
-                        Time-domain solvers add the energies of the whole run.
+                        Time-domain solvers add the energies of the whole run, with the work
+                        time-varying materials do on the field.
                     </p>
                 {:else}
                     {@const chosen = kind.ports ?? null}
@@ -441,6 +560,7 @@
                             {/each}
                         </ul>
                     {/if}
+                    {@render conversionSection(target, kind.conversion ?? null)}
                 {/if}
             </div>
         {:else}

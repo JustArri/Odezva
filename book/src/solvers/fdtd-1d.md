@@ -36,9 +36,11 @@ step later (the Yee scheme).
    `min_cell_size` merge.
 2. Each segment between breakpoints gets **uniform cells** no longer than
    the shortest wavelength in its material divided by `cells_per_wavelength`.
-   The shortest wavelength is at the highest frequency (the project's, or a
-   used signal's band end if higher) and the material's largest refractive
-   index (with dispersion, over the band).
+   The shortest wavelength is at the highest frequency (the project's, a
+   used signal's band end, a probe's band end, or the end of the
+   frequencies of interest plus a conversion's furthest order, whichever is
+   highest) and the material's largest refractive index (with dispersion,
+   over the band).
 3. A node on an interface uses the average ε and σ of the cells beside it.
 
 ## Time step
@@ -96,7 +98,10 @@ the signal's peak: E = √η · s(t).
 
 - **Probes** record their field every step (H probes start half a step
   later) and keep a running Fourier transform over the setup's frequency
-  points, divided by the signal's.
+  points, divided by the signal's. With a band, a second transform over
+  it, times the step: the absolute spectrum. With a conversion, one at
+  every input frequency shifted by every order, divided by the signal's at
+  the input frequency.
 - **Monitors** record the nodes inside their region, or all of the
   extent's; a region narrower than a cell takes the nearest node. Their
   grid is those nodes, with H interpolated to them.
@@ -126,6 +131,10 @@ C_i = \frac{\eta_i + R_i}{2\sqrt{\eta_i R_i}} \\]
 
 The result lists the reference impedances used.
 
+With a conversion, each port mode's outgoing wave is also transformed at
+the shifted frequencies f + n·f_m, and S_ij,n = b_i(f + n·f_m) / a_j(f). That
+matrix stays referred to the wave impedances η, which the result lists.
+
 ## Energy balance
 
 - **Ports** take ½|b|² with b their outgoing power wave, as for the
@@ -138,7 +147,13 @@ The result lists the reference impedances used.
   cell over the frequency points, which costs about as much as a frequency
   monitor over the lossy region at each frequency point.
 - The **totals** sum E·σE and E·dP/dt (and their magnetic twins) over the
-  steps; the energy left in the domain is the extent's when the run stops.
+  steps; the energy left in the domain is the extent's when the run stops,
+  with ε and μ as they are then.
+- **Modulation**: the update keeps D and B, so when a node's ε changes
+  from ε₁ to ε₂ before an E update, its stored energy changes by
+  ½ ε₁ E² (ε₁/ε₂ − 1) times its length, with E before the update; the same
+  for μ at cells before an H update. Summed over the run, that is the
+  `modulation` total.
 
 Against the analytic slab, conductive, magnetic, Debye and magnetic Lorentz
 slabs match their reflection, transmission and absorption within 1 % at
@@ -202,11 +217,15 @@ The solver's tests compare it with analytic solutions:
   Drude and magnetic Lorentz slabs, and slabs with an electric or a
   magnetic loss tangent match the exact Djordjevic–Sarkar ε or μ;
 - a slab whose ε_r rises linearly in z matches a transfer-matrix solution;
-- a time jump of ε_r splits a pulse as D and B continuity say;
+- a time jump of ε_r splits a pulse as D and B continuity say, takes 3/8
+  of the energy as the modulation total, with a residual below 2 %, and
+  halves the frequency of what it lets through (ε 1 → 4);
+- a 2 mm sheet with ε = 1 + 0.4 cos 2πf_m t radiates the first-order
+  sidebands (ω ± ω_m) d Δε / (4c) to a probe and between ports within 1 %;
 - power flow and port power match their definitions;
 - probe spectra in vacuum are e^{−jkz} over the whole band;
 - an empty line between ports and a slab between ports give the analytic
   S-parameters within 1 % up to 8 GHz;
 - energy balances of lossy and dispersive slabs match their analytic
   reflection, transmission and absorption within 1 %, port balances match
-  |S|², and a permittivity switch shows its work in the totals.
+  |S|².

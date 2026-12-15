@@ -1054,7 +1054,7 @@ mod tests {
             },
             model::{IssueCode, IssueTarget, ModelIssue, ModelObject},
             object::Shape,
-            output::{Component, MonitorField, ProbeField, Sampling},
+            output::{Band, Component, Conversion, MonitorField, Orders, ProbeField, Sampling},
             setup::SettingValue,
             signal::SignalKind,
             units::{FrequencyUnit, LengthUnit},
@@ -2513,6 +2513,88 @@ mod tests {
         assert!(close(e, [0.0, 1.0, 0.0]));
     }
 
+    #[test]
+    fn bands_and_conversions_are_checked_and_reach_the_model_band() {
+        let mut project = project();
+        add(&mut project, "0", "10");
+        project.create_excitation(port("p1", Face::ZMin)).unwrap();
+        let converted = |band: Option<(&str, &str)>, modulation: &str, min: i32, max: i32| {
+            let mut input = probe("converted", Component::X, "5");
+            if let OutputKind::FieldProbe {
+                band: wanted,
+                conversion,
+                ..
+            } = &mut input.kind
+            {
+                *wanted = band.map(|(start, end)| Band {
+                    start: start.into(),
+                    end: end.into(),
+                });
+                *conversion = Some(Conversion {
+                    modulation_frequency: modulation.into(),
+                    orders: Orders { min, max },
+                });
+            }
+            input.kind
+        };
+        let id = project
+            .create_output(OutputInput {
+                name: "converted".into(),
+                kind: converted(Some(("0", "5")), "2", -1, 3),
+            })
+            .unwrap();
+        let model = project.update_model();
+        assert!(
+            model.is_valid() && model.warnings.is_empty(),
+            "{:?}",
+            model.warnings
+        );
+        // The band ends at 5 GHz; order 3 of 2 GHz reaches 2 + 3 · 2 GHz.
+        assert_eq!(model.output_reach(), Some(8e9));
+
+        let mut set = |kind| {
+            project
+                .update_output(
+                    id,
+                    OutputPatch {
+                        kind: Some(kind),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let model = project.update_model();
+            let codes = |issues: &[ModelIssue]| -> Vec<_> {
+                issues
+                    .iter()
+                    .map(|issue| (issue.field.clone().unwrap_or_default(), issue.code))
+                    .collect()
+            };
+            (codes(&model.issues), codes(&model.warnings))
+        };
+        assert_eq!(
+            set(converted(Some(("3", "2")), "2", 2, 1)),
+            (
+                vec![
+                    ("band".into(), IssueCode::InvalidInterval),
+                    ("conversion.orders".into(), IssueCode::OutOfRange),
+                ],
+                Vec::new()
+            )
+        );
+        // The built-in Gaussian spans the 1 GHz of interest: a 0.5 GHz
+        // modulation makes its orders overlap.
+        assert_eq!(
+            set(converted(None, "0.5", -1, 1)),
+            (
+                Vec::new(),
+                vec![(
+                    "conversion.modulation_frequency".into(),
+                    IssueCode::SidebandsOverlap
+                )]
+            )
+        );
+    }
+
     fn probe(name: &str, component: Component, position: &str) -> OutputInput {
         OutputInput {
             name: name.into(),
@@ -2520,6 +2602,8 @@ mod tests {
                 field: ProbeField::E,
                 component,
                 position: Point::z(position.into()),
+                band: None,
+                conversion: None,
             },
         }
     }
@@ -2563,7 +2647,10 @@ mod tests {
         let s = project
             .create_output(OutputInput {
                 name: "s".into(),
-                kind: OutputKind::SParameters { ports: None },
+                kind: OutputKind::SParameters {
+                    ports: None,
+                    conversion: None,
+                },
             })
             .unwrap();
         project
@@ -2588,7 +2675,8 @@ mod tests {
             project.create_output(OutputInput {
                 name: "bad".into(),
                 kind: OutputKind::SParameters {
-                    ports: Some(vec![ExcitationId(9)])
+                    ports: Some(vec![ExcitationId(9)]),
+                    conversion: None,
                 },
             }),
             Err(ProjectError::UnknownExcitation(_))
@@ -2596,7 +2684,7 @@ mod tests {
 
         let model = project.update_model();
         assert!(model.is_valid(), "{:?}", model.issues);
-        let OutputKind::SParameters { ports } = &model.outputs[1].kind else {
+        let OutputKind::SParameters { ports, .. } = &model.outputs[1].kind else {
             panic!("S-parameters expected");
         };
         assert_eq!(ports.as_deref(), Some(&[p1][..]));
@@ -2607,6 +2695,7 @@ mod tests {
                 OutputPatch {
                     kind: Some(OutputKind::SParameters {
                         ports: Some(vec![wave]),
+                        conversion: None,
                     }),
                     ..Default::default()
                 },

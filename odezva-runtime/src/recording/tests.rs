@@ -57,6 +57,8 @@ fn project() -> Project {
                 field: ProbeField::E,
                 component: Component::X,
                 position: Point::z("30".into()),
+                band: None,
+                conversion: None,
             },
         ),
         (
@@ -65,6 +67,8 @@ fn project() -> Project {
                 field: ProbeField::H,
                 component: Component::Y,
                 position: Point::z("30".into()),
+                band: None,
+                conversion: None,
             },
         ),
         (

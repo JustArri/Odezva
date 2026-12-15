@@ -67,6 +67,9 @@ pub(super) struct TimeWaves {
     /// Σ a² dt, and Σ b² dt per exit.
     injected: f64,
     energies: Vec<f64>,
+    /// Per S-parameter conversion, each port mode's outgoing wave at its
+    /// shifted frequencies.
+    conversions: Vec<Vec<Dft>>,
     port_signals: Option<PortSignals>,
     /// The injected signal per step.
     excitation: Option<Vec<f64>>,
@@ -86,6 +89,11 @@ impl TimeWaves {
             outgoing: vec![0.0; plan.exits.len()],
             injected: 0.0,
             energies: vec![0.0; plan.exits.len()],
+            conversions: plan
+                .conversions
+                .iter()
+                .map(|shifted| vec![Dft::new(&shifted.frequencies, 0.0, dt); ports])
+                .collect(),
             port_signals: (plan.input.wants(PORT_SIGNALS) && ports > 0).then(|| PortSignals {
                 incident: excited.map(|_| Vec::new()),
                 outgoing: vec![Vec::new(); ports],
@@ -109,6 +117,11 @@ impl TimeWaves {
         {
             dft.add(b);
             *energy += b * b * self.dt;
+        }
+        for dfts in &mut self.conversions {
+            for ((index, _, _), dft) in plan.port_exits().zip(dfts.iter_mut()) {
+                dft.add(self.outgoing[index]);
+            }
         }
         let incident = self.incident.amplitude * signal;
         if let Some(signals) = &mut self.port_signals {
@@ -153,17 +166,37 @@ impl TimeWaves {
     ) -> (Option<Column>, Vec<DiagnosticResult<Array>>) {
         // b_i / a_j: the outgoing waves for a unit incident one.
         let column = self.excited.map(|_| {
-            let a = unit_wave(self.incident);
-            plan.port_exits()
+            let a = Complex::new(unit_wave(self.incident), 0.0);
+            let waves = plan
+                .port_exits()
                 .map(|(index, port, _)| {
                     let wave = self.dfts[index]
                         .divided_by(&self.signal)
                         .into_iter()
-                        .map(|value| value / Complex::new(a, 0.0))
+                        .map(|value| value / a)
                         .collect();
                     (port, wave)
                 })
-                .collect()
+                .collect();
+            let conversions = plan
+                .conversions
+                .iter()
+                .zip(&self.conversions)
+                .map(|(shifted, dfts)| {
+                    plan.port_exits()
+                        .zip(dfts)
+                        .map(|((_, port, _), dft)| {
+                            let values = shifted
+                                .divide(dft.sums(), self.signal.sums())
+                                .into_iter()
+                                .map(|value| value / a)
+                                .collect();
+                            (port, values)
+                        })
+                        .collect()
+                })
+                .collect();
+            Column { waves, conversions }
         });
         let dt = self.dt;
         let times = |count: usize| (0..count).map(|n| n as f64 * dt).collect();
@@ -257,21 +290,25 @@ impl FrequencyWaves {
     pub fn column(&self) -> Option<Column> {
         self.excited?;
         let a = Complex::new(unit_wave(self.incident), 0.0);
-        Some(
-            self.ports
+        Some(Column {
+            waves: self
+                .ports
                 .iter()
                 .map(|&(index, port)| (port, self.spectra[index].iter().map(|&b| b / a).collect()))
                 .collect(),
-        )
+            conversions: Vec::new(),
+        })
     }
 }
 
 /// The S-matrix of the modes of `ports` from the columns of their runs,
-/// renormalized from each port's own impedance to its reference impedance.
+/// renormalized from each port's own impedance to its reference impedance,
+/// and the matrix of the plan's conversion `conversion`, if one.
 pub(super) fn s_matrix(
     plan: &Plan,
     ports: &[ExcitationId],
     columns: &HashMap<Terminal, Column>,
+    conversion: Option<usize>,
 ) -> Result<OutputData<Array>, String> {
     let ports = plan.ports_of(ports)?;
     let n = ports.len();
@@ -297,15 +334,38 @@ pub(super) fn s_matrix(
                 .get(port_j)
                 .ok_or_else(|| format!("terminal {port_j} was not excited"))?;
             for (i, (_, port_i, _)) in ports.iter().enumerate() {
-                s[i * n + j] = column[port_i][k];
+                s[i * n + j] = column.waves[port_i][k];
             }
         }
         values.extend(spectral::renormalize(&s, &eta, &reference));
     }
+    let conversion = match conversion {
+        Some(index) => {
+            let shifted = &plan.conversions[index];
+            let orders = shifted.orders.len();
+            let mut values = vec![Complex::ZERO; orders * count * n * n];
+            for (j, (_, port_j, _)) in ports.iter().enumerate() {
+                let column = &columns[port_j].conversions[index];
+                for (i, (_, port_i, _)) in ports.iter().enumerate() {
+                    for (at, &value) in column[port_i].iter().enumerate() {
+                        values[(at * n + i) * n + j] = value;
+                    }
+                }
+            }
+            Some(shifted.data(&plan.frequencies, "", vec![orders, count, n, n], values))
+        }
+        None => None,
+    };
     Ok(OutputData::SMatrix(SMatrix {
         terminals: ports.iter().map(|(_, port, _)| *port).collect(),
         reference_impedances: reference,
         frequencies: Array::real("Hz", plan.frequencies.clone()),
         values: Array::new(vec![count, n, n], "", ArrayData::Complex(values)),
+        wave_impedances: if conversion.is_some() {
+            eta
+        } else {
+            Vec::new()
+        },
+        conversion,
     }))
 }
