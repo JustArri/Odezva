@@ -6,6 +6,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 ### Added
+ - JSON Schema of the project file at GET /api/project-schema
  - Material preview colors as expressions in RGB, HSV, HSL or a color scale, optionally parametrized to vary with $t and $z; a sampled material map drawn behind the 1D geometry and field results, with a time slider
  - Energy balance output: where each run's power goes, to ports, out through open faces and into lossy materials, with the residual and the energies of the whole run.
  - A playback speed setting for field series
@@ -48,6 +49,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
  - Project model
 
 ### Changed
+ - Every API error is JSON with a machine-readable code; refused runs are not_runnable with their issues
  - Material color is now preview_color; American spelling throughout
  - Solvers record outputs through one shared recording layer; the test solver now records a traveling wave instead of made-up results.
  - Objects are now the geometry, and the frequency range the frequencies of interest, in the API, project files and GUI
