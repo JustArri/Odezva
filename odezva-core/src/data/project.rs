@@ -2165,6 +2165,26 @@ mod tests {
     }
 
     #[test]
+    fn a_reloaded_project_keeps_its_fingerprint_after_deletions() {
+        let mut project = project();
+        add(&mut project, "0", "10");
+        let first = project
+            .create_output(probe("a", Component::X, "1"))
+            .unwrap();
+        project
+            .create_output(probe("b", Component::X, "2"))
+            .unwrap();
+        project
+            .create_output(probe("c", Component::X, "3"))
+            .unwrap();
+        project.delete_output(first).unwrap();
+
+        let json = serde_json::to_string(&project).unwrap();
+        let loaded: Project = serde_json::from_str(&json).unwrap();
+        assert_eq!(loaded.fingerprint(), project.fingerprint());
+    }
+
+    #[test]
     fn outputs_are_checked_against_the_domain_and_ports() {
         let mut project = project();
         add(&mut project, "0", "10");
