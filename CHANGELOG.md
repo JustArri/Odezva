@@ -6,6 +6,8 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 ### Added
+ - A project unit for conductance
+ - Diode temperature, shunt conductance and parallel capacitance, which together reproduce CST's diode
  - Project units for resistance, voltage, current, conductivity, magnetic conductivity and electric field
  - Diode bias, a DC current or voltage that sets the operating point runs solve around
  - Diode elements by the SPICE level-1 model, constant or varying in time, as arrays of diodes of a given pitch and direction in 1D; a diodes solver capability; voltage and current units; a diode editor in the GUI
