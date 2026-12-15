@@ -36,6 +36,9 @@ pub struct Capabilities {
     /// Conversion functions and matrices of periodically modulated runs.
     #[serde(default)]
     pub conversion: bool,
+    /// Lumped elements, their values constant or varying in time.
+    #[serde(default)]
+    pub lumped_elements: bool,
     pub boundaries: Vec<Boundary>,
     pub excitations: Vec<ExcitationType>,
     pub signals: Vec<SignalType>,

@@ -7,8 +7,12 @@ import type {
 } from '$lib/generated/editor/models';
 import {
     formatNumber,
+    capacitanceScale,
+    capacitanceUnits,
     frequencyScale,
     frequencyUnits,
+    inductanceScale,
+    inductanceUnits,
     lengthScale,
     lengthUnits,
     timeScale,
@@ -24,7 +28,9 @@ const siUnits: Record<Quantity, string> = {
     magnetic_conductivity: 'Ω/m',
     electric_field: 'V/m',
     impedance: 'Ω',
-    angle: 'rad'
+    angle: 'rad',
+    inductance: 'H',
+    capacitance: 'F'
 };
 
 /** How a quantity is written in the project: its unit symbol and how many SI units one is. */
@@ -41,6 +47,14 @@ export function projectUnit(quantity: Quantity, units: Units): { symbol: string;
             return { symbol: timeUnits[units.time], scale: timeScale[units.time] };
         case 'angle':
             return { symbol: '°', scale: Math.PI / 180 };
+        case 'inductance': {
+            const unit = units.inductance ?? 'nH';
+            return { symbol: inductanceUnits[unit], scale: inductanceScale[unit] };
+        }
+        case 'capacitance': {
+            const unit = units.capacitance ?? 'pF';
+            return { symbol: capacitanceUnits[unit], scale: capacitanceScale[unit] };
+        }
         default:
             return { symbol: siUnits[quantity], scale: 1 };
     }

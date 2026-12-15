@@ -78,6 +78,22 @@ asks for padding of another material.
   (μ, σ_m), every step if they depend on `$t`.
 - **PEC** holds E = 0 on its nodes.
 
+## Lumped elements
+
+- Each element's z is a mesh breakpoint, so a node sits on it.
+- The node's E and the element's state (an inductor's flux, a series
+  branch's current and charge) advance together by the trapezoidal rule:
+  the sheet's current averaged over the step enters the node's update, and
+  the node solves for its new E exactly. That is second order and stable
+  for any values, a short or an open included.
+- Time-varying values are evaluated at every whole step.
+- An element may not sit on a node of a time-varying, space-varying or
+  dispersive material, on a perfect conductor, on the domain's faces, or
+  on another element's node: the run fails and says which element.
+- Sheets between ports, a Salisbury screen, a resistive sheet's balance
+  and a modulated capacitance (against the modulated thin slab) match
+  their closed forms within 1 %.
+
 ### Sampling before the run
 
 Before running, each material is sampled over the space it fills (33 points
@@ -148,7 +164,11 @@ matrix stays referred to the wave impedances η, which the result lists.
   monitor over the lossy region at each frequency point.
 - The **totals** sum E·σE and E·dP/dt (and their magnetic twins) over the
   steps; the energy left in the domain is the extent's when the run stops,
-  with ε and μ as they are then.
+  with ε and μ as they are then, and what the elements hold.
+- **Elements** absorb ½ Re(E J\*), with J their sheet current. Their
+  totals are their own books: what their resistances dissipated, what they
+  hold at the end, and, for time-varying values, the difference between
+  those and the work the field did on them, which is their `modulation`.
 - **Modulation**: the update keeps D and B, so when a node's ε changes
   from ε₁ to ε₂ before an E update, its stored energy changes by
   ½ ε₁ E² (ε₁/ε₂ − 1) times its length, with E before the update; the same

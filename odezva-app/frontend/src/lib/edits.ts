@@ -9,6 +9,10 @@ import { ok } from '$lib/api/fetch';
 import type {
     CreateParameter,
     DomainPatch,
+    ElementInput,
+    ElementPatch,
+    PointString,
+    CircuitString,
     ExcitationInput,
     ExcitationKindString,
     ExcitationPatch,
@@ -110,6 +114,22 @@ export const objects = collection<ProjectDetails['geometry'][number], ObjectInpu
         create: async (project, input) => ok(await api.createObject(project, input)).data.id,
         update: (project, id, patch) => api.updateObject(project, id, patch),
         remove: (project, id) => api.deleteObject(project, id)
+    }
+);
+
+export const elements = collection<ProjectDetails['elements'][number], ElementInput, ElementPatch>(
+    'elements',
+    {
+        noun: 'element',
+        list: (details) => details.elements,
+        state: (info) => ({
+            name: info.name,
+            position: toSource(info.position) as PointString,
+            circuit: toSource(info.circuit) as CircuitString
+        }),
+        create: async (project, input) => ok(await api.createElement(project, input)).data.id,
+        update: (project, id, patch) => api.updateElement(project, id, patch),
+        remove: (project, id) => api.deleteElement(project, id)
     }
 );
 

@@ -137,6 +137,7 @@
                     { name: 'ports', ref: data.ports },
                     { name: 'faces', ref: data.faces },
                     { name: 'materials', ref: data.materials },
+                    ...(data.elements ? [{ name: 'elements', ref: data.elements }] : []),
                     { name: 'residual', ref: data.residual }
                 ];
         }
@@ -571,6 +572,10 @@
                         label: `absorbed in ${material.name}`,
                         values: shown(row(arrays!.materials, i, count))
                     })),
+                    ...(data.element_ids ?? []).map((element, i) => ({
+                        label: `absorbed in element ${element.name}`,
+                        values: shown(row(arrays!.elements, i, count))
+                    })),
                     { label: 'residual', values: shown(arrays.residual.data), dash: true }
                 ] satisfies PlotSeries[]}
                 xLabel="f ({units.frequency.name})"
@@ -593,9 +598,9 @@
                     <h4 class="eyebrow">Over the whole run</h4>
                     {#if totals.modulation}
                         <p class="text-muted text-xs">
-                            A time-varying material moves energy between frequencies, so the balance
-                            above does not hold frequency by frequency; these totals do, with what
-                            the modulation gave the field.
+                            A time-varying material or element moves energy between frequencies, so
+                            the balance above does not hold frequency by frequency; these totals do,
+                            with what the modulation gave the field.
                         </p>
                     {/if}
                     <table class="w-fit text-xs tabular-nums">

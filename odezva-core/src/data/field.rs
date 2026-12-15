@@ -34,6 +34,10 @@ pub enum Quantity {
     ElectricField,
     /// Impedance, Ω.
     Impedance,
+    /// Inductance, in the project's inductance unit; H in the model.
+    Inductance,
+    /// Capacitance, in the project's capacitance unit; F in the model.
+    Capacitance,
     /// Angle, written in degrees; radians in the model.
     Angle,
 }

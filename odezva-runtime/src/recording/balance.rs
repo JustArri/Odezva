@@ -4,7 +4,8 @@
 //! Materials absorb `½ Re(F (C + jωP)*)` per unit volume at each lossy
 //! scalar, F being the field, C its conduction current and P its
 //! polarization; a node on an interface splits its loss between the lossy
-//! materials beside it as the solver says.
+//! materials beside it as the solver says. Lumped elements absorb the same
+//! with their voltage as F and their current as C.
 
 use super::{
     ExitKind, Fields, Incident, Loss, Lossy, Plan, Times,
@@ -14,7 +15,8 @@ use super::{
 use crate::{
     data::material::MaterialId,
     jobs::results::{
-        Array, ArrayData, BalanceMaterial, Complex, EnergyBalance, EnergyTotals, OutputData,
+        Array, ArrayData, BalanceElement, BalanceMaterial, Complex, EnergyBalance, EnergyTotals,
+        OutputData,
     },
 };
 use std::f64::consts::PI;
@@ -28,10 +30,13 @@ struct Series {
     polarization: Option<usize>,
 }
 
-/// The materials of the lossy scalars, each scalar's shares as indices.
+/// The materials and elements of the lossy scalars: each scalar's material
+/// shares as indices, or its element's row.
 struct Owners {
     materials: Vec<BalanceMaterial>,
     shares: Vec<Vec<(usize, f64)>>,
+    elements: Vec<BalanceElement>,
+    rows: Vec<Option<usize>>,
 }
 
 impl Owners {
@@ -69,8 +74,68 @@ impl Owners {
                     .collect()
             })
             .collect();
-        Self { materials, shares }
+        let mut elements = Vec::new();
+        let rows = plan
+            .lossy
+            .iter()
+            .map(|lossy| {
+                let id = lossy.element?;
+                elements.push(BalanceElement {
+                    id,
+                    name: plan
+                        .input
+                        .model
+                        .elements
+                        .iter()
+                        .find(|element| element.id == id)
+                        .map_or_else(|| id.to_string(), |element| element.name.clone()),
+                });
+                Some(elements.len() - 1)
+            })
+            .collect();
+        Self {
+            materials,
+            shares,
+            elements,
+            rows,
+        }
     }
+
+    /// Rows of zeros for the materials and the elements.
+    fn tables(&self, count: usize) -> (Vec<Vec<f64>>, Vec<Vec<f64>>) {
+        (
+            vec![vec![0.0; count]; self.materials.len()],
+            vec![vec![0.0; count]; self.elements.len()],
+        )
+    }
+
+    /// Adds `density` (a scalar's power, its volume included) at frequency
+    /// `k` to the scalar's materials or element.
+    fn add(
+        &self,
+        scalar: usize,
+        k: usize,
+        density: f64,
+        (materials, elements): &mut (Vec<Vec<f64>>, Vec<Vec<f64>>),
+    ) {
+        match self.rows[scalar] {
+            Some(row) => elements[row][k] += density,
+            None => {
+                for &(material, share) in &self.shares[scalar] {
+                    materials[material][k] += share * density;
+                }
+            }
+        }
+    }
+}
+
+/// What a solver knows of a whole run beyond the fields: the energy the
+/// domain and its elements still hold, what time-varying materials and
+/// elements gave, and what elements' resistances took, J/m² in 1D.
+pub(super) struct Books {
+    pub stored: f64,
+    pub modulation: f64,
+    pub dissipated: f64,
 }
 
 /// `½ Re(F (C + jωP)*)`.
@@ -151,10 +216,13 @@ impl TimeBalance {
             if let Some(index) = series.polarization {
                 values[index] = loss.polarization;
             }
-            // F C, and F dP/dt by the trapezoid rule.
+            // F C, and F dP/dt by the trapezoid rule. An element's books are
+            // the solver's.
             let work = loss.field * loss.current * dt
                 + 0.5 * (loss.field + previous.field) * (loss.polarization - previous.polarization);
-            self.absorbed += lossy.volume * work;
+            if lossy.element.is_none() {
+                self.absorbed += lossy.volume * work;
+            }
             *previous = *loss;
         }
         for (bank, values) in banks.iter_mut().zip(&self.values) {
@@ -169,19 +237,16 @@ impl TimeBalance {
         plan: &Plan,
         waves: &TimeWaves,
         (power, energy): (&'static str, &'static str),
-        stored: f64,
-        modulation: f64,
+        books: Books,
     ) -> OutputData<Array> {
         let owners = Owners::new(plan);
         let signal = waves.signal();
-        let mut absorbed = vec![vec![0.0; self.frequencies.len()]; owners.materials.len()];
+        let mut absorbed = owners.tables(self.frequencies.len());
         if let Some(banks) = &self.banks {
             for (k, &frequency) in self.frequencies.iter().enumerate() {
                 let spectrum = signal.sums()[k];
                 let angular = 2.0 * PI * frequency;
-                for ((series, lossy), shares) in
-                    self.series.iter().zip(&plan.lossy).zip(&owners.shares)
-                {
+                for (scalar, (series, lossy)) in self.series.iter().zip(&plan.lossy).enumerate() {
                     let bank = &banks[usize::from(series.magnetic)];
                     let at = |index: Option<usize>| {
                         index.map_or(Complex::ZERO, |index| bank.sum(k, index) / spectrum)
@@ -192,9 +257,7 @@ impl TimeBalance {
                         polarization: at(series.polarization),
                     };
                     let density = lossy.volume * loss_density(loss, angular);
-                    for &(material, share) in shares {
-                        absorbed[material][k] += share * density;
-                    }
+                    owners.add(scalar, k, density, &mut absorbed);
                 }
             }
         }
@@ -204,9 +267,9 @@ impl TimeBalance {
             injected,
             ports: 0.0,
             radiated: 0.0,
-            absorbed: self.absorbed,
-            stored,
-            modulation,
+            absorbed: self.absorbed + books.dissipated,
+            stored: books.stored,
+            modulation: books.modulation,
             residual: 0.0,
         };
         for (exit, energy) in plan.exits.iter().zip(energies) {
@@ -215,7 +278,7 @@ impl TimeBalance {
                 ExitKind::Face(_) => totals.radiated += energy,
             }
         }
-        totals.residual = injected + modulation
+        totals.residual = injected + totals.modulation
             - totals.ports
             - totals.radiated
             - totals.absorbed
@@ -224,7 +287,7 @@ impl TimeBalance {
             plan,
             waves.incident(),
             &waves.spectra(),
-            owners.materials,
+            owners,
             absorbed,
             power,
             Some(totals),
@@ -259,21 +322,17 @@ impl FrequencyBalance {
 
     pub fn finish(self, plan: &Plan, waves: &FrequencyWaves, power: &str) -> OutputData<Array> {
         let owners = Owners::new(plan);
-        let mut absorbed = vec![vec![0.0; plan.frequencies.len()]; owners.materials.len()];
-        for ((densities, lossy), shares) in
-            self.densities.iter().zip(&plan.lossy).zip(&owners.shares)
-        {
-            for &(material, share) in shares {
-                for (total, density) in absorbed[material].iter_mut().zip(densities) {
-                    *total += share * lossy.volume * density;
-                }
+        let mut absorbed = owners.tables(plan.frequencies.len());
+        for (scalar, (densities, lossy)) in self.densities.iter().zip(&plan.lossy).enumerate() {
+            for (k, density) in densities.iter().enumerate() {
+                owners.add(scalar, k, lossy.volume * density, &mut absorbed);
             }
         }
         balance(
             plan,
             waves.incident(),
             waves.spectra(),
-            owners.materials,
+            owners,
             absorbed,
             power,
             None,
@@ -282,13 +341,13 @@ impl FrequencyBalance {
 }
 
 /// The balance from each exit's outgoing wave spectrum and each material's
-/// absorption.
+/// and element's absorption.
 fn balance(
     plan: &Plan,
     incident: Incident,
     spectra: &[Vec<Complex>],
-    materials: Vec<BalanceMaterial>,
-    absorbed: Vec<Vec<f64>>,
+    owners: Owners,
+    (absorbed, elements): (Vec<Vec<f64>>, Vec<Vec<f64>>),
     power: &str,
     totals: Option<EnergyTotals>,
 ) -> OutputData<Array> {
@@ -314,8 +373,8 @@ fn balance(
             }
         }
     }
-    for material in &absorbed {
-        for (residual, power) in residual.iter_mut().zip(material) {
+    for row in absorbed.iter().chain(&elements) {
+        for (residual, power) in residual.iter_mut().zip(row) {
             *residual -= power;
         }
     }
@@ -329,8 +388,11 @@ fn balance(
         port_terminals,
         faces: table(face_names.len(), faces),
         face_names,
-        materials: table(materials.len(), absorbed.concat()),
-        material_ids: materials,
+        materials: table(owners.materials.len(), absorbed.concat()),
+        material_ids: owners.materials,
+        elements: (!owners.elements.is_empty())
+            .then(|| table(owners.elements.len(), elements.concat())),
+        element_ids: owners.elements,
         residual: Array::real(power, residual),
         totals,
     })

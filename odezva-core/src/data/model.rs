@@ -12,6 +12,7 @@ use crate::{
     data::{
         capability::Capabilities,
         domain::{Boundary, Dimension, Face, Faces},
+        element::{Circuit, ElementId, Elements},
         excitation::{ExcitationId, ExcitationKind, Excitations, Mode, Terminal},
         field::{FieldSet, FieldSpec, Quantity, field_values},
         geometry::{Axis, Bounds, Point},
@@ -49,6 +50,8 @@ pub struct Model {
     pub materials: Vec<ModelMaterial>,
     /// Objects in id order.
     pub geometry: Vec<ModelObject>,
+    /// Lumped elements, in id order.
+    pub elements: Vec<ModelElement>,
     /// Signals the excitations use, in id order.
     pub signals: Vec<ModelSignal>,
     /// Excitations in id order.
@@ -193,6 +196,16 @@ pub struct ModelObject {
     pub shape: Shape<ExpressionValue>,
 }
 
+/// A lumped element with its fields in SI units.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ModelElement {
+    pub id: ElementId,
+    pub name: String,
+    pub position: Point<ExpressionValue>,
+    pub circuit: Circuit<ExpressionValue>,
+}
+
 /// A signal with its fields in SI units.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -246,6 +259,7 @@ pub enum IssueTarget {
     Domain,
     Material { id: MaterialId },
     Object { id: ObjectId },
+    Element { id: ElementId },
     Signal { id: SignalId },
     Excitation { id: ExcitationId },
     Output { id: OutputId },
@@ -266,7 +280,7 @@ pub enum IssueCode {
     InvalidInterval,
     /// A value outside its allowed range, such as a negative frequency.
     OutOfRange,
-    /// Two objects occupy the same space.
+    /// Two objects occupy the same space, or two elements the same place.
     Overlap,
     /// The domain has no extent: there are no objects to size it by.
     EmptyDomain,
@@ -424,6 +438,7 @@ impl Model {
                 dimension: self.domain.dimension,
                 boundaries: self.domain.boundaries,
                 materials: &self.materials,
+                elements: &self.elements,
                 excitations: self
                     .excitations
                     .iter()
@@ -449,6 +464,7 @@ impl Model {
             excitations,
             outputs,
             setups,
+            elements,
             ..
         } = definition;
         let si = |quantity| units.si_factor(quantity);
@@ -661,6 +677,8 @@ impl Model {
             _ => None,
         };
 
+        let model_elements = build_elements(elements, extent, engine, si, &mut issues);
+
         let boundaries = domain.boundaries();
         let model_excitations = build_excitations(excitations, boundaries, engine, si, &mut issues);
         let model_outputs =
@@ -744,6 +762,7 @@ impl Model {
             },
             materials: model_materials,
             geometry: model_objects,
+            elements: model_elements,
             signals: model_signals,
             excitations: model_excitations,
             outputs: model_outputs,
@@ -1367,6 +1386,7 @@ struct Selection<'a> {
     dimension: Dimension,
     boundaries: Faces<Boundary>,
     materials: &'a [ModelMaterial],
+    elements: &'a [ModelElement],
     excitations: Vec<&'a ModelExcitation>,
     signals: &'a [ModelSignal],
     outputs: &'a [ModelOutput],
@@ -1453,6 +1473,16 @@ fn check_capabilities(
         }
     }
 
+    if !capabilities.lumped_elements {
+        for element in selection.elements {
+            unsupported(
+                IssueTarget::Element { id: element.id },
+                None,
+                format!("lumped elements ('{}')", element.name),
+            );
+        }
+    }
+
     for excitation in &selection.excitations {
         let target = IssueTarget::Excitation { id: excitation.id };
         let kind = excitation.kind.kind_type();
@@ -1510,6 +1540,64 @@ fn check_capabilities(
             );
         }
     }
+}
+
+/// The model's elements, each checked: its fields, a position strictly
+/// inside the extent, and no other element at the same place.
+fn build_elements(
+    elements: &Elements,
+    extent: Option<Bounds>,
+    engine: &Engine,
+    si: impl Fn(Quantity) -> Real + Copy,
+    issues: &mut Vec<ModelIssue>,
+) -> Vec<ModelElement> {
+    let model: Vec<_> = elements
+        .iter()
+        .map(|(id, element)| ModelElement {
+            id,
+            name: element.name().to_owned(),
+            position: field_values(element.position(), engine, si),
+            circuit: field_values(element.circuit(), engine, si),
+        })
+        .collect();
+    let mut placed: Vec<(&ModelElement, Point<Real>)> = Vec::new();
+    for element in &model {
+        let target = IssueTarget::Element { id: element.id };
+        check_fields(target, "position.", &element.position, issues);
+        check_fields(target, "circuit.", &element.circuit, issues);
+        let Some(point) = constant_point(&element.position) else {
+            continue;
+        };
+        if let Some(extent) = extent
+            && !extent.contains_strictly(&point)
+        {
+            issues.push(ModelIssue {
+                target,
+                field: Some("position".into()),
+                code: IssueCode::OutsideDomain,
+                message: format!(
+                    "element '{}' at {} must lie inside the domain, {} to {}, not on its faces",
+                    element.name,
+                    describe_point(&point),
+                    describe_point(&extent.min),
+                    describe_point(&extent.max)
+                ),
+            });
+        }
+        if let Some((other, _)) = placed.iter().find(|(_, earlier)| *earlier == point) {
+            issues.push(ModelIssue {
+                target,
+                field: Some("position".into()),
+                code: IssueCode::Overlap,
+                message: format!(
+                    "element '{}' is at the same place as element '{}'",
+                    element.name, other.name
+                ),
+            });
+        }
+        placed.push((element, point));
+    }
+    model
 }
 
 /// A box's constant corners in meters, or `None` when a coordinate has no

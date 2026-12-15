@@ -4,7 +4,9 @@
 //! Result types are generic over the array type `A`: [`Array`] holds the
 //! data, [`ArrayRef`] names a stored dataset (see the job service's store).
 
-use crate::data::{domain::Face, excitation::Terminal, material::MaterialId, output::OutputId};
+use crate::data::{
+    domain::Face, element::ElementId, excitation::Terminal, material::MaterialId, output::OutputId,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -383,7 +385,7 @@ pub struct SMatrix<A> {
 /// signal replaced by `cos(2πft)`, as spectra are. Powers are per unit area
 /// in 1D, W/m².
 ///
-/// `incident = Σ ports + Σ faces + Σ materials + residual`.
+/// `incident = Σ ports + Σ faces + Σ materials + Σ elements + residual`.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EnergyBalance<A> {
@@ -404,6 +406,14 @@ pub struct EnergyBalance<A> {
     /// `[materials, frequencies]`: the power each absorbs. Negative where a
     /// time-varying material gives energy to the field.
     pub materials: A,
+    /// The lumped elements, in the order of `elements`' rows.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub element_ids: Vec<BalanceElement>,
+    /// `[elements, frequencies]`: the power each absorbs, ½ Re(E J*);
+    /// negative where a time-varying element gives energy to the field.
+    /// Only in runs with elements.
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub elements: Option<A>,
     /// `[frequencies]`: what the other terms do not account for; small in
     /// a converged run of time-invariant materials.
     pub residual: A,
@@ -420,10 +430,19 @@ pub struct BalanceMaterial {
     pub name: String,
 }
 
+/// A lumped element of an energy balance.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BalanceElement {
+    pub id: ElementId,
+    pub name: String,
+}
+
 /// The energies of a time-domain run, J/m² in 1D:
-/// `injected = ports + radiated + absorbed + stored + residual`. Unlike the
-/// spectra, they hold for time-varying materials too, whose work on the
-/// field shows in `residual`.
+/// `injected + modulation = ports + radiated + absorbed + stored +
+/// residual`. Unlike the spectra, they hold for time-varying materials and
+/// elements too. Lumped elements count in `absorbed` (their resistances),
+/// `stored` (their inductances and capacitances) and `modulation`.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EnergyTotals {
@@ -435,8 +454,8 @@ pub struct EnergyTotals {
     pub absorbed: f64,
     /// Still in the domain when the run stopped.
     pub stored: f64,
-    /// What time-varying materials gave the field; negative when they took
-    /// energy from it. `injected + modulation = ports + radiated + absorbed
+    /// What time-varying materials and elements gave the field; negative
+    /// when they took energy from it. `injected + modulation = ports + radiated + absorbed
     /// + stored + residual`.
     #[serde(default)]
     pub modulation: f64,
@@ -496,14 +515,22 @@ impl<A> OutputData<A> {
                 }
                 arrays
             }
-            OutputData::EnergyBalance(data) => vec![
-                ("frequencies", &data.frequencies),
-                ("incident", &data.incident),
-                ("ports", &data.ports),
-                ("faces", &data.faces),
-                ("materials", &data.materials),
-                ("residual", &data.residual),
-            ],
+            OutputData::EnergyBalance(data) => {
+                let mut arrays = vec![
+                    ("frequencies", &data.frequencies),
+                    ("incident", &data.incident),
+                    ("ports", &data.ports),
+                    ("faces", &data.faces),
+                    ("materials", &data.materials),
+                ];
+                arrays.extend(
+                    data.elements
+                        .as_ref()
+                        .map(|elements| ("elements", elements)),
+                );
+                arrays.push(("residual", &data.residual));
+                arrays
+            }
         }
     }
 
@@ -575,6 +602,11 @@ impl<A> OutputData<A> {
                 faces: f("faces", data.faces)?,
                 material_ids: data.material_ids,
                 materials: f("materials", data.materials)?,
+                element_ids: data.element_ids,
+                elements: data
+                    .elements
+                    .map(|elements| f("elements", elements))
+                    .transpose()?,
                 residual: f("residual", data.residual)?,
                 totals: data.totals,
             }),

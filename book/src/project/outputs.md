@@ -170,7 +170,8 @@ material.
 
 - It has no parameters and gives one result per run (terminal), like a
   probe.
-- Per frequency, `incident = Σ ports + Σ faces + Σ materials + residual`.
+- Per frequency, `incident = Σ ports + Σ faces + Σ materials + Σ elements
+  + residual`.
   The residual is what the other terms do not account for: within a
   percent or two in a converged run; more means too coarse a mesh or too
   short a run.
@@ -180,11 +181,14 @@ material.
 - A material absorbs through its conductivities (σ, σ_m) and its
   dispersion (Debye, Lorentz, Drude). A node on an interface splits its
   loss between the lossy materials beside it, by length.
+- [Lumped elements](elements.md) have rows of their own (`element_ids`,
+  `elements`): the power each absorbs, ½ Re(V I\*).
 - A material that varies in time does work on the field and moves energy
   between frequencies, so the balance does not hold frequency by
   frequency: the absorbed power can be negative, and the residual large.
 - Time-domain solvers add the energies of the whole run, which hold for
   time-varying materials too: injected + modulation = ports + radiated +
   absorbed + left in the domain + residual. `modulation` is the energy
-  time-varying permittivities and permeabilities gave the field, negative
-  when they took it.
+  time-varying permittivities, permeabilities and elements gave the field,
+  negative when they took it. Elements count in `absorbed` (their
+  resistances) and in what is left (their inductances and capacitances).

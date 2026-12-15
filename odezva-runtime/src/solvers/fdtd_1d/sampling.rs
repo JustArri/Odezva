@@ -6,6 +6,7 @@
 
 use super::{
     Polarization, Port,
+    elements::{self, Elements},
     general::General,
     grid::{End, Grid},
     medium::Materials,
@@ -91,24 +92,32 @@ struct ExitPoint {
     eta: f64,
 }
 
-/// A lossy scalar: E at a node or H at a cell.
+/// A lossy scalar: E at a node, H at a cell, or a lumped element by its
+/// index.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum LossPoint {
     Node(usize),
     Cell(usize),
+    Element(usize),
 }
 
 pub(super) struct FdtdMesh<'a> {
     grid: &'a Grid,
     materials: &'a Materials,
     ports: &'a [Port],
+    elements: &'a Elements,
     taps: Vec<Vec<TapPoint>>,
     exits: Vec<ExitPoint>,
     pub lossy: Vec<LossPoint>,
 }
 
 impl<'a> FdtdMesh<'a> {
-    pub fn new(grid: &'a Grid, materials: &'a Materials, ports: &'a [Port]) -> Self {
+    pub fn new(
+        grid: &'a Grid,
+        materials: &'a Materials,
+        ports: &'a [Port],
+        elements: &'a Elements,
+    ) -> Self {
         let mut exits: Vec<ExitPoint> = ports
             .iter()
             .map(|port| ExitPoint {
@@ -133,6 +142,7 @@ impl<'a> FdtdMesh<'a> {
             grid,
             materials,
             ports,
+            elements,
             taps: Vec::new(),
             exits,
             lossy: Vec::new(),
@@ -247,6 +257,7 @@ impl Mesh for FdtdMesh<'_> {
                 shares,
                 conduction,
                 dispersive,
+                element: None,
             });
         }
         for j in grid.first..grid.last {
@@ -260,8 +271,21 @@ impl Mesh for FdtdMesh<'_> {
                     shares: vec![(ids[grid.cells[j].material], 1.0)],
                     conduction,
                     dispersive,
+                    element: None,
                 });
             }
+        }
+        // A sheet: per unit area, its voltage E and its current.
+        for (k, element) in self.elements.list.iter().enumerate() {
+            self.lossy.push(LossPoint::Element(k));
+            lossy.push(Lossy {
+                magnetic: false,
+                volume: 1.0,
+                shares: Vec::new(),
+                conduction: true,
+                dispersive: false,
+                element: Some(element.id),
+            });
         }
         lossy
     }
@@ -331,6 +355,7 @@ impl Viewer<'_> {
         h: &'v [f64],
         sigma: &'v [f64],
         general: &'v General,
+        lumped: &'v elements::Run<'v>,
         signal: f64,
     ) -> View<'v> {
         View {
@@ -338,6 +363,7 @@ impl Viewer<'_> {
             e,
             h,
             sigma,
+            lumped,
             polarization: self.polarization,
             source: (self.source.0, self.source.1 * signal),
             general,
@@ -354,6 +380,7 @@ pub(super) struct View<'a> {
     pub h: &'a [f64],
     /// Each node's conductivity, without the PML's.
     pub sigma: &'a [f64],
+    pub lumped: &'a elements::Run<'a>,
     pub polarization: Polarization,
     /// The node the incident wave enters at, and its E there now.
     pub source: (usize, f64),
@@ -397,6 +424,14 @@ impl Fields<f64> for View<'_> {
                     current: self.sigma[i] * self.e[i],
                     polarization: general.map_or(0.0, |k| self.general.nodes[k].polarization()),
                 },
+                LossPoint::Element(k) => {
+                    let (field, current) = self.lumped.loss(k);
+                    Loss {
+                        field,
+                        current,
+                        polarization: 0.0,
+                    }
+                }
                 LossPoint::Cell(j) => {
                     let (sigma_m, polarization) = match general {
                         Some(k) => {

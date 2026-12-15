@@ -5,12 +5,13 @@
 ```
 Project
 ├── name
-├── units                         length, frequency and time units
+├── units                         length, frequency, time, inductance and capacitance units
 ├── frequencies_of_interest       the band of interest
 ├── parameters                    named expressions
 ├── materials                     the material library
 ├── domain                        dimension, background, padding, boundaries
 ├── geometry                      objects: shapes made of materials
+├── elements                      lumped elements: RLC circuits
 ├── signals                       waveforms
 ├── excitations                   plane waves and ports, each with a signal
 ├── outputs                       probes, field monitors, S-parameters

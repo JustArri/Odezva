@@ -1,4 +1,10 @@
-import type { FrequencyUnit, LengthUnit, TimeUnit } from '$lib/generated/editor/models';
+import type {
+    CapacitanceUnit,
+    FrequencyUnit,
+    InductanceUnit,
+    LengthUnit,
+    TimeUnit
+} from '$lib/generated/editor/models';
 
 /** Display symbols of the units, by their wire names. */
 export const lengthUnits: Record<LengthUnit, string> = {
@@ -24,6 +30,40 @@ export const timeUnits: Record<TimeUnit, string> = {
     ns: 'ns',
     ps: 'ps',
     fs: 'fs'
+};
+
+export const inductanceUnits: Record<InductanceUnit, string> = {
+    H: 'H',
+    mH: 'mH',
+    uH: 'µH',
+    nH: 'nH',
+    pH: 'pH'
+};
+
+export const capacitanceUnits: Record<CapacitanceUnit, string> = {
+    F: 'F',
+    mF: 'mF',
+    uF: 'µF',
+    nF: 'nF',
+    pF: 'pF',
+    fF: 'fF'
+};
+
+export const inductanceScale: Record<InductanceUnit, number> = {
+    H: 1,
+    mH: 1e-3,
+    uH: 1e-6,
+    nH: 1e-9,
+    pH: 1e-12
+};
+
+export const capacitanceScale: Record<CapacitanceUnit, number> = {
+    F: 1,
+    mF: 1e-3,
+    uF: 1e-6,
+    nF: 1e-9,
+    pF: 1e-12,
+    fF: 1e-15
 };
 
 /** A number for display: up to 6 significant digits, no trailing zeros. */

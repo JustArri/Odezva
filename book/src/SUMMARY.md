@@ -16,6 +16,7 @@
 - [Materials](project/materials.md)
 - [Domain and boundaries](project/domain.md)
 - [Geometry](project/geometry.md)
+- [Lumped elements](project/elements.md)
 - [Signals](project/signals.md)
 - [Excitations](project/excitations.md)
 - [Outputs](project/outputs.md)
@@ -46,3 +47,5 @@
 - [Material colors](design/material-colors.md)
 - [Loss tangent](design/loss-tangent.md)
 - [Conversion results](design/conversion.md)
+- [Lumped elements](design/lumped-elements.md)
+- [Roadmap](design/roadmap.md)

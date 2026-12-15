@@ -15,9 +15,11 @@
 //!
 //! Nodes and cells of constant, non-dispersive materials use the classic
 //! update with precomputed coefficients; those of varying or dispersive
-//! ones the general update in [`general`].
+//! ones the general update in [`general`]. Lumped elements are sheets at
+//! nodes, solved with them in [`elements`].
 
 mod diagnose;
+mod elements;
 mod general;
 mod grid;
 mod medium;
@@ -45,6 +47,7 @@ use crate::{
     recording::{self, Incident, Plan, Times, spectral},
     waveform::Waveform,
 };
+use elements::Elements;
 use general::General;
 use grid::{End, Grid, Layout, MeshSettings};
 use medium::{C_0, Materials};
@@ -84,6 +87,7 @@ impl Solver for Fdtd1d {
                 loss_tangent: true,
                 output_bands: true,
                 conversion: true,
+                lumped_elements: true,
                 boundaries: vec![
                     Boundary::Electric,
                     Boundary::Magnetic,
@@ -132,7 +136,12 @@ impl Solver for Fdtd1d {
             let values = diagnose::MaterialValues::new(&problem.grid, &general);
             results.diagnostics.push(values.diagnostic(&problem.grid));
         }
-        let mut mesh = FdtdMesh::new(&problem.grid, &problem.materials, &problem.ports);
+        let mut mesh = FdtdMesh::new(
+            &problem.grid,
+            &problem.materials,
+            &problem.ports,
+            &problem.elements,
+        );
         let plan = Plan::new(input, &mut mesh, problem.frequencies.clone())
             .map_err(SolverError::Failed)?;
         let mut columns = HashMap::new();
@@ -288,6 +297,7 @@ const SAMPLED_TRANSITS: f64 = 50.0;
 struct Problem<'a> {
     model: &'a Model,
     materials: Materials,
+    elements: Elements,
     grid: Grid,
     stop: StopCriterion,
     /// That the mesh resolves, Hz.
@@ -372,11 +382,13 @@ impl<'a> Problem<'a> {
             .map(|(start, end, material)| (start, end, media[material]))
             .collect();
 
+        let mut elements = Elements::new(input, model)?;
         let grid = Grid::build(
             &Layout {
                 start: extent.start,
                 end: extent.end,
                 objects: &objects,
+                sheets: &elements.positions(),
                 background: media[materials.index(model.domain.background)?],
             },
             &MeshSettings {
@@ -402,6 +414,14 @@ impl<'a> Problem<'a> {
                 ));
             }
         }
+        // Elements share no node with the general update.
+        let general_node = |i: usize| {
+            [i.checked_sub(1), (i < grid.h.len()).then_some(i)]
+                .into_iter()
+                .flatten()
+                .any(|j| materials.list[grid.cells[j].material].general_electric())
+        };
+        elements.attach(&grid, general_node)?;
         let frequencies = spectral::linspace(
             constant(
                 &model.frequencies_of_interest.start,
@@ -448,6 +468,7 @@ impl<'a> Problem<'a> {
         Ok(Self {
             model,
             materials,
+            elements,
             grid,
             stop,
             max_frequency,
@@ -494,6 +515,7 @@ impl<'a> Problem<'a> {
         let materials = &self.materials;
         let failed = SolverError::Failed;
         let mut general = General::new(input, grid, materials).map_err(failed)?;
+        let mut lumped = self.elements.run(input).map_err(failed)?;
         let dt = grid.dt;
         let (nodes, cells) = (grid.nodes(), grid.h.len());
         let mut e = vec![0.0; nodes];
@@ -525,6 +547,7 @@ impl<'a> Problem<'a> {
                 .map(|point| match *point {
                     LossPoint::Node(i) => node_points[i],
                     LossPoint::Cell(j) => cell_points[j],
+                    LossPoint::Element(_) => None,
                 })
                 .collect(),
         };
@@ -560,7 +583,7 @@ impl<'a> Problem<'a> {
 
         let mut signal_now = waveform.value(0.0).map_err(SolverError::Failed)?;
         run.step(
-            &viewer.view(&e, &h, &sigma, &general, signal_now),
+            &viewer.view(&e, &h, &sigma, &general, &lumped, signal_now),
             Times {
                 e: 0.0,
                 h: -dt / 2.0,
@@ -600,6 +623,7 @@ impl<'a> Problem<'a> {
 
             // E to t + dt, from H at t + dt/2.
             let time = t + dt;
+            let before = lumped.before(&e);
             if !general.is_empty() {
                 general.whole_step(materials, time).map_err(failed)?;
                 if time_varying {
@@ -618,6 +642,9 @@ impl<'a> Problem<'a> {
             e[nodes - 1] =
                 grid.ca[nodes - 1] * e[nodes - 1] - grid.cb[nodes - 1] * (0.0 - h[cells - 1]);
             general.store_e(&mut e);
+            if !self.elements.is_empty() {
+                lumped.step(grid, &mut e, &before, time).map_err(failed)?;
+            }
             source.correct_e(grid, &mut e, signal_half);
             for (value, pec) in e.iter_mut().zip(&grid.node_pec) {
                 if *pec {
@@ -639,14 +666,14 @@ impl<'a> Problem<'a> {
             // field cell next to the source, beside the extent's end.
             h[source.cell] += source.incident_h(signal_half);
             run.step(
-                &viewer.view(&e, &h, &sigma, &general, signal_now),
+                &viewer.view(&e, &h, &sigma, &general, &lumped, signal_now),
                 Times { e: time, h: half },
                 signal_now,
             );
             h[source.cell] = scattered;
 
             if (decay.is_some() || energy_series.is_some()) && n % ENERGY_INTERVAL == 0 {
-                let energy = energy(grid, &general, &e, &h);
+                let energy = energy(grid, &general, &e, &h) + lumped.energy(&e);
                 peak_energy = peak_energy.max(energy);
                 energy_db = 10.0 * (energy / peak_energy).log10();
                 if let Some(series) = &mut energy_series {
@@ -697,7 +724,12 @@ impl<'a> Problem<'a> {
             terminal: Some(terminal),
             ..Progress::new(Phase::PostProcessing)
         });
-        let recorded = run.finish(energy(grid, &general, &e, &h), modulation);
+        let books = lumped.totals(&e);
+        let recorded = run.finish(
+            energy(grid, &general, &e, &h) + books.stored,
+            modulation + books.modulation,
+            books.dissipated,
+        );
 
         let mut diagnostics = Vec::new();
         if let Some(series) = material_series {

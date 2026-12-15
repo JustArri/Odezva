@@ -7,8 +7,11 @@
 | Length | m, cm, mm, µm (`um`), nm |
 | Frequency | Hz, kHz, MHz, GHz, THz |
 | Time | s, ms, µs (`us`), ns, ps, fs |
+| Inductance | H, mH, µH (`uH`), nH, pH |
+| Capacitance | F, mF, µF (`uF`), nF, pF, fF |
 
-New projects use **mm, GHz and ns**. Every number you write is in these
+New projects use **mm, GHz, ns, nH and pF**; files without the last two
+load with them. Every number you write is in these
 units: `w = 2` means 2 mm when the length unit is mm. Solvers and results
 use SI units only; the model converts.
 

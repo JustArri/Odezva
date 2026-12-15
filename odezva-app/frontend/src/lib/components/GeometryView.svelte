@@ -40,6 +40,7 @@
     const selected = $derived(section === 'geometry' ? selectedId() : null);
     const selectedExcitation = $derived(section === 'excitations' ? selectedId() : null);
     const selectedOutput = $derived(section === 'outputs' ? selectedId() : null);
+    const selectedElement = $derived(section === 'elements' ? selectedId() : null);
     const background = $derived(details.materials.find((m) => m.id === details.domain.background));
 
     let width = $state(800);
@@ -672,6 +673,15 @@
         })
     );
 
+    /** Lumped elements, as sheets at their z. */
+    const sheets = $derived(
+        details.elements.flatMap((element) => {
+            const position = element.position.z;
+            if (position?.value.kind !== 'value') return [];
+            return [{ id: element.id, name: element.name, z: position.value.value }];
+        })
+    );
+
     const faces = $derived(
         extent
             ? [
@@ -852,6 +862,47 @@
                         </text>
                     {/each}
                 {/if}
+
+                {#each sheets as sheet (sheet.id)}
+                    {@const px = x(sheet.z)}
+                    {@const chosen = sheet.id === selectedElement}
+                    <g
+                        role="button"
+                        tabindex="-1"
+                        aria-label="Element {sheet.name}"
+                        class="cursor-pointer"
+                        onclick={() => {
+                            if (!swallowClick) select(store.id, 'elements', sheet.id);
+                        }}
+                        onkeydown={() => {}}>
+                        <title>
+                            {sheet.name} · lumped element at z = {formatNumber(sheet.z)}
+                            {unit}
+                        </title>
+                        <line
+                            x1={px}
+                            x2={px}
+                            y1={band.top}
+                            y2={band.bottom}
+                            class="stroke-transparent"
+                            stroke-width="8" />
+                        <line
+                            x1={px}
+                            x2={px}
+                            y1={band.top}
+                            y2={band.bottom}
+                            class={chosen ? 'stroke-accent' : 'stroke-fg'}
+                            stroke-width={chosen ? 3 : 2} />
+                        <rect
+                            x={px - 4}
+                            y={(band.top + band.bottom) / 2 - 7}
+                            width="8"
+                            height="14"
+                            rx="1"
+                            class={chosen ? 'fill-accent stroke-accent' : 'fill-panel stroke-fg'}
+                            stroke-width="1.5" />
+                    </g>
+                {/each}
 
                 {#each probes as probe (probe.id)}
                     {@const px = x(probe.z)}

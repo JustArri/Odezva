@@ -2,7 +2,13 @@
     import * as edits from '$lib/edits';
     import { errorMessage } from '$lib/api/fetch';
     import type { Units } from '$lib/generated/editor/models';
-    import { frequencyUnits, lengthUnits, timeUnits } from '$lib/units';
+    import {
+        capacitanceUnits,
+        frequencyUnits,
+        inductanceUnits,
+        lengthUnits,
+        timeUnits
+    } from '$lib/units';
     import type { ProjectStore } from '$lib/state/project.svelte';
     import ExprInput from './ExprInput.svelte';
 
@@ -33,7 +39,7 @@
             meaning changes.
         </p>
         <div class="mt-3 grid grid-cols-3 gap-3">
-            {#each [['length', 'Length', lengthUnits], ['frequency', 'Frequency', frequencyUnits], ['time', 'Time', timeUnits]] as const as [key, label, options] (key)}
+            {#each [['length', 'Length', lengthUnits], ['frequency', 'Frequency', frequencyUnits], ['time', 'Time', timeUnits], ['inductance', 'Inductance', inductanceUnits], ['capacitance', 'Capacitance', capacitanceUnits]] as const as [key, label, options] (key)}
                 <label class="flex flex-col gap-1">
                     <span class="label">{label}</span>
                     <select

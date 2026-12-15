@@ -1,0 +1,430 @@
+//! Lumped elements: sheets of RLC circuit at nodes.
+//!
+//! A sheet at node i carries a surface current J (A/m) along E. The node's
+//! update `ε d (E⁺ − E)/Δt = −ΔH − σ d Ē − J̄` takes the current averaged
+//! over the step, and the element's own relations advance by the
+//! trapezoidal rule, so J̄ = α E⁺ + β and the node solves for E⁺ exactly:
+//! second order, and stable for any values.
+//!
+//! Time-varying values work in charge and flux (q = C V, Φ = L I), so the
+//! energy the modulation gives is what the element's books do not hold:
+//! dissipated + stored − delivered.
+
+use super::{grid::Grid, medium::Property};
+use crate::{
+    data::{
+        element::{Circuit, ElementId, Topology},
+        field::Quantity,
+        model::Model,
+    },
+    expressions::{
+        ExpressionId,
+        engine::ExpressionValue,
+        runtime::{Coordinate, ExpressionRuntime},
+    },
+    jobs::solver::SolverInput,
+};
+
+/// An element as the solver sees it.
+pub(super) struct Lumped {
+    pub id: ElementId,
+    pub name: String,
+    /// Its position, m.
+    pub z: f64,
+    /// The node it sits on, once the grid is built.
+    pub node: usize,
+    topology: Topology,
+    resistance: Option<Property>,
+    inductance: Option<Property>,
+    capacitance: Option<Property>,
+}
+
+/// Resistance (Ω), inductance (H) and capacitance (F) at one time; absent
+/// parts are `None`.
+#[derive(Debug, Clone, Copy, Default)]
+struct Values {
+    resistance: Option<f64>,
+    inductance: Option<f64>,
+    capacitance: Option<f64>,
+}
+
+impl Values {
+    /// 1/R, 1/L and C of a parallel circuit, absent parts open.
+    fn parallel(self) -> (f64, f64, f64) {
+        (
+            self.resistance.map_or(0.0, |r| 1.0 / r),
+            self.inductance.map_or(0.0, |l| 1.0 / l),
+            self.capacitance.unwrap_or(0.0),
+        )
+    }
+
+    /// R, L and 1/C of a series circuit, absent parts shorted.
+    fn series(self) -> (f64, f64, f64) {
+        (
+            self.resistance.unwrap_or(0.0),
+            self.inductance.unwrap_or(0.0),
+            self.capacitance.map_or(0.0, |c| 1.0 / c),
+        )
+    }
+}
+
+/// The project's elements, with a runtime for their time-varying values.
+pub(super) struct Elements {
+    pub list: Vec<Lumped>,
+    expressions: Vec<ExpressionId>,
+    /// Project time units per second, for `$t`.
+    time_scale: f64,
+}
+
+impl Elements {
+    pub fn new(input: &SolverInput, model: &Model) -> Result<Self, String> {
+        let units = input.project.units();
+        let definitions = input.project.definition().elements();
+        let mut expressions: Vec<ExpressionId> = Vec::new();
+        let mut list = Vec::new();
+        for element in &model.elements {
+            let defined = definitions
+                .get(element.id)
+                .ok_or_else(|| format!("element '{}' is not in the project", element.name))?;
+            let Circuit::Rlc {
+                resistance: defined_r,
+                inductance: defined_l,
+                capacitance: defined_c,
+                ..
+            } = defined.circuit();
+            let Circuit::Rlc {
+                topology,
+                resistance,
+                inductance,
+                capacitance,
+            } = &element.circuit;
+            let mut property = |value: &Option<ExpressionValue>,
+                                field: &Option<crate::data::field::ExprField>,
+                                quantity: Quantity|
+             -> Result<Option<Property>, String> {
+                let (Some(value), Some(field)) = (value, field) else {
+                    return Ok(None);
+                };
+                match value {
+                    ExpressionValue::Varying { .. } => {
+                        let id = field.expression_id();
+                        let output = expressions
+                            .iter()
+                            .position(|&known| known == id)
+                            .unwrap_or_else(|| {
+                                expressions.push(id);
+                                expressions.len() - 1
+                            });
+                        Ok(Some(Property::Varying {
+                            output,
+                            scale: units.si_factor(quantity),
+                        }))
+                    }
+                    value => value
+                        .constant()
+                        .map(|value| Some(Property::Constant(value)))
+                        .ok_or_else(|| {
+                            format!("element '{}' has a value without a value", element.name)
+                        }),
+                }
+            };
+            let resistance = property(resistance, defined_r, Quantity::Impedance)?;
+            let inductance = property(inductance, defined_l, Quantity::Inductance)?;
+            let capacitance = property(capacitance, defined_c, Quantity::Capacitance)?;
+            let z = element
+                .position
+                .z
+                .as_ref()
+                .and_then(ExpressionValue::constant)
+                .ok_or_else(|| format!("element '{}' has no constant z", element.name))?;
+            list.push(Lumped {
+                id: element.id,
+                name: element.name.clone(),
+                z,
+                node: 0,
+                topology: *topology,
+                resistance,
+                inductance,
+                capacitance,
+            });
+        }
+        Ok(Self {
+            list,
+            expressions,
+            time_scale: 1.0 / units.si_factor(Quantity::Time),
+        })
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.list.is_empty()
+    }
+
+    /// Where the elements are, m, for the mesh.
+    pub fn positions(&self) -> Vec<f64> {
+        self.list.iter().map(|element| element.z).collect()
+    }
+
+    /// Puts each element on the node nearest its position, which the mesh
+    /// made a breakpoint, and checks the node can take it: not a perfect
+    /// conductor, and of a constant, non-dispersive material.
+    pub fn attach(&mut self, grid: &Grid, general: impl Fn(usize) -> bool) -> Result<(), String> {
+        let mut used: Vec<usize> = Vec::new();
+        for element in &mut self.list {
+            let node = (grid.first..=grid.last)
+                .min_by(|&a, &b| {
+                    (grid.x[a] - element.z)
+                        .abs()
+                        .total_cmp(&(grid.x[b] - element.z).abs())
+                })
+                .ok_or("the grid has no nodes")?;
+            if node == grid.first || node == grid.last {
+                return Err(format!(
+                    "element '{}' lands on the domain's face; move it inside",
+                    element.name
+                ));
+            }
+            if grid.node_pec[node] {
+                return Err(format!(
+                    "element '{}' sits on a perfect conductor",
+                    element.name
+                ));
+            }
+            if general(node) {
+                return Err(format!(
+                    "element '{}' sits on a node of a time-varying, space-varying or dispersive \
+                     material, which 1D FDTD elements cannot share; move it to a constant \
+                     material",
+                    element.name
+                ));
+            }
+            if used.contains(&node) {
+                return Err(format!(
+                    "element '{}' lands on the same node as another element; move them apart",
+                    element.name
+                ));
+            }
+            used.push(node);
+            element.node = node;
+        }
+        Ok(())
+    }
+
+    /// The state of every element for one run, its values at time 0.
+    pub fn run(&self, input: &SolverInput) -> Result<Run<'_>, String> {
+        let runtime = if self.expressions.is_empty() {
+            None
+        } else {
+            Some(
+                input
+                    .runtime(
+                        self.expressions.iter().copied(),
+                        [Coordinate::new(0.0, 0.0, 0.0)],
+                    )
+                    .map_err(|error| format!("element expressions: {error}"))?,
+            )
+        };
+        let mut run = Run {
+            elements: self,
+            runtime,
+            values: vec![Values::default(); self.list.len()],
+            states: vec![State::default(); self.list.len()],
+        };
+        run.values = run.evaluate(0.0)?;
+        Ok(run)
+    }
+}
+
+/// An element's state: the flux of a parallel inductance, or the current
+/// and charge of a series branch, and its books.
+#[derive(Debug, Clone, Copy, Default)]
+struct State {
+    /// Parallel: ∫E dt, V·s/m.
+    flux: f64,
+    /// Series: the branch current, A/m.
+    current: f64,
+    /// Series: the charge on its capacitance, C/m.
+    charge: f64,
+    /// The current over the last step, A/m.
+    last: f64,
+    /// E and the current one step back, both at a whole step: the current
+    /// the mean of the two steps around it. The energy balance takes them
+    /// together, so the delay cancels in their power.
+    lagged: (f64, f64),
+    /// Energy the field gave the element, J/m².
+    delivered: f64,
+    /// Energy its resistance turned to heat, J/m².
+    dissipated: f64,
+}
+
+/// The elements during one run.
+pub(super) struct Run<'a> {
+    elements: &'a Elements,
+    runtime: Option<ExpressionRuntime>,
+    /// At the last whole step.
+    values: Vec<Values>,
+    states: Vec<State>,
+}
+
+impl Run<'_> {
+    fn evaluate(&mut self, time: f64) -> Result<Vec<Values>, String> {
+        if let Some(runtime) = &mut self.runtime {
+            runtime
+                .evaluate_all(time * self.elements.time_scale)
+                .map_err(|error| format!("evaluating an element failed: {error}"))?;
+        }
+        let runtime = self.runtime.as_ref();
+        self.elements
+            .list
+            .iter()
+            .map(|element| {
+                let value = |property: &Option<Property>, what: &str| {
+                    let Some(property) = property else {
+                        return Ok(None);
+                    };
+                    let value = property.value(runtime, 0);
+                    if value > 0.0 {
+                        Ok(Some(value))
+                    } else {
+                        Err(format!(
+                            "element '{}' has {what} {value} at t = {time} s; it must stay \
+                             positive",
+                            element.name
+                        ))
+                    }
+                };
+                Ok(Values {
+                    resistance: value(&element.resistance, "resistance")?,
+                    inductance: value(&element.inductance, "inductance")?,
+                    capacitance: value(&element.capacitance, "capacitance")?,
+                })
+            })
+            .collect()
+    }
+
+    /// The nodes' E before the E update, to step from.
+    pub fn before(&self, e: &[f64]) -> Vec<f64> {
+        self.elements.list.iter().map(|el| e[el.node]).collect()
+    }
+
+    /// Advances every element to `time` with E: `before` the update, and
+    /// in `e` as the update left it without the elements.
+    pub fn step(
+        &mut self,
+        grid: &Grid,
+        e: &mut [f64],
+        before: &[f64],
+        time: f64,
+    ) -> Result<(), String> {
+        let next = self.evaluate(time)?;
+        let dt = grid.dt;
+        for (((element, state), (old, new)), &e0) in self
+            .elements
+            .list
+            .iter()
+            .zip(&mut self.states)
+            .zip(self.values.iter().zip(&next))
+            .zip(before)
+        {
+            let i = element.node;
+            let cb = grid.cb[i];
+            let free = e[i];
+            let (e1, current) = match element.topology {
+                Topology::Parallel => {
+                    let (g0, gamma0, c0) = old.parallel();
+                    let (g1, gamma1, c1) = new.parallel();
+                    // J̄ = (G₁E⁺ + G₀E)/2 + (C₁E⁺ − C₀E)/Δt + (Φ⁺/L₁ + Φ/L₀)/2,
+                    // Φ⁺ = Φ + Δt (E⁺ + E)/2.
+                    let alpha = g1 / 2.0 + c1 / dt + gamma1 * dt / 4.0;
+                    let beta = g0 * e0 / 2.0 - c0 * e0 / dt
+                        + gamma1 * (state.flux + dt * e0 / 2.0) / 2.0
+                        + gamma0 * state.flux / 2.0;
+                    let e1 = (free - cb * beta) / (1.0 + cb * alpha);
+                    let current = alpha * e1 + beta;
+                    let mean = (e1 + e0) / 2.0;
+                    state.dissipated += dt * mean * (g1 * e1 + g0 * e0) / 2.0;
+                    state.flux += dt * mean;
+                    (e1, current)
+                }
+                Topology::Series => {
+                    let (r0, _, s0) = old.series();
+                    let (r1, l1, s1) = new.series();
+                    // L₁I⁺ − LI = Δt [Ē − (R₁I⁺ + R₀I)/2 − (S₁q⁺ + S₀q)/2],
+                    // q⁺ = q + Δt (I⁺ + I)/2, with S = 1/C.
+                    let (i0, q0) = (state.current, state.charge);
+                    let k = l1 + dt * r1 / 2.0 + dt * dt * s1 / 4.0;
+                    let a = old.inductance.unwrap_or(0.0) * i0 + dt * e0 / 2.0
+                        - dt * r0 * i0 / 2.0
+                        - dt * s1 * (q0 + dt * i0 / 2.0) / 2.0
+                        - dt * s0 * q0 / 2.0;
+                    let alpha = dt / (4.0 * k);
+                    let beta = (a / k + i0) / 2.0;
+                    let e1 = (free - cb * beta) / (1.0 + cb * alpha);
+                    let i1 = (a + dt * e1 / 2.0) / k;
+                    let current = (i1 + i0) / 2.0;
+                    state.dissipated += dt * (r1 * i1 + r0 * i0) / 2.0 * current;
+                    state.charge = q0 + dt * current;
+                    state.current = i1;
+                    (e1, current)
+                }
+            };
+            e[i] = e1;
+            state.delivered += dt * (e1 + e0) / 2.0 * current;
+            state.lagged = (e0, (state.last + current) / 2.0);
+            state.last = current;
+        }
+        self.values = next;
+        Ok(())
+    }
+
+    /// The energy each element holds now, J/m².
+    fn stored(&self, index: usize, e: &[f64]) -> f64 {
+        let (element, state, values) = (
+            &self.elements.list[index],
+            &self.states[index],
+            &self.values[index],
+        );
+        match element.topology {
+            Topology::Parallel => {
+                let (_, gamma, c) = values.parallel();
+                let v = e[element.node];
+                (c * v * v + gamma * state.flux * state.flux) / 2.0
+            }
+            Topology::Series => {
+                let (_, l, s) = values.series();
+                (l * state.current * state.current + s * state.charge * state.charge) / 2.0
+            }
+        }
+    }
+
+    /// The energy all elements hold now, J/m².
+    pub fn energy(&self, e: &[f64]) -> f64 {
+        (0..self.states.len()).map(|k| self.stored(k, e)).sum()
+    }
+
+    /// An element's E and current one step back, for the energy balance.
+    pub fn loss(&self, index: usize) -> (f64, f64) {
+        self.states[index].lagged
+    }
+
+    /// The run's books: what the elements dissipated, hold now, and what
+    /// their modulation gave them, J/m².
+    pub fn totals(&self, e: &[f64]) -> Totals {
+        let mut totals = Totals::default();
+        for (k, state) in self.states.iter().enumerate() {
+            let stored = self.stored(k, e);
+            totals.dissipated += state.dissipated;
+            totals.stored += stored;
+            totals.modulation += state.dissipated + stored - state.delivered;
+        }
+        totals
+    }
+}
+
+/// What the elements did over a run, J/m².
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Totals {
+    pub dissipated: f64,
+    pub stored: f64,
+    /// What their time-varying values gave the elements, and so the field.
+    pub modulation: f64,
+}
