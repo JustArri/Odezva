@@ -1,0 +1,385 @@
+//! The general update, for nodes and cells whose material varies or is
+//! dispersive.
+//!
+//! It advances the flux (D at nodes, B at cells) and recovers the field
+//! from it, so D and B stay continuous when a material changes in time:
+//!
+//! ```text
+//! D* = D + dt curl H
+//! E⁺ (ε₀ε_r + Σβ + dt σ/2) = D* − dt σ/2 E − Σ_Debye (α P + β E) − Σ_other P⁺
+//! D⁺ = D* − dt σ/2 (E⁺ + E)
+//! ```
+//!
+//! Debye terms use the trapezoid rule (`P⁺ = α P + β (E⁺ + E)`), Lorentz
+//! and Drude terms the central difference with the old field. The magnetic
+//! side is the same with B, H, μ and magnetization.
+
+use super::{
+    grid::{End, Grid},
+    medium::{EPS_0, MU_0, Materials, Term},
+};
+use crate::{expressions::runtime::ExpressionRuntime, jobs::solver::SolverInput};
+
+/// A value may fall to this fraction of its sampled minimum before the time
+/// step is unstable for it (0.95², from the Courant factor).
+const STABLE_FRACTION: f64 = 0.9025;
+
+struct Debye {
+    alpha: f64,
+    beta: f64,
+    p: f64,
+}
+
+/// A Lorentz or Drude term: `P⁺ = a P + b P⁻ + c F`.
+struct Oscillator {
+    a: f64,
+    b: f64,
+    c: f64,
+    p: f64,
+    previous: f64,
+}
+
+pub(super) struct Point {
+    /// The node or cell.
+    pub index: usize,
+    /// `(material, weight)` of the cells that make up the point.
+    sides: Vec<(usize, f64)>,
+    /// The point's coordinate in the runtime.
+    coordinate: usize,
+    /// The smallest relative permittivity (or permeability) the time step
+    /// allows.
+    min_relative: f64,
+    vacuum: f64,
+    relative: f64,
+    conductivity: f64,
+    flux: f64,
+    /// The new field, until it is stored.
+    next: f64,
+    debye: Vec<Debye>,
+    oscillators: Vec<Oscillator>,
+}
+
+impl Point {
+    fn new(
+        index: usize,
+        sides: Vec<(usize, f64)>,
+        coordinate: usize,
+        min_relative: f64,
+        electric: bool,
+        materials: &Materials,
+        dt: f64,
+    ) -> Self {
+        let vacuum = if electric { EPS_0 } else { MU_0 };
+        let mut debye = Vec::new();
+        let mut oscillators = Vec::new();
+        for &(material, weight) in &sides {
+            let material = &materials.list[material];
+            let terms = if electric {
+                &material.electric
+            } else {
+                &material.magnetic
+            };
+            for term in terms {
+                match *term {
+                    Term::Debye { delta, tau } => debye.push(Debye {
+                        alpha: (2.0 * tau - dt) / (2.0 * tau + dt),
+                        beta: vacuum * delta * weight * dt / (2.0 * tau + dt),
+                        p: 0.0,
+                    }),
+                    Term::Lorentz {
+                        delta,
+                        omega,
+                        gamma,
+                    } => oscillators.push(Oscillator::new(
+                        dt,
+                        omega,
+                        gamma,
+                        vacuum * weight * delta * omega * omega,
+                    )),
+                    Term::Drude { omega, gamma } => oscillators.push(Oscillator::new(
+                        dt,
+                        0.0,
+                        gamma,
+                        vacuum * weight * omega * omega,
+                    )),
+                }
+            }
+        }
+        Self {
+            index,
+            sides,
+            coordinate,
+            min_relative,
+            vacuum,
+            relative: 1.0,
+            conductivity: 0.0,
+            flux: 0.0,
+            next: 0.0,
+            debye,
+            oscillators,
+        }
+    }
+
+    /// Advances the point: `delta` is dt times the curl (with its sign),
+    /// `old` the field before. Returns the new field.
+    pub fn step(&mut self, old: f64, delta: f64, dt: f64) -> f64 {
+        let flux = self.flux + delta;
+        let half_loss = dt * self.conductivity / 2.0;
+        let mut numerator = flux - half_loss * old;
+        let mut denominator = self.vacuum * self.relative + half_loss;
+        for term in &self.debye {
+            numerator -= term.alpha * term.p + term.beta * old;
+            denominator += term.beta;
+        }
+        for term in &mut self.oscillators {
+            let next = term.a * term.p + term.b * term.previous + term.c * old;
+            term.previous = term.p;
+            term.p = next;
+            numerator -= next;
+        }
+        let new = numerator / denominator;
+        self.flux = flux - half_loss * (new + old);
+        for term in &mut self.debye {
+            term.p = term.alpha * term.p + term.beta * (new + old);
+        }
+        new
+    }
+}
+
+impl Oscillator {
+    /// For `P'' + γ P' + ω₀² P = source F`.
+    fn new(dt: f64, omega: f64, gamma: f64, source: f64) -> Self {
+        let c1 = 1.0 / (dt * dt) + gamma / (2.0 * dt);
+        Self {
+            a: (2.0 / (dt * dt) - omega * omega) / c1,
+            b: -(1.0 / (dt * dt) - gamma / (2.0 * dt)) / c1,
+            c: source / c1,
+            p: 0.0,
+            previous: 0.0,
+        }
+    }
+}
+
+/// Which property a point takes from its materials.
+#[derive(Clone, Copy)]
+enum Quantity {
+    Relative,
+    Conductivity,
+}
+
+pub(super) struct General {
+    pub nodes: Vec<Point>,
+    pub cells: Vec<Point>,
+    runtime: Option<ExpressionRuntime>,
+    /// Runtime coordinates, m.
+    positions: Vec<f64>,
+    time_varying: bool,
+}
+
+impl General {
+    pub fn new(input: &SolverInput, grid: &Grid, materials: &Materials) -> Result<Self, String> {
+        let mut positions = Vec::new();
+        let mut nodes = Vec::new();
+        let cell_count = grid.h.len();
+        for i in grid.first..=grid.last {
+            if grid.node_pec[i] {
+                continue;
+            }
+            let left = match i {
+                0 if grid.low == End::Periodic => Some(cell_count - 1),
+                0 => None,
+                _ => Some(i - 1),
+            };
+            let right = (i < cell_count).then_some(i);
+            let cells: Vec<usize> = left.into_iter().chain(right).collect();
+            if !cells
+                .iter()
+                .any(|&j| materials.list[grid.cells[j].material].general_electric())
+            {
+                continue;
+            }
+            let length: f64 = cells.iter().map(|&j| grid.h[j]).sum();
+            let sides = cells
+                .iter()
+                .map(|&j| (grid.cells[j].material, grid.h[j] / length))
+                .collect();
+            nodes.push(Point::new(
+                i,
+                sides,
+                positions.len(),
+                grid.node_eps[i] / EPS_0,
+                true,
+                materials,
+                grid.dt,
+            ));
+            positions.push(grid.x[i]);
+        }
+        let mut cells = Vec::new();
+        for j in grid.first..grid.last {
+            let medium = grid.cells[j];
+            if !materials.list[medium.material].general_magnetic() {
+                continue;
+            }
+            cells.push(Point::new(
+                j,
+                vec![(medium.material, 1.0)],
+                positions.len(),
+                medium.mu / MU_0,
+                false,
+                materials,
+                grid.dt,
+            ));
+            positions.push(grid.center(j));
+        }
+
+        let runtime = if nodes.is_empty() && cells.is_empty() {
+            None
+        } else {
+            materials.runtime(input, positions.iter().copied())?
+        };
+        let mut general = Self {
+            nodes,
+            cells,
+            runtime,
+            positions,
+            time_varying: materials.time_varying(),
+        };
+        // Constant and space-only values once; time-varying ones are updated
+        // every step.
+        general.evaluate(materials, 0.0, true)?;
+        general.evaluate(materials, 0.0, false)?;
+        Ok(general)
+    }
+
+    /// Before the H update to `time` = t + dt/2: μ_r of cells and σ of nodes
+    /// at that time.
+    pub fn half_step(&mut self, materials: &Materials, time: f64) -> Result<(), String> {
+        if self.time_varying {
+            self.evaluate(materials, time, true)?;
+        }
+        Ok(())
+    }
+
+    /// Before the E update to `time` = t + dt: ε_r of nodes and σ_m of
+    /// cells (for the next H update, centred on it).
+    pub fn whole_step(&mut self, materials: &Materials, time: f64) -> Result<(), String> {
+        if self.time_varying {
+            self.evaluate(materials, time, false)?;
+        }
+        Ok(())
+    }
+
+    fn evaluate(&mut self, materials: &Materials, time: f64, half: bool) -> Result<(), String> {
+        if let Some(runtime) = &mut self.runtime {
+            materials.evaluate(runtime, time)?;
+        }
+        let runtime = self.runtime.as_ref();
+        let (nodes, cells) = if half {
+            (Quantity::Conductivity, Quantity::Relative)
+        } else {
+            (Quantity::Relative, Quantity::Conductivity)
+        };
+        for (points, quantity, electric) in [
+            (&mut self.nodes, nodes, true),
+            (&mut self.cells, cells, false),
+        ] {
+            for point in points.iter_mut() {
+                let value: f64 = point
+                    .sides
+                    .iter()
+                    .map(|&(material, weight)| {
+                        let material = &materials.list[material];
+                        let property = match (quantity, electric) {
+                            (Quantity::Relative, true) => &material.eps_r,
+                            (Quantity::Relative, false) => &material.mu_r,
+                            (Quantity::Conductivity, true) => &material.sigma,
+                            (Quantity::Conductivity, false) => &material.sigma_m,
+                        };
+                        weight * property.value(runtime, point.coordinate)
+                    })
+                    .sum();
+                let at = || {
+                    format!(
+                        "at z = {:.6e} m, t = {time:.6e} s",
+                        self.positions[point.coordinate]
+                    )
+                };
+                match quantity {
+                    Quantity::Relative => {
+                        if value.is_nan() || value < STABLE_FRACTION * point.min_relative {
+                            let name = if electric {
+                                "permittivity"
+                            } else {
+                                "permeability"
+                            };
+                            return Err(format!(
+                                "the relative {name} fell to {value} {}, below the lowest value \
+                                 sampled before the run ({}); the time step is not stable for it",
+                                at(),
+                                point.min_relative
+                            ));
+                        }
+                        point.relative = value;
+                    }
+                    Quantity::Conductivity => {
+                        if value.is_nan() || value < 0.0 {
+                            return Err(format!("a conductivity is {value} {}", at()));
+                        }
+                        point.conductivity = value;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Computes the new H of the general cells from E and the old H; call
+    /// before the ordinary update overwrites H, then [`Self::store_h`].
+    pub fn step_h(&mut self, grid: &Grid, e: &[f64], h: &[f64]) {
+        for point in &mut self.cells {
+            let j = point.index;
+            let delta = -grid.dt * (e[j + 1] - e[j]) / grid.h[j];
+            point.next = point.step(h[j], delta, grid.dt);
+        }
+    }
+
+    pub fn store_h(&self, h: &mut [f64]) {
+        for point in &self.cells {
+            h[point.index] = point.next;
+        }
+    }
+
+    /// Computes the new E of the general nodes from H and the old E; call
+    /// before the ordinary update overwrites E, then [`Self::store_e`].
+    pub fn step_e(&mut self, grid: &Grid, e: &[f64], h: &[f64]) {
+        let cells = h.len();
+        for point in &mut self.nodes {
+            let i = point.index;
+            let right = if i < cells { h[i] } else { 0.0 };
+            let left = match i {
+                0 if grid.low == End::Periodic => h[cells - 1],
+                0 => 0.0,
+                _ => h[i - 1],
+            };
+            let delta = -grid.dt * (right - left) / grid.dual[i];
+            point.next = point.step(e[i], delta, grid.dt);
+        }
+    }
+
+    pub fn store_e(&self, e: &mut [f64]) {
+        for point in &self.nodes {
+            e[point.index] = point.next;
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.nodes.is_empty() && self.cells.is_empty()
+    }
+
+    /// The conductivity of each general node now, S/m.
+    pub fn node_sigma(&self) -> impl Iterator<Item = (usize, f64)> + '_ {
+        self.nodes
+            .iter()
+            .map(|point| (point.index, point.conductivity))
+    }
+}

@@ -1,0 +1,26 @@
+[package]
+name = "odezva-core"
+version = "0.1.0"
+edition = "2024"
+
+[features]
+default = []
+single-precision = []
+# OpenAPI schemas for the public data types, used by the app's HTTP API.
+openapi = ["dep:utoipa"]
+
+[dependencies]
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "sync", "fs"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+anyhow = "1"
+uuid = { version = "1", features = ["serde", "v4"] }
+chrono = { version = "0.4", features = ["serde"] }
+directories = "6"
+exmex = "0.21"
+indexmap = { version = "2.14", features = ["serde"] }
+utoipa = { version = "6", features = ["uuid", "chrono"], optional = true }
+migrations-derive = { path = "../crates/migrations-derive" }

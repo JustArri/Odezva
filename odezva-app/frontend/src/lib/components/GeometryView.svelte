@@ -1,0 +1,750 @@
+<script lang="ts">
+    import { page } from '$app/state';
+    import type { Boundary } from '$lib/generated/models';
+    import type { ProjectStore } from '$lib/state/project.svelte';
+    import Icon from '@iconify/svelte';
+    import plus from '@iconify-icons/lucide/plus';
+    import trash from '@iconify-icons/lucide/trash-2';
+    import ruler from '@iconify-icons/lucide/ruler-dimension-line';
+    import { ui } from '$lib/state/ui.svelte';
+    import { errorMessage } from '$lib/api/fetch';
+    import * as api from '$lib/generated/api';
+    import {
+        dragLimits,
+        endpoints,
+        formatAt,
+        niceStep,
+        shiftedShapes,
+        objectSpans,
+        ticks,
+        type Endpoint
+    } from '$lib/geometry';
+    import { appendObject, confirmDeleteObject, splitObject } from '$lib/objects';
+    import { cssColor } from '$lib/materials';
+    import { formatNumber, lengthUnits } from '$lib/units';
+    import { select, selectedId } from '$lib/selection';
+
+    let { store }: { store: ProjectStore } = $props();
+
+    const details = $derived(store.details!);
+    const unit = $derived(lengthUnits[details.units.length]);
+    const saved = $derived(objectSpans(details));
+    const section = $derived(page.params.section);
+    const selected = $derived(section === 'objects' ? selectedId() : null);
+    const selectedExcitation = $derived(section === 'excitations' ? selectedId() : null);
+    const selectedOutput = $derived(section === 'outputs' ? selectedId() : null);
+    const background = $derived(details.materials.find((m) => m.id === details.domain.background));
+
+    let width = $state(800);
+    const height = 112;
+    const margin = { left: 28, right: 40 };
+    const band = { top: 18, bottom: 70 };
+
+    type Plan = {
+        moving: Endpoint[];
+        limits: { min: number; max: number };
+        targets: number[];
+        locked: string | null;
+    };
+
+    // An object pushes the neighbour it moves into and leaves the other behind,
+    // so which ends move depends on the direction.
+    type Drag = {
+        forward: Plan;
+        backward: Plan;
+        moving: Endpoint[];
+        x0: number;
+        z0: number;
+        frozenView: { start: number; end: number; span: number };
+        offset: number;
+        active: boolean;
+        blocked: string | null;
+    };
+    let drag = $state<Drag | null>(null);
+    let svg = $state<SVGSVGElement>();
+    let error = $state<string | null>(null);
+
+    // Set when a drag ends, so the click that follows does not select.
+    let swallowClick = false;
+
+    const ends = $derived(endpoints(details));
+
+    const spans = $derived.by(() => {
+        if (!drag?.active) return saved;
+        const moved = new Map(drag.moving.map((end) => [`${end.id}/${end.side}`, true]));
+        const offset = drag.offset;
+        return saved.map((span) => ({
+            ...span,
+            start: span.start + (moved.has(`${span.id}/start`) ? offset : 0),
+            end: span.end + (moved.has(`${span.id}/end`) ? offset : 0)
+        }));
+    });
+
+    const extent = $derived.by(() => {
+        if (!spans.length) return null;
+        const box = {
+            start: Math.min(...spans.map((span) => span.start)),
+            end: Math.max(...spans.map((span) => span.end))
+        };
+        const before = details.domain.padding.z_min.value;
+        const after = details.domain.padding.z_max.value;
+        const pad = (value: typeof before) => (value.kind === 'value' ? value.value : 0);
+        return { box, start: box.start - pad(before), end: box.end + pad(after) };
+    });
+
+    const fixedRange = $derived(ui.geometryRange(store.id));
+    const liveView = $derived.by(() => {
+        const range = fixedRange ?? extent;
+        if (!range) return null;
+        const span = range.end - range.start || 1;
+        return { start: range.start, end: range.end, span };
+    });
+
+    let rangeOpen = $state(false);
+    let rangePanel = $state<HTMLElement>();
+
+    function setAuto(auto: boolean) {
+        if (auto) ui.setGeometryRange(store.id, null);
+        else if (liveView) {
+            const round = niceStep(liveView.span / plotWidth, 20);
+            ui.setGeometryRange(store.id, {
+                start: Math.floor(liveView.start / round) * round,
+                end: Math.ceil(liveView.end / round) * round
+            });
+        }
+    }
+
+    function setBound(side: 'start' | 'end', raw: string) {
+        const value = Number(raw);
+        if (!liveView || !Number.isFinite(value)) return;
+        const next = { start: liveView.start, end: liveView.end, [side]: value };
+        if (next.end > next.start) ui.setGeometryRange(store.id, next);
+    }
+
+    function closeRangeOutside(event: PointerEvent) {
+        if (rangeOpen && rangePanel && !rangePanel.contains(event.target as Node)) {
+            rangeOpen = false;
+        }
+    }
+    const view = $derived(drag?.active ? drag.frozenView : liveView);
+    const plotWidth = $derived(Math.max(1, width - margin.left - margin.right));
+    const step = $derived(view ? niceStep(view.span / plotWidth) : 1);
+
+    function zAt(clientX: number): number {
+        const box = svg!.getBoundingClientRect();
+        return view!.start + ((clientX - box.left - margin.left) / plotWidth) * view!.span;
+    }
+
+    const SNAP_PX = 6;
+    const DRAG_PX = 3;
+
+    function endsAt(z: number): Endpoint[] {
+        const eps = (view?.span ?? 1) * 1e-9;
+        return ends.filter((end) => Math.abs(end.z - z) <= eps);
+    }
+
+    function lockReason(moving: Endpoint[]): string | null {
+        const fixed = moving.find((end) => !end.literal);
+        if (!fixed) return null;
+        const name = details.objects.find((object) => object.id === fixed.id)?.name;
+        return `The ${fixed.side} of ‘${name}’ is ${fixed.expression}; change it in the Objects editor`;
+    }
+
+    const objectHint =
+        'Drag to move (Ctrl: with both neighbours, Shift: no snapping), ' +
+        'double-click to split, Delete to remove';
+
+    function zoom(event: WheelEvent) {
+        if (!liveView || drag) return;
+        event.preventDefault();
+        const { start, end, span } = liveView;
+        if (event.shiftKey || Math.abs(event.deltaX) > Math.abs(event.deltaY)) {
+            const pan = event.deltaX || event.deltaY;
+            const shift = (pan / plotWidth) * span;
+            ui.setGeometryRange(store.id, { start: start + shift, end: end + shift });
+            return;
+        }
+        const factor = Math.exp(event.deltaY * 0.0015);
+        const z = Math.min(end, Math.max(start, zAt(event.clientX)));
+        ui.setGeometryRange(store.id, {
+            start: z - (z - start) * factor,
+            end: z + (end - z) * factor
+        });
+    }
+
+    // Not passive, so zooming can stop the page from scrolling.
+    $effect(() => {
+        const target = svg;
+        if (!target) return;
+        target.addEventListener('wheel', zoom, { passive: false });
+        return () => target.removeEventListener('wheel', zoom);
+    });
+
+    const key = (end: Endpoint) => `${end.id}/${end.side}`;
+
+    function plan(moving: Endpoint[]): Plan {
+        const keys = new Set(moving.map(key));
+        return {
+            moving,
+            limits: dragLimits(ends, moving, step, (view?.span ?? 1) * 1e-9),
+            targets: ends.filter((end) => !keys.has(key(end))).map((end) => end.z),
+            locked: lockReason(moving)
+        };
+    }
+
+    function begin(event: PointerEvent, forward: Endpoint[], backward = forward) {
+        if (event.button !== 0 || !view) return;
+        drag = {
+            forward: plan(forward),
+            backward: plan(backward),
+            moving: forward,
+            x0: event.clientX,
+            z0: zAt(event.clientX),
+            frozenView: view,
+            offset: 0,
+            active: false,
+            blocked: null
+        };
+    }
+
+    function move(event: PointerEvent) {
+        if (!drag) return;
+        if (!drag.active) {
+            if (Math.abs(event.clientX - drag.x0) < DRAG_PX) return;
+            drag.active = true;
+            // Only now, so a plain click or double-click still reaches the object.
+            svg!.setPointerCapture(event.pointerId);
+        }
+        const raw = zAt(event.clientX) - drag.z0;
+        const chosen = raw >= 0 ? drag.forward : drag.backward;
+        drag.moving = chosen.moving;
+        drag.blocked = chosen.locked;
+        if (chosen.locked) {
+            drag.offset = 0;
+            return;
+        }
+        const pxPerUnit = plotWidth / drag.frozenView.span;
+        let offset = raw;
+        let best = event.shiftKey ? 0 : SNAP_PX / pxPerUnit;
+        let snapped = false;
+        for (const end of chosen.moving) {
+            for (const target of chosen.targets) {
+                const distance = Math.abs(end.z + raw - target);
+                if (distance < best) {
+                    best = distance;
+                    offset = target - end.z;
+                    snapped = true;
+                }
+            }
+        }
+        if (!snapped && !event.shiftKey) {
+            const first = chosen.moving[0].z;
+            offset = Math.round((first + raw) / step) * step - first;
+        }
+        drag.offset = Math.min(chosen.limits.max, Math.max(chosen.limits.min, offset));
+    }
+
+    async function end(event: PointerEvent) {
+        const finished = drag;
+        drag = null;
+        if (!finished) return;
+        if (svg?.hasPointerCapture(event.pointerId)) svg.releasePointerCapture(event.pointerId);
+        if (!finished.active) return;
+        swallowClick = true;
+        setTimeout(() => (swallowClick = false));
+        if (finished.blocked) error = finished.blocked;
+        if (finished.offset === 0) return;
+        error = null;
+        // Each object gets both its bounds in one edit, so it never turns
+        // inside out halfway.
+        const shapes = shiftedShapes(details, finished.moving, finished.offset, step);
+        try {
+            for (const [id, shape] of shapes) {
+                await api.updateObject(store.id, id, { shape: { type: 'interval', ...shape } });
+            }
+        } catch (failure) {
+            error = errorMessage(failure);
+        }
+    }
+
+    function cancel() {
+        drag = null;
+    }
+
+    function onKey(event: KeyboardEvent) {
+        if (event.key === 'Escape' && rangeOpen) rangeOpen = false;
+        if (event.key === 'Escape' && drag) {
+            cancel();
+            swallowClick = true;
+            setTimeout(() => (swallowClick = false));
+        }
+    }
+
+    function pressObject(event: PointerEvent, id: number) {
+        const own = ends.filter((end) => end.id === id);
+        const start = own.find((end) => end.side === 'start')!;
+        const finish = own.find((end) => end.side === 'end')!;
+        const before = endsAt(start.z).filter((end) => end.id !== id && end.side === 'end');
+        const after = endsAt(finish.z).filter((end) => end.id !== id && end.side === 'start');
+        if (event.ctrlKey || event.metaKey) begin(event, [...before, ...own, ...after]);
+        else begin(event, [...own, ...after], [...before, ...own]);
+    }
+
+    const selectedObject = $derived(
+        selected == null ? null : (details.objects.find((entry) => entry.id === selected) ?? null)
+    );
+
+    async function act(action: () => Promise<void>) {
+        error = null;
+        try {
+            await action();
+        } catch (failure) {
+            error = errorMessage(failure);
+        }
+    }
+
+    const addObject = () =>
+        act(async () => {
+            await select(store.id, 'objects', await appendObject(store.id, details));
+        });
+
+    const removeObject = (id: number) =>
+        act(async () => {
+            const target = details.objects.find((entry) => entry.id === id);
+            if (target && (await confirmDeleteObject(store.id, target))) {
+                await select(store.id, 'objects', null);
+            }
+        });
+
+    function split(event: MouseEvent, id: number) {
+        const span = saved.find((entry) => entry.id === id);
+        const target = details.objects.find((entry) => entry.id === id);
+        if (!span || !target || !view) return;
+        const raw = zAt(event.clientX);
+        const z = event.shiftKey ? raw : Math.round(raw / step) * step;
+        if (!(z > span.start && z < span.end)) return;
+        void act(async () => {
+            const created = await splitObject(store.id, details, target, formatAt(z, step));
+            await select(store.id, 'objects', created);
+        });
+    }
+
+    const edges = $derived.by(() => {
+        const seen: number[] = [];
+        const eps = (view?.span ?? 1) * 1e-9;
+        for (const end of ends) {
+            if (!seen.some((z) => Math.abs(z - end.z) <= eps)) seen.push(end.z);
+        }
+        return seen.map((z) => {
+            const moving = endsAt(z);
+            return { z, moving, locked: lockReason(moving) };
+        });
+    });
+    const x = (z: number) =>
+        view
+            ? margin.left + ((z - view.start) / view.span) * (width - margin.left - margin.right)
+            : 0;
+
+    const axis = $derived(
+        view ? ticks(view.start, view.end, Math.max(2, Math.floor(width / 110))) : []
+    );
+
+    const objects = $derived(
+        spans.map((span) => {
+            const object = details.objects.find((entry) => entry.id === span.id)!;
+            const material = details.materials.find((entry) => entry.id === object.material);
+            return { ...span, name: object.name, material };
+        })
+    );
+
+    const marks: Record<Boundary, { label: string; style: string }> = {
+        open: { label: 'open', style: 'stroke-muted [stroke-dasharray:3_3]' },
+        electric: { label: 'PEC', style: 'stroke-fg [stroke-width:3]' },
+        magnetic: { label: 'PMC', style: 'stroke-accent [stroke-width:3]' },
+        periodic: { label: 'periodic', style: 'stroke-ok [stroke-dasharray:6_2]' }
+    };
+
+    /** Excitations at their faces, stacked when several share one. */
+    const sources = $derived.by(() => {
+        if (!extent) return [];
+        const counts = { z_min: 0, z_max: 0 };
+        return details.excitations.map((excitation) => {
+            const kind = excitation.kind;
+            const face =
+                kind.type === 'port' ? kind.face : kind.direction === 'plus_z' ? 'z_min' : 'z_max';
+            const slot = counts[face]++;
+            return {
+                id: excitation.id,
+                name: excitation.name,
+                port: kind.type === 'port',
+                face,
+                z: face === 'z_min' ? extent.start : extent.end,
+                // Arrows point into the domain.
+                inward: face === 'z_min' ? 1 : -1,
+                slot
+            };
+        });
+    });
+
+    const probes = $derived(
+        details.outputs.flatMap((output) => {
+            if (output.kind.type !== 'field_probe' || output.kind.position.value.kind !== 'value') {
+                return [];
+            }
+            const field = output.kind.field.toUpperCase() + output.kind.component;
+            return [
+                { id: output.id, name: output.name, z: output.kind.position.value.value, field }
+            ];
+        })
+    );
+
+    const faces = $derived(
+        extent
+            ? [
+                  { z: extent.start, boundary: details.domain.boundaries.z_min, anchor: 'start' },
+                  { z: extent.end, boundary: details.domain.boundaries.z_max, anchor: 'end' }
+              ]
+            : []
+    );
+</script>
+
+<svelte:window onkeydown={onKey} onpointerdown={closeRangeOutside} />
+
+<div
+    class="border-line bg-inset relative h-28 shrink-0 border-b select-none"
+    bind:clientWidth={width}>
+    {#if !view || !extent}
+        <div class="text-faint flex h-full items-center justify-center text-xs">
+            Add an object (+) to give the domain a size.
+        </div>
+    {:else}
+        <svg
+            bind:this={svg}
+            {width}
+            {height}
+            class={['block', drag?.active && 'cursor-grabbing']}
+            role="img"
+            aria-label="Geometry along z"
+            onpointermove={move}
+            onpointerup={end}
+            onpointercancel={cancel}>
+            <defs>
+                <pattern
+                    id="padding-hatch"
+                    width="6"
+                    height="6"
+                    patternUnits="userSpaceOnUse"
+                    patternTransform="rotate(45)">
+                    <line x1="0" y1="0" x2="0" y2="6" class="stroke-line-strong" stroke-width="1" />
+                </pattern>
+            </defs>
+
+            <clipPath id="geometry-plot">
+                <rect x={margin.left - 2} y="0" width={plotWidth + 4} {height} />
+            </clipPath>
+
+            <g clip-path="url(#geometry-plot)">
+                <!-- The background fills the domain; padding is hatched. -->
+                <rect
+                    role="button"
+                    tabindex="-1"
+                    aria-label="Domain"
+                    class="cursor-pointer"
+                    x={x(extent.start)}
+                    y={band.top}
+                    width={x(extent.end) - x(extent.start)}
+                    height={band.bottom - band.top}
+                    fill={cssColor(background?.color, 0.25)}
+                    onclick={() => select(store.id, 'domain', null)}
+                    onkeydown={() => {}} />
+                {#each [[extent.start, extent.box.start], [extent.box.end, extent.end]] as [from, to], index (index)}
+                    {#if to > from}
+                        <rect
+                            x={x(from)}
+                            y={band.top}
+                            width={x(to) - x(from)}
+                            height={band.bottom - band.top}
+                            fill="url(#padding-hatch)"
+                            pointer-events="none" />
+                    {/if}
+                {/each}
+
+                {#each objects as object (object.id)}
+                    {@const left = x(object.start)}
+                    {@const w = Math.max(1, x(object.end) - left)}
+                    <g
+                        role="button"
+                        tabindex="-1"
+                        aria-label="Object {object.name}"
+                        class={['outline-none', !drag?.active && 'cursor-grab']}
+                        onpointerdown={(event) => pressObject(event, object.id)}
+                        onclick={() => {
+                            if (!swallowClick) select(store.id, 'objects', object.id);
+                        }}
+                        ondblclick={(event) => split(event, object.id)}
+                        onkeydown={(event) => {
+                            if (event.key === 'Delete' || event.key === 'Backspace') {
+                                event.preventDefault();
+                                removeObject(object.id);
+                            }
+                        }}>
+                        <title>
+                            {object.name} · {object.material?.name ?? '?'} · {formatNumber(
+                                object.start
+                            )} … {formatNumber(object.end)}
+                            {unit}
+                            &#10;{objectHint}
+                        </title>
+                        <rect
+                            x={left}
+                            y={band.top + 4}
+                            width={w}
+                            height={band.bottom - band.top - 8}
+                            rx="2"
+                            fill={cssColor(object.material?.color, 0.8)}
+                            class={object.id === selected ? 'stroke-accent' : 'stroke-line-strong'}
+                            stroke-width={object.id === selected ? 2.5 : 1} />
+                        {#if w > object.name.length * 6.5 + 8}
+                            <text
+                                x={left + w / 2}
+                                y={(band.top + band.bottom) / 2 + 4}
+                                text-anchor="middle"
+                                class="fill-fg pointer-events-none text-[11px]">
+                                {object.name}
+                            </text>
+                        {/if}
+                    </g>
+                {/each}
+
+                {#each edges as edge (edge.z)}
+                    {@const ex = x(edge.z)}
+                    <rect
+                        role="separator"
+                        aria-orientation="vertical"
+                        aria-label="Edge at {formatNumber(edge.z)} {unit}"
+                        x={ex - 4}
+                        y={band.top + 4}
+                        width="8"
+                        height={band.bottom - band.top - 8}
+                        fill="transparent"
+                        class={[
+                            'peer',
+                            drag?.active
+                                ? ''
+                                : edge.locked
+                                  ? 'cursor-not-allowed'
+                                  : 'cursor-ew-resize'
+                        ]}
+                        onpointerdown={(event) => begin(event, edge.moving)}>
+                        <title>
+                            {edge.locked ??
+                                `${formatNumber(edge.z)} ${unit} · drag to move (Shift: no snapping)`}
+                        </title>
+                    </rect>
+                {/each}
+
+                {#if drag?.active}
+                    {#each [...new Set(drag.moving.map((end) => end.z + drag!.offset))] as z (z)}
+                        <line
+                            x1={x(z)}
+                            x2={x(z)}
+                            y1={band.top}
+                            y2={band.bottom}
+                            class="stroke-accent pointer-events-none"
+                            stroke-width="2" />
+                        <text
+                            x={x(z)}
+                            y={band.top - 4}
+                            text-anchor="middle"
+                            class="fill-accent pointer-events-none text-[10px] font-medium tabular-nums">
+                            {formatAt(z, step)}
+                            {unit}
+                        </text>
+                    {/each}
+                {/if}
+
+                {#each probes as probe (probe.id)}
+                    {@const px = x(probe.z)}
+                    <g
+                        role="button"
+                        tabindex="-1"
+                        aria-label="Probe {probe.name}"
+                        class="cursor-pointer"
+                        onclick={() => select(store.id, 'outputs', probe.id)}
+                        onkeydown={() => {}}>
+                        <title>
+                            {probe.name} · {probe.field} at z = {formatNumber(probe.z)}
+                            {unit}
+                        </title>
+                        <line
+                            x1={px}
+                            x2={px}
+                            y1={band.top}
+                            y2={band.bottom}
+                            class={probe.id === selectedOutput ? 'stroke-accent' : 'stroke-fg'}
+                            stroke-width={probe.id === selectedOutput ? 2 : 1}
+                            stroke-dasharray="2 2" />
+                        <circle
+                            cx={px}
+                            cy={band.top}
+                            r={probe.id === selectedOutput ? 4.5 : 3.5}
+                            class={probe.id === selectedOutput ? 'fill-accent' : 'fill-fg'} />
+                        <!-- A wider target than the thin line. -->
+                        <rect
+                            x={px - 5}
+                            y={band.top}
+                            width="10"
+                            height={band.bottom - band.top}
+                            fill="transparent" />
+                    </g>
+                {/each}
+
+                {#each sources as source (source.id)}
+                    {@const sx = x(source.z) + source.inward * 4}
+                    {@const sy = band.top + 14 + source.slot * 16}
+                    {@const chosen = source.id === selectedExcitation}
+                    <g
+                        role="button"
+                        tabindex="-1"
+                        aria-label="{source.port ? 'Port' : 'Plane wave'} {source.name}"
+                        class="cursor-pointer"
+                        onclick={() => select(store.id, 'excitations', source.id)}
+                        onkeydown={() => {}}>
+                        <title>{source.port ? 'Port' : 'Plane wave'} {source.name}</title>
+                        <path
+                            d="M {sx} {sy - 6} L {sx + source.inward * 10} {sy} L {sx} {sy + 6} Z"
+                            class={[
+                                source.port ? 'fill-warn' : 'fill-ok',
+                                chosen ? 'stroke-accent' : 'stroke-canvas'
+                            ]}
+                            stroke-width={chosen ? 2 : 1} />
+                        <text
+                            x={sx + source.inward * 13}
+                            y={sy + 4}
+                            text-anchor={source.inward > 0 ? 'start' : 'end'}
+                            class="fill-fg text-[10px] font-medium">
+                            {source.name}
+                        </text>
+                    </g>
+                {/each}
+
+                {#each faces as face (face.anchor)}
+                    {@const mark = marks[face.boundary]}
+                    <line
+                        x1={x(face.z)}
+                        x2={x(face.z)}
+                        y1={band.top - 6}
+                        y2={band.bottom + 6}
+                        class={mark.style}
+                        stroke-width="1.5" />
+                    <text
+                        x={x(face.z) + (face.anchor === 'start' ? 3 : -3)}
+                        y={band.top - 6}
+                        text-anchor={face.anchor}
+                        class="fill-muted text-[10px]">
+                        {mark.label}
+                    </text>
+                {/each}
+            </g>
+
+            <line
+                x1={margin.left}
+                x2={width - margin.right}
+                y1={band.bottom + 10}
+                y2={band.bottom + 10}
+                class="stroke-line-strong" />
+            {#each axis as tick, index (tick)}
+                <line
+                    x1={x(tick)}
+                    x2={x(tick)}
+                    y1={band.bottom + 10}
+                    y2={band.bottom + 14}
+                    class="stroke-line-strong" />
+                <text
+                    x={x(tick)}
+                    y={band.bottom + 26}
+                    text-anchor="middle"
+                    class="fill-muted text-[10px] tabular-nums">
+                    {formatNumber(tick)}{index === axis.length - 1 ? ` ${unit}` : ''}
+                </text>
+            {/each}
+        </svg>
+    {/if}
+
+    <div class="absolute top-1 right-1.5 flex flex-col gap-1" bind:this={rangePanel}>
+        <button
+            type="button"
+            class={['btn btn-ghost btn-sm size-6 px-0', (rangeOpen || fixedRange) && 'text-accent']}
+            title={fixedRange
+                ? `Showing ${formatNumber(fixedRange.start)} … ${formatNumber(fixedRange.end)} ${unit}`
+                : 'Showing the whole domain'}
+            aria-label="Range shown"
+            aria-expanded={rangeOpen}
+            onclick={() => (rangeOpen = !rangeOpen)}>
+            <Icon icon={ruler} class="size-3.5" />
+        </button>
+        {#if rangeOpen}
+            <div
+                class="bg-panel border-line absolute top-0 right-8 z-20 flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs whitespace-nowrap shadow-lg"
+                role="group"
+                aria-label="Range shown">
+                <label class="flex items-center gap-1.5">
+                    <input
+                        type="checkbox"
+                        class="accent-(--c-accent)"
+                        checked={!fixedRange}
+                        onchange={(event) => setAuto(event.currentTarget.checked)} />
+                    Fit the domain
+                </label>
+                <span class="bg-line mx-0.5 h-4 w-px"></span>
+                <label class="flex items-center gap-1">
+                    <span class="text-muted">From</span>
+                    <input
+                        class="control h-7 w-20 tabular-nums"
+                        type="number"
+                        disabled={!fixedRange}
+                        value={formatNumber(liveView?.start ?? 0)}
+                        onchange={(event) => setBound('start', event.currentTarget.value)} />
+                </label>
+                <label class="flex items-center gap-1">
+                    <span class="text-muted">to</span>
+                    <input
+                        class="control h-7 w-20 tabular-nums"
+                        type="number"
+                        disabled={!fixedRange}
+                        value={formatNumber(liveView?.end ?? 0)}
+                        onchange={(event) => setBound('end', event.currentTarget.value)} />
+                </label>
+                <span class="text-muted">{unit}</span>
+            </div>
+        {/if}
+        <button
+            type="button"
+            class="btn btn-ghost btn-sm size-6 px-0"
+            title="Add an object after the last one"
+            aria-label="Add an object"
+            onclick={addObject}>
+            <Icon icon={plus} class="size-3.5" />
+        </button>
+        {#if selectedObject}
+            <button
+                type="button"
+                class="btn btn-ghost btn-sm text-danger size-6 px-0"
+                title="Delete ‘{selectedObject.name}’"
+                aria-label="Delete ‘{selectedObject.name}’"
+                onclick={() => removeObject(selectedObject.id)}>
+                <Icon icon={trash} class="size-3.5" />
+            </button>
+        {/if}
+    </div>
+
+    {#if error}
+        <button
+            type="button"
+            class="bg-panel border-line text-danger absolute bottom-1 left-1/2 -translate-x-1/2 rounded-md border px-2 py-0.5 text-xs shadow"
+            title="Dismiss"
+            onclick={() => (error = null)}>
+            {error}
+        </button>
+    {/if}
+</div>

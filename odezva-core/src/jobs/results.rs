@@ -1,0 +1,400 @@
+//! Results: what each output asked for, in SI units, whatever solver
+//! produced it.
+//!
+//! Result types are generic over the array type `A`: [`Array`] holds the
+//! data, [`ArrayRef`] names a stored dataset (see [`crate::jobs::store`]).
+
+use crate::data::{excitation::ExcitationId, output::OutputId};
+use serde::{Deserialize, Serialize};
+
+/// A complex number; arrays of them are stored as `complex128`.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct Complex {
+    pub re: f64,
+    pub im: f64,
+}
+
+impl Complex {
+    pub const ZERO: Complex = Complex { re: 0.0, im: 0.0 };
+
+    pub const fn new(re: f64, im: f64) -> Self {
+        Self { re, im }
+    }
+
+    /// `e^{jφ}`.
+    pub fn cis(phase: f64) -> Self {
+        Self::new(phase.cos(), phase.sin())
+    }
+
+    pub fn conj(self) -> Self {
+        Self::new(self.re, -self.im)
+    }
+
+    pub fn abs(self) -> f64 {
+        self.re.hypot(self.im)
+    }
+
+    pub fn arg(self) -> f64 {
+        self.im.atan2(self.re)
+    }
+
+    /// `e^z`.
+    pub fn exp(self) -> Self {
+        Self::cis(self.im) * self.re.exp()
+    }
+}
+
+impl std::ops::Add for Complex {
+    type Output = Complex;
+
+    fn add(self, other: Complex) -> Complex {
+        Complex::new(self.re + other.re, self.im + other.im)
+    }
+}
+
+impl std::ops::AddAssign for Complex {
+    fn add_assign(&mut self, other: Complex) {
+        *self = *self + other;
+    }
+}
+
+impl std::ops::Sub for Complex {
+    type Output = Complex;
+
+    fn sub(self, other: Complex) -> Complex {
+        Complex::new(self.re - other.re, self.im - other.im)
+    }
+}
+
+impl std::ops::Mul for Complex {
+    type Output = Complex;
+
+    fn mul(self, other: Complex) -> Complex {
+        Complex::new(
+            self.re * other.re - self.im * other.im,
+            self.re * other.im + self.im * other.re,
+        )
+    }
+}
+
+impl std::ops::Mul<f64> for Complex {
+    type Output = Complex;
+
+    fn mul(self, factor: f64) -> Complex {
+        Complex::new(self.re * factor, self.im * factor)
+    }
+}
+
+impl std::ops::Div for Complex {
+    type Output = Complex;
+
+    fn div(self, other: Complex) -> Complex {
+        let norm = other.re * other.re + other.im * other.im;
+        Complex::new(
+            (self.re * other.re + self.im * other.im) / norm,
+            (self.im * other.re - self.re * other.im) / norm,
+        )
+    }
+}
+
+/// The values of an array, in row-major order.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "dtype", content = "values", rename_all = "snake_case")]
+pub enum ArrayData {
+    Real(Vec<f64>),
+    Complex(Vec<Complex>),
+}
+
+impl ArrayData {
+    pub fn len(&self) -> usize {
+        match self {
+            ArrayData::Real(values) => values.len(),
+            ArrayData::Complex(values) => values.len(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn dtype(&self) -> Dtype {
+        match self {
+            ArrayData::Real(_) => Dtype::Real,
+            ArrayData::Complex(_) => Dtype::Complex,
+        }
+    }
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Dtype {
+    /// `float64`.
+    Real,
+    /// `complex128`.
+    Complex,
+}
+
+/// An n-dimensional array with its SI unit.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Array {
+    pub shape: Vec<usize>,
+    /// The SI unit: "s", "m", "Hz", "V/m", … or "" for numbers.
+    pub unit: String,
+    #[serde(flatten)]
+    pub data: ArrayData,
+}
+
+impl Array {
+    /// # Panics
+    ///
+    /// When `shape` does not match the number of values.
+    pub fn new(shape: Vec<usize>, unit: &str, data: ArrayData) -> Self {
+        assert_eq!(
+            shape.iter().product::<usize>(),
+            data.len(),
+            "array shape does not match its data"
+        );
+        Self {
+            shape,
+            unit: unit.to_owned(),
+            data,
+        }
+    }
+
+    /// A one-dimensional real array.
+    pub fn real(unit: &str, values: Vec<f64>) -> Self {
+        Self::new(vec![values.len()], unit, ArrayData::Real(values))
+    }
+
+    /// A one-dimensional complex array.
+    pub fn complex(unit: &str, values: Vec<Complex>) -> Self {
+        Self::new(vec![values.len()], unit, ArrayData::Complex(values))
+    }
+}
+
+/// A stored array: its shape, unit and type, and the dataset to fetch it by.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArrayRef {
+    /// Unique within its output; the file is `<dataset>.npy`.
+    pub dataset: String,
+    pub shape: Vec<usize>,
+    pub unit: String,
+    pub dtype: Dtype,
+}
+
+/// A real signal sampled evenly in time.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TimeSignal<A> {
+    /// The time of the first sample, s.
+    pub start: f64,
+    /// The time between samples, s.
+    pub step: f64,
+    /// `[samples]`, real.
+    pub values: A,
+    /// The spectrum, divided by the excitation signal's: the steady-state
+    /// phasor for the signal replaced by `cos(2πft)`, amplitude kept. Time-
+    /// domain solvers give it over the setup's frequency points; datasets
+    /// `frequencies` and `spectrum`.
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub spectrum: Option<Spectrum<A>>,
+}
+
+/// `None`, without the `Default` bound `#[serde(default)]` puts on `A`.
+fn none<T>() -> Option<T> {
+    None
+}
+
+/// Complex values at frequencies.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Spectrum<A> {
+    /// `[frequencies]`, Hz.
+    pub frequencies: A,
+    /// `[frequencies]`, complex.
+    pub values: A,
+}
+
+/// The phasor of a field along the domain at one frequency.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FieldSnapshot<A> {
+    /// Hz.
+    pub frequency: f64,
+    /// `[points]`, m: the solver's sample points.
+    pub positions: A,
+    /// `[points]`, complex.
+    pub x: A,
+    /// `[points]`, complex.
+    pub y: A,
+    /// `[points]`, complex. In 1D only the power flow has one.
+    pub z: A,
+}
+
+/// A field along the domain at sampled times.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FieldSeries<A> {
+    /// `[times]`, s.
+    pub times: A,
+    /// `[points]`, m.
+    pub positions: A,
+    /// `[times, points]`, real.
+    pub x: A,
+    /// `[times, points]`, real.
+    pub y: A,
+    /// `[times, points]`, real.
+    pub z: A,
+}
+
+/// The S-matrix over the project frequency range.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SMatrix<A> {
+    /// The ports, in matrix order.
+    pub ports: Vec<ExcitationId>,
+    /// Ω, one per port.
+    pub reference_impedances: Vec<f64>,
+    /// `[frequencies]`, Hz.
+    pub frequencies: A,
+    /// `[frequencies, ports, ports]`, complex: `values[f][i][j]` is S_ij,
+    /// port `j` excited.
+    pub values: A,
+}
+
+/// The data of one output.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum OutputData<A> {
+    TimeSignal(TimeSignal<A>),
+    Spectrum(Spectrum<A>),
+    FieldSnapshot(FieldSnapshot<A>),
+    FieldSeries(FieldSeries<A>),
+    SMatrix(SMatrix<A>),
+}
+
+impl<A> OutputData<A> {
+    /// Every array with its name, in a fixed order.
+    pub fn arrays(&self) -> Vec<(&'static str, &A)> {
+        match self {
+            OutputData::TimeSignal(data) => {
+                let mut arrays = vec![("values", &data.values)];
+                if let Some(spectrum) = &data.spectrum {
+                    arrays.push(("frequencies", &spectrum.frequencies));
+                    arrays.push(("spectrum", &spectrum.values));
+                }
+                arrays
+            }
+            OutputData::Spectrum(data) => {
+                vec![("frequencies", &data.frequencies), ("values", &data.values)]
+            }
+            OutputData::FieldSnapshot(data) => vec![
+                ("positions", &data.positions),
+                ("x", &data.x),
+                ("y", &data.y),
+                ("z", &data.z),
+            ],
+            OutputData::FieldSeries(data) => vec![
+                ("times", &data.times),
+                ("positions", &data.positions),
+                ("x", &data.x),
+                ("y", &data.y),
+                ("z", &data.z),
+            ],
+            OutputData::SMatrix(data) => {
+                vec![("frequencies", &data.frequencies), ("values", &data.values)]
+            }
+        }
+    }
+
+    /// The same data with each array replaced by `f(name, array)`, in the
+    /// order of [`OutputData::arrays`].
+    pub fn map<B, E>(
+        self,
+        mut f: impl FnMut(&'static str, A) -> Result<B, E>,
+    ) -> Result<OutputData<B>, E> {
+        Ok(match self {
+            OutputData::TimeSignal(data) => OutputData::TimeSignal(TimeSignal {
+                start: data.start,
+                step: data.step,
+                values: f("values", data.values)?,
+                spectrum: match data.spectrum {
+                    Some(spectrum) => Some(Spectrum {
+                        frequencies: f("frequencies", spectrum.frequencies)?,
+                        values: f("spectrum", spectrum.values)?,
+                    }),
+                    None => None,
+                },
+            }),
+            OutputData::Spectrum(data) => OutputData::Spectrum(Spectrum {
+                frequencies: f("frequencies", data.frequencies)?,
+                values: f("values", data.values)?,
+            }),
+            OutputData::FieldSnapshot(data) => OutputData::FieldSnapshot(FieldSnapshot {
+                frequency: data.frequency,
+                positions: f("positions", data.positions)?,
+                x: f("x", data.x)?,
+                y: f("y", data.y)?,
+                z: f("z", data.z)?,
+            }),
+            OutputData::FieldSeries(data) => OutputData::FieldSeries(FieldSeries {
+                times: f("times", data.times)?,
+                positions: f("positions", data.positions)?,
+                x: f("x", data.x)?,
+                y: f("y", data.y)?,
+                z: f("z", data.z)?,
+            }),
+            OutputData::SMatrix(data) => OutputData::SMatrix(SMatrix {
+                ports: data.ports,
+                reference_impedances: data.reference_impedances,
+                frequencies: f("frequencies", data.frequencies)?,
+                values: f("values", data.values)?,
+            }),
+        })
+    }
+}
+
+/// One output's data. Probes and monitors have one result per excitation;
+/// S-parameters have one for the whole run.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OutputResult<A> {
+    pub output: OutputId,
+    pub name: String,
+    /// The excitation solved alone, or `None` for results of the whole run.
+    pub excitation: Option<ExcitationId>,
+    pub data: OutputData<A>,
+}
+
+impl<A> OutputResult<A> {
+    /// The dataset name of one of this result's arrays, unique within the
+    /// output: `values`, or `e0.values` for excitation 0.
+    pub fn dataset(&self, array: &str) -> String {
+        match self.excitation {
+            Some(excitation) => format!("e{excitation}.{array}"),
+            None => array.to_owned(),
+        }
+    }
+}
+
+/// A job's results. `Results<Array>` holds the data; `Results<ArrayRef>` is
+/// the stored index clients read first.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Results<A> {
+    pub outputs: Vec<OutputResult<A>>,
+}
+
+impl<A> Default for Results<A> {
+    fn default() -> Self {
+        Self {
+            outputs: Vec::new(),
+        }
+    }
+}

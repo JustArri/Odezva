@@ -1,0 +1,158 @@
+import type { ExpressionValue, ParameterInfo } from '$lib/generated/models';
+import { formatNumber } from '$lib/units';
+
+export type CompletionKind = 'parameter' | 'function' | 'constant' | 'variable';
+
+export type Completion = {
+    label: string;
+    kind: CompletionKind;
+    /** What is inserted; functions add `(`. */
+    insert: string;
+    detail: string;
+};
+
+/** Built-in constants, in SI units (expressions/ast.rs). */
+const constants: [string, string][] = [
+    ['PI', 'π'],
+    ['TAU', '2π'],
+    ['E', "Euler's number"],
+    ['C_0', 'speed of light, m/s'],
+    ['EPSILON_0', 'vacuum permittivity, F/m'],
+    ['MU_0', 'vacuum permeability, H/m'],
+    ['Z_0', 'vacuum impedance, Ω']
+];
+
+const oneArgument = [
+    'abs',
+    'sqrt',
+    'cbrt',
+    'exp',
+    'exp2',
+    'ln',
+    'log2',
+    'log10',
+    'sin',
+    'cos',
+    'tan',
+    'asin',
+    'acos',
+    'atan',
+    'sinh',
+    'cosh',
+    'tanh',
+    'asinh',
+    'acosh',
+    'atanh',
+    'floor',
+    'ceil',
+    'round',
+    'trunc',
+    'fract',
+    'signum'
+];
+const twoArguments = ['atan2', 'hypot', 'min', 'max', 'pow', 'log'];
+
+/** Variables, in the project's units where a field allows them. */
+const variables: [string, string][] = [
+    ['$t', 'time'],
+    ['$x', 'position x'],
+    ['$y', 'position y'],
+    ['$z', 'position z']
+];
+
+const builtins: Completion[] = [
+    ...constants.map(
+        ([label, detail]): Completion => ({
+            label,
+            kind: 'constant',
+            insert: label,
+            detail
+        })
+    ),
+    ...oneArgument.map(
+        (label): Completion => ({
+            label,
+            kind: 'function',
+            insert: `${label}(`,
+            detail: `${label}(x)`
+        })
+    ),
+    ...twoArguments.map(
+        (label): Completion => ({
+            label,
+            kind: 'function',
+            insert: `${label}(`,
+            detail: label === 'log' ? 'log(x, base)' : `${label}(a, b)`
+        })
+    )
+];
+
+/** A short text for a value: `1.5`, `varies with $t`, or the error. */
+export function describeValue(value: ExpressionValue, unit = ''): string {
+    switch (value.kind) {
+        case 'value':
+            return `${formatNumber(value.value)}${unit ? ` ${unit}` : ''}`;
+        case 'varying':
+            return `varies with ${variableNames(value).join(', ')}`;
+        case 'unevaluated':
+            return 'not evaluated';
+        case 'error':
+            return value.message;
+    }
+}
+
+export function variableNames(value: Extract<ExpressionValue, { kind: 'varying' }>): string[] {
+    const { time, x, y, z } = value.variables;
+    return [time && '$t', x && '$x', y && '$y', z && '$z'].filter(Boolean) as string[];
+}
+
+/**
+ * Completions for the word that ends at `cursor`: the range it covers and
+ * the candidates, best first. Nothing when the cursor is not in a word.
+ */
+export function complete(
+    text: string,
+    cursor: number,
+    parameters: ParameterInfo[],
+    exclude?: string
+): { from: number; to: number; items: Completion[] } | null {
+    const before = text.slice(0, cursor);
+    const match = /\$?[A-Za-z][A-Za-z0-9_]*$|\$$/.exec(before);
+    if (!match) return null;
+    // A word glued to a number (`2e5`) is not an identifier.
+    const previous = before[match.index - 1];
+    if (previous && /[0-9.]/.test(previous)) return null;
+    let to = cursor;
+    while (to < text.length && /[A-Za-z0-9_]/.test(text[to])) to += 1;
+    const word = match[0];
+    const lower = word.toLowerCase();
+
+    const candidates: Completion[] = word.startsWith('$')
+        ? variables.map(([label, detail]) => ({ label, kind: 'variable', insert: label, detail }))
+        : [
+              ...parameters
+                  .filter((parameter) => parameter.name !== exclude)
+                  .map(
+                      (parameter): Completion => ({
+                          label: parameter.name,
+                          kind: 'parameter',
+                          insert: parameter.name,
+                          detail: describeValue(parameter.value)
+                      })
+                  ),
+              ...builtins
+          ];
+    const rank = (item: Completion) => {
+        const label = item.label.toLowerCase();
+        if (label.startsWith(lower)) return 0;
+        if (label.includes(lower)) return 1;
+        return -1;
+    };
+    const items = candidates
+        .map((item) => ({ item, rank: rank(item) }))
+        .filter(({ rank, item }) => rank >= 0 && item.label !== word)
+        .sort((a, b) => a.rank - b.rank)
+        .map(({ item }) => item)
+        .slice(0, 12);
+    return items.length ? { from: match.index, to, items } : null;
+}

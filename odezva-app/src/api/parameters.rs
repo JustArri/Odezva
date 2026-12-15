@@ -1,0 +1,205 @@
+use super::{ApiResult, ProjectPath, get_project, project_error};
+use crate::{app_state::AppState, events::ProjectChangeKind};
+use axum::{
+    Json,
+    extract::{Path, State},
+    http::StatusCode,
+};
+use odezva_core::{
+    data::project::{ParameterChanges, ParameterInfo, ParameterUpdate, ProjectId},
+    expressions::ParameterId,
+};
+use serde::{Deserialize, Serialize};
+use utoipa::{IntoParams, ToSchema};
+use utoipa_axum::{router::OpenApiRouter, routes};
+
+pub fn router() -> OpenApiRouter<AppState> {
+    OpenApiRouter::new()
+        .routes(routes!(list_parameters, create_parameter))
+        .routes(routes!(parameter, update_parameter, delete_parameter))
+}
+
+#[derive(Deserialize, IntoParams)]
+struct ParameterPath {
+    project_id: ProjectId,
+    parameter_id: ParameterId,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+struct CreateParameter {
+    name: String,
+    #[serde(default)]
+    description: String,
+    expression: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+struct ParameterCreated {
+    parameter: ParameterInfo,
+    /// Every parameter the creation affected, including the new one.
+    changes: ParameterChanges,
+}
+
+//--------------------------------------------------------------------------------------------------
+
+#[utoipa::path(
+    get,
+    path = "/{project_id}/parameters",
+    params(ProjectPath),
+    responses(
+        (status = OK, body = Vec<ParameterInfo>, description = "Parameters in id order"),
+        (status = NOT_FOUND, body = String, description = "Project is not open"),
+    ),
+)]
+async fn list_parameters(
+    State(state): State<AppState>,
+    Path(ProjectPath { project_id }): Path<ProjectPath>,
+) -> ApiResult<Json<Vec<ParameterInfo>>> {
+    let project = get_project(&state, project_id).await?;
+    Ok(Json(project.read().await.parameters()))
+}
+
+//--------------------------------------------------------------------------------------------------
+
+#[utoipa::path(
+    post,
+    path = "/{project_id}/parameters",
+    params(ProjectPath),
+    request_body = CreateParameter,
+    description = "Creates a parameter. An invalid expression is accepted and reported in the parameter's value, so it can be fixed later.",
+    responses(
+        (status = CREATED, body = ParameterCreated, description = "Parameter created"),
+        (status = BAD_REQUEST, body = String, description = "Invalid, reserved or duplicate name"),
+        (status = NOT_FOUND, body = String, description = "Project is not open"),
+    ),
+)]
+async fn create_parameter(
+    State(state): State<AppState>,
+    Path(ProjectPath { project_id }): Path<ProjectPath>,
+    Json(request): Json<CreateParameter>,
+) -> ApiResult<(StatusCode, Json<ParameterCreated>)> {
+    let project = get_project(&state, project_id).await?;
+    let mut project = project.write().await;
+    let (id, changes) = project
+        .create_parameter(request.name, request.description, request.expression)
+        .map_err(project_error)?;
+    let parameter = project
+        .parameter_info(id)
+        .expect("created parameter exists");
+
+    state.publish(
+        project_id,
+        &project,
+        ProjectChangeKind::Parameters {
+            changes: changes.clone(),
+        },
+    );
+    Ok((
+        StatusCode::CREATED,
+        Json(ParameterCreated { parameter, changes }),
+    ))
+}
+
+//--------------------------------------------------------------------------------------------------
+
+#[utoipa::path(
+    get,
+    path = "/{project_id}/parameters/{parameter_id}",
+    params(ParameterPath),
+    responses(
+        (status = OK, body = ParameterInfo, description = "The parameter"),
+        (status = NOT_FOUND, body = String, description = "Project is not open or parameter not found"),
+    ),
+)]
+async fn parameter(
+    State(state): State<AppState>,
+    Path(ParameterPath {
+        project_id,
+        parameter_id,
+    }): Path<ParameterPath>,
+) -> ApiResult<Json<ParameterInfo>> {
+    let project = get_project(&state, project_id).await?;
+    let info = project.read().await.parameter_info(parameter_id);
+    info.map(Json).ok_or_else(|| {
+        (
+            StatusCode::NOT_FOUND,
+            format!("parameter {parameter_id} not found"),
+        )
+    })
+}
+
+//--------------------------------------------------------------------------------------------------
+
+#[utoipa::path(
+    patch,
+    path = "/{project_id}/parameters/{parameter_id}",
+    params(ParameterPath),
+    request_body = ParameterUpdate,
+    description = "Changes the given fields. The update is atomic: if a field is rejected, nothing changes. \
+        Renaming also rewrites references to the parameter in other expressions.",
+    responses(
+        (status = OK, body = ParameterChanges, description = "Every parameter the update affected"),
+        (status = BAD_REQUEST, body = String, description = "Invalid, reserved or duplicate name"),
+        (status = NOT_FOUND, body = String, description = "Project is not open or parameter not found"),
+    ),
+)]
+async fn update_parameter(
+    State(state): State<AppState>,
+    Path(ParameterPath {
+        project_id,
+        parameter_id,
+    }): Path<ParameterPath>,
+    Json(update): Json<ParameterUpdate>,
+) -> ApiResult<Json<ParameterChanges>> {
+    let project = get_project(&state, project_id).await?;
+    let mut project = project.write().await;
+    let changes = project
+        .update_parameter(parameter_id, update)
+        .map_err(project_error)?;
+
+    if !changes.updated.is_empty() {
+        state.publish(
+            project_id,
+            &project,
+            ProjectChangeKind::Parameters {
+                changes: changes.clone(),
+            },
+        );
+    }
+    Ok(Json(changes))
+}
+
+//--------------------------------------------------------------------------------------------------
+
+#[utoipa::path(
+    delete,
+    path = "/{project_id}/parameters/{parameter_id}",
+    params(ParameterPath),
+    description = "Deletes the parameter. Expressions that referenced it report it as unresolved.",
+    responses(
+        (status = OK, body = ParameterChanges, description = "The deleted parameter and the parameters that depended on it"),
+        (status = NOT_FOUND, body = String, description = "Project is not open or parameter not found"),
+    ),
+)]
+async fn delete_parameter(
+    State(state): State<AppState>,
+    Path(ParameterPath {
+        project_id,
+        parameter_id,
+    }): Path<ParameterPath>,
+) -> ApiResult<Json<ParameterChanges>> {
+    let project = get_project(&state, project_id).await?;
+    let mut project = project.write().await;
+    let changes = project
+        .delete_parameter(parameter_id)
+        .map_err(project_error)?;
+
+    state.publish(
+        project_id,
+        &project,
+        ProjectChangeKind::Parameters {
+            changes: changes.clone(),
+        },
+    );
+    Ok(Json(changes))
+}

@@ -1,0 +1,522 @@
+//! Materials: the project's material library.
+//!
+//! Material properties are expression fields. The bulk properties may use
+//! `$t`, `$x`, `$y` and `$z`, which is how time- and space-varying materials
+//! are defined; dispersion terms must be constant. Every project has two
+//! built-in materials, Vacuum and PEC, that can be renamed and recoloured but
+//! not deleted or otherwise changed.
+
+use crate::{
+    data::{
+        collection::{Collection, Entity, entity_id},
+        field::{
+            ExprField, ExprInfo, FieldSet, FieldSpec, Quantity, check_fields, create_fields,
+            delete_fields, field_ids, field_infos, replace_fields,
+        },
+        project::ProjectError,
+    },
+    expressions::{
+        ExpressionId,
+        engine::{ChangeSet, Engine, VariableDependencies},
+    },
+};
+use serde::{Deserialize, Serialize};
+
+entity_id!(MaterialId);
+
+/// Display colour, for clients only.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+pub struct MaterialColor {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+    #[serde(default = "opaque")]
+    pub a: u8,
+}
+
+fn opaque() -> u8 {
+    255
+}
+
+impl MaterialColor {
+    pub const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Self {
+        Self { r, g, b, a }
+    }
+
+    pub const fn rgb(r: u8, g: u8, b: u8) -> Self {
+        Self::rgba(r, g, b, 255)
+    }
+
+    /// A default colour for a new material, picked by its id.
+    fn for_new(id: usize) -> Self {
+        const PALETTE: [MaterialColor; 8] = [
+            MaterialColor::rgb(0x4e, 0x79, 0xa7),
+            MaterialColor::rgb(0xf2, 0x8e, 0x2b),
+            MaterialColor::rgb(0x59, 0xa1, 0x4f),
+            MaterialColor::rgb(0xe1, 0x57, 0x59),
+            MaterialColor::rgb(0x76, 0xb7, 0xb2),
+            MaterialColor::rgb(0xed, 0xc9, 0x48),
+            MaterialColor::rgb(0xb0, 0x7a, 0xa1),
+            MaterialColor::rgb(0x9c, 0x75, 0x5f),
+        ];
+        PALETTE[id % PALETTE.len()]
+    }
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BuiltinMaterial {
+    Vacuum,
+    Pec,
+}
+
+/// What a material is. `F` is the field type: sources in requests, fields in
+/// saved projects, values in the model.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum MaterialKind<F> {
+    /// Perfect electric conductor.
+    Pec,
+    /// Isotropic, linear material.
+    Normal(NormalMaterial<F>),
+}
+
+/// An isotropic, linear material. With dispersion terms, `epsilon_r` and
+/// `mu_r` are the values at infinite frequency.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NormalMaterial<F> {
+    /// Relative permittivity; may use `$t $x $y $z`.
+    pub epsilon_r: F,
+    /// Relative permeability; may use `$t $x $y $z`.
+    pub mu_r: F,
+    /// Electric conductivity in S/m; may use `$t $x $y $z`.
+    pub sigma: F,
+    /// Magnetic conductivity in Ω/m; may use `$t $x $y $z`.
+    pub sigma_m: F,
+    #[serde(default = "Vec::new")]
+    pub electric_dispersion: Vec<DispersionTerm<F>>,
+    #[serde(default = "Vec::new")]
+    pub magnetic_dispersion: Vec<DispersionTerm<F>>,
+}
+
+/// One term of a dispersive response. All fields must be constant.
+/// Frequencies are ordinary frequencies (Hz in SI), not angular ones.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum DispersionTerm<F> {
+    Debye {
+        /// Static minus infinite-frequency relative value.
+        delta: F,
+        relaxation_time: F,
+    },
+    Lorentz {
+        delta: F,
+        resonance_frequency: F,
+        damping: F,
+    },
+    Drude {
+        plasma_frequency: F,
+        collision_frequency: F,
+    },
+}
+
+const fn property(name: &'static str, quantity: Quantity) -> FieldSpec {
+    FieldSpec::varying(name, quantity, VariableDependencies::ALL)
+}
+
+pub static EPSILON_R: FieldSpec = property("epsilon_r", Quantity::Dimensionless).positive();
+pub static MU_R: FieldSpec = property("mu_r", Quantity::Dimensionless).positive();
+pub static SIGMA: FieldSpec = property("sigma", Quantity::Conductivity).non_negative();
+pub static SIGMA_M: FieldSpec = property("sigma_m", Quantity::MagneticConductivity).non_negative();
+
+static DELTA: FieldSpec = FieldSpec::constant("delta", Quantity::Dimensionless);
+static RELAXATION_TIME: FieldSpec =
+    FieldSpec::constant("relaxation_time", Quantity::Time).positive();
+static RESONANCE_FREQUENCY: FieldSpec =
+    FieldSpec::constant("resonance_frequency", Quantity::Frequency).positive();
+static DAMPING: FieldSpec = FieldSpec::constant("damping", Quantity::Frequency).non_negative();
+static PLASMA_FREQUENCY: FieldSpec =
+    FieldSpec::constant("plasma_frequency", Quantity::Frequency).positive();
+static COLLISION_FREQUENCY: FieldSpec =
+    FieldSpec::constant("collision_frequency", Quantity::Frequency).non_negative();
+
+impl<F> FieldSet<F> for MaterialKind<F> {
+    type With<G> = MaterialKind<G>;
+
+    fn fields(&self) -> Vec<(String, &'static FieldSpec, &F)> {
+        match self {
+            MaterialKind::Pec => Vec::new(),
+            MaterialKind::Normal(normal) => normal.fields(),
+        }
+    }
+
+    fn map<G>(self, f: &mut impl FnMut(&'static FieldSpec, F) -> G) -> MaterialKind<G> {
+        match self {
+            MaterialKind::Pec => MaterialKind::Pec,
+            MaterialKind::Normal(normal) => MaterialKind::Normal(normal.map(f)),
+        }
+    }
+}
+
+impl<F> FieldSet<F> for NormalMaterial<F> {
+    type With<G> = NormalMaterial<G>;
+
+    fn fields(&self) -> Vec<(String, &'static FieldSpec, &F)> {
+        let mut fields = vec![
+            ("epsilon_r".to_owned(), &EPSILON_R, &self.epsilon_r),
+            ("mu_r".to_owned(), &MU_R, &self.mu_r),
+            ("sigma".to_owned(), &SIGMA, &self.sigma),
+            ("sigma_m".to_owned(), &SIGMA_M, &self.sigma_m),
+        ];
+        for (list, terms) in [
+            ("electric_dispersion", &self.electric_dispersion),
+            ("magnetic_dispersion", &self.magnetic_dispersion),
+        ] {
+            for (index, term) in terms.iter().enumerate() {
+                fields.extend(
+                    term.fields().into_iter().map(|(name, spec, field)| {
+                        (format!("{list}[{index}].{name}"), spec, field)
+                    }),
+                );
+            }
+        }
+        fields
+    }
+
+    fn map<G>(self, f: &mut impl FnMut(&'static FieldSpec, F) -> G) -> NormalMaterial<G> {
+        NormalMaterial {
+            epsilon_r: f(&EPSILON_R, self.epsilon_r),
+            mu_r: f(&MU_R, self.mu_r),
+            sigma: f(&SIGMA, self.sigma),
+            sigma_m: f(&SIGMA_M, self.sigma_m),
+            electric_dispersion: self
+                .electric_dispersion
+                .into_iter()
+                .map(|term| term.map(f))
+                .collect(),
+            magnetic_dispersion: self
+                .magnetic_dispersion
+                .into_iter()
+                .map(|term| term.map(f))
+                .collect(),
+        }
+    }
+}
+
+impl<F> FieldSet<F> for DispersionTerm<F> {
+    type With<G> = DispersionTerm<G>;
+
+    fn fields(&self) -> Vec<(String, &'static FieldSpec, &F)> {
+        let fields: Vec<(&'static FieldSpec, &F)> = match self {
+            DispersionTerm::Debye {
+                delta,
+                relaxation_time,
+            } => vec![(&DELTA, delta), (&RELAXATION_TIME, relaxation_time)],
+            DispersionTerm::Lorentz {
+                delta,
+                resonance_frequency,
+                damping,
+            } => vec![
+                (&DELTA, delta),
+                (&RESONANCE_FREQUENCY, resonance_frequency),
+                (&DAMPING, damping),
+            ],
+            DispersionTerm::Drude {
+                plasma_frequency,
+                collision_frequency,
+            } => vec![
+                (&PLASMA_FREQUENCY, plasma_frequency),
+                (&COLLISION_FREQUENCY, collision_frequency),
+            ],
+        };
+        fields
+            .into_iter()
+            .map(|(spec, field)| (spec.name.to_owned(), spec, field))
+            .collect()
+    }
+
+    fn map<G>(self, f: &mut impl FnMut(&'static FieldSpec, F) -> G) -> DispersionTerm<G> {
+        match self {
+            DispersionTerm::Debye {
+                delta,
+                relaxation_time,
+            } => DispersionTerm::Debye {
+                delta: f(&DELTA, delta),
+                relaxation_time: f(&RELAXATION_TIME, relaxation_time),
+            },
+            DispersionTerm::Lorentz {
+                delta,
+                resonance_frequency,
+                damping,
+            } => DispersionTerm::Lorentz {
+                delta: f(&DELTA, delta),
+                resonance_frequency: f(&RESONANCE_FREQUENCY, resonance_frequency),
+                damping: f(&DAMPING, damping),
+            },
+            DispersionTerm::Drude {
+                plasma_frequency,
+                collision_frequency,
+            } => DispersionTerm::Drude {
+                plasma_frequency: f(&PLASMA_FREQUENCY, plasma_frequency),
+                collision_frequency: f(&COLLISION_FREQUENCY, collision_frequency),
+            },
+        }
+    }
+}
+
+/// A new material.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MaterialInput {
+    pub name: String,
+    /// Picked from a palette when absent.
+    #[serde(default)]
+    pub color: Option<MaterialColor>,
+    pub kind: MaterialKind<String>,
+}
+
+/// Changes to a material; absent fields are kept. Built-in materials accept
+/// only `name` and `color`.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct MaterialPatch {
+    pub name: Option<String>,
+    pub color: Option<MaterialColor>,
+    pub kind: Option<MaterialKind<String>>,
+}
+
+/// A material as clients see it, with its fields in project units.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MaterialInfo {
+    pub id: MaterialId,
+    pub name: String,
+    pub color: MaterialColor,
+    /// Set for Vacuum and PEC, which cannot be deleted or changed in kind.
+    pub builtin: Option<BuiltinMaterial>,
+    pub kind: MaterialKind<ExprInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Material {
+    name: String,
+    color: MaterialColor,
+    builtin: Option<BuiltinMaterial>,
+    kind: MaterialKind<ExprField>,
+}
+
+impl Entity for Material {
+    const KIND: &'static str = "material";
+
+    fn name(&self) -> &str {
+        &self.name
+    }
+}
+
+impl Material {
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn builtin(&self) -> Option<BuiltinMaterial> {
+        self.builtin
+    }
+
+    pub fn kind(&self) -> &MaterialKind<ExprField> {
+        &self.kind
+    }
+
+    fn info(&self, id: MaterialId, engine: &Engine) -> MaterialInfo {
+        MaterialInfo {
+            id,
+            name: self.name.clone(),
+            color: self.color,
+            builtin: self.builtin,
+            kind: field_infos(&self.kind, engine),
+        }
+    }
+}
+
+/// The material library. Ids are stable; names are unique.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Materials {
+    items: Collection<MaterialId, Material>,
+}
+
+impl Materials {
+    /// A library with the built-in Vacuum (id 0) and PEC (id 1).
+    pub fn with_builtins(engine: &mut Engine) -> (Self, ChangeSet) {
+        let vacuum = MaterialKind::Normal(NormalMaterial {
+            epsilon_r: "1".to_owned(),
+            mu_r: "1".to_owned(),
+            sigma: "0".to_owned(),
+            sigma_m: "0".to_owned(),
+            electric_dispersion: Vec::new(),
+            magnetic_dispersion: Vec::new(),
+        });
+        let mut materials = Self::default();
+        let mut changes = ChangeSet::default();
+        for (name, color, builtin, kind) in [
+            (
+                "Vacuum",
+                MaterialColor::rgba(0xd0, 0xe4, 0xf7, 0x40),
+                BuiltinMaterial::Vacuum,
+                vacuum,
+            ),
+            (
+                "PEC",
+                MaterialColor::rgb(0xa0, 0xa0, 0xa8),
+                BuiltinMaterial::Pec,
+                MaterialKind::Pec,
+            ),
+        ] {
+            let (kind, created) = create_fields(kind, engine).expect("constant built-ins");
+            changes.merge(created);
+            materials.items.push(Material {
+                name: name.to_owned(),
+                color,
+                builtin: Some(builtin),
+                kind,
+            });
+        }
+        (materials, changes)
+    }
+
+    pub fn get(&self, id: MaterialId) -> Option<&Material> {
+        self.items.get(id)
+    }
+
+    pub fn contains(&self, id: MaterialId) -> bool {
+        self.items.contains(id)
+    }
+
+    /// Every material, in id order.
+    pub fn iter(&self) -> impl Iterator<Item = (MaterialId, &Material)> {
+        self.items.iter()
+    }
+
+    pub fn find_builtin(&self, builtin: BuiltinMaterial) -> Option<MaterialId> {
+        self.iter()
+            .find(|(_, material)| material.builtin == Some(builtin))
+            .map(|(id, _)| id)
+    }
+
+    /// All materials, in id order.
+    pub fn infos(&self, engine: &Engine) -> Vec<MaterialInfo> {
+        self.iter()
+            .map(|(id, material)| material.info(id, engine))
+            .collect()
+    }
+
+    pub fn info(&self, id: MaterialId, engine: &Engine) -> Option<MaterialInfo> {
+        Some(self.get(id)?.info(id, engine))
+    }
+
+    pub fn create(
+        &mut self,
+        input: MaterialInput,
+        engine: &mut Engine,
+    ) -> Result<(MaterialId, ChangeSet), ProjectError> {
+        let name = self.items.check_name(&input.name, None)?;
+        let (kind, changes) = create_fields(input.kind, engine)?;
+        let id = self.items.push(Material {
+            name,
+            color: MaterialColor::rgb(0, 0, 0),
+            builtin: None,
+            kind,
+        });
+        self.items.get_mut(id).expect("just pushed").color =
+            input.color.unwrap_or_else(|| MaterialColor::for_new(id.0));
+        Ok((id, changes))
+    }
+
+    /// Applies a patch, all of it or nothing.
+    pub fn update(
+        &mut self,
+        id: MaterialId,
+        patch: MaterialPatch,
+        engine: &mut Engine,
+    ) -> Result<ChangeSet, ProjectError> {
+        let material = self.get(id).ok_or(ProjectError::MaterialNotFound(id))?;
+        if material.builtin.is_some() && patch.kind.is_some() {
+            return Err(ProjectError::Builtin {
+                entity: format!("material '{}'", material.name),
+                action: "changed in kind",
+            });
+        }
+        let name = patch
+            .name
+            .map(|name| self.items.check_name(&name, Some(id)))
+            .transpose()?;
+        if let Some(kind) = &patch.kind {
+            check_fields(kind)?;
+        }
+
+        let material = self.items.get_mut(id).expect("checked");
+        if let Some(name) = name {
+            material.name = name;
+        }
+        if let Some(color) = patch.color {
+            material.color = color;
+        }
+        Ok(match patch.kind {
+            Some(kind) => replace_fields(&mut material.kind, kind, engine)?,
+            None => ChangeSet::default(),
+        })
+    }
+
+    /// Deletes a material. The caller checks that nothing uses it.
+    pub fn delete(
+        &mut self,
+        id: MaterialId,
+        engine: &mut Engine,
+    ) -> Result<ChangeSet, ProjectError> {
+        let material = self.get(id).ok_or(ProjectError::MaterialNotFound(id))?;
+        if material.builtin.is_some() {
+            return Err(ProjectError::Builtin {
+                entity: format!("material '{}'", material.name),
+                action: "deleted",
+            });
+        }
+        let material = self.items.remove(id).expect("checked");
+        Ok(delete_fields(&material.kind, engine))
+    }
+
+    pub(crate) fn expression_ids(&self) -> impl Iterator<Item = ExpressionId> + '_ {
+        self.iter()
+            .flat_map(|(_, material)| field_ids(&material.kind))
+    }
+
+    /// Checks a loaded library: valid unique names and both built-ins, once,
+    /// with their kinds.
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        self.items.validate_names()?;
+
+        for builtin in [BuiltinMaterial::Vacuum, BuiltinMaterial::Pec] {
+            let mut found = self
+                .iter()
+                .filter(|(_, material)| material.builtin == Some(builtin));
+            let Some((_, material)) = found.next() else {
+                return Err(format!("built-in material {builtin:?} is missing"));
+            };
+            if found.next().is_some() {
+                return Err(format!("built-in material {builtin:?} appears twice"));
+            }
+            let kind_matches = matches!(
+                (builtin, &material.kind),
+                (BuiltinMaterial::Vacuum, MaterialKind::Normal(_))
+                    | (BuiltinMaterial::Pec, MaterialKind::Pec)
+            );
+            if !kind_matches {
+                return Err(format!("built-in material {builtin:?} has the wrong kind"));
+            }
+        }
+        Ok(())
+    }
+}

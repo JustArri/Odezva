@@ -1,0 +1,1011 @@
+//! Checks against analytic solutions. Units: mm, GHz, ns.
+
+use super::Fdtd1d;
+use crate::{
+    data::{
+        domain::{Boundary, DomainPatch, Face, Faces},
+        excitation::{Direction, ExcitationInput, ExcitationKind, Polarization},
+        material::{MaterialId, MaterialInput, MaterialKind, NormalMaterial},
+        object::{ObjectInput, Shape},
+        output::{Component, MonitorField, OutputInput, OutputKind, ProbeField, Sampling},
+        project::{Project, ProjectId},
+        setup::{Mesh, SetupInput, SolverSetup, StopCriterion},
+        signal::{SignalInput, SignalKind},
+        units::{Interval, Units},
+    },
+    jobs::{
+        Job, JobSpec,
+        results::{ArrayData, Complex, OutputData, Results},
+        solver::{JobError, RunContext, SolverError, run_job},
+    },
+    waveform::Waveform,
+};
+use std::f64::consts::PI;
+
+const C_0: f64 = super::medium::C_0;
+const VACUUM: MaterialId = MaterialId(0);
+
+/// A project from 0 to `length` mm, 1–10 GHz, filled with vacuum.
+fn project(length: &str) -> Project {
+    let mut project = Project::new(
+        "fdtd".into(),
+        crate::data::domain::Dimension::One,
+        Units::default(),
+        Interval::new("1".into(), "10".into()),
+    )
+    .unwrap();
+    project
+        .create_object(ObjectInput::new(
+            "space",
+            VACUUM,
+            Shape::interval("0", length),
+        ))
+        .unwrap();
+    project
+}
+
+fn boundaries(project: &mut Project, z_min: Boundary, z_max: Boundary) {
+    project
+        .update_domain(DomainPatch {
+            boundaries: Some(Faces { z_min, z_max }),
+            ..Default::default()
+        })
+        .unwrap();
+}
+
+fn plane_wave(project: &mut Project, direction: Direction, polarization: Polarization) {
+    project
+        .create_excitation(ExcitationInput {
+            name: "wave".into(),
+            signal: None,
+            kind: ExcitationKind::PlaneWave {
+                direction,
+                polarization,
+                amplitude: "1".into(),
+            },
+        })
+        .unwrap();
+}
+
+fn probe(project: &mut Project, field: ProbeField, component: Component, position: &str) {
+    project
+        .create_output(OutputInput {
+            name: format!("{field:?}{component:?} at {position}"),
+            kind: OutputKind::FieldProbe {
+                field,
+                component,
+                position: position.into(),
+            },
+        })
+        .unwrap();
+}
+
+fn monitor(project: &mut Project, field: MonitorField, frequency: &str) {
+    project
+        .create_output(OutputInput {
+            name: format!("{field:?} at {frequency}"),
+            kind: OutputKind::FieldMonitor {
+                field,
+                at: Sampling::Frequency {
+                    frequency: frequency.into(),
+                },
+            },
+        })
+        .unwrap();
+}
+
+fn run_with(
+    project: &mut Project,
+    stop: StopCriterion<String>,
+) -> Result<Results<crate::jobs::results::Array>, JobError> {
+    run_meshed(project, "30", stop)
+}
+
+fn run_meshed(
+    project: &mut Project,
+    cells_per_wavelength: &str,
+    stop: StopCriterion<String>,
+) -> Result<Results<crate::jobs::results::Array>, JobError> {
+    let setup = project
+        .create_setup(SetupInput {
+            name: format!("td {}", project.revision()),
+            setup: SolverSetup::TimeDomain {
+                frequency_points: None,
+                mesh: Mesh {
+                    cells_per_wavelength: cells_per_wavelength.into(),
+                    min_cell_size: "0.01".into(),
+                },
+                stop,
+                excitations: None,
+            },
+        })
+        .unwrap();
+    let spec = JobSpec::new(project, setup).unwrap();
+    let _ = Job::queued(ProjectId::random(), project, &spec);
+    run_job(&spec, &Fdtd1d, &mut RunContext::detached())
+}
+
+fn run(project: &mut Project) -> Results<crate::jobs::results::Array> {
+    run_with(
+        project,
+        StopCriterion::EnergyDecay {
+            level_db: "-60".into(),
+        },
+    )
+    .unwrap()
+}
+
+fn real(data: &ArrayData) -> &[f64] {
+    match data {
+        ArrayData::Real(values) => values,
+        ArrayData::Complex(_) => panic!("real values expected"),
+    }
+}
+
+fn complex(data: &ArrayData) -> &[Complex] {
+    match data {
+        ArrayData::Complex(values) => values,
+        ArrayData::Real(_) => panic!("complex values expected"),
+    }
+}
+
+/// `(start, step, values)` of a probe result.
+fn signal(results: &Results<crate::jobs::results::Array>, index: usize) -> (f64, f64, Vec<f64>) {
+    let OutputData::TimeSignal(signal) = &results.outputs[index].data else {
+        panic!("time signal expected");
+    };
+    (
+        signal.start,
+        signal.step,
+        real(&signal.values.data).to_vec(),
+    )
+}
+
+/// `(positions, x, y, z)` of a frequency monitor result.
+fn snapshot(
+    results: &Results<crate::jobs::results::Array>,
+    index: usize,
+) -> (Vec<f64>, [Vec<Complex>; 3]) {
+    let OutputData::FieldSnapshot(snapshot) = &results.outputs[index].data else {
+        panic!("field snapshot expected");
+    };
+    (
+        real(&snapshot.positions.data).to_vec(),
+        [&snapshot.x, &snapshot.y, &snapshot.z].map(|array| complex(&array.data).to_vec()),
+    )
+}
+
+/// The project's default Gaussian, as a function of time.
+fn gaussian() -> impl FnMut(f64) -> f64 {
+    let mut waveform = Waveform::gaussian(1e9, 10e9);
+    move |t| waveform.value(t).unwrap()
+}
+
+#[test]
+fn a_plane_wave_crosses_vacuum_unchanged() {
+    let mut project = project("100");
+    plane_wave(&mut project, Direction::PlusZ, Polarization::X);
+    probe(&mut project, ProbeField::E, Component::X, "20");
+    probe(&mut project, ProbeField::E, Component::X, "80");
+    probe(&mut project, ProbeField::H, Component::Y, "80");
+    probe(&mut project, ProbeField::E, Component::Y, "80");
+    let results = run(&mut project);
+
+    let mut expected = gaussian();
+    let eta_0 = super::medium::MU_0 * C_0;
+    for (index, z) in [(0, 20e-3), (1, 80e-3)] {
+        let (start, step, values) = signal(&results, index);
+        let error = values
+            .iter()
+            .enumerate()
+            .map(|(n, value)| (value - expected(start + n as f64 * step - z / C_0)).abs())
+            .fold(0.0, f64::max);
+        assert!(error < 0.01, "E at {z} m is off by {error}");
+    }
+    // Hᵧ = Eₓ / η₀, half a step later; no Eᵧ at all.
+    let (start, step, values) = signal(&results, 2);
+    let error = values
+        .iter()
+        .enumerate()
+        .map(|(n, value)| (value * eta_0 - expected(start + n as f64 * step - 80e-3 / C_0)).abs())
+        .fold(0.0, f64::max);
+    assert!(error < 0.01, "H is off by {error}");
+    assert!(signal(&results, 3).2.iter().all(|value| *value == 0.0));
+}
+
+#[test]
+fn the_pml_absorbs_what_reaches_it() {
+    let mut project = project("300");
+    plane_wave(&mut project, Direction::PlusZ, Polarization::X);
+    probe(&mut project, ProbeField::E, Component::X, "5");
+    let results = run(&mut project);
+    let (start, step, values) = signal(&results, 0);
+    // The pulse has passed after 1 ns; a reflection from z = 300 mm would
+    // arrive 1.97 ns later.
+    let after = values
+        .iter()
+        .enumerate()
+        .filter(|(n, _)| start + *n as f64 * step > 1.0e-9)
+        .map(|(_, value)| value.abs())
+        .fold(0.0, f64::max);
+    assert!(after < 1e-4, "reflection {after}");
+}
+
+#[test]
+fn a_y_polarized_wave_travelling_down_has_its_own_fields() {
+    let mut project = project("100");
+    plane_wave(&mut project, Direction::MinusZ, Polarization::Y);
+    probe(&mut project, ProbeField::E, Component::Y, "30");
+    probe(&mut project, ProbeField::H, Component::X, "30");
+    probe(&mut project, ProbeField::E, Component::X, "30");
+    let results = run(&mut project);
+
+    // Along −z from z = 100 mm: Eᵧ = s(t − (0.1 − z)/c), Hₓ = Eᵧ/η₀ (for
+    // −z, E × H points along −z: Eᵧ Hₓ > 0 … −(Eᵧ Hₓ) ẑ).
+    let mut expected = gaussian();
+    let eta_0 = super::medium::MU_0 * C_0;
+    let delay = 70e-3 / C_0;
+    let (start, step, ey) = signal(&results, 0);
+    let error = ey
+        .iter()
+        .enumerate()
+        .map(|(n, value)| (value - expected(start + n as f64 * step - delay)).abs())
+        .fold(0.0, f64::max);
+    assert!(error < 0.01, "Eᵧ is off by {error}");
+    let (start, step, hx) = signal(&results, 1);
+    let error = hx
+        .iter()
+        .enumerate()
+        .map(|(n, value)| (value * eta_0 - expected(start + n as f64 * step - delay)).abs())
+        .fold(0.0, f64::max);
+    assert!(error < 0.01, "Hₓ is off by {error}");
+    assert!(signal(&results, 2).2.iter().all(|value| *value == 0.0));
+}
+
+fn sqrt(z: Complex) -> Complex {
+    Complex::cis(z.arg() / 2.0) * z.abs().sqrt()
+}
+
+/// The analytic field at `z` of a unit plane wave from z = 0 hitting a slab
+/// from `z1` to `z2` (m) with complex relative permittivity and
+/// permeability (e^{jωt}: lossy parts are negative).
+fn slab_field(frequency: f64, eps: Complex, mu: Complex, z1: f64, z2: f64, z: f64) -> Complex {
+    let one = Complex::new(1.0, 0.0);
+    let k = 2.0 * PI * frequency / C_0;
+    let eta = sqrt(mu / eps);
+    let index = sqrt(mu * eps);
+    let r12 = (eta - one) / (eta + one);
+    let r21 = r12 * -1.0;
+    let (t12, t21) = (eta * 2.0 / (eta + one), one * 2.0 / (eta + one));
+    // e^{-jδ} with δ = k n d.
+    let phase = (Complex::new(0.0, -1.0) * index * (k * (z2 - z1))).exp();
+    let denominator = one - r21 * r21 * phase * phase;
+    if z < z1 {
+        let rho = r12 + t12 * t21 * r21 * phase * phase / denominator;
+        Complex::cis(-k * z) + rho * Complex::cis(-k * z1) * Complex::cis(-k * (z1 - z))
+    } else {
+        assert!(z > z2);
+        let tau = t12 * t21 * phase / denominator;
+        Complex::cis(-k * z1) * tau * Complex::cis(-k * (z - z2))
+    }
+}
+
+#[test]
+fn slabs_reflect_and_transmit_as_the_analytic_solution_says() {
+    // (ε_r, σ S/m, μ_r, σm Ω/m)
+    for (epsilon_r, sigma, mu_r, sigma_m) in [
+        (4.0, 0.0, 1.0, 0.0),
+        (2.0, 0.5, 1.0, 0.0),
+        (1.5, 0.0, 3.0, 0.0),
+        (2.0, 0.1, 2.0, 20_000.0),
+    ] {
+        let mut project = project("100");
+        let slab = project
+            .create_material(MaterialInput {
+                name: "slab".into(),
+                color: None,
+                kind: MaterialKind::Normal(NormalMaterial {
+                    epsilon_r: epsilon_r.to_string(),
+                    mu_r: mu_r.to_string(),
+                    sigma: sigma.to_string(),
+                    sigma_m: sigma_m.to_string(),
+                    electric_dispersion: Vec::new(),
+                    magnetic_dispersion: Vec::new(),
+                }),
+            })
+            .unwrap();
+        // Objects may not overlap: vacuum, slab, vacuum.
+        project
+            .update_object(
+                crate::data::object::ObjectId(0),
+                crate::data::object::ObjectPatch {
+                    shape: Some(Shape::interval("0", "40")),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        project
+            .create_object(ObjectInput::new("slab", slab, Shape::interval("40", "50")))
+            .unwrap();
+        project
+            .create_object(ObjectInput::new(
+                "behind",
+                VACUUM,
+                Shape::interval("50", "100"),
+            ))
+            .unwrap();
+        plane_wave(&mut project, Direction::PlusZ, Polarization::X);
+        for frequency in ["3", "5", "8"] {
+            monitor(&mut project, MonitorField::E, frequency);
+        }
+        let results = run(&mut project);
+
+        for (index, frequency) in [3e9, 5e9, 8e9].into_iter().enumerate() {
+            let omega = 2.0 * PI * frequency;
+            let eps = Complex::new(epsilon_r, -sigma / (omega * super::medium::EPS_0));
+            let mu = Complex::new(mu_r, -sigma_m / (omega * super::medium::MU_0));
+            let (positions, [ex, ey, _]) = snapshot(&results, index);
+            assert!(ey.iter().all(|value| *value == Complex::ZERO));
+            let worst = positions
+                .iter()
+                .zip(&ex)
+                .filter(|(z, _)| !(40e-3..=50e-3).contains(*z))
+                .map(|(z, value)| (*value - slab_field(frequency, eps, mu, 40e-3, 50e-3, *z)).abs())
+                .fold(0.0, f64::max);
+            assert!(
+                worst < 0.01,
+                "ε_r {epsilon_r}, σ {sigma}, μ_r {mu_r}, σm {sigma_m} at {frequency} Hz: off by {worst}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_plane_wave_cannot_enter_through_a_wall() {
+    let mut project = project("100");
+    boundaries(&mut project, Boundary::Electric, Boundary::Open);
+    plane_wave(&mut project, Direction::PlusZ, Polarization::X);
+    let setup = project
+        .create_setup(SetupInput {
+            name: "td".into(),
+            setup: SolverSetup::TimeDomain {
+                frequency_points: None,
+                mesh: Mesh {
+                    cells_per_wavelength: "20".into(),
+                    min_cell_size: "0.01".into(),
+                },
+                stop: StopCriterion::Duration { time: "1".into() },
+                excitations: None,
+            },
+        })
+        .unwrap();
+    let Err(crate::jobs::SubmitError::NotRunnable { issues }) = JobSpec::new(&project, setup)
+    else {
+        panic!("the setup should not run");
+    };
+    assert_eq!(
+        issues[0].message,
+        "plane wave 'wave' enters through z_min, which must be open, not electric"
+    );
+}
+
+#[test]
+fn walls_reflect_with_their_sign() {
+    for (wall, sign) in [(Boundary::Electric, -1.0), (Boundary::Magnetic, 1.0)] {
+        let mut project = project("100");
+        boundaries(&mut project, Boundary::Open, wall);
+        plane_wave(&mut project, Direction::PlusZ, Polarization::X);
+        monitor(&mut project, MonitorField::E, "5");
+        let results = run(&mut project);
+        let (positions, [ex, ..]) = snapshot(&results, 0);
+        let k = 2.0 * PI * 5e9 / C_0;
+        let worst = positions
+            .iter()
+            .zip(&ex)
+            .map(|(z, value)| {
+                let expected = Complex::cis(-k * z) + Complex::cis(-k * (0.2 - z)) * sign;
+                (*value - expected).abs()
+            })
+            .fold(0.0, f64::max);
+        assert!(worst < 0.01, "{wall:?}: off by {worst}");
+    }
+}
+
+#[test]
+fn power_flow_is_the_incident_power() {
+    let mut project = project("100");
+    plane_wave(&mut project, Direction::PlusZ, Polarization::Y);
+    monitor(&mut project, MonitorField::PowerFlow, "5");
+    let results = run(&mut project);
+    let (_, [x, y, z]) = snapshot(&results, 0);
+    let eta_0 = super::medium::MU_0 * C_0;
+    assert!(x.iter().chain(&y).all(|value| *value == Complex::ZERO));
+    // ½ |E|² / η₀ along +z for a 1 V/m wave.
+    for value in &z {
+        assert!((value.re * eta_0 * 2.0 - 1.0).abs() < 0.01, "{value:?}");
+        assert!(value.im.abs() * eta_0 < 0.01);
+    }
+}
+
+#[test]
+fn a_port_launches_one_watt_per_square_metre() {
+    let mut project = project("100");
+    project
+        .create_excitation(ExcitationInput {
+            name: "port".into(),
+            signal: None,
+            kind: ExcitationKind::port(Face::ZMax),
+        })
+        .unwrap();
+    monitor(&mut project, MonitorField::PowerFlow, "5");
+    let results = run(&mut project);
+    let (_, [.., z]) = snapshot(&results, 0);
+    // From z-max downwards: ½ |E|²/η = ½ W/m² for E = √η, along −z.
+    for value in &z {
+        assert!((value.re + 0.5).abs() < 0.01, "{value:?}");
+    }
+}
+
+#[test]
+fn the_stop_criteria_decide_the_run_length() {
+    let mut project = project("100");
+    plane_wave(&mut project, Direction::PlusZ, Polarization::X);
+    probe(&mut project, ProbeField::E, Component::X, "50");
+    let results = run_with(&mut project, StopCriterion::Duration { time: "2".into() }).unwrap();
+    let (_, step, values) = signal(&results, 0);
+    let duration = (values.len() - 1) as f64 * step;
+    assert!((duration - 2e-9).abs() <= step, "{duration}");
+
+    // The pulse ends at 0.8 ns and leaves the domain 0.33 ns later.
+    let results = run(&mut project);
+    let (_, step, values) = signal(&results, 0);
+    let duration = (values.len() - 1) as f64 * step;
+    assert!((0.8e-9..2e-9).contains(&duration), "{duration}");
+}
+
+#[test]
+fn expression_signals_are_evaluated_in_project_time_units() {
+    let mut project = project("100");
+    let burst = project
+        .create_signal(SignalInput {
+            name: "burst".into(),
+            kind: SignalKind::Expression {
+                // 2 GHz for 1 ns; $t in ns.
+                waveform: "sin(2*PI*2*$t)".into(),
+                duration: "1".into(),
+            },
+        })
+        .unwrap();
+    project
+        .create_excitation(ExcitationInput {
+            name: "wave".into(),
+            signal: Some(burst),
+            kind: ExcitationKind::PlaneWave {
+                direction: Direction::PlusZ,
+                polarization: Polarization::X,
+                amplitude: "2".into(),
+            },
+        })
+        .unwrap();
+    probe(&mut project, ProbeField::E, Component::X, "30");
+    let results = run_with(&mut project, StopCriterion::Duration { time: "1.5".into() }).unwrap();
+    let (start, step, values) = signal(&results, 0);
+    let delay = 30e-3 / C_0;
+    let error = values
+        .iter()
+        .enumerate()
+        .map(|(n, value)| {
+            let t = start + n as f64 * step - delay;
+            let expected = if (0.0..=1e-9).contains(&t) {
+                2.0 * (2.0 * PI * 2e9 * t).sin()
+            } else {
+                0.0
+            };
+            (value - expected).abs()
+        })
+        .fold(0.0, f64::max);
+    // The burst switches on and off abruptly, which the mesh does not
+    // resolve exactly.
+    assert!(error < 0.1, "off by {error}");
+}
+
+fn material(project: &mut Project, name: &str, kind: NormalMaterial<String>) -> MaterialId {
+    project
+        .create_material(MaterialInput {
+            name: name.into(),
+            color: None,
+            kind: MaterialKind::Normal(kind),
+        })
+        .unwrap()
+}
+
+fn normal(epsilon_r: &str) -> NormalMaterial<String> {
+    NormalMaterial {
+        epsilon_r: epsilon_r.into(),
+        mu_r: "1".into(),
+        sigma: "0".into(),
+        sigma_m: "0".into(),
+        electric_dispersion: Vec::new(),
+        magnetic_dispersion: Vec::new(),
+    }
+}
+
+/// Lays `(name, material, start, end)` objects (mm) over the project's
+/// "space" object, which shrinks to the first one's start.
+fn layers(project: &mut Project, layers: &[(&str, MaterialId, &str, &str)]) {
+    project
+        .update_object(
+            crate::data::object::ObjectId(0),
+            crate::data::object::ObjectPatch {
+                shape: Some(Shape::interval("0", layers[0].2)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    for &(name, material, start, end) in layers {
+        project
+            .create_object(ObjectInput::new(
+                name,
+                material,
+                Shape::interval(start, end),
+            ))
+            .unwrap();
+    }
+}
+
+/// The worst error of the E monitors at 3, 5 and 8 GHz outside 40–50 mm
+/// against `expected(frequency, z)`, where that gives a value. The mesh is
+/// finer than elsewhere: the slabs reach higher indices, and dispersion
+/// adds phase error of its own.
+fn slab_errors(
+    project: &mut Project,
+    mut expected: impl FnMut(f64, f64) -> Option<Complex>,
+) -> [f64; 3] {
+    plane_wave(project, Direction::PlusZ, Polarization::X);
+    for frequency in ["3", "5", "8"] {
+        monitor(project, MonitorField::E, frequency);
+    }
+    let stop = StopCriterion::EnergyDecay {
+        level_db: "-60".into(),
+    };
+    let results = run_meshed(project, "45", stop).unwrap();
+    [3e9, 5e9, 8e9]
+        .into_iter()
+        .enumerate()
+        .map(|(index, frequency)| {
+            let (positions, [ex, _, _]) = snapshot(&results, index);
+            positions
+                .iter()
+                .zip(&ex)
+                .filter(|(z, _)| !(40e-3..=50e-3).contains(*z))
+                .filter_map(|(z, value)| Some((*value - expected(frequency, *z)?).abs()))
+                .fold(0.0, f64::max)
+        })
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap()
+}
+
+#[test]
+fn dispersive_slabs_follow_their_permittivity_and_permeability() {
+    use crate::data::material::DispersionTerm;
+    let debye = DispersionTerm::Debye {
+        delta: "3".into(),
+        relaxation_time: "0.02".into(),
+    };
+    let lorentz = DispersionTerm::Lorentz {
+        delta: "3".into(),
+        resonance_frequency: "20".into(),
+        damping: "2".into(),
+    };
+    let drude = DispersionTerm::Drude {
+        plasma_frequency: "5".into(),
+        collision_frequency: "2".into(),
+    };
+    // The analytic susceptibility of each, at ω (rad/s).
+    let chi = |term: &DispersionTerm<String>, w: f64| -> Complex {
+        let tau = 0.02e-9;
+        let (w0, gamma) = (2.0 * PI * 20e9, 2.0 * PI * 2e9);
+        let (wp, collision) = (2.0 * PI * 5e9, 2.0 * PI * 2e9);
+        match term {
+            DispersionTerm::Debye { .. } => Complex::new(3.0, 0.0) / Complex::new(1.0, w * tau),
+            DispersionTerm::Lorentz { .. } => {
+                Complex::new(3.0 * w0 * w0, 0.0) / Complex::new(w0 * w0 - w * w, w * gamma)
+            }
+            DispersionTerm::Drude { .. } => {
+                Complex::ZERO - Complex::new(wp * wp, 0.0) / Complex::new(w * w, -w * collision)
+            }
+        }
+    };
+    for (name, electric, magnetic) in [
+        ("debye", Some(&debye), None),
+        ("lorentz", Some(&lorentz), None),
+        ("drude", Some(&drude), None),
+        ("magnetic lorentz", None, Some(&lorentz)),
+    ] {
+        let mut project = project("100");
+        let slab = material(
+            &mut project,
+            name,
+            NormalMaterial {
+                epsilon_r: "2".into(),
+                electric_dispersion: electric.cloned().into_iter().collect(),
+                magnetic_dispersion: magnetic.cloned().into_iter().collect(),
+                ..normal("2")
+            },
+        );
+        layers(
+            &mut project,
+            &[("slab", slab, "40", "50"), ("behind", VACUUM, "50", "100")],
+        );
+        let errors = slab_errors(&mut project, |frequency, z| {
+            let w = 2.0 * PI * frequency;
+            let mut eps = Complex::new(2.0, 0.0);
+            let mut mu = Complex::new(1.0, 0.0);
+            if let Some(term) = electric {
+                eps += chi(term, w);
+            }
+            if let Some(term) = magnetic {
+                mu += chi(term, w);
+            }
+            Some(slab_field(frequency, eps, mu, 40e-3, 50e-3, z))
+        });
+        assert!(
+            errors.iter().all(|error| *error < 0.01),
+            "{name}: off by {errors:?} at 3, 5 and 8 GHz"
+        );
+    }
+}
+
+#[test]
+fn the_general_update_agrees_with_the_classic_one_on_lossy_magnetic_slabs() {
+    // `0 * $z` makes every property varying, so the slab runs through the
+    // general update, conductivities included.
+    let mut project = project("100");
+    let slab = material(
+        &mut project,
+        "slab",
+        NormalMaterial {
+            epsilon_r: "2 + 0 * $z".into(),
+            mu_r: "2 + 0 * $z".into(),
+            sigma: "0.1 + 0 * $z".into(),
+            sigma_m: "20000 + 0 * $z".into(),
+            ..normal("1")
+        },
+    );
+    layers(
+        &mut project,
+        &[("slab", slab, "40", "50"), ("behind", VACUUM, "50", "100")],
+    );
+    let errors = slab_errors(&mut project, |frequency, z| {
+        let w = 2.0 * PI * frequency;
+        let eps = Complex::new(2.0, -0.1 / (w * super::medium::EPS_0));
+        let mu = Complex::new(2.0, -20_000.0 / (w * super::medium::MU_0));
+        Some(slab_field(frequency, eps, mu, 40e-3, 50e-3, z))
+    });
+    assert!(
+        errors.iter().all(|error| *error < 0.01),
+        "off by {errors:?} at 3, 5 and 8 GHz"
+    );
+}
+
+/// The field at `z` behind lossless non-magnetic `layers` of
+/// `(ε_r, thickness)` (m) from `z1`, for a unit plane wave from z = 0; by
+/// transfer matrices.
+fn layered_transmission(frequency: f64, z1: f64, layers: &[(f64, f64)], z: f64) -> Complex {
+    let k = 2.0 * PI * frequency / C_0;
+    let eta_0 = super::medium::MU_0 * C_0;
+    let j = Complex::new(0.0, 1.0);
+    // E and H at the back for a unit transmitted wave, walked to the front.
+    let (mut e, mut h) = (Complex::new(1.0, 0.0), Complex::new(1.0 / eta_0, 0.0));
+    for &(eps, thickness) in layers.iter().rev() {
+        let n = eps.sqrt();
+        let eta = eta_0 / n;
+        let (cos, sin) = ((k * n * thickness).cos(), (k * n * thickness).sin());
+        (e, h) = (e * cos + j * h * (eta * sin), h * cos + j * e * (sin / eta));
+    }
+    let incident = (e + h * eta_0) * 0.5;
+    let z2 = z1 + layers.iter().map(|(_, thickness)| thickness).sum::<f64>();
+    Complex::cis(-k * z1) / incident * Complex::cis(-k * (z - z2))
+}
+
+#[test]
+fn a_graded_slab_matches_the_transfer_matrix_solution() {
+    let mut project = project("100");
+    // ε_r rises from 1 to 4 across 40–50 mm.
+    let ramp = material(&mut project, "ramp", normal("1 + 3 * ($z - 40) / 10"));
+    layers(
+        &mut project,
+        &[("ramp", ramp, "40", "50"), ("behind", VACUUM, "50", "100")],
+    );
+    const SLICES: usize = 2000;
+    let slices: Vec<(f64, f64)> = (0..SLICES)
+        .map(|n| {
+            (
+                1.0 + 3.0 * (n as f64 + 0.5) / SLICES as f64,
+                10e-3 / SLICES as f64,
+            )
+        })
+        .collect();
+    // Only the transmitted side: the function gives no reflection.
+    let errors = slab_errors(&mut project, |frequency, z| {
+        (z > 50e-3).then(|| layered_transmission(frequency, 40e-3, &slices, z))
+    });
+    assert!(
+        errors.iter().all(|error| *error < 0.01),
+        "off by {errors:?} at 3, 5 and 8 GHz"
+    );
+}
+
+#[test]
+fn a_sudden_permittivity_switch_splits_a_pulse_as_d_and_b_continuity_say() {
+    // ε_r jumps from 1 to 4 at 2 ns, everywhere in 100–1900 mm, while the
+    // pulse is inside. D and B are kept, so the pulse splits into
+    // E_f = (ε₁/ε₂ + n₁/n₂)/2 = 0.375 and E_b = (ε₁/ε₂ − n₁/n₂)/2 = −0.125
+    // of the incident E.
+    let mut project = project("2000");
+    let switched = material(
+        &mut project,
+        "switched",
+        normal("2.5 + 1.5 * tanh(($t - 2) / 0.005)"),
+    );
+    layers(
+        &mut project,
+        &[
+            ("switched", switched, "100", "1900"),
+            ("exit", VACUUM, "1900", "2000"),
+        ],
+    );
+    plane_wave(&mut project, Direction::PlusZ, Polarization::X);
+    probe(&mut project, ProbeField::E, Component::X, "200");
+    probe(&mut project, ProbeField::E, Component::X, "800");
+    let results = run_with(&mut project, StopCriterion::Duration { time: "4.8".into() }).unwrap();
+
+    let peak = |index: usize, from: f64, to: f64| {
+        let (start, step, values) = signal(&results, index);
+        values
+            .iter()
+            .enumerate()
+            .filter(|(n, _)| (from..to).contains(&(start + *n as f64 * step)))
+            .map(|(_, value)| value.abs())
+            .fold(0.0, f64::max)
+    };
+    let incident = peak(0, 0.0, 2e-9);
+    assert!((incident - 1.0).abs() < 0.01, "incident peak {incident}");
+    let backward = peak(0, 2.5e-9, 4.8e-9) / incident;
+    let forward = peak(1, 2.5e-9, 4.8e-9) / incident;
+    assert!((forward - 0.375).abs() < 0.01, "forward {forward}");
+    assert!((backward - 0.125).abs() < 0.01, "backward {backward}");
+}
+
+#[test]
+fn open_faces_need_a_constant_material() {
+    let mut project = project("100");
+    let water = material(
+        &mut project,
+        "water",
+        NormalMaterial {
+            electric_dispersion: vec![crate::data::material::DispersionTerm::Debye {
+                delta: "74".into(),
+                relaxation_time: "0.008".into(),
+            }],
+            ..normal("5")
+        },
+    );
+    project
+        .update_object(
+            crate::data::object::ObjectId(0),
+            crate::data::object::ObjectPatch {
+                material: Some(water),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    plane_wave(&mut project, Direction::PlusZ, Polarization::X);
+    let error = run_with(&mut project, StopCriterion::Duration { time: "1".into() }).unwrap_err();
+    let JobError::Solver(SolverError::Failed(message)) = error else {
+        panic!("a solver failure expected: {error}");
+    };
+    assert_eq!(
+        message,
+        "material 'water' touches the open face z_min, which needs a constant, non-dispersive \
+         material; add padding of another background or an object"
+    );
+}
+
+#[test]
+fn probe_spectra_are_the_plane_wave_phasors() {
+    let mut project = project("100");
+    plane_wave(&mut project, Direction::PlusZ, Polarization::X);
+    probe(&mut project, ProbeField::E, Component::X, "80");
+    probe(&mut project, ProbeField::H, Component::Y, "80");
+    let results = run(&mut project);
+    let eta_0 = super::medium::MU_0 * C_0;
+    for (index, scale) in [(0, 1.0), (1, 1.0 / eta_0)] {
+        let OutputData::TimeSignal(signal) = &results.outputs[index].data else {
+            panic!("time signal expected");
+        };
+        let spectrum = signal.spectrum.as_ref().expect("a spectrum");
+        let frequencies = real(&spectrum.frequencies.data);
+        let values = complex(&spectrum.values.data);
+        assert_eq!(frequencies.len(), 1001);
+        assert_eq!((frequencies[0], frequencies[1000]), (1e9, 10e9));
+        let worst = frequencies
+            .iter()
+            .zip(values)
+            .map(|(f, value)| {
+                let k = 2.0 * PI * f / C_0;
+                (*value * (1.0 / scale) - Complex::cis(-k * 80e-3)).abs()
+            })
+            .fold(0.0, f64::max);
+        assert!(worst < 0.01, "probe {index} is off by {worst}");
+    }
+}
+
+/// A port referred to `reference_impedance` (Ω), or to its own line.
+fn port(project: &mut Project, name: &str, face: Face, reference_impedance: Option<f64>) {
+    project
+        .create_excitation(ExcitationInput {
+            name: name.into(),
+            signal: None,
+            kind: ExcitationKind::Port {
+                face,
+                reference_impedance: reference_impedance.map(|value| value.to_string()),
+            },
+        })
+        .unwrap();
+}
+
+fn s_parameters(project: &mut Project) {
+    project
+        .create_output(OutputInput {
+            name: "S".into(),
+            kind: OutputKind::SParameters { ports: None },
+        })
+        .unwrap();
+}
+
+/// `(frequencies, S[f][i][j])` of the run's S-matrix.
+fn s_matrix(results: &Results<crate::jobs::results::Array>) -> (Vec<f64>, Vec<[[Complex; 2]; 2]>) {
+    let OutputData::SMatrix(matrix) = &results
+        .outputs
+        .iter()
+        .find(|output| matches!(output.data, OutputData::SMatrix(_)))
+        .expect("an S-matrix")
+        .data
+    else {
+        unreachable!()
+    };
+    assert_eq!(matrix.values.shape[1..], [2, 2]);
+    let values = complex(&matrix.values.data);
+    let frequencies = real(&matrix.frequencies.data).to_vec();
+    let matrices = values
+        .chunks(4)
+        .map(|s| [[s[0], s[1]], [s[2], s[3]]])
+        .collect();
+    (frequencies, matrices)
+}
+
+#[test]
+fn an_empty_line_is_a_line_between_its_reference_impedances() {
+    let eta_0 = super::medium::MU_0 * C_0;
+    // No reference impedance means the line's own, η₀.
+    for given in [None, Some(eta_0), Some(50.0)] {
+        let reference = given.unwrap_or(eta_0);
+        let mut project = project("100");
+        port(&mut project, "p1", Face::ZMin, given);
+        port(&mut project, "p2", Face::ZMax, given);
+        s_parameters(&mut project);
+        let results = run(&mut project);
+        let (frequencies, matrices) = s_matrix(&results);
+        // A line of impedance η₀ and length L between references R:
+        // S11 = Γ(1 − P²)/(1 − Γ²P²), S21 = P(1 − Γ²)/(1 − Γ²P²), with
+        // Γ = (η₀ − R)/(η₀ + R) and P = e^{-jkL}. For R = η₀, a delay.
+        let gamma = (eta_0 - reference) / (eta_0 + reference);
+        let one = Complex::new(1.0, 0.0);
+        let worst = frequencies
+            .iter()
+            .zip(&matrices)
+            .map(|(f, s)| {
+                let p = Complex::cis(-2.0 * PI * f * 0.1 / C_0);
+                let denominator = one - p * p * (gamma * gamma);
+                let s11 = (one - p * p) * gamma / denominator;
+                let s21 = p * (1.0 - gamma * gamma) / denominator;
+                [
+                    (s[0][0] - s11).abs(),
+                    (s[1][1] - s11).abs(),
+                    (s[1][0] - s21).abs(),
+                    (s[0][1] - s21).abs(),
+                ]
+                .into_iter()
+                .fold(0.0, f64::max)
+            })
+            .fold(0.0, f64::max);
+        assert!(worst < 0.01, "{given:?} Ω: off by {worst}");
+        let OutputData::SMatrix(matrix) = &results.outputs[results.outputs.len() - 1].data else {
+            panic!("an S-matrix last");
+        };
+        assert_eq!(matrix.reference_impedances, [reference; 2]);
+    }
+}
+
+#[test]
+fn a_slab_between_two_ports_has_the_analytic_s_parameters() {
+    let mut project = project("100");
+    let slab = material(&mut project, "slab", normal("4"));
+    layers(
+        &mut project,
+        &[("slab", slab, "40", "50"), ("behind", VACUUM, "50", "100")],
+    );
+    port(&mut project, "p1", Face::ZMin, None);
+    port(&mut project, "p2", Face::ZMax, None);
+    s_parameters(&mut project);
+    let stop = StopCriterion::EnergyDecay {
+        level_db: "-60".into(),
+    };
+    let results = run_meshed(&mut project, "45", stop).unwrap();
+    let (frequencies, matrices) = s_matrix(&results);
+    let (eps, mu) = (Complex::new(4.0, 0.0), Complex::new(1.0, 0.0));
+    let one = Complex::new(1.0, 0.0);
+    let worst = frequencies
+        .iter()
+        .zip(&matrices)
+        .filter(|(f, _)| **f <= 8e9)
+        .map(|(&f, s)| {
+            // Port 1 sees the slab at 40–50 mm, port 2 at 50–60 mm from its
+            // side; both reference planes are the faces.
+            let s11 = slab_field(f, eps, mu, 40e-3, 50e-3, 0.0) - one;
+            let s22 = slab_field(f, eps, mu, 50e-3, 60e-3, 0.0) - one;
+            let s21 = slab_field(f, eps, mu, 40e-3, 50e-3, 100e-3 + 1e-12);
+            [
+                (s[0][0] - s11).abs(),
+                (s[1][1] - s22).abs(),
+                (s[1][0] - s21).abs(),
+                (s[0][1] - s21).abs(),
+            ]
+            .into_iter()
+            .fold(0.0, f64::max)
+        })
+        .fold(0.0, f64::max);
+    assert!(worst < 0.01, "off by {worst}");
+}
+
+#[test]
+fn s_parameters_need_every_port_excited() {
+    let mut project = project("100");
+    port(&mut project, "p1", Face::ZMin, None);
+    port(&mut project, "p2", Face::ZMax, None);
+    s_parameters(&mut project);
+    let p1 = crate::data::excitation::ExcitationId(0);
+    let setup = project
+        .create_setup(SetupInput {
+            name: "only p1".into(),
+            setup: SolverSetup::TimeDomain {
+                frequency_points: None,
+                mesh: Mesh {
+                    cells_per_wavelength: "20".into(),
+                    min_cell_size: "0.01".into(),
+                },
+                stop: StopCriterion::Duration { time: "1".into() },
+                excitations: Some(vec![p1]),
+            },
+        })
+        .unwrap();
+    let Err(crate::jobs::SubmitError::NotRunnable { issues }) = JobSpec::new(&project, setup)
+    else {
+        panic!("the setup should not run");
+    };
+    assert_eq!(
+        issues[0].message,
+        "S-parameters 'S' need port 'p2', which the setup does not excite"
+    );
+}
+
+#[test]
+fn progress_times_keep_four_significant_digits() {
+    use super::significant;
+    assert_eq!(significant(0.004_744_2, 4), "0.004744");
+    assert_eq!(significant(12.345_6, 4), "12.35");
+    assert_eq!(significant(1234.5, 4), "1234");
+    assert_eq!(significant(0.0, 4), "0");
+}

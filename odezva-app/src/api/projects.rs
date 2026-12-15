@@ -1,0 +1,480 @@
+use super::{ApiResult, ProjectPath, get_project, project_error};
+use crate::{app_state::AppState, events::ProjectChangeKind};
+use axum::{
+    Json,
+    extract::{Path, State},
+    http::StatusCode,
+};
+use odezva_core::{
+    data::{
+        domain::{Dimension, DomainInfo},
+        excitation::ExcitationInfo,
+        field::ExprInfo,
+        material::MaterialInfo,
+        object::ObjectInfo,
+        output::OutputInfo,
+        project::{ParameterInfo, Project, ProjectId},
+        setup::SetupInfo,
+        signal::SignalInfo,
+        units::{Interval, Units},
+    },
+    project_files,
+    projects::{InsertError, RemoveError},
+};
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+use utoipa_axum::{router::OpenApiRouter, routes};
+
+pub fn router() -> OpenApiRouter<AppState> {
+    OpenApiRouter::new()
+        .routes(routes!(list_projects, create_project))
+        .routes(routes!(project, close_project))
+        .routes(routes!(save_project))
+        .routes(routes!(set_name))
+        .routes(routes!(units, set_units))
+        .routes(routes!(set_frequency_range))
+}
+
+pub fn saved_router() -> OpenApiRouter<AppState> {
+    OpenApiRouter::new()
+        .routes(routes!(list_saved_projects))
+        .routes(routes!(open_saved_project))
+        .routes(routes!(delete_saved_project))
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct ProjectSummary {
+    pub id: ProjectId,
+    pub name: String,
+
+    /// Increases with every edit.
+    pub revision: u64,
+
+    /// Whether edits are not yet reflected in the model.
+    pub dirty: bool,
+
+    /// Whether the project differs from its saved file, or has none yet.
+    pub unsaved: bool,
+
+    /// Revision of the last built model, if any.
+    pub model_revision: Option<u64>,
+
+    /// A hash of the definition; a job is outdated while it differs from
+    /// the job's `fingerprint`.
+    pub fingerprint: String,
+}
+
+impl ProjectSummary {
+    pub fn new(id: ProjectId, project: &Project) -> Self {
+        Self {
+            id,
+            name: project.name().to_owned(),
+            revision: project.revision(),
+            dirty: project.is_dirty(),
+            unsaved: project.is_unsaved(),
+            model_revision: project.model().map(|model| model.revision),
+            fingerprint: project.fingerprint(),
+        }
+    }
+}
+
+/// A project's full definition.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ProjectDetails {
+    #[serde(flatten)]
+    pub summary: ProjectSummary,
+    pub units: Units,
+    /// In the project's frequency unit.
+    pub frequency_range: Interval<ExprInfo>,
+    pub parameters: Vec<ParameterInfo>,
+    pub materials: Vec<MaterialInfo>,
+    pub domain: DomainInfo,
+    pub objects: Vec<ObjectInfo>,
+    pub signals: Vec<SignalInfo>,
+    pub excitations: Vec<ExcitationInfo>,
+    pub outputs: Vec<OutputInfo>,
+    pub setups: Vec<SetupInfo>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateProject {
+    pub name: String,
+    /// Fixed for the project's lifetime. Defaults to 1D.
+    #[serde(default)]
+    pub dimension: Dimension,
+    /// Defaults to mm, GHz and ns.
+    #[serde(default)]
+    pub units: Units,
+    /// Expressions in the project's frequency unit; they must be constant.
+    pub frequency_range: Interval<String>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SavedProject {
+    pub id: ProjectId,
+    /// `None` when the saved file could not be read as a project.
+    pub name: Option<String>,
+    /// Why the file could not be read, when it could not.
+    pub error: Option<String>,
+}
+
+//--------------------------------------------------------------------------------------------------
+
+#[utoipa::path(
+    get,
+    path = "",
+    responses((status = OK, body = Vec<ProjectSummary>, description = "Open projects, by name")),
+)]
+async fn list_projects(State(state): State<AppState>) -> Json<Vec<ProjectSummary>> {
+    let mut summaries = Vec::new();
+    for id in state.projects.list().await {
+        if let Some(project) = state.projects.get(id).await {
+            summaries.push(ProjectSummary::new(id, &*project.read().await));
+        }
+    }
+    summaries.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then(a.id.cmp(&b.id))
+    });
+    Json(summaries)
+}
+
+//--------------------------------------------------------------------------------------------------
+
+#[utoipa::path(
+    post,
+    path = "",
+    request_body = CreateProject,
+    responses(
+        (status = CREATED, body = ProjectSummary, description = "Project created and open"),
+        (status = BAD_REQUEST, body = String, description = "Empty name, or a frequency range bound uses $t, $x, $y or $z"),
+    ),
+)]
+async fn create_project(
+    State(state): State<AppState>,
+    Json(request): Json<CreateProject>,
+) -> ApiResult<(StatusCode, Json<ProjectSummary>)> {
+    let project = Project::new(
+        request.name,
+        request.dimension,
+        request.units,
+        request.frequency_range,
+    )
+    .map_err(project_error)?;
+    let id = ProjectId::random();
+    let summary = open(&state, id, project).await?;
+    Ok((StatusCode::CREATED, Json(summary)))
+}
+
+//--------------------------------------------------------------------------------------------------
+
+#[utoipa::path(
+    get,
+    path = "/{project_id}",
+    params(ProjectPath),
+    responses(
+        (status = OK, body = ProjectDetails, description = "The project definition"),
+        (status = NOT_FOUND, body = String, description = "Project is not open"),
+    ),
+)]
+async fn project(
+    State(state): State<AppState>,
+    Path(ProjectPath { project_id }): Path<ProjectPath>,
+) -> ApiResult<Json<ProjectDetails>> {
+    let project = get_project(&state, project_id).await?;
+    let project = project.read().await;
+    Ok(Json(ProjectDetails {
+        summary: ProjectSummary::new(project_id, &project),
+        units: project.units(),
+        frequency_range: project.frequency_range(),
+        parameters: project.parameters(),
+        materials: project.materials(),
+        domain: project.domain(),
+        objects: project.objects(),
+        signals: project.signals(),
+        excitations: project.excitations(),
+        outputs: project.outputs(),
+        setups: project.setups(),
+    }))
+}
+
+//--------------------------------------------------------------------------------------------------
+
+#[utoipa::path(
+    delete,
+    path = "/{project_id}",
+    params(ProjectPath),
+    description = "Closes the project without saving it.",
+    responses(
+        (status = NO_CONTENT, description = "Project closed"),
+        (status = NOT_FOUND, body = String, description = "Project is not open"),
+        (status = CONFLICT, body = String, description = "Project is busy; retry"),
+    ),
+)]
+async fn close_project(
+    State(state): State<AppState>,
+    Path(ProjectPath { project_id }): Path<ProjectPath>,
+) -> ApiResult<StatusCode> {
+    let project = state
+        .projects
+        .remove(project_id)
+        .await
+        .map_err(|error| match error {
+            RemoveError::NotFound => (
+                StatusCode::NOT_FOUND,
+                format!("project {project_id} is not open"),
+            ),
+            RemoveError::ProjectInUse => (StatusCode::CONFLICT, error.to_string()),
+        })?;
+    state.publish(project_id, &project, ProjectChangeKind::Closed);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+//--------------------------------------------------------------------------------------------------
+
+#[utoipa::path(
+    post,
+    path = "/{project_id}/save",
+    params(ProjectPath),
+    responses(
+        (status = NO_CONTENT, description = "Project saved"),
+        (status = NOT_FOUND, body = String, description = "Project is not open"),
+        (status = INTERNAL_SERVER_ERROR, body = String, description = "Saving failed"),
+    ),
+)]
+async fn save_project(
+    State(state): State<AppState>,
+    Path(ProjectPath { project_id }): Path<ProjectPath>,
+) -> ApiResult<StatusCode> {
+    let project = get_project(&state, project_id).await?;
+    let mut project = project.write().await;
+    project_files::save(project_id, &project)
+        .await
+        .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+    project.mark_saved();
+    state.publish(project_id, &project, ProjectChangeKind::Saved);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+//--------------------------------------------------------------------------------------------------
+
+#[utoipa::path(
+    put,
+    path = "/{project_id}/name",
+    params(ProjectPath),
+    request_body(content = String, content_type = "application/json", description = "The new name, as a JSON string"),
+    responses(
+        (status = NO_CONTENT, description = "Name set"),
+        (status = BAD_REQUEST, body = String, description = "Empty name"),
+        (status = NOT_FOUND, body = String, description = "Project is not open"),
+    ),
+)]
+async fn set_name(
+    State(state): State<AppState>,
+    Path(ProjectPath { project_id }): Path<ProjectPath>,
+    Json(name): Json<String>,
+) -> ApiResult<StatusCode> {
+    let project = get_project(&state, project_id).await?;
+    let mut project = project.write().await;
+    project.set_name(name.clone()).map_err(project_error)?;
+    state.publish(project_id, &project, ProjectChangeKind::Name { name });
+    Ok(StatusCode::NO_CONTENT)
+}
+
+//--------------------------------------------------------------------------------------------------
+
+#[utoipa::path(
+    get,
+    path = "/{project_id}/units",
+    params(ProjectPath),
+    responses(
+        (status = OK, body = Units, description = "The units expressions are written in"),
+        (status = NOT_FOUND, body = String, description = "Project is not open"),
+    ),
+)]
+async fn units(
+    State(state): State<AppState>,
+    Path(ProjectPath { project_id }): Path<ProjectPath>,
+) -> ApiResult<Json<Units>> {
+    let project = get_project(&state, project_id).await?;
+    Ok(Json(project.read().await.units()))
+}
+
+//--------------------------------------------------------------------------------------------------
+
+#[utoipa::path(
+    put,
+    path = "/{project_id}/units",
+    params(ProjectPath),
+    request_body = Units,
+    description = "Sets the units expressions are written in. Stored expressions are not \
+                   rescaled: `2` stays `2` and now means 2 of the new unit.",
+    responses(
+        (status = NO_CONTENT, description = "Units set"),
+        (status = NOT_FOUND, body = String, description = "Project is not open"),
+    ),
+)]
+async fn set_units(
+    State(state): State<AppState>,
+    Path(ProjectPath { project_id }): Path<ProjectPath>,
+    Json(units): Json<Units>,
+) -> ApiResult<StatusCode> {
+    let project = get_project(&state, project_id).await?;
+    let mut project = project.write().await;
+    let revision = project.revision();
+    project.set_units(units);
+    if project.revision() != revision {
+        state.publish(project_id, &project, ProjectChangeKind::Units { units });
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+//--------------------------------------------------------------------------------------------------
+
+#[utoipa::path(
+    put,
+    path = "/{project_id}/frequency-range",
+    params(ProjectPath),
+    request_body = Interval<String>,
+    description = "Sets both bounds, as expressions in the project's frequency unit. A range \
+                   that is negative or reversed is accepted and reported by the model.",
+    responses(
+        (status = OK, body = Interval<ExprInfo>, description = "The new frequency range"),
+        (status = BAD_REQUEST, body = String, description = "A bound uses $t, $x, $y or $z; nothing changes"),
+        (status = NOT_FOUND, body = String, description = "Project is not open"),
+    ),
+)]
+async fn set_frequency_range(
+    State(state): State<AppState>,
+    Path(ProjectPath { project_id }): Path<ProjectPath>,
+    Json(frequency_range): Json<Interval<String>>,
+) -> ApiResult<Json<Interval<ExprInfo>>> {
+    let project = get_project(&state, project_id).await?;
+    let mut project = project.write().await;
+    let revision = project.revision();
+    project
+        .set_frequency_range(frequency_range)
+        .map_err(project_error)?;
+    let frequency_range = project.frequency_range();
+    if project.revision() != revision {
+        state.publish(
+            project_id,
+            &project,
+            ProjectChangeKind::FrequencyRange {
+                frequency_range: frequency_range.clone(),
+            },
+        );
+    }
+    Ok(Json(frequency_range))
+}
+
+//--------------------------------------------------------------------------------------------------
+
+#[utoipa::path(
+    get,
+    path = "",
+    responses(
+        (status = OK, body = Vec<SavedProject>, description = "Saved projects, by name"),
+        (status = INTERNAL_SERVER_ERROR, body = String, description = "Projects directory unreadable"),
+    ),
+)]
+async fn list_saved_projects() -> ApiResult<Json<Vec<SavedProject>>> {
+    let saved = project_files::list()
+        .await
+        .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+    Ok(Json(
+        saved
+            .into_iter()
+            .map(|(id, preview)| match preview {
+                Ok(preview) => SavedProject {
+                    id,
+                    name: Some(preview.name),
+                    error: None,
+                },
+                Err(error) => SavedProject {
+                    id,
+                    name: None,
+                    error: Some(error),
+                },
+            })
+            .collect(),
+    ))
+}
+
+//--------------------------------------------------------------------------------------------------
+
+#[utoipa::path(
+    post,
+    path = "/{project_id}/open",
+    params(ProjectPath),
+    responses(
+        (status = OK, body = ProjectSummary, description = "Project opened"),
+        (status = BAD_REQUEST, body = String, description = "Saved project is missing or invalid"),
+        (status = CONFLICT, body = String, description = "Project is already open"),
+    ),
+)]
+async fn open_saved_project(
+    State(state): State<AppState>,
+    Path(ProjectPath { project_id }): Path<ProjectPath>,
+) -> ApiResult<Json<ProjectSummary>> {
+    let project = project_files::load(project_id)
+        .await
+        .map_err(|error| (StatusCode::BAD_REQUEST, error.to_string()))?;
+    Ok(Json(open(&state, project_id, project).await?))
+}
+
+#[utoipa::path(
+    delete,
+    path = "/{project_id}",
+    params(ProjectPath),
+    description = "Deletes a saved project's file. An open project must be closed first.",
+    responses(
+        (status = NO_CONTENT, description = "Saved project deleted"),
+        (status = NOT_FOUND, body = String, description = "No saved project with this id"),
+        (status = CONFLICT, body = String, description = "Project is open"),
+        (status = INTERNAL_SERVER_ERROR, body = String, description = "File could not be deleted"),
+    ),
+)]
+async fn delete_saved_project(
+    State(state): State<AppState>,
+    Path(ProjectPath { project_id }): Path<ProjectPath>,
+) -> ApiResult<StatusCode> {
+    if state.projects.get(project_id).await.is_some() {
+        return Err((
+            StatusCode::CONFLICT,
+            format!("project {project_id} is open; close it first"),
+        ));
+    }
+    match project_files::delete(project_id).await {
+        Ok(true) => Ok(StatusCode::NO_CONTENT),
+        Ok(false) => Err((
+            StatusCode::NOT_FOUND,
+            format!("no saved project {project_id}"),
+        )),
+        Err(error) => Err((StatusCode::INTERNAL_SERVER_ERROR, error.to_string())),
+    }
+}
+
+async fn open(state: &AppState, id: ProjectId, project: Project) -> ApiResult<ProjectSummary> {
+    let summary = ProjectSummary::new(id, &project);
+    let project = state
+        .projects
+        .insert(id, project)
+        .await
+        .map_err(|error| match error {
+            InsertError::AlreadyExists => (
+                StatusCode::CONFLICT,
+                format!("project {id} is already open"),
+            ),
+        })?;
+    state.publish(
+        id,
+        &*project.read().await,
+        ProjectChangeKind::Opened {
+            project: summary.clone(),
+        },
+    );
+    Ok(summary)
+}

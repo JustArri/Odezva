@@ -1,0 +1,49 @@
+{
+    "name": "odezva-frontend",
+    "private": true,
+    "version": "0.0.1",
+    "type": "module",
+    "scripts": {
+        "dev": "bun run generate:api-dev && vite dev --host 0.0.0.0",
+        "build": "bun run generate:api && vite build",
+        "preview": "vite preview",
+        "prepare": "svelte-kit sync || echo ''",
+        "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
+        "check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
+        "format": "prettier --write .",
+        "lint": "prettier --check . && eslint .",
+        "generate:specs": "cargo run --release -p odezva-app --bin generate-api -- .",
+        "generate:specs-dev": "cargo run -p odezva-app --bin generate-api -- .",
+        "generate:openapi": "orval",
+        "generate:api": "bun run generate:specs && bun run generate:openapi",
+        "generate:api-dev": "bun run generate:specs-dev && bun run generate:openapi"
+    },
+    "devDependencies": {
+        "@eslint/compat": "^1.2.5",
+        "@eslint/js": "^9.18.0",
+        "@fontsource-variable/inter": "^5.3.2",
+        "@iconify-icons/lucide": "^2.0.22",
+        "@iconify/svelte": "^5.2.3",
+        "@sveltejs/adapter-static": "^3.0.8",
+        "@sveltejs/kit": "^2.16.0",
+        "@sveltejs/vite-plugin-svelte": "^5.0.0",
+        "@tailwindcss/vite": "^4.0.0",
+        "eslint": "^9.18.0",
+        "eslint-config-prettier": "^10.0.1",
+        "eslint-plugin-svelte": "^2.46.1",
+        "globals": "^15.14.0",
+        "orval": "^8.41.0",
+        "prettier": "3.6.2",
+        "prettier-plugin-svelte": "^3.3.3",
+        "prettier-plugin-tailwindcss": "^0.6.11",
+        "svelte": "^5.0.0",
+        "svelte-check": "^4.0.0",
+        "tailwindcss": "^4.0.0",
+        "typescript": "^5.0.0",
+        "typescript-eslint": "^8.20.0",
+        "vite": "^6.0.0"
+    },
+    "dependencies": {
+        "uplot": "^1.6.32"
+    }
+}

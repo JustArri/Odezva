@@ -1,0 +1,2079 @@
+//! A project definition: what the user edits and what gets saved.
+//!
+//! Every edit goes through a [`Project`] method, which keeps the expression
+//! Engine evaluated, bumps the edit revision and marks the computed [`Model`]
+//! dirty when the edit affects it. The model itself is only rebuilt by
+//! [`Project::update_model`].
+
+use crate::{
+    data::{
+        domain::{Dimension, Domain, DomainInfo, DomainPatch},
+        excitation::{ExcitationId, ExcitationInfo, ExcitationInput, ExcitationPatch, Excitations},
+        field::{ExprField, ExprInfo, FieldError, FieldSpec, Quantity},
+        material::{MaterialId, MaterialInfo, MaterialInput, MaterialPatch, Materials},
+        model::Model,
+        object::{ObjectId, ObjectInfo, ObjectInput, ObjectPatch, Objects},
+        output::{OutputId, OutputInfo, OutputInput, OutputKind, OutputPatch, Outputs},
+        setup::{SetupId, SetupInfo, SetupInput, SetupPatch, Setups, SolverSetup},
+        signal::{SignalId, SignalInfo, SignalInput, SignalPatch, Signals},
+        units::{Interval, Units},
+    },
+    expressions::{
+        ExpressionId, ParameterId,
+        engine::{ChangeSet, Engine, EngineError, ExpressionValue},
+    },
+};
+use migrations_derive::Migrations;
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
+use std::collections::HashSet;
+
+pub static FREQUENCY_START: FieldSpec =
+    FieldSpec::constant("start", Quantity::Frequency).non_negative();
+pub static FREQUENCY_END: FieldSpec = FieldSpec::constant("end", Quantity::Frequency);
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ProjectId(uuid::Uuid);
+
+impl ProjectId {
+    pub fn random() -> Self {
+        Self(uuid::Uuid::new_v4())
+    }
+}
+
+impl From<uuid::Uuid> for ProjectId {
+    fn from(value: uuid::Uuid) -> Self {
+        ProjectId(value)
+    }
+}
+
+impl std::fmt::Display for ProjectId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ProjectError {
+    #[error("project name must not be empty")]
+    EmptyName,
+
+    #[error("parameter {0} not found")]
+    ParameterNotFound(ParameterId),
+
+    #[error("material {0} not found")]
+    MaterialNotFound(MaterialId),
+
+    #[error("object {0} not found")]
+    ObjectNotFound(ObjectId),
+
+    #[error("signal {0} not found")]
+    SignalNotFound(SignalId),
+
+    #[error("excitation {0} not found")]
+    ExcitationNotFound(ExcitationId),
+
+    #[error("output {0} not found")]
+    OutputNotFound(OutputId),
+
+    #[error("setup {0} not found")]
+    SetupNotFound(SetupId),
+
+    /// A request refers to an excitation that does not exist.
+    #[error("there is no excitation {0}")]
+    UnknownExcitation(ExcitationId),
+
+    /// A request refers to a signal that does not exist.
+    #[error("there is no signal {0}")]
+    UnknownSignal(SignalId),
+
+    /// A request refers to a material that does not exist.
+    #[error("there is no material {0}")]
+    UnknownMaterial(MaterialId),
+
+    /// Deleting an entity that others refer to; `users` lists them.
+    #[error("{entity} is used by {}", .users.join(", "))]
+    InUse { entity: String, users: Vec<String> },
+
+    #[error("{entity} is built in and cannot be {action}")]
+    Builtin {
+        entity: String,
+        action: &'static str,
+    },
+
+    #[error("{0} name must not be empty")]
+    EmptyEntityName(&'static str),
+
+    #[error("the name '{name}' is already used by another {collection}")]
+    DuplicateName {
+        collection: &'static str,
+        name: String,
+    },
+
+    #[error(transparent)]
+    Field(#[from] FieldError),
+
+    #[error(transparent)]
+    Engine(#[from] EngineError),
+}
+
+/// A parameter as clients see it.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ParameterInfo {
+    pub id: ParameterId,
+    pub name: String,
+    pub description: String,
+    pub expression: String,
+    pub value: ExpressionValue,
+}
+
+/// Fields to change on a parameter; absent fields are kept.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ParameterUpdate {
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub expression: Option<String>,
+}
+
+/// Parameters affected by an edit: created, edited, or whose value may have
+/// changed through their dependencies.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ParameterChanges {
+    pub updated: Vec<ParameterInfo>,
+    pub deleted: Vec<ParameterId>,
+}
+
+/// An open project: its saved definition plus editing state.
+#[derive(Debug)]
+pub struct Project {
+    definition: ProjectDefinition,
+
+    /// Increases with every edit, so clients can tell whether they missed one.
+    revision: u64,
+    dirty: bool,
+    model: Option<Model>,
+    saved_fingerprint: Option<String>,
+}
+
+/// What a project file stores. Saved files carry a `version` field; loading an
+/// older version migrates it (see `docs/project-model.md`, "Saved files").
+///
+/// Until the first release the format stays at version 1 and changes in place.
+/// After it, to change this format: bump `version`, freeze the previous layout
+/// as `ProjectDefinitionV{n}` (including any nested types that change) and
+/// implement `From<ProjectDefinitionV{n}> for ProjectDefinitionV{n + 1}`.
+#[derive(Debug, Migrations)]
+#[migrations(version = 1, version_type = u32, schema = false)]
+pub struct ProjectDefinition {
+    pub(crate) name: String,
+    pub(crate) units: Units,
+    /// In the project's frequency unit.
+    pub(crate) frequency_range: Interval<ExprField>,
+    pub(crate) expressions: Engine,
+    pub(crate) materials: Materials,
+    pub(crate) domain: Domain,
+    pub(crate) objects: Objects,
+    pub(crate) signals: Signals,
+    pub(crate) excitations: Excitations,
+    pub(crate) outputs: Outputs,
+    pub(crate) setups: Setups,
+}
+
+impl ProjectDefinition {
+    /// Expressions owned by project sections, with the owning section's name.
+    /// Every section with expression fields must list its fields here.
+    fn owned_expressions(&self) -> impl Iterator<Item = (ExpressionId, &'static str)> + '_ {
+        let frequency_range = [self.frequency_range.start, self.frequency_range.end]
+            .map(|field| (field.expression_id(), "frequency range"));
+        frequency_range
+            .into_iter()
+            .chain(self.materials.expression_ids().map(|id| (id, "materials")))
+            .chain(
+                self.domain
+                    .expression_ids()
+                    .into_iter()
+                    .map(|id| (id, "domain")),
+            )
+            .chain(self.objects.expression_ids().map(|id| (id, "objects")))
+            .chain(self.signals.expression_ids().map(|id| (id, "signals")))
+            .chain(
+                self.excitations
+                    .expression_ids()
+                    .map(|id| (id, "excitations")),
+            )
+            .chain(self.outputs.expression_ids().map(|id| (id, "outputs")))
+            .chain(self.setups.expression_ids().map(|id| (id, "setups")))
+    }
+
+    /// Checks everything a loaded definition must satisfy: valid settings,
+    /// and every non-parameter expression owned by exactly one field.
+    fn validate(&self) -> Result<(), String> {
+        check_name(&self.name).map_err(|error| error.to_string())?;
+
+        self.materials.validate()?;
+        self.objects.validate()?;
+        self.signals.validate()?;
+        self.excitations.validate()?;
+        self.outputs.validate()?;
+        self.setups.validate()?;
+        for (_, setup) in self.setups.iter() {
+            if let Some(missing) = setup
+                .setup()
+                .excitations()
+                .unwrap_or_default()
+                .iter()
+                .find(|&&id| self.excitations.get(id).is_none())
+            {
+                return Err(format!(
+                    "setup '{}' lists missing excitation {missing}",
+                    setup.name()
+                ));
+            }
+        }
+        for (_, output) in self.outputs.iter() {
+            if let Some(missing) = output
+                .kind()
+                .excitations()
+                .iter()
+                .find(|&&id| self.excitations.get(id).is_none())
+            {
+                return Err(format!(
+                    "output '{}' lists missing excitation {missing}",
+                    output.name()
+                ));
+            }
+        }
+        for (_, excitation) in self.excitations.iter() {
+            if !self.signals.contains(excitation.signal()) {
+                return Err(format!(
+                    "excitation '{}' uses missing signal {}",
+                    excitation.name(),
+                    excitation.signal()
+                ));
+            }
+        }
+        if !self.materials.contains(self.domain.background()) {
+            return Err(format!(
+                "the domain background is missing material {}",
+                self.domain.background()
+            ));
+        }
+        for (_, object) in self.objects.iter() {
+            if !self.materials.contains(object.material()) {
+                return Err(format!(
+                    "object '{}' uses missing material {}",
+                    object.name(),
+                    object.material()
+                ));
+            }
+        }
+
+        let mut owned = HashSet::new();
+        for (id, section) in self.owned_expressions() {
+            let expression = self
+                .expressions
+                .expression(id)
+                .ok_or_else(|| format!("{section} refers to missing expression {id}"))?;
+            if expression.parameter_id().is_some() || !owned.insert(id) {
+                return Err(format!("{section} expression {id} has more than one owner"));
+            }
+        }
+
+        for (id, expression) in self.expressions.expressions() {
+            if expression.parameter_id().is_none() && !owned.contains(&id) {
+                return Err(format!("expression {id} belongs to nothing"));
+            }
+        }
+
+        Ok(())
+    }
+}
+
+impl Serialize for Project {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.definition.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for Project {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let definition = ProjectDefinition::deserialize(deserializer)?;
+        definition.validate().map_err(D::Error::custom)?;
+        let mut project = Self::from_definition(definition);
+        project.mark_saved();
+        Ok(project)
+    }
+}
+
+impl Project {
+    /// Creates a project. The frequency range is written in `units`; the
+    /// dimension cannot change later.
+    pub fn new(
+        name: String,
+        dimension: Dimension,
+        units: Units,
+        frequency_range: Interval<String>,
+    ) -> Result<Self, ProjectError> {
+        check_name(&name)?;
+        FREQUENCY_START.check(&frequency_range.start)?;
+        FREQUENCY_END.check(&frequency_range.end)?;
+
+        let mut expressions = Engine::default();
+        let (start, _) =
+            ExprField::create(&FREQUENCY_START, frequency_range.start, &mut expressions)?;
+        let (end, _) = ExprField::create(&FREQUENCY_END, frequency_range.end, &mut expressions)?;
+        let (materials, _) = Materials::with_builtins(&mut expressions);
+        let (domain, _) = Domain::new(dimension, &materials, &mut expressions);
+
+        Ok(Self::from_definition(ProjectDefinition {
+            name,
+            units,
+            frequency_range: Interval::new(start, end),
+            expressions,
+            materials,
+            domain,
+            objects: Objects::default(),
+            signals: Signals::with_builtin(),
+            excitations: Excitations::default(),
+            outputs: Outputs::default(),
+            setups: Setups::default(),
+        }))
+    }
+
+    fn from_definition(mut definition: ProjectDefinition) -> Self {
+        definition.expressions.evaluate_pending();
+        Self {
+            definition,
+            revision: 0,
+            dirty: true,
+            model: None,
+            saved_fingerprint: None,
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        &self.definition.name
+    }
+
+    pub fn units(&self) -> Units {
+        self.definition.units
+    }
+
+    /// The frequency range in the project's frequency unit.
+    pub fn frequency_range(&self) -> Interval<ExprInfo> {
+        let range = &self.definition.frequency_range;
+        let engine = &self.definition.expressions;
+        Interval::new(
+            range.start.info(&FREQUENCY_START, engine),
+            range.end.info(&FREQUENCY_END, engine),
+        )
+    }
+
+    /// A hash of the saved form: equal fingerprints mean equal projects.
+    /// Stable across runs and builds (64-bit FNV-1a over the JSON), so it can
+    /// be stored, unlike the revision, which restarts when a project opens.
+    pub fn fingerprint(&self) -> String {
+        let json = serde_json::to_vec(self).expect("a project always serializes");
+        let hash = json.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, &byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        });
+        format!("{hash:016x}")
+    }
+
+    pub(crate) fn definition(&self) -> &ProjectDefinition {
+        &self.definition
+    }
+
+    pub fn expressions(&self) -> &Engine {
+        &self.definition.expressions
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub fn is_unsaved(&self) -> bool {
+        self.saved_fingerprint.as_deref() != Some(self.fingerprint().as_str())
+    }
+
+    pub fn mark_saved(&mut self) {
+        self.saved_fingerprint = Some(self.fingerprint());
+    }
+
+    /// Whether edits since the last [`Project::update_model`] affect the model.
+    pub fn is_dirty(&self) -> bool {
+        self.dirty
+    }
+
+    /// The last built model; it may be outdated when the project is dirty.
+    pub fn model(&self) -> Option<&Model> {
+        self.model.as_ref()
+    }
+
+    pub fn set_name(&mut self, name: String) -> Result<(), ProjectError> {
+        check_name(&name)?;
+        self.definition.name = name;
+        self.revision += 1;
+        Ok(())
+    }
+
+    /// Changes the display units. Stored expressions are not rescaled: their
+    /// numbers keep their text and change meaning.
+    pub fn set_units(&mut self, units: Units) {
+        if units != self.definition.units {
+            self.definition.units = units;
+            self.revision += 1;
+            self.dirty = true;
+        }
+    }
+
+    /// Sets both frequency range bounds, in the project's frequency unit.
+    /// Nothing changes if either bound is rejected.
+    pub fn set_frequency_range(
+        &mut self,
+        frequency_range: Interval<String>,
+    ) -> Result<(), ProjectError> {
+        FREQUENCY_START.check(&frequency_range.start)?;
+        FREQUENCY_END.check(&frequency_range.end)?;
+
+        let range = self.definition.frequency_range;
+        let engine = &mut self.definition.expressions;
+        let mut changes = range
+            .start
+            .set(&FREQUENCY_START, frequency_range.start, engine)?;
+        changes.merge(range.end.set(&FREQUENCY_END, frequency_range.end, engine)?);
+        self.finish_edit(&changes);
+        Ok(())
+    }
+
+    pub fn parameters(&self) -> Vec<ParameterInfo> {
+        self.definition
+            .expressions
+            .parameter_views()
+            .into_iter()
+            .map(|view| {
+                self.parameter_info(view.id)
+                    .expect("listed parameter exists")
+            })
+            .collect()
+    }
+
+    pub fn parameter_info(&self, id: ParameterId) -> Option<ParameterInfo> {
+        let view = self.definition.expressions.parameter_view(id)?;
+        Some(ParameterInfo {
+            id,
+            name: view.name.to_owned(),
+            description: view.description.to_owned(),
+            expression: view.expression_source.to_owned(),
+            value: self
+                .definition
+                .expressions
+                .expression_value(view.expression_id)
+                .expect("parameter expression exists"),
+        })
+    }
+
+    pub fn create_parameter(
+        &mut self,
+        name: String,
+        description: String,
+        expression: String,
+    ) -> Result<(ParameterId, ParameterChanges), ProjectError> {
+        let (id, changes) =
+            self.definition
+                .expressions
+                .create_parameter(name, description, expression)?;
+        Ok((id, self.finish_parameter_edit(changes)))
+    }
+
+    /// Applies an update atomically: if any field is rejected, nothing changes.
+    pub fn update_parameter(
+        &mut self,
+        id: ParameterId,
+        update: ParameterUpdate,
+    ) -> Result<ParameterChanges, ProjectError> {
+        if self.definition.expressions.parameter(id).is_none() {
+            return Err(ProjectError::ParameterNotFound(id));
+        }
+
+        // Renaming is the only step that can fail, so it goes first.
+        let mut changes = match update.name {
+            Some(name) => self.definition.expressions.set_parameter_name(id, name)?,
+            None => ChangeSet::default(),
+        };
+        if let Some(description) = update.description {
+            changes.merge(
+                self.definition
+                    .expressions
+                    .set_parameter_description(id, description)?,
+            );
+        }
+        if let Some(expression) = update.expression {
+            changes.merge(
+                self.definition
+                    .expressions
+                    .set_parameter_expression(id, expression)?,
+            );
+        }
+
+        Ok(self.finish_parameter_edit(changes))
+    }
+
+    pub fn delete_parameter(&mut self, id: ParameterId) -> Result<ParameterChanges, ProjectError> {
+        let changes =
+            self.definition
+                .expressions
+                .delete_parameter(id)
+                .map_err(|error| match error {
+                    EngineError::InvalidParameterId => ProjectError::ParameterNotFound(id),
+                    error => error.into(),
+                })?;
+        Ok(self.finish_parameter_edit(changes))
+    }
+
+    pub fn materials(&self) -> Vec<MaterialInfo> {
+        self.definition
+            .materials
+            .infos(&self.definition.expressions)
+    }
+
+    pub fn material(&self, id: MaterialId) -> Option<MaterialInfo> {
+        self.definition
+            .materials
+            .info(id, &self.definition.expressions)
+    }
+
+    pub fn create_material(&mut self, input: MaterialInput) -> Result<MaterialId, ProjectError> {
+        let definition = &mut self.definition;
+        let (id, changes) = definition
+            .materials
+            .create(input, &mut definition.expressions)?;
+        self.finish_entity_edit(&changes);
+        Ok(id)
+    }
+
+    /// Applies a patch, all of it or nothing. Built-in materials accept only
+    /// a new name and colour.
+    pub fn update_material(
+        &mut self,
+        id: MaterialId,
+        patch: MaterialPatch,
+    ) -> Result<(), ProjectError> {
+        let definition = &mut self.definition;
+        let changes = definition
+            .materials
+            .update(id, patch, &mut definition.expressions)?;
+        self.finish_entity_edit(&changes);
+        Ok(())
+    }
+
+    /// Deletes a material. Rejected for built-in materials and for materials
+    /// in use; the error lists the users.
+    pub fn delete_material(&mut self, id: MaterialId) -> Result<(), ProjectError> {
+        let definition = &mut self.definition;
+        let material = definition
+            .materials
+            .get(id)
+            .ok_or(ProjectError::MaterialNotFound(id))?;
+        let mut users: Vec<_> = definition
+            .objects
+            .using_material(id)
+            .into_iter()
+            .map(|name| format!("object '{name}'"))
+            .collect();
+        if definition.domain.background() == id {
+            users.insert(0, "the domain background".to_owned());
+        }
+        if !users.is_empty() {
+            return Err(ProjectError::InUse {
+                entity: format!("material '{}'", material.name()),
+                users,
+            });
+        }
+        let changes = definition
+            .materials
+            .delete(id, &mut definition.expressions)?;
+        self.finish_entity_edit(&changes);
+        Ok(())
+    }
+
+    pub fn domain(&self) -> DomainInfo {
+        self.definition.domain.info(&self.definition.expressions)
+    }
+
+    /// Applies a patch, all of it or nothing.
+    pub fn update_domain(&mut self, patch: DomainPatch) -> Result<(), ProjectError> {
+        let definition = &mut self.definition;
+        let changes =
+            definition
+                .domain
+                .update(patch, &definition.materials, &mut definition.expressions)?;
+        self.finish_entity_edit(&changes);
+        Ok(())
+    }
+
+    pub fn objects(&self) -> Vec<ObjectInfo> {
+        self.definition.objects.infos(&self.definition.expressions)
+    }
+
+    pub fn object(&self, id: ObjectId) -> Option<ObjectInfo> {
+        self.definition
+            .objects
+            .info(id, &self.definition.expressions)
+    }
+
+    pub fn object_ids(&self) -> Vec<ObjectId> {
+        self.definition.objects.ids()
+    }
+
+    pub fn create_object(&mut self, input: ObjectInput) -> Result<ObjectId, ProjectError> {
+        self.check_material(input.material)?;
+        let definition = &mut self.definition;
+        let (id, changes) = definition
+            .objects
+            .create(input, &mut definition.expressions)?;
+        self.finish_entity_edit(&changes);
+        Ok(id)
+    }
+
+    /// Applies a patch, all of it or nothing.
+    pub fn update_object(&mut self, id: ObjectId, patch: ObjectPatch) -> Result<(), ProjectError> {
+        if let Some(material) = patch.material {
+            self.check_material(material)?;
+        }
+        let definition = &mut self.definition;
+        let changes = definition
+            .objects
+            .update(id, patch, &mut definition.expressions)?;
+        self.finish_entity_edit(&changes);
+        Ok(())
+    }
+
+    pub fn delete_object(&mut self, id: ObjectId) -> Result<(), ProjectError> {
+        let definition = &mut self.definition;
+        let changes = definition.objects.delete(id, &mut definition.expressions)?;
+        self.finish_entity_edit(&changes);
+        Ok(())
+    }
+
+    /// Replaces all objects. The new objects get ids 0, 1, … in order.
+    /// Nothing changes if any object is rejected.
+    pub fn replace_objects(&mut self, inputs: Vec<ObjectInput>) -> Result<(), ProjectError> {
+        for input in &inputs {
+            self.check_material(input.material)?;
+        }
+        let definition = &mut self.definition;
+        let changes = definition
+            .objects
+            .replace(inputs, &mut definition.expressions)?;
+        self.finish_entity_edit(&changes);
+        Ok(())
+    }
+
+    pub fn signals(&self) -> Vec<SignalInfo> {
+        self.definition.signals.infos(&self.definition.expressions)
+    }
+
+    pub fn signal(&self, id: SignalId) -> Option<SignalInfo> {
+        self.definition
+            .signals
+            .info(id, &self.definition.expressions)
+    }
+
+    pub fn create_signal(&mut self, input: SignalInput) -> Result<SignalId, ProjectError> {
+        let definition = &mut self.definition;
+        let (id, changes) = definition
+            .signals
+            .create(input, &mut definition.expressions)?;
+        self.finish_entity_edit(&changes);
+        Ok(id)
+    }
+
+    /// Applies a patch, all of it or nothing. The built-in signal accepts
+    /// only a new name.
+    pub fn update_signal(&mut self, id: SignalId, patch: SignalPatch) -> Result<(), ProjectError> {
+        let definition = &mut self.definition;
+        let changes = definition
+            .signals
+            .update(id, patch, &mut definition.expressions)?;
+        self.finish_entity_edit(&changes);
+        Ok(())
+    }
+
+    /// Deletes a signal. Rejected for the built-in signal and for signals in
+    /// use; the error lists the users.
+    pub fn delete_signal(&mut self, id: SignalId) -> Result<(), ProjectError> {
+        let definition = &mut self.definition;
+        let signal = definition
+            .signals
+            .get(id)
+            .ok_or(ProjectError::SignalNotFound(id))?;
+        let users = definition.excitations.using_signal(id);
+        if !users.is_empty() {
+            return Err(ProjectError::InUse {
+                entity: format!("signal '{}'", signal.name()),
+                users: users
+                    .into_iter()
+                    .map(|name| format!("excitation '{name}'"))
+                    .collect(),
+            });
+        }
+        let changes = definition.signals.delete(id, &mut definition.expressions)?;
+        self.finish_entity_edit(&changes);
+        Ok(())
+    }
+
+    pub fn excitations(&self) -> Vec<ExcitationInfo> {
+        self.definition
+            .excitations
+            .infos(&self.definition.expressions)
+    }
+
+    pub fn excitation(&self, id: ExcitationId) -> Option<ExcitationInfo> {
+        self.definition
+            .excitations
+            .info(id, &self.definition.expressions)
+    }
+
+    /// Creates an excitation, driven by the built-in signal unless the input
+    /// names one.
+    pub fn create_excitation(
+        &mut self,
+        input: ExcitationInput,
+    ) -> Result<ExcitationId, ProjectError> {
+        let signal = match input.signal {
+            Some(signal) => self.check_signal(signal)?,
+            None => self.definition.signals.builtin(),
+        };
+        let definition = &mut self.definition;
+        let (id, changes) = definition.excitations.create(
+            &input.name,
+            signal,
+            input.kind,
+            &mut definition.expressions,
+        )?;
+        self.finish_entity_edit(&changes);
+        Ok(id)
+    }
+
+    /// Applies a patch, all of it or nothing.
+    pub fn update_excitation(
+        &mut self,
+        id: ExcitationId,
+        patch: ExcitationPatch,
+    ) -> Result<(), ProjectError> {
+        if let Some(signal) = patch.signal {
+            self.check_signal(signal)?;
+        }
+        let definition = &mut self.definition;
+        let changes = definition
+            .excitations
+            .update(id, patch, &mut definition.expressions)?;
+        self.finish_entity_edit(&changes);
+        Ok(())
+    }
+
+    /// Deletes an excitation. Rejected when an output lists it.
+    pub fn delete_excitation(&mut self, id: ExcitationId) -> Result<(), ProjectError> {
+        let definition = &mut self.definition;
+        let excitation = definition
+            .excitations
+            .get(id)
+            .ok_or(ProjectError::ExcitationNotFound(id))?;
+        let users: Vec<_> = definition
+            .outputs
+            .using_excitation(id)
+            .into_iter()
+            .map(|name| format!("output '{name}'"))
+            .chain(
+                definition
+                    .setups
+                    .using_excitation(id)
+                    .into_iter()
+                    .map(|name| format!("setup '{name}'")),
+            )
+            .collect();
+        if !users.is_empty() {
+            return Err(ProjectError::InUse {
+                entity: format!("excitation '{}'", excitation.name()),
+                users,
+            });
+        }
+        let changes = definition
+            .excitations
+            .delete(id, &mut definition.expressions)?;
+        self.finish_entity_edit(&changes);
+        Ok(())
+    }
+
+    pub fn outputs(&self) -> Vec<OutputInfo> {
+        self.definition.outputs.infos(&self.definition.expressions)
+    }
+
+    pub fn output(&self, id: OutputId) -> Option<OutputInfo> {
+        self.definition
+            .outputs
+            .info(id, &self.definition.expressions)
+    }
+
+    pub fn create_output(&mut self, input: OutputInput) -> Result<OutputId, ProjectError> {
+        self.check_excitations(&input.kind)?;
+        let definition = &mut self.definition;
+        let (id, changes) = definition
+            .outputs
+            .create(input, &mut definition.expressions)?;
+        self.finish_entity_edit(&changes);
+        Ok(id)
+    }
+
+    /// Applies a patch, all of it or nothing.
+    pub fn update_output(&mut self, id: OutputId, patch: OutputPatch) -> Result<(), ProjectError> {
+        if let Some(kind) = &patch.kind {
+            self.check_excitations(kind)?;
+        }
+        let definition = &mut self.definition;
+        let changes = definition
+            .outputs
+            .update(id, patch, &mut definition.expressions)?;
+        self.finish_entity_edit(&changes);
+        Ok(())
+    }
+
+    pub fn delete_output(&mut self, id: OutputId) -> Result<(), ProjectError> {
+        let definition = &mut self.definition;
+        let changes = definition.outputs.delete(id, &mut definition.expressions)?;
+        self.finish_entity_edit(&changes);
+        Ok(())
+    }
+
+    pub fn setups(&self) -> Vec<SetupInfo> {
+        self.definition.setups.infos(&self.definition.expressions)
+    }
+
+    pub fn setup(&self, id: SetupId) -> Option<SetupInfo> {
+        self.definition
+            .setups
+            .info(id, &self.definition.expressions)
+    }
+
+    pub fn create_setup(&mut self, input: SetupInput) -> Result<SetupId, ProjectError> {
+        self.check_setup_excitations(&input.setup)?;
+        let definition = &mut self.definition;
+        let (id, changes) = definition
+            .setups
+            .create(input, &mut definition.expressions)?;
+        self.finish_entity_edit(&changes);
+        Ok(id)
+    }
+
+    /// Applies a patch, all of it or nothing.
+    pub fn update_setup(&mut self, id: SetupId, patch: SetupPatch) -> Result<(), ProjectError> {
+        if let Some(setup) = &patch.setup {
+            self.check_setup_excitations(setup)?;
+        }
+        let definition = &mut self.definition;
+        let changes = definition
+            .setups
+            .update(id, patch, &mut definition.expressions)?;
+        self.finish_entity_edit(&changes);
+        Ok(())
+    }
+
+    pub fn delete_setup(&mut self, id: SetupId) -> Result<(), ProjectError> {
+        let definition = &mut self.definition;
+        let changes = definition.setups.delete(id, &mut definition.expressions)?;
+        self.finish_entity_edit(&changes);
+        Ok(())
+    }
+
+    fn check_setup_excitations(&self, setup: &SolverSetup<String>) -> Result<(), ProjectError> {
+        self.check_excitation_ids(setup.excitations().unwrap_or_default())
+    }
+
+    fn check_excitations(&self, kind: &OutputKind<String>) -> Result<(), ProjectError> {
+        self.check_excitation_ids(kind.excitations())
+    }
+
+    fn check_excitation_ids(&self, ids: &[ExcitationId]) -> Result<(), ProjectError> {
+        match ids
+            .iter()
+            .find(|&&id| self.definition.excitations.get(id).is_none())
+        {
+            Some(&missing) => Err(ProjectError::UnknownExcitation(missing)),
+            None => Ok(()),
+        }
+    }
+
+    fn check_signal(&self, id: SignalId) -> Result<SignalId, ProjectError> {
+        if self.definition.signals.contains(id) {
+            Ok(id)
+        } else {
+            Err(ProjectError::UnknownSignal(id))
+        }
+    }
+
+    fn check_material(&self, id: MaterialId) -> Result<(), ProjectError> {
+        if self.definition.materials.contains(id) {
+            Ok(())
+        } else {
+            Err(ProjectError::UnknownMaterial(id))
+        }
+    }
+
+    /// Rebuilds the model from the current definition and clears the dirty
+    /// flag.
+    pub fn update_model(&mut self) -> &Model {
+        let revision = self.model.as_ref().map_or(1, |model| model.revision + 1);
+        self.dirty = false;
+        self.model.insert(Model::build(revision, &self.definition))
+    }
+
+    /// Evaluates the Engine after an edit and records it. Any edit that changes
+    /// expressions can change the model.
+    fn finish_edit(&mut self, changes: &ChangeSet) {
+        self.definition.expressions.evaluate_pending();
+        if !changes.is_empty() {
+            self.revision += 1;
+        }
+        if !changes.invalidated_expressions().is_empty()
+            || !changes.deleted_expressions().is_empty()
+        {
+            self.dirty = true;
+        }
+    }
+
+    /// Records an edit of a material or object. Such edits always change
+    /// the model, even when no expression changed (a rename, a new material).
+    fn finish_entity_edit(&mut self, _changes: &ChangeSet) {
+        self.definition.expressions.evaluate_pending();
+        self.revision += 1;
+        self.dirty = true;
+    }
+
+    fn finish_parameter_edit(&mut self, changes: ChangeSet) -> ParameterChanges {
+        self.finish_edit(&changes);
+
+        let mut updated: Vec<_> = changes
+            .created_parameters()
+            .iter()
+            .chain(changes.updated_parameters())
+            .chain(changes.invalidated_parameters())
+            .copied()
+            .collect();
+        updated.sort_unstable();
+        updated.dedup();
+
+        ParameterChanges {
+            updated: updated
+                .into_iter()
+                .filter_map(|id| self.parameter_info(id))
+                .collect(),
+            deleted: changes.deleted_parameters().to_vec(),
+        }
+    }
+}
+
+/// The name of a saved project, read without loading the rest of it.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectPreview {
+    pub name: String,
+}
+
+fn check_name(name: &str) -> Result<(), ProjectError> {
+    if name.trim().is_empty() {
+        return Err(ProjectError::EmptyName);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        Real,
+        data::{
+            domain::{Boundary, Face, Faces},
+            excitation::{Direction, ExcitationKind, Polarization},
+            material::{BuiltinMaterial, DispersionTerm, MaterialKind, NormalMaterial},
+            model::{IssueCode, IssueTarget, ModelIssue, ModelObject},
+            object::Shape,
+            output::{Component, MonitorField, ProbeField, Sampling},
+            setup::{Mesh, StopCriterion},
+            signal::SignalKind,
+            units::{FrequencyUnit, LengthUnit},
+        },
+        expressions::engine::ExpressionValue,
+    };
+
+    const VACUUM: MaterialId = MaterialId(0);
+    const PEC: MaterialId = MaterialId(1);
+
+    /// Adds a vacuum interval object with a generated unique name.
+    fn add(project: &mut Project, start: &str, end: &str) -> ObjectId {
+        let name = format!("object {}", project.revision());
+        project
+            .create_object(ObjectInput::new(name, VACUUM, Shape::interval(start, end)))
+            .unwrap()
+    }
+
+    fn end(object: &ModelObject) -> Option<Real> {
+        let Shape::Interval { end, .. } = &object.shape;
+        end.constant()
+    }
+
+    fn normal(epsilon_r: &str) -> NormalMaterial<String> {
+        NormalMaterial {
+            epsilon_r: epsilon_r.into(),
+            mu_r: "1".into(),
+            sigma: "0".into(),
+            sigma_m: "0".into(),
+            electric_dispersion: Vec::new(),
+            magnetic_dispersion: Vec::new(),
+        }
+    }
+
+    fn material_input(name: &str, kind: NormalMaterial<String>) -> MaterialInput {
+        MaterialInput {
+            name: name.into(),
+            color: None,
+            kind: MaterialKind::Normal(kind),
+        }
+    }
+
+    fn project() -> Project {
+        Project::new(
+            "test".into(),
+            Dimension::One,
+            Units::default(),
+            Interval::new("1".into(), "2".into()),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn edits_mark_the_model_dirty_until_it_is_updated() {
+        let mut project = project();
+        assert!(project.is_dirty());
+        assert!(project.model().is_none());
+
+        let (width, _) = project
+            .create_parameter("w".into(), String::new(), "0.5".into())
+            .unwrap();
+        let layer = add(&mut project, "0", "w");
+
+        let model = project.update_model();
+        assert_eq!(model.revision, 1);
+        assert!(model.is_valid());
+        // 0.5 mm, in metres.
+        assert_eq!(end(&model.objects[0]), Some(0.5e-3));
+        assert!(!project.is_dirty());
+
+        project.set_name("renamed".into()).unwrap();
+        assert!(!project.is_dirty(), "renaming does not affect the model");
+
+        let changes = project
+            .update_parameter(
+                width,
+                ParameterUpdate {
+                    expression: Some("2".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(changes.updated.len(), 1);
+        assert_eq!(changes.updated[0].value.constant(), Some(2.0));
+        assert!(project.is_dirty());
+        assert_eq!(end(&project.model().unwrap().objects[0]), Some(0.5e-3));
+
+        let model = project.update_model();
+        assert_eq!(model.revision, 2);
+        assert_eq!(model.objects[0].id, layer);
+        assert_eq!(end(&model.objects[0]), Some(2e-3));
+    }
+
+    #[test]
+    fn rejected_parameter_update_changes_nothing() {
+        let mut project = project();
+        let (a, _) = project
+            .create_parameter("a".into(), String::new(), "1".into())
+            .unwrap();
+        project
+            .create_parameter("b".into(), String::new(), "2".into())
+            .unwrap();
+        let revision = project.revision();
+
+        let result = project.update_parameter(
+            a,
+            ParameterUpdate {
+                name: Some("b".into()),
+                expression: Some("5".into()),
+                description: None,
+            },
+        );
+        assert!(matches!(
+            result,
+            Err(ProjectError::Engine(EngineError::NameAlreadyExists))
+        ));
+        let info = project.parameter_info(a).unwrap();
+        assert_eq!(info.name, "a");
+        assert_eq!(info.expression, "1");
+        assert_eq!(project.revision(), revision);
+    }
+
+    #[test]
+    fn model_reports_object_issues() {
+        let mut project = project();
+        project
+            .create_parameter("v".into(), String::new(), "$t".into())
+            .unwrap();
+        let varying = add(&mut project, "0", "1 + v");
+        let reversed = add(&mut project, "3", "2");
+        add(&mut project, "10", "20");
+        let overlapping = add(&mut project, "15", "25");
+        let broken = add(&mut project, "missing", "1");
+
+        let model = project.update_model();
+        let issues: Vec<_> = model
+            .issues
+            .iter()
+            .map(
+                |ModelIssue {
+                     target,
+                     field,
+                     code,
+                     ..
+                 }| (*target, field.as_deref(), *code),
+            )
+            .collect();
+        let layer = |id| IssueTarget::Object { id };
+        assert_eq!(
+            issues,
+            [
+                (layer(varying), Some("end"), IssueCode::VariableNotAllowed),
+                (layer(reversed), None, IssueCode::InvalidInterval),
+                (layer(broken), Some("start"), IssueCode::Unevaluable),
+                (layer(overlapping), None, IssueCode::Overlap),
+            ]
+        );
+    }
+
+    #[test]
+    fn object_shapes_reject_direct_variables() {
+        let mut project = project();
+        let revision = project.revision();
+        assert!(matches!(
+            project.create_object(ObjectInput::new(
+                "bad",
+                VACUUM,
+                Shape::interval("0", "1 + $t")
+            )),
+            Err(ProjectError::Field(_))
+        ));
+        assert_eq!(project.revision(), revision);
+        assert!(project.objects().is_empty());
+    }
+
+    #[test]
+    fn saved_projects_round_trip_and_reject_broken_geometry() {
+        let mut project = project();
+        project
+            .create_parameter("w".into(), String::new(), "3".into())
+            .unwrap();
+        add(&mut project, "0", "w");
+        let removed = add(&mut project, "1", "2");
+        project.delete_object(removed).unwrap();
+
+        let json = serde_json::to_string(&project).unwrap();
+        let mut restored: Project = serde_json::from_str(&json).unwrap();
+        assert_eq!(restored.objects(), project.objects());
+        assert!(restored.is_dirty());
+        assert_eq!(end(&restored.update_model().objects[0]), Some(3e-3));
+        add(&mut restored, "5", "6");
+
+        let load = |value: serde_json::Value| {
+            serde_json::from_value::<Project>(value)
+                .unwrap_err()
+                .to_string()
+        };
+        let saved: serde_json::Value = serde_json::from_str(&json).unwrap();
+
+        let mut broken = saved.clone();
+        broken["objects"]["0"]["shape"]["end"] = 99.into();
+        assert!(load(broken).contains("missing expression 99"));
+
+        let mut shared = saved.clone();
+        let start = shared["objects"]["0"]["shape"]["start"].clone();
+        shared["objects"]["0"]["shape"]["end"] = start;
+        assert!(load(shared).contains("more than one owner"));
+
+        let mut orphan = saved.clone();
+        orphan["expressions"]["expressions"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({ "id": 50, "source": "1", "parameter": null }));
+        assert!(load(orphan).contains("expression 50 belongs to nothing"));
+    }
+
+    #[test]
+    fn unsaved_follows_the_last_save() {
+        let mut project = project();
+        assert!(project.is_unsaved(), "a new project has no file");
+        project.mark_saved();
+        assert!(!project.is_unsaved());
+
+        add(&mut project, "0", "1");
+        assert!(project.is_unsaved());
+
+        let json = serde_json::to_string(&project).unwrap();
+        let loaded: Project = serde_json::from_str(&json).unwrap();
+        assert!(!loaded.is_unsaved(), "a loaded project matches its file");
+    }
+
+    #[test]
+    fn saved_projects_carry_a_version() {
+        let json = serde_json::to_value(project()).unwrap();
+        assert_eq!(json["version"], 1);
+
+        let mut future = json.clone();
+        future["version"] = 99.into();
+        let error = serde_json::from_value::<Project>(future).unwrap_err();
+        assert!(error.to_string().contains("unsupported version: 99"));
+
+        let mut unversioned = json;
+        unversioned.as_object_mut().unwrap().remove("version");
+        assert!(serde_json::from_value::<Project>(unversioned).is_err());
+    }
+
+    #[test]
+    fn the_model_is_in_si_units_and_units_change_meaning_not_text() {
+        let mut project = project();
+        add(&mut project, "0", "2");
+        let model = project.update_model();
+        assert_eq!(model.frequency_range.start.constant(), Some(1e9));
+        assert_eq!(model.frequency_range.end.constant(), Some(2e9));
+        assert_eq!(end(&model.objects[0]), Some(2e-3));
+
+        let revision = project.revision();
+        project.set_units(Units {
+            length: LengthUnit::Meter,
+            frequency: FrequencyUnit::Megahertz,
+            ..Units::default()
+        });
+        assert_eq!(project.revision(), revision + 1);
+        assert!(project.is_dirty());
+        assert_eq!(project.frequency_range().end.expression, "2");
+
+        let model = project.update_model();
+        assert_eq!(model.frequency_range.end.constant(), Some(2e6));
+        assert_eq!(end(&model.objects[0]), Some(2.0));
+
+        project.set_units(project.units());
+        assert_eq!(project.revision(), revision + 1);
+    }
+
+    #[test]
+    fn frequency_range_is_a_constant_expression_checked_by_the_model() {
+        let mut project = project();
+        add(&mut project, "0", "1");
+        project
+            .create_parameter("f".into(), String::new(), "3".into())
+            .unwrap();
+        project
+            .set_frequency_range(Interval::new("f - 1".into(), "f * 2".into()))
+            .unwrap();
+        assert_eq!(project.frequency_range().start.value.constant(), Some(2.0));
+        assert!(project.update_model().is_valid());
+
+        let revision = project.revision();
+        assert!(matches!(
+            project.set_frequency_range(Interval::new("1".into(), "2 + $t".into())),
+            Err(ProjectError::Field(_))
+        ));
+        assert_eq!(project.revision(), revision);
+        assert_eq!(project.frequency_range().start.expression, "f - 1");
+
+        let issues = |project: &mut Project| -> Vec<_> {
+            project
+                .update_model()
+                .issues
+                .iter()
+                .map(|issue| (issue.target, issue.field.clone(), issue.code))
+                .collect()
+        };
+        let target = IssueTarget::FrequencyRange;
+
+        project
+            .set_frequency_range(Interval::new("-f".into(), "f".into()))
+            .unwrap();
+        assert_eq!(
+            issues(&mut project),
+            [(target, Some("start".into()), IssueCode::OutOfRange)]
+        );
+
+        project
+            .set_frequency_range(Interval::new("f".into(), "1".into()))
+            .unwrap();
+        assert_eq!(
+            issues(&mut project),
+            [(target, None, IssueCode::InvalidInterval)]
+        );
+
+        project
+            .update_parameter(
+                project.parameters()[0].id,
+                ParameterUpdate {
+                    expression: Some("$x".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            issues(&mut project),
+            [(target, Some("start".into()), IssueCode::VariableNotAllowed)]
+        );
+    }
+
+    #[test]
+    fn projects_start_with_builtin_materials_that_resist_changes() {
+        let mut project = project();
+        let materials = project.materials();
+        assert_eq!(materials.len(), 2);
+        assert_eq!(materials[0].builtin, Some(BuiltinMaterial::Vacuum));
+        assert_eq!(materials[1].kind, MaterialKind::Pec);
+
+        project
+            .update_material(
+                VACUUM,
+                MaterialPatch {
+                    name: Some("Free space".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(project.material(VACUUM).unwrap().name, "Free space");
+
+        assert!(matches!(
+            project.update_material(
+                VACUUM,
+                MaterialPatch {
+                    kind: Some(MaterialKind::Normal(normal("2"))),
+                    ..Default::default()
+                }
+            ),
+            Err(ProjectError::Builtin { .. })
+        ));
+        assert!(matches!(
+            project.delete_material(PEC),
+            Err(ProjectError::Builtin { .. })
+        ));
+    }
+
+    #[test]
+    fn material_edits_are_checked_atomic_and_leak_nothing() {
+        let mut project = project();
+        let baseline = project.expressions().expressions().count();
+
+        let mut dispersive = normal("2 + $t * $x");
+        dispersive.electric_dispersion.push(DispersionTerm::Debye {
+            delta: "$t".into(),
+            relaxation_time: "1".into(),
+        });
+        let error = project
+            .create_material(material_input("bad", dispersive))
+            .unwrap_err();
+        assert!(matches!(
+            &error,
+            ProjectError::Field(error) if error.field == "electric_dispersion[0].delta"
+        ));
+        assert_eq!(project.expressions().expressions().count(), baseline);
+
+        let glass = project
+            .create_material(material_input("glass", normal("4")))
+            .unwrap();
+        assert!(matches!(
+            project.create_material(material_input(" glass ", normal("4"))),
+            Err(ProjectError::DuplicateName { .. })
+        ));
+
+        // A rejected patch changes nothing, not even its valid parts.
+        let revision = project.revision();
+        assert!(
+            project
+                .update_material(
+                    glass,
+                    MaterialPatch {
+                        name: Some("PEC".into()),
+                        kind: Some(MaterialKind::Normal(normal("5"))),
+                        ..Default::default()
+                    }
+                )
+                .is_err()
+        );
+        assert_eq!(project.revision(), revision);
+        let NormalMaterial { epsilon_r, .. } = match project.material(glass).unwrap().kind {
+            MaterialKind::Normal(normal) => normal,
+            MaterialKind::Pec => unreachable!(),
+        };
+        assert_eq!(epsilon_r.expression, "4");
+
+        // Same fields: updated in place. Different fields: recreated.
+        let count = project.expressions().expressions().count();
+        let edit = |project: &mut Project, kind| {
+            project
+                .update_material(
+                    glass,
+                    MaterialPatch {
+                        kind: Some(kind),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            project.expressions().expressions().count()
+        };
+        assert_eq!(
+            edit(&mut project, MaterialKind::Normal(normal("$t"))),
+            count
+        );
+        let mut lossy = normal("2");
+        lossy.magnetic_dispersion.push(DispersionTerm::Drude {
+            plasma_frequency: "10".into(),
+            collision_frequency: "0.1".into(),
+        });
+        assert_eq!(edit(&mut project, MaterialKind::Normal(lossy)), count + 2);
+        assert_eq!(edit(&mut project, MaterialKind::Pec), count - 4);
+
+        let user = project
+            .create_object(ObjectInput::new("slab", glass, Shape::interval("0", "1")))
+            .unwrap();
+        let error = project.delete_material(glass).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "material 'glass' is used by object 'slab'"
+        );
+        assert!(matches!(
+            project.create_object(ObjectInput::new(
+                "x",
+                MaterialId(9),
+                Shape::interval("0", "1")
+            )),
+            Err(ProjectError::UnknownMaterial(MaterialId(9)))
+        ));
+
+        project.delete_object(user).unwrap();
+        project.delete_material(glass).unwrap();
+        assert_eq!(project.expressions().expressions().count(), baseline);
+    }
+
+    #[test]
+    fn model_checks_used_materials_in_si_units() {
+        let mut project = project();
+        let mut dispersive = normal("2 + $t");
+        dispersive.electric_dispersion.push(DispersionTerm::Debye {
+            delta: "3".into(),
+            relaxation_time: "0.5".into(),
+        });
+        let varying = project
+            .create_material(material_input("varying", dispersive))
+            .unwrap();
+        let negative = project
+            .create_material(material_input("negative", normal("-1")))
+            .unwrap();
+        project
+            .create_object(ObjectInput::new("a", varying, Shape::interval("0", "1")))
+            .unwrap();
+
+        // Unused materials are not part of the model, even when broken; the
+        // background is used.
+        let model = project.update_model();
+        assert!(model.is_valid(), "{:?}", model.issues);
+        let ids: Vec<_> = model.materials.iter().map(|material| material.id).collect();
+        assert_eq!(ids, [VACUUM, varying]);
+        let MaterialKind::Normal(material) = &model.materials[1].kind else {
+            panic!("normal material expected");
+        };
+        assert!(matches!(
+            material.epsilon_r,
+            ExpressionValue::Varying { .. }
+        ));
+        let DispersionTerm::Debye {
+            relaxation_time, ..
+        } = &material.electric_dispersion[0]
+        else {
+            panic!("Debye term expected");
+        };
+        assert_eq!(relaxation_time.constant(), Some(0.5e-9));
+
+        project
+            .create_object(ObjectInput::new("b", negative, Shape::interval("1", "2")))
+            .unwrap();
+        let model = project.update_model();
+        assert_eq!(model.materials.len(), 3);
+        assert_eq!(
+            model
+                .issues
+                .iter()
+                .map(|issue| (issue.target, issue.field.as_deref(), issue.code))
+                .collect::<Vec<_>>(),
+            [(
+                IssueTarget::Material { id: negative },
+                Some("epsilon_r"),
+                IssueCode::OutOfRange
+            )]
+        );
+    }
+
+    #[test]
+    fn loading_rejects_objects_with_missing_materials() {
+        let mut project = project();
+        add(&mut project, "0", "1");
+        let mut saved = serde_json::to_value(&project).unwrap();
+        saved["objects"]["0"]["material"] = 7.into();
+        let error = serde_json::from_value::<Project>(saved).unwrap_err();
+        assert!(error.to_string().contains("uses missing material 7"));
+    }
+
+    #[test]
+    fn domain_defaults_edits_and_extent() {
+        let mut project = project();
+        let domain = project.domain();
+        assert_eq!(domain.dimension, Dimension::One);
+        assert_eq!(domain.background, VACUUM);
+        assert_eq!(domain.boundaries, Faces::both(Boundary::Open));
+        assert_eq!(domain.padding.z_min.expression, "0");
+
+        let model = project.update_model();
+        assert_eq!(
+            model
+                .issues
+                .iter()
+                .map(|issue| issue.code)
+                .collect::<Vec<_>>(),
+            [IssueCode::EmptyDomain]
+        );
+        assert_eq!(model.domain.extent, None);
+
+        add(&mut project, "1", "3");
+        add(&mut project, "3", "4");
+        project
+            .update_domain(DomainPatch {
+                padding: Some(Faces {
+                    z_min: "0.5".into(),
+                    z_max: "2".into(),
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+        let model = project.update_model();
+        assert!(model.is_valid(), "{:?}", model.issues);
+        let extent = model.domain.extent.unwrap();
+        assert_eq!((extent.start, extent.end), (0.5e-3, 6e-3));
+
+        // A rejected patch changes nothing.
+        let revision = project.revision();
+        let error = project
+            .update_domain(DomainPatch {
+                background: Some(PEC),
+                padding: Some(Faces::both("$z".into())),
+                ..Default::default()
+            })
+            .unwrap_err();
+        assert!(matches!(error, ProjectError::Field(error) if error.field == "padding.z_min"));
+        assert!(matches!(
+            project.update_domain(DomainPatch {
+                background: Some(MaterialId(9)),
+                ..Default::default()
+            }),
+            Err(ProjectError::UnknownMaterial(_))
+        ));
+        assert_eq!(project.revision(), revision);
+        assert_eq!(project.domain().background, VACUUM);
+
+        project
+            .update_domain(DomainPatch {
+                padding: Some(Faces {
+                    z_min: "-1".into(),
+                    z_max: "0".into(),
+                }),
+                boundaries: Some(Faces {
+                    z_min: Boundary::Periodic,
+                    z_max: Boundary::Electric,
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+        let model = project.update_model();
+        let issues: Vec<_> = model
+            .issues
+            .iter()
+            .map(|issue| (issue.target, issue.field.as_deref(), issue.code))
+            .collect();
+        assert_eq!(
+            issues,
+            [
+                (
+                    IssueTarget::Domain,
+                    Some("padding.z_min"),
+                    IssueCode::OutOfRange
+                ),
+                (
+                    IssueTarget::Domain,
+                    Some("boundaries"),
+                    IssueCode::BoundaryMismatch
+                ),
+            ]
+        );
+        assert_eq!(model.domain.extent, None);
+    }
+
+    #[test]
+    fn the_background_material_is_in_use() {
+        let mut project = project();
+        let glass = project
+            .create_material(material_input("glass", normal("4")))
+            .unwrap();
+        project
+            .update_domain(DomainPatch {
+                background: Some(glass),
+                ..Default::default()
+            })
+            .unwrap();
+        let error = project.delete_material(glass).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "material 'glass' is used by the domain background"
+        );
+
+        let mut saved = serde_json::to_value(&project).unwrap();
+        saved["domain"]["background"] = 9.into();
+        let error = serde_json::from_value::<Project>(saved).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("background is missing material 9")
+        );
+    }
+
+    fn port(name: &str, face: Face) -> ExcitationInput {
+        ExcitationInput {
+            name: name.into(),
+            signal: None,
+            kind: ExcitationKind::port(face),
+        }
+    }
+
+    #[test]
+    fn signals_have_a_builtin_gaussian_and_time_varying_waveforms() {
+        let mut project = project();
+        let signals = project.signals();
+        assert_eq!(signals.len(), 1);
+        assert!(signals[0].builtin);
+        assert_eq!(signals[0].kind, SignalKind::Gaussian);
+        let gaussian = signals[0].id;
+
+        assert!(matches!(
+            project.delete_signal(gaussian),
+            Err(ProjectError::Builtin { .. })
+        ));
+        assert!(matches!(
+            project.update_signal(
+                gaussian,
+                SignalPatch {
+                    kind: Some(SignalKind::ModulatedGaussian {
+                        center: "1".into(),
+                        bandwidth: "1".into()
+                    }),
+                    ..Default::default()
+                }
+            ),
+            Err(ProjectError::Builtin { .. })
+        ));
+
+        let error = project
+            .create_signal(SignalInput {
+                name: "chirp".into(),
+                kind: SignalKind::Expression {
+                    waveform: "sin($t * $x)".into(),
+                    duration: "10".into(),
+                },
+            })
+            .unwrap_err();
+        assert!(matches!(error, ProjectError::Field(error) if error.field == "waveform"));
+        let error = project
+            .create_signal(SignalInput {
+                name: "chirp".into(),
+                kind: SignalKind::Expression {
+                    waveform: "sin($t)".into(),
+                    duration: "$t".into(),
+                },
+            })
+            .unwrap_err();
+        assert!(matches!(error, ProjectError::Field(error) if error.field == "duration"));
+
+        let chirp = project
+            .create_signal(SignalInput {
+                name: "chirp".into(),
+                kind: SignalKind::Expression {
+                    waveform: "sin(2 * PI * $t)".into(),
+                    duration: "10".into(),
+                },
+            })
+            .unwrap();
+        let excitation = project
+            .create_excitation(ExcitationInput {
+                signal: Some(chirp),
+                ..port("p1", Face::ZMin)
+            })
+            .unwrap();
+        assert_eq!(project.excitation(excitation).unwrap().signal, chirp);
+        let error = project.delete_signal(chirp).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "signal 'chirp' is used by excitation 'p1'"
+        );
+        assert!(matches!(
+            project.create_excitation(ExcitationInput {
+                signal: Some(SignalId(9)),
+                ..port("p2", Face::ZMax)
+            }),
+            Err(ProjectError::UnknownSignal(_))
+        ));
+
+        project.delete_excitation(excitation).unwrap();
+        project.delete_signal(chirp).unwrap();
+    }
+
+    #[test]
+    fn model_checks_ports_and_signal_bands() {
+        let mut project = project();
+        add(&mut project, "0", "1");
+        let p1 = project.create_excitation(port("p1", Face::ZMin)).unwrap();
+        let p2 = project.create_excitation(port("p2", Face::ZMax)).unwrap();
+
+        let model = project.update_model();
+        assert!(model.is_valid(), "{:?}", model.issues);
+        assert_eq!(model.excitations.len(), 2);
+        assert_eq!(model.signals.len(), 1);
+        let band = model.signals[0].band.unwrap();
+        assert_eq!((band.start, band.end), (1e9, 2e9));
+
+        let pulse = project
+            .create_signal(SignalInput {
+                name: "pulse".into(),
+                kind: SignalKind::ModulatedGaussian {
+                    center: "1".into(),
+                    bandwidth: "3".into(),
+                },
+            })
+            .unwrap();
+        project
+            .update_excitation(
+                p2,
+                ExcitationPatch {
+                    signal: Some(pulse),
+                    kind: Some(ExcitationKind::port(Face::ZMin)),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        project
+            .update_domain(DomainPatch {
+                boundaries: Some(Faces {
+                    z_min: Boundary::Electric,
+                    z_max: Boundary::Open,
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+        project
+            .create_excitation(ExcitationInput {
+                name: "wave".into(),
+                signal: None,
+                kind: ExcitationKind::PlaneWave {
+                    direction: Direction::PlusZ,
+                    polarization: Polarization::X,
+                    amplitude: "1 + $t".into(),
+                },
+            })
+            .unwrap_err();
+
+        let model = project.update_model();
+        let issues: Vec<_> = model
+            .issues
+            .iter()
+            .map(|issue| (issue.target, issue.field.as_deref(), issue.code))
+            .collect();
+        let excitation = |id| IssueTarget::Excitation { id };
+        assert_eq!(
+            issues,
+            [
+                (excitation(p1), Some("face"), IssueCode::BoundaryMismatch),
+                (excitation(p2), Some("face"), IssueCode::BoundaryMismatch),
+                (excitation(p2), Some("face"), IssueCode::PortConflict),
+                (
+                    IssueTarget::Signal { id: pulse },
+                    Some("bandwidth"),
+                    IssueCode::OutOfRange
+                ),
+            ]
+        );
+    }
+
+    fn probe(name: &str, component: Component, position: &str) -> OutputInput {
+        OutputInput {
+            name: name.into(),
+            kind: OutputKind::FieldProbe {
+                field: ProbeField::E,
+                component,
+                position: position.into(),
+            },
+        }
+    }
+
+    #[test]
+    fn outputs_are_checked_against_the_domain_and_ports() {
+        let mut project = project();
+        add(&mut project, "0", "10");
+        let p1 = project.create_excitation(port("p1", Face::ZMin)).unwrap();
+        let wave = project
+            .create_excitation(ExcitationInput {
+                name: "wave".into(),
+                signal: None,
+                kind: ExcitationKind::PlaneWave {
+                    direction: Direction::PlusZ,
+                    polarization: Polarization::X,
+                    amplitude: "1".into(),
+                },
+            })
+            .unwrap();
+
+        project
+            .create_output(probe("inside", Component::X, "5"))
+            .unwrap();
+        let s = project
+            .create_output(OutputInput {
+                name: "s".into(),
+                kind: OutputKind::SParameters { ports: None },
+            })
+            .unwrap();
+        project
+            .create_output(OutputInput {
+                name: "movie".into(),
+                kind: OutputKind::FieldMonitor {
+                    field: MonitorField::E,
+                    at: Sampling::Times {
+                        start: "0".into(),
+                        end: "2".into(),
+                        step: "0.1".into(),
+                    },
+                },
+            })
+            .unwrap();
+        assert!(matches!(
+            project.create_output(probe("bad", Component::X, "$z")),
+            Err(ProjectError::Field(_))
+        ));
+        assert!(matches!(
+            project.create_output(OutputInput {
+                name: "bad".into(),
+                kind: OutputKind::SParameters {
+                    ports: Some(vec![ExcitationId(9)])
+                },
+            }),
+            Err(ProjectError::UnknownExcitation(_))
+        ));
+
+        let model = project.update_model();
+        assert!(model.is_valid(), "{:?}", model.issues);
+        let OutputKind::SParameters { ports } = &model.outputs[1].kind else {
+            panic!("S-parameters expected");
+        };
+        assert_eq!(ports.as_deref(), Some(&[p1][..]));
+
+        project
+            .update_output(
+                s,
+                OutputPatch {
+                    kind: Some(OutputKind::SParameters {
+                        ports: Some(vec![wave]),
+                    }),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let error = project.delete_excitation(wave).unwrap_err();
+        assert_eq!(error.to_string(), "excitation 'wave' is used by output 's'");
+        let outside = project
+            .create_output(probe("outside", Component::Z, "11"))
+            .unwrap();
+
+        let model = project.update_model();
+        let issues: Vec<_> = model
+            .issues
+            .iter()
+            .map(|issue| (issue.target, issue.field.as_deref(), issue.code))
+            .collect();
+        let output = |id| IssueTarget::Output { id };
+        assert_eq!(
+            issues,
+            [
+                (output(s), Some("ports"), IssueCode::InvalidReference),
+                (
+                    output(outside),
+                    Some("component"),
+                    IssueCode::DimensionMismatch
+                ),
+                (output(outside), Some("position"), IssueCode::OutsideDomain),
+            ]
+        );
+
+        let mut saved = serde_json::to_value(&project).unwrap();
+        saved["outputs"][s.0.to_string()]["kind"]["ports"] = serde_json::json!([42]);
+        let error = serde_json::from_value::<Project>(saved).unwrap_err();
+        assert!(error.to_string().contains("lists missing excitation 42"));
+    }
+
+    fn mesh() -> Mesh<String> {
+        Mesh {
+            cells_per_wavelength: "20".into(),
+            min_cell_size: "0.01".into(),
+        }
+    }
+
+    fn time_domain(name: &str) -> SetupInput {
+        SetupInput {
+            name: name.into(),
+            setup: SolverSetup::TimeDomain {
+                frequency_points: None,
+                mesh: mesh(),
+                stop: StopCriterion::EnergyDecay {
+                    level_db: "-40".into(),
+                },
+                excitations: None,
+            },
+        }
+    }
+
+    fn frequency_domain(name: &str, points: &str) -> SetupInput {
+        SetupInput {
+            name: name.into(),
+            setup: SolverSetup::FrequencyDomain {
+                mesh: mesh(),
+                points: points.into(),
+                excitations: None,
+            },
+        }
+    }
+
+    #[test]
+    fn setups_are_checked_against_their_solver_capabilities() {
+        let mut project = project();
+        let modulated = project
+            .create_material(material_input("modulated", normal("2 + sin($t)")))
+            .unwrap();
+        project
+            .create_object(ObjectInput::new(
+                "slab",
+                modulated,
+                Shape::interval("0", "1"),
+            ))
+            .unwrap();
+        let p1 = project.create_excitation(port("p1", Face::ZMin)).unwrap();
+        let movie = project
+            .create_output(OutputInput {
+                name: "movie".into(),
+                kind: OutputKind::FieldMonitor {
+                    field: MonitorField::E,
+                    at: Sampling::Times {
+                        start: "0".into(),
+                        end: "1".into(),
+                        step: "0.1".into(),
+                    },
+                },
+            })
+            .unwrap();
+
+        let td = project.create_setup(time_domain("td")).unwrap();
+        let fd = project.create_setup(frequency_domain("fd", "101")).unwrap();
+        assert!(matches!(
+            project.create_setup(SetupInput {
+                name: "bad".into(),
+                setup: SolverSetup::TimeDomain {
+                    frequency_points: None,
+                    mesh: mesh(),
+                    stop: StopCriterion::Duration { time: "$t".into() },
+                    excitations: None,
+                },
+            }),
+            Err(ProjectError::Field(_))
+        ));
+
+        let model = project.update_model();
+        assert!(model.is_valid(), "{:?}", model.issues);
+        assert!(model.can_run(td), "{:?}", model.setup_issues);
+        assert!(!model.can_run(fd));
+        let SolverSetup::FrequencyDomain { excitations, .. } = &model.setups[1].setup else {
+            panic!("frequency-domain setup expected");
+        };
+        assert_eq!(excitations.as_deref(), Some(&[p1][..]));
+        let issues: Vec<_> = model.setup_issues[1]
+            .issues
+            .iter()
+            .map(|issue| (issue.target, issue.field.as_deref(), issue.code))
+            .collect();
+        assert_eq!(
+            issues,
+            [
+                (
+                    IssueTarget::Material { id: modulated },
+                    Some("epsilon_r"),
+                    IssueCode::Unsupported
+                ),
+                (
+                    IssueTarget::Output { id: movie },
+                    None,
+                    IssueCode::Unsupported
+                ),
+            ]
+        );
+
+        // Setup fields: a fractional point count, and an excitation list
+        // that is checked and protects its excitations.
+        project
+            .update_setup(
+                fd,
+                SetupPatch {
+                    setup: Some(SolverSetup::FrequencyDomain {
+                        mesh: mesh(),
+                        points: "2.5".into(),
+                        excitations: Some(vec![p1]),
+                    }),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let model = project.update_model();
+        assert!(model.setup_issues[1].issues.iter().any(|issue| {
+            issue.target == IssueTarget::Setup { id: fd }
+                && issue.field.as_deref() == Some("points")
+                && issue.code == IssueCode::OutOfRange
+        }));
+        let error = project.delete_excitation(p1).unwrap_err();
+        assert_eq!(error.to_string(), "excitation 'p1' is used by setup 'fd'");
+        assert!(matches!(
+            project.create_setup(SetupInput {
+                name: "x".into(),
+                setup: SolverSetup::FrequencyDomain {
+                    mesh: mesh(),
+                    points: "1".into(),
+                    excitations: Some(vec![ExcitationId(9)]),
+                },
+            }),
+            Err(ProjectError::UnknownExcitation(_))
+        ));
+    }
+}

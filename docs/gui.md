@@ -1,0 +1,324 @@
+# Odezva GUI
+
+Status: accepted (2026-12-14); steps 1–7 done.
+
+The GUI is one more client of the HTTP API that agents and scripts use. It
+adds no endpoints of its own: anything the GUI can do, a script can do the
+same way, and the GUI shows changes that scripts make while it is open.
+
+## Stack
+
+The same as aaw, which works and which the API already follows:
+
+- **Backend:** the existing `odezva-app` (Rust, Axum 0.8, utoipa). It
+  serves the built front end from the binary (`rust-embed`, with an
+  `index.html` fallback for client routes), next to `/api`.
+- **Front end:** SvelteKit 2 with Svelte 5 runes, `adapter-static` (a
+  single-page app, no server rendering), TypeScript, Tailwind CSS 4, bun.
+- **API client:** generated from the OpenAPI document by orval (`fetch`
+  client): `generate-api` writes `openapi.json`, orval writes
+  `src/lib/generated`. A schema change breaks `svelte-check`, not the user.
+- **Live updates:** the `/api/events` SSE stream (project changes, job
+  states, job progress), as in aaw.
+
+Additions to the aaw stack, for what a field solver needs:
+
+- **Charts: uPlot.** Canvas, about 50 KB, fast with 10⁵-point time
+  signals, built-in zoom and cursor. Probe signals, spectra, S-parameters
+  (dB and phase) and field profiles all fit it. A Smith chart, when wanted,
+  is a small custom canvas.
+- **Arrays as `.npy`.** Results are fetched with `Accept: application/x-npy`
+  and parsed in the browser into typed arrays (a small reader, the format
+  is simple), not as JSON numbers: a 20 000-step probe or a field series is
+  much smaller and faster that way.
+- **Geometry view per dimension.** 1D is an SVG strip along z. 2D and 3D
+  later replace that one component (Threlte/three.js for 3D); nothing else
+  depends on the dimension.
+
+Not proposed: a desktop shell (Tauri) or a native toolkit. The browser
+client served by the binary is enough now and keeps one code path; Tauri
+can wrap the same build later if a desktop app is wanted.
+
+## Layout
+
+```
+┌──────────────────────────────────────────────────────────────────────┐
+│ Odezva   [Slab ×] [Filter ×] [+]            dirty ● [Update model]   │  project tabs
+├──────────────┬───────────────────────────────────────────────────────┤
+│ Parameters   │  geometry view: z strip with objects (material         │
+│ Materials    │  colours), padding, boundaries, ports, plane waves,    │
+│ Domain       │  probes                                                │
+│ Objects      ├───────────────────────────────────────────────────────┤
+│ Signals      │  editor of the selected section: a table of the        │
+│ Excitations  │  entities and a form for the selected one              │
+│ Outputs      │                                                        │
+│ Setups       │                                                        │
+│ Jobs         │                                                        │
+│ Results      │                                                        │
+├──────────────┴───────────────────────────────────────────────────────┤
+│ Issues (3)   │  Jobs: td #4 running 42 % · td #3 finished             │  bottom panel
+└──────────────────────────────────────────────────────────────────────┘
+```
+
+- **Several open projects** as tabs; a start page lists saved projects
+  (open, create, delete) and open ones.
+- **Dirty workflow:** edits mark the project dirty; the model (issues,
+  values the geometry view draws) changes only on **Update model**, as the
+  API does. The tab shows the state.
+- **Expression fields:** one input component for every expression: the
+  source text, the evaluated value with its unit (project units), and the
+  field's error (syntax, unknown parameter, out of range) inline. Values
+  that vary with `$t`/`$z` show as such.
+- **Issues panel:** model and setup issues, each linking to the entity and
+  field it names.
+- **Selection is shared:** selecting an object, port or probe in the
+  geometry view selects it in its editor and back.
+
+## Results
+
+- **Jobs:** per project, with live state and progress (SSE), cancel, rerun,
+  delete, and an *outdated* mark when the project changed since.
+- **Probes:** time signal; spectrum (magnitude in dB and phase, or
+  real/imaginary).
+- **Field monitors:** a frequency snapshot as |·|, real and imaginary parts
+  along z, drawn over the geometry; a time series with a time slider and
+  play.
+- **S-parameters:** chosen entries in dB and phase over frequency.
+- Every dataset can be downloaded as `.npy`.
+
+## State in the front end
+
+- One store per open project: the project as the API returns it, replaced
+  piece by piece from `ProjectChange` events (they carry the new data); a
+  revision gap or reconnect refetches the project.
+- Edits call the API and wait for its event, so the GUI and scripts edit
+  the same way and see each other's changes.
+- Jobs and their progress come from `Job` and `JobProgress` events.
+
+## Layout of the code
+
+```
+odezva-app/
+├── frontend/            SvelteKit app (bun)
+│   ├── src/lib/generated  orval output (not edited by hand)
+│   ├── src/lib/api        events stream, npy reader, request helpers
+│   ├── src/lib/state      open projects, jobs
+│   ├── src/lib/components shared inputs, charts, geometry view
+│   └── src/routes         start page, /projects/[id]/[section]
+└── src/frontend.rs      embedded assets
+```
+
+`bun run build` makes `frontend/build` (it first regenerates
+`openapi.json` and the client); no Rust build script runs bun. Release
+builds embed `frontend/build`; debug builds read it from disk at run time,
+so a rebuilt front end shows on reload. Without a build, every page says
+how to make one, and the Rust build still succeeds.
+
+Development: run the app (`cargo run -p odezva-app`, port 8080) and
+`bun run dev` in `odezva-app/frontend` (port 5173, proxying `/api`), or
+`bun run build` and use the app's own port. `bun run check` and
+`bun run lint` check the front end.
+
+### Decisions in step 1
+
+- **Errors:** the API answers errors as plain text. The generated client
+  goes through `apiFetch` (`src/lib/api/fetch.ts`, an orval mutator), which
+  returns `{ data, status, headers }` and throws `ApiError` (status and the
+  server's message) or `OfflineError`, so callers use `try`/`catch`.
+- **Connection:** one loop asks `/api/version`, then holds the event
+  stream; state modules register `onNotification` handlers and `onResync`
+  refetches, which run whenever the stream (re)opens. A dropped stream
+  shows *Server unreachable* and retries every 3 s.
+- **Colours** are CSS variables by role (`canvas`, `panel`, `raised`,
+  `line`, `fg`, `muted`, `accent`, `ok`, `warn`, `danger`), swapped by the
+  `.dark` class; the theme (auto, light, dark) is kept in local storage.
+- The OpenAPI document is titled *Odezva API* and carries the app version.
+
+### Decisions in step 2
+
+- **Project section:** a *Project* entry heads the navigation, for units
+  and the frequency range; issues about the frequency range link there.
+- **Project store** (`state/project.svelte.ts`): the project's details and
+  last model, patched from events. A `Parameters` change refetches the
+  project, since the fields that use the parameters were re-evaluated and
+  the event does not carry them.
+- **Saved projects** can be deleted: `DELETE /api/saved-projects/{id}`
+  removes the file, and answers 409 while the project is open.
+- **Close** asks whether to save first; the API cannot tell whether a
+  project has unsaved edits, so the GUI always asks.
+- **Update model** switches the bottom panel to *Issues*. Issues of an
+  outdated model stay, marked as such.
+- Generated response types include error statuses; `ok()` narrows them to
+  the success variants, which `apiFetch` guarantees.
+- Fixed in the API spec: unit enums now list their wire names (`mm`,
+  `GHz`, …) rather than the Rust variant names, and the rename body is a
+  JSON string.
+
+### Decisions in step 3
+
+- **Expression input** (`components/ExprInput.svelte`): commits on Enter
+  or blur, reverts on Escape, and shows the value with its unit, `~ $t, $z`
+  for a varying value (the value at zero in a tooltip), or the error under
+  the field. It suggests parameters (with their values), the built-in
+  constants and functions, and after `$` the variables; ↑/↓ choose, Tab or
+  Enter insert (functions with their `(`). The list is the client's copy of
+  the engine's built-ins (`lib/expressions.ts`); the server checks whether
+  a field allows a variable.
+- **The project store reaches nested inputs by context**
+  (`state/context.ts`), so any field can suggest the project's parameters.
+- **Parameters editor:** a table edited in place (name, expression,
+  description), a filter, an add row and delete with confirmation.
+- A rejected value stays in its field with the server's message; after
+  Enter the focus returns, so Escape reverts it.
+
+### Decisions in step 4
+
+- **Entity editors** (materials, objects) are a list and a form for the
+  selected entry. The selection is the section URL's `?id=`, so it survives
+  reloads and links; the geometry view selects the same way.
+- **The geometry view draws the definition**, not the last model: object
+  bounds and padding as they evaluate now, so edits show at once. Issues
+  still come from the model. It draws the background (padding hatched),
+  objects in their material colours (translucent, so overlaps show), each
+  face's boundary and a z axis; clicking an object selects it, clicking the
+  background opens the domain.
+- **Editing in the 1D view:** dragging an edge moves every object end there
+  (touching objects stay touching). Dragging an object moves it alone: the
+  neighbour it moves into gives way, the one it leaves stays, so a gap
+  opens; with Ctrl both neighbours follow. Drags snap to the other ends
+  within 6 px, else to a 1-2-5 grid of about 8 px (Shift turns snapping
+  off), and stop where an object would turn inside out or cross an end that
+  stays; Escape cancels. Each changed object gets both bounds in one edit.
+  Only plain numbers move: an end such as `30 + d` refuses, and says so.
+  Double-clicking an object splits it there (the new part keeps its
+  material and end expression and takes the next number of its name); the
+  + in the strip's margin adds an object after the last, and the bin (or
+  Delete on a clicked object) deletes the selected one after asking. Alt is
+  not used: desktops such as KDE take Alt-drag to move windows.
+- **Range shown:** the ruler in the strip's margin opens a row with *Fit
+  the domain* (the default) and a fixed From/To in the length unit, per
+  project and remembered in the browser (`odezva-layout`), so objects can
+  be dragged into empty space and gaps left between them. The mouse wheel
+  zooms around the pointer and a sideways scroll (or Shift with the wheel)
+  pans; either fixes the range. Drawing is cut at the plot's ends.
+- **Materials** send their whole kind on every edit (the API replaces
+  `kind`); dispersion terms are added, edited and removed in the form.
+  Built-in materials offer only name and colour. Delete is disabled while
+  the domain or an object uses the material.
+- **Periodic faces** are set in pairs by the domain editor.
+- The event stream starts with a comment, so proxies that hold headers
+  until the body starts (Vite's dev proxy) open it at once.
+
+### Decisions in step 5
+
+- **Signal preview from the server:** `GET …/signals/{id}/preview` samples
+  the waveform with the solver's own code (moved to
+  `odezva_core::waveform`), so the GUI never re-implements signal shapes.
+  The editor draws the waveform and the spectrum in dB with the frequency
+  range shaded, as small SVG charts; uPlot comes with results (step 7).
+- **Edits send whole kinds** built by `toSource` (`lib/source.ts`), which
+  turns any `…ExprInfo` into its request form; `withValue` replaces one
+  field. Changing a type sends that type's defaults.
+- **Optional fields** (a port's reference impedance, a setup's frequency
+  points) show their default in words, with *Set a value* / *Use default*.
+- **Lists of ports or excitations** (S-parameters, setups) are a checkbox
+  *every …* (absent in the API) or an explicit list.
+- **The geometry view** also draws excitations at the faces they enter
+  through (ports and plane waves, stacked) and probes at their positions;
+  each selects its entity. Issue links select their entity too.
+- A setup shows its issues from the last model in its form.
+
+### Decisions in step 6
+
+- **Outdated live:** summaries and `ProjectChange` events carry the
+  project's fingerprint, and the GUI compares it with each job's, so jobs
+  turn outdated (and back, after an undo) as edits arrive. A new
+  `JobDeleted` event keeps every client's list right when a script deletes a
+  job.
+- **Run** sits in the project bar (with a setup choice when there are
+  several), in each setup's form and in the Jobs section. It opens the new
+  job. A refused run lists its issues by entity in a dialog.
+- **Rerun** repeats a job's snapshot; an outdated job also offers *Run again
+  with the current project*.
+- The Jobs section lists the project's jobs with state, age, duration and
+  actions; the selected job shows progress, times, its error and the
+  results it produced, which step 7 charts.
+
+### Decisions in step 7
+
+- **Arrays as `.npy`, cached:** `lib/api/npy.ts` reads the `<f8`/`<c16`
+  files the server writes into a `Float64Array` (complex interleaved);
+  `lib/results.ts` fetches them with `Accept: application/x-npy` and keeps
+  the last 24 for the session, since results never change.
+- **One uPlot wrapper** (`Plot.svelte`) for every result chart: it reads the
+  theme's colours and redraws when the theme changes, follows its width,
+  shades x ranges behind the curves and takes new data without rebuilding,
+  so a field series plays smoothly. Drag zooms, double-click resets. Signal
+  previews keep their small SVG chart.
+- **The Results section** picks a finished job (`?job=`, newest by
+  default) and one of its results (`?id=`, the index in the job's results):
+  - probes: the time signal and its spectrum (dB, phase or Re/Im) with the
+    frequency range shaded;
+  - monitors: a snapshot's |·|, Re and Im, and a series with a time slider
+    and play, its y range fixed to the series' peak; both over the objects
+    in their material colours, one component at a time (those with data);
+  - S-parameters: chosen entries (default: port 1 excited) in dB or phase,
+    with each port's reference impedance.
+- Values are shown in the project's display units; the drawn geometry and
+  names are the project's current ones, so an outdated job says so.
+- **Downloads** save each array as `<result>-<array>.npy`; a JSON link
+  beside each gives the same array for a quick look or a script.
+
+### Polishing
+
+- **Space:** the geometry strip shows only on sections whose entities it
+  draws (parameters, materials, domain, objects, excitations, outputs), with
+  a toggle in the project bar. The bottom panel collapses (its chevron, or
+  its active tab) and resizes by its top edge. Both choices are remembered
+  in `localStorage` (`odezva-layout`). Run lives in the project bar and
+  setup forms only.
+- **Shared look:** `app.css` defines `.control`/`.control-box` (inputs,
+  selects), `.btn` with `-primary`/`-secondary`/`-ghost`/`-danger`/`-sm`,
+  `.label` and `.eyebrow`; every editor uses them, so they share one height,
+  focus ring and radius. Inter is bundled (`@fontsource-variable/inter`).
+- **Save** is greyed out while the project matches its file (the API's
+  `unsaved` flag); closing such a project does not ask.
+- **Parameters:** the row for a new parameter is the table's last row, in
+  its columns (Enter adds it); Escape clears the filter.
+- **Dialogs** open with the primary choice focused, or Cancel when a choice
+  is destructive, so Enter never deletes; Escape or a click on the backdrop
+  cancels. A tone icon marks warnings, and they fade in unless reduced
+  motion is asked for.
+- **Wording:** solver progress is in the project's time unit with four
+  significant digits, and its fraction is unknown (a busy bar, not 0 %)
+  while the signal still feeds energy in; durations under a second read
+  "< 1 s"; unreadable saved files say why. British spelling with -ize, as in
+  the docs.
+- **Settings page** (`/settings`, the gear in the top bar): theme and accent
+  colour, as in aaw, remembered in `localStorage` (`odezva-theme`,
+  `odezva-accent`). The default accent is each theme's own blue; a chosen one
+  sets `--accent-rgb` and the `custom-accent` class, and the light theme
+  darkens it (72 %) so text in it stays readable. Text on the accent turns
+  black or white by luminance. Charts re-read their colours when it changes.
+- **Narrow windows:** the model status text hides below 1024 px (the Update
+  model button's colour and tooltip still say it); editor headers wrap
+  instead of squeezing the name field.
+
+## Steps
+
+1. (Done.) **Scaffold:** SvelteKit, Tailwind, orval from `generate-api`, embedded
+   serving with fallback, dev proxy to the app, `check`/`lint`, the event
+   stream and the app shell (tabs, navigation, bottom panel).
+2. (Done.) **Projects:** start page, create, open, save, close, rename, units,
+   frequency range, dirty state and Update model, issues panel.
+3. (Done.) **Expression input and parameters.**
+4. (Done.) **Materials** (with dispersion terms), **domain** (extent, padding,
+   background, boundaries), **objects**, and the 1D geometry view with
+   selection.
+5. (Done.) **Signals** (with a waveform preview), **excitations**, **outputs**,
+   **setups**.
+6. (Done.) **Jobs:** run, live progress, cancel, rerun, delete, outdated.
+7. (Done.) **Results:** npy reader, uPlot charts for probes, spectra, monitors and
+   S-parameters, downloads.
+
+Each step ends usable and checked in the browser against a running app.
