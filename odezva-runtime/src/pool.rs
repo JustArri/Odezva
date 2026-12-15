@@ -641,7 +641,7 @@ mod tests {
         let mut capabilities = TestKind::TimeDomain.capabilities();
         capabilities
             .excitations
-            .retain(|kind| *kind != ExcitationType::Port);
+            .retain(|kind| *kind != ExcitationType::WaveguidePort);
         let solver = TestSolver::new(TestKind::TimeDomain).with_capabilities(capabilities);
         let (notifications, _events) = broadcast::channel(16);
         let root = std::env::temp_dir().join(format!("odezva-app-jobs-{}", uuid::Uuid::new_v4()));
@@ -668,7 +668,7 @@ mod tests {
             issue.code == IssueCode::Unsupported
                 && issue
                     .message
-                    .starts_with("Test solver (time domain) does not support port")
+                    .starts_with("Test solver (time domain) does not support waveguide_port")
         }));
         assert_eq!(checked, issues, "a check finds what submitting rejects");
     }

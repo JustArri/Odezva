@@ -98,7 +98,9 @@ impl DiagnosticSpec {
 #[serde(rename_all = "snake_case")]
 pub enum ExcitationType {
     PlaneWave,
-    Port,
+    #[serde(alias = "port")]
+    WaveguidePort,
+    DiscretePort,
 }
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -131,7 +133,8 @@ impl<F> ExcitationKind<F> {
     pub fn kind_type(&self) -> ExcitationType {
         match self {
             ExcitationKind::PlaneWave { .. } => ExcitationType::PlaneWave,
-            ExcitationKind::Port { .. } => ExcitationType::Port,
+            ExcitationKind::WaveguidePort { .. } => ExcitationType::WaveguidePort,
+            ExcitationKind::DiscretePort { .. } => ExcitationType::DiscretePort,
         }
     }
 }

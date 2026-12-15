@@ -1056,7 +1056,7 @@ fn polarized_port(
             signal: None,
             kind: {
                 let mut kind = ExcitationKind::port_with_angles(face, &[polarization.mode_angle()]);
-                if let ExcitationKind::Port {
+                if let ExcitationKind::WaveguidePort {
                     reference_impedance: reference,
                     ..
                 } = &mut kind
@@ -2416,4 +2416,143 @@ fn a_switched_capacitance_closes_the_totals_with_its_modulation() {
     );
     assert!(totals.absorbed > 0.0, "{totals:?}");
     assert!(totals.residual.abs() < 0.01 * totals.injected, "{totals:?}");
+}
+
+fn discrete_port(project: &mut Project, name: &str, z: &str, impedance: Option<f64>) {
+    let mut kind = ExcitationKind::discrete_port_z(z);
+    if let ExcitationKind::DiscretePort {
+        impedance: value, ..
+    } = &mut kind
+    {
+        *value = impedance.map(|value| value.to_string());
+    }
+    project
+        .create_excitation(ExcitationInput {
+            name: name.into(),
+            signal: None,
+            kind,
+        })
+        .unwrap();
+}
+
+/// `(frequencies, values, n)` of the run's S-matrix, `values[(k · n + i) · n + j]`.
+fn s_values(results: &Results<crate::jobs::results::Array>) -> (Vec<f64>, Vec<Complex>, usize) {
+    let matrix = results
+        .outputs
+        .iter()
+        .find_map(|result| match &result.data {
+            OutputData::SMatrix(matrix) => Some(matrix),
+            _ => None,
+        })
+        .expect("an S-matrix");
+    (
+        real(&matrix.frequencies.data).to_vec(),
+        complex(&matrix.values.data).to_vec(),
+        matrix.values.shape[1],
+    )
+}
+
+#[test]
+fn a_discrete_port_in_a_line_sees_the_two_halves_in_parallel() {
+    let eta_0 = super::medium::MU_0 * C_0;
+    for resistance in [None, Some(eta_0 / 2.0), Some(300.0)] {
+        let r = resistance.unwrap_or(50.0);
+        let mut project = project("100");
+        discrete_port(&mut project, "feed", "40", resistance);
+        s_parameters(&mut project);
+        energy_balance(&mut project);
+        let results = run(&mut project);
+        let (_, values, n) = s_values(&results);
+        assert_eq!(n, 1);
+        let expected = (eta_0 / 2.0 - r) / (eta_0 / 2.0 + r);
+        let worst = values
+            .iter()
+            .map(|s| (*s - Complex::new(expected, 0.0)).abs())
+            .fold(0.0, f64::max);
+        assert!(worst < 0.005, "{r} Ω: off by {worst}");
+
+        // What the port does not take back leaves through both faces.
+        let balance = fractions(&results);
+        assert_eq!(balance.faces.len(), 2);
+        for k in (0..balance.frequencies.len()).step_by(100) {
+            let out: f64 = balance.faces.iter().map(|(_, row)| row[k]).sum();
+            let back = balance.ports[0][k];
+            assert!((back - expected * expected).abs() < 0.005, "{back}");
+            assert!((out + back - 1.0).abs() < 0.005, "{out} {back}");
+        }
+        let totals = balance.totals;
+        assert!(
+            totals.residual.abs() < 0.005 * totals.injected,
+            "{totals:?}"
+        );
+    }
+}
+
+#[test]
+fn two_discrete_ports_follow_their_nodal_equations() {
+    // Sheets of R at 30 and 70 mm in an infinite line of η₀: with the line
+    // between them as a two-port, Y = [[−j cot θ, j csc θ], [j csc θ,
+    // −j cot θ]] / η₀, and the semi-infinite lines outside as η₀ each.
+    let eta_0 = super::medium::MU_0 * C_0;
+    let r = 100.0;
+    let mut project = project("100");
+    discrete_port(&mut project, "one", "30", Some(r));
+    discrete_port(&mut project, "two", "70", Some(r));
+    s_parameters(&mut project);
+    let results = run(&mut project);
+    let (frequencies, values, n) = s_values(&results);
+    assert_eq!(n, 2);
+    let one = Complex::new(1.0, 0.0);
+    let j = Complex::new(0.0, 1.0);
+    let mut worst: f64 = 0.0;
+    for (k, &f) in frequencies.iter().enumerate() {
+        let theta = 2.0 * PI * f * 40e-3 / C_0;
+        let shunt = Complex::new(1.0 / r + 1.0 / eta_0, 0.0);
+        let own = shunt - j * (theta.cos() / theta.sin() / eta_0);
+        let mutual = j * (1.0 / theta.sin() / eta_0);
+        // Drive port 1 with V_s = 1: own V1 + mutual V2 = 1/R,
+        // mutual V1 + own V2 = 0.
+        let det = own * own - mutual * mutual;
+        let drive = Complex::new(1.0 / r, 0.0);
+        let v1 = own * drive / det;
+        let v2 = Complex::ZERO - mutual * drive / det;
+        let s11 = v1 * 2.0 - one;
+        let s21 = v2 * 2.0;
+        let s = &values[k * 4..k * 4 + 4];
+        for (got, want) in [(s[0], s11), (s[3], s11), (s[2], s21), (s[1], s21)] {
+            worst = worst.max((got - want).abs());
+        }
+    }
+    assert!(worst < 0.01, "off by {worst}");
+}
+
+#[test]
+fn discrete_and_waveguide_ports_share_one_s_matrix() {
+    let mut project = project("100");
+    let slab = material(&mut project, "slab", normal("3"));
+    layers(
+        &mut project,
+        &[("slab", slab, "60", "70"), ("behind", VACUUM, "70", "100")],
+    );
+    discrete_port(&mut project, "feed", "30", None);
+    port(&mut project, "far", Face::ZMax, None);
+    s_parameters(&mut project);
+    energy_balance(&mut project);
+    let results = run(&mut project);
+    let (_, values, n) = s_values(&results);
+    assert_eq!(n, 2);
+    // Reciprocal, each port referred to its own impedance.
+    let worst = values
+        .chunks(4)
+        .map(|s| (s[1] - s[2]).abs())
+        .fold(0.0, f64::max);
+    assert!(worst < 0.005, "S12 − S21 up to {worst}");
+    // Lossless: what the feed sends in leaves through a port or the open
+    // face behind it.
+    let balance = fractions(&results);
+    for k in (0..balance.frequencies.len()).step_by(100) {
+        let ports: f64 = balance.ports.iter().map(|row| row[k]).sum();
+        let faces: f64 = balance.faces.iter().map(|(_, row)| row[k]).sum();
+        assert!((ports + faces - 1.0).abs() < 0.01, "{ports} {faces}");
+    }
 }

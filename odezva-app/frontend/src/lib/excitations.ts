@@ -70,6 +70,7 @@ export function terminalLabel(
     if (!terminal) return '';
     const excitation = details?.excitations.find((entry) => entry.id === terminal.excitation);
     const name = excitation?.name ?? `excitation ${terminal.excitation}`;
-    const modes = excitation?.kind.type === 'port' ? excitation.kind.modes.length : 1;
+    const modes =
+        excitation && excitation.kind.type !== 'plane_wave' ? excitation.kind.modes.length : 1;
     return modes > 1 ? `${name}, mode ${terminal.mode + 1}` : name;
 }

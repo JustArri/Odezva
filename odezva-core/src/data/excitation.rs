@@ -1,18 +1,21 @@
 //! Excitations: where and how a signal drives the fields.
 //!
 //! An excitation refers to a signal and says how it enters the domain: as a
-//! plane wave given by angles, or through a port with its modes. In 1D a
-//! port sits on the z-min or z-max face and its modes are TEM, each with a
-//! polarization angle. Each port mode is a terminal of the S-matrix.
+//! plane wave given by angles, or through a port with its modes. A
+//! waveguide port sits on a domain face, the z-min or z-max one in 1D,
+//! where its modes are TEM, each with a polarization angle. A discrete port
+//! is a source with an internal impedance at a point inside the domain, a
+//! sheet across it in 1D. Each port mode is a terminal of the S-matrix.
 
 use crate::{
     data::{
         collection::{Collection, Entity, entity_id},
-        domain::Face,
+        domain::{Dimension, Face},
         field::{
             ExprField, ExprInfo, FieldSet, FieldSpec, Quantity, check_fields, create_fields,
             delete_fields, field_ids, field_infos, replace_fields,
         },
+        geometry::Point,
         project::ProjectError,
         signal::SignalId,
     },
@@ -68,15 +71,26 @@ pub enum ExcitationKind<F> {
         polarization: Polarization<F>,
         amplitude: F,
     },
-    /// A port on a domain face with its modes, at least one. S-parameters
-    /// are referred to `reference_impedance` (Ω); absent means the port's
-    /// own line impedance, which in 1D is the wave impedance of the medium
-    /// at the face.
-    Port {
+    /// A waveguide port on a domain face with its modes, at least one.
+    /// S-parameters are referred to `reference_impedance` (Ω); absent means
+    /// the port's own line impedance, which in 1D is the wave impedance of
+    /// the medium at the face. Read as `port` too, its former name.
+    #[serde(alias = "port")]
+    WaveguidePort {
         face: Face,
         modes: Vec<Mode<F>>,
         #[serde(default = "none", skip_serializing_if = "Option::is_none")]
         reference_impedance: Option<F>,
+    },
+    /// A source in series with `impedance` (Ω, 50 when absent) at
+    /// `position`, strictly inside the domain: in 1D a sheet across it.
+    /// Its S-parameters are referred to its impedance; each mode is a
+    /// terminal with a polarization, at least one.
+    DiscretePort {
+        position: Point<F>,
+        modes: Vec<Mode<F>>,
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        impedance: Option<F>,
     },
 }
 
@@ -88,6 +102,7 @@ fn none<T>() -> Option<T> {
 pub static AMPLITUDE: FieldSpec = FieldSpec::constant("amplitude", Quantity::ElectricField);
 pub static REFERENCE_IMPEDANCE: FieldSpec =
     FieldSpec::constant("reference_impedance", Quantity::Impedance).positive();
+pub static IMPEDANCE: FieldSpec = FieldSpec::constant("impedance", Quantity::Impedance).positive();
 pub static THETA: FieldSpec = FieldSpec::constant("theta", Quantity::Angle);
 pub static PHI: FieldSpec = FieldSpec::constant("phi", Quantity::Angle);
 pub static ANGLE: FieldSpec = FieldSpec::constant("angle", Quantity::Angle);
@@ -107,22 +122,12 @@ impl<F> FieldSet<F> for ExcitationKind<F> {
                 ("polarization.angle".to_owned(), &ANGLE, &polarization.angle),
                 ("amplitude".to_owned(), &AMPLITUDE, amplitude),
             ],
-            ExcitationKind::Port {
+            ExcitationKind::WaveguidePort {
                 modes,
                 reference_impedance,
                 ..
             } => {
-                let mut fields: Vec<_> = modes
-                    .iter()
-                    .enumerate()
-                    .map(|(index, Mode::Tem { polarization })| {
-                        (
-                            format!("modes[{index}].polarization.angle"),
-                            &ANGLE,
-                            &polarization.angle,
-                        )
-                    })
-                    .collect();
+                let mut fields = mode_fields(modes);
                 fields.extend(reference_impedance.iter().map(|value| {
                     (
                         "reference_impedance".to_owned(),
@@ -130,6 +135,20 @@ impl<F> FieldSet<F> for ExcitationKind<F> {
                         value,
                     )
                 }));
+                fields
+            }
+            ExcitationKind::DiscretePort {
+                position,
+                modes,
+                impedance,
+            } => {
+                let mut fields = position.prefixed_fields("position.");
+                fields.extend(mode_fields(modes));
+                fields.extend(
+                    impedance
+                        .iter()
+                        .map(|value| ("impedance".to_owned(), &IMPEDANCE, value)),
+                );
                 fields
             }
         }
@@ -151,25 +170,55 @@ impl<F> FieldSet<F> for ExcitationKind<F> {
                 },
                 amplitude: f(&AMPLITUDE, amplitude),
             },
-            ExcitationKind::Port {
+            ExcitationKind::WaveguidePort {
                 face,
                 modes,
                 reference_impedance,
-            } => ExcitationKind::Port {
+            } => ExcitationKind::WaveguidePort {
                 face,
-                modes: modes
-                    .into_iter()
-                    .map(|Mode::Tem { polarization }| Mode::Tem {
-                        polarization: Polarization {
-                            angle: f(&ANGLE, polarization.angle),
-                        },
-                    })
-                    .collect(),
+                modes: map_modes(modes, f),
                 reference_impedance: reference_impedance
                     .map(|value| f(&REFERENCE_IMPEDANCE, value)),
             },
+            ExcitationKind::DiscretePort {
+                position,
+                modes,
+                impedance,
+            } => ExcitationKind::DiscretePort {
+                position: position.map(f),
+                modes: map_modes(modes, f),
+                impedance: impedance.map(|value| f(&IMPEDANCE, value)),
+            },
         }
     }
+}
+
+fn mode_fields<F>(modes: &[Mode<F>]) -> Vec<(String, &'static FieldSpec, &F)> {
+    modes
+        .iter()
+        .enumerate()
+        .map(|(index, Mode::Tem { polarization })| {
+            (
+                format!("modes[{index}].polarization.angle"),
+                &ANGLE,
+                &polarization.angle,
+            )
+        })
+        .collect()
+}
+
+fn map_modes<F, G>(
+    modes: Vec<Mode<F>>,
+    f: &mut impl FnMut(&'static FieldSpec, F) -> G,
+) -> Vec<Mode<G>> {
+    modes
+        .into_iter()
+        .map(|Mode::Tem { polarization }| Mode::Tem {
+            polarization: Polarization {
+                angle: f(&ANGLE, polarization.angle),
+            },
+        })
+        .collect()
 }
 
 impl<F> ExcitationKind<F> {
@@ -178,18 +227,38 @@ impl<F> ExcitationKind<F> {
     pub fn terminal_count(&self) -> usize {
         match self {
             ExcitationKind::PlaneWave { .. } => 1,
-            ExcitationKind::Port { modes, .. } => modes.len(),
+            ExcitationKind::WaveguidePort { modes, .. }
+            | ExcitationKind::DiscretePort { modes, .. } => modes.len(),
         }
     }
 
-    /// Checks what fields cannot: a port has at least one mode.
-    pub fn check_shape(&self) -> Result<(), ProjectError> {
+    /// The port's modes; none for a plane wave.
+    pub fn modes(&self) -> &[Mode<F>] {
         match self {
-            ExcitationKind::Port { modes, .. } if modes.is_empty() => Err(
-                ProjectError::InvalidExcitation("a port needs at least one mode".into()),
-            ),
-            _ => Ok(()),
+            ExcitationKind::PlaneWave { .. } => &[],
+            ExcitationKind::WaveguidePort { modes, .. }
+            | ExcitationKind::DiscretePort { modes, .. } => modes,
         }
+    }
+
+    pub fn is_port(&self) -> bool {
+        !matches!(self, ExcitationKind::PlaneWave { .. })
+    }
+
+    /// Checks what fields cannot: a port has at least one mode, and a
+    /// discrete port's position the axes of `dimension`.
+    pub fn check_shape(&self, dimension: Dimension) -> Result<(), ProjectError> {
+        if self.is_port() && self.modes().is_empty() {
+            return Err(ProjectError::InvalidExcitation(
+                "a port needs at least one mode".into(),
+            ));
+        }
+        if let ExcitationKind::DiscretePort { position, .. } = self {
+            position
+                .check_axes(dimension, "position")
+                .map_err(ProjectError::DimensionMismatch)?;
+        }
+        Ok(())
     }
 }
 
@@ -202,7 +271,7 @@ impl ExcitationKind<String> {
 
     /// A port on `face` with a TEM mode for each polarization angle.
     pub fn port_with_angles(face: Face, angles: &[&str]) -> Self {
-        ExcitationKind::Port {
+        ExcitationKind::WaveguidePort {
             face,
             modes: angles
                 .iter()
@@ -213,6 +282,20 @@ impl ExcitationKind<String> {
                 })
                 .collect(),
             reference_impedance: None,
+        }
+    }
+
+    /// A discrete port at `z` with one TEM mode polarized along x and the
+    /// default impedance.
+    pub fn discrete_port_z(z: &str) -> Self {
+        ExcitationKind::DiscretePort {
+            position: Point::z(z.to_owned()),
+            modes: vec![Mode::Tem {
+                polarization: Polarization {
+                    angle: "0".to_owned(),
+                },
+            }],
+            impedance: None,
         }
     }
 
@@ -381,10 +464,11 @@ impl Excitations {
         name: &str,
         signal: SignalId,
         kind: ExcitationKind<String>,
+        dimension: Dimension,
         engine: &mut Engine,
     ) -> Result<(ExcitationId, ChangeSet), ProjectError> {
         let name = self.items.check_name(name, None)?;
-        kind.check_shape()?;
+        kind.check_shape(dimension)?;
         let (kind, changes) = create_fields(kind, engine)?;
         let id = self.items.push(Excitation { name, signal, kind });
         Ok((id, changes))
@@ -395,6 +479,7 @@ impl Excitations {
         &mut self,
         id: ExcitationId,
         patch: ExcitationPatch,
+        dimension: Dimension,
         engine: &mut Engine,
     ) -> Result<ChangeSet, ProjectError> {
         if !self.items.contains(id) {
@@ -405,7 +490,7 @@ impl Excitations {
             .map(|name| self.items.check_name(&name, Some(id)))
             .transpose()?;
         if let Some(kind) = &patch.kind {
-            kind.check_shape()?;
+            kind.check_shape(dimension)?;
             check_fields(kind)?;
         }
 
@@ -441,12 +526,12 @@ impl Excitations {
 
     /// Checks loaded excitations: valid unique names. Signal references are
     /// checked by the project.
-    pub(crate) fn validate(&self) -> Result<(), String> {
+    pub(crate) fn validate(&self, dimension: Dimension) -> Result<(), String> {
         self.items.validate_names()?;
         for (_, excitation) in self.iter() {
             excitation
                 .kind
-                .check_shape()
+                .check_shape(dimension)
                 .map_err(|error| format!("excitation '{}': {error}", excitation.name))?;
         }
         Ok(())

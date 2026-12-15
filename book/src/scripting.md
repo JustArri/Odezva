@@ -46,7 +46,7 @@ for name, material, start, end in [
 mode = {"type": "tem", "polarization": {"angle": "0"}}
 for name, face in [("port 1", "z_min"), ("port 2", "z_max")]:
     post(f"{p}/excitations", {"name": name, "signal": None,
-                              "kind": {"type": "port", "face": face, "modes": [mode]}})
+                              "kind": {"type": "waveguide_port", "face": face, "modes": [mode]}})
 s_output = post(f"{p}/outputs", {"name": "S", "kind": {"type": "s_parameters"}})["id"]
 setup = post(f"{p}/setups", {"name": "td", "setup": {
     "solver": "fdtd_1d",
