@@ -16,8 +16,8 @@ use crate::{
         field::{FieldSet, FieldSpec, Quantity, field_values},
         geometry::{Axis, Bounds, Point},
         material::{
-            LossTangentFit, MaterialColor, MaterialId, MaterialKind, NormalMaterial, loss_tangent,
-            wraps,
+            LossTangent, LossTangentFit, MaterialColor, MaterialId, MaterialKind, NormalMaterial,
+            loss_tangent, wraps,
         },
         object::{ObjectId, Shape},
         output::{Component, OutputId, OutputKind, Outputs, Sampling},
@@ -115,23 +115,72 @@ pub struct ModelMaterial {
     /// fields and `epsilon_r` have valid constant values.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loss_tangent_fit: Option<LossTangentFit>,
+    /// The same for a magnetic loss tangent and `mu_r`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub magnetic_loss_tangent_fit: Option<LossTangentFit>,
 }
 
-/// The Debye terms of a material's loss tangent: `None` without one, or
-/// when a value is missing, varying, out of range, or the loss too large.
-fn loss_tangent_fit(kind: &MaterialKind<ExpressionValue>) -> Option<LossTangentFit> {
-    let MaterialKind::Normal(NormalMaterial {
-        epsilon_r,
-        loss_tangent: Some(loss),
-        ..
-    }) = kind
-    else {
-        return None;
+/// One side of a normal material's loss: ε with the loss tangent and the
+/// electric dispersion terms, or μ with the magnetic ones.
+struct LossSide<'a> {
+    relative_name: &'static str,
+    relative: &'a ExpressionValue,
+    loss_name: &'static str,
+    loss: Option<&'a LossTangent<ExpressionValue>>,
+    dispersion_name: &'static str,
+    dispersive: bool,
+}
+
+impl<'a> LossSide<'a> {
+    fn both(normal: &'a NormalMaterial<ExpressionValue>) -> [Self; 2] {
+        [
+            LossSide {
+                relative_name: "epsilon_r",
+                relative: &normal.epsilon_r,
+                loss_name: "loss_tangent",
+                loss: normal.loss_tangent.as_ref(),
+                dispersion_name: "electric",
+                dispersive: !normal.electric_dispersion.is_empty(),
+            },
+            LossSide {
+                relative_name: "mu_r",
+                relative: &normal.mu_r,
+                loss_name: "magnetic_loss_tangent",
+                loss: normal.magnetic_loss_tangent.as_ref(),
+                dispersion_name: "magnetic",
+                dispersive: !normal.magnetic_dispersion.is_empty(),
+            },
+        ]
+    }
+
+    /// The relative value, tan δ and frequency when all three are constant
+    /// and in range.
+    fn values(&self) -> Option<(f64, f64, f64)> {
+        let loss = self.loss?;
+        Some((
+            self.relative.constant().filter(|&value| value > 0.0)?,
+            loss.tan_delta.constant().filter(|&value| value >= 0.0)?,
+            loss.frequency.constant().filter(|&value| value > 0.0)?,
+        ))
+    }
+
+    /// The Debye terms: `None` without a loss tangent, or when a value is
+    /// missing, varying, out of range, or the loss too large.
+    fn fit(&self) -> Option<LossTangentFit> {
+        let (relative, tan_delta, frequency) = self.values()?;
+        loss_tangent::fit(relative, tan_delta, frequency)
+    }
+}
+
+/// The fits of a material's electric and magnetic loss tangents.
+fn loss_tangent_fits(
+    kind: &MaterialKind<ExpressionValue>,
+) -> (Option<LossTangentFit>, Option<LossTangentFit>) {
+    let MaterialKind::Normal(normal) = kind else {
+        return (None, None);
     };
-    let epsilon_r = epsilon_r.constant().filter(|&value| value > 0.0)?;
-    let tan_delta = loss.tan_delta.constant().filter(|&value| value >= 0.0)?;
-    let frequency = loss.frequency.constant().filter(|&value| value > 0.0)?;
-    loss_tangent::fit(epsilon_r, tan_delta, frequency)
+    let [electric, magnetic] = LossSide::both(normal);
+    (electric.fit(), magnetic.fit())
 }
 
 /// An object with its shape in meters.
@@ -249,55 +298,58 @@ pub enum IssueCode {
     BandNotCovered,
 }
 
-/// Checks what a loss tangent needs beyond its fields' ranges: a constant
-/// `epsilon_r`, no electric dispersion terms, and a loss the band can
-/// hold. Field ranges are checked with the other fields.
+/// Checks what each loss tangent needs beyond its fields' ranges: a
+/// constant relative value, no dispersion terms on its side, and a loss the
+/// band can hold. Field ranges are checked with the other fields.
 fn check_loss_tangent(material: &ModelMaterial, issues: &mut Vec<ModelIssue>) {
     let MaterialKind::Normal(normal) = &material.kind else {
         return;
     };
-    let Some(loss) = &normal.loss_tangent else {
-        return;
-    };
     let target = IssueTarget::Material { id: material.id };
     let name = &material.name;
-    if matches!(normal.epsilon_r, ExpressionValue::Varying { .. }) {
-        issues.push(ModelIssue {
-            target,
-            field: Some("epsilon_r".into()),
-            code: IssueCode::VariableNotAllowed,
-            message: format!(
-                "material '{name}' has a loss tangent, so epsilon_r must be constant: it is the \
-                 value at the loss tangent's frequency"
-            ),
-        });
-    }
-    if !normal.electric_dispersion.is_empty() {
-        issues.push(ModelIssue {
-            target,
-            field: Some("loss_tangent".into()),
-            code: IssueCode::Conflict,
-            message: format!(
-                "material '{name}' has both a loss tangent and electric dispersion terms; use one"
-            ),
-        });
-    }
-    let in_range =
-        |value: &ExpressionValue, range: fn(f64) -> bool| value.constant().is_some_and(range);
-    let valid = in_range(&normal.epsilon_r, |value| value > 0.0)
-        && in_range(&loss.tan_delta, |value| value >= 0.0)
-        && in_range(&loss.frequency, |value| value > 0.0);
-    if valid && material.loss_tangent_fit.is_none() {
-        let tan_delta = loss.tan_delta.constant().unwrap_or_default();
-        issues.push(ModelIssue {
-            target,
-            field: Some("loss_tangent.tan_delta".into()),
-            code: IssueCode::OutOfRange,
-            message: format!(
-                "material '{name}' has tan δ {tan_delta}, too large to hold over the six \
-                 decades of the wideband model (about 0.22 at most)"
-            ),
-        });
+    let fits = [
+        &material.loss_tangent_fit,
+        &material.magnetic_loss_tangent_fit,
+    ];
+    for (side, fit) in LossSide::both(normal).into_iter().zip(fits) {
+        let Some(loss) = side.loss else {
+            continue;
+        };
+        let (relative, field, kind) = (side.relative_name, side.loss_name, side.dispersion_name);
+        let what = field.replace('_', " ");
+        if matches!(side.relative, ExpressionValue::Varying { .. }) {
+            issues.push(ModelIssue {
+                target,
+                field: Some(relative.into()),
+                code: IssueCode::VariableNotAllowed,
+                message: format!(
+                    "material '{name}' has a {what}, so {relative} must be constant: it is the \
+                     value at the {what}'s frequency"
+                ),
+            });
+        }
+        if side.dispersive {
+            issues.push(ModelIssue {
+                target,
+                field: Some(field.into()),
+                code: IssueCode::Conflict,
+                message: format!(
+                    "material '{name}' has both a {what} and {kind} dispersion terms; use one"
+                ),
+            });
+        }
+        if side.values().is_some() && fit.is_none() {
+            let tan_delta = loss.tan_delta.constant().unwrap_or_default();
+            issues.push(ModelIssue {
+                target,
+                field: Some(format!("{field}.tan_delta")),
+                code: IssueCode::OutOfRange,
+                message: format!(
+                    "material '{name}' has tan δ {tan_delta}, too large to hold over the six \
+                     decades of the wideband model (about 0.22 at most)"
+                ),
+            });
+        }
     }
 }
 
@@ -413,10 +465,12 @@ impl Model {
             .filter_map(|id| {
                 let material = materials.get(id)?;
                 let kind = field_values(material.kind(), engine, si);
+                let (loss_tangent_fit, magnetic_loss_tangent_fit) = loss_tangent_fits(&kind);
                 Some(ModelMaterial {
                     id,
                     name: material.name().to_owned(),
-                    loss_tangent_fit: loss_tangent_fit(&kind),
+                    loss_tangent_fit,
+                    magnetic_loss_tangent_fit,
                     kind,
                     preview_color: field_values(material.preview_color(), engine, si).resolved(),
                 })
@@ -1286,12 +1340,17 @@ fn check_capabilities(
                     format!("dispersive materials ('{}')", material.name),
                 );
             }
-            if normal.loss_tangent.is_some() && !capabilities.loss_tangent {
-                unsupported(
-                    target,
-                    Some("loss_tangent"),
-                    format!("loss tangents ('{}')", material.name),
-                );
+            for (field, loss) in [
+                ("loss_tangent", &normal.loss_tangent),
+                ("magnetic_loss_tangent", &normal.magnetic_loss_tangent),
+            ] {
+                if loss.is_some() && !capabilities.loss_tangent {
+                    unsupported(
+                        target,
+                        Some(field),
+                        format!("loss tangents ('{}')", material.name),
+                    );
+                }
             }
         }
     }

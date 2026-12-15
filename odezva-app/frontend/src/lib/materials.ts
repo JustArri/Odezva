@@ -203,6 +203,8 @@ export function summarize(material: MaterialInfo): string {
     if (kind.sigma_m.expression.trim() !== '0') parts.push(`σm ${value(kind.sigma_m)}`);
     const terms = [...(kind.electric_dispersion ?? []), ...(kind.magnetic_dispersion ?? [])];
     if (kind.loss_tangent) parts.push(`tan δ ${value(kind.loss_tangent.tan_delta)}`);
+    if (kind.magnetic_loss_tangent)
+        parts.push(`tan δμ ${value(kind.magnetic_loss_tangent.tan_delta)}`);
     if (terms.length)
         parts.push(`${terms.length} dispersion ${terms.length === 1 ? 'term' : 'terms'}`);
     return parts.join(' · ');

@@ -277,9 +277,10 @@ impl Materials {
                 electric_dispersion,
                 magnetic_dispersion,
                 loss_tangent,
+                magnetic_loss_tangent,
             } = normal;
             let mut eps_r = property(epsilon_r, &defined.epsilon_r, Quantity::Dimensionless)?;
-            let mu_r = property(mu_r, &defined.mu_r, Quantity::Dimensionless)?;
+            let mut mu_r = property(mu_r, &defined.mu_r, Quantity::Dimensionless)?;
             let sigma = property(sigma, &defined.sigma, Quantity::Conductivity)?;
             let sigma_m = property(sigma_m, &defined.sigma_m, Quantity::MagneticConductivity)?;
             let terms = |terms: &[DispersionTerm<ExpressionValue>]| {
@@ -289,16 +290,34 @@ impl Materials {
                     .collect::<Result<Vec<_>, String>>()
             };
             let mut electric = terms(electric_dispersion)?;
-            // A loss tangent runs as ε∞ and the model's Debye terms.
-            if loss_tangent.is_some() {
-                let fit = material.loss_tangent_fit.as_ref().ok_or_else(|| {
+            let mut magnetic = terms(magnetic_dispersion)?;
+            // A loss tangent runs as the value at infinite frequency and the
+            // model's Debye terms.
+            for (loss, fit, relative, list) in [
+                (
+                    loss_tangent,
+                    &material.loss_tangent_fit,
+                    &mut eps_r,
+                    &mut electric,
+                ),
+                (
+                    magnetic_loss_tangent,
+                    &material.magnetic_loss_tangent_fit,
+                    &mut mu_r,
+                    &mut magnetic,
+                ),
+            ] {
+                if loss.is_none() {
+                    continue;
+                }
+                let fit = fit.as_ref().ok_or_else(|| {
                     format!(
                         "material '{}' has a loss tangent without Debye terms",
                         material.name
                     )
                 })?;
-                eps_r = Property::Constant(fit.epsilon_inf);
-                electric.extend(fit.terms.iter().map(|term| Term::Debye {
+                *relative = Property::Constant(fit.infinite);
+                list.extend(fit.terms.iter().map(|term| Term::Debye {
                     delta: term.delta,
                     tau: term.relaxation_time,
                 }));
@@ -311,7 +330,7 @@ impl Materials {
                 sigma,
                 sigma_m,
                 electric,
-                magnetic: terms(magnetic_dispersion)?,
+                magnetic,
                 time_varying,
             });
         }

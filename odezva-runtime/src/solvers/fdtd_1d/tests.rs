@@ -372,6 +372,7 @@ fn slabs_reflect_and_transmit_as_the_analytic_solution_says() {
                     electric_dispersion: Vec::new(),
                     magnetic_dispersion: Vec::new(),
                     loss_tangent: None,
+                    magnetic_loss_tangent: None,
                 }),
             })
             .unwrap();
@@ -584,6 +585,7 @@ fn normal(epsilon_r: &str) -> NormalMaterial<String> {
         electric_dispersion: Vec::new(),
         magnetic_dispersion: Vec::new(),
         loss_tangent: None,
+        magnetic_loss_tangent: None,
     }
 }
 
@@ -734,11 +736,48 @@ fn a_loss_tangent_slab_follows_the_wideband_permittivity() {
         &[("slab", slab, "40", "50"), ("behind", VACUUM, "50", "100")],
     );
     let errors = slab_errors(&mut project, |frequency, z| {
-        let eps = loss_tangent::permittivity(4.4, 0.05, 5e9, frequency).unwrap();
+        let eps = loss_tangent::exact(4.4, 0.05, 5e9, frequency).unwrap();
         Some(slab_field(
             frequency,
             eps,
             Complex::new(1.0, 0.0),
+            40e-3,
+            50e-3,
+            z,
+        ))
+    });
+    assert!(
+        errors.iter().all(|error| *error < 0.01),
+        "off by {errors:?} at 3, 5 and 8 GHz"
+    );
+}
+
+#[test]
+fn a_magnetic_loss_tangent_slab_follows_the_wideband_permeability() {
+    use crate::data::material::{LossTangent, loss_tangent};
+    let mut project = project("100");
+    let slab = material(
+        &mut project,
+        "ferrite",
+        NormalMaterial {
+            mu_r: "3".into(),
+            magnetic_loss_tangent: Some(LossTangent {
+                tan_delta: "0.05".into(),
+                frequency: "5".into(),
+            }),
+            ..normal("2")
+        },
+    );
+    layers(
+        &mut project,
+        &[("slab", slab, "40", "50"), ("behind", VACUUM, "50", "100")],
+    );
+    let errors = slab_errors(&mut project, |frequency, z| {
+        let mu = loss_tangent::exact(3.0, 0.05, 5e9, frequency).unwrap();
+        Some(slab_field(
+            frequency,
+            Complex::new(2.0, 0.0),
+            mu,
             40e-3,
             50e-3,
             z,
