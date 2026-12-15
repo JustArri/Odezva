@@ -8,9 +8,9 @@ wave, each port mode).
 Output { name, kind }
 
 kind
-├── field_probe   { field, component, position }
+├── field_probe   { field, component, position, band?, conversion? }
 ├── field_monitor { field, at: frequency { frequency } | times { start, end?, step }, region? }
-├── s_parameters  { ports? }
+├── s_parameters  { ports?, conversion? }
 └── energy_balance {}
 ```
 
@@ -34,6 +34,10 @@ spectrum is divided by the signal's spectrum, so for a 1 V/m plane wave in
 vacuum it is e^{−jkz}: the field the structure gives per unit of excitation.
 
 A position outside the domain's extent is `outside_domain`.
+
+With a [band](#absolute-spectra), the probe also gives its absolute
+spectrum over it; with a [conversion](#conversion), its conversion
+functions.
 
 ## Field monitor
 
@@ -99,6 +103,60 @@ The scattering matrix between [ports](excitations.md#port).
 - They are **power-wave** S-parameters, referred to each port's reference
   impedance, with the domain faces as reference planes. See
   [1D FDTD](../solvers/fdtd-1d.md#s-parameters) for how they are computed.
+- With a [conversion](#conversion), the conversion matrix comes with them.
+
+## Absolute spectra
+
+A probe's spectrum is divided by the excitation signal's: right for
+materials that do not change in time, meaningless where a time-varying
+material sends energy outside the signal's band. `band` asks for the
+spectrum as it is, the Fourier transform of the time signal, over a band
+of its own:
+
+```json
+{ "name": "behind", "kind": { "type": "field_probe", "field": "e", "component": "x",
+  "position": { "z": "60" }, "band": { "start": "0", "end": "20" } } }
+```
+
+- `start` (not negative) and `end` are constant frequencies, `start` below
+  `end` (`invalid_interval`), with the setup's number of frequency points.
+- The values are V·s/m for E, A·s/m for H, with `x(t) = Re(X e^{jωt})`
+  spectra's sign convention.
+- The solver resolves frequencies up to the band's end, so a band beyond
+  the frequencies of interest makes the mesh finer.
+- It needs the `output_bands` [capability](../solvers/capabilities.md):
+  only time-domain solvers have a time signal to transform.
+
+## Conversion
+
+A material modulated periodically at f_m, such as
+`4 * (1 + 0.1 * sin(2 * PI * fm * $t))`, sends what comes in at f out at
+f + n·f_m too, for every whole order n. A conversion splits the result
+into those orders:
+
+```json
+"conversion": { "modulation_frequency": "fm", "orders": { "min": -2, "max": 2 } }
+```
+
+- On a probe it gives the **conversion functions** Hₙ(f) = Y(f + n·f_m) /
+  X(f): what leaves at f + n·f_m for each unit coming in at f, over the
+  frequencies of interest, as `[order, frequency]`.
+- On S-parameters it gives the **conversion matrix** Sᵢⱼ,ₙ(f) =
+  bᵢ(f + n·f_m) / aⱼ(f), as `[order, frequency, i, j]`. Order 0 is the
+  ordinary S-matrix. It is referred to each port's own wave impedance:
+  renormalizing to the reference impedances would couple all orders.
+- `modulation_frequency` is a positive constant; it may use the parameter
+  the material uses. The solver cannot find a period in an expression, so
+  the output states it.
+- `orders` are whole numbers, `min` not above `max`, each within ±64
+  (`out_of_range`).
+- One run gives every order only if the excitation's band is narrower
+  than f_m; otherwise the orders overlap and the model warns,
+  `sidebands_overlap`.
+- f + n·f_m below zero is the conjugate mirror of the positive frequency.
+- The solver resolves frequencies up to the end of the frequencies of
+  interest plus the furthest order times f_m.
+- It needs the `conversion` [capability](../solvers/capabilities.md).
 
 ## Energy balance
 
@@ -122,9 +180,11 @@ material.
 - A material absorbs through its conductivities (σ, σ_m) and its
   dispersion (Debye, Lorentz, Drude). A node on an interface splits its
   loss between the lossy materials beside it, by length.
-- A material that varies in time does work on the field. That work is
-  not a loss: it shows in the residual, and the absorbed power can be
-  negative.
+- A material that varies in time does work on the field and moves energy
+  between frequencies, so the balance does not hold frequency by
+  frequency: the absorbed power can be negative, and the residual large.
 - Time-domain solvers add the energies of the whole run, which hold for
-  time-varying materials too: injected = ports + radiated + absorbed +
-  left in the domain + residual.
+  time-varying materials too: injected + modulation = ports + radiated +
+  absorbed + left in the domain + residual. `modulation` is the energy
+  time-varying permittivities and permeabilities gave the field, negative
+  when they took it.

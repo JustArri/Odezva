@@ -93,12 +93,17 @@ The list is fetched whenever the job service (re)connects
 
 - **Jobs:** per project, with live state and progress (SSE), cancel, rerun,
   delete, and an *outdated* mark when the project changed since.
-- **Probes:** time signal; spectrum (magnitude in dB and phase, or
-  real/imaginary).
+- **Probes:** time signal; spectrum in any of the complex views.
 - **Field monitors:** a frequency snapshot as |·|, real and imaginary parts
   along z, drawn over the geometry; a time series with a time slider and
   play.
-- **S-parameters:** chosen entries in dB and phase over frequency.
+- **S-parameters:** chosen entries in any of the complex views, VSWR,
+  impedance and the Smith chart among them.
+- **Complex views:** magnitude in dB or linear, phase wrapped or
+  unwrapped, real and imaginary parts, group delay and polar for any
+  complex result; VSWR, impedance and the Smith chart for S-parameters.
+  Each kind of chart remembers its view. Axes scale automatically or to
+  typed limits.
 - Every dataset can be downloaded as `.npy`.
 
 ## State in the front end
@@ -316,13 +321,13 @@ other addresses). `bun run check` and
   previews keep their small SVG chart.
 - **The Results section** picks a finished job (`?job=`, newest by
   default) and one of its results (`?id=`, the index in the job's results):
-  - probes: the time signal and its spectrum (dB, phase or Re/Im) with the
+  - probes: the time signal and its spectrum, in a complex view, with the
     frequencies of interest shaded;
   - monitors: a snapshot's |·|, Re and Im, and a series with a time slider
     and play, its y range fixed to the series' peak; both over the objects
     in their material colors, one component at a time (those with data);
-  - S-parameters: chosen entries (default: port 1 excited) in dB or phase,
-    with each port's reference impedance.
+  - S-parameters: chosen entries (default: port 1 excited) in a complex
+    view, with each port's reference impedance.
 - Values are shown in the project's display units; the drawn geometry and
   names are the project's current ones, so an outdated job says so.
 - **Downloads** save each array as `<result>-<array>.npy`; a JSON link

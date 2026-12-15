@@ -51,6 +51,8 @@ pub(super) struct Point {
     min_relative: f64,
     vacuum: f64,
     relative: f64,
+    /// The relative value before the last evaluation.
+    previous: f64,
     conductivity: f64,
     flux: f64,
     /// The new field, until it is stored.
@@ -124,6 +126,7 @@ impl Point {
             min_relative,
             vacuum,
             relative: 1.0,
+            previous: 1.0,
             conductivity: 0.0,
             flux: 0.0,
             next: 0.0,
@@ -331,6 +334,7 @@ impl General {
                                 point.min_relative
                             ));
                         }
+                        point.previous = point.relative;
                         point.relative = value;
                     }
                     Quantity::Conductivity => {
@@ -382,6 +386,46 @@ impl General {
         for point in &self.nodes {
             e[point.index] = point.next;
         }
+    }
+
+    /// The energy per unit area that the last change of ε at the nodes
+    /// (`electric`, with E) or of μ at the cells (with H) gave the field.
+    /// The flux is continuous, so ε₁ → ε₂ changes ½D²/ε by
+    /// ½ ε₀ ε₁ E² (ε₁/ε₂ − 1), E being the field before the change.
+    pub fn modulation(&self, grid: &Grid, field: &[f64], electric: bool) -> f64 {
+        let (points, lengths) = if electric {
+            (&self.nodes, &grid.dual)
+        } else {
+            (&self.cells, &grid.h)
+        };
+        points
+            .iter()
+            .filter(|point| point.previous != point.relative)
+            .map(|point| {
+                let value = field[point.index];
+                0.5 * point.vacuum
+                    * point.previous
+                    * value
+                    * value
+                    * (point.previous / point.relative - 1.0)
+                    * lengths[point.index]
+            })
+            .sum()
+    }
+
+    /// Each general node's permittivity and each general cell's
+    /// permeability now, F/m and H/m.
+    pub fn absolutes(
+        &self,
+    ) -> (
+        impl Iterator<Item = (usize, f64)>,
+        impl Iterator<Item = (usize, f64)>,
+    ) {
+        let absolute = |point: &Point| (point.index, point.vacuum * point.relative);
+        (
+            self.nodes.iter().map(absolute),
+            self.cells.iter().map(absolute),
+        )
     }
 
     pub fn is_empty(&self) -> bool {

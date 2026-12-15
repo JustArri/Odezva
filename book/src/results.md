@@ -22,12 +22,13 @@ have one result for the whole run (`terminal` is null).
 
 | Type | Contents |
 |---|---|
-| `TimeSignal` | `start`, `step`, `values` (real, evenly sampled), and a `spectrum` |
+| `TimeSignal` | `start`, `step`, `values` (real, evenly sampled), and a `spectrum`; with a band, `band` (the absolute spectrum, datasets `band_frequencies`, `band_spectrum`); with a conversion, `conversion` |
 | `Spectrum` | `frequencies`, `values` (complex) |
 | `FieldSnapshot` | `frequency`, a `grid`, components `x`, `y`, `z` (complex phasors, the grid's shape) |
 | `FieldSeries` | `times`, a `grid`, components `x`, `y`, `z` (real, `[times, …the grid's shape]`) |
-| `SMatrix` | `terminals`, `reference_impedances` (Ω), `frequencies`, `values` (complex, `[frequency, i, j]`: S_ij with terminal j excited) |
-| `EnergyBalance` | `frequencies`; `incident` and `residual` (`[frequency]`); `ports` (`[port mode, frequency]`, rows named by `port_terminals`), `faces` (`[face, frequency]`, by `face_names`) and `materials` (`[material, frequency]`, by `material_ids`, each `{ id, name }`), all real, W/m² in 1D; in time-domain runs `totals`: `injected`, `ports`, `radiated`, `absorbed`, `stored`, `residual` in `unit` (J/m² in 1D) |
+| `SMatrix` | `terminals`, `reference_impedances` (Ω), `frequencies`, `values` (complex, `[frequency, i, j]`: S_ij with terminal j excited); with a conversion, `conversion` and the `wave_impedances` (Ω) it is referred to |
+| `ConversionData` | `modulation_frequency` (Hz), `orders` (real, `[order]`), `frequencies` (the input frequencies) and `values` (complex, `[order, frequency]` for a probe, `[order, frequency, i, j]` for S-parameters); datasets `conversion_orders`, `conversion_frequencies`, `conversion` |
+| `EnergyBalance` | `frequencies`; `incident` and `residual` (`[frequency]`); `ports` (`[port mode, frequency]`, rows named by `port_terminals`), `faces` (`[face, frequency]`, by `face_names`) and `materials` (`[material, frequency]`, by `material_ids`, each `{ id, name }`), all real, W/m² in 1D; in time-domain runs `totals`: `injected`, `ports`, `radiated`, `absorbed`, `stored`, `modulation`, `residual` in `unit` (J/m² in 1D) |
 
 - Spectra, monitor phasors, S-parameters and energy balances are **divided by the
   excitation signal's spectrum**, so they describe the structure, not the

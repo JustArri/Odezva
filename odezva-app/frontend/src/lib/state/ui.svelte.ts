@@ -1,8 +1,8 @@
 /**
  * Layout choices shared across the app and remembered between visits: the
  * bottom panel's tab, whether it is open and its height, whether the
- * geometry strip is shown, the z range it shows per project, and how fast
- * field series play.
+ * geometry strip is shown, the z range it shows per project, how fast
+ * field series play, and how each kind of complex chart is viewed.
  */
 type BottomTab = 'issues' | 'jobs' | 'parameters';
 
@@ -14,6 +14,7 @@ interface Layout {
     geometryRanges: Record<string, ViewRange>;
     playbackFps: number;
     sampledColors: boolean;
+    complexViews: Record<string, string>;
 }
 
 export type ViewRange = { start: number; end: number };
@@ -26,7 +27,8 @@ const defaults: Layout = {
     geometryOpen: true,
     geometryRanges: {},
     playbackFps: 15,
-    sampledColors: true
+    sampledColors: true,
+    complexViews: {}
 };
 
 function stored(): Layout {
@@ -35,6 +37,9 @@ function stored(): Layout {
         const layout = { ...defaults, ...(value && typeof value === 'object' ? value : {}) };
         if (!layout.geometryRanges || typeof layout.geometryRanges !== 'object') {
             layout.geometryRanges = {};
+        }
+        if (!layout.complexViews || typeof layout.complexViews !== 'object') {
+            layout.complexViews = {};
         }
         return layout;
     } catch {
@@ -111,6 +116,14 @@ export const ui = {
     },
     set sampledColors(on: boolean) {
         state.sampledColors = on;
+        remember();
+    },
+    /** The view last chosen for a kind of complex chart, such as `spectrum`. */
+    complexView(kind: string): string | null {
+        return state.complexViews[kind] ?? null;
+    },
+    setComplexView(kind: string, view: string) {
+        state.complexViews[kind] = view;
         remember();
     }
 };

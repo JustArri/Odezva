@@ -30,6 +30,12 @@ pub struct Capabilities {
     pub dispersion: bool,
     /// Loss tangents, by the wideband model or its Debye terms.
     pub loss_tangent: bool,
+    /// Absolute spectra over an output's own band.
+    #[serde(default)]
+    pub output_bands: bool,
+    /// Conversion functions and matrices of periodically modulated runs.
+    #[serde(default)]
+    pub conversion: bool,
     pub boundaries: Vec<Boundary>,
     pub excitations: Vec<ExcitationType>,
     pub signals: Vec<SignalType>,

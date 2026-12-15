@@ -71,6 +71,8 @@ impl TestKind {
                 space_varying_materials: true,
                 dispersion: true,
                 loss_tangent: true,
+                output_bands: false,
+                conversion: false,
                 boundaries,
                 excitations: vec![PlaneWave, Port],
                 signals: vec![
@@ -98,6 +100,8 @@ impl TestKind {
                 space_varying_materials: true,
                 dispersion: true,
                 loss_tangent: true,
+                output_bands: false,
+                conversion: false,
                 boundaries,
                 excitations: vec![PlaneWave, Port],
                 signals: vec![
@@ -288,7 +292,7 @@ impl Solver for TestSolver {
                         let signal = view.signal(time);
                         run.step(&view, view.times, signal);
                     }
-                    run.finish(0.0)
+                    run.finish(0.0, 0.0)
                 }
                 TestKind::FrequencyDomain => {
                     let mut run = plan.frequency_run(terminal, incident);

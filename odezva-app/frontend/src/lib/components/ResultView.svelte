@@ -1,8 +1,10 @@
 <script lang="ts">
+    import type { Snippet } from 'svelte';
     import { terminalLabel } from '$lib/excitations';
     import type { NpyArray } from '$lib/api/npy';
     import type {
         ArrayRef,
+        ConversionDataArrayRef,
         GridArrayRef,
         Job,
         OutputResultArrayRef,
@@ -28,7 +30,8 @@
     import DatasetDownloads from './DatasetDownloads.svelte';
     import Playback from './Playback.svelte';
     import Plot, { type PlotBackdrop, type PlotBand, type PlotSeries } from './Plot.svelte';
-    import SpectrumChart from './SpectrumChart.svelte';
+    import ComplexChart, { type ComplexCurve } from './ComplexChart.svelte';
+    import { generalViews, scatteringViews, series as complexSeries } from '$lib/complexViews';
 
     let {
         store,
@@ -68,6 +71,18 @@
         });
     }
 
+    /** A conversion's arrays, named like their datasets. */
+    function conversionRefs(
+        conversion: ConversionDataArrayRef | null | undefined
+    ): { name: string; ref: ArrayRef }[] {
+        if (!conversion) return [];
+        return [
+            { name: 'conversion_orders', ref: conversion.orders },
+            { name: 'conversion_frequencies', ref: conversion.frequencies },
+            { name: 'conversion', ref: conversion.values }
+        ];
+    }
+
     /** Every array of the result, by the name it is downloaded under. */
     const refs = $derived.by((): { name: string; ref: ArrayRef }[] => {
         const data = result.data;
@@ -80,7 +95,14 @@
                               { name: 'frequencies', ref: data.spectrum.frequencies },
                               { name: 'spectrum', ref: data.spectrum.values }
                           ]
-                        : [])
+                        : []),
+                    ...(data.band
+                        ? [
+                              { name: 'band_frequencies', ref: data.band.frequencies },
+                              { name: 'band_spectrum', ref: data.band.values }
+                          ]
+                        : []),
+                    ...conversionRefs(data.conversion)
                 ];
             case 'spectrum':
                 return [
@@ -105,7 +127,8 @@
             case 's_matrix':
                 return [
                     { name: 'frequencies', ref: data.frequencies },
-                    { name: 'values', ref: data.values }
+                    { name: 'values', ref: data.values },
+                    ...conversionRefs(data.conversion)
                 ];
             case 'energy_balance':
                 return [
@@ -230,7 +253,29 @@
 
     // S-matrix entries shown, as [row, column]; by default port 1 excited.
     let entries = $state<string[] | null>(null);
-    let sMode = $state<'db' | 'phase'>('db');
+
+    // For S-parameters, the conversion's entry as "i,j".
+    let conversionEntry = $state<string | null>(null);
+
+    /** One curve per order of `conversion`, `[orders, frequencies, …]`, at `offset` within
+     * each frequency's `stride` values; order 0 of a reflection is one, referred to
+     * `reference`. */
+    function orderCurves(
+        orders: NpyArray,
+        conversion: NpyArray,
+        count: number,
+        offset = 0,
+        stride = 1,
+        reference: number | null = null
+    ): ComplexCurve[] {
+        return Array.from(orders.data, (order, index) => ({
+            label: `n = ${order > 0 ? '+' : ''}${order}`,
+            values: complexSeries(conversion, index * count * stride + offset, count, stride),
+            dash: order === 0,
+            reflection: order === 0 && reference != null,
+            reference: reference ?? undefined
+        }));
+    }
 
     // Energy balances as shares of the incident power, or as powers.
     let balanceMode = $state<'share' | 'power'>('share');
@@ -274,21 +319,54 @@
                 yLabel={data.values.unit || '1'} />
         </div>
         {#if data.spectrum && arrays.frequencies && arrays.spectrum}
-            <SpectrumChart
+            <ComplexChart
+                title="Spectrum"
+                kind="spectrum"
                 frequencies={arrays.frequencies}
-                values={arrays.spectrum}
+                curves={[{ label: result.name, values: complexSeries(arrays.spectrum) }]}
                 unit={data.spectrum.values.unit}
+                views={generalViews}
                 frequencyScale={units.frequency.scale}
                 frequencyUnit={units.frequency.name}
+                timeScale={units.time.scale}
+                timeUnit={units.time.name}
                 band={frequencyBand} />
         {/if}
+        {#if data.band && arrays.band_frequencies && arrays.band_spectrum}
+            <ComplexChart
+                title="Absolute spectrum"
+                kind="spectrum"
+                frequencies={arrays.band_frequencies}
+                curves={[{ label: result.name, values: complexSeries(arrays.band_spectrum) }]}
+                unit={data.band.values.unit}
+                views={generalViews}
+                frequencyScale={units.frequency.scale}
+                frequencyUnit={units.frequency.name}
+                timeScale={units.time.scale}
+                timeUnit={units.time.name}
+                band={frequencyBand} />
+        {/if}
+        {#if data.conversion && arrays.conversion}
+            {@const count = arrays.conversion_frequencies.data.length}
+            {@render conversionChart(
+                data.conversion.modulation_frequency,
+                orderCurves(arrays.conversion_orders, arrays.conversion, count),
+                data.conversion.values.unit,
+                false
+            )}
+        {/if}
     {:else if result.data.type === 'spectrum'}
-        <SpectrumChart
+        <ComplexChart
+            title="Spectrum"
+            kind="spectrum"
             frequencies={arrays.frequencies}
-            values={arrays.values}
+            curves={[{ label: result.name, values: complexSeries(arrays.values) }]}
             unit={result.data.values.unit}
+            views={generalViews}
             frequencyScale={units.frequency.scale}
             frequencyUnit={units.frequency.name}
+            timeScale={units.time.scale}
+            timeUnit={units.time.name}
             band={frequencyBand} />
     {:else if result.data.type === 'field_snapshot'}
         {@const data = result.data}
@@ -348,61 +426,51 @@
         {@const count = ports.length}
         {@const all = ports.flatMap((_, i) => ports.map((_, j) => `${i},${j}`))}
         {@const chosen = entries ?? ports.map((_, i) => `${i},0`)}
+        {@const frequencyCount = arrays.frequencies.data.length}
         <div class="grid gap-2">
-            <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
-                <h4 class="eyebrow">S-parameters</h4>
-                {#each all as key (key)}
-                    {@const [i, j] = key.split(',').map(Number)}
-                    <label class="inline-flex items-center gap-1">
-                        <input
-                            type="checkbox"
-                            checked={chosen.includes(key)}
-                            onchange={(event) =>
-                                (entries = event.currentTarget.checked
-                                    ? [...chosen, key]
-                                    : chosen.filter((entry) => entry !== key))} />
-                        S{i + 1}{j + 1}
-                    </label>
-                {/each}
-                <div class="ml-auto flex gap-1" role="group" aria-label="S-parameter view">
-                    {#each [['db', 'dB'], ['phase', 'Phase']] as [id, label] (id)}
-                        <button
-                            type="button"
-                            class={[
-                                'rounded-md px-2 py-0.5',
-                                sMode === id
-                                    ? 'bg-accent-soft text-accent'
-                                    : 'text-muted hover:bg-hover'
-                            ]}
-                            aria-pressed={sMode === id}
-                            onclick={() => (sMode = id as typeof sMode)}>
-                            {label}
-                        </button>
-                    {/each}
-                </div>
-            </div>
-            <Plot
-                x={scaled(arrays.frequencies, units.frequency.scale)}
-                series={all
+            <ComplexChart
+                title="S-parameters"
+                kind="s_parameters"
+                frequencies={arrays.frequencies}
+                curves={all
                     .filter((key) => chosen.includes(key))
                     .map((key) => {
                         const [i, j] = key.split(',').map(Number);
                         return {
                             label: `S${i + 1}${j + 1}`,
-                            values: complexPart(
+                            values: complexSeries(
                                 arrays!.values,
-                                sMode,
                                 i * count + j,
-                                arrays!.frequencies.data.length,
+                                frequencyCount,
                                 count * count
-                            )
+                            ),
+                            reflection: i === j,
+                            reference: data.reference_impedances[i]
                         };
                     })}
-                xLabel="f ({units.frequency.name})"
-                yLabel={sMode === 'db' ? 'dB' : '°'}
-                bands={frequencyBand
-                    ? [{ ...frequencyBand, color: 'rgb(127 127 127 / 0.12)' }]
-                    : []} />
+                unit=""
+                views={scatteringViews(true)}
+                frequencyScale={units.frequency.scale}
+                frequencyUnit={units.frequency.name}
+                timeScale={units.time.scale}
+                timeUnit={units.time.name}
+                band={frequencyBand}>
+                {#snippet controls()}
+                    {#each all as key (key)}
+                        {@const [i, j] = key.split(',').map(Number)}
+                        <label class="inline-flex items-center gap-1">
+                            <input
+                                type="checkbox"
+                                checked={chosen.includes(key)}
+                                onchange={(event) =>
+                                    (entries = event.currentTarget.checked
+                                        ? [...chosen, key]
+                                        : chosen.filter((entry) => entry !== key))} />
+                            S{i + 1}{j + 1}
+                        </label>
+                    {/each}
+                {/snippet}
+            </ComplexChart>
             <p class="text-muted text-xs">
                 {#each ports as port, index (index)}
                     <span class="mr-4">
@@ -414,6 +482,41 @@
                 {/each}
             </p>
         </div>
+        {#if data.conversion && arrays.conversion}
+            {@const frequencies = arrays.conversion_frequencies.data.length}
+            {@const entry = conversionEntry ?? (count > 1 ? '1,0' : '0,0')}
+            {@const [i, j] = entry.split(',').map(Number)}
+            {@render conversionChart(
+                data.conversion.modulation_frequency,
+                orderCurves(
+                    arrays.conversion_orders,
+                    arrays.conversion,
+                    frequencies,
+                    i * count + j,
+                    count * count,
+                    i === j ? (data.wave_impedances?.[i] ?? null) : null
+                ),
+                '',
+                true,
+                entryPicker
+            )}
+            {#snippet entryPicker()}
+                <select
+                    class="control py-0.5 text-xs"
+                    aria-label="Conversion matrix entry"
+                    value={entry}
+                    onchange={(event) => (conversionEntry = event.currentTarget.value)}>
+                    {#each all as key (key)}
+                        {@const [row, column] = key.split(',').map(Number)}
+                        <option value={key}>S{row + 1}{column + 1}</option>
+                    {/each}
+                </select>
+            {/snippet}
+            <p class="text-muted text-xs">
+                Referred to each port’s own wave impedance:
+                {data.wave_impedances?.map((value) => `${formatNumber(value)} Ω`).join(', ')}.
+            </p>
+        {/if}
     {:else if result.data.type === 'energy_balance'}
         {@const data = result.data}
         {@const count = arrays.frequencies.data.length}
@@ -483,10 +586,18 @@
                     ['Radiated', totals.radiated],
                     ['Absorbed', totals.absorbed],
                     ['Left in the domain', totals.stored],
+                    ...(totals.modulation ? [['Given by modulation', totals.modulation]] : []),
                     ['Residual', totals.residual]
-                ] as const}
+                ] as [string, number][]}
                 <div class="grid gap-1">
                     <h4 class="eyebrow">Over the whole run</h4>
+                    {#if totals.modulation}
+                        <p class="text-muted text-xs">
+                            A time-varying material moves energy between frequencies, so the balance
+                            above does not hold frequency by frequency; these totals do, with what
+                            the modulation gave the field.
+                        </p>
+                    {/if}
                     <table class="w-fit text-xs tabular-nums">
                         <tbody>
                             {#each rows as [label, value] (label)}
@@ -512,6 +623,34 @@
 
     <DatasetDownloads job={job.id} output={result.output} arrays={refs} {fileName} />
 </div>
+
+{#snippet conversionChart(
+    modulation: number,
+    curves: ComplexCurve[],
+    unit: string,
+    scattering: boolean,
+    picker?: Snippet
+)}
+    <div class="grid gap-1">
+        <ComplexChart
+            title="Conversion · fm = {formatNumber(modulation / units.frequency.scale)} {units
+                .frequency.name}"
+            kind="conversion"
+            frequencies={arrays!.conversion_frequencies}
+            {curves}
+            {unit}
+            views={scattering
+                ? scatteringViews(curves.some((curve) => curve.reflection))
+                : generalViews}
+            frequencyScale={units.frequency.scale}
+            frequencyUnit={units.frequency.name}
+            timeScale={units.time.scale}
+            timeUnit={units.time.name}
+            xLabel="input f ({units.frequency.name})"
+            controls={picker} />
+        <p class="text-muted text-xs">What leaves at f + n·fm for each unit coming in at f.</p>
+    </div>
+{/snippet}
 
 {#snippet componentPicker()}
     <label

@@ -204,6 +204,55 @@ pub struct TimeSignal<A> {
     /// `frequencies` and `spectrum`.
     #[serde(default = "none", skip_serializing_if = "Option::is_none")]
     pub spectrum: Option<Spectrum<A>>,
+    /// The absolute spectrum over the output's band, the plain Fourier
+    /// transform of `values` (V·s/m for E); datasets `band_frequencies` and
+    /// `band_spectrum`.
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub band: Option<Spectrum<A>>,
+    /// The conversion functions, `[orders, frequencies]`: Hₙ(f) =
+    /// Y(f + n·f_m) / X(f).
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub conversion: Option<ConversionData<A>>,
+}
+
+/// What a periodically modulated run gives at each order: input at f
+/// leaving at f + n·`modulation_frequency`. Datasets `conversion_orders`,
+/// `conversion_frequencies` and `conversion`.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConversionData<A> {
+    /// Hz.
+    pub modulation_frequency: f64,
+    /// `[orders]`, real: the orders n, ascending.
+    pub orders: A,
+    /// `[frequencies]`, Hz: the input frequencies f.
+    pub frequencies: A,
+    /// Complex: `[orders, frequencies]` for a probe, `[orders, frequencies,
+    /// terminals, terminals]` for S-parameters, referred to each port's own
+    /// wave impedance.
+    pub values: A,
+}
+
+impl<A> ConversionData<A> {
+    fn arrays(&self) -> [(&'static str, &A); 3] {
+        [
+            ("conversion_orders", &self.orders),
+            ("conversion_frequencies", &self.frequencies),
+            ("conversion", &self.values),
+        ]
+    }
+
+    fn map<B, E>(
+        self,
+        f: &mut impl FnMut(&'static str, A) -> Result<B, E>,
+    ) -> Result<ConversionData<B>, E> {
+        Ok(ConversionData {
+            modulation_frequency: self.modulation_frequency,
+            orders: f("conversion_orders", self.orders)?,
+            frequencies: f("conversion_frequencies", self.frequencies)?,
+            values: f("conversion", self.values)?,
+        })
+    }
 }
 
 /// `None`, without the `Default` bound `#[serde(default)]` puts on `A`.
@@ -320,6 +369,14 @@ pub struct SMatrix<A> {
     /// `[frequencies, terminals, terminals]`, complex: `values[f][i][j]` is
     /// S_ij, terminal `j` excited.
     pub values: A,
+    /// The conversion matrix, `[orders, frequencies, terminals, terminals]`:
+    /// Sᵢⱼ,ₙ(f) = bᵢ(f + n·f_m) / aⱼ(f).
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub conversion: Option<ConversionData<A>>,
+    /// Ω, one per terminal: the wave impedance the conversion is referred
+    /// to.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wave_impedances: Vec<f64>,
 }
 
 /// Where one run's power goes, per frequency: the steady state for the
@@ -378,6 +435,11 @@ pub struct EnergyTotals {
     pub absorbed: f64,
     /// Still in the domain when the run stopped.
     pub stored: f64,
+    /// What time-varying materials gave the field; negative when they took
+    /// energy from it. `injected + modulation = ports + radiated + absorbed
+    /// + stored + residual`.
+    #[serde(default)]
+    pub modulation: f64,
     pub residual: f64,
 }
 
@@ -404,6 +466,13 @@ impl<A> OutputData<A> {
                     arrays.push(("frequencies", &spectrum.frequencies));
                     arrays.push(("spectrum", &spectrum.values));
                 }
+                if let Some(band) = &data.band {
+                    arrays.push(("band_frequencies", &band.frequencies));
+                    arrays.push(("band_spectrum", &band.values));
+                }
+                if let Some(conversion) = &data.conversion {
+                    arrays.extend(conversion.arrays());
+                }
                 arrays
             }
             OutputData::Spectrum(data) => {
@@ -421,7 +490,11 @@ impl<A> OutputData<A> {
                 arrays
             }
             OutputData::SMatrix(data) => {
-                vec![("frequencies", &data.frequencies), ("values", &data.values)]
+                let mut arrays = vec![("frequencies", &data.frequencies), ("values", &data.values)];
+                if let Some(conversion) = &data.conversion {
+                    arrays.extend(conversion.arrays());
+                }
+                arrays
             }
             OutputData::EnergyBalance(data) => vec![
                 ("frequencies", &data.frequencies),
@@ -452,6 +525,17 @@ impl<A> OutputData<A> {
                     }),
                     None => None,
                 },
+                band: match data.band {
+                    Some(band) => Some(Spectrum {
+                        frequencies: f("band_frequencies", band.frequencies)?,
+                        values: f("band_spectrum", band.values)?,
+                    }),
+                    None => None,
+                },
+                conversion: data
+                    .conversion
+                    .map(|conversion| conversion.map(&mut f))
+                    .transpose()?,
             }),
             OutputData::Spectrum(data) => OutputData::Spectrum(Spectrum {
                 frequencies: f("frequencies", data.frequencies)?,
@@ -476,6 +560,11 @@ impl<A> OutputData<A> {
                 reference_impedances: data.reference_impedances,
                 frequencies: f("frequencies", data.frequencies)?,
                 values: f("values", data.values)?,
+                conversion: data
+                    .conversion
+                    .map(|conversion| conversion.map(&mut f))
+                    .transpose()?,
+                wave_impedances: data.wave_impedances,
             }),
             OutputData::EnergyBalance(data) => OutputData::EnergyBalance(EnergyBalance {
                 frequencies: f("frequencies", data.frequencies)?,

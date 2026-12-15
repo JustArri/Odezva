@@ -9,7 +9,10 @@ use crate::{
         geometry::{Point, Region},
         material::{MaterialId, MaterialInput, MaterialKind, NormalMaterial},
         object::{ObjectInput, Shape},
-        output::{Component, MonitorField, OutputInput, OutputKind, ProbeField, Sampling},
+        output::{
+            Band, Component, Conversion, MonitorField, Orders, OutputInput, OutputKind, ProbeField,
+            Sampling,
+        },
         project::Project,
         setup::{SetupInput, SolverSetup},
         signal::{SignalInput, SignalKind},
@@ -29,11 +32,16 @@ const VACUUM: MaterialId = MaterialId(0);
 
 /// A project from 0 to `length` mm, 1–10 GHz, filled with vacuum.
 fn project(length: &str) -> Project {
+    project_in(length, "1", "10")
+}
+
+/// A project from 0 to `length` mm, `start`–`end` GHz, filled with vacuum.
+fn project_in(length: &str, start: &str, end: &str) -> Project {
     let mut project = Project::new(
         "fdtd".into(),
         crate::data::domain::Dimension::One,
         Units::default(),
-        Interval::new("1".into(), "10".into()),
+        Interval::new(start.into(), end.into()),
     )
     .unwrap();
     project
@@ -113,6 +121,8 @@ fn probe(project: &mut Project, field: ProbeField, component: Component, positio
                 field,
                 component,
                 position: Point::z(position.into()),
+                band: None,
+                conversion: None,
             },
         })
         .unwrap();
@@ -1062,7 +1072,10 @@ fn s_parameters(project: &mut Project) {
     project
         .create_output(OutputInput {
             name: "S".into(),
-            kind: OutputKind::SParameters { ports: None },
+            kind: OutputKind::SParameters {
+                ports: None,
+                conversion: None,
+            },
         })
         .unwrap();
 }
@@ -1885,5 +1898,186 @@ fn a_time_varying_material_shows_its_work_in_the_totals() {
     assert!(balance.materials.is_empty());
     let totals = balance.totals;
     assert_eq!(totals.absorbed, 0.0);
-    assert!(totals.residual.abs() > 0.05 * totals.injected, "{totals:?}");
+    // The pulse is inside at the switch, half its energy electric. ½D²/ε
+    // falls to a quarter, so the modulation takes 3/8 of the energy, and
+    // the totals add up with it.
+    let taken = -totals.modulation / totals.injected;
+    assert!((taken - 0.375).abs() < 0.01, "{totals:?}");
+    assert!(totals.residual.abs() < 0.02 * totals.injected, "{totals:?}");
+}
+
+/// A conversion of orders −1 to 1 at 1 GHz.
+fn first_orders() -> Option<Conversion<String>> {
+    Some(Conversion {
+        modulation_frequency: "1".into(),
+        orders: Orders { min: -1, max: 1 },
+    })
+}
+
+/// A 2 mm sheet at 50 mm with ε(t) = 1 + 0.4 cos 2π·1 GHz·t, and the
+/// first-order sidebands it radiates for unit E at `frequency`, forward:
+/// (ω ± ω_m) d Δε / (4c). The phase mismatch over the sheet, ω_m d / c, is
+/// 0.04 rad, so the sheet is thin for them.
+fn modulated_sheet(project: &mut Project) -> impl Fn(f64, i32) -> f64 + use<> {
+    let sheet = material(project, "sheet", normal("1 + 0.4 * cos(2 * PI * $t)"));
+    layers(
+        project,
+        &[
+            ("sheet", sheet, "50", "52"),
+            ("behind", VACUUM, "52", "100"),
+        ],
+    );
+    |frequency, order| {
+        let shifted = frequency + f64::from(order) * 1e9;
+        2.0 * PI * shifted.abs() * 2e-3 * 0.4 / (4.0 * C_0)
+    }
+}
+
+#[test]
+fn a_modulated_sheet_radiates_the_first_order_sidebands_to_a_probe() {
+    // A 4.8–5.2 GHz pulse is far narrower than the 1 GHz modulation, so
+    // the orders do not overlap.
+    let mut project = project_in("100", "4.8", "5.2");
+    let expected = modulated_sheet(&mut project);
+    plane_wave(&mut project, Direction::PlusZ, Polarization::X);
+    project
+        .create_output(OutputInput {
+            name: "behind".into(),
+            kind: OutputKind::FieldProbe {
+                field: ProbeField::E,
+                component: Component::X,
+                position: Point::z("80".into()),
+                band: None,
+                conversion: first_orders(),
+            },
+        })
+        .unwrap();
+    let model = project.update_model();
+    assert!(model.warnings.is_empty(), "{:?}", model.warnings);
+    let results = run(&mut project);
+
+    let OutputData::TimeSignal(probe) = &results.outputs[0].data else {
+        panic!("time signal expected");
+    };
+    let conversion = probe.conversion.as_ref().expect("a conversion");
+    assert_eq!(real(&conversion.orders.data), [-1.0, 0.0, 1.0]);
+    let frequencies = real(&conversion.frequencies.data);
+    let values = complex(&conversion.values.data);
+    assert_eq!(conversion.values.shape, [3, frequencies.len()]);
+    let mut worst: f64 = 0.0;
+    for (k, &f) in frequencies.iter().enumerate() {
+        let at = |order: usize| values[order * frequencies.len() + k].abs();
+        // Order 0 passes nearly untouched: its change is second order.
+        assert!((at(1) - 1.0).abs() < 0.01, "|H₀| {} at {f}", at(1));
+        for (row, order) in [(0, -1), (2, 1)] {
+            worst = worst.max(at(row) / expected(f, order) - 1.0);
+            worst = worst.max(1.0 - at(row) / expected(f, order));
+        }
+    }
+    assert!(worst < 0.01, "off by {worst}");
+}
+
+#[test]
+fn a_modulated_sheet_between_ports_has_the_conversion_matrix() {
+    let mut project = project_in("100", "4.8", "5.2");
+    let expected = modulated_sheet(&mut project);
+    port(&mut project, "p1", Face::ZMin, None);
+    port(&mut project, "p2", Face::ZMax, None);
+    project
+        .create_output(OutputInput {
+            name: "S".into(),
+            kind: OutputKind::SParameters {
+                ports: None,
+                conversion: first_orders(),
+            },
+        })
+        .unwrap();
+    let results = run(&mut project);
+
+    let OutputData::SMatrix(matrix) = &results.outputs[0].data else {
+        panic!("an S-matrix expected");
+    };
+    let conversion = matrix.conversion.as_ref().expect("a conversion");
+    let count = real(&matrix.frequencies.data).len();
+    assert_eq!(conversion.values.shape, [3, count, 2, 2]);
+    assert_eq!(matrix.wave_impedances.len(), 2);
+    let values = complex(&conversion.values.data);
+    let frequencies = real(&conversion.frequencies.data);
+    // S_ij,n at values[((n · count + k) · 2 + i) · 2 + j].
+    let at =
+        |order: usize, k: usize, i: usize, j: usize| values[((order * count + k) * 2 + i) * 2 + j];
+    let mut worst: f64 = 0.0;
+    for (k, &f) in frequencies.iter().enumerate() {
+        // Order 0 is the ordinary S-matrix, a match and a thru here.
+        assert!((at(1, k, 1, 0).abs() - 1.0).abs() < 0.01);
+        for (row, order) in [(0, -1), (2, 1)] {
+            for (i, j) in [(1, 0), (0, 1)] {
+                let ratio = at(row, k, i, j).abs() / expected(f, order);
+                worst = worst.max((ratio - 1.0).abs());
+            }
+        }
+    }
+    assert!(worst < 0.01, "off by {worst}");
+}
+
+#[test]
+fn a_switched_slab_halves_the_frequency_of_what_it_lets_through() {
+    // ε_r jumps from 1 to 4 at 4 ns while a 5.5–6.5 GHz pulse is inside.
+    // The wave keeps its wavelength, so the forward pulse leaves at half
+    // its frequency: its spectrum behind the slab peaks near 3 GHz.
+    let mut project = project_in("3000", "5.5", "6.5");
+    let switched = material(
+        &mut project,
+        "switched",
+        normal("2.5 + 1.5 * tanh(($t - 4) / 0.005)"),
+    );
+    layers(
+        &mut project,
+        &[
+            ("switched", switched, "100", "2900"),
+            ("exit", VACUUM, "2900", "3000"),
+        ],
+    );
+    plane_wave(&mut project, Direction::PlusZ, Polarization::X);
+    project
+        .create_output(OutputInput {
+            name: "behind".into(),
+            kind: OutputKind::FieldProbe {
+                field: ProbeField::E,
+                component: Component::X,
+                position: Point::z("2950".into()),
+                band: Some(Band {
+                    start: "0".into(),
+                    end: "10".into(),
+                }),
+                conversion: None,
+            },
+        })
+        .unwrap();
+    energy_balance(&mut project);
+    let results = run_with(&mut project, StopCriterion::Duration { time: "26".into() }).unwrap();
+
+    let OutputData::TimeSignal(probe) = &results.outputs[0].data else {
+        panic!("time signal expected");
+    };
+    let band = probe.band.as_ref().expect("a band spectrum");
+    assert_eq!(band.values.unit, "V·s/m");
+    let frequencies = real(&band.frequencies.data);
+    assert_eq!((frequencies[0], *frequencies.last().unwrap()), (0.0, 10e9));
+    let (peak, _) =
+        frequencies
+            .iter()
+            .zip(complex(&band.values.data))
+            .fold((0.0, 0.0), |best, (&f, value)| {
+                if value.abs() > best.1 {
+                    (f, value.abs())
+                } else {
+                    best
+                }
+            });
+    assert!((peak / 3e9 - 1.0).abs() < 0.02, "peak at {peak} Hz");
+
+    let totals = fractions(&results).totals;
+    assert!(totals.modulation < 0.0, "{totals:?}");
+    assert!(totals.residual.abs() < 0.02 * totals.injected, "{totals:?}");
 }

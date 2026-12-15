@@ -465,6 +465,8 @@ mod tests {
                     field: ProbeField::E,
                     component: Component::X,
                     position: Point::z("1".into()),
+                    band: None,
+                    conversion: None,
                 },
             })
             .unwrap();
@@ -621,6 +623,8 @@ mod tests {
                         field: ProbeField::E,
                         component: Component::X,
                         position: Point::z("100".into()),
+                        band: None,
+                        conversion: None,
                     }),
                     ..Default::default()
                 },

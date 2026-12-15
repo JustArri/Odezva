@@ -94,6 +94,51 @@ pub enum Sampling<F> {
     },
 }
 
+/// A band of frequencies, Hz: `start` not negative, below `end`.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Band<F> {
+    pub start: F,
+    pub end: F,
+}
+
+/// The orders of a conversion, whole numbers from `min` to `max`.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Orders {
+    pub min: i32,
+    pub max: i32,
+}
+
+/// The largest order a conversion may ask for, either way.
+pub const MAX_ORDER: i32 = 64;
+
+impl Orders {
+    /// Every order, ascending.
+    pub fn all(self) -> impl Iterator<Item = i32> {
+        self.min..=self.max
+    }
+
+    /// Whether `min ≤ max` and both are within [`MAX_ORDER`].
+    pub fn is_valid(self) -> bool {
+        self.min <= self.max && self.min >= -MAX_ORDER && self.max <= MAX_ORDER
+    }
+
+    /// The largest order either way.
+    pub fn reach(self) -> i32 {
+        self.min.abs().max(self.max.abs())
+    }
+}
+
+/// How a periodically modulated run's result is split into orders: input
+/// at f leaves at f + n·`modulation_frequency`.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Conversion<F> {
+    pub modulation_frequency: F,
+    pub orders: Orders,
+}
+
 /// What an output records. `F` is the field type: sources in requests,
 /// fields in saved projects, values in the model.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -101,10 +146,16 @@ pub enum Sampling<F> {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum OutputKind<F> {
     /// One field component at one point; `position` is z in 1D.
+    /// With `band`, the absolute spectrum over it too; with `conversion`,
+    /// the conversion functions of its orders.
     FieldProbe {
         field: ProbeField,
         component: Component,
         position: Point<F>,
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        band: Option<Band<F>>,
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        conversion: Option<Conversion<F>>,
     },
     /// A field over `region` of the domain; absent or `null`, all of it.
     FieldMonitor {
@@ -114,10 +165,12 @@ pub enum OutputKind<F> {
         region: Option<Region<F>>,
     },
     /// S-parameters between ports; `ports` absent or `null` means every
-    /// port.
+    /// port. With `conversion`, the conversion matrix of its orders too.
     SParameters {
         #[serde(default)]
         ports: Option<Vec<ExcitationId>>,
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        conversion: Option<Conversion<F>>,
     },
     /// Where each run's power goes: to the ports, out through open faces
     /// and into lossy materials.
@@ -128,6 +181,47 @@ pub static FREQUENCY: FieldSpec = FieldSpec::constant("frequency", Quantity::Fre
 pub static START: FieldSpec = FieldSpec::constant("start", Quantity::Time).non_negative();
 pub static END: FieldSpec = FieldSpec::constant("end", Quantity::Time).non_negative();
 pub static STEP: FieldSpec = FieldSpec::constant("step", Quantity::Time).positive();
+pub static BAND_START: FieldSpec = FieldSpec::constant("start", Quantity::Frequency).non_negative();
+pub static BAND_END: FieldSpec = FieldSpec::constant("end", Quantity::Frequency).positive();
+pub static MODULATION_FREQUENCY: FieldSpec =
+    FieldSpec::constant("modulation_frequency", Quantity::Frequency).positive();
+
+impl<F> FieldSet<F> for Band<F> {
+    type With<G> = Band<G>;
+
+    fn fields(&self) -> Vec<(String, &'static FieldSpec, &F)> {
+        [(&BAND_START, &self.start), (&BAND_END, &self.end)]
+            .into_iter()
+            .map(|(spec, field)| (format!("band.{}", spec.name), spec, field))
+            .collect()
+    }
+
+    fn map<G>(self, f: &mut impl FnMut(&'static FieldSpec, F) -> G) -> Band<G> {
+        Band {
+            start: f(&BAND_START, self.start),
+            end: f(&BAND_END, self.end),
+        }
+    }
+}
+
+impl<F> FieldSet<F> for Conversion<F> {
+    type With<G> = Conversion<G>;
+
+    fn fields(&self) -> Vec<(String, &'static FieldSpec, &F)> {
+        vec![(
+            "conversion.modulation_frequency".into(),
+            &MODULATION_FREQUENCY,
+            &self.modulation_frequency,
+        )]
+    }
+
+    fn map<G>(self, f: &mut impl FnMut(&'static FieldSpec, F) -> G) -> Conversion<G> {
+        Conversion {
+            modulation_frequency: f(&MODULATION_FREQUENCY, self.modulation_frequency),
+            orders: self.orders,
+        }
+    }
+}
 
 impl<F> FieldSet<F> for Sampling<F> {
     type With<G> = Sampling<G>;
@@ -167,7 +261,21 @@ impl<F> FieldSet<F> for OutputKind<F> {
 
     fn fields(&self) -> Vec<(String, &'static FieldSpec, &F)> {
         match self {
-            OutputKind::FieldProbe { position, .. } => position.prefixed_fields("position."),
+            OutputKind::FieldProbe {
+                position,
+                band,
+                conversion,
+                ..
+            } => {
+                let mut fields = position.prefixed_fields("position.");
+                if let Some(band) = band {
+                    fields.extend(band.fields());
+                }
+                if let Some(conversion) = conversion {
+                    fields.extend(conversion.fields());
+                }
+                fields
+            }
             OutputKind::FieldMonitor { at, region, .. } => {
                 let mut fields = at.fields();
                 if let Some(region) = region {
@@ -175,7 +283,11 @@ impl<F> FieldSet<F> for OutputKind<F> {
                 }
                 fields
             }
-            OutputKind::SParameters { .. } | OutputKind::EnergyBalance {} => Vec::new(),
+            OutputKind::SParameters { conversion, .. } => conversion
+                .as_ref()
+                .map(FieldSet::fields)
+                .unwrap_or_default(),
+            OutputKind::EnergyBalance {} => Vec::new(),
         }
     }
 
@@ -185,23 +297,41 @@ impl<F> FieldSet<F> for OutputKind<F> {
                 field,
                 component,
                 position,
+                band,
+                conversion,
             } => OutputKind::FieldProbe {
                 field,
                 component,
                 position: position.map(f),
+                band: band.map(|band| band.map(f)),
+                conversion: conversion.map(|conversion| conversion.map(f)),
             },
             OutputKind::FieldMonitor { field, at, region } => OutputKind::FieldMonitor {
                 field,
                 at: at.map(f),
                 region: region.map(|region| region.map(f)),
             },
-            OutputKind::SParameters { ports } => OutputKind::SParameters { ports },
+            OutputKind::SParameters { ports, conversion } => OutputKind::SParameters {
+                ports,
+                conversion: conversion.map(|conversion| conversion.map(f)),
+            },
             OutputKind::EnergyBalance {} => OutputKind::EnergyBalance {},
         }
     }
 }
 
 impl<F> OutputKind<F> {
+    /// Its band and conversion, if it has them.
+    pub fn spectral(&self) -> (Option<&Band<F>>, Option<&Conversion<F>>) {
+        match self {
+            OutputKind::FieldProbe {
+                band, conversion, ..
+            } => (band.as_ref(), conversion.as_ref()),
+            OutputKind::SParameters { conversion, .. } => (None, conversion.as_ref()),
+            OutputKind::FieldMonitor { .. } | OutputKind::EnergyBalance {} => (None, None),
+        }
+    }
+
     /// Checks that positions give exactly the axes of `dimension`.
     pub fn check_axes(&self, dimension: Dimension) -> Result<(), ProjectError> {
         match self {
@@ -223,7 +353,9 @@ impl<F> OutputKind<F> {
     /// The excitations this output refers to.
     pub fn excitations(&self) -> &[ExcitationId] {
         match self {
-            OutputKind::SParameters { ports: Some(ports) } => ports,
+            OutputKind::SParameters {
+                ports: Some(ports), ..
+            } => ports,
             _ => &[],
         }
     }

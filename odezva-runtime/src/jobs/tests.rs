@@ -59,6 +59,8 @@ fn project() -> Project {
                 field: ProbeField::E,
                 component: Component::X,
                 position: Point::z("2".into()),
+                band: None,
+                conversion: None,
             },
         ),
         (
@@ -73,7 +75,13 @@ fn project() -> Project {
                 region: None,
             },
         ),
-        ("S", OutputKind::SParameters { ports: None }),
+        (
+            "S",
+            OutputKind::SParameters {
+                ports: None,
+                conversion: None,
+            },
+        ),
     ] {
         project
             .create_output(OutputInput {

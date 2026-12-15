@@ -170,6 +170,7 @@ impl TimeBalance {
         waves: &TimeWaves,
         (power, energy): (&'static str, &'static str),
         stored: f64,
+        modulation: f64,
     ) -> OutputData<Array> {
         let owners = Owners::new(plan);
         let signal = waves.signal();
@@ -205,6 +206,7 @@ impl TimeBalance {
             radiated: 0.0,
             absorbed: self.absorbed,
             stored,
+            modulation,
             residual: 0.0,
         };
         for (exit, energy) in plan.exits.iter().zip(energies) {
@@ -213,8 +215,11 @@ impl TimeBalance {
                 ExitKind::Face(_) => totals.radiated += energy,
             }
         }
-        totals.residual =
-            injected - totals.ports - totals.radiated - totals.absorbed - totals.stored;
+        totals.residual = injected + modulation
+            - totals.ports
+            - totals.radiated
+            - totals.absorbed
+            - totals.stored;
         balance(
             plan,
             waves.incident(),
