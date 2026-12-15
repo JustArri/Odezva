@@ -53,4 +53,5 @@
 - [Efficiencies](design/efficiencies.md)
 - [Diodes](design/diodes.md)
 - [Solving excitations together](design/simultaneous.md)
+- [Reference planes](design/reference-planes.md)
 - [Roadmap](design/roadmap.md)

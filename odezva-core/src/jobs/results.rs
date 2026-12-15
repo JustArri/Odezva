@@ -379,6 +379,11 @@ pub struct SMatrix<A> {
     /// conversion is referred to and combining needs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub wave_impedances: Vec<f64>,
+    /// s, one per terminal: the time a wave takes from its port to its
+    /// reference plane, negative for a plane inside. The values and the
+    /// conversion are referred to those planes. Absent means 0.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reference_delays: Vec<f64>,
 }
 
 /// The port waves of a run that drives several terminals together, for an
@@ -658,6 +663,7 @@ impl<A> OutputData<A> {
                     .map(|conversion| conversion.map(&mut f))
                     .transpose()?,
                 wave_impedances: data.wave_impedances,
+                reference_delays: data.reference_delays,
             }),
             OutputData::ActiveSParameters(data) => {
                 OutputData::ActiveSParameters(ActiveSParameters {

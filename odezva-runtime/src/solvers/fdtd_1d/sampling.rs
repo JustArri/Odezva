@@ -203,6 +203,7 @@ impl Mesh for FdtdMesh<'_> {
                     Some(port) => ExitKind::Port {
                         terminal: port.terminal,
                         reference_impedance: port.reference_impedance,
+                        reference_delay: port.reference_delay,
                     },
                     None => ExitKind::Face(
                         faces

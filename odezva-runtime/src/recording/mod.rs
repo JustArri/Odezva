@@ -39,7 +39,7 @@ use crate::{
 use balance::{Books, FrequencyBalance, TimeBalance};
 use outputs::{FrequencyOutput, TimeOutput};
 use std::collections::HashMap;
-pub use waves::{Drive, EXCITATION, PORT_SIGNALS, PortWaves, port_results, wave_unit};
+pub use waves::{Drive, EXCITATION, PORT_SIGNALS, PortWaves, plane_shift, port_results, wave_unit};
 use waves::{FrequencyWaves, TimeWaves};
 
 /// Where an output asks for values, in meters.
@@ -54,10 +54,13 @@ pub enum Placement {
 /// Where a power wave leaves the domain.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ExitKind {
-    /// A port mode, with the impedance its S-parameters are referred to, Ω.
+    /// A port mode, with the impedance its S-parameters are referred to, Ω,
+    /// and the time a wave takes from it to its reference plane, s:
+    /// negative for a plane inside the domain.
     Port {
         terminal: Terminal,
         reference_impedance: f64,
+        reference_delay: f64,
     },
     /// An open face without a port, where power radiates away.
     Face(Face),
@@ -213,7 +216,7 @@ pub struct Plan<'a> {
 pub(crate) struct Shifted {
     modulation: f64,
     orders: Vec<i32>,
-    frequencies: Vec<f64>,
+    pub(crate) frequencies: Vec<f64>,
 }
 
 impl Shifted {

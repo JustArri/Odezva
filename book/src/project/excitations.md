@@ -9,7 +9,7 @@ Excitation { name, signal, kind }
 
 kind
 ├── plane_wave     { direction: { theta, phi }, polarization: { angle }, amplitude }
-├── waveguide_port { face, modes: [mode], reference_impedance? }
+├── waveguide_port { face, modes: [mode], reference_impedance?, reference_plane? }
 ├── discrete_port  { position, modes: [mode], impedance? }
 ├── voltage_source { position, polarization: { angle }, pitch, voltage }
 └── current_source { position, polarization: { angle }, pitch, current }
@@ -84,6 +84,7 @@ defines S-parameters. It was called `port` before discrete ports came;
 | `face` | `z_min`, `z_max` | The domain face it sits on |
 | `modes` | at least one | The line's modes it drives and receives |
 | `reference_impedance` | optional, resistance unit (Ω by default), positive | The impedance S-parameters are referred to, for every mode |
+| `reference_plane` | optional, length unit | Where S-parameters are referred to: the distance out from the face, negative into the domain ([design](../design/reference-planes.md)) |
 
 ```json
 { "name": "port 1", "signal": 0,
@@ -106,6 +107,9 @@ defines S-parameters. It was called `port` before discrete ports came;
   referred to it, so an empty line is a pure delay (|S₂₁| = 1). With, say,
   50 Ω, the same empty line is a 377 Ω line between 50 Ω references, and
   reflects.
+- A `reference_plane` moves the S-parameters along the port's line, as if
+  it went on past the face (positive) or started inside the domain
+  (negative): only their phases change. The line is the medium at the face.
 - The port launches a wave of 1 √(W/m²) at the signal's peak (E = √η · s(t)),
   so its incident power density is known.
 - The face must be `open` (`boundary_mismatch` otherwise).

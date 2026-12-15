@@ -221,6 +221,8 @@ struct Port {
     polarization: Polarization,
     eta: f64,
     reference_impedance: f64,
+    /// s: the reference plane's distance over the phase speed at the face.
+    reference_delay: f64,
 }
 
 /// When a run stops.
@@ -468,10 +470,11 @@ impl<'a> Problem<'a> {
         );
         let mut ports = Vec::new();
         for excitation in &model.excitations {
-            let (node, eta, reference_impedance) = match &excitation.kind {
+            let (node, eta, reference_impedance, reference_delay) = match &excitation.kind {
                 ExcitationKind::WaveguidePort {
                     face,
                     reference_impedance,
+                    reference_plane,
                     ..
                 } => {
                     let (node, cell) = match face {
@@ -483,14 +486,21 @@ impl<'a> Problem<'a> {
                         Some(value) => constant(value, "a reference impedance")?,
                         None => eta,
                     };
-                    (node, eta, reference_impedance)
+                    // The line beyond the face continues the medium at it.
+                    let reference_delay = match reference_plane {
+                        Some(value) => {
+                            constant(value, "a reference plane")? / grid.cells[cell].speed()
+                        }
+                        None => 0.0,
+                    };
+                    (node, eta, reference_impedance, reference_delay)
                 }
                 // Its waves are referred to its own resistance.
                 ExcitationKind::DiscretePort { .. } => {
                     let (sheet, resistance) = elements
                         .port(excitation.id)
                         .ok_or("a discrete port without its sheet")?;
-                    (elements.list[sheet].node, resistance, resistance)
+                    (elements.list[sheet].node, resistance, resistance, 0.0)
                 }
                 ExcitationKind::PlaneWave { .. }
                 | ExcitationKind::VoltageSource { .. }
@@ -506,6 +516,7 @@ impl<'a> Problem<'a> {
                     )?),
                     eta,
                     reference_impedance,
+                    reference_delay,
                 });
             }
         }

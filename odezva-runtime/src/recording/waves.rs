@@ -484,18 +484,26 @@ pub(super) fn active(
     for (_, terminal, exit) in &ports {
         let ExitKind::Port {
             reference_impedance,
+            reference_delay,
             ..
         } = exit.kind
         else {
             unreachable!("ports_of gives ports");
         };
         let (a, b) = waves[terminal].clone();
+        let at_plane = |waves: Vec<Complex>, delay: f64| -> Vec<Complex> {
+            waves
+                .into_iter()
+                .zip(&plan.frequencies)
+                .map(|(wave, &f)| wave * plane_shift(f, delay))
+                .collect()
+        };
         columns.push(PortWaves {
             terminal: *terminal,
             eta: exit.eta,
             reference: reference_impedance,
-            incident: a,
-            outgoing: b,
+            incident: a.map(|a| at_plane(a, -reference_delay)),
+            outgoing: at_plane(b, reference_delay),
         });
     }
     Ok(port_results(
@@ -575,6 +583,17 @@ pub fn port_results(frequencies: Vec<f64>, ports: Vec<PortWaves>, unit: &str) ->
     })
 }
 
+/// The phase a wave gains on its way from the port to a reference plane
+/// `delay` seconds out (or back, for a negative one) at `frequency`; an
+/// incident wave there leads the port's by it, an outgoing one lags.
+pub fn plane_shift(frequency: f64, delay: f64) -> Complex {
+    Complex::cis(-2.0 * std::f64::consts::PI * frequency * delay)
+}
+
+/// The S-matrix of the modes of `ports` from the columns of their runs,
+/// moved to their reference planes and renormalized from each port's own
+/// impedance to its reference impedance, and the matrix of the plan's
+/// conversion `conversion`, if one.
 pub(super) fn s_matrix(
     plan: &Plan,
     ports: &[ExcitationId],
@@ -585,9 +604,11 @@ pub(super) fn s_matrix(
     let n = ports.len();
     let mut eta = Vec::with_capacity(n);
     let mut reference = Vec::with_capacity(n);
+    let mut delays = Vec::with_capacity(n);
     for (_, _, exit) in &ports {
         let ExitKind::Port {
             reference_impedance,
+            reference_delay,
             ..
         } = exit.kind
         else {
@@ -595,17 +616,20 @@ pub(super) fn s_matrix(
         };
         eta.push(exit.eta);
         reference.push(reference_impedance);
+        delays.push(reference_delay);
     }
     let count = plan.frequencies.len();
     let mut values = Vec::with_capacity(count * n * n);
-    for k in 0..count {
+    for (k, &f) in plan.frequencies.iter().enumerate() {
+        // Along the port's own line the waves only turn in phase, so the
+        // planes move before the impedances change.
         let mut s = vec![Complex::ZERO; n * n];
         for (j, (_, port_j, _)) in ports.iter().enumerate() {
             let column = columns
                 .get(port_j)
                 .ok_or_else(|| format!("terminal {port_j} was not excited"))?;
             for (i, (_, port_i, _)) in ports.iter().enumerate() {
-                s[i * n + j] = column.waves[port_i][k];
+                s[i * n + j] = column.waves[port_i][k] * plane_shift(f, delays[i] + delays[j]);
             }
         }
         values.extend(spectral::renormalize(&s, &eta, &reference));
@@ -619,7 +643,10 @@ pub(super) fn s_matrix(
                 let column = &columns[port_j].conversions[index];
                 for (i, (_, port_i, _)) in ports.iter().enumerate() {
                     for (at, &value) in column[port_i].iter().enumerate() {
-                        values[(at * n + i) * n + j] = value;
+                        // The outgoing wave at its own shifted frequency.
+                        let shift = plane_shift(shifted.frequencies[at], delays[i])
+                            * plane_shift(plan.frequencies[at % count], delays[j]);
+                        values[(at * n + i) * n + j] = value * shift;
                     }
                 }
             }
@@ -633,6 +660,7 @@ pub(super) fn s_matrix(
         frequencies: Array::real("Hz", plan.frequencies.clone()),
         values: Array::new(vec![count, n, n], "", ArrayData::Complex(values)),
         wave_impedances: eta,
+        reference_delays: delays,
         conversion,
     }))
 }
