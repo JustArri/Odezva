@@ -1,5 +1,6 @@
-//! Loss tangents: a dielectric given as ε_r and tan δ at one frequency, as
-//! datasheets give it, made wideband by the Djordjevic–Sarkar model.
+//! Loss tangents: a material given as ε_r (or μ_r) and tan δ at one
+//! frequency, as datasheets give it, made wideband by the Djordjevic–Sarkar
+//! model. Everything here is the same for ε and μ: `relative` is either.
 //!
 //! The model spreads Debye relaxations uniformly over log f, three decades
 //! either side of the given frequency, so tan δ stays nearly constant over
@@ -22,12 +23,12 @@ pub const HALF_BAND_DECADES: f64 = 3.0;
 /// Debye terms per decade of [`fit`].
 pub const TERMS_PER_DECADE: usize = 2;
 
-/// Loss of a dielectric at one frequency. With it, the material's
-/// `epsilon_r` is the real part at `frequency`.
+/// Electric or magnetic loss at one frequency. With it, the material's
+/// `epsilon_r` (or `mu_r`) is the real part at `frequency`.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LossTangent<F> {
-    /// tan δ = −Im ε / Re ε at `frequency`; constant.
+    /// tan δ = −Im ε / Re ε (or of μ) at `frequency`; constant.
     pub tan_delta: F,
     /// The frequency the values hold at; constant.
     pub frequency: F,
@@ -64,20 +65,22 @@ pub struct DebyeTerm {
     pub relaxation_time: f64,
 }
 
-/// A loss tangent as Debye terms: ε_r(f) = ε∞ + Σ Δ / (1 + j 2πf τ).
+/// A loss tangent as Debye terms: ε_r(f) = ε∞ + Σ Δ / (1 + j 2πf τ), or
+/// the same for μ_r.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LossTangentFit {
-    pub epsilon_inf: f64,
+    /// ε∞ (or μ∞): the relative value at infinite frequency.
+    pub infinite: f64,
     pub terms: Vec<DebyeTerm>,
 }
 
 impl LossTangentFit {
-    /// The relative permittivity at `frequency` (Hz), e^{jωt} convention.
-    pub fn permittivity(&self, frequency: f64) -> Complex {
+    /// The relative value at `frequency` (Hz), e^{jωt} convention.
+    pub fn at(&self, frequency: f64) -> Complex {
         self.terms
             .iter()
-            .fold(Complex::new(self.epsilon_inf, 0.0), |sum, term| {
+            .fold(Complex::new(self.infinite, 0.0), |sum, term| {
                 sum + debye(term.delta, term.relaxation_time, frequency)
             })
     }
@@ -104,33 +107,34 @@ pub fn band(center: f64) -> (f64, f64) {
     (center / decades, center * decades)
 }
 
-/// ε∞ and Δε that give `epsilon_r` and `tan_delta` where the shape is `at`;
+/// ε∞ and Δε that give `relative` and `tan_delta` where the shape is `at`;
 /// `None` when ε∞ would not be positive.
-fn levels(epsilon_r: f64, tan_delta: f64, at: Complex) -> Option<(f64, f64)> {
-    let delta = epsilon_r * tan_delta / -at.im;
-    let epsilon_inf = epsilon_r - delta * at.re;
-    (epsilon_inf > 0.0 && delta.is_finite()).then_some((epsilon_inf, delta))
+fn levels(relative: f64, tan_delta: f64, at: Complex) -> Option<(f64, f64)> {
+    let delta = relative * tan_delta / -at.im;
+    let infinite = relative - delta * at.re;
+    (infinite > 0.0 && delta.is_finite()).then_some((infinite, delta))
 }
 
-/// The exact Djordjevic–Sarkar ε_r at `at` (Hz) of a material with
-/// `epsilon_r` and `tan_delta` at `frequency` (Hz); `None` when the loss is
+/// The exact Djordjevic–Sarkar relative value at `at` (Hz) of a material with
+/// `relative` and `tan_delta` at `frequency` (Hz); `None` when the loss is
 /// too large for the band (see [`fit`]).
-pub fn permittivity(epsilon_r: f64, tan_delta: f64, frequency: f64, at: f64) -> Option<Complex> {
-    let (epsilon_inf, delta) = levels(epsilon_r, tan_delta, shape(frequency, frequency))?;
-    Some(Complex::new(epsilon_inf, 0.0) + shape(frequency, at) * delta)
+pub fn exact(relative: f64, tan_delta: f64, frequency: f64, at: f64) -> Option<Complex> {
+    let (infinite, delta) = levels(relative, tan_delta, shape(frequency, frequency))?;
+    Some(Complex::new(infinite, 0.0) + shape(frequency, at) * delta)
 }
 
 /// The model as [`TERMS_PER_DECADE`] Debye terms per decade at the decades'
-/// midpoints, weighted so the sum has exactly `epsilon_r` and `tan_delta` at
+/// midpoints, weighted so the sum has exactly `relative` and `tan_delta` at
 /// `frequency` (Hz). Over f/100 … 100 f it is within 10⁻⁴ of
-/// [`permittivity`].
+/// [`exact`].
 ///
 /// `None` when ε∞ would not be positive: over six decades that happens
-/// near tan δ = 0.22, whatever ε_r. With no loss there are no terms.
-pub fn fit(epsilon_r: f64, tan_delta: f64, frequency: f64) -> Option<LossTangentFit> {
+/// near tan δ = 0.22, whatever the relative value. With no loss there are
+/// no terms.
+pub fn fit(relative: f64, tan_delta: f64, frequency: f64) -> Option<LossTangentFit> {
     if tan_delta == 0.0 {
         return Some(LossTangentFit {
-            epsilon_inf: epsilon_r,
+            infinite: relative,
             terms: Vec::new(),
         });
     }
@@ -146,9 +150,9 @@ pub fn fit(epsilon_r: f64, tan_delta: f64, frequency: f64) -> Option<LossTangent
     let at = relaxation_times.iter().fold(Complex::ZERO, |sum, &tau| {
         sum + debye(weight, tau, frequency)
     });
-    let (epsilon_inf, delta) = levels(epsilon_r, tan_delta, at)?;
+    let (infinite, delta) = levels(relative, tan_delta, at)?;
     Some(LossTangentFit {
-        epsilon_inf,
+        infinite,
         terms: relaxation_times
             .into_iter()
             .map(|relaxation_time| DebyeTerm {
@@ -169,26 +173,26 @@ mod tests {
 
     #[test]
     fn the_fit_matches_the_given_values_and_the_exact_model() {
-        let (epsilon_r, tan_delta, frequency) = (4.4, 0.02, 1e9);
-        let fit = fit(epsilon_r, tan_delta, frequency).unwrap();
+        let (relative, tan_delta, frequency) = (4.4, 0.02, 1e9);
+        let fit = fit(relative, tan_delta, frequency).unwrap();
         assert_eq!(fit.terms.len(), 12);
 
-        let at = fit.permittivity(frequency);
-        assert!((at.re - epsilon_r).abs() < 1e-12);
+        let at = fit.at(frequency);
+        assert!((at.re - relative).abs() < 1e-12);
         assert!((tan(at) - tan_delta).abs() < 1e-12);
-        let exact = permittivity(epsilon_r, tan_delta, frequency, frequency).unwrap();
-        assert!((exact.re - epsilon_r).abs() < 1e-12 && (tan(exact) - tan_delta).abs() < 1e-12);
+        let model = exact(relative, tan_delta, frequency, frequency).unwrap();
+        assert!((model.re - relative).abs() < 1e-12 && (tan(model) - tan_delta).abs() < 1e-12);
 
         for step in 0..=80 {
             let f = frequency * 10f64.powf(-2.0 + step as f64 / 20.0);
-            let exact = permittivity(epsilon_r, tan_delta, frequency, f).unwrap();
-            let error = (fit.permittivity(f) - exact).abs() / exact.abs();
+            let model = exact(relative, tan_delta, frequency, f).unwrap();
+            let error = (fit.at(f) - model).abs() / model.abs();
             assert!(error < 1e-4, "{error} at {f} Hz");
             // Nearly constant: the point of the model.
             assert!(
-                (tan(exact) / tan_delta - 1.0).abs() < 0.15,
+                (tan(model) / tan_delta - 1.0).abs() < 0.15,
                 "{} at {f} Hz",
-                tan(exact)
+                tan(model)
             );
         }
     }
@@ -196,11 +200,11 @@ mod tests {
     #[test]
     fn no_loss_has_no_terms_and_too_much_has_no_fit() {
         let lossless = fit(2.0, 0.0, 1e9).unwrap();
-        assert_eq!(lossless.epsilon_inf, 2.0);
+        assert_eq!(lossless.infinite, 2.0);
         assert!(lossless.terms.is_empty());
 
         assert!(fit(4.0, 0.2, 1e9).is_some());
         assert!(fit(4.0, 0.25, 1e9).is_none());
-        assert!(permittivity(4.0, 0.25, 1e9, 1e9).is_none());
+        assert!(exact(4.0, 0.25, 1e9, 1e9).is_none());
     }
 }

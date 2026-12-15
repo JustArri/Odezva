@@ -54,7 +54,8 @@ pub enum MaterialKind<F> {
 
 /// An isotropic, linear material. With dispersion terms, `epsilon_r` and
 /// `mu_r` are the values at infinite frequency; with a loss tangent,
-/// `epsilon_r` is the real part at its frequency.
+/// `epsilon_r` (with a magnetic one, `mu_r`) is the real part at its
+/// frequency.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NormalMaterial<F> {
@@ -74,6 +75,10 @@ pub struct NormalMaterial<F> {
     /// dispersion terms and needs a constant `epsilon_r`.
     #[serde(default = "none", skip_serializing_if = "Option::is_none")]
     pub loss_tangent: Option<LossTangent<F>>,
+    /// Wideband magnetic loss given at one frequency; excludes magnetic
+    /// dispersion terms and needs a constant `mu_r`.
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub magnetic_loss_tangent: Option<LossTangent<F>>,
 }
 
 fn none<T>() -> Option<T> {
@@ -162,13 +167,18 @@ impl<F> FieldSet<F> for NormalMaterial<F> {
                 );
             }
         }
-        if let Some(loss_tangent) = &self.loss_tangent {
-            fields.extend(
-                loss_tangent
-                    .fields()
-                    .into_iter()
-                    .map(|(name, spec, field)| (format!("loss_tangent.{name}"), spec, field)),
-            );
+        for (group, loss_tangent) in [
+            ("loss_tangent", &self.loss_tangent),
+            ("magnetic_loss_tangent", &self.magnetic_loss_tangent),
+        ] {
+            if let Some(loss_tangent) = loss_tangent {
+                fields.extend(
+                    loss_tangent
+                        .fields()
+                        .into_iter()
+                        .map(|(name, spec, field)| (format!("{group}.{name}"), spec, field)),
+                );
+            }
         }
         fields
     }
@@ -190,6 +200,9 @@ impl<F> FieldSet<F> for NormalMaterial<F> {
                 .map(|term| term.map(f))
                 .collect(),
             loss_tangent: self.loss_tangent.map(|loss_tangent| loss_tangent.map(f)),
+            magnetic_loss_tangent: self
+                .magnetic_loss_tangent
+                .map(|loss_tangent| loss_tangent.map(f)),
         }
     }
 }
@@ -367,6 +380,7 @@ impl Materials {
             electric_dispersion: Vec::new(),
             magnetic_dispersion: Vec::new(),
             loss_tangent: None,
+            magnetic_loss_tangent: None,
         });
         let mut materials = Self::default();
         let mut changes = ChangeSet::default();

@@ -1087,6 +1087,7 @@ mod tests {
             electric_dispersion: Vec::new(),
             magnetic_dispersion: Vec::new(),
             loss_tangent: None,
+            magnetic_loss_tangent: None,
         }
     }
 
@@ -1901,7 +1902,7 @@ mod tests {
         assert!(model.is_valid(), "{:?}", model.issues);
         let fit = model.materials[1].loss_tangent_fit.as_ref().unwrap();
         assert_eq!(fit.terms.len(), 12);
-        let at = fit.permittivity(1e9);
+        let at = fit.at(1e9);
         assert!((at.re - 4.4).abs() < 1e-9 && (-at.im / at.re - 0.02).abs() < 1e-9);
         assert!(model.materials[0].loss_tangent_fit.is_none());
 
@@ -1968,6 +1969,81 @@ mod tests {
                     .collect::<Vec<_>>(),
                 "tan δ {tan_delta}"
             );
+        }
+    }
+
+    #[test]
+    fn a_magnetic_loss_tangent_is_fitted_and_checked_like_the_electric_one() {
+        let mut project = project();
+        let loss = |tan_delta: &str| {
+            Some(LossTangent {
+                tan_delta: tan_delta.into(),
+                frequency: "1".into(),
+            })
+        };
+        let ferrite = |mu_r: &str, tan_delta: &str| NormalMaterial {
+            mu_r: mu_r.into(),
+            loss_tangent: loss("0.01"),
+            magnetic_loss_tangent: loss(tan_delta),
+            ..normal("12")
+        };
+        let id = project
+            .create_material(material_input("ferrite", ferrite("50", "0.05")))
+            .unwrap();
+        project
+            .create_object(ObjectInput::new("tile", id, Shape::interval("0", "1")))
+            .unwrap();
+
+        let model = project.update_model();
+        assert!(model.is_valid(), "{:?}", model.issues);
+        let material = &model.materials[1];
+        let electric = material.loss_tangent_fit.as_ref().unwrap().at(1e9);
+        let magnetic = material.magnetic_loss_tangent_fit.as_ref().unwrap().at(1e9);
+        assert!(
+            (electric.re - 12.0).abs() < 1e-9 && (-electric.im / electric.re - 0.01).abs() < 1e-9
+        );
+        assert!(
+            (magnetic.re - 50.0).abs() < 1e-9 && (-magnetic.im / magnetic.re - 0.05).abs() < 1e-9
+        );
+
+        let mut broken = ferrite("40 + $t", "0.05");
+        broken.magnetic_dispersion.push(DispersionTerm::Debye {
+            delta: "1".into(),
+            relaxation_time: "1".into(),
+        });
+        for (kind, expected) in [
+            (
+                broken,
+                vec![
+                    ("mu_r", IssueCode::VariableNotAllowed),
+                    ("magnetic_loss_tangent", IssueCode::Conflict),
+                ],
+            ),
+            (
+                ferrite("50", "0.3"),
+                vec![("magnetic_loss_tangent.tan_delta", IssueCode::OutOfRange)],
+            ),
+        ] {
+            project
+                .update_material(
+                    id,
+                    MaterialPatch {
+                        kind: Some(MaterialKind::Normal(kind)),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let found: Vec<_> = project
+                .update_model()
+                .issues
+                .iter()
+                .map(|issue| (issue.field.clone().unwrap_or_default(), issue.code))
+                .collect();
+            let expected: Vec<_> = expected
+                .into_iter()
+                .map(|(field, code)| (field.to_owned(), code))
+                .collect();
+            assert_eq!(found, expected);
         }
     }
 

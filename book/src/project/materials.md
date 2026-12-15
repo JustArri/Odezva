@@ -13,12 +13,14 @@ kind
 └── normal                    isotropic and linear
     ├── epsilon_r             relative permittivity (ε∞ when dispersive,
     │                         the value at f with a loss tangent)
-    ├── mu_r                  relative permeability (μ∞ when dispersive)
+    ├── mu_r                  relative permeability (μ∞ when dispersive,
+    │                         the value at f with a magnetic loss tangent)
     ├── sigma                 electric conductivity, S/m
     ├── sigma_m               magnetic conductivity, Ω/m
     ├── electric_dispersion   list of dispersion terms
     ├── magnetic_dispersion   list of dispersion terms
-    └── loss_tangent?         { tan_delta, frequency }
+    ├── loss_tangent?         { tan_delta, frequency }
+    └── magnetic_loss_tangent?  the same, for μ
 ```
 
 ## Built-in materials
@@ -184,9 +186,25 @@ Over six decades ε∞ reaches zero near tan δ = 0.22, so a larger tan δ is
 Time-domain solvers run it as 12 Debye terms, two per decade, matched
 exactly at f₀ and within 10⁻⁴ of the model over f₀/100 … 100 f₀. The model
 lists them with each material as `loss_tangent_fit`:
-`{ epsilon_inf, terms: [{ delta, relaxation_time }] }`, in SI. A loss
-tangent needs the `loss_tangent` [solver capability](../solvers/capabilities.md),
-not `dispersion`: a frequency-domain solver can evaluate the model itself.
+`{ infinite, terms: [{ delta, relaxation_time }] }`, in SI, `infinite`
+being ε∞. A loss tangent needs the `loss_tangent` [solver
+capability](../solvers/capabilities.md), not `dispersion`: a
+frequency-domain solver can evaluate the model itself.
+
+### Magnetic loss tangent
+
+`magnetic_loss_tangent` is the same on μ, for ferrites and absorbers given
+as μ_r and tan δ_μ at one frequency:
+
+```json
+{ "type": "normal", "epsilon_r": "12", "mu_r": "50", "sigma": "0", "sigma_m": "0",
+  "magnetic_loss_tangent": { "tan_delta": "0.05", "frequency": "1" } }
+```
+
+`mu_r` is then the real part at `frequency` and must be constant, no
+magnetic dispersion terms may be alongside, and its Debye terms are
+`magnetic_loss_tangent_fit`, with μ∞ as `infinite`. A material may have
+both loss tangents. Issues name `mu_r` and `magnetic_loss_tangent`.
 
 ## Rules
 

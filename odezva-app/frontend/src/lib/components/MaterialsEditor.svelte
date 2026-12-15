@@ -7,6 +7,7 @@
         MaterialInfo,
         MaterialKindString,
         MaterialPatch,
+        NormalMaterialExprInfo,
         PreviewColorInput
     } from '$lib/generated/editor/models';
     import { ask } from '$lib/state/dialog.svelte';
@@ -148,15 +149,48 @@
         } as PreviewColorInput);
     }
 
-    /** Turns the loss tangent on, at the center of the frequencies of interest, or off. */
-    function setLossTangent(target: MaterialInfo, on: boolean) {
+    /** Each side of a material's loss: ε with its loss tangent and terms, μ with its own. */
+    const lossSides = [
+        {
+            loss: 'loss_tangent',
+            relative: 'epsilon_r',
+            title: 'Loss tangent',
+            dispersion: 'electric_dispersion',
+            dispersionTitle: 'Electric dispersion',
+            text: 'Dielectric loss as a datasheet gives it: tan δ at one frequency, held nearly constant three decades either side of it by the Djordjevic–Sarkar model. Both are constants, εr must be too, and electric dispersion terms cannot be added alongside.'
+        },
+        {
+            loss: 'magnetic_loss_tangent',
+            relative: 'mu_r',
+            title: 'Magnetic loss tangent',
+            dispersion: 'magnetic_dispersion',
+            dispersionTitle: 'Magnetic dispersion',
+            text: 'Magnetic loss the same way, tan δμ at one frequency, as for ferrites and absorbers. Both are constants, μr must be too, and magnetic dispersion terms cannot be added alongside.'
+        }
+    ] as const;
+
+    /** Turns a loss tangent on, at the center of the frequencies of interest, or off. */
+    function setLossTangent(
+        target: MaterialInfo,
+        key: (typeof lossSides)[number]['loss'],
+        on: boolean
+    ) {
         const range = details.frequencies_of_interest;
         const start = constant(range.start.value);
         const end = constant(range.end.value);
         const center = start != null && end != null ? formatNumber((start + end) / 2) : '1';
         return patchKind(target, (source) => {
-            source.loss_tangent = on ? { tan_delta: '0.02', frequency: center } : null;
+            source[key] = on ? { tan_delta: '0.02', frequency: center } : null;
         });
+    }
+
+    /** “… at f” while the property's side has a loss tangent. */
+    function propertyLabel(
+        kind: NormalMaterialExprInfo,
+        property: (typeof properties)[number]
+    ): string {
+        const side = lossSides.find((entry) => entry.relative === property.key);
+        return side && kind[side.loss] ? `${property.label} at f` : property.label;
     }
 
     const properties = [
@@ -255,14 +289,12 @@
                             and
                             <code class="font-mono">$z</code>
                             . With dispersion terms, εr and μr are the values at infinite frequency;
-                            with a loss tangent, εr is the value at its frequency.
+                            with a loss tangent, the value at its frequency.
                         </p>
                         <div class="grid grid-cols-2 gap-3">
                             {#each properties as property (property.key)}
                                 <ExprInput
-                                    label={property.key === 'epsilon_r' && kind.loss_tangent
-                                        ? 'Relative permittivity εr at f'
-                                        : property.label}
+                                    label={propertyLabel(kind, property)}
                                     unit={property.unit}
                                     info={kind[property.key]}
                                     commit={(expression) =>
@@ -272,62 +304,56 @@
                             {/each}
                         </div>
                     </section>
-                    <section class="grid gap-3">
-                        <label class="flex items-center gap-1.5">
-                            <input
-                                type="checkbox"
-                                class="accent-(--c-accent)"
-                                checked={!!kind.loss_tangent}
-                                onchange={(event) =>
-                                    setLossTangent(target, event.currentTarget.checked)} />
-                            <span class="eyebrow">Loss tangent</span>
-                        </label>
-                        {#if kind.loss_tangent}
-                            {@const loss = kind.loss_tangent}
-                            <p class="text-muted">
-                                Dielectric loss as a datasheet gives it: tan δ at one frequency,
-                                held nearly constant three decades either side of it by the
-                                Djordjevic–Sarkar model. Both are constants, εr must be too, and
-                                electric dispersion terms cannot be added alongside.
-                            </p>
-                            <div class="grid grid-cols-2 gap-3">
-                                <ExprInput
-                                    label="Loss tangent tan δ"
-                                    unit=""
-                                    info={loss.tan_delta}
-                                    commit={(expression) =>
-                                        patchKind(target, (source) => {
-                                            source.loss_tangent!.tan_delta = expression;
-                                        })} />
-                                <ExprInput
-                                    label="At frequency f"
-                                    unit={frequencyUnits[details.units.frequency]}
-                                    info={loss.frequency}
-                                    commit={(expression) =>
-                                        patchKind(target, (source) => {
-                                            source.loss_tangent!.frequency = expression;
-                                        })} />
-                            </div>
+                    {#each lossSides as side (side.loss)}
+                        {@const loss = kind[side.loss]}
+                        {@const terms = kind[side.dispersion] ?? []}
+                        <section class="grid gap-3">
+                            <label class="flex items-center gap-1.5">
+                                <input
+                                    type="checkbox"
+                                    class="accent-(--c-accent)"
+                                    checked={!!loss}
+                                    onchange={(event) =>
+                                        setLossTangent(
+                                            target,
+                                            side.loss,
+                                            event.currentTarget.checked
+                                        )} />
+                                <span class="eyebrow">{side.title}</span>
+                            </label>
+                            {#if loss}
+                                <p class="text-muted">{side.text}</p>
+                                <div class="grid grid-cols-2 gap-3">
+                                    <ExprInput
+                                        label="Loss tangent tan δ"
+                                        unit=""
+                                        info={loss.tan_delta}
+                                        commit={(expression) =>
+                                            patchKind(target, (source) => {
+                                                source[side.loss]!.tan_delta = expression;
+                                            })} />
+                                    <ExprInput
+                                        label="At frequency f"
+                                        unit={frequencyUnits[details.units.frequency]}
+                                        info={loss.frequency}
+                                        commit={(expression) =>
+                                            patchKind(target, (source) => {
+                                                source[side.loss]!.frequency = expression;
+                                            })} />
+                                </div>
+                            {/if}
+                        </section>
+                        {#if !loss || terms.length}
+                            <DispersionTerms
+                                title={side.dispersionTitle}
+                                {terms}
+                                units={details.units}
+                                commit={(next) =>
+                                    patchKind(target, (source) => {
+                                        source[side.dispersion] = next;
+                                    })} />
                         {/if}
-                    </section>
-                    {#if !kind.loss_tangent || kind.electric_dispersion?.length}
-                        <DispersionTerms
-                            title="Electric dispersion"
-                            terms={kind.electric_dispersion ?? []}
-                            units={details.units}
-                            commit={(terms) =>
-                                patchKind(target, (source) => {
-                                    source.electric_dispersion = terms;
-                                })} />
-                    {/if}
-                    <DispersionTerms
-                        title="Magnetic dispersion"
-                        terms={kind.magnetic_dispersion ?? []}
-                        units={details.units}
-                        commit={(terms) =>
-                            patchKind(target, (source) => {
-                                source.magnetic_dispersion = terms;
-                            })} />
+                    {/each}
                 {/if}
 
                 <section class="grid gap-3">

@@ -1,7 +1,8 @@
 # Loss tangent
 
 Status: agreed and implemented (2026-12-15), in
-`odezva-core/src/data/material/loss_tangent.rs`.
+`odezva-core/src/data/material/loss_tangent.rs`; the magnetic loss
+tangent was added the same day.
 
 Datasheets give a dielectric as ε_r and tan δ at one frequency: FR-4 is
 4.4 and 0.02 at 1 GHz. Today that has to be turned by hand into σ, which is
@@ -31,7 +32,9 @@ NormalMaterial
   material may have no electric dispersion terms (`conflict`, a new issue
   code): with both, the frequency `epsilon_r` holds at is unclear.
 - `sigma` still adds DC conduction on top.
-- Electric only. A magnetic loss tangent would be the same on μ, later.
+- `magnetic_loss_tangent` is the same on μ: with it, `mu_r` is the real
+  part at its frequency and must be constant, and the material may have
+  no magnetic dispersion terms. Ferrites and absorbers are given this way.
 
 The project stores what was written, so it stays solver-agnostic: a
 frequency-domain solver evaluates the exact ε_r(f) below.
@@ -63,15 +66,17 @@ above that the material cannot be wideband, and the model reports
 
 ## Model, capabilities, GUI
 
-- Each model material with a loss tangent carries `loss_tangent_fit`:
-  `{ epsilon_inf, terms: [{ delta, relaxation_time }] }` in SI, so a
-  script sees what a solver runs.
+- Each model material with a loss tangent carries `loss_tangent_fit`, and
+  with a magnetic one `magnetic_loss_tangent_fit`:
+  `{ infinite, terms: [{ delta, relaxation_time }] }` in SI, `infinite`
+  being ε∞ or μ∞, so a script sees what a solver runs.
+- The `loss_tangent` capability covers both.
 - Solvers list `loss_tangent` as a capability of its own, apart from
   `dispersion`: one may evaluate the exact model and run no Debye terms,
   or the other way round. Without it a setup gets `unsupported` on
   `loss_tangent`.
-- The materials editor gets a "Loss tangent" toggle with the two fields;
-  ε_r reads "ε_r at f" while it is on.
+- The materials editor gets an electric and a magnetic "Loss tangent"
+  toggle with the two fields each; ε_r (μ_r) reads "at f" while one is on.
 
 ## Checks
 

@@ -6,6 +6,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 ### Added
+ - Magnetic loss tangents on materials, tan δ of μ at one frequency, run as Debye terms like the electric ones
  - Loss tangents on materials: tan δ at one frequency, wideband by the Djordjevic–Sarkar model, run as Debye terms, with a loss_tangent solver capability
  - JSON Schema of the project file at GET /api/project-schema
  - Material preview colors as expressions in RGB, HSV, HSL or a color scale, optionally parametrized to vary with $t and $z; a sampled material map drawn behind the 1D geometry and field results, with a time slider
@@ -50,6 +51,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
  - Project model
 
 ### Changed
+ - A loss tangent fit names its value at infinite frequency infinite instead of epsilon_inf
  - Parameters are a tab of the bottom panel, editable from any section; projects open on Geometry
  - The geometry view is free, with Reset view instead of the range menu, and pans by dragging
  - Projects open with their model built
