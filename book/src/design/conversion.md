@@ -110,9 +110,10 @@ says.
 
 - The outputs editor gets the band and the conversion as optional groups
   of a probe, and the conversion of S-parameters.
-- Results plot the absolute spectrum in dB, and the conversion as one
-  curve per order against the input frequency, |Hₙ| in dB, with a chooser
-  of the matrix entry for S-parameters.
+- Results plot the absolute spectrum, and the conversion as one curve per
+  order against the input frequency, in any complex view (|Hₙ| in dB by
+  default), with a chooser of the matrix entry for S-parameters. Order 0
+  of a reflection Sᵢᵢ also has VSWR, impedance and the Smith chart.
 - The energy totals list the modulation.
 
 ## Checks

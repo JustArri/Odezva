@@ -1,6 +1,7 @@
 <script lang="ts" module>
     export interface PlotSeries {
         label: string;
+        /** `NaN` leaves a gap. */
         values: ArrayLike<number>;
         /** A CSS color; by default the next of the palette. */
         color?: string;
@@ -36,6 +37,7 @@
         xLabel,
         yLabel,
         yRange,
+        xRange,
         bands = [],
         backdrop = null,
         height = 240
@@ -46,6 +48,8 @@
         yLabel: string;
         /** A fixed y range, such as the peak of a whole field series. */
         yRange?: [number, number] | null;
+        /** A fixed x range; without one, the data's, which dragging zooms. */
+        xRange?: [number, number] | null;
         /** X ranges shaded behind the curves: objects, the frequency band. */
         bands?: PlotBand[];
         backdrop?: PlotBackdrop | null;
@@ -94,7 +98,17 @@
         return resolved;
     }
 
-    const data = $derived([x, ...series.map((s) => s.values)] as uPlot.AlignedData);
+    /** Values with every `NaN` as a gap, which uPlot draws as `null`. */
+    function gapped(values: ArrayLike<number>): ArrayLike<number | null> {
+        for (let i = 0; i < values.length; i++) {
+            if (Number.isNaN(values[i])) {
+                return Array.from(values, (value) => (Number.isNaN(value) ? null : value));
+            }
+        }
+        return values;
+    }
+
+    const data = $derived([x, ...series.map((s) => gapped(s.values))] as uPlot.AlignedData);
     // The chart is rebuilt only when what it shows changes shape.
     const structure = $derived(
         JSON.stringify([series.map((s) => [s.label, s.color, s.dash]), xLabel, yLabel, height])
@@ -123,7 +137,10 @@
                 height,
                 cursor: { drag: { x: true, y: false } },
                 scales: {
-                    x: { time: false },
+                    x: {
+                        time: false,
+                        range: (_u, min, max) => (xRange ? [xRange[0], xRange[1]] : [min, max])
+                    },
                     y: { range: (_u, min, max) => fixedOrPadded(min, max) }
                 },
                 axes: [axis(xLabel, theme), { ...axis(yLabel, theme), size: 56 }],
@@ -188,6 +205,7 @@
     $effect(() => {
         const next = data;
         void yRange;
+        void xRange;
         void bands;
         void backdrop;
         untrack(() => plot?.setData(next, true));

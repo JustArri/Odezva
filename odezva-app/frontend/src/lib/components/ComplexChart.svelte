@@ -1,0 +1,304 @@
+<script lang="ts" module>
+    import type { ComplexSeries } from '$lib/complexViews';
+
+    export interface ComplexCurve {
+        label: string;
+        values: ComplexSeries;
+        /** A reflection coefficient, which VSWR and impedance apply to. */
+        reflection?: boolean;
+        /** The impedance a reflection is referred to, Ω. */
+        reference?: number;
+        dash?: boolean;
+    }
+</script>
+
+<script lang="ts">
+    import type { Snippet } from 'svelte';
+    import type { NpyArray } from '$lib/api/npy';
+    import { impedance, isPlane, realView, viewLabels, type ComplexView } from '$lib/complexViews';
+    import { scaled } from '$lib/results';
+    import { ui } from '$lib/state/ui.svelte';
+    import { formatNumber } from '$lib/units';
+    import ComplexPlane from './ComplexPlane.svelte';
+    import Plot, { type PlotBand, type PlotSeries } from './Plot.svelte';
+
+    let {
+        title,
+        kind,
+        frequencies,
+        curves,
+        unit,
+        views,
+        frequencyScale,
+        frequencyUnit,
+        timeScale,
+        timeUnit,
+        band = null,
+        xLabel = null,
+        controls
+    }: {
+        title: string;
+        /** The kind of chart, such as `spectrum`: each remembers its view. */
+        kind: string;
+        /** Hz, one per value. */
+        frequencies: NpyArray;
+        curves: ComplexCurve[];
+        /** The SI unit of the values. */
+        unit: string;
+        /** The views offered, the first the default. */
+        views: ComplexView[];
+        frequencyScale: number;
+        frequencyUnit: string;
+        timeScale: number;
+        timeUnit: string;
+        /** The project's frequencies of interest, in display units. */
+        band?: { start: number; end: number } | null;
+        xLabel?: string | null;
+        /** More controls for the header, such as which curves to show. */
+        controls?: Snippet;
+    } = $props();
+
+    const remembered = $derived(ui.complexView(kind) as ComplexView | null);
+    const view = $derived<ComplexView>(
+        remembered && views.includes(remembered) ? remembered : views[0]
+    );
+
+    const x = $derived(scaled(frequencies, frequencyScale));
+    const reflections = $derived(curves.filter((curve) => curve.reflection));
+
+    const series = $derived.by((): PlotSeries[] => {
+        switch (view) {
+            case 'polar':
+            case 'smith':
+                return [];
+            case 'reim':
+                return curves.flatMap(({ label, values }) => [
+                    { label: `Re ${label}`, values: values.re },
+                    { label: `Im ${label}`, values: values.im, dash: true }
+                ]);
+            case 'impedance':
+                return reflections.flatMap(({ label, values, reference }) => {
+                    const z = impedance(values, reference ?? 50);
+                    return [
+                        { label: `Re Z (${label})`, values: z.re },
+                        { label: `Im Z (${label})`, values: z.im, dash: true }
+                    ];
+                });
+            case 'group_delay':
+                return curves.map(({ label, values, dash }) => ({
+                    label,
+                    dash,
+                    values: realView(view, values, frequencies.data).map(
+                        (value) => value / timeScale
+                    )
+                }));
+            case 'vswr':
+                return reflections.map(({ label, values, dash }) => ({
+                    label,
+                    dash,
+                    values: realView(view, values, frequencies.data)
+                }));
+            default:
+                return curves.map(({ label, values, dash }) => ({
+                    label,
+                    dash,
+                    values: realView(view, values, frequencies.data)
+                }));
+        }
+    });
+
+    const yLabel = $derived.by(() => {
+        const plain = unit || '1';
+        switch (view) {
+            case 'db':
+                return `dB re 1 ${unit}`.trim();
+            case 'phase':
+            case 'unwrapped':
+                return '°';
+            case 'group_delay':
+                return timeUnit;
+            case 'vswr':
+                return 'VSWR';
+            case 'impedance':
+                return 'Ω';
+            default:
+                return plain;
+        }
+    });
+
+    // Scaling: automatic, or ranges typed in, per view.
+    type Ranges = { x: [number, number]; y: [number, number]; radius: number };
+    let manual = $state<Partial<Record<ComplexView, Ranges>>>({});
+    const ranges = $derived(manual[view] ?? null);
+
+    /** The data's own ranges, to start manual scaling from. */
+    function fitted(): Ranges {
+        let low = Infinity;
+        let high = -Infinity;
+        for (const { values } of series) {
+            for (let i = 0; i < values.length; i++) {
+                const value = values[i];
+                if (Number.isFinite(value)) {
+                    low = Math.min(low, value);
+                    high = Math.max(high, value);
+                }
+            }
+        }
+        let radius = 0;
+        for (const { values } of curves) {
+            values.re.forEach((re, i) => {
+                const magnitude = Math.hypot(re, values.im[i]);
+                if (Number.isFinite(magnitude)) radius = Math.max(radius, magnitude);
+            });
+        }
+        return {
+            x: tidy(x[0] ?? 0, x[x.length - 1] ?? 1, false),
+            y: Number.isFinite(low) ? tidy(low, high, true) : [0, 1],
+            radius: Number((radius || 1).toPrecision(4))
+        };
+    }
+
+    /** `[low, high]` rounded for typing, padded by 5 % if `pad`, and never
+     * collapsed to one value. */
+    function tidy(low: number, high: number, pad: boolean): [number, number] {
+        const margin = (high - low) * 0.05 || Math.abs(high) * 0.01 || 1;
+        if (pad || !(high > low)) [low, high] = [low - margin, high + margin];
+        for (let digits = 4; digits < 16; digits++) {
+            const range: [number, number] = [
+                Number(low.toPrecision(digits)),
+                Number(high.toPrecision(digits))
+            ];
+            if (range[1] > range[0]) return range;
+        }
+        return [low, high];
+    }
+
+    function setAuto(auto: boolean) {
+        if (auto) {
+            const { [view]: _dropped, ...rest } = manual;
+            void _dropped;
+            manual = rest;
+        } else {
+            manual = { ...manual, [view]: fitted() };
+        }
+    }
+
+    function setRange(axis: 'x' | 'y', end: 0 | 1, text: string) {
+        const value = Number(text);
+        if (!ranges || text.trim() === '' || !Number.isFinite(value)) return;
+        const next: [number, number] = [...ranges[axis]];
+        next[end] = value;
+        manual = { ...manual, [view]: { ...ranges, [axis]: next } };
+    }
+
+    function setRadius(text: string) {
+        const value = Number(text);
+        if (!ranges || !(value > 0)) return;
+        manual = { ...manual, [view]: { ...ranges, radius: value } };
+    }
+
+    const bands = $derived<PlotBand[]>(
+        band
+            ? [{ ...band, color: 'rgb(127 127 127 / 0.12)', label: 'frequencies of interest' }]
+            : []
+    );
+
+    const scalable = $derived(view !== 'smith');
+</script>
+
+<div class="grid gap-1">
+    <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+        <h4 class="eyebrow">{title}</h4>
+        {@render controls?.()}
+        <div class="ml-auto flex items-center gap-3">
+            {#if scalable}
+                <label
+                    class="text-muted flex items-center gap-1.5"
+                    title="Fit the axes to the data">
+                    <input
+                        type="checkbox"
+                        class="accent-(--c-accent)"
+                        checked={!ranges}
+                        onchange={(event) => setAuto(event.currentTarget.checked)} />
+                    Auto scale
+                </label>
+            {/if}
+            <select
+                class="control py-0.5 text-xs"
+                aria-label="{title} view"
+                value={view}
+                onchange={(event) => ui.setComplexView(kind, event.currentTarget.value)}>
+                {#each views as id (id)}
+                    <option value={id}>{viewLabels[id]}</option>
+                {/each}
+            </select>
+        </div>
+    </div>
+    {#if ranges && scalable}
+        <div class="text-muted flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
+            {#if view === 'polar'}
+                {@render rangeInput('Radius', ranges.radius, (text) => setRadius(text))}
+            {:else}
+                <span class="flex items-center gap-1.5">
+                    {frequencyUnit === '' ? 'x' : `f (${frequencyUnit})`}
+                    {@render rangeInput('from', ranges.x[0], (text) => setRange('x', 0, text))}
+                    {@render rangeInput('to', ranges.x[1], (text) => setRange('x', 1, text))}
+                </span>
+                <span class="flex items-center gap-1.5">
+                    {yLabel}
+                    {@render rangeInput('from', ranges.y[0], (text) => setRange('y', 0, text))}
+                    {@render rangeInput('to', ranges.y[1], (text) => setRange('y', 1, text))}
+                </span>
+            {/if}
+        </div>
+    {/if}
+    {#if isPlane(view)}
+        <ComplexPlane
+            curves={curves.map(({ label, values, dash }) => ({ label, values, dash }))}
+            frequencies={x}
+            {frequencyUnit}
+            mode={view}
+            radius={view === 'polar' ? (ranges?.radius ?? null) : null}
+            unit={view === 'smith' ? '' : unit} />
+        {#if view === 'smith' && curves.some((curve) => !curve.reflection)}
+            <p class="text-muted text-xs">
+                Transmissions inside the unit circle too; the circles read impedance only for
+                reflections.
+            </p>
+        {/if}
+    {:else}
+        <Plot
+            {x}
+            {series}
+            xLabel={xLabel ?? `f (${frequencyUnit})`}
+            {yLabel}
+            {bands}
+            xRange={ranges?.x ?? null}
+            yRange={ranges?.y ?? null} />
+        {#if (view === 'vswr' || view === 'impedance') && reflections.length < curves.length}
+            <p class="text-muted text-xs">
+                {viewLabels[view]} is shown for the reflections only.
+            </p>
+        {/if}
+        {#if view === 'impedance'}
+            <p class="text-muted text-xs">
+                Z = Z₀ (1 + S) / (1 − S), Z₀ being the impedance the reflection is referred to:
+                {reflections
+                    .map((curve) => `${curve.label} ${formatNumber(curve.reference ?? 50)} Ω`)
+                    .join(', ')}.
+            </p>
+        {/if}
+    {/if}
+</div>
+
+{#snippet rangeInput(label: string, value: number, commit: (text: string) => void)}
+    <label class="flex items-center gap-1">
+        <span class="text-faint">{label}</span>
+        <input
+            type="text"
+            inputmode="decimal"
+            class="control w-20 px-1.5 py-0.5 text-xs tabular-nums"
+            {value}
+            onchange={(event) => commit(event.currentTarget.value)} />
+    </label>
+{/snippet}

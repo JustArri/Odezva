@@ -86,6 +86,26 @@ JSON. The diagnostics a setup asked for follow under **Solver data**: their
 values in a table, their arrays plotted against their axes (two-dimensional
 ones with a slider).
 
+Complex results (spectra, S-parameters, conversions) offer the same views,
+chosen per kind of chart and remembered:
+
+| View | Shows |
+|---|---|
+| Magnitude (dB), Magnitude (linear) | 20·log₁₀\|x\|, or \|x\| |
+| Phase, Phase (unwrapped) | ∠x in degrees, wrapped to ±180° or continuous |
+| Real part, Imaginary part, Real and imaginary | Re x, Im x |
+| Group delay | −dφ/dω, in the project's time unit |
+| Polar | x in the complex plane, with rings of constant \|x\| |
+| VSWR | (1 + \|S\|)/(1 − \|S\|), for reflections Sᵢᵢ |
+| Impedance | Z₀(1 + S)/(1 − S), real and imaginary, for reflections, Z₀ being the impedance S is referred to |
+| Smith chart | S in the unit circle with circles of constant normalized resistance and reactance; hovering reads S and z |
+
+VSWR, impedance and the Smith chart belong to S-parameters and to the
+conversion between ports. **Auto scale** fits the axes to the data;
+unchecked, it starts from the fitted ranges and takes typed limits for
+frequency and value (the polar chart takes its radius). Drag zooms in the
+curves over frequency, double-click returns to the scale chosen.
+
 ## Solvers
 
 The chip icon in the top bar opens the list of solvers the job service
