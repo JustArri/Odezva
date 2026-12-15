@@ -1049,8 +1049,8 @@ mod tests {
             excitation::ExcitationKind,
             geometry::{Axis, Point, Region},
             material::{
-                BuiltinMaterial, ColorInput, DispersionTerm, MaterialColor, MaterialKind,
-                NormalMaterial, PreviewColorInput, Rgba,
+                BuiltinMaterial, ColorInput, DispersionTerm, LossTangent, MaterialColor,
+                MaterialKind, NormalMaterial, PreviewColorInput, Rgba,
             },
             model::{IssueCode, IssueTarget, ModelIssue, ModelObject},
             object::Shape,
@@ -1086,6 +1086,7 @@ mod tests {
             sigma_m: "0".into(),
             electric_dispersion: Vec::new(),
             magnetic_dispersion: Vec::new(),
+            loss_tangent: None,
         }
     }
 
@@ -1877,6 +1878,97 @@ mod tests {
                 IssueCode::OutOfRange
             )]
         );
+    }
+
+    #[test]
+    fn a_loss_tangent_is_fitted_and_checked_in_the_model() {
+        let mut project = project();
+        let laminate = |epsilon_r: &str, tan_delta: &str| NormalMaterial {
+            loss_tangent: Some(LossTangent {
+                tan_delta: tan_delta.into(),
+                frequency: "1".into(),
+            }),
+            ..normal(epsilon_r)
+        };
+        let fr4 = project
+            .create_material(material_input("fr4", laminate("4.4", "0.02")))
+            .unwrap();
+        project
+            .create_object(ObjectInput::new("board", fr4, Shape::interval("0", "1")))
+            .unwrap();
+
+        let model = project.update_model();
+        assert!(model.is_valid(), "{:?}", model.issues);
+        let fit = model.materials[1].loss_tangent_fit.as_ref().unwrap();
+        assert_eq!(fit.terms.len(), 12);
+        let at = fit.permittivity(1e9);
+        assert!((at.re - 4.4).abs() < 1e-9 && (-at.im / at.re - 0.02).abs() < 1e-9);
+        assert!(model.materials[0].loss_tangent_fit.is_none());
+
+        // Saved as written, and the field paths name the loss tangent.
+        let saved = serde_json::to_value(&project).unwrap();
+        let loss = &saved["materials"]["2"]["kind"]["loss_tangent"];
+        assert!(loss["tan_delta"].is_u64() && loss["frequency"].is_u64());
+        assert!(
+            saved["materials"]["0"]["kind"]
+                .get("loss_tangent")
+                .is_none()
+        );
+
+        let issues = |project: &mut Project| {
+            project
+                .update_model()
+                .issues
+                .iter()
+                .map(|issue| (issue.field.clone().unwrap_or_default(), issue.code))
+                .collect::<Vec<_>>()
+        };
+        let mut broken = laminate("4 + $t", "0.3");
+        broken.electric_dispersion.push(DispersionTerm::Debye {
+            delta: "1".into(),
+            relaxation_time: "1".into(),
+        });
+        project
+            .update_material(
+                fr4,
+                MaterialPatch {
+                    kind: Some(MaterialKind::Normal(broken)),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            issues(&mut project),
+            [
+                ("epsilon_r".into(), IssueCode::VariableNotAllowed),
+                ("loss_tangent".into(), IssueCode::Conflict),
+            ]
+        );
+
+        for (tan_delta, expected) in [
+            ("0.3", Some(IssueCode::OutOfRange)),
+            ("-0.1", Some(IssueCode::OutOfRange)),
+            ("0", None),
+        ] {
+            project
+                .update_material(
+                    fr4,
+                    MaterialPatch {
+                        kind: Some(MaterialKind::Normal(laminate("4", tan_delta))),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let found = issues(&mut project);
+            assert_eq!(
+                found,
+                expected
+                    .map(|code| ("loss_tangent.tan_delta".to_owned(), code))
+                    .into_iter()
+                    .collect::<Vec<_>>(),
+                "tan δ {tan_delta}"
+            );
+        }
     }
 
     #[test]

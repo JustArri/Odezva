@@ -6,6 +6,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 ### Added
+ - Loss tangents on materials: tan δ at one frequency, wideband by the Djordjevic–Sarkar model, run as Debye terms, with a loss_tangent solver capability
  - JSON Schema of the project file at GET /api/project-schema
  - Material preview colors as expressions in RGB, HSV, HSL or a color scale, optionally parametrized to vary with $t and $z; a sampled material map drawn behind the 1D geometry and field results, with a time slider
  - Energy balance output: where each run's power goes, to ports, out through open faces and into lossy materials, with the residual and the energies of the whole run.

@@ -28,6 +28,8 @@ pub struct Capabilities {
     pub space_varying_materials: bool,
     /// Debye, Lorentz and Drude terms.
     pub dispersion: bool,
+    /// Loss tangents, by the wideband model or its Debye terms.
+    pub loss_tangent: bool,
     pub boundaries: Vec<Boundary>,
     pub excitations: Vec<ExcitationType>,
     pub signals: Vec<SignalType>,

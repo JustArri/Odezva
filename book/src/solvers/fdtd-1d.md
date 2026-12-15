@@ -5,7 +5,8 @@ differences in time and space (FDTD) on a non-uniform Yee grid along z.
 
 It supports everything the project format has in 1D: all four boundaries,
 plane waves and ports, all signals and outputs, time- and space-varying
-materials and Debye, Lorentz and Drude dispersion, electric and magnetic.
+materials and Debye, Lorentz and Drude dispersion, electric and magnetic,
+and loss tangents as their Debye terms.
 
 ## Settings
 
@@ -198,7 +199,8 @@ The solver's tests compare it with analytic solutions:
 - electric and magnetic walls reflect −1 and +1;
 - lossless, lossy, magnetic and doubly conductive slabs match the analytic
   Fabry–Pérot field within 1 % at 3, 5 and 8 GHz, and so do Debye, Lorentz,
-  Drude and magnetic Lorentz slabs;
+  Drude and magnetic Lorentz slabs, and a loss-tangent slab matches the
+  exact Djordjevic–Sarkar permittivity;
 - a slab whose ε_r rises linearly in z matches a transfer-matrix solution;
 - a time jump of ε_r splits a pulse as D and B continuity say;
 - power flow and port power match their definitions;

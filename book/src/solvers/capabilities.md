@@ -31,6 +31,7 @@ comes per run or one per job, `cost` how large it is.
 | `time_varying_materials` | Material properties that use `$t` |
 | `space_varying_materials` | Material properties that use `$x`, `$y` or `$z` |
 | `dispersion` | Debye, Lorentz and Drude terms |
+| `loss_tangent` | [Loss tangents](../project/materials.md#loss-tangent) |
 | `excitations` | Excitation types (`plane_wave`, `port`) |
 | `signals` | Signal types (`gaussian`, `modulated_gaussian`, `gaussian_pulse`, `ricker`, `tone_burst`, `sine`, `expression`) |
 | `outputs` | Output types (`field_probe`, `field_monitor_frequency`, `field_monitor_times`, `s_parameters`, `energy_balance`) |

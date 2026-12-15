@@ -381,9 +381,7 @@ async fn set_frequencies_of_interest(
     ),
 )]
 async fn list_saved_projects() -> ApiResult<Json<Vec<SavedProject>>> {
-    let saved = project_files::list()
-        .await
-        .map_err(ApiError::internal)?;
+    let saved = project_files::list().await.map_err(ApiError::internal)?;
     Ok(Json(
         saved
             .into_iter()
