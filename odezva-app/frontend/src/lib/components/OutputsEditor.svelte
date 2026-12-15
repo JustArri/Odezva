@@ -144,19 +144,17 @@
 </script>
 
 <div class="flex h-full min-h-0">
-    <div class="flex min-h-0 flex-col">
-        <EntityList
-            title="Outputs"
-            items={outputs}
-            selected={output?.id ?? null}
-            select={(id) => select(store.id, 'outputs', id)}
-            empty="No outputs: runs record nothing.">
-            {#snippet row(entry)}
-                <div class="truncate">{entry.name}</div>
-                <div class="text-muted truncate text-xs">{summary(entry)}</div>
-            {/snippet}
-        </EntityList>
-        <div class="border-line flex w-72 gap-1 border-t border-r p-2">
+    <EntityList
+        title="Outputs"
+        items={outputs}
+        selected={output?.id ?? null}
+        select={(id) => select(store.id, 'outputs', id)}
+        empty="No outputs: runs record nothing.">
+        {#snippet row(entry)}
+            <div class="truncate">{entry.name}</div>
+            <div class="text-muted truncate text-xs">{summary(entry)}</div>
+        {/snippet}
+        {#snippet footer()}
             {#each Object.entries(types) as [type, label] (type)}
                 <button
                     type="button"
@@ -166,8 +164,8 @@
                     + {shortNames[type as OutputType]}
                 </button>
             {/each}
-        </div>
-    </div>
+        {/snippet}
+    </EntityList>
 
     <div class="min-w-0 flex-1 overflow-auto">
         {#if output}

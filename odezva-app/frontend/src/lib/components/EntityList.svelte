@@ -11,6 +11,7 @@
         add,
         addLabel = 'Add',
         row,
+        footer,
         empty = 'None yet.'
     }: {
         title: string;
@@ -21,6 +22,9 @@
         addLabel?: string;
         /** One entry's content. */
         row: Snippet<[T]>;
+
+        /** Under the list, such as buttons that add entries. */
+        footer?: Snippet;
         empty?: string;
     } = $props();
 
@@ -69,4 +73,7 @@
             <li class="px-3 py-2 text-muted">{empty}</li>
         {/each}
     </ul>
+    {#if footer}
+        <div class="border-line flex shrink-0 gap-1 border-t p-2">{@render footer()}</div>
+    {/if}
 </div>

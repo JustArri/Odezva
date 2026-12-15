@@ -119,19 +119,17 @@
 </script>
 
 <div class="flex h-full min-h-0">
-    <div class="flex min-h-0 flex-col">
-        <EntityList
-            title="Excitations"
-            items={excitations}
-            selected={excitation?.id ?? null}
-            select={(id) => select(store.id, 'excitations', id)}
-            empty="No excitations: runs have nothing to drive them.">
-            {#snippet row(entry)}
-                <div class="truncate">{entry.name}</div>
-                <div class="text-muted truncate text-xs">{summary(entry)}</div>
-            {/snippet}
-        </EntityList>
-        <div class="border-line flex w-72 gap-2 border-t border-r p-2">
+    <EntityList
+        title="Excitations"
+        items={excitations}
+        selected={excitation?.id ?? null}
+        select={(id) => select(store.id, 'excitations', id)}
+        empty="No excitations: runs have nothing to drive them.">
+        {#snippet row(entry)}
+            <div class="truncate">{entry.name}</div>
+            <div class="text-muted truncate text-xs">{summary(entry)}</div>
+        {/snippet}
+        {#snippet footer()}
             <button
                 type="button"
                 class="btn btn-secondary btn-sm flex-1"
@@ -144,8 +142,8 @@
                 onclick={() => add('plane_wave')}>
                 + Plane wave
             </button>
-        </div>
-    </div>
+        {/snippet}
+    </EntityList>
 
     <div class="min-w-0 flex-1 overflow-auto">
         {#if excitation}

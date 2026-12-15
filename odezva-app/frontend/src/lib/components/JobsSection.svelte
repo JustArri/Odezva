@@ -121,205 +121,220 @@
     const iconButton = 'btn btn-ghost size-7 px-0';
 </script>
 
-<div class="grid gap-4 p-5">
-    <div class="flex items-center gap-3">
-        <h2 class="text-base font-semibold">Jobs</h2>
-        <span class="label">
-            {jobs.length}
-            {jobs.length === 1 ? 'job' : 'jobs'}{jobs.filter(isActive).length
-                ? ` · ${jobs.filter(isActive).length} active`
-                : ''}
-        </span>
-    </div>
-    <p class="text-muted max-w-3xl">
-        A job runs a setup on a snapshot of the project taken when it was queued. A job is
-        <em>outdated</em>
-        once the project has changed since:
-        <em>Rerun</em>
-        repeats the same snapshot,
-        <em>Run again</em>
-        runs the project as it is now.
-    </p>
-    {#if error}
-        <p class="text-danger text-xs">{error}</p>
-    {/if}
+<div class="flex h-full min-h-0">
+    <div class="grid min-w-0 flex-1 content-start gap-4 overflow-auto p-5">
+        <div class="flex items-center gap-3">
+            <h2 class="text-base font-semibold">Jobs</h2>
+            <span class="label">
+                {jobs.length}
+                {jobs.length === 1 ? 'job' : 'jobs'}{jobs.filter(isActive).length
+                    ? ` · ${jobs.filter(isActive).length} active`
+                    : ''}
+            </span>
+        </div>
+        <p class="text-muted max-w-3xl">
+            A job runs a setup on a snapshot of the project taken when it was queued. A job is
+            <em>outdated</em>
+            once the project has changed since:
+            <em>Rerun</em>
+            repeats the same snapshot,
+            <em>Run again</em>
+            runs the project as it is now.
+        </p>
+        {#if error}
+            <p class="text-danger text-xs">{error}</p>
+        {/if}
 
-    {#if jobs.length === 0}
-        <p class="text-muted">No jobs yet. Run a setup to start one.</p>
-    {:else}
-        <table class="w-full border-collapse text-left">
-            <thead>
-                <tr class="border-line text-muted border-b text-xs">
-                    <th class="px-2 py-1.5 font-medium">Setup</th>
-                    <th class="px-2 py-1.5 font-medium">State</th>
-                    <th class="px-2 py-1.5 font-medium">Queued</th>
-                    <th class="px-2 py-1.5 font-medium">Took</th>
-                    <th class="px-2 py-1.5"></th>
-                </tr>
-            </thead>
-            <tbody>
-                {#each jobs as job (job.id)}
-                    {@const outdated = isOutdated(job)}
-                    <tr
-                        class={[
-                            'border-line cursor-pointer border-b',
-                            job.id === selectedJob?.id ? 'bg-accent-soft' : 'hover:bg-hover'
-                        ]}
-                        onclick={() => open(job)}>
-                        <td class="px-2 py-1.5">
-                            <div class="flex items-center gap-2">
-                                <span>{job.setup_name}</span>
-                                <span class="text-faint font-mono text-xs" title={job.id}>
-                                    {shortId(job.id)}
-                                </span>
-                                {#if outdated}
-                                    <span
-                                        class="border-warn/50 text-warn rounded border px-1 text-[10px] tracking-wide uppercase"
-                                        title="The project changed since this job was queued">
-                                        outdated
-                                    </span>
-                                {/if}
-                            </div>
-                            <div class="text-faint text-xs">{solverName(job.solver)}</div>
-                        </td>
-                        <td class="px-2 py-1.5"><JobState state={job.state} /></td>
-                        <td class="text-muted px-2 py-1.5 text-xs whitespace-nowrap">
-                            {formatAgo(job.submitted_at, now())}
-                        </td>
-                        <td class="text-muted px-2 py-1.5 text-xs tabular-nums">{duration(job)}</td>
-                        <td class="px-2 py-1.5 text-right whitespace-nowrap">
-                            <!-- Buttons act without selecting the row. -->
-                            {#if isActive(job)}
-                                <button
-                                    type="button"
-                                    class={iconButton}
-                                    title="Cancel"
-                                    aria-label="Cancel"
-                                    onclick={(event) => {
-                                        event.stopPropagation();
-                                        act(() => cancelJob(job.id));
-                                    }}>
-                                    <Icon icon={square} class="size-4" />
-                                </button>
-                            {:else}
-                                <button
-                                    type="button"
-                                    class={iconButton}
-                                    title="Rerun the same snapshot"
-                                    aria-label="Rerun"
-                                    onclick={(event) => {
-                                        event.stopPropagation();
-                                        rerun(job);
-                                    }}>
-                                    <Icon icon={rotate} class="size-4" />
-                                </button>
-                                <button
-                                    type="button"
-                                    class="{iconButton} hover:bg-danger-soft hover:text-danger"
-                                    title="Delete"
-                                    aria-label="Delete"
-                                    onclick={(event) => {
-                                        event.stopPropagation();
-                                        remove(job);
-                                    }}>
-                                    <Icon icon={trash} class="size-4" />
-                                </button>
-                            {/if}
-                        </td>
+        {#if jobs.length === 0}
+            <p class="text-muted">No jobs yet. Run a setup to start one.</p>
+        {:else}
+            <table class="w-full border-collapse text-left">
+                <thead>
+                    <tr class="border-line text-muted border-b text-xs">
+                        <th class="px-2 py-1.5 font-medium">Setup</th>
+                        <th class="px-2 py-1.5 font-medium">State</th>
+                        <th class="px-2 py-1.5 font-medium">Queued</th>
+                        <th class="px-2 py-1.5 font-medium">Took</th>
+                        <th class="px-2 py-1.5"></th>
                     </tr>
-                {/each}
-            </tbody>
-        </table>
-    {/if}
+                </thead>
+                <tbody>
+                    {#each jobs as job (job.id)}
+                        {@const outdated = isOutdated(job)}
+                        <tr
+                            class={[
+                                'border-line cursor-pointer border-b',
+                                job.id === selectedJob?.id ? 'bg-accent-soft' : 'hover:bg-hover'
+                            ]}
+                            onclick={() => open(job)}>
+                            <td class="px-2 py-1.5">
+                                <div class="flex items-center gap-2">
+                                    <span class="whitespace-nowrap">{job.setup_name}</span>
+                                    <span class="text-faint font-mono text-xs" title={job.id}>
+                                        {shortId(job.id)}
+                                    </span>
+                                    {#if outdated}
+                                        <span
+                                            class="border-warn/50 text-warn rounded border px-1 text-[10px] tracking-wide uppercase"
+                                            title="The project changed since this job was queued">
+                                            outdated
+                                        </span>
+                                    {/if}
+                                </div>
+                                <div class="text-faint text-xs">{solverName(job.solver)}</div>
+                            </td>
+                            <td class="px-2 py-1.5"><JobState state={job.state} /></td>
+                            <td class="text-muted px-2 py-1.5 text-xs whitespace-nowrap">
+                                {formatAgo(job.submitted_at, now())}
+                            </td>
+                            <td
+                                class="text-muted px-2 py-1.5 text-xs whitespace-nowrap tabular-nums">
+                                {duration(job)}
+                            </td>
+                            <td class="px-2 py-1.5 text-right whitespace-nowrap">
+                                <!-- Buttons act without selecting the row. -->
+                                {#if isActive(job)}
+                                    <button
+                                        type="button"
+                                        class={iconButton}
+                                        title="Cancel"
+                                        aria-label="Cancel"
+                                        onclick={(event) => {
+                                            event.stopPropagation();
+                                            act(() => cancelJob(job.id));
+                                        }}>
+                                        <Icon icon={square} class="size-4" />
+                                    </button>
+                                {:else}
+                                    <button
+                                        type="button"
+                                        class={iconButton}
+                                        title="Rerun the same snapshot"
+                                        aria-label="Rerun"
+                                        onclick={(event) => {
+                                            event.stopPropagation();
+                                            rerun(job);
+                                        }}>
+                                        <Icon icon={rotate} class="size-4" />
+                                    </button>
+                                    <button
+                                        type="button"
+                                        class="{iconButton} hover:bg-danger-soft hover:text-danger"
+                                        title="Delete"
+                                        aria-label="Delete"
+                                        onclick={(event) => {
+                                            event.stopPropagation();
+                                            remove(job);
+                                        }}>
+                                        <Icon icon={trash} class="size-4" />
+                                    </button>
+                                {/if}
+                            </td>
+                        </tr>
+                    {/each}
+                </tbody>
+            </table>
+        {/if}
+    </div>
 
-    {#if selectedJob}
-        {@const job = selectedJob}
-        {@const state = job.state}
-        {@const outdated = isOutdated(job)}
-        {@const setupExists = store.details?.setups.some((s) => s.id === job.setup) ?? false}
-        <section class="border-line grid max-w-3xl gap-3 rounded-lg border p-4">
-            <div class="flex items-center gap-3">
-                <h3 class="font-semibold">{job.setup_name}</h3>
-                <JobState {state} />
-                <span class="text-faint ml-auto font-mono text-xs">{job.id}</span>
-            </div>
-            {#if state.type === 'running'}
-                <p>
-                    {phaseLabels[state.progress.phase]}{state.progress.terminal != null
-                        ? ` · ${terminalLabel(store.details, state.progress.terminal)}`
-                        : ''}{state.progress.fraction != null
-                        ? ` · ${Math.round(state.progress.fraction * 100)} %`
-                        : ''}
-                    {#if state.progress.message}<span class="text-muted">
-                            · {state.progress.message}
-                        </span>{/if}
-                </p>
-            {:else if state.type === 'failed'}
-                <p class="text-danger whitespace-pre-line">{state.error}</p>
-            {/if}
-            <dl class="grid grid-cols-[8rem_1fr] gap-y-1 text-xs">
-                <dt class="text-muted">Queued</dt>
-                <dd class="font-mono text-xs">{formatDateTime(job.submitted_at)}</dd>
-                {#if 'started_at' in state}
-                    <dt class="text-muted">Started</dt>
-                    <dd class="font-mono text-xs">{formatDateTime(state.started_at)}</dd>
+    <aside
+        class="border-line w-[clamp(18rem,38%,28rem)] shrink-0 overflow-auto border-l"
+        aria-label="Job details">
+        {#if selectedJob}
+            {@const job = selectedJob}
+            {@const state = job.state}
+            {@const outdated = isOutdated(job)}
+            {@const setupExists = store.details?.setups.some((s) => s.id === job.setup) ?? false}
+            <section class="grid gap-3 p-5">
+                <div class="flex items-center gap-3">
+                    <h3 class="font-semibold">{job.setup_name}</h3>
+                    <JobState {state} />
+                </div>
+                <span class="text-faint font-mono text-xs break-all">{job.id}</span>
+                {#if state.type === 'running'}
+                    <p>
+                        {phaseLabels[state.progress.phase]}{state.progress.terminal != null
+                            ? ` · ${terminalLabel(store.details, state.progress.terminal)}`
+                            : ''}{state.progress.fraction != null
+                            ? ` · ${Math.round(state.progress.fraction * 100)} %`
+                            : ''}
+                        {#if state.progress.message}<span class="text-muted">
+                                · {state.progress.message}
+                            </span>{/if}
+                    </p>
+                {:else if state.type === 'failed'}
+                    <p class="text-danger whitespace-pre-line">{state.error}</p>
                 {/if}
-                {#if 'finished_at' in state}
-                    <dt class="text-muted">Ended</dt>
+                <dl class="grid grid-cols-[8rem_1fr] gap-y-1 text-xs">
+                    <dt class="text-muted">Queued</dt>
+                    <dd class="font-mono text-xs">{formatDateTime(job.submitted_at)}</dd>
+                    {#if 'started_at' in state}
+                        <dt class="text-muted">Started</dt>
+                        <dd class="font-mono text-xs">{formatDateTime(state.started_at)}</dd>
+                    {/if}
+                    {#if 'finished_at' in state}
+                        <dt class="text-muted">Ended</dt>
+                        <dd>
+                            <span class="font-mono text-xs">
+                                {formatDateTime(state.finished_at)}
+                            </span>
+                            {#if duration(job) !== '—'}
+                                <span class="text-muted">({duration(job)})</span>
+                            {/if}
+                        </dd>
+                    {/if}
+                    <dt class="text-muted">Snapshot</dt>
                     <dd>
-                        <span class="font-mono text-xs">{formatDateTime(state.finished_at)}</span>
-                        {#if duration(job) !== '—'}
-                            <span class="text-muted">({duration(job)})</span>
+                        {#if outdated}
+                            <span class="text-warn">outdated: the project changed since</span>
+                        {:else if outdated === false}
+                            matches the project
+                        {:else}
+                            the project is not open
                         {/if}
                     </dd>
-                {/if}
-                <dt class="text-muted">Snapshot</dt>
-                <dd>
-                    {#if outdated}
-                        <span class="text-warn">outdated: the project changed since</span>
-                    {:else if outdated === false}
-                        matches the project
-                    {:else}
-                        the project is not open
-                    {/if}
-                </dd>
-            </dl>
-            {#if !isActive(job)}
-                <div class="flex gap-2">
-                    <button type="button" class="btn btn-secondary" onclick={() => rerun(job)}>
-                        <Icon icon={rotate} class="size-3.5" /> Rerun
-                    </button>
-                    {#if outdated && setupExists}
-                        <button
-                            type="button"
-                            class="btn btn-primary"
-                            onclick={() => runCurrent(job)}>
-                            <Icon icon={play} class="size-3.5" /> Run again with the current project
+                </dl>
+                {#if !isActive(job)}
+                    <div class="flex gap-2">
+                        <button type="button" class="btn btn-secondary" onclick={() => rerun(job)}>
+                            <Icon icon={rotate} class="size-3.5" /> Rerun
                         </button>
-                    {/if}
-                </div>
-            {/if}
-            {#if results}
-                <div class="grid gap-1">
-                    <h4 class="eyebrow">Results</h4>
-                    <ul class="text-xs">
-                        {#each results.outputs as result, index (index)}
-                            <li>
-                                <span class="font-medium">{result.name}</span>
-                                {#if result.terminal != null}<span class="text-muted">
-                                        · {terminalLabel(store.details, result.terminal)}
-                                    </span>{/if}
-                                <span class="text-faint">· {dataNames[result.data.type]}</span>
-                            </li>
-                        {/each}
-                    </ul>
-                    <a
-                        class="text-accent text-xs hover:underline"
-                        href="/projects/{store.id}/results?job={job.id}">
-                        Show the results
-                    </a>
-                </div>
-            {/if}
-        </section>
-    {/if}
+                        {#if outdated && setupExists}
+                            <button
+                                type="button"
+                                class="btn btn-primary"
+                                onclick={() => runCurrent(job)}>
+                                <Icon icon={play} class="size-3.5" /> Run again with the current project
+                            </button>
+                        {/if}
+                    </div>
+                {/if}
+                {#if results}
+                    <div class="grid gap-1">
+                        <h4 class="eyebrow">Results</h4>
+                        <ul class="text-xs">
+                            {#each results.outputs as result, index (index)}
+                                <li>
+                                    <span class="font-medium">{result.name}</span>
+                                    {#if result.terminal != null}<span class="text-muted">
+                                            · {terminalLabel(store.details, result.terminal)}
+                                        </span>{/if}
+                                    <span class="text-faint">· {dataNames[result.data.type]}</span>
+                                </li>
+                            {/each}
+                        </ul>
+                        <a
+                            class="text-accent text-xs hover:underline"
+                            href="/projects/{store.id}/results?job={job.id}">
+                            Show the results
+                        </a>
+                    </div>
+                {/if}
+            </section>
+        {:else}
+            <p class="text-muted p-5">
+                {jobs.length ? 'Select a job to see its details.' : 'Jobs you run appear here.'}
+            </p>
+        {/if}
+    </aside>
 </div>

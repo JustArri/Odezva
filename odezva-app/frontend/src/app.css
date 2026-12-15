@@ -10,8 +10,8 @@
     --c-raised: #ffffff;
     --c-inset: #e6eaee;
     --c-hover: #e2e7ec;
-    --c-line: #d3dae1;
-    --c-line-strong: #b9c3cc;
+    --c-line: #e2e6ea;
+    --c-line-strong: #cdd4db;
     --c-fg: #121a22;
     --c-muted: #5b6875;
     --c-faint: #85919c;
@@ -31,8 +31,8 @@
     --c-raised: #18222c;
     --c-inset: #0a0f14;
     --c-hover: #1f2b37;
-    --c-line: #24313d;
-    --c-line-strong: #33424f;
+    --c-line: #1a242e;
+    --c-line-strong: #2a3744;
     --c-fg: #dde5ec;
     --c-muted: #8c9aa7;
     --c-faint: #5e6c79;
@@ -108,12 +108,38 @@ body {
     @apply bg-canvas text-fg font-sans text-sm antialiased;
 }
 
+/* Scrollbars: a thin rounded thumb over no track, in the line colours.
+   Firefox has only the standard properties; WebKit takes the pseudo-elements,
+   which allow the rounded, inset thumb. */
+@supports not selector(::-webkit-scrollbar) {
+    * {
+        scrollbar-width: thin;
+        scrollbar-color: var(--c-line-strong) transparent;
+    }
+}
+::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+}
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
+    background: transparent;
+}
+::-webkit-scrollbar-thumb {
+    border: 2px solid transparent;
+    border-radius: 9999px;
+    background: var(--c-line-strong) padding-box;
+}
+::-webkit-scrollbar-thumb:hover {
+    background-color: var(--c-faint);
+}
+
 /* Shared building blocks, so every editor looks and behaves alike. */
 @layer components {
     /* Inputs and selects; `.control-box` for a box around an input. */
     .control,
     .control-box {
-        @apply border-line bg-raised rounded-md border transition-[border-color,box-shadow] outline-none;
+        @apply border-line-strong bg-raised rounded-md border transition-[border-color,box-shadow] outline-none;
     }
     .control {
         @apply h-8 px-2;
@@ -137,7 +163,7 @@ body {
         @apply bg-accent text-on-accent hover:brightness-110;
     }
     .btn-secondary {
-        @apply border-line bg-raised hover:bg-hover border;
+        @apply border-line-strong bg-raised hover:bg-hover border;
     }
     .btn-ghost {
         @apply text-muted hover:bg-hover hover:text-fg;
@@ -148,6 +174,49 @@ body {
 
     .btn-destructive {
         @apply bg-danger text-white hover:brightness-110;
+    }
+
+    /* Sliders: a thin track filled in the accent up to the thumb. Set
+       `--fill` (0%–100%) to where the thumb is; Firefox fills by itself. */
+    .range {
+        @apply h-4 cursor-pointer appearance-none bg-transparent outline-none;
+        --track: var(--color-line-strong);
+    }
+    .range::-webkit-slider-runnable-track {
+        @apply h-1 rounded-full;
+        background: linear-gradient(
+            to right,
+            var(--color-accent) var(--fill, 0%),
+            var(--track) var(--fill, 0%)
+        );
+    }
+    .range::-moz-range-track {
+        @apply h-1 rounded-full;
+        background: var(--track);
+    }
+    .range::-moz-range-progress {
+        @apply bg-accent h-1 rounded-full;
+    }
+    .range::-webkit-slider-thumb {
+        @apply border-accent bg-raised -mt-1.5 size-4 appearance-none rounded-full border-2 shadow-sm transition-[box-shadow,scale];
+    }
+    .range::-moz-range-thumb {
+        @apply border-accent bg-raised size-4 rounded-full border-2 shadow-sm transition-[box-shadow,scale];
+    }
+    .range:hover::-webkit-slider-thumb {
+        scale: 1.1;
+    }
+    .range:hover::-moz-range-thumb {
+        scale: 1.1;
+    }
+    .range:focus-visible::-webkit-slider-thumb {
+        @apply ring-accent/20 ring-4;
+    }
+    .range:focus-visible::-moz-range-thumb {
+        @apply ring-accent/20 ring-4;
+    }
+    .range:disabled {
+        @apply cursor-default opacity-45;
     }
 
     /* A field's label, and the small headings over groups of fields. */

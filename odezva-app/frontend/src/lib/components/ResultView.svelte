@@ -246,14 +246,17 @@
             <div class="flex items-center gap-3 text-xs">
                 <button
                     type="button"
-                    class="border-line hover:bg-hover rounded-lg border p-1"
+                    class="btn btn-secondary size-7 px-0"
                     aria-label={playing ? 'Pause' : 'Play'}
                     onclick={() => (playing = !playing)}>
                     <Icon icon={playing ? pauseIcon : playIcon} class="size-3.5" />
                 </button>
                 <input
                     type="range"
-                    class="accent-accent flex-1"
+                    class="range flex-1"
+                    style:--fill="{times.data.length > 1
+                        ? (index / (times.data.length - 1)) * 100
+                        : 0}%"
                     min="0"
                     max={times.data.length - 1}
                     value={index}
