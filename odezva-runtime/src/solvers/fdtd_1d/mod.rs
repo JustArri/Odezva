@@ -81,6 +81,7 @@ impl Solver for Fdtd1d {
                 time_varying_materials: true,
                 space_varying_materials: true,
                 dispersion: true,
+                loss_tangent: true,
                 boundaries: vec![
                     Boundary::Electric,
                     Boundary::Magnetic,

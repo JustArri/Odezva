@@ -47,7 +47,8 @@
             rows: [
                 { label: 'Varying in time ($t)', has: (c) => c.time_varying_materials },
                 { label: 'Varying in space ($x, $y, $z)', has: (c) => c.space_varying_materials },
-                { label: 'Dispersion (Debye, Lorentz, Drude)', has: (c) => c.dispersion }
+                { label: 'Dispersion (Debye, Lorentz, Drude)', has: (c) => c.dispersion },
+                { label: 'Loss tangent', has: (c) => c.loss_tangent }
             ]
         },
         {

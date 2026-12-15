@@ -70,6 +70,7 @@ impl TestKind {
                 time_varying_materials: true,
                 space_varying_materials: true,
                 dispersion: true,
+                loss_tangent: true,
                 boundaries,
                 excitations: vec![PlaneWave, Port],
                 signals: vec![
@@ -96,6 +97,7 @@ impl TestKind {
                 time_varying_materials: false,
                 space_varying_materials: true,
                 dispersion: true,
+                loss_tangent: true,
                 boundaries,
                 excitations: vec![PlaneWave, Port],
                 signals: vec![

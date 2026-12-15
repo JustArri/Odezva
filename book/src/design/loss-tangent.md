@@ -66,7 +66,10 @@ above that the material cannot be wideband, and the model reports
 - Each model material with a loss tangent carries `loss_tangent_fit`:
   `{ epsilon_inf, terms: [{ delta, relaxation_time }] }` in SI, so a
   script sees what a solver runs.
-- A loss tangent counts as dispersion for solver capabilities.
+- Solvers list `loss_tangent` as a capability of its own, apart from
+  `dispersion`: one may evaluate the exact model and run no Debye terms,
+  or the other way round. Without it a setup gets `unsupported` on
+  `loss_tangent`.
 - The materials editor gets a "Loss tangent" toggle with the two fields;
   ε_r reads "ε_r at f" while it is on.
 

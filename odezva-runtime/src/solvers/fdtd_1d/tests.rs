@@ -3,6 +3,7 @@
 use super::Fdtd1d;
 use crate::{
     data::{
+        capability::Capabilities,
         domain::{Boundary, DomainPatch, Face, Faces},
         excitation::{ExcitationInput, ExcitationKind, ExcitationPatch},
         geometry::{Point, Region},
@@ -17,7 +18,7 @@ use crate::{
     jobs::{
         Job, JobSpec,
         results::{ArrayData, Complex, Grid, OutputData, Results},
-        solver::{JobError, RunContext, SolverError, run_job},
+        solver::{JobError, RunContext, Solver, SolverError, run_job},
     },
     waveform::Waveform,
 };
@@ -746,6 +747,58 @@ fn a_loss_tangent_slab_follows_the_wideband_permittivity() {
     assert!(
         errors.iter().all(|error| *error < 0.01),
         "off by {errors:?} at 3, 5 and 8 GHz"
+    );
+}
+
+#[test]
+fn loss_tangents_need_their_own_capability() {
+    use crate::data::material::LossTangent;
+    let mut project = project("100");
+    let slab = material(
+        &mut project,
+        "laminate",
+        NormalMaterial {
+            loss_tangent: Some(LossTangent {
+                tan_delta: "0.02".into(),
+                frequency: "5".into(),
+            }),
+            ..normal("4.4")
+        },
+    );
+    layers(
+        &mut project,
+        &[("slab", slab, "40", "50"), ("behind", VACUUM, "50", "100")],
+    );
+    plane_wave(&mut project, Direction::PlusZ, Polarization::X);
+    let setup = project
+        .create_setup(SetupInput {
+            name: "td".into(),
+            setup: SolverSetup::new("fdtd_1d"),
+        })
+        .unwrap();
+    let model = project.update_model();
+    let unsupported = |dispersion, loss_tangent| {
+        let capabilities = Capabilities {
+            dispersion,
+            loss_tangent,
+            ..Fdtd1d.info().capabilities
+        };
+        model
+            .unsupported(setup, "solver", &capabilities)
+            .unwrap()
+            .into_iter()
+            .map(|issue| (issue.field, issue.message))
+            .collect::<Vec<_>>()
+    };
+    assert!(unsupported(true, true).is_empty());
+    // A loss tangent is not general dispersion, and the other way round.
+    assert!(unsupported(false, true).is_empty());
+    assert_eq!(
+        unsupported(true, false),
+        [(
+            Some("loss_tangent".to_owned()),
+            "solver does not support loss tangents ('laminate')".to_owned()
+        )]
     );
 }
 

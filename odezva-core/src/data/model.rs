@@ -1276,17 +1276,23 @@ fn check_capabilities(
                 );
             }
         }
-        if let MaterialKind::Normal(normal) = &material.kind
-            && !(normal.electric_dispersion.is_empty()
-                && normal.magnetic_dispersion.is_empty()
-                && normal.loss_tangent.is_none())
-            && !capabilities.dispersion
-        {
-            unsupported(
-                target,
-                None,
-                format!("dispersive materials ('{}')", material.name),
-            );
+        if let MaterialKind::Normal(normal) = &material.kind {
+            if !(normal.electric_dispersion.is_empty() && normal.magnetic_dispersion.is_empty())
+                && !capabilities.dispersion
+            {
+                unsupported(
+                    target,
+                    None,
+                    format!("dispersive materials ('{}')", material.name),
+                );
+            }
+            if normal.loss_tangent.is_some() && !capabilities.loss_tangent {
+                unsupported(
+                    target,
+                    Some("loss_tangent"),
+                    format!("loss tangents ('{}')", material.name),
+                );
+            }
         }
     }
 

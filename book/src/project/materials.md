@@ -185,7 +185,8 @@ Time-domain solvers run it as 12 Debye terms, two per decade, matched
 exactly at f₀ and within 10⁻⁴ of the model over f₀/100 … 100 f₀. The model
 lists them with each material as `loss_tangent_fit`:
 `{ epsilon_inf, terms: [{ delta, relaxation_time }] }`, in SI. A loss
-tangent counts as dispersion for [solver capabilities](../solvers/capabilities.md).
+tangent needs the `loss_tangent` [solver capability](../solvers/capabilities.md),
+not `dispersion`: a frequency-domain solver can evaluate the model itself.
 
 ## Rules
 
