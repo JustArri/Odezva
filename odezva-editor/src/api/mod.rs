@@ -297,6 +297,39 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn a_project_opens_with_its_model_built() {
+        let router = router().with_state(AppState::new(Default::default()));
+        let request = axum::http::Request::post("/api/projects")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                r#"{ "name": "built", "frequencies_of_interest": { "start": "1", "end": "2" } }"#,
+            ))
+            .unwrap();
+        let response = router.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let summary: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            (&summary["dirty"], &summary["model_revision"]),
+            (&false.into(), &1.into())
+        );
+
+        let id = summary["id"].as_str().unwrap();
+        let request = axum::http::Request::get(format!("/api/projects/{id}/model"))
+            .body(Body::empty())
+            .unwrap();
+        let response = router.oneshot(request).await.unwrap();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let state: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(state["dirty"], false);
+        assert_eq!(state["model"]["revision"], 1);
+    }
+
     #[test]
     fn openapi_names_units_as_they_are_serialized() {
         let openapi = serde_json::to_value(api_router().into_openapi()).unwrap();

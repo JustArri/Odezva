@@ -27,7 +27,8 @@
 - **Expression fields** show the expression you typed and, beside it, its
   value in project units, or why it has none.
 - **Update model** evaluates the project and refreshes the Issues panel. An
-  issue links to the entity and field it is about.
+  issue links to the entity and field it is about. A project opens with its
+  model built, so this is needed only after edits.
 - **Selection is shared** between the geometry view and the editors.
 
 ## Editing in the 1D view

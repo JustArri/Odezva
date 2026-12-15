@@ -114,7 +114,7 @@ MaterialMap {
 - **Built from the model**, at its revision, so it is current exactly when
   the model is. It is computed on each request: in 1D that takes
   milliseconds. 2D may need a cache per revision and span. A project whose
-  model was never built, or whose domain has no extent, has no map (409);
+  domain has no extent has no map (409);
   a span that is empty is 400, a project that is not 1D 422 for now.
 - **The whole domain, not each object**: the background, padding and
   disabled objects resolve as the solvers' meshers resolve them, so the

@@ -454,7 +454,10 @@ async fn delete_saved_project(
     }
 }
 
-async fn open(state: &AppState, id: ProjectId, project: Project) -> ApiResult<ProjectSummary> {
+/// Opens a project with its model built, so it can be checked and run
+/// right away; later edits only mark the model dirty.
+async fn open(state: &AppState, id: ProjectId, mut project: Project) -> ApiResult<ProjectSummary> {
+    project.update_model();
     let summary = ProjectSummary::new(id, &project);
     let project = state
         .projects
