@@ -479,6 +479,7 @@ mod tests {
                     .map(|(key, value)| ((*key).to_owned(), value.clone()))
                     .collect(),
                 excitations: Some(vec![]),
+                simultaneous: None,
                 diagnostics: Vec::new(),
             },
         }

@@ -2,7 +2,13 @@
     import { solverById, solverName, solvers, solversLoaded } from '$lib/state/solvers.svelte';
     import * as edits from '$lib/edits';
     import { errorMessage } from '$lib/api/fetch';
-    import type { ModelIssue, SetupInfo, SolverSetupString } from '$lib/generated/editor/models';
+    import type {
+        DriveString,
+        ExprInfo,
+        ModelIssue,
+        SetupInfo,
+        SolverSetupString
+    } from '$lib/generated/editor/models';
     import type { SettingSpec } from '$lib/generated/runtime/models';
     import { checkSetup } from '$lib/state/jobs.svelte';
     import { ask } from '$lib/state/dialog.svelte';
@@ -23,6 +29,9 @@
     import EntityList from './EntityList.svelte';
     import RunButton from './RunButton.svelte';
     import OptionalExpr from './OptionalExpr.svelte';
+    import ExprInput from './ExprInput.svelte';
+    import { terminalLabel } from '$lib/excitations';
+    import { timeUnits } from '$lib/units';
     import TextCell from './TextCell.svelte';
 
     let { store }: { store: ProjectStore } = $props();
@@ -34,6 +43,10 @@
     let error = $state<string | null>(null);
 
     function summary(entry: SetupInfo): string {
+        const drives = entry.setup.simultaneous?.drives.length;
+        if (drives != null) {
+            return `${solverName(entry.setup.solver)} · ${drives} ${drives === 1 ? 'drive' : 'drives'} together`;
+        }
         const count = entry.setup.excitations?.length;
         const runs =
             count == null
@@ -135,7 +148,7 @@
 
     const source = (target: SetupInfo) => toSource(target.setup) as SolverSetupString;
 
-    const patchSetup = (target: SetupInfo, path: string[], value: unknown) =>
+    const patchSetup = (target: SetupInfo, path: (string | number)[], value: unknown) =>
         edits.setups.update(store, target.id, {
             setup: withValue(source(target), path, value)
         });
@@ -152,6 +165,7 @@
                         solverById(solver)
                     ) as SolverSetupString['settings'],
                     excitations: current.excitations,
+                    simultaneous: current.simultaneous,
                     diagnostics: current.diagnostics?.filter((id) =>
                         solverById(solver)?.diagnostics?.some((spec) => spec.id === id)
                     )
@@ -186,6 +200,62 @@
         const next = on ? [...current, id].sort((a, b) => a - b) : current.filter((e) => e !== id);
         return run(() => patchSetup(target, ['excitations'], next));
     }
+
+    /** Every terminal of the project: each excitation, and each mode of a port. */
+    const terminals = $derived(
+        details.excitations.flatMap((excitation) => {
+            const modes = 'modes' in excitation.kind ? excitation.kind.modes.length : 1;
+            return Array.from({ length: Math.max(modes, 1) }, (_, mode) => ({
+                excitation: excitation.id,
+                mode
+            }));
+        })
+    );
+
+    const terminalKey = (terminal: { excitation: number; mode?: number }) =>
+        `${terminal.excitation}:${terminal.mode ?? 0}`;
+
+    /** Solves the setup's excitations one at a time, or all together. */
+    function setTogether(target: SetupInfo, together: boolean) {
+        const current = source(target);
+        if (together) {
+            const chosen = current.excitations;
+            const drives: DriveString[] = terminals
+                .filter((terminal) => chosen == null || chosen.includes(terminal.excitation))
+                .map((terminal) => ({ ...terminal, amplitude: '1', delay: '0' }));
+            return run(() =>
+                edits.setups.update(store, target.id, {
+                    setup: { ...current, excitations: undefined, simultaneous: { drives } }
+                })
+            );
+        }
+        const driven = [...new Set(current.simultaneous?.drives.map((d) => d.excitation) ?? [])];
+        return run(() =>
+            edits.setups.update(store, target.id, {
+                setup: {
+                    ...current,
+                    simultaneous: undefined,
+                    excitations: driven.length ? driven.sort((a, b) => a - b) : undefined
+                }
+            })
+        );
+    }
+
+    const drivesOf = (target: SetupInfo) => source(target).simultaneous?.drives ?? [];
+
+    const setDrives = (target: SetupInfo, drives: DriveString[]) =>
+        run(() => patchSetup(target, ['simultaneous', 'drives'], drives));
+
+    function addDrive(target: SetupInfo) {
+        const used = drivesOf(target).map(terminalKey);
+        const free = terminals.find((terminal) => !used.includes(terminalKey(terminal)));
+        if (!free) return;
+        return setDrives(target, [...drivesOf(target), { ...free, amplitude: '1', delay: '0' }]);
+    }
+
+    /** A drive's field, or its default when the setup leaves it out. */
+    const driveField = (info: ExprInfo | undefined, fallback: number): ExprInfo =>
+        info ?? { expression: String(fallback), value: { kind: 'value', value: fallback } };
 
     async function remove(target: SetupInfo) {
         const answer = await ask(
@@ -377,45 +447,200 @@
 
                 <section class="grid gap-2">
                     <h3 class="eyebrow">Excitations</h3>
-                    <label class="flex items-center gap-2">
-                        <input
-                            type="checkbox"
-                            checked={settings.excitations == null}
-                            onchange={(event) =>
-                                run(() =>
-                                    patchSetup(
-                                        target,
-                                        ['excitations'],
-                                        event.currentTarget.checked
-                                            ? undefined
-                                            : details.excitations.map((e) => e.id)
-                                    )
-                                )} />
-                        Every excitation of the project, each in its own run
-                    </label>
-                    {#if details.excitations.length === 0}
-                        <p class="text-warn text-xs">The project has no excitations yet.</p>
+                    <div class="flex gap-4" role="radiogroup" aria-label="How excitations run">
+                        <label class="flex items-center gap-2">
+                            <input
+                                type="radio"
+                                name="together-{target.id}"
+                                checked={settings.simultaneous == null}
+                                onchange={() => setTogether(target, false)} />
+                            One at a time
+                        </label>
+                        <label class="flex items-center gap-2">
+                            <input
+                                type="radio"
+                                name="together-{target.id}"
+                                checked={settings.simultaneous != null}
+                                onchange={() => setTogether(target, true)} />
+                            Together, in one run
+                        </label>
+                    </div>
+                    {#if settings.simultaneous}
+                        {@const together = settings.simultaneous}
+                        {@const drives = drivesOf(target)}
+                        {#if runner && !runner.capabilities.simultaneous}
+                            <p class="text-warn text-xs">
+                                {runner.name} does not solve excitations together.
+                            </p>
+                        {/if}
+                        <p class="text-muted text-xs">
+                            Each drive is its excitation's signal times its amplitude, starting
+                            after its delay. The run gives no S-parameters; spectra are divided by
+                            the reference signal's.
+                        </p>
+                        <table class="w-full text-sm">
+                            <thead>
+                                <tr class="text-muted text-left text-xs">
+                                    <th class="font-normal">Excitation</th>
+                                    <th class="font-normal">Amplitude</th>
+                                    <th class="font-normal">
+                                        Delay ({timeUnits[details.units.time]})
+                                    </th>
+                                    <th><span class="sr-only">Actions</span></th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {#each together.drives as drive, index (index)}
+                                    {@const issue = issues.find((entry) =>
+                                        entry.field?.startsWith(`simultaneous.drives[${index}]`)
+                                    )}
+                                    <tr>
+                                        <td class="pr-2">
+                                            <select
+                                                class="control w-full min-w-32"
+                                                aria-label="Drive {index + 1} excitation"
+                                                value={terminalKey(drive)}
+                                                onchange={(event) => {
+                                                    const [excitation, mode] =
+                                                        event.currentTarget.value
+                                                            .split(':')
+                                                            .map(Number);
+                                                    return run(() =>
+                                                        patchSetup(
+                                                            target,
+                                                            ['simultaneous', 'drives', index],
+                                                            { ...drives[index], excitation, mode }
+                                                        )
+                                                    );
+                                                }}>
+                                                {#each terminals as terminal (terminalKey(terminal))}
+                                                    <option value={terminalKey(terminal)}>
+                                                        {terminalLabel(details, terminal)}
+                                                    </option>
+                                                {/each}
+                                            </select>
+                                        </td>
+                                        <td class="pr-2">
+                                            <ExprInput
+                                                info={driveField(drive.amplitude, 1)}
+                                                commit={(expression) =>
+                                                    patchSetup(
+                                                        target,
+                                                        [
+                                                            'simultaneous',
+                                                            'drives',
+                                                            index,
+                                                            'amplitude'
+                                                        ],
+                                                        expression
+                                                    )} />
+                                        </td>
+                                        <td class="pr-2">
+                                            <ExprInput
+                                                info={driveField(drive.delay, 0)}
+                                                unit={timeUnits[details.units.time]}
+                                                commit={(expression) =>
+                                                    patchSetup(
+                                                        target,
+                                                        ['simultaneous', 'drives', index, 'delay'],
+                                                        expression
+                                                    )} />
+                                        </td>
+                                        <td>
+                                            <button
+                                                type="button"
+                                                class="btn btn-ghost text-xs"
+                                                aria-label="Remove drive {index + 1}"
+                                                onclick={() =>
+                                                    setDrives(
+                                                        target,
+                                                        drives.filter((_, other) => other !== index)
+                                                    )}>
+                                                Remove
+                                            </button>
+                                        </td>
+                                    </tr>
+                                    {#if issue}
+                                        <tr>
+                                            <td colspan="4" class="text-danger text-xs">
+                                                {issue.message}
+                                            </td>
+                                        </tr>
+                                    {/if}
+                                {/each}
+                            </tbody>
+                        </table>
+                        <div class="flex flex-wrap items-center gap-3">
+                            <button
+                                type="button"
+                                class="btn text-xs"
+                                disabled={drives.length >= terminals.length}
+                                onclick={() => addDrive(target)}>
+                                Add drive
+                            </button>
+                            <label class="ml-auto flex items-center gap-2 text-sm">
+                                Reference signal
+                                <select
+                                    class="control"
+                                    value={together.reference_signal ?? ''}
+                                    onchange={(event) =>
+                                        run(() =>
+                                            patchSetup(
+                                                target,
+                                                ['simultaneous', 'reference_signal'],
+                                                event.currentTarget.value === ''
+                                                    ? undefined
+                                                    : Number(event.currentTarget.value)
+                                            )
+                                        )}>
+                                    <option value="">The first drive's signal</option>
+                                    {#each details.signals as signal (signal.id)}
+                                        <option value={signal.id}>{signal.name}</option>
+                                    {/each}
+                                </select>
+                            </label>
+                        </div>
                     {:else}
-                        <ul class="grid gap-1 pl-6">
-                            {#each details.excitations as excitation (excitation.id)}
-                                <li>
-                                    <label class="flex items-center gap-2">
-                                        <input
-                                            type="checkbox"
-                                            disabled={settings.excitations == null}
-                                            checked={settings.excitations == null ||
-                                                settings.excitations.includes(excitation.id)}
-                                            onchange={(event) =>
-                                                toggleExcitation(
-                                                    target,
-                                                    excitation.id,
-                                                    event.currentTarget.checked
-                                                )} />
-                                        {excitation.name}
-                                    </label>
-                                </li>
-                            {/each}
-                        </ul>
+                        <label class="flex items-center gap-2">
+                            <input
+                                type="checkbox"
+                                checked={settings.excitations == null}
+                                onchange={(event) =>
+                                    run(() =>
+                                        patchSetup(
+                                            target,
+                                            ['excitations'],
+                                            event.currentTarget.checked
+                                                ? undefined
+                                                : details.excitations.map((e) => e.id)
+                                        )
+                                    )} />
+                            Every excitation of the project
+                        </label>
+                        {#if details.excitations.length === 0}
+                            <p class="text-warn text-xs">The project has no excitations yet.</p>
+                        {:else}
+                            <ul class="grid gap-1 pl-6">
+                                {#each details.excitations as excitation (excitation.id)}
+                                    <li>
+                                        <label class="flex items-center gap-2">
+                                            <input
+                                                type="checkbox"
+                                                disabled={settings.excitations == null}
+                                                checked={settings.excitations == null ||
+                                                    settings.excitations.includes(excitation.id)}
+                                                onchange={(event) =>
+                                                    toggleExcitation(
+                                                        target,
+                                                        excitation.id,
+                                                        event.currentTarget.checked
+                                                    )} />
+                                            {excitation.name}
+                                        </label>
+                                    </li>
+                                {/each}
+                            </ul>
+                        {/if}
                     {/if}
                 </section>
                 {#if runner?.diagnostics?.length || unknownDiagnostics.length}

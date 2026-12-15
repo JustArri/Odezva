@@ -199,7 +199,12 @@ impl EnergySeries {
         self.energies.push(energy);
     }
 
-    pub fn finish(self, terminal: Terminal, stop: &str, steps: usize) -> DiagnosticResult<Array> {
+    pub fn finish(
+        self,
+        terminal: Option<Terminal>,
+        stop: &str,
+        steps: usize,
+    ) -> DiagnosticResult<Array> {
         let peak = self.energies.iter().copied().fold(0.0, f64::max);
         let levels: Vec<f64> = self
             .energies
@@ -209,7 +214,7 @@ impl EnergySeries {
                 false => -400.0,
             })
             .collect();
-        let mut result = DiagnosticResult::new(ENERGY, "Energy", Some(terminal))
+        let mut result = DiagnosticResult::new(ENERGY, "Energy", terminal)
             .text("stop", stop)
             .number("steps", steps as f64, "")
             .number("peak", peak, "J/m²");

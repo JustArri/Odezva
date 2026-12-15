@@ -9,7 +9,7 @@ so a study is reproducible.
 ```
 Setup { name, setup }
 
-setup { solver, settings?, excitations?, diagnostics? }
+setup { solver, settings?, excitations?, simultaneous?, diagnostics? }
 ```
 
 | Field | Meaning |
@@ -17,6 +17,7 @@ setup { solver, settings?, excitations?, diagnostics? }
 | `solver` | The solver's id, such as `fdtd_1d` (lowercase letters, digits, `_`) |
 | `settings` | The solver's settings by key; absent ones take the solver's default |
 | `excitations` | The excitations to run, by id; absent or `null` means all of them. An empty list is `invalid_reference`. |
+| `simultaneous` | Drives to solve [together](#solving-excitations-together) in one run, instead of one run per terminal |
 | `diagnostics` | The solver's [diagnostics](#diagnostics) to produce, by id; none when absent |
 
 ## Settings belong to the solver
@@ -43,6 +44,38 @@ A setup only keeps what you wrote:
 
 Leaving a setting out uses the solver's default, which follows the solver
 if it changes; write it to pin it.
+
+## Solving excitations together
+
+With `simultaneous`, one run drives several terminals at once, each its
+excitation's signal times an amplitude, starting after a delay:
+
+```json
+{ "solver": "fdtd_1d",
+  "simultaneous": {
+    "drives": [
+      { "excitation": 0 },
+      { "excitation": 1, "mode": 1, "amplitude": "-0.5", "delay": "0.2" }
+    ],
+    "reference_signal": 2 } }
+```
+
+| Field | Meaning |
+|---|---|
+| `drives[].excitation`, `mode` | The terminal; `mode` is 0 when absent |
+| `drives[].amplitude` | Dimensionless, 1 when absent; negative flips the drive |
+| `drives[].delay` | A time in the project's unit, 0 when absent; the drive is 0 before it |
+| `reference_signal` | The signal spectra are divided by; the first drive's excitation's signal when absent |
+
+- It cannot be given with `excitations` (`conflict`). It needs a drive
+  (`invalid_reference`), modes the excitation has (`out_of_range`), and each
+  terminal once (`conflict`).
+- Results come once, with `terminal: null`. S-parameters need a run per
+  port, so a joint run gives none.
+- Unlike summing single runs, a joint run is right for nonlinear and
+  time-varying structures, such as a biased diode driven by a source and a
+  port. See [the design](../design/simultaneous.md).
+- A solver without the `simultaneous` capability reports `unsupported`.
 
 ## Diagnostics
 
@@ -89,6 +122,10 @@ are flagged under the input at once, and the job service's check shows
 what the solver does not support. Switching solver keeps the settings the
 new solver also takes; settings no solver of the service takes are listed
 with a **Remove** button.
+
+**Excitations** runs them **one at a time** (all, or those ticked) or
+**together, in one run**: a table of drives, each a terminal with an
+amplitude and a delay, **Add drive**, and the reference signal.
 
 **Diagnostics** lists the solver's diagnostics as checkboxes, each with what
 it holds, whether it comes per run or once per job, and what it costs. The

@@ -112,6 +112,6 @@ There are no efficiencies: they are defined for port runs.
 
 ## Later
 
-- Excitations solved together, with amplitudes and phases, which a bias
-  network in the field needs.
+- Excitations solved together: done, see
+  [Solving excitations together](simultaneous.md).
 - Voltage and current monitors, to read a source's impedance.

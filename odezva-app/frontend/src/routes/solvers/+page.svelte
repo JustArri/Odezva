@@ -53,17 +53,20 @@
         },
         {
             title: 'Excitations',
-            rows: among(
-                ExcitationType,
-                {
-                    plane_wave: 'Plane wave',
-                    waveguide_port: 'Waveguide port',
-                    discrete_port: 'Discrete port',
-                    voltage_source: 'Voltage source',
-                    current_source: 'Current source'
-                },
-                (c) => c.excitations
-            )
+            rows: [
+                ...among(
+                    ExcitationType,
+                    {
+                        plane_wave: 'Plane wave',
+                        waveguide_port: 'Waveguide port',
+                        discrete_port: 'Discrete port',
+                        voltage_source: 'Voltage source',
+                        current_source: 'Current source'
+                    },
+                    (c) => c.excitations
+                ),
+                { label: 'Several solved together', has: (c) => c.simultaneous ?? false }
+            ]
         },
         {
             title: 'Signals',

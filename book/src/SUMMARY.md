@@ -52,4 +52,5 @@
 - [Voltage and current sources](design/sources.md)
 - [Efficiencies](design/efficiencies.md)
 - [Diodes](design/diodes.md)
+- [Solving excitations together](design/simultaneous.md)
 - [Roadmap](design/roadmap.md)

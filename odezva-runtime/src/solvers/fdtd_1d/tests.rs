@@ -3391,3 +3391,245 @@ fn a_voltage_source_drives_a_resistor_beside_it() {
         "{totals:?}"
     );
 }
+
+/// A run of `setup`'s settings for the test mesh, with `drives` together.
+fn run_together(
+    project: &mut Project,
+    drives: &[(ExcitationId, usize, &str, &str)],
+) -> Result<Results<crate::jobs::results::Array>, JobError> {
+    let setup = project
+        .create_setup(SetupInput {
+            name: format!("together {}", project.revision()),
+            setup: SolverSetup::new("fdtd_1d")
+                .with("cells_per_wavelength", "30")
+                .with("min_cell_size", "0.01")
+                .with_choice("stop", "energy_decay")
+                .with("level_db", "-80")
+                .with_drives(drives),
+        })
+        .unwrap();
+    let spec = JobSpec::new(project, setup, None).unwrap();
+    let _ = Job::queued(&spec).unwrap();
+    run_job(&spec, &Fdtd1d, &mut RunContext::detached())
+}
+
+/// The spectrum of the probe result for `terminal`.
+fn probe_spectrum(
+    results: &Results<crate::jobs::results::Array>,
+    terminal: Option<crate::data::excitation::Terminal>,
+) -> (Vec<f64>, Vec<Complex>) {
+    let signal = results
+        .outputs
+        .iter()
+        .filter(|result| result.terminal == terminal)
+        .find_map(|result| match &result.data {
+            OutputData::TimeSignal(signal) => signal.spectrum.as_ref(),
+            _ => None,
+        })
+        .expect("a probe spectrum");
+    (
+        real(&signal.frequencies.data).to_vec(),
+        complex(&signal.values.data).to_vec(),
+    )
+}
+
+/// Two waveguide ports around a slab, and a probe inside it.
+fn two_ports_around_a_slab(second: Polarization) -> Project {
+    let mut project = project("100");
+    let slab = material(&mut project, "slab", normal("3"));
+    layers(
+        &mut project,
+        &[("slab", slab, "40", "60"), ("behind", VACUUM, "60", "100")],
+    );
+    port(&mut project, "p1", Face::ZMin, None);
+    polarized_port(&mut project, "p2", Face::ZMax, second, None);
+    probe(&mut project, ProbeField::E, Component::X, "50");
+    project
+}
+
+#[test]
+fn drives_together_superpose_in_a_linear_structure() {
+    use crate::data::excitation::Terminal;
+    let (p1, p2) = (ExcitationId(0), ExcitationId(1));
+    let mut project = two_ports_around_a_slab(Polarization::X);
+    energy_balance(&mut project);
+    let alone = run_with(
+        &mut project,
+        StopCriterion::EnergyDecay {
+            level_db: "-80".into(),
+        },
+    )
+    .unwrap();
+    let (frequencies, one) = probe_spectrum(&alone, Some(Terminal::new(p1, 0)));
+    let (_, two) = probe_spectrum(&alone, Some(Terminal::new(p2, 0)));
+
+    // p2 at half the amplitude and 0.2 ns later.
+    let together = run_together(&mut project, &[(p1, 0, "1", "0"), (p2, 0, "0.5", "0.2")]).unwrap();
+    let (_, both) = probe_spectrum(&together, None);
+    let peak = both.iter().map(|value| value.abs()).fold(0.0, f64::max);
+    let worst = frequencies
+        .iter()
+        .zip(one.iter().zip(&two))
+        .zip(&both)
+        .map(|((&f, (&one, &two)), &both)| {
+            let shift = Complex::cis(-2.0 * PI * f * 0.2e-9);
+            (both - one - two * shift * 0.5).abs()
+        })
+        .fold(0.0, f64::max);
+    assert!(worst < 1e-3 * peak, "off by {worst} of {peak}");
+
+    // Each port brings in ½|a|², so ½ (1 + 0.25) W/m², and the lossless
+    // structure gives it all to the ports and faces.
+    let balance = balance_data(&together);
+    for &incident in real(&balance.incident.data) {
+        assert!((incident - 0.625).abs() < 1e-3, "{incident}");
+    }
+    let residual = real(&balance.residual.data);
+    let worst = residual.iter().map(|value| value.abs()).fold(0.0, f64::max);
+    assert!(worst < 0.01 * 0.625, "residual up to {worst}");
+    let totals = balance.totals.as_ref().unwrap();
+    assert!(
+        totals.residual.abs() < 0.005 * totals.injected,
+        "{totals:?}"
+    );
+    assert!(totals.total_efficiency.is_some(), "{totals:?}");
+    // Results of the whole run, and no S-matrix.
+    assert!(
+        together
+            .outputs
+            .iter()
+            .all(|result| result.terminal.is_none())
+    );
+    assert!(
+        !together
+            .outputs
+            .iter()
+            .any(|result| matches!(result.data, OutputData::SMatrix(_)))
+    );
+}
+
+#[test]
+fn drives_together_share_one_polarization_axis() {
+    let (p1, p2) = (ExcitationId(0), ExcitationId(1));
+    let mut project = two_ports_around_a_slab(Polarization::Y);
+    let error = run_together(&mut project, &[(p1, 0, "1", "0"), (p2, 0, "1", "0")]).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("'p1' drives at 0.0° and 'p2' at 90.0°"),
+        "{error}"
+    );
+
+    // A mode at 180° drives like one at 0° of the opposite amplitude.
+    let spectrum = |angle: &str, amplitude: &str| {
+        let mut project = two_ports_around_a_slab(Polarization::X);
+        let mut kind = ExcitationKind::port_with_angles(Face::ZMax, &[angle]);
+        if let ExcitationKind::WaveguidePort { modes, .. } = &mut kind {
+            project
+                .update_excitation(
+                    p2,
+                    ExcitationPatch {
+                        kind: Some(ExcitationKind::WaveguidePort {
+                            face: Face::ZMax,
+                            modes: modes.clone(),
+                            reference_impedance: None,
+                        }),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+        }
+        let results =
+            run_together(&mut project, &[(p1, 0, "1", "0"), (p2, 0, amplitude, "0")]).unwrap();
+        probe_spectrum(&results, None).1
+    };
+    let flipped = spectrum("180", "1");
+    let negative = spectrum("0", "-1");
+    let worst = flipped
+        .iter()
+        .zip(&negative)
+        .map(|(a, b)| (*a - *b).abs())
+        .fold(0.0, f64::max);
+    assert!(worst < 1e-9, "off by {worst}");
+}
+
+#[test]
+fn a_diode_driven_together_is_not_the_sum_of_its_runs() {
+    use crate::data::excitation::Terminal;
+    // Two strong waves meet at a diode sheet: together they drive it
+    // further into conduction than either alone, so the field is not the
+    // sum of the two runs, as it is without the diode.
+    let together_against_sum = |with_diode: bool| {
+        let mut project = project("100");
+        if with_diode {
+            element(&mut project, "diode", "50", diode("0", "1", &[]));
+        }
+        let forward = source(
+            &mut project,
+            "forward",
+            wave_kind(Direction::PlusZ, Polarization::X, "600"),
+        );
+        let backward = source(
+            &mut project,
+            "backward",
+            wave_kind(Direction::MinusZ, Polarization::X, "600"),
+        );
+        probe(&mut project, ProbeField::E, Component::X, "50");
+        let alone = run(&mut project);
+        let (_, one) = probe_spectrum(&alone, Some(Terminal::new(forward, 0)));
+        let (_, two) = probe_spectrum(&alone, Some(Terminal::new(backward, 0)));
+        let together = run_together(
+            &mut project,
+            &[(forward, 0, "1", "0"), (backward, 0, "1", "0")],
+        )
+        .unwrap();
+        let (_, both) = probe_spectrum(&together, None);
+        let peak = both.iter().map(|value| value.abs()).fold(0.0, f64::max);
+        let worst = one
+            .iter()
+            .zip(&two)
+            .zip(&both)
+            .map(|((&one, &two), &both)| (both - one - two).abs())
+            .fold(0.0, f64::max);
+        worst / peak
+    };
+    let linear = together_against_sum(false);
+    let nonlinear = together_against_sum(true);
+    assert!(linear < 1e-3, "{linear}");
+    assert!(nonlinear > 0.05, "{nonlinear}");
+}
+
+#[test]
+fn ideal_sources_driven_together_close_the_balance() {
+    // A voltage source and a current source in an empty line: each
+    // delivers into the line and into the other, and what both deliver
+    // leaves through the faces.
+    let mut project = project("100");
+    let voltage = source(
+        &mut project,
+        "voltage",
+        ExcitationKind::voltage_source_z("30", "1", "1"),
+    );
+    let current = source(
+        &mut project,
+        "current",
+        ExcitationKind::current_source_z("70", "0.005", "1"),
+    );
+    energy_balance(&mut project);
+    let results = run_together(
+        &mut project,
+        &[(voltage, 0, "1", "0"), (current, 0, "1", "0.1")],
+    )
+    .unwrap();
+    let balance = balance_data(&results);
+    let incident = real(&balance.incident.data);
+    let residual = real(&balance.residual.data);
+    for (residual, incident) in residual.iter().zip(incident) {
+        assert!(residual.abs() < 0.01 * incident, "{residual} {incident}");
+    }
+    let totals = balance.totals.as_ref().unwrap();
+    assert!(
+        totals.residual.abs() < 0.005 * totals.injected,
+        "{totals:?}"
+    );
+}

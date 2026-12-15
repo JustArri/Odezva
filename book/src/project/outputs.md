@@ -2,7 +2,9 @@
 
 An output is a result you ask a solver to produce. A solver produces only
 what outputs request, and every result is kept per terminal (each plane
-wave, each port mode).
+wave, each port mode), or once with `terminal: null` for a setup that
+[solves excitations together](setups.md#solving-excitations-together).
+Spectra are then divided by that setup's reference signal.
 
 ```
 Output { name, kind }
@@ -97,7 +99,8 @@ The scattering matrix between [ports](excitations.md#port).
 - A listed excitation that is not a port, or no ports at all, is
   `invalid_reference`. Listed excitations cannot be deleted (409).
 - The setup must excite every listed port: column *j* needs a run of port
-  *j* (`invalid_reference` on the setup otherwise).
+  *j* (`invalid_reference` on the setup otherwise). A setup that solves
+  excitations together gives none, and the run logs a warning.
 - Results are over the project's frequencies of interest, sampled by the setup's
   frequency points, as a complex array `[frequency, i, j]`.
 - They are **power-wave** S-parameters, referred to each port's reference

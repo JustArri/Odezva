@@ -58,53 +58,75 @@ fn incoming_wave(incident: Incident, count: usize) -> Vec<f64> {
     vec![0.5 * a * a; count]
 }
 
-/// Per step: the incident E at the excited port, and each port mode's
+/// One drive of a run as the recording sees it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Drive {
+    pub terminal: Terminal,
+    pub incident: Incident,
+}
+
+/// Per step: the incident E of each driven port mode, and each port mode's
 /// outgoing one (b √η).
 struct PortSignals {
-    incident: Option<Vec<f64>>,
+    incident: Vec<(Terminal, Vec<f64>)>,
     outgoing: Vec<Vec<f64>>,
 }
 
-pub(super) struct TimeWaves {
-    incident: Incident,
-    excited: Option<usize>,
-    dt: f64,
-    /// The signal's DFT at E's steps.
-    signal: Dft,
-    outgoing: Vec<f64>,
-    dfts: Vec<Dft>,
-    /// Σ a² dt, or Σ V I dt of a source, and Σ b² dt per exit.
-    injected: f64,
+/// What one drive brought in.
+struct Driven {
+    drive: Drive,
+    /// Its port mode's exit, if it drives one.
+    exit: Option<usize>,
+    /// Its value at E's steps: the signal times its amplitude, delayed.
+    values: Dft,
     /// A source's voltage at each step and current over it, and the
     /// voltage at the step before.
     delivered: Option<([Dft; 2], f64)>,
+    /// Its injected value per step, for the excitation diagnostic.
+    series: Option<Vec<f64>>,
+}
+
+pub(super) struct TimeWaves {
+    drives: Vec<Driven>,
+    dt: f64,
+    /// The reference signal's DFT at E's steps.
+    signal: Dft,
+    outgoing: Vec<f64>,
+    dfts: Vec<Dft>,
+    /// Σ a² dt, or Σ V I dt of sources, of every drive, and Σ b² dt per
+    /// exit.
+    injected: f64,
     energies: Vec<f64>,
     /// Per S-parameter conversion, each port mode's outgoing wave at its
     /// shifted frequencies.
     conversions: Vec<Vec<Dft>>,
     port_signals: Option<PortSignals>,
-    /// The injected signal per step.
-    excitation: Option<Vec<f64>>,
 }
 
 impl TimeWaves {
-    pub fn new(plan: &Plan, terminal: Terminal, incident: Incident, dt: f64) -> Self {
+    pub fn new(plan: &Plan, drives: &[Drive], dt: f64) -> Self {
         let signal = Dft::new(&plan.frequencies, 0.0, dt);
-        let excited = excited(plan, terminal);
         let ports = plan.port_exits().count();
+        let drives: Vec<Driven> = drives
+            .iter()
+            .map(|&drive| Driven {
+                drive,
+                exit: excited(plan, drive.terminal),
+                values: signal.clone(),
+                delivered: matches!(drive.incident, Incident::Source { .. }).then(|| {
+                    let voltage = Dft::new(&plan.frequencies, 0.0, dt);
+                    let current = Dft::new(&plan.frequencies, -dt / 2.0, dt);
+                    ([voltage, current], 0.0)
+                }),
+                series: plan.input.wants(EXCITATION).then(Vec::new),
+            })
+            .collect();
         Self {
-            incident,
-            excited,
             dt,
             dfts: vec![signal.clone(); plan.exits.len()],
             signal,
             outgoing: vec![0.0; plan.exits.len()],
             injected: 0.0,
-            delivered: matches!(incident, Incident::Source { .. }).then(|| {
-                let voltage = Dft::new(&plan.frequencies, 0.0, dt);
-                let current = Dft::new(&plan.frequencies, -dt / 2.0, dt);
-                ([voltage, current], 0.0)
-            }),
             energies: vec![0.0; plan.exits.len()],
             conversions: plan
                 .conversions
@@ -112,27 +134,39 @@ impl TimeWaves {
                 .map(|shifted| vec![Dft::new(&shifted.frequencies, 0.0, dt); ports])
                 .collect(),
             port_signals: (plan.input.wants(PORT_SIGNALS) && ports > 0).then(|| PortSignals {
-                incident: excited.map(|_| Vec::new()),
+                incident: drives
+                    .iter()
+                    .filter(|driven| driven.exit.is_some())
+                    .map(|driven| (driven.drive.terminal, Vec::new()))
+                    .collect(),
                 outgoing: vec![Vec::new(); ports],
             }),
-            excitation: plan.input.wants(EXCITATION).then(Vec::new),
+            drives,
         }
     }
 
-    pub fn record(&mut self, plan: &Plan, fields: &impl Fields<f64>, signal: f64) {
+    /// Records a step: `signal` is the reference signal and `values` each
+    /// drive's value, at E's time.
+    pub fn record(&mut self, plan: &Plan, fields: &impl Fields<f64>, signal: f64, values: &[f64]) {
         self.signal.add(signal);
         if !self.outgoing.is_empty() {
             fields.waves(&mut self.outgoing);
         }
-        let a = unit_wave(self.incident) * signal;
-        self.injected += a * a * self.dt;
-        if let Some(([voltage, current], last)) = &mut self.delivered {
-            let (v, i) = fields.source().unwrap_or_default();
-            // The step's mean voltage, as the source's books have it.
-            self.injected += (*last + v) / 2.0 * i * self.dt;
-            *last = v;
-            voltage.add(v);
-            current.add(i);
+        for (index, (driven, &value)) in self.drives.iter_mut().zip(values).enumerate() {
+            driven.values.add(value);
+            let a = unit_wave(driven.drive.incident) * value;
+            self.injected += a * a * self.dt;
+            if let Some(([voltage, current], last)) = &mut driven.delivered {
+                let (v, i) = fields.source(index).unwrap_or_default();
+                // The step's mean voltage, as the source's books have it.
+                self.injected += (*last + v) / 2.0 * i * self.dt;
+                *last = v;
+                voltage.add(v);
+                current.add(i);
+            }
+            if let Some(series) = &mut driven.series {
+                series.push(driven.drive.incident.amplitude().0 * value);
+            }
         }
         for ((dft, energy), &b) in self
             .dfts
@@ -148,17 +182,18 @@ impl TimeWaves {
                 dft.add(self.outgoing[index]);
             }
         }
-        let incident = self.incident.amplitude().0 * signal;
         if let Some(signals) = &mut self.port_signals {
-            if let Some(values) = &mut signals.incident {
-                values.push(incident);
+            let mut incident = signals.incident.iter_mut();
+            for (driven, &value) in self.drives.iter().zip(values) {
+                if driven.exit.is_some()
+                    && let Some((_, series)) = incident.next()
+                {
+                    series.push(driven.drive.incident.amplitude().0 * value);
+                }
             }
-            for ((index, _, exit), values) in plan.port_exits().zip(&mut signals.outgoing) {
-                values.push(self.outgoing[index] * exit.eta.sqrt());
+            for ((index, _, exit), series) in plan.port_exits().zip(&mut signals.outgoing) {
+                series.push(self.outgoing[index] * exit.eta.sqrt());
             }
-        }
-        if let Some(values) = &mut self.excitation {
-            values.push(incident);
         }
     }
 
@@ -180,33 +215,57 @@ impl TimeWaves {
         (self.injected, &self.energies)
     }
 
-    /// The power brought in at each frequency for a signal of 1: ½|a|², or
-    /// a source's ½ Re(V I*).
+    /// The power brought in at each frequency for the reference signal
+    /// replaced by `cos(2πft)`: each wave's ½|a|², each source's
+    /// ½ Re(V I*).
     pub fn incoming(&self) -> Vec<f64> {
-        match &self.delivered {
-            Some(([voltage, current], _)) => voltage
-                .divided_by(&self.signal)
-                .into_iter()
-                .zip(current.divided_by(&self.signal))
-                .map(|(v, i)| 0.5 * (v * i.conj()).re)
-                .collect(),
-            None => incoming_wave(self.incident, self.signal.sums().len()),
+        let mut incoming = vec![0.0; self.signal.sums().len()];
+        for driven in &self.drives {
+            let powers: Vec<f64> = match &driven.delivered {
+                Some(([voltage, current], _)) => voltage
+                    .divided_by(&self.signal)
+                    .into_iter()
+                    .zip(current.divided_by(&self.signal))
+                    .map(|(v, i)| 0.5 * (v * i.conj()).re)
+                    .collect(),
+                None => {
+                    let a = unit_wave(driven.drive.incident);
+                    driven
+                        .values
+                        .divided_by(&self.signal)
+                        .into_iter()
+                        .map(|value| 0.5 * a * a * value.abs().powi(2))
+                        .collect()
+                }
+            };
+            for (sum, power) in incoming.iter_mut().zip(powers) {
+                *sum += power;
+            }
         }
+        incoming
     }
 
-    /// The exit of the port mode the run drives, if a port drives it.
-    pub fn excited(&self) -> Option<usize> {
-        self.excited
+    /// The exits of the port modes the run drives.
+    pub fn excited(&self) -> Vec<usize> {
+        self.drives
+            .iter()
+            .filter_map(|driven| driven.exit)
+            .collect()
     }
 
     pub fn finish(
         self,
         plan: &Plan,
-        terminal: Terminal,
+        terminal: Option<Terminal>,
     ) -> (Option<Column>, Vec<DiagnosticResult<Array>>) {
-        // b_i / a_j: the outgoing waves for a unit incident one.
-        let column = self.excited.map(|_| {
-            let a = Complex::new(unit_wave(self.incident), 0.0);
+        // b_i / a_j: the outgoing waves for a unit incident one, when one
+        // port mode alone drives the run.
+        let alone = match (terminal, self.drives.as_slice()) {
+            (Some(_), [driven]) => driven.exit.map(|_| driven.drive.incident),
+            _ => None,
+        };
+        let column = alone.map(|incident| {
+            let a = Complex::new(unit_wave(incident), 0.0);
             let waves = plan
                 .port_exits()
                 .map(|(index, port, _)| {
@@ -240,19 +299,28 @@ impl TimeWaves {
         });
         let dt = self.dt;
         let times = |count: usize| (0..count).map(|n| n as f64 * dt).collect();
+        // One drive keeps plain names; several are told apart by terminal.
+        let single = self.drives.len() == 1;
+        let named = |name: &str, terminal: Terminal| match single {
+            true => name.to_owned(),
+            false => format!("{name}.{terminal}"),
+        };
         let mut diagnostics = Vec::new();
-        if let Some(PortSignals {
-            incident,
-            outgoing: ports,
-        }) = self.port_signals
-        {
-            let samples = ports.first().map_or(0, Vec::len);
-            let mut result = DiagnosticResult::new(PORT_SIGNALS, "Port signals", Some(terminal))
-                .array("time", Array::real("s", times(samples)), &[]);
-            if let Some(values) = incident {
-                result = result.array("incident", Array::real("V/m", values), &["time"]);
+        if let Some(PortSignals { incident, outgoing }) = self.port_signals {
+            let samples = outgoing.first().map_or(0, Vec::len);
+            let mut result = DiagnosticResult::new(PORT_SIGNALS, "Port signals", terminal).array(
+                "time",
+                Array::real("s", times(samples)),
+                &[],
+            );
+            for (port, values) in incident {
+                result = result.array(
+                    &named("incident", port),
+                    Array::real("V/m", values),
+                    &["time"],
+                );
             }
-            for ((_, port, _), values) in plan.port_exits().zip(ports) {
+            for ((_, port, _), values) in plan.port_exits().zip(outgoing) {
                 result = result.array(
                     &format!("outgoing.{port}"),
                     Array::real("V/m", values),
@@ -261,31 +329,46 @@ impl TimeWaves {
             }
             diagnostics.push(result);
         }
-        if let Some(values) = self.excitation {
-            let (amplitude, unit) = self.incident.amplitude();
-            let scale = amplitude * dt;
-            let spectrum = self.signal.sums().iter().map(|&sum| sum * scale).collect();
-            diagnostics.push(
-                DiagnosticResult::new(EXCITATION, "Excitation", Some(terminal))
-                    .number("amplitude", amplitude, unit)
-                    .array("time", Array::real("s", times(values.len())), &[])
-                    .array("incident", Array::real(unit, values), &["time"])
+        if self.drives.iter().any(|driven| driven.series.is_some()) {
+            let mut result = DiagnosticResult::new(EXCITATION, "Excitation", terminal);
+            let samples = self.drives[0].series.as_ref().map_or(0, Vec::len);
+            result = result
+                .array("time", Array::real("s", times(samples)), &[])
+                .array(
+                    "frequency",
+                    Array::real("Hz", plan.frequencies.clone()),
+                    &[],
+                );
+            for driven in self.drives {
+                let port = driven.drive.terminal;
+                let (amplitude, unit) = driven.drive.incident.amplitude();
+                let scale = amplitude * dt;
+                let spectrum = driven
+                    .values
+                    .sums()
+                    .iter()
+                    .map(|&sum| sum * scale)
+                    .collect();
+                result = result
+                    .number(&named("amplitude", port), amplitude, unit)
                     .array(
-                        "frequency",
-                        Array::real("Hz", plan.frequencies.clone()),
-                        &[],
+                        &named("incident", port),
+                        Array::real(unit, driven.series.unwrap_or_default()),
+                        &["time"],
                     )
                     .array(
-                        "spectrum",
+                        &named("spectrum", port),
                         Array::complex(&format!("{unit}·s"), spectrum),
                         &["frequency"],
-                    ),
-            );
+                    );
+            }
+            diagnostics.push(result);
         }
         (column, diagnostics)
     }
 }
 
+/// A frequency-domain run of one terminal.
 pub(super) struct FrequencyWaves {
     incident: Incident,
     /// The power brought in at each frequency.
@@ -313,7 +396,7 @@ impl FrequencyWaves {
     }
 
     pub fn record(&mut self, fields: &impl Fields<Complex>, index: usize) {
-        if let (Incident::Source { .. }, Some((v, i))) = (self.incident, fields.source()) {
+        if let (Incident::Source { .. }, Some((v, i))) = (self.incident, fields.source(0)) {
             self.incoming[index] = 0.5 * (v * i.conj()).re;
         }
         if self.outgoing.is_empty() {
@@ -335,8 +418,8 @@ impl FrequencyWaves {
     }
 
     /// The exit of the port mode the run drives, if a port drives it.
-    pub fn excited(&self) -> Option<usize> {
-        self.excited
+    pub fn excited(&self) -> Vec<usize> {
+        self.excited.into_iter().collect()
     }
 
     pub fn column(&self) -> Option<Column> {

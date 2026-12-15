@@ -117,7 +117,10 @@ below 0.95² of its sampled minimum, the job fails rather than go unstable.
 
 ## Sources
 
-Each selected terminal (each plane wave, each port mode) is a separate run.
+Each selected terminal (each plane wave, each port mode) is a separate run,
+unless the setup [solves them together](../project/setups.md#solving-excitations-together):
+then one run drives them all, each scaled and delayed, and all must lie
+along one polarization axis (one at 180° drives with the opposite sign).
 Plane waves and waveguide ports enter through a
 **total-field/scattered-field** plane just inside their face, with the PML
 behind it. A waveguide port mode launches a wave polarized at its angle, of

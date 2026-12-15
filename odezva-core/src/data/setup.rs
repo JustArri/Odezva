@@ -7,16 +7,20 @@
 //! business ([`SettingSpec`](crate::data::capability::SettingSpec)): the
 //! project only keeps them, as constant expressions in project units or as
 //! chosen options, and the job service checks them against its solver.
+//!
+//! A setup solves its excitations one terminal at a time, or together in
+//! one run when it has [`Simultaneous`] drives, each scaled and delayed.
 
 use crate::{
     data::{
         collection::{Collection, Entity, entity_id},
-        excitation::ExcitationId,
+        excitation::{ExcitationId, Terminal},
         field::{
             ExprField, ExprInfo, FieldSet, FieldSpec, Quantity, check_fields, create_fields,
             delete_fields, field_ids, field_infos, replace_fields,
         },
         project::ProjectError,
+        signal::SignalId,
     },
     expressions::{
         ExpressionId,
@@ -42,13 +46,70 @@ pub struct SolverSetup<F> {
     #[serde(default = "BTreeMap::new")]
     pub settings: BTreeMap<String, SettingValue<F>>,
 
-    /// The excitations the run uses; absent or `null` means all of them.
+    /// The excitations the run uses, one terminal at a time; absent or
+    /// `null` means all of them. Left out when `simultaneous` is given.
     #[serde(default)]
     pub excitations: Option<Vec<ExcitationId>>,
+
+    /// Excitations solved together in one run instead of one terminal at a
+    /// time; absent means one at a time.
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub simultaneous: Option<Simultaneous<F>>,
 
     /// The solver's diagnostics to produce, by id; none when absent.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub diagnostics: Vec<String>,
+}
+
+/// Terminals driven together in one run. Its spectra are divided by the
+/// reference signal's, so they are what a drive of the reference signal
+/// replaced by `cos(2πft)` gives.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Simultaneous<F> {
+    /// At least one, each terminal once.
+    pub drives: Vec<Drive<F>>,
+
+    /// The signal spectra are referred to; absent means the first drive's
+    /// excitation's signal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_signal: Option<SignalId>,
+}
+
+/// One terminal of a simultaneous run: its excitation's signal, times
+/// `amplitude` (1 when absent, negative for the opposite sign), starting
+/// `delay` later (project time unit, 0 when absent, not negative).
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Drive<F> {
+    pub excitation: ExcitationId,
+
+    /// The port mode; 0 when absent, and for excitations without modes.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub mode: usize,
+
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub amplitude: Option<F>,
+
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub delay: Option<F>,
+}
+
+impl<F> Drive<F> {
+    pub fn terminal(&self) -> Terminal {
+        Terminal::new(self.excitation, self.mode)
+    }
+}
+
+/// `None`, without the `Default` bound `#[serde(default)]` puts on `F`.
+fn none<T>() -> Option<T> {
+    None
+}
+
+fn is_zero(value: &usize) -> bool {
+    *value == 0
 }
 
 /// A setting's value: a constant expression in project units, or one of
@@ -65,12 +126,15 @@ pub enum SettingValue<F> {
 /// so values stay in project units; the job service converts them with the
 /// quantity its solver declares.
 pub static SETTING: FieldSpec = FieldSpec::constant("setting", Quantity::Dimensionless);
+pub static DRIVE_AMPLITUDE: FieldSpec = FieldSpec::constant("amplitude", Quantity::Dimensionless);
+pub static DRIVE_DELAY: FieldSpec = FieldSpec::constant("delay", Quantity::Time).non_negative();
 
 impl<F> FieldSet<F> for SolverSetup<F> {
     type With<G> = SolverSetup<G>;
 
     fn fields(&self) -> Vec<(String, &'static FieldSpec, &F)> {
-        self.settings
+        let mut fields: Vec<_> = self
+            .settings
             .iter()
             .filter_map(|(key, value)| match value {
                 SettingValue::Expression(field) => {
@@ -78,7 +142,23 @@ impl<F> FieldSet<F> for SolverSetup<F> {
                 }
                 SettingValue::Choice { .. } => None,
             })
-            .collect()
+            .collect();
+        for (index, drive) in self.drives().iter().enumerate() {
+            let path = |name: &str| format!("simultaneous.drives[{index}].{name}");
+            fields.extend(
+                drive
+                    .amplitude
+                    .iter()
+                    .map(|value| (path("amplitude"), &DRIVE_AMPLITUDE, value)),
+            );
+            fields.extend(
+                drive
+                    .delay
+                    .iter()
+                    .map(|value| (path("delay"), &DRIVE_DELAY, value)),
+            );
+        }
+        fields
     }
 
     fn map<G>(self, f: &mut impl FnMut(&'static FieldSpec, F) -> G) -> SolverSetup<G> {
@@ -98,6 +178,19 @@ impl<F> FieldSet<F> for SolverSetup<F> {
                 })
                 .collect(),
             excitations: self.excitations,
+            simultaneous: self.simultaneous.map(|simultaneous| Simultaneous {
+                drives: simultaneous
+                    .drives
+                    .into_iter()
+                    .map(|drive| Drive {
+                        excitation: drive.excitation,
+                        mode: drive.mode,
+                        amplitude: drive.amplitude.map(|value| f(&DRIVE_AMPLITUDE, value)),
+                        delay: drive.delay.map(|value| f(&DRIVE_DELAY, value)),
+                    })
+                    .collect(),
+                reference_signal: simultaneous.reference_signal,
+            }),
             diagnostics: self.diagnostics,
         }
     }
@@ -111,6 +204,26 @@ impl<F> SolverSetup<F> {
 
     pub(crate) fn excitations_mut(&mut self) -> &mut Option<Vec<ExcitationId>> {
         &mut self.excitations
+    }
+
+    /// The simultaneous drives, if the setup solves its excitations
+    /// together.
+    pub fn simultaneous(&self) -> Option<&Simultaneous<F>> {
+        self.simultaneous.as_ref()
+    }
+
+    /// The simultaneous drives; none when it solves one at a time.
+    pub fn drives(&self) -> &[Drive<F>] {
+        self.simultaneous
+            .as_ref()
+            .map_or(&[], |simultaneous| &simultaneous.drives)
+    }
+
+    /// Every excitation the setup names, in its list or its drives.
+    pub fn named_excitations(&self) -> Vec<ExcitationId> {
+        let mut ids: Vec<_> = self.excitations().unwrap_or_default().to_vec();
+        ids.extend(self.drives().iter().map(|drive| drive.excitation));
+        ids
     }
 
     /// Checks what a project can check without knowing the solver: a solver
@@ -144,8 +257,27 @@ impl SolverSetup<String> {
             solver: solver.to_owned(),
             settings: BTreeMap::new(),
             excitations: None,
+            simultaneous: None,
             diagnostics: Vec::new(),
         }
+    }
+
+    /// The same setup solving `drives` together: `(excitation, mode,
+    /// amplitude, delay)`.
+    pub fn with_drives(mut self, drives: &[(ExcitationId, usize, &str, &str)]) -> Self {
+        self.simultaneous = Some(Simultaneous {
+            drives: drives
+                .iter()
+                .map(|&(excitation, mode, amplitude, delay)| Drive {
+                    excitation,
+                    mode,
+                    amplitude: Some(amplitude.to_owned()),
+                    delay: Some(delay.to_owned()),
+                })
+                .collect(),
+            reference_signal: None,
+        });
+        self
     }
 
     /// The same setup also asking for the diagnostic `id`.
@@ -270,14 +402,22 @@ impl Setups {
         Some(self.get(id)?.info(id, engine))
     }
 
-    /// Names of the setups that list `excitation`, in id order.
+    /// Names of the setups that list or drive `excitation`, in id order.
     pub fn using_excitation(&self, excitation: ExcitationId) -> Vec<String> {
+        self.iter()
+            .filter(|(_, setup)| setup.setup.named_excitations().contains(&excitation))
+            .map(|(_, setup)| setup.name.clone())
+            .collect()
+    }
+
+    /// Names of the setups that refer their spectra to `signal`.
+    pub fn using_signal(&self, signal: SignalId) -> Vec<String> {
         self.iter()
             .filter(|(_, setup)| {
                 setup
                     .setup
-                    .excitations()
-                    .is_some_and(|list| list.contains(&excitation))
+                    .simultaneous()
+                    .is_some_and(|simultaneous| simultaneous.reference_signal == Some(signal))
             })
             .map(|(_, setup)| setup.name.clone())
             .collect()
