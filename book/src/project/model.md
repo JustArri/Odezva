@@ -15,10 +15,11 @@ The model contains:
 - excitations, outputs (S-parameters always with their resolved ports) and
   setups (always with their resolved excitations),
 - `issues`: problems that stop every run,
-- `setup_issues`: one entry per setup with its own problems.
+- `setup_issues`: one entry per setup with its own problems,
+- `warnings`: what runs but may not give what you expect.
 
 A setup can run when `issues` is empty and so is its entry in
-`setup_issues`.
+`setup_issues`. Warnings never stop a run.
 
 ## Issues
 
@@ -52,6 +53,14 @@ or setup with its id. `field` names the field when there is one (such as
 | `outside_domain` | A position outside the domain's extent |
 | `invalid_reference` | A reference to the wrong kind of entity or to none: S-parameters of a non-port, a setup with no excitations, a port an S-parameter output needs but the setup does not excite |
 | `unsupported` | Something the setup's solver cannot do |
+
+## Warnings
+
+Warnings have the same shape as issues.
+
+| Code | Meaning |
+|---|---|
+| `band_not_covered` | A signal whose [band](signals.md) does not cover the frequency range: outside it, spectral results are divided by a spectrum more than 20 dB below its peak and may be noisy. Signals whose band is not analysed (expressions) are not checked |
 
 Only what is used is checked: a material no object uses, or a signal no
 excitation uses, cannot block a run.

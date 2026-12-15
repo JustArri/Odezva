@@ -71,7 +71,15 @@ impl TestKind {
                 dispersion: true,
                 boundaries,
                 excitations: vec![PlaneWave, Port],
-                signals: vec![Gaussian, ModulatedGaussian, Expression],
+                signals: vec![
+                    Gaussian,
+                    ModulatedGaussian,
+                    GaussianPulse,
+                    Ricker,
+                    ToneBurst,
+                    Sine,
+                    Expression,
+                ],
                 outputs: vec![
                     FieldProbe,
                     FieldMonitorFrequency,
@@ -88,7 +96,14 @@ impl TestKind {
                 dispersion: true,
                 boundaries,
                 excitations: vec![PlaneWave, Port],
-                signals: vec![Gaussian, ModulatedGaussian],
+                signals: vec![
+                    Gaussian,
+                    ModulatedGaussian,
+                    GaussianPulse,
+                    Ricker,
+                    ToneBurst,
+                    Sine,
+                ],
                 outputs: vec![FieldProbe, FieldMonitorFrequency, SParameters],
             },
         }

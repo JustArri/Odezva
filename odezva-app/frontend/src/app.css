@@ -149,6 +149,7 @@
     --color-danger: var(--c-danger);
     --color-danger-soft: var(--c-danger-soft);
     --color-ok-soft: color-mix(in srgb, var(--c-ok) 12%, transparent);
+    --color-warn-soft: color-mix(in srgb, var(--c-warn) 12%, transparent);
     --font-sans: 'Inter Variable', 'Inter', ui-sans-serif, system-ui, sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, 'SFMono-Regular', Menlo, monospace;
 }

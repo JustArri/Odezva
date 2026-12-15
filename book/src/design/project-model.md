@@ -341,6 +341,10 @@ Signal { name, kind: SignalKind }
 SignalKind
 ├── Gaussian                    derived from the project frequency range
 ├── ModulatedGaussian { center, bandwidth }
+├── GaussianPulse { max_frequency }
+├── Ricker { peak }
+├── ToneBurst { frequency, cycles }
+├── Sine { frequency, ramp, duration }
 └── Expression { waveform: expr of $t, duration }
 ```
 
@@ -356,6 +360,11 @@ Implemented:
 - `modulated_gaussian { center, bandwidth }`: constant, positive
   frequencies; the band is `center ± bandwidth / 2`, so the model reports a
   bandwidth over twice the centre as `out_of_range`.
+- `gaussian_pulse`, `ricker`, `tone_burst` and `sine`: constant, positive
+  parameters. Their bands (−20 dB of the spectrum; a sine's is
+  `frequency ± 1/ramp`) come from one function shared by the model and the
+  waveforms. A sine whose two ramps are longer than its duration is
+  `out_of_range` on `ramp`.
 - `expression { waveform, duration }`: the waveform may use `$t` only; the
   duration is a constant, positive time. Its band is not analysed (`None`).
 - Signals are unit-free; excitations scale them.
@@ -525,7 +534,10 @@ model has no `issues` and its entry is empty, and its solver accepts it.
   varies with,
 - excitations, signals and outputs with evaluated values,
 - `issues`: general problems,
-- `setup_issues`: problems per setup.
+- `setup_issues`: problems per setup,
+- `warnings`: what runs but may mislead, such as a signal whose band does
+  not cover the frequency range (`band_not_covered`). They never block a
+  run, and use the same `ModelIssue` shape.
 
 An issue is machine-readable:
 

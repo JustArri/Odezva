@@ -96,6 +96,10 @@ pub enum ExcitationType {
 pub enum SignalType {
     Gaussian,
     ModulatedGaussian,
+    GaussianPulse,
+    Ricker,
+    ToneBurst,
+    Sine,
     Expression,
 }
 
@@ -125,6 +129,10 @@ impl<F> SignalKind<F> {
         match self {
             SignalKind::Gaussian => SignalType::Gaussian,
             SignalKind::ModulatedGaussian { .. } => SignalType::ModulatedGaussian,
+            SignalKind::GaussianPulse { .. } => SignalType::GaussianPulse,
+            SignalKind::Ricker { .. } => SignalType::Ricker,
+            SignalKind::ToneBurst { .. } => SignalType::ToneBurst,
+            SignalKind::Sine { .. } => SignalType::Sine,
             SignalKind::Expression { .. } => SignalType::Expression,
         }
     }

@@ -35,12 +35,28 @@ pub enum SignalKind<F> {
     /// A Gaussian-modulated sine with the given centre frequency and
     /// bandwidth.
     ModulatedGaussian { center: F, bandwidth: F },
+    /// A Gaussian pulse without a carrier, from 0 Hz to `max_frequency`.
+    GaussianPulse { max_frequency: F },
+    /// The second derivative of a Gaussian (the Ricker or "Mexican hat"
+    /// wavelet): no DC, its spectrum peaking at `peak`.
+    Ricker { peak: F },
+    /// `cycles` periods of a sine at `frequency` under a Hann window.
+    ToneBurst { frequency: F, cycles: F },
+    /// A sine at `frequency` lasting `duration`, switched on and off over
+    /// `ramp` each.
+    Sine { frequency: F, ramp: F, duration: F },
     /// Any waveform: an expression of `$t`, lasting `duration`.
     Expression { waveform: F, duration: F },
 }
 
 pub static CENTER: FieldSpec = FieldSpec::constant("center", Quantity::Frequency).positive();
 pub static BANDWIDTH: FieldSpec = FieldSpec::constant("bandwidth", Quantity::Frequency).positive();
+pub static MAX_FREQUENCY: FieldSpec =
+    FieldSpec::constant("max_frequency", Quantity::Frequency).positive();
+pub static PEAK: FieldSpec = FieldSpec::constant("peak", Quantity::Frequency).positive();
+pub static FREQUENCY: FieldSpec = FieldSpec::constant("frequency", Quantity::Frequency).positive();
+pub static CYCLES: FieldSpec = FieldSpec::constant("cycles", Quantity::Dimensionless).positive();
+pub static RAMP: FieldSpec = FieldSpec::constant("ramp", Quantity::Time).positive();
 pub static WAVEFORM: FieldSpec = FieldSpec::varying(
     "waveform",
     Quantity::Dimensionless,
@@ -57,6 +73,20 @@ impl<F> FieldSet<F> for SignalKind<F> {
             SignalKind::ModulatedGaussian { center, bandwidth } => {
                 vec![(&CENTER, center), (&BANDWIDTH, bandwidth)]
             }
+            SignalKind::GaussianPulse { max_frequency } => vec![(&MAX_FREQUENCY, max_frequency)],
+            SignalKind::Ricker { peak } => vec![(&PEAK, peak)],
+            SignalKind::ToneBurst { frequency, cycles } => {
+                vec![(&FREQUENCY, frequency), (&CYCLES, cycles)]
+            }
+            SignalKind::Sine {
+                frequency,
+                ramp,
+                duration,
+            } => vec![
+                (&FREQUENCY, frequency),
+                (&RAMP, ramp),
+                (&DURATION, duration),
+            ],
             SignalKind::Expression { waveform, duration } => {
                 vec![(&WAVEFORM, waveform), (&DURATION, duration)]
             }
@@ -73,6 +103,25 @@ impl<F> FieldSet<F> for SignalKind<F> {
             SignalKind::ModulatedGaussian { center, bandwidth } => SignalKind::ModulatedGaussian {
                 center: f(&CENTER, center),
                 bandwidth: f(&BANDWIDTH, bandwidth),
+            },
+            SignalKind::GaussianPulse { max_frequency } => SignalKind::GaussianPulse {
+                max_frequency: f(&MAX_FREQUENCY, max_frequency),
+            },
+            SignalKind::Ricker { peak } => SignalKind::Ricker {
+                peak: f(&PEAK, peak),
+            },
+            SignalKind::ToneBurst { frequency, cycles } => SignalKind::ToneBurst {
+                frequency: f(&FREQUENCY, frequency),
+                cycles: f(&CYCLES, cycles),
+            },
+            SignalKind::Sine {
+                frequency,
+                ramp,
+                duration,
+            } => SignalKind::Sine {
+                frequency: f(&FREQUENCY, frequency),
+                ramp: f(&RAMP, ramp),
+                duration: f(&DURATION, duration),
             },
             SignalKind::Expression { waveform, duration } => SignalKind::Expression {
                 waveform: f(&WAVEFORM, waveform),

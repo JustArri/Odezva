@@ -1963,6 +1963,87 @@ mod tests {
     }
 
     #[test]
+    fn built_in_pulses_have_bands_and_sines_must_fit_their_ramps() {
+        let mut project = project();
+        add(&mut project, "0", "1");
+        let port = project.create_excitation(port("p", Face::ZMin)).unwrap();
+        // The built-in Gaussian covers the range exactly.
+        assert_eq!(project.update_model().warnings, []);
+        let mut model_of = |kind: SignalKind<String>| {
+            let signal = project
+                .create_signal(SignalInput {
+                    name: format!("{kind:?}"),
+                    kind,
+                })
+                .unwrap();
+            project
+                .update_excitation(
+                    port,
+                    ExcitationPatch {
+                        signal: Some(signal),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let model = project.update_model();
+            let band = model.signals[0].band.map(|band| (band.start, band.end));
+            let issues: Vec<_> = model
+                .issues
+                .iter()
+                .map(|issue| (issue.field.clone(), issue.code))
+                .collect();
+            let warnings: Vec<_> = model.warnings.iter().map(|issue| issue.code).collect();
+            (band, issues, warnings)
+        };
+        let close = |band: Option<(f64, f64)>, (start, end): (f64, f64)| {
+            let (low, high) = band.unwrap();
+            assert!(
+                (low - start).abs() < 1e6 && (high - end).abs() < 1e6,
+                "{band:?}"
+            );
+        };
+
+        // The range is 1–2 GHz.
+        let (band, issues, warnings) = model_of(SignalKind::GaussianPulse {
+            max_frequency: "5".into(),
+        });
+        assert!(issues.is_empty(), "{issues:?}");
+        assert_eq!(warnings, []);
+        close(band, (0.0, 5e9));
+
+        let (band, _, warnings) = model_of(SignalKind::Ricker { peak: "2".into() });
+        assert_eq!(warnings, []);
+        close(band, (0.391e9, 4.423e9));
+
+        // 1.65 × 3 GHz / 5 cycles either side: above the range.
+        let (band, issues, warnings) = model_of(SignalKind::ToneBurst {
+            frequency: "3".into(),
+            cycles: "5".into(),
+        });
+        assert!(issues.is_empty(), "{issues:?}");
+        assert_eq!(warnings, [IssueCode::BandNotCovered]);
+        close(band, (2.010e9, 3.990e9));
+
+        // Covers only part of the range, and runs all the same.
+        let (band, issues, warnings) = model_of(SignalKind::Sine {
+            frequency: "2".into(),
+            ramp: "2".into(),
+            duration: "10".into(),
+        });
+        assert!(issues.is_empty(), "{issues:?}");
+        assert_eq!(warnings, [IssueCode::BandNotCovered]);
+        close(band, (1.5e9, 2.5e9));
+
+        let (band, issues, _) = model_of(SignalKind::Sine {
+            frequency: "2".into(),
+            ramp: "2".into(),
+            duration: "3".into(),
+        });
+        assert_eq!(band, None);
+        assert_eq!(issues, [(Some("ramp".into()), IssueCode::OutOfRange)]);
+    }
+
+    #[test]
     fn modes_on_a_face_must_be_perpendicular() {
         let mut project = project();
         add(&mut project, "0", "1");

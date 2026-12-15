@@ -2,6 +2,7 @@
     import { formatDateTime } from '$lib/time.svelte';
     import Icon from '@iconify/svelte';
     import alert from '@iconify-icons/lucide/circle-alert';
+    import warning from '@iconify-icons/lucide/triangle-alert';
     import { allJobs, isOutdated, shortId } from '$lib/state/jobs.svelte';
     import { ui } from '$lib/state/ui.svelte';
     import chevronDown from '@iconify-icons/lucide/chevron-down';
@@ -15,6 +16,7 @@
     const projectId = $derived(store.id);
     const jobs = $derived(allJobs().filter((job) => job.project === projectId));
     const issues = $derived(store.issues);
+    const errors = $derived(issues.filter((issue) => !issue.warning).length);
     /** Whether an issue needs no setup prefix: a model issue, or about its setup. */
     const ownSetup = (issue: Issue) =>
         issue.setup == null || (issue.target.kind === 'setup' && issue.target.id === issue.setup);
@@ -30,7 +32,12 @@
     );
 
     const tabs = $derived([
-        { id: 'issues' as const, label: 'Issues', count: issues.length, tone: 'danger' },
+        {
+            id: 'issues' as const,
+            label: 'Issues',
+            count: errors || issues.length,
+            tone: errors ? 'danger' : 'warn'
+        },
         { id: 'jobs' as const, label: 'Jobs', count: active, tone: 'accent' }
     ]);
 
@@ -95,7 +102,9 @@
                             'rounded-full px-1.5 text-[10px] leading-4 font-medium tabular-nums',
                             tab.tone === 'danger'
                                 ? 'bg-danger-soft text-danger'
-                                : 'bg-accent-soft text-accent'
+                                : tab.tone === 'warn'
+                                  ? 'bg-warn-soft text-warn'
+                                  : 'bg-accent-soft text-accent'
                         ]}>
                         {tab.count}
                     </span>
@@ -136,8 +145,11 @@
                                     href={issueLink(issue)}
                                     class="hover:bg-hover flex items-baseline gap-2 rounded px-1 py-0.5">
                                     <Icon
-                                        icon={alert}
-                                        class="text-danger size-3.5 shrink-0 self-center" />
+                                        icon={issue.warning ? warning : alert}
+                                        class={[
+                                            'size-3.5 shrink-0 self-center',
+                                            issue.warning ? 'text-warn' : 'text-danger'
+                                        ]} />
                                     <span class="text-muted shrink-0 text-xs">
                                         {ownSetup(issue)
                                             ? ''

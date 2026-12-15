@@ -4,7 +4,7 @@ use super::Fdtd1d;
 use crate::{
     data::{
         domain::{Boundary, DomainPatch, Face, Faces},
-        excitation::{ExcitationInput, ExcitationKind},
+        excitation::{ExcitationInput, ExcitationKind, ExcitationPatch},
         geometry::{Point, Region},
         material::{MaterialId, MaterialInput, MaterialKind, NormalMaterial},
         object::{ObjectInput, Shape},
@@ -998,6 +998,67 @@ fn an_empty_line_is_a_line_between_its_reference_impedances() {
             panic!("an S-matrix last");
         };
         assert_eq!(matrix.reference_impedances, [reference; 2]);
+    }
+}
+
+#[test]
+fn s_parameters_do_not_depend_on_the_pulse() {
+    let pulses = [
+        None,
+        Some(SignalKind::GaussianPulse {
+            max_frequency: "12".into(),
+        }),
+        Some(SignalKind::Ricker { peak: "4.5".into() }),
+        Some(SignalKind::ToneBurst {
+            frequency: "5.5".into(),
+            cycles: "1.5".into(),
+        }),
+    ];
+    let mut reference: Option<Vec<[[Complex; 2]; 2]>> = None;
+    for kind in pulses {
+        let mut project = project("100");
+        let slab = material(&mut project, "slab", normal("4"));
+        layers(
+            &mut project,
+            &[("slab", slab, "40", "50"), ("behind", VACUUM, "50", "100")],
+        );
+        port(&mut project, "p1", Face::ZMin, None);
+        port(&mut project, "p2", Face::ZMax, None);
+        if let Some(kind) = kind.clone() {
+            let signal = project
+                .create_signal(SignalInput {
+                    name: "pulse".into(),
+                    kind,
+                })
+                .unwrap();
+            for id in project
+                .excitations()
+                .into_iter()
+                .map(|excitation| excitation.id)
+            {
+                project
+                    .update_excitation(
+                        id,
+                        ExcitationPatch {
+                            signal: Some(signal),
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+            }
+        }
+        s_parameters(&mut project);
+        let (_, matrices) = s_matrix(&run(&mut project));
+        let Some(expected) = &reference else {
+            reference = Some(matrices);
+            continue;
+        };
+        let worst = matrices
+            .iter()
+            .zip(expected)
+            .flat_map(|(s, e)| (0..4).map(move |k| (s[k / 2][k % 2] - e[k / 2][k % 2]).abs()))
+            .fold(0.0, f64::max);
+        assert!(worst < 0.02, "{kind:?}: off by {worst}");
     }
 }
 

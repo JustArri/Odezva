@@ -92,7 +92,15 @@ impl Solver for Fdtd1d {
                     Boundary::Periodic,
                 ],
                 excitations: vec![PlaneWave, Port],
-                signals: vec![Gaussian, ModulatedGaussian, Expression],
+                signals: vec![
+                    Gaussian,
+                    ModulatedGaussian,
+                    GaussianPulse,
+                    Ricker,
+                    ToneBurst,
+                    Sine,
+                    Expression,
+                ],
                 outputs: vec![
                     FieldProbe,
                     FieldMonitorFrequency,

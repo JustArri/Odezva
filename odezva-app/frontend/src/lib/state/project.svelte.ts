@@ -27,7 +27,8 @@ function apply<T extends Identified>(list: T[], updated: T[], deleted: number[])
 }
 
 /** An issue with where it belongs: the model's or a setup's. */
-export type Issue = ModelIssue & { setup?: number };
+/** A model issue, or a warning, which does not block runs. */
+export type Issue = ModelIssue & { setup?: number; warning?: boolean };
 
 /**
  * One open project as the GUI sees it: its definition (`details`), its last
@@ -40,14 +41,18 @@ export class ProjectStore {
     dirty = $state(false);
     error = $state<string | null>(null);
 
-    /** Every issue of the last built model, setup issues after the model's. */
+    /**
+     * Every issue of the last built model, setup issues after the model's,
+     * then its warnings.
+     */
     issues = $derived.by((): Issue[] => {
         if (!this.model) return [];
         return [
             ...this.model.issues,
             ...this.model.setup_issues.flatMap((entry) =>
                 entry.issues.map((issue) => ({ ...issue, setup: entry.setup }))
-            )
+            ),
+            ...(this.model.warnings ?? []).map((issue) => ({ ...issue, warning: true }))
         ];
     });
 
