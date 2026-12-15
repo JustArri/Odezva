@@ -1,6 +1,6 @@
 //! Jobs as the editor and the job service share them: what is submitted
 //! ([`JobSpec`]), what a job looks like, and its results. Running jobs is
-//! `odezva-runtime`'s. See `docs/project-model.md`, "Services".
+//! `odezva-runtime`'s. See `book/src/design/project-model.md`, "Services".
 
 pub mod npy;
 pub mod results;

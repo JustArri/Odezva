@@ -14,18 +14,36 @@ Domain {
 Chosen when the project is created and never changed, because changing it
 would invalidate the geometry. Today only **1D** exists:
 
-- Everything lies on the **z axis**. Objects are intervals along z.
+- Everything lies on the **z axis**. Objects are boxes spanning an interval
+  of z.
 - The domain has two faces, **z-min** (`z_min`) and **z-max** (`z_max`).
 - Fields are **transverse**: E and H point along x or y, and waves travel
   along ±z. A probe of the z component is a `dimension_mismatch` issue.
 
-2D and 3D will add faces and shapes.
+2D and 3D will add axes, faces and shapes to the same format.
+
+## Axes
+
+Each dimension uses some of the axes x, y and z, and adds to the previous
+one, so 1D is the special case of 3D:
+
+| Dimension | Axes | Fields do not vary along | Faces |
+|---|---|---|---|
+| 1D | z | x, y | `z_min`, `z_max` |
+| 2D (later) | x, z | y | adds `x_min`, `x_max` |
+| 3D (later) | x, y, z | — | adds `y_min`, `y_max` |
+
+Points, such as a probe's position or a box's corners, give exactly the
+project's axes: `{ "z": "20" }` in 1D. A material that uses the variable of
+a missing axis (`$x` in 1D) is a `dimension_mismatch` issue, since the
+fields cannot vary along it.
 
 ## Extent
 
-The computational domain is the objects' bounding box plus the padding on
-each face. The model reports it as `extent` (in metres) once every object
-and padding has a value. A project without objects has no extent: an
+The computational domain is the enabled objects' bounding box plus the
+padding on each face. The model reports it as `extent`, a box in metres
+(`{ "min": { "z": 0 }, "max": { "z": 0.07 } }` in 1D), once every object and
+padding has a value. A project without enabled objects has no extent: an
 `empty_domain` issue.
 
 Padding is a constant length, not negative; new projects have none. The

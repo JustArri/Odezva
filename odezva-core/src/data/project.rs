@@ -23,7 +23,7 @@ use crate::{
         engine::{ChangeSet, Engine, EngineError, ExpressionValue},
     },
 };
-use migrations_derive::Migrations;
+use odezva_migrations_derive::Migrations;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
 use std::collections::HashSet;
 
@@ -114,6 +114,9 @@ pub enum ProjectError {
     #[error("{0}")]
     InvalidSetup(String),
 
+    #[error("{0}")]
+    DimensionMismatch(String),
+
     #[error(transparent)]
     Field(#[from] FieldError),
 
@@ -163,7 +166,7 @@ pub struct Project {
 }
 
 /// What a project file stores. Saved files carry a `version` field; loading an
-/// older version migrates it (see `docs/project-model.md`, "Saved files").
+/// older version migrates it (see `book/src/design/project-model.md`, "Saved files").
 ///
 /// Until the first release the format stays at version 1 and changes in place.
 /// After it, to change this format: bump `version`, freeze the previous layout
@@ -222,10 +225,10 @@ impl ProjectDefinition {
         check_name(&self.name).map_err(|error| error.to_string())?;
 
         self.materials.validate()?;
-        self.objects.validate()?;
+        self.objects.validate(self.domain.dimension())?;
         self.signals.validate()?;
         self.excitations.validate()?;
-        self.outputs.validate()?;
+        self.outputs.validate(self.domain.dimension())?;
         self.setups.validate()?;
         for (_, setup) in self.setups.iter() {
             if let Some(missing) = setup
@@ -640,9 +643,11 @@ impl Project {
     pub fn create_object(&mut self, input: ObjectInput) -> Result<ObjectId, ProjectError> {
         self.check_material(input.material)?;
         let definition = &mut self.definition;
-        let (id, changes) = definition
-            .objects
-            .create(input, &mut definition.expressions)?;
+        let (id, changes) = definition.objects.create(
+            input,
+            definition.domain.dimension(),
+            &mut definition.expressions,
+        )?;
         self.finish_entity_edit(&changes);
         Ok(id)
     }
@@ -653,9 +658,12 @@ impl Project {
             self.check_material(material)?;
         }
         let definition = &mut self.definition;
-        let changes = definition
-            .objects
-            .update(id, patch, &mut definition.expressions)?;
+        let changes = definition.objects.update(
+            id,
+            patch,
+            definition.domain.dimension(),
+            &mut definition.expressions,
+        )?;
         self.finish_entity_edit(&changes);
         Ok(())
     }
@@ -674,9 +682,11 @@ impl Project {
             self.check_material(input.material)?;
         }
         let definition = &mut self.definition;
-        let changes = definition
-            .objects
-            .replace(inputs, &mut definition.expressions)?;
+        let changes = definition.objects.replace(
+            inputs,
+            definition.domain.dimension(),
+            &mut definition.expressions,
+        )?;
         self.finish_entity_edit(&changes);
         Ok(())
     }
@@ -830,9 +840,11 @@ impl Project {
     pub fn create_output(&mut self, input: OutputInput) -> Result<OutputId, ProjectError> {
         self.check_excitations(&input.kind)?;
         let definition = &mut self.definition;
-        let (id, changes) = definition
-            .outputs
-            .create(input, &mut definition.expressions)?;
+        let (id, changes) = definition.outputs.create(
+            input,
+            definition.domain.dimension(),
+            &mut definition.expressions,
+        )?;
         self.finish_entity_edit(&changes);
         Ok(id)
     }
@@ -843,9 +855,12 @@ impl Project {
             self.check_excitations(kind)?;
         }
         let definition = &mut self.definition;
-        let changes = definition
-            .outputs
-            .update(id, patch, &mut definition.expressions)?;
+        let changes = definition.outputs.update(
+            id,
+            patch,
+            definition.domain.dimension(),
+            &mut definition.expressions,
+        )?;
         self.finish_entity_edit(&changes);
         Ok(())
     }
@@ -1006,6 +1021,7 @@ mod tests {
         data::{
             domain::{Boundary, Face, Faces},
             excitation::{Direction, ExcitationKind, Polarization},
+            geometry::{Axis, Point},
             material::{BuiltinMaterial, DispersionTerm, MaterialKind, NormalMaterial},
             model::{IssueCode, IssueTarget, ModelIssue, ModelObject},
             object::Shape,
@@ -1029,8 +1045,8 @@ mod tests {
     }
 
     fn end(object: &ModelObject) -> Option<Real> {
-        let Shape::Interval { end, .. } = &object.shape;
-        end.constant()
+        let Shape::Box { max, .. } = &object.shape;
+        max.z.as_ref()?.constant()
     }
 
     fn normal(epsilon_r: &str) -> NormalMaterial<String> {
@@ -1161,11 +1177,118 @@ mod tests {
         assert_eq!(
             issues,
             [
-                (layer(varying), Some("end"), IssueCode::VariableNotAllowed),
+                (layer(varying), Some("max.z"), IssueCode::VariableNotAllowed),
                 (layer(reversed), None, IssueCode::InvalidInterval),
-                (layer(broken), Some("start"), IssueCode::Unevaluable),
+                (layer(broken), Some("min.z"), IssueCode::Unevaluable),
                 (layer(overlapping), None, IssueCode::Overlap),
             ]
+        );
+    }
+
+    #[test]
+    fn shapes_and_positions_take_the_axes_of_the_dimension() {
+        let mut project = project();
+        let flat = Shape::Box {
+            min: Point {
+                x: Some("0".into()),
+                ..Point::z("0".into())
+            },
+            max: Point::z("1".into()),
+        };
+        let error = project
+            .create_object(ObjectInput::new("flat", VACUUM, flat))
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "min gives x, which 1D projects do not have"
+        );
+        let id = add(&mut project, "0", "1");
+        let error = project
+            .update_object(
+                id,
+                ObjectPatch {
+                    shape: Some(Shape::Box {
+                        min: Point::z("0".into()),
+                        max: Point {
+                            x: None,
+                            y: None,
+                            z: None,
+                        },
+                    }),
+                    ..Default::default()
+                },
+            )
+            .unwrap_err();
+        assert_eq!(error.to_string(), "max needs z");
+
+        let mut input = probe("p", Component::X, "0");
+        let OutputKind::FieldProbe { position, .. } = &mut input.kind else {
+            unreachable!()
+        };
+        position.y = Some("1".into());
+        assert!(matches!(
+            project.create_output(input),
+            Err(ProjectError::DimensionMismatch(_))
+        ));
+    }
+
+    #[test]
+    fn disabled_objects_stay_out_of_the_model() {
+        let mut project = project();
+        let kept = add(&mut project, "0", "1");
+        let off = add(&mut project, "0.5", "2");
+        let overlap = |project: &mut Project| {
+            project
+                .update_model()
+                .issues
+                .iter()
+                .any(|issue| issue.code == IssueCode::Overlap)
+        };
+        assert!(overlap(&mut project));
+
+        let disable = ObjectPatch {
+            enabled: Some(false),
+            ..Default::default()
+        };
+        project.update_object(off, disable.clone()).unwrap();
+        assert!(!project.object(off).unwrap().enabled);
+        let model = project.update_model();
+        assert!(model.is_valid(), "{:?}", model.issues);
+        assert_eq!(model.objects.len(), 1);
+        assert_eq!(
+            model.domain.extent.unwrap().along(Axis::Z).map(|z| z.end),
+            Some(1e-3)
+        );
+
+        project.update_object(kept, disable).unwrap();
+        let model = project.update_model();
+        let empty = model
+            .issues
+            .iter()
+            .find(|issue| issue.code == IssueCode::EmptyDomain)
+            .unwrap();
+        assert!(empty.message.contains("every object is disabled"));
+    }
+
+    #[test]
+    fn materials_cannot_vary_along_missing_axes() {
+        let mut project = project();
+        let id = project
+            .create_material(material_input("graded", normal("1 + $x")))
+            .unwrap();
+        project
+            .create_object(ObjectInput::new("slab", id, Shape::interval("0", "1")))
+            .unwrap();
+        let model = project.update_model();
+        let issue = model
+            .issues
+            .iter()
+            .find(|issue| issue.code == IssueCode::DimensionMismatch)
+            .unwrap();
+        assert_eq!(issue.field.as_deref(), Some("epsilon_r"));
+        assert_eq!(
+            issue.message,
+            "1D projects do not vary along x, so 'graded' epsilon_r cannot use $x"
         );
     }
 
@@ -1210,13 +1333,19 @@ mod tests {
         let saved: serde_json::Value = serde_json::from_str(&json).unwrap();
 
         let mut broken = saved.clone();
-        broken["objects"]["0"]["shape"]["end"] = 99.into();
+        broken["objects"]["0"]["shape"]["max"]["z"] = 99.into();
         assert!(load(broken).contains("missing expression 99"));
 
         let mut shared = saved.clone();
-        let start = shared["objects"]["0"]["shape"]["start"].clone();
-        shared["objects"]["0"]["shape"]["end"] = start;
+        let start = shared["objects"]["0"]["shape"]["min"]["z"].clone();
+        shared["objects"]["0"]["shape"]["max"]["z"] = start;
         assert!(load(shared).contains("more than one owner"));
+
+        let mut flat = saved.clone();
+        flat["objects"]["0"]["shape"]["min"]["x"] = 7.into();
+        assert!(
+            load(flat).contains("object 'object 1': min gives x, which 1D projects do not have")
+        );
 
         let mut orphan = saved.clone();
         orphan["expressions"]["expressions"]
@@ -1577,7 +1706,7 @@ mod tests {
             .unwrap();
         let model = project.update_model();
         assert!(model.is_valid(), "{:?}", model.issues);
-        let extent = model.domain.extent.unwrap();
+        let extent = model.domain.extent.unwrap().along(Axis::Z).unwrap();
         assert_eq!((extent.start, extent.end), (0.5e-3, 6e-3));
 
         // A rejected patch changes nothing.
@@ -1886,7 +2015,7 @@ mod tests {
             kind: OutputKind::FieldProbe {
                 field: ProbeField::E,
                 component,
-                position: position.into(),
+                position: Point::z(position.into()),
             },
         }
     }

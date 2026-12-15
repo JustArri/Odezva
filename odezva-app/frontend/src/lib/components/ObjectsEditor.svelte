@@ -3,6 +3,7 @@
     import { errorMessage } from '$lib/api/fetch';
     import type { ObjectInfo, ObjectPatch } from '$lib/generated/editor/models';
     import { appendObject, confirmDeleteObject } from '$lib/objects';
+    import { interval, zRange } from '$lib/geometry';
     import type { ProjectStore } from '$lib/state/project.svelte';
     import { select, selectedId } from '$lib/selection';
     import { cssColor } from '$lib/materials';
@@ -31,10 +32,10 @@
 
     const patch = (id: number, fields: ObjectPatch) => edits.objects.update(store, id, fields);
 
-    async function setMaterial(target: ObjectInfo, material: number) {
+    async function apply(target: ObjectInfo, fields: ObjectPatch) {
         error = null;
         try {
-            await patch(target.id, { material });
+            await patch(target.id, fields);
         } catch (failure) {
             error = errorMessage(failure);
         }
@@ -50,7 +51,7 @@
     }
 
     function bounds(target: ObjectInfo): string {
-        const { start, end } = target.shape;
+        const { start, end } = zRange(target.shape);
         if (start.value.kind !== 'value' || end.value.kind !== 'value') return 'invalid bounds';
         return `${formatNumber(start.value.value)} … ${formatNumber(end.value.value)} ${unit}`;
     }
@@ -72,7 +73,10 @@
                     class="border-line-strong size-3 shrink-0 rounded-sm border"
                     style:background={cssColor(material?.color)}>
                 </span>
-                <span class="truncate">{entry.name}</span>
+                <span class="truncate" class:text-muted={!entry.enabled}>{entry.name}</span>
+                {#if !entry.enabled}
+                    <span class="text-muted ml-auto text-xs">disabled</span>
+                {/if}
             </div>
             <div class="text-muted truncate pl-5 text-xs tabular-nums">
                 {material?.name ?? '?'} · {bounds(entry)}
@@ -83,6 +87,7 @@
     <div class="min-w-0 flex-1 overflow-auto">
         {#if object}
             {@const target = object}
+            {@const range = zRange(object.shape)}
             <div class="grid max-w-2xl gap-5 p-5">
                 <div class="flex flex-wrap items-end gap-3">
                     <div class="flex min-w-48 flex-1 flex-col gap-1">
@@ -99,11 +104,19 @@
                             class="control"
                             value={target.material}
                             onchange={(event) =>
-                                setMaterial(target, Number(event.currentTarget.value))}>
+                                apply(target, { material: Number(event.currentTarget.value) })}>
                             {#each details.materials as material (material.id)}
                                 <option value={material.id}>{material.name}</option>
                             {/each}
                         </select>
+                    </label>
+                    <label class="flex h-8 items-center gap-2">
+                        <input
+                            type="checkbox"
+                            checked={target.enabled}
+                            onchange={(event) =>
+                                apply(target, { enabled: event.currentTarget.checked })} />
+                        <span>Enabled</span>
                     </label>
                     <button type="button" class="btn btn-danger" onclick={() => remove(target)}>
                         Delete
@@ -118,30 +131,23 @@
                         <ExprInput
                             label="Start"
                             {unit}
-                            info={target.shape.start}
+                            info={range.start}
                             commit={(start) =>
                                 patch(target.id, {
-                                    shape: {
-                                        type: 'interval',
-                                        start,
-                                        end: target.shape.end.expression
-                                    }
+                                    shape: interval(start, range.end.expression)
                                 })} />
                         <ExprInput
                             label="End"
                             {unit}
-                            info={target.shape.end}
+                            info={range.end}
                             commit={(end) =>
                                 patch(target.id, {
-                                    shape: {
-                                        type: 'interval',
-                                        start: target.shape.start.expression,
-                                        end
-                                    }
+                                    shape: interval(range.start.expression, end)
                                 })} />
                     </div>
                     <p class="text-muted text-xs">
                         Bounds must be constant. Overlapping objects are reported as a model issue.
+                        A disabled object stays in the project but not in the model or the view.
                     </p>
                 </section>
             </div>

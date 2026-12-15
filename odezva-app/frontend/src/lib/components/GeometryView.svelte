@@ -17,6 +17,7 @@
         isLiteral,
         niceStep,
         shiftedShapes,
+        interval,
         objectSpans,
         ticks,
         type Endpoint
@@ -329,7 +330,7 @@
                     type: 'field_probe',
                     field,
                     component,
-                    position: formatAt(finished.z, finished.exact ? EXACT : precision)
+                    position: { z: formatAt(finished.z, finished.exact ? EXACT : precision) }
                 }
             });
         });
@@ -426,7 +427,7 @@
             await grouped(store.id, label, async () => {
                 for (const [id, shape] of shapes) {
                     await edits.objects.update(store, id, {
-                        shape: { type: 'interval', ...shape }
+                        shape: interval(shape.start, shape.end)
                     });
                 }
             });
@@ -578,17 +579,17 @@
 
     const probes = $derived(
         details.outputs.flatMap((output) => {
-            if (output.kind.type !== 'field_probe' || output.kind.position.value.kind !== 'value') {
-                return [];
-            }
+            if (output.kind.type !== 'field_probe') return [];
+            const position = output.kind.position.z;
+            if (position?.value.kind !== 'value') return [];
             const field = output.kind.field.toUpperCase() + output.kind.component;
             const moving = probeDrag?.active && probeDrag.id === output.id;
             return [
                 {
                     id: output.id,
                     name: output.name,
-                    z: moving ? probeDrag!.z : output.kind.position.value.value,
-                    expression: output.kind.position.expression,
+                    z: moving ? probeDrag!.z : position.value.value,
+                    expression: position.expression,
                     field
                 }
             ];

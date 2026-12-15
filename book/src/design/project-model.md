@@ -295,7 +295,8 @@ Boundary: Electric | Magnetic | Open | Periodic | Symmetry
 Implemented so far:
 
 - Only `Dimension::One` exists; `Two` and `Three` arrive with 2D/3D shapes,
-  together with their extra faces. Per-face values are `Faces<T>` with
+  together with their extra faces. `Dimension::axes()` lists the axes, and
+  the `extent` is a `Bounds` box. Per-face values are `Faces<T>` with
   `z_min` and `z_max`.
 - Boundaries are `electric`, `magnetic`, `open` and `periodic`. `Symmetry`
   comes with 2D/3D: in 1D a symmetry plane is the same as an electric or
@@ -314,16 +315,18 @@ Implemented so far:
 Object { name, material: MaterialId, shape: Shape }
 
 Shape
-├── Interval { start, end }           1D
-├── (later 2D) Rectangle, Polygon, Circle
-└── (later 3D) Brick, Cylinder, Sphere, Extrusion, Boolean, Imported
+├── Box { min: Point, max: Point }    1D: an interval along z
+├── (later 2D) Polygon, Circle
+└── (later 3D) Cylinder, Sphere, Extrusion, Boolean, Imported
 ```
 
 - A shape must match the domain dimension; a mismatch is a model issue.
 - Overlapping objects are a model issue, as today. Boolean shapes will be the
   way to combine objects in 2D/3D.
-- Layers became `Interval` objects with a material; the API's `layers` are
-  now `objects`.
+- Layers became `Interval` objects with a material, now `Box` objects
+  (see "Dimensions"); the API's `layers` are now `objects`.
+- `enabled` (default true): a disabled object is kept but left out of the
+  model.
 - An object must refer to an existing material; unknown materials are
   rejected (400) and checked again on load.
 
@@ -427,7 +430,7 @@ OutputKind
 Implemented:
 
 - `field_probe { field: e | h, component: x | y | z, position }`; the
-  position is z in 1D, a constant length. A `z` component in 1D is a
+  position is a `Point` of constant lengths, `{ z }` in 1D. A `z` component in 1D is a
   `dimension_mismatch` issue (1D fields are transverse), and a position
   outside the domain extent is `outside_domain`.
 - `field_monitor { field: e | h | power_flow | current_density, at }` with
@@ -858,7 +861,7 @@ non-uniform Yee grid along z. Settings: `cells_per_wavelength`,
 ## Saved files
 
 A project file is the serialized `ProjectDefinition`, versioned with the
-`Migrations` derive from `crates/migrations-derive` (copied from aaw, with a
+`Migrations` derive from `odezva-migrations-derive` (copied from aaw, with a
 `schema = false` option for crates without utoipa):
 
 - Every file has a `version` field. Loading reads it first, deserializes the
@@ -901,6 +904,165 @@ Each section follows the pattern parameters, materials and objects use:
 - `GET /projects/{id}` returns every section, so a client can load a project
   in one request.
 
+## Dimensions: one format for 1D, 2D and 3D
+
+Status: agreed (2026-12-15). Slice 1 (axes, points, boxes, `enabled`
+objects) is done; the rest is not implemented. Only 1D runs, but
+parts of the format assume it: bare numbers for positions, intervals, two
+faces, ±z plane waves, ports with a polarization, and results on a list of z
+positions. Formats stay at version 1 with no migrations until the first
+release, so this is the time to change them. The aim is that **1D is the
+special case of 3D, not a separate model**: adding 2D and 3D then adds
+values (shape types, faces, axes), not new shapes of the format, and every
+1D project keeps its meaning.
+
+### Axes
+
+| Dimension | Axes | Invariant along | Faces |
+|---|---|---|---|
+| `one` | z | x, y | `z_min`, `z_max` |
+| `two` | x, z | y | adds `x_min`, `x_max` |
+| `three` | x, y, z | — | adds `y_min`, `y_max` |
+
+2D is the x–z plane, not x–y, so that each dimension only adds an axis: z
+stays the axis 1D stacks layers and propagates along, and a 1D project
+reads as a 2D one that is invariant in x. The **active axes** of a project
+are those of its dimension; everything below is written in them.
+
+- A request or a saved file that gives a coordinate, face or axis the
+  dimension does not have, or leaves one out, is rejected (400; on load, an
+  unreadable file), as an unknown material is.
+- An expression that uses the variable of an axis the project does not have
+  (`$x` in 1D) is a `dimension_mismatch` issue: the fields do not vary along
+  it.
+
+### Points and shapes
+
+```
+Point { x?, y?, z? }                     length expressions, active axes only
+
+Shape
+├── Box { min: Point, max: Point }       1D: an interval; 2D: a rectangle
+├── (2D) Polygon, Circle, …
+└── (3D) Cylinder, Sphere, Extrusion, Boolean, Imported, …
+```
+
+- `Box` replaces `Interval`: `{ "type": "box", "min": { "z": "30" },
+  "max": { "z": "30 + d" } }`. The fields are `min.z`, `max.z`, … in issues.
+- Shape types join the capabilities (`shapes`), so a solver can refuse,
+  for example, imported geometry.
+- Objects gain `enabled` (default true). A disabled object stays in the
+  project and in the GUI but not in the model: the first step towards the
+  geometry tree, where objects get a `parent` group and booleans combine
+  children. A flat list is a tree without groups, so nothing is thrown
+  away. Overlaps stay an issue in 1D; whether 3D uses priorities instead is
+  decided with the tree.
+
+### Domain
+
+- `Faces<T>` holds the six faces and serializes only the active ones:
+  padding and boundaries keep their shape in 1D (`{ "z_min": …,
+  "z_max": … }`) and grow in 2D and 3D.
+- The model's `extent` becomes a `Box` in metres.
+- Periodic faces pair per axis; `symmetry` arrives with 2D.
+
+### Plane waves
+
+```
+PlaneWave { direction: { theta, phi }, polarization: { angle }, amplitude }
+```
+
+- The direction of travel in spherical angles (degrees, constant
+  expressions): θ from +z, φ from +x in the x–y plane. The polarization
+  angle ψ turns E from θ̂ towards φ̂. At θ = 0, φ = 0 this gives
+  ψ = 0 → Eₓ and ψ = 90 → Eᵧ, today's `x` and `y`. θ = 180 is today's
+  `minus_z`.
+- 1D allows θ = 0 or 180 only (`dimension_mismatch` otherwise), but any ψ:
+  a 45° polarization becomes possible, since 1D carries both transverse
+  components. 2D allows directions in the x–z plane (φ = 0 or 180).
+- Later: elliptical polarization as an extra `ellipticity`.
+
+### Ports
+
+```
+Port { face, region?: Box, modes: [Mode], reference_impedance? }
+
+Mode
+├── Tem { polarization: { angle } }      a known TEM mode (1D, and planar lines)
+└── (later) Computed { index }           found by the solver's mode solver
+```
+
+- A port is a region of a face (absent: the whole face) with a list of
+  modes; **each mode is a terminal**: it is excited in a run of its own and
+  has its own row and column in the S-matrix. Today's dual-polarized pair
+  becomes one port with `modes: [tem 0°, tem 90°]`.
+- This replaces the port `polarization` added on 2026-12-15; that field
+  was the 1D form of a mode choice.
+- Two ports conflict (`port_conflict`) when their regions on a face
+  overlap, as two 1D ports on one face do.
+- The S-matrix lists terminals, `{ excitation, mode }`, instead of
+  excitation ids, and setups still select excitations (all their modes).
+
+### Outputs
+
+- A probe's `position` is a `Point`.
+- A monitor gains `region?: Box`, absent for the whole domain. A box flat
+  along an axis is a plane; 2D and 3D need it, as whole-volume monitors are
+  large.
+- The rule that 1D fields have no z component stays a 1D rule.
+
+### Field results
+
+```
+FieldSnapshot { frequency, grid: Grid, x, y, z }   complex, shape = grid shape
+FieldSeries   { times, grid: Grid, x, y, z }       real, [times, …grid shape]
+
+Grid
+├── Rectilinear { x?, y?, z? }    coordinates per active axis, m; shape [nx?, ny?, nz?]
+└── Points { positions }          [n, active axes], m; for unstructured solvers
+```
+
+- Arrays index axes in x, y, z order, skipping inactive ones, so a 1D
+  snapshot is `[nz]` and a 3D one `[nx, ny, nz]`.
+- Every component of a result is given on the result's grid: a solver with
+  staggered components (FDTD) interpolates them to one grid. The grid
+  replaces `positions`; datasets become `e0.grid.z`, … .
+- Probes, spectra and S-parameters do not change.
+
+### API conventions
+
+- **Every error is JSON:** `{ code, message, issues? }`, with a
+  machine-readable `code` (`not_found`, `invalid_request`, `in_use`,
+  `builtin`, `not_runnable`, `no_solver`, …) listed in OpenAPI. Today most
+  errors are plain text and only refused runs (409) are JSON.
+- **The project file has a JSON Schema**, generated from the core types and
+  served by the editor, so other tools can write projects and check them
+  without the editor.
+- Issue fields keep using dotted paths (`min.z`, `modes[1].polarization.angle`,
+  `settings.level_db`).
+
+### Order
+
+Each slice changes core, both services, the FDTD, the GUI, tests and the
+book together, and stays 1D in what runs:
+
+1. (Done.) Axes, points, `Box`, `enabled` objects, `$x`/`$y` checks.
+2. Plane-wave angles; ports with regions and modes; terminals in S-matrices.
+3. Monitor regions and the results grid.
+4. JSON errors and the project schema.
+
+Agreed on 2026-12-15:
+
+- 2D lies in the x–z plane, not x–y.
+- Ports become regions with modes now, replacing the polarization added
+  the same day.
+- Field arrays are in x, y, z order, not NumPy-style z, y, x.
+- Plane-wave direction and polarization are angles, not vectors.
+
+Done: slice 1. `Point` is in `odezva-core/src/data/geometry.rs`;
+`Shape::Box` replaced `Interval`; `Faces` still has only the z faces, which
+grow with 2D. The extent's padding applies to z only until then.
+
 ## Implementation order
 
 1. Shared expression fields with allowed variables, ownership check over all
@@ -931,6 +1093,9 @@ Running projects:
 11. (Done.) FDTD with varying materials: `$t` and `$z` through the
     `ExpressionRuntime`, and Debye, Lorentz and Drude dispersion.
 12. (Done.) S-parameters from port runs, and spectra of probe signals.
+
+Next: make the format ready for 2D and 3D while running 1D only (see
+"Dimensions: one format for 1D, 2D and 3D").
 
 Later: remote workers (an `odezva-worker` binary reading a `JobSpec`), a
 frequency-domain solver, 2D and 3D.

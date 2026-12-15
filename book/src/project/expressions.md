@@ -66,7 +66,7 @@ vary:
 
 | Field | Allowed variables |
 |---|---|
-| Material properties ε_r, μ_r, σ, σ_m | `$t`, `$x`, `$y`, `$z` |
+| Material properties ε_r, μ_r, σ, σ_m | `$t`, and the coordinates of the project's axes (`$z` in 1D) |
 | Expression signal waveform | `$t` |
 | Everything else | none |
 

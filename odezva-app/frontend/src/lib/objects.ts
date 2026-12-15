@@ -1,7 +1,7 @@
 import type { ObjectInfo, ProjectDetails } from '$lib/generated/editor/models';
 import { objects, type Target } from '$lib/edits';
 import { grouped } from '$lib/state/history.svelte';
-import { objectSpans } from '$lib/geometry';
+import { interval, objectSpans, zRange } from '$lib/geometry';
 import { freshName } from '$lib/materials';
 import { ask } from '$lib/state/dialog.svelte';
 import { formatNumber } from '$lib/units';
@@ -26,11 +26,7 @@ export async function appendObject(target: Target, details: ProjectDetails): Pro
     return objects.create(target, {
         name: freshName('object', details.objects),
         material: defaultMaterial(details),
-        shape: {
-            type: 'interval',
-            start: formatNumber(start),
-            end: formatNumber(start + width)
-        }
+        shape: interval(formatNumber(start), formatNumber(start + width))
     });
 }
 
@@ -41,15 +37,16 @@ export function splitObject(
     target: ObjectInfo,
     at: string
 ): Promise<number> {
-    const start = target.shape.start.expression;
-    const end = target.shape.end.expression;
+    const range = zRange(target.shape);
+    const start = range.start.expression;
+    const end = range.end.expression;
     const name = nextName(target.name, details.objects);
     return grouped(project.id, `split ‘${target.name}’`, async () => {
-        await objects.update(project, target.id, { shape: { type: 'interval', start, end: at } });
+        await objects.update(project, target.id, { shape: interval(start, at) });
         return objects.create(project, {
             name,
             material: target.material,
-            shape: { type: 'interval', start: at, end }
+            shape: interval(at, end)
         });
     });
 }

@@ -1,16 +1,19 @@
 //! Objects: shapes filled with a material.
 //!
-//! In 1D an object is an interval along z. Shapes are expression fields in
-//! the project's length unit and must be constant. Overlapping objects are a
-//! model issue.
+//! Shapes are given in the axes of the project's dimension (in 1D, a box is
+//! an interval along z), as expression fields in the project's length unit
+//! that must be constant. Overlapping objects are a model issue. A disabled
+//! object stays in the project but not in the model.
 
 use crate::{
     data::{
         collection::{Collection, Entity, check_name, entity_id},
+        domain::Dimension,
         field::{
-            ExprField, ExprInfo, FieldSet, FieldSpec, Quantity, check_fields, create_fields,
-            delete_fields, field_ids, field_infos, replace_fields,
+            ExprField, ExprInfo, FieldSet, FieldSpec, check_fields, create_fields, delete_fields,
+            field_ids, field_infos, replace_fields,
         },
+        geometry::Point,
         material::MaterialId,
         project::ProjectError,
     },
@@ -23,46 +26,59 @@ use serde::{Deserialize, Serialize};
 
 entity_id!(ObjectId);
 
-/// An object's shape. `F` is the field type: sources in requests, fields in
-/// saved projects, values in the model. 2D and 3D shapes come later.
+/// An object's shape, in the axes of the project's dimension. `F` is the
+/// field type: sources in requests, fields in saved projects, values in the
+/// model. More shapes come with 2D and 3D.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Shape<F> {
-    /// An interval along z, for 1D projects.
-    Interval { start: F, end: F },
+    /// An axis-aligned box from `min` to `max`: an interval in 1D.
+    Box { min: Point<F>, max: Point<F> },
 }
-
-pub static INTERVAL_START: FieldSpec = FieldSpec::constant("start", Quantity::Length);
-pub static INTERVAL_END: FieldSpec = FieldSpec::constant("end", Quantity::Length);
 
 impl<F> FieldSet<F> for Shape<F> {
     type With<G> = Shape<G>;
 
     fn fields(&self) -> Vec<(String, &'static FieldSpec, &F)> {
         match self {
-            Shape::Interval { start, end } => vec![
-                ("start".to_owned(), &INTERVAL_START, start),
-                ("end".to_owned(), &INTERVAL_END, end),
-            ],
+            Shape::Box { min, max } => {
+                let mut fields = min.prefixed_fields("min.");
+                fields.extend(max.prefixed_fields("max."));
+                fields
+            }
         }
     }
 
     fn map<G>(self, f: &mut impl FnMut(&'static FieldSpec, F) -> G) -> Shape<G> {
         match self {
-            Shape::Interval { start, end } => Shape::Interval {
-                start: f(&INTERVAL_START, start),
-                end: f(&INTERVAL_END, end),
+            Shape::Box { min, max } => Shape::Box {
+                min: min.map(f),
+                max: max.map(f),
             },
         }
     }
 }
 
+impl<F> Shape<F> {
+    /// Checks that the shape gives exactly the axes of `dimension`.
+    pub fn check_axes(&self, dimension: Dimension) -> Result<(), ProjectError> {
+        match self {
+            Shape::Box { min, max } => min
+                .check_axes(dimension, "min")
+                .and_then(|()| max.check_axes(dimension, "max"))
+                .map_err(ProjectError::DimensionMismatch),
+        }
+    }
+}
+
 impl Shape<String> {
+    /// A box along z, as 1D projects use: the interval from `start` to
+    /// `end`.
     pub fn interval(start: impl Into<String>, end: impl Into<String>) -> Self {
-        Shape::Interval {
-            start: start.into(),
-            end: end.into(),
+        Shape::Box {
+            min: Point::z(start.into()),
+            max: Point::z(end.into()),
         }
     }
 }
@@ -74,6 +90,13 @@ pub struct ObjectInput {
     pub name: String,
     pub material: MaterialId,
     pub shape: Shape<String>,
+    /// Absent means enabled.
+    #[serde(default = "enabled")]
+    pub enabled: bool,
+}
+
+fn enabled() -> bool {
+    true
 }
 
 impl ObjectInput {
@@ -82,6 +105,7 @@ impl ObjectInput {
             name: name.into(),
             material,
             shape,
+            enabled: true,
         }
     }
 }
@@ -93,6 +117,7 @@ pub struct ObjectPatch {
     pub name: Option<String>,
     pub material: Option<MaterialId>,
     pub shape: Option<Shape<String>>,
+    pub enabled: Option<bool>,
 }
 
 /// An object as clients see it, with its shape in project units.
@@ -103,6 +128,8 @@ pub struct ObjectInfo {
     pub name: String,
     pub material: MaterialId,
     pub shape: Shape<ExprInfo>,
+    /// A disabled object is not in the model.
+    pub enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -110,6 +137,8 @@ pub struct Object {
     name: String,
     material: MaterialId,
     shape: Shape<ExprField>,
+    #[serde(default = "enabled")]
+    enabled: bool,
 }
 
 impl Entity for Object {
@@ -133,12 +162,17 @@ impl Object {
         &self.shape
     }
 
+    pub fn enabled(&self) -> bool {
+        self.enabled
+    }
+
     fn info(&self, id: ObjectId, engine: &Engine) -> ObjectInfo {
         ObjectInfo {
             id,
             name: self.name.clone(),
             material: self.material,
             shape: field_infos(&self.shape, engine),
+            enabled: self.enabled,
         }
     }
 }
@@ -191,14 +225,17 @@ impl Objects {
     pub fn create(
         &mut self,
         input: ObjectInput,
+        dimension: Dimension,
         engine: &mut Engine,
     ) -> Result<(ObjectId, ChangeSet), ProjectError> {
         let name = self.items.check_name(&input.name, None)?;
+        input.shape.check_axes(dimension)?;
         let (shape, changes) = create_fields(input.shape, engine)?;
         let id = self.items.push(Object {
             name,
             material: input.material,
             shape,
+            enabled: input.enabled,
         });
         Ok((id, changes))
     }
@@ -208,6 +245,7 @@ impl Objects {
         &mut self,
         id: ObjectId,
         patch: ObjectPatch,
+        dimension: Dimension,
         engine: &mut Engine,
     ) -> Result<ChangeSet, ProjectError> {
         if !self.items.contains(id) {
@@ -218,6 +256,7 @@ impl Objects {
             .map(|name| self.items.check_name(&name, Some(id)))
             .transpose()?;
         if let Some(shape) = &patch.shape {
+            shape.check_axes(dimension)?;
             check_fields(shape)?;
         }
 
@@ -227,6 +266,9 @@ impl Objects {
         }
         if let Some(material) = patch.material {
             object.material = material;
+        }
+        if let Some(enabled) = patch.enabled {
+            object.enabled = enabled;
         }
         Ok(match patch.shape {
             Some(shape) => replace_fields(&mut object.shape, shape, engine)?,
@@ -247,6 +289,7 @@ impl Objects {
     pub fn replace(
         &mut self,
         inputs: Vec<ObjectInput>,
+        dimension: Dimension,
         engine: &mut Engine,
     ) -> Result<ChangeSet, ProjectError> {
         let mut names = Vec::new();
@@ -256,6 +299,7 @@ impl Objects {
                 &input.name,
                 names.iter().map(String::as_str),
             )?);
+            input.shape.check_axes(dimension)?;
             check_fields(&input.shape)?;
         }
 
@@ -264,7 +308,7 @@ impl Objects {
             changes.merge(delete_fields(&object.shape, engine));
         }
         for input in inputs {
-            let (_, created) = self.create(input, engine).expect("checked");
+            let (_, created) = self.create(input, dimension, engine).expect("checked");
             changes.merge(created);
         }
         Ok(changes)
@@ -274,9 +318,16 @@ impl Objects {
         self.iter().flat_map(|(_, object)| field_ids(&object.shape))
     }
 
-    /// Checks loaded objects: valid unique names. Material references are
-    /// checked by the project.
-    pub(crate) fn validate(&self) -> Result<(), String> {
-        self.items.validate_names()
+    /// Checks loaded objects: valid unique names and shapes in the axes of
+    /// `dimension`. Material references are checked by the project.
+    pub(crate) fn validate(&self, dimension: Dimension) -> Result<(), String> {
+        self.items.validate_names()?;
+        for (_, object) in self.iter() {
+            object
+                .shape
+                .check_axes(dimension)
+                .map_err(|error| format!("object '{}': {error}", object.name))?;
+        }
+        Ok(())
     }
 }

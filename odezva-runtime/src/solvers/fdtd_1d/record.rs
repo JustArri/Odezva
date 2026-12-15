@@ -76,7 +76,7 @@ impl Recorder {
                 component,
                 position,
             } => {
-                let z = value(position);
+                let z = position.z.as_ref().map(value).unwrap_or_default();
                 let (electric, unit, factor, at) = match field {
                     ProbeField::E => (
                         true,
