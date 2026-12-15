@@ -29,6 +29,7 @@ use crate::{
         domain::{Boundary, Dimension, Face},
         excitation::{Direction, ExcitationId, ExcitationKind, Polarization},
         field::Quantity,
+        geometry::Axis,
         model::Model,
         object::Shape,
         output::OutputKind,
@@ -249,7 +250,11 @@ impl<'a> Problem<'a> {
         let settings = input.settings;
         let stop = StopCriterion::from_settings(settings);
 
-        let extent = model.domain.extent.ok_or("the domain has no extent")?;
+        let extent = model
+            .domain
+            .extent
+            .and_then(|extent| extent.along(Axis::Z))
+            .ok_or("the domain has no extent")?;
 
         // Resolve the project band and the band of every signal the run
         // uses.
@@ -282,7 +287,10 @@ impl<'a> Problem<'a> {
         regions[materials.index(model.domain.background)?].push((extent.start, extent.end));
         let mut objects = Vec::new();
         for object in &model.objects {
-            let Shape::Interval { start, end } = &object.shape;
+            let Shape::Box { min, max } = &object.shape;
+            let (Some(start), Some(end)) = (&min.z, &max.z) else {
+                return Err("an object has no z coordinates".into());
+            };
             let (start, end) = (
                 constant(start, "an object start")?,
                 constant(end, "an object end")?,

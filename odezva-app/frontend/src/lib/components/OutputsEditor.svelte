@@ -61,7 +61,7 @@
     function defaults(type: OutputType): OutputKindString {
         switch (type) {
             case 'field_probe':
-                return { type, field: 'e', component: 'x', position: middle() };
+                return { type, field: 'e', component: 'x', position: { z: middle() } };
             case 'field_monitor': {
                 const end = constant(details.frequency_range.end.value);
                 const start = constant(details.frequency_range.start.value);
@@ -82,7 +82,7 @@
         const kind = entry.kind;
         switch (kind.type) {
             case 'field_probe':
-                return `${probeFields[kind.field]}${kind.component} at z = ${kind.position.expression} ${units.length}`;
+                return `${probeFields[kind.field]}${kind.component} at z = ${kind.position.z?.expression} ${units.length}`;
             case 'field_monitor':
                 return kind.at.type === 'frequency'
                     ? `${monitorFields[kind.field]} at ${kind.at.frequency.expression} ${units.frequency}`
@@ -245,8 +245,8 @@
                         <ExprInput
                             label="Position z"
                             unit={units.length}
-                            info={kind.position}
-                            commit={(value) => patchKind(target, ['position'], value)} />
+                            info={kind.position.z!}
+                            commit={(value) => patchKind(target, ['position', 'z'], value)} />
                     </div>
                 {:else if kind.type === 'field_monitor'}
                     <p class="text-muted">

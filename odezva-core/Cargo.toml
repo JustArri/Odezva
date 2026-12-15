@@ -23,4 +23,4 @@ directories = "6"
 exmex = "0.21"
 indexmap = { version = "2.14", features = ["serde"] }
 utoipa = { version = "6", features = ["uuid", "chrono"], optional = true }
-migrations-derive = { path = "../crates/migrations-derive" }
+odezva-migrations-derive = { path = "../odezva-migrations-derive" }

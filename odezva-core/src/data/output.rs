@@ -8,11 +8,13 @@
 use crate::{
     data::{
         collection::{Collection, Entity, entity_id},
+        domain::Dimension,
         excitation::ExcitationId,
         field::{
             ExprField, ExprInfo, FieldSet, FieldSpec, Quantity, check_fields, create_fields,
             delete_fields, field_ids, field_infos, replace_fields,
         },
+        geometry::Point,
         project::ProjectError,
     },
     expressions::{
@@ -91,7 +93,7 @@ pub enum OutputKind<F> {
     FieldProbe {
         field: ProbeField,
         component: Component,
-        position: F,
+        position: Point<F>,
     },
     /// A field over the whole domain.
     FieldMonitor {
@@ -106,7 +108,6 @@ pub enum OutputKind<F> {
     },
 }
 
-pub static POSITION: FieldSpec = FieldSpec::constant("position", Quantity::Length);
 pub static FREQUENCY: FieldSpec = FieldSpec::constant("frequency", Quantity::Frequency).positive();
 pub static START: FieldSpec = FieldSpec::constant("start", Quantity::Time).non_negative();
 pub static END: FieldSpec = FieldSpec::constant("end", Quantity::Time).non_negative();
@@ -147,9 +148,7 @@ impl<F> FieldSet<F> for OutputKind<F> {
 
     fn fields(&self) -> Vec<(String, &'static FieldSpec, &F)> {
         match self {
-            OutputKind::FieldProbe { position, .. } => {
-                vec![("position".to_owned(), &POSITION, position)]
-            }
+            OutputKind::FieldProbe { position, .. } => position.prefixed_fields("position."),
             OutputKind::FieldMonitor { at, .. } => at.fields(),
             OutputKind::SParameters { .. } => Vec::new(),
         }
@@ -164,7 +163,7 @@ impl<F> FieldSet<F> for OutputKind<F> {
             } => OutputKind::FieldProbe {
                 field,
                 component,
-                position: f(&POSITION, position),
+                position: position.map(f),
             },
             OutputKind::FieldMonitor { field, at } => OutputKind::FieldMonitor {
                 field,
@@ -176,6 +175,16 @@ impl<F> FieldSet<F> for OutputKind<F> {
 }
 
 impl<F> OutputKind<F> {
+    /// Checks that positions give exactly the axes of `dimension`.
+    pub fn check_axes(&self, dimension: Dimension) -> Result<(), ProjectError> {
+        match self {
+            OutputKind::FieldProbe { position, .. } => position
+                .check_axes(dimension, "position")
+                .map_err(ProjectError::DimensionMismatch),
+            OutputKind::FieldMonitor { .. } | OutputKind::SParameters { .. } => Ok(()),
+        }
+    }
+
     /// The excitations this output refers to.
     pub fn excitations(&self) -> &[ExcitationId] {
         match self {
@@ -280,9 +289,11 @@ impl Outputs {
     pub fn create(
         &mut self,
         input: OutputInput,
+        dimension: Dimension,
         engine: &mut Engine,
     ) -> Result<(OutputId, ChangeSet), ProjectError> {
         let name = self.items.check_name(&input.name, None)?;
+        input.kind.check_axes(dimension)?;
         let (kind, changes) = create_fields(input.kind, engine)?;
         let id = self.items.push(Output { name, kind });
         Ok((id, changes))
@@ -293,6 +304,7 @@ impl Outputs {
         &mut self,
         id: OutputId,
         patch: OutputPatch,
+        dimension: Dimension,
         engine: &mut Engine,
     ) -> Result<ChangeSet, ProjectError> {
         if !self.items.contains(id) {
@@ -303,6 +315,7 @@ impl Outputs {
             .map(|name| self.items.check_name(&name, Some(id)))
             .transpose()?;
         if let Some(kind) = &patch.kind {
+            kind.check_axes(dimension)?;
             check_fields(kind)?;
         }
 
@@ -328,9 +341,16 @@ impl Outputs {
         self.iter().flat_map(|(_, output)| field_ids(&output.kind))
     }
 
-    /// Checks loaded outputs: valid unique names. Excitation references are
-    /// checked by the project.
-    pub(crate) fn validate(&self) -> Result<(), String> {
-        self.items.validate_names()
+    /// Checks loaded outputs: valid unique names and positions in the axes
+    /// of `dimension`. Excitation references are checked by the project.
+    pub(crate) fn validate(&self, dimension: Dimension) -> Result<(), String> {
+        self.items.validate_names()?;
+        for (_, output) in self.iter() {
+            output
+                .kind
+                .check_axes(dimension)
+                .map_err(|error| format!("output '{}': {error}", output.name))?;
+        }
+        Ok(())
     }
 }

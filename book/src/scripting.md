@@ -41,7 +41,7 @@ for name, material, start, end in [
     ("air 2", 0, "30 + d", "70"),
 ]:
     post(f"{p}/objects", {"name": name, "material": material,
-                          "shape": {"type": "interval", "start": start, "end": end}})
+                          "shape": {"type": "box", "min": {"z": start}, "max": {"z": end}}})
 
 post(f"{p}/excitations", {"name": "port 1", "kind": {"type": "port", "face": "z_min"}})
 post(f"{p}/excitations", {"name": "port 2", "kind": {"type": "port", "face": "z_max"}})

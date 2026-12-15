@@ -5,6 +5,7 @@ use crate::{
     data::{
         domain::{Boundary, DomainPatch, Face, Faces},
         excitation::{Direction, ExcitationInput, ExcitationKind, Polarization},
+        geometry::Point,
         material::{MaterialId, MaterialInput, MaterialKind, NormalMaterial},
         object::{ObjectInput, Shape},
         output::{Component, MonitorField, OutputInput, OutputKind, ProbeField, Sampling},
@@ -74,7 +75,7 @@ fn probe(project: &mut Project, field: ProbeField, component: Component, positio
             kind: OutputKind::FieldProbe {
                 field,
                 component,
-                position: position.into(),
+                position: Point::z(position.into()),
             },
         })
         .unwrap();

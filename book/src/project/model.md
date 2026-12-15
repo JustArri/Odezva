@@ -28,7 +28,7 @@ before running it:
 ```json
 {
   "target": { "kind": "object", "id": 2 },
-  "field": "end",
+  "field": "max.z",
   "code": "invalid_interval",
   "message": "…"
 }
@@ -45,10 +45,10 @@ or setup with its id. `field` names the field when there is one (such as
 | `invalid_interval` | A start that is not before its end |
 | `out_of_range` | A value outside its allowed range, such as a negative frequency |
 | `overlap` | Two objects occupy the same space |
-| `empty_domain` | No objects, so the domain has no size |
+| `empty_domain` | No enabled objects, so the domain has no size |
 | `boundary_mismatch` | Boundaries that do not fit: one periodic face alone, a port or incoming plane wave on a face that is not open |
 | `port_conflict` | Two ports on one face with the same polarization |
-| `dimension_mismatch` | Something the dimension does not have, such as a z component in 1D |
+| `dimension_mismatch` | Something the dimension does not have, such as a z component in 1D, or a material using `$x` in 1D |
 | `outside_domain` | A position outside the domain's extent |
 | `invalid_reference` | A reference to the wrong kind of entity or to none: S-parameters of a non-port, a setup with no excitations, a port an S-parameter output needs but the setup does not excite |
 | `unsupported` | Something the setup's solver cannot do |

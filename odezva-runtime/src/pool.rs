@@ -420,6 +420,7 @@ mod tests {
         capability::ExcitationType,
         domain::{Dimension, Face},
         excitation::{ExcitationInput, ExcitationKind},
+        geometry::Point,
         material::MaterialId,
         model::IssueCode,
         object::{ObjectInput, Shape},
@@ -463,7 +464,7 @@ mod tests {
                 kind: OutputKind::FieldProbe {
                     field: ProbeField::E,
                     component: Component::X,
-                    position: "1".into(),
+                    position: Point::z("1".into()),
                 },
             })
             .unwrap();
@@ -619,7 +620,7 @@ mod tests {
                     kind: Some(OutputKind::FieldProbe {
                         field: ProbeField::E,
                         component: Component::X,
-                        position: "100".into(),
+                        position: Point::z("100".into()),
                     }),
                     ..Default::default()
                 },

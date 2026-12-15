@@ -35,5 +35,5 @@ API documentation at `/api/docs`.
   and ns). Results are always in SI units.
 - **Names in `code`** are the identifiers the API and the project files use,
   such as `plane_wave` or `z_min`.
-- **1D** means the z axis: objects are intervals along z and fields are
-  transverse to it.
+- **1D** means the z axis: positions give only z, objects are boxes that
+  span an interval of it, and fields are transverse to it.

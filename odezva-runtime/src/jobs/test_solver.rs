@@ -10,6 +10,7 @@ use crate::{
         domain::{Boundary, Dimension},
         excitation::ExcitationKind,
         field::Quantity,
+        geometry::Axis,
         model::ModelOutput,
         output::{OutputKind, ProbeField, Sampling},
         setting::{SettingSpec, Settings},
@@ -184,6 +185,7 @@ impl Solver for TestSolver {
         let extent = model
             .domain
             .extent
+            .and_then(|extent| extent.along(Axis::Z))
             .map_or((0.0, 1.0), |extent| (extent.start, extent.end));
         let excitations = input.setup.setup.excitations().unwrap_or_default();
 

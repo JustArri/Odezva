@@ -44,6 +44,8 @@
 - Only plain numbers move. An end written as `30 + d` cannot be dragged; edit
   the expression instead.
 - Escape cancels a drag. The mouse wheel zooms, Shift+wheel pans.
+- A **disabled** object (the Enabled box in its form) is not drawn; the
+  object list marks it "disabled".
 
 ## Undo and redo
 

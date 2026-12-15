@@ -1,15 +1,33 @@
-import type { ExpressionValue, ProjectDetails } from '$lib/generated/editor/models';
+import type {
+    ExprInfo,
+    ExpressionValue,
+    ProjectDetails,
+    ShapeExprInfo,
+    ShapeString
+} from '$lib/generated/editor/models';
 
 export const constant = (value: ExpressionValue): number | null =>
     value.kind === 'value' ? value.value : null;
 
+/** A 1D shape's ends along z. 1D boxes always give z. */
+export function zRange(shape: ShapeExprInfo): { start: ExprInfo; end: ExprInfo } {
+    return { start: shape.min.z!, end: shape.max.z! };
+}
+
+/** The 1D box from `start` to `end` along z. */
+export function interval(start: string, end: string): ShapeString {
+    return { type: 'box', min: { z: start }, max: { z: end } };
+}
+
 export type Span = { id: number; start: number; end: number };
 
-/** Objects with constant, ordered bounds, in project length units. */
+/** Enabled objects with constant, ordered bounds, in project length units. */
 export function objectSpans(details: ProjectDetails): Span[] {
     return details.objects.flatMap((object) => {
-        const start = constant(object.shape.start.value);
-        const end = constant(object.shape.end.value);
+        if (!object.enabled) return [];
+        const range = zRange(object.shape);
+        const start = constant(range.start.value);
+        const end = constant(range.end.value);
         return start != null && end != null && start < end ? [{ id: object.id, start, end }] : [];
     });
 }
@@ -60,7 +78,7 @@ export const isLiteral = (expression: string) => LITERAL.test(expression);
 
 export function endpoints(details: ProjectDetails): Endpoint[] {
     return objectSpans(details).flatMap((span) => {
-        const shape = details.objects.find((object) => object.id === span.id)!.shape;
+        const shape = zRange(details.objects.find((object) => object.id === span.id)!.shape);
         return (['start', 'end'] as const).map((side) => ({
             id: span.id,
             side,
@@ -120,9 +138,10 @@ export function shiftedShapes(
     const shapes = new Map<number, { start: string; end: string }>();
     for (const end of moving) {
         const object = details.objects.find((entry) => entry.id === end.id)!;
+        const range = zRange(object.shape);
         const shape = shapes.get(end.id) ?? {
-            start: object.shape.start.expression,
-            end: object.shape.end.expression
+            start: range.start.expression,
+            end: range.end.expression
         };
         shape[end.side] = formatAt(end.z + offset, precision);
         shapes.set(end.id, shape);

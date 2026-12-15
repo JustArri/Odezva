@@ -20,10 +20,10 @@ One field component at one point, over the whole run.
 |---|---|
 | `field` | `e`, `h` |
 | `component` | `x`, `y` (`z` is a `dimension_mismatch` in 1D) |
-| `position` | a constant length: z in 1D |
+| `position` | a point of constant lengths: `{ "z": … }` in 1D |
 
 ```json
-{ "name": "probe", "kind": { "type": "field_probe", "field": "e", "component": "x", "position": "20" } }
+{ "name": "probe", "kind": { "type": "field_probe", "field": "e", "component": "x", "position": { "z": "20" } } }
 ```
 
 A time-domain solver gives a **time signal** with its **spectrum** over the

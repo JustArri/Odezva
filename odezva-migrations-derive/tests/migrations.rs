@@ -1,4 +1,4 @@
-use migrations_derive::Migrations;
+use odezva_migrations_derive::Migrations;
 use serde::Deserialize;
 
 #[derive(Deserialize)]

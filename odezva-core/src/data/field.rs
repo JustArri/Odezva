@@ -5,7 +5,7 @@
 //! section's entity does the same to its expressions, so none leak. Each field
 //! has a [`FieldSpec`] saying what quantity it holds and which application
 //! variables it may use. Fields are constant unless their spec allows a
-//! variable (see `docs/project-model.md`, "Constant fields").
+//! variable (see `book/src/design/project-model.md`, "Constant fields").
 
 use crate::{
     Real,

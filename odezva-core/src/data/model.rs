@@ -14,6 +14,7 @@ use crate::{
         domain::{Boundary, Dimension, Face, Faces},
         excitation::{Direction, ExcitationId, ExcitationKind, Excitations},
         field::{FieldSet, FieldSpec, Quantity, field_values},
+        geometry::{Axis, Bounds, Point},
         material::{MaterialId, MaterialKind},
         object::{ObjectId, Shape},
         output::{Component, OutputId, OutputKind, Outputs, Sampling},
@@ -86,7 +87,7 @@ pub struct ModelDomain {
     /// The z range: the objects' bounding box plus padding. `None` when it
     /// cannot be computed (no objects, or an issue in their bounds or the
     /// padding).
-    pub extent: Option<Interval<Real>>,
+    pub extent: Option<Bounds>,
 }
 
 /// A material with its properties in SI units. Varying properties carry a
@@ -281,8 +282,10 @@ impl Model {
         );
         let band = check_frequency_range(&frequency_range, &mut issues);
 
+        let dimension = domain.dimension();
         let mut model_objects: Vec<_> = objects
             .iter()
+            .filter(|(_, object)| object.enabled())
             .map(|(id, object)| ModelObject {
                 id,
                 name: object.name().to_owned(),
@@ -307,12 +310,35 @@ impl Model {
             .collect();
 
         for material in &model_materials {
-            check_fields(
-                IssueTarget::Material { id: material.id },
-                "",
-                &material.kind,
-                &mut issues,
-            );
+            let target = IssueTarget::Material { id: material.id };
+            check_fields(target, "", &material.kind, &mut issues);
+            for (path, _, value) in material.kind.fields() {
+                let ExpressionValue::Varying { variables, .. } = value else {
+                    continue;
+                };
+                let used = [
+                    (Axis::X, variables.x),
+                    (Axis::Y, variables.y),
+                    (Axis::Z, variables.z),
+                ];
+                for (axis, _) in used
+                    .into_iter()
+                    .filter(|&(axis, uses)| uses && !dimension.has(axis))
+                {
+                    issues.push(ModelIssue {
+                        target,
+                        field: Some(path.clone()),
+                        code: IssueCode::DimensionMismatch,
+                        message: format!(
+                            "{} projects do not vary along {}, so '{}' {path} cannot use {}",
+                            dimension.label(),
+                            axis.name(),
+                            material.name,
+                            axis.variable()
+                        ),
+                    });
+                }
+            }
         }
 
         let padding = field_values(domain.padding(), engine, si);
@@ -328,59 +354,103 @@ impl Model {
         }
 
         let mut all_bounded = true;
-        let mut intervals: Vec<(ObjectId, &str, Real, Real)> = Vec::new();
+        let mut boxes: Vec<(ObjectId, &str, Bounds)> = Vec::new();
         for object in &model_objects {
             let target = IssueTarget::Object { id: object.id };
-            let values = check_fields(target, "", &object.shape, &mut issues);
-            let Shape::Interval { .. } = object.shape;
-            let (Some(start), Some(end)) = (values[0], values[1]) else {
+            check_fields(target, "", &object.shape, &mut issues);
+            let Shape::Box { min, max } = &object.shape;
+            let Some(bounds) = constant_bounds(min, max) else {
                 all_bounded = false;
                 continue;
             };
-            if start >= end {
+            let empty = dimension.axes().iter().find(|&&axis| {
+                let range = bounds.along(axis).expect("every active axis");
+                range.start >= range.end
+            });
+            if let Some(axis) = empty {
+                let range = bounds.along(*axis).expect("every active axis");
                 issues.push(ModelIssue {
                     target,
                     field: None,
                     code: IssueCode::InvalidInterval,
                     message: format!(
-                        "object '{}' starts at {start} m, not below its end {end} m",
-                        object.name
+                        "object '{}' starts at {} m along {}, not below its end {} m",
+                        object.name,
+                        range.start,
+                        axis.name(),
+                        range.end
                     ),
                 });
                 all_bounded = false;
                 continue;
             }
-            intervals.push((object.id, &object.name, start, end));
+            boxes.push((object.id, &object.name, bounds));
         }
 
-        intervals.sort_by(|a, b| a.2.total_cmp(&b.2).then(a.0.cmp(&b.0)));
-        for pair in intervals.windows(2) {
-            let ((_, left, _, left_end), (right_id, right, right_start, _)) = (pair[0], pair[1]);
-            if right_start < left_end {
+        // Each object is reported once, against the nearest earlier object
+        // it overlaps, in the order of their starts along the first axis.
+        let first = dimension.axes()[0];
+        let start = |bounds: &Bounds| bounds.along(first).expect("every active axis").start;
+        boxes.sort_by(|a, b| start(&a.2).total_cmp(&start(&b.2)).then(a.0.cmp(&b.0)));
+        for (index, (id, name, bounds)) in boxes.iter().enumerate() {
+            let overlapped = boxes[..index].iter().rev().find(|(_, _, earlier)| {
+                dimension.axes().iter().all(|&axis| {
+                    let (a, b) = (
+                        bounds.along(axis).expect("every active axis"),
+                        earlier.along(axis).expect("every active axis"),
+                    );
+                    a.start < b.end && b.start < a.end
+                })
+            });
+            if let Some((_, other, _)) = overlapped {
                 issues.push(ModelIssue {
-                    target: IssueTarget::Object { id: right_id },
+                    target: IssueTarget::Object { id: *id },
                     field: None,
                     code: IssueCode::Overlap,
-                    message: format!("object '{right}' overlaps object '{left}'"),
+                    message: format!("object '{name}' overlaps object '{other}'"),
                 });
             }
         }
 
-        let bounding_box = intervals
-            .iter()
-            .map(|&(_, _, start, end)| (start, end))
-            .reduce(|(a, b), (c, d)| (a.min(c), b.max(d)));
-        if objects.iter().next().is_none() {
+        if model_objects.is_empty() {
+            let message = if objects.is_empty() {
+                "the domain is empty: add an object to give it a size"
+            } else {
+                "the domain is empty: every object is disabled"
+            };
             issues.push(ModelIssue {
                 target: IssueTarget::Domain,
                 field: None,
                 code: IssueCode::EmptyDomain,
-                message: "the domain is empty: add an object to give it a size".into(),
+                message: message.into(),
             });
         }
-        let extent = match (bounding_box, &padding_values[..]) {
-            (Some((start, end)), &[Some(pad_min), Some(pad_max)]) if all_bounded => {
-                Some(Interval::new(start - pad_min, end + pad_max))
+        let extent = match &padding_values[..] {
+            &[Some(pad_min), Some(pad_max)] if all_bounded && !boxes.is_empty() => {
+                // Padding exists on the z faces only until 2D adds x faces.
+                let padding = |axis: Axis| match axis {
+                    Axis::Z => (pad_min, pad_max),
+                    Axis::X | Axis::Y => (0.0, 0.0),
+                };
+                let mut min = Point::<Real> {
+                    x: None,
+                    y: None,
+                    z: None,
+                };
+                let mut max = min;
+                for &axis in dimension.axes() {
+                    let (low, high) = boxes
+                        .iter()
+                        .map(|(_, _, bounds)| bounds.along(axis).expect("every active axis"))
+                        .fold(
+                            (Real::INFINITY, Real::NEG_INFINITY),
+                            |(low, high), range| (low.min(range.start), high.max(range.end)),
+                        );
+                    let (before, after) = padding(axis);
+                    set(&mut min, axis, low - before);
+                    set(&mut max, axis, high + after);
+                }
+                Some(Bounds { min, max })
             }
             _ => None,
         };
@@ -688,7 +758,7 @@ fn check_value(
 fn build_outputs(
     outputs: &Outputs,
     excitations: &[ModelExcitation],
-    extent: Option<Interval<Real>>,
+    extent: Option<Bounds>,
     engine: &Engine,
     si: impl Fn(Quantity) -> Real + Copy,
     issues: &mut Vec<ModelIssue>,
@@ -710,7 +780,11 @@ fn build_outputs(
         };
 
         match &mut kind {
-            OutputKind::FieldProbe { component, .. } => {
+            OutputKind::FieldProbe {
+                component,
+                position,
+                ..
+            } => {
                 if *component == Component::Z {
                     issue(
                         Some("component"),
@@ -718,15 +792,17 @@ fn build_outputs(
                         "1D fields are transverse: their z component is always zero".into(),
                     );
                 }
-                if let (Some(position), Some(extent)) = (values[0], extent)
-                    && !(extent.start..=extent.end).contains(&position)
+                if let (Some(point), Some(extent)) = (constant_point(position), extent)
+                    && !extent.contains(&point)
                 {
                     issue(
                         Some("position"),
                         IssueCode::OutsideDomain,
                         format!(
-                            "position {position} m is outside the domain, {} to {} m",
-                            extent.start, extent.end
+                            "position {} is outside the domain, {} to {}",
+                            describe_point(&point),
+                            describe_point(&extent.min),
+                            describe_point(&extent.max)
                         ),
                     );
                 }
@@ -913,5 +989,50 @@ fn check_capabilities(
                 format!("{} outputs ('{}')", api_name(&kind), output.name),
             );
         }
+    }
+}
+
+/// A box's constant corners in metres, or `None` when a coordinate has no
+/// constant value (its field has an issue).
+fn constant_bounds(min: &Point<ExpressionValue>, max: &Point<ExpressionValue>) -> Option<Bounds> {
+    Some(Bounds {
+        min: constant_point(min)?,
+        max: constant_point(max)?,
+    })
+}
+
+fn constant_point(point: &Point<ExpressionValue>) -> Option<Point<Real>> {
+    let value = |coordinate: &Option<ExpressionValue>| match coordinate {
+        Some(value) => value.constant().map(Some),
+        None => Some(None),
+    };
+    Some(Point {
+        x: value(&point.x)?,
+        y: value(&point.y)?,
+        z: value(&point.z)?,
+    })
+}
+
+/// A point for messages: `z = 0.02 m`, or `(x, z) = (0.01, 0.02) m`.
+fn describe_point(point: &Point<Real>) -> String {
+    let given: Vec<_> = Axis::ALL
+        .into_iter()
+        .filter_map(|axis| Some((axis.name(), *point.get(axis)?)))
+        .collect();
+    match &given[..] {
+        [(name, value)] => format!("{name} = {value} m"),
+        _ => {
+            let names: Vec<_> = given.iter().map(|(name, _)| *name).collect();
+            let values: Vec<_> = given.iter().map(|(_, value)| value.to_string()).collect();
+            format!("({}) = ({}) m", names.join(", "), values.join(", "))
+        }
+    }
+}
+
+fn set(point: &mut Point<Real>, axis: Axis, value: Real) {
+    match axis {
+        Axis::X => point.x = Some(value),
+        Axis::Y => point.y = Some(value),
+        Axis::Z => point.z = Some(value),
     }
 }

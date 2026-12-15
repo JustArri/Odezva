@@ -8,6 +8,7 @@ use super::{
 use crate::data::{
     domain::{Dimension, Face},
     excitation::{ExcitationInput, ExcitationKind},
+    geometry::Point,
     material::MaterialId,
     model::IssueCode,
     object::{ObjectInput, Shape},
@@ -56,7 +57,7 @@ fn project() -> Project {
             OutputKind::FieldProbe {
                 field: ProbeField::E,
                 component: Component::X,
-                position: "2".into(),
+                position: Point::z("2".into()),
             },
         ),
         (
