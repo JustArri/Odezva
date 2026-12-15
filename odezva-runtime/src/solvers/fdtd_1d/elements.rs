@@ -21,10 +21,14 @@
 //! change over the step, its current and the series resistance by the
 //! trapezoidal rule.
 
-use super::{diode::Diode, grid::Grid, medium::Property};
+use super::{
+    diode::{Biased, Diode},
+    grid::Grid,
+    medium::Property,
+};
 use crate::{
     data::{
-        element::{Circuit, DIODE_PARAMETERS, ElementId, Topology},
+        element::{Circuit, DIODE_PARAMETERS, DiodeBias, ElementId, Topology},
         excitation::{ExcitationId, ExcitationKind},
         field::{ExprField, Quantity},
         model::Model,
@@ -74,6 +78,7 @@ struct DiodeSheet {
     /// m.
     pitch: f64,
     parameters: Vec<Option<Property>>,
+    bias: Option<DiodeBias<f64>>,
 }
 
 impl Lumped {
@@ -232,10 +237,20 @@ impl Elements {
                             property(value.as_ref(), field.as_ref(), spec.quantity)
                         })
                         .collect::<Result<_, _>>()?;
+                    let bias = match &diode.bias {
+                        None => None,
+                        Some(DiodeBias::Current(value)) => {
+                            Some(DiodeBias::Current(constant(value, "bias current")?))
+                        }
+                        Some(DiodeBias::Voltage(value)) => {
+                            Some(DiodeBias::Voltage(constant(value, "bias voltage")?))
+                        }
+                    };
                     Kind::Diode(Box::new(DiodeSheet {
                         angle: constant(&diode.angle, "angle")?,
                         pitch: constant(&diode.pitch, "pitch")?,
                         parameters,
+                        bias,
                     }))
                 }
                 _ => {
@@ -409,10 +424,30 @@ impl Elements {
             elements: self,
             runtime,
             signs,
+            operating: vec![0.0; self.list.len()],
             values: Vec::new(),
             states: vec![State::default(); self.list.len()],
         };
         run.values = run.evaluate(0.0)?;
+        for (index, element) in self.list.iter().enumerate() {
+            let (Kind::Diode(sheet), Values::Diode(diode)) = (&element.kind, &run.values[index])
+            else {
+                continue;
+            };
+            let Some(bias) = sheet.bias else {
+                continue;
+            };
+            if sheet.parameters.iter().flatten().any(Property::is_varying) {
+                return Err(format!(
+                    "{} has a bias and parameters that vary in time; a biased diode's \
+                     parameters must be constant, so its operating point holds still",
+                    element.what()
+                ));
+            }
+            run.operating[index] = diode
+                .operating_point(bias)
+                .map_err(|error| format!("{}: {error}", element.what()))?;
+        }
         Ok(run)
     }
 }
@@ -449,6 +484,9 @@ pub(super) struct Run<'a> {
     /// Per sheet: a diode's V over E·p, ±1 along the run's polarization, 0
     /// across it; 1 for the rest.
     signs: Vec<f64>,
+    /// Per sheet: a diode's junction voltage at its bias, which the run's
+    /// junction voltages count from; 0 for the rest.
+    operating: Vec<f64>,
     /// At the last whole step.
     values: Vec<Values>,
     states: Vec<State>,
@@ -643,9 +681,10 @@ impl Run<'_> {
                         (free, 0.0)
                     } else {
                         let p = sheet.pitch;
+                        let at = self.operating[index];
                         let step = diode_step(
-                            old,
-                            new,
+                            Biased { diode: old, at },
+                            Biased { diode: new, at },
                             state.junction,
                             sign * p * (e0 + free) / 2.0,
                             cb,
@@ -700,7 +739,11 @@ impl Run<'_> {
                 (l * state.current * state.current + s * state.charge * state.charge) / 2.0
             }
             (Kind::Diode(sheet), Values::Diode(diode)) => {
-                diode.energy(state.junction) / (sheet.pitch * sheet.pitch)
+                let biased = Biased {
+                    diode,
+                    at: self.operating[index],
+                };
+                biased.energy(state.junction) / (sheet.pitch * sheet.pitch)
             }
             _ => unreachable!("a sheet's values match its kind"),
         }
@@ -764,8 +807,8 @@ struct DiodeStep {
 /// whose g is strictly decreasing: a bracket around its root always exists,
 /// and Newton steps that leave it are replaced by bisection.
 fn diode_step(
-    old: &Diode,
-    new: &Diode,
+    old: Biased,
+    new: Biased,
     junction: f64,
     applied: f64,
     cb: f64,
@@ -773,7 +816,7 @@ fn diode_step(
 ) -> Result<DiodeStep, String> {
     let (id0, _) = old.current(junction);
     let (q0, _) = old.charge(junction);
-    let rs = (old.series_resistance + new.series_resistance) / 2.0;
+    let rs = (old.series_resistance() + new.series_resistance()) / 2.0;
     let k = cb / 2.0 + rs;
     let current = |v: f64| {
         let (id, gd) = new.current(v);

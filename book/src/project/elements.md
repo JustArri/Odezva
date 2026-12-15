@@ -92,6 +92,26 @@ parameters SPICE's, by name:
   physical current.
 - Solvers need the `diodes` capability too.
 
+### Bias
+
+`bias` sets the diode's operating point, as an ideal bias tee would hold
+it; without it the diode is at rest.
+
+```json
+"circuit": { "type": "diode", "angle": "0", "pitch": "1",
+             "saturation_current": "5e-9", "bias": { "current": "2e-5" } }
+```
+
+- `{ "current": … }`: the DC current through the diode, A.
+- `{ "voltage": … }`: the DC voltage across it, series resistance
+  included, V.
+- Both are forward positive and constant. A biased diode's parameters
+  must be constant too, or the run fails.
+- Runs solve the signal around the operating point: S-parameters are the
+  diode's small-signal ones there for weak signals, and the bias itself
+  carries no energy into the books.
+- A current below −IS needs breakdown; without it the run fails.
+
 ### In 1D
 
 A diode sheet is a **square array of diodes** of period `pitch` across the

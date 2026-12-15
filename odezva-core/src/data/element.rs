@@ -100,6 +100,22 @@ pub struct Diode<F> {
     /// IBV, A, the current at −BV; 10⁻³ by default.
     #[serde(default = "none", skip_serializing_if = "Option::is_none")]
     pub breakdown_current: Option<F>,
+    /// The operating point, as an ideal bias tee holds it; at rest when
+    /// absent.
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub bias: Option<DiodeBias<F>>,
+}
+
+/// A diode's operating point: the DC current through it, or the DC voltage
+/// across it, series resistance included. Constant.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum DiodeBias<F> {
+    /// A, forward positive.
+    Current(F),
+    /// V, forward positive.
+    Voltage(F),
 }
 
 /// `None`, without the `Default` bound `#[serde(default)]` puts on `F`.
@@ -185,6 +201,9 @@ pub static BREAKDOWN_CURRENT: FieldSpec = FieldSpec::varying(
 )
 .positive();
 
+pub static BIAS_CURRENT: FieldSpec = FieldSpec::constant("current", Quantity::Current);
+pub static BIAS_VOLTAGE: FieldSpec = FieldSpec::constant("voltage", Quantity::Voltage);
+
 /// A diode's optional parameters, in SPICE's order: IS, N, RS, CJO, VJ, M,
 /// FC, TT, BV, IBV.
 pub static DIODE_PARAMETERS: [&FieldSpec; 10] = [
@@ -257,6 +276,10 @@ impl<F> FieldSet<F> for Circuit<F> {
                         .into_iter()
                         .filter_map(|(spec, value)| named(spec, value)),
                 );
+                fields.extend(diode.bias.as_ref().map(|bias| match bias {
+                    DiodeBias::Current(value) => ("bias.current".to_owned(), &BIAS_CURRENT, value),
+                    DiodeBias::Voltage(value) => ("bias.voltage".to_owned(), &BIAS_VOLTAGE, value),
+                }));
                 fields
             }
         }
@@ -303,6 +326,10 @@ impl<F> FieldSet<F> for Circuit<F> {
                     transit_time: optional(&TRANSIT_TIME, diode.transit_time),
                     breakdown_voltage: optional(&BREAKDOWN_VOLTAGE, diode.breakdown_voltage),
                     breakdown_current: optional(&BREAKDOWN_CURRENT, diode.breakdown_current),
+                    bias: diode.bias.map(|bias| match bias {
+                        DiodeBias::Current(value) => DiodeBias::Current(f(&BIAS_CURRENT, value)),
+                        DiodeBias::Voltage(value) => DiodeBias::Voltage(f(&BIAS_VOLTAGE, value)),
+                    }),
                 }))
             }
         }

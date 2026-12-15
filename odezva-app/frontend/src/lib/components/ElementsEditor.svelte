@@ -3,6 +3,8 @@
     import { errorMessage } from '$lib/api/fetch';
     import type {
         CircuitString,
+        DiodeBiasString,
+        DiodeExprInfo,
         DiodeString,
         ElementInfo,
         ElementPatch,
@@ -80,7 +82,7 @@
         return circuit;
     }
 
-    type DiodeParameter = Exclude<keyof DiodeString, 'angle' | 'pitch'>;
+    type DiodeParameter = Exclude<keyof DiodeString, 'angle' | 'pitch' | 'bias'>;
 
     /** A diode's optional parameters: label, SPICE name, unit, SPICE's default and a value to start from. */
     const diodeParameters = $derived<[DiodeParameter, string, string, string, string, string][]>([
@@ -103,10 +105,24 @@
         ['breakdown_current', 'Breakdown current', 'IBV', 'A', '1e-3 A', '1e-3']
     ]);
 
+    type BiasKind = 'none' | 'current' | 'voltage';
+
+    const biasKindOf = (bias: DiodeExprInfo['bias']): BiasKind =>
+        !bias ? 'none' : 'current' in bias ? 'current' : 'voltage';
+
+    /** The bias as another kind, starting from a typical operating point. */
+    function biasAs(kind: BiasKind): DiodeBiasString | undefined {
+        if (kind === 'current') return { current: '1e-5' };
+        if (kind === 'voltage') return { voltage: '-1' };
+        return undefined;
+    }
+
     /** The diode with fields changed, `undefined` removing an optional one. */
     function diodeWith(
         target: ElementInfo,
-        changes: Partial<Record<keyof DiodeString, string | undefined>>
+        changes: Partial<Record<DiodeParameter | 'angle' | 'pitch', string | undefined>> & {
+            bias?: DiodeBiasString | undefined;
+        }
     ): CircuitString {
         const circuit: Record<string, unknown> = {
             ...(toSource(target.circuit) as Record<string, unknown>),
@@ -154,7 +170,12 @@
         const z = `z = ${target.position.z?.expression ?? '?'} ${units.length}`;
         if (target.circuit.type === 'diode') {
             const circuit = target.circuit;
-            return `Diode at ${circuit.angle.expression}°, pitch ${circuit.pitch.expression} ${units.length} · ${z}`;
+            const bias = circuit.bias
+                ? 'current' in circuit.bias
+                    ? `, bias ${circuit.bias.current.expression} A`
+                    : `, bias ${circuit.bias.voltage.expression} V`
+                : '';
+            return `Diode at ${circuit.angle.expression}°, pitch ${circuit.pitch.expression} ${units.length}${bias} · ${z}`;
         }
         const circuit = target.circuit;
         const unitOf: Record<Part, string> = {
@@ -238,6 +259,7 @@
                 </section>
                 {#if target.circuit.type === 'diode'}
                     {@const circuit = target.circuit}
+                    {@const bias = circuit.bias}
                     <section class="grid gap-2">
                         <h3 class="font-semibold">Diode</h3>
                         <div class="grid grid-cols-2 gap-3">
@@ -281,6 +303,56 @@
                             The SPICE level-1 junction diode at 27 °C; a parameter without a value
                             takes SPICE's default. Parameters may vary in time with $t; M and FC
                             stay at least 0 and below 1.
+                        </p>
+                    </section>
+                    <section class="grid gap-2">
+                        <h3 class="font-semibold">Bias</h3>
+                        <div class="grid grid-cols-2 gap-3">
+                            <label class="flex flex-col gap-1">
+                                <span class="label">Operating point</span>
+                                <select
+                                    class="control"
+                                    value={biasKindOf(bias)}
+                                    onchange={(event) =>
+                                        attempt(() =>
+                                            patch(target.id, {
+                                                circuit: diodeWith(target, {
+                                                    bias: biasAs(
+                                                        event.currentTarget.value as BiasKind
+                                                    )
+                                                })
+                                            })
+                                        )}>
+                                    <option value="none">At rest</option>
+                                    <option value="current">Current</option>
+                                    <option value="voltage">Voltage</option>
+                                </select>
+                            </label>
+                            {#if bias && 'current' in bias}
+                                <ExprInput
+                                    label="Current"
+                                    unit="A"
+                                    info={bias.current}
+                                    commit={(current) =>
+                                        patch(target.id, {
+                                            circuit: diodeWith(target, { bias: { current } })
+                                        })} />
+                            {:else if bias && 'voltage' in bias}
+                                <ExprInput
+                                    label="Voltage"
+                                    unit="V"
+                                    info={bias.voltage}
+                                    commit={(voltage) =>
+                                        patch(target.id, {
+                                            circuit: diodeWith(target, { bias: { voltage } })
+                                        })} />
+                            {/if}
+                        </div>
+                        <p class="text-muted text-xs">
+                            The DC current through each diode, or the voltage across it with RS,
+                            both forward positive, as an ideal bias tee holds them. Runs solve the
+                            waves around that operating point, so S-parameters are small-signal
+                            there. Constant; the diode's parameters must then be constant too.
                         </p>
                     </section>
                 {:else}

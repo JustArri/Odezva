@@ -5,7 +5,7 @@ use crate::{
     data::{
         capability::Capabilities,
         domain::{Boundary, DomainPatch, Face, Faces},
-        element::{Circuit, Diode, ElementInput, Topology},
+        element::{Circuit, Diode, DiodeBias, ElementInput, Topology},
         excitation::{ExcitationInput, ExcitationKind, ExcitationPatch},
         geometry::{Point, Region},
         material::{MaterialId, MaterialInput, MaterialKind, NormalMaterial},
@@ -2696,7 +2696,8 @@ fn a_run_between_two_waveguide_ports_radiates_nothing() {
 }
 
 /// A diode sheet along `angle` degrees with a pitch of `pitch` mm and the
-/// given SPICE parameters, in A, Ω, pF, V and ns.
+/// given SPICE parameters, in A, Ω, pF, V and ns; `IBIAS` or `VBIAS` bias
+/// it.
 fn diode(angle: &str, pitch: &str, parameters: &[(&str, &str)]) -> Circuit<String> {
     let value = |name: &str| {
         parameters
@@ -2717,6 +2718,9 @@ fn diode(angle: &str, pitch: &str, parameters: &[(&str, &str)]) -> Circuit<Strin
         transit_time: value("TT"),
         breakdown_voltage: value("BV"),
         breakdown_current: value("IBV"),
+        bias: value("IBIAS")
+            .map(DiodeBias::Current)
+            .or_else(|| value("VBIAS").map(DiodeBias::Voltage)),
     }))
 }
 
@@ -2929,4 +2933,131 @@ fn a_diode_across_the_field_is_not_there_and_one_at_an_angle_is_refused() {
     )
     .unwrap_err();
     assert!(format!("{error:?}").contains("30.0°"), "{error:?}");
+}
+
+#[test]
+fn a_biased_diode_is_its_small_signal_circuit_at_the_bias_point() {
+    // Between two waveguide ports, a diode sheet biased to a current or a
+    // voltage is its small-signal admittance per square at that operating
+    // point: RS in series with g ∥ C there. A 10 µm pitch keeps the ports'
+    // waves small enough that the diode's mixing products stay below the
+    // tolerance at the band's edges.
+    let eta_0 = super::medium::MU_0 * C_0;
+    let model = super::diode::Diode {
+        saturation_current: 1e-9,
+        series_resistance: 20.0,
+        junction_capacitance: 0.04e-12,
+        transit_time: 2e-12,
+        breakdown_voltage: Some(5.0),
+        ..super::diode::Diode::default()
+    };
+    let biases = [
+        ("VBIAS", "-3", DiodeBias::Voltage(-3.0)),
+        ("IBIAS", "2e-5", DiodeBias::Current(2e-5)),
+        ("IBIAS", "2e-4", DiodeBias::Current(2e-4)),
+        ("IBIAS", "-1e-6", DiodeBias::Current(-1e-6)),
+    ];
+    for (key, text, bias) in biases {
+        let mut project = project("100");
+        port(&mut project, "p1", Face::ZMin, None);
+        port(&mut project, "p2", Face::ZMax, None);
+        element(
+            &mut project,
+            "varactor",
+            "50",
+            diode(
+                "0",
+                "0.01",
+                &[
+                    ("IS", "1e-9"),
+                    ("RS", "20"),
+                    ("CJO", "0.04"),
+                    ("TT", "0.002"),
+                    ("BV", "5"),
+                    (key, text),
+                ],
+            ),
+        );
+        s_parameters(&mut project);
+        let results = run(&mut project);
+        let at = model.operating_point(bias).unwrap();
+        let (_, g) = model.current(at);
+        let (_, c) = model.charge(at);
+        let (frequencies, matrices) = s_matrix(&results);
+        let mut worst: f64 = 0.0;
+        for (&f, s) in frequencies.iter().zip(&matrices) {
+            let w = 2.0 * PI * f;
+            let one = Complex::new(1.0, 0.0);
+            let y = one / (Complex::new(20.0, 0.0) + one / Complex::new(g, w * c)) * eta_0;
+            let two = Complex::new(2.0, 0.0);
+            let p = Complex::cis(-2.0 * PI * f * 0.05 / C_0);
+            let s11 = Complex::ZERO - y / (two + y) * p * p;
+            let s21 = two / (two + y) * p * p;
+            worst = worst.max((s[0][0] - s11).abs()).max((s[1][0] - s21).abs());
+        }
+        assert!(worst < 0.01, "{bias:?}, junction at {at} V: off by {worst}");
+    }
+}
+
+#[test]
+fn a_biased_diode_closes_its_books_and_needs_constant_parameters() {
+    let mut project = project("100");
+    element(
+        &mut project,
+        "detector",
+        "50",
+        diode(
+            "0",
+            "1",
+            &[
+                ("IS", "1e-9"),
+                ("CJO", "0.05"),
+                ("RS", "10"),
+                ("IBIAS", "5e-5"),
+            ],
+        ),
+    );
+    project
+        .create_excitation(ExcitationInput {
+            name: "wave".into(),
+            signal: None,
+            kind: wave_kind(Direction::PlusZ, Polarization::X, "2000"),
+        })
+        .unwrap();
+    energy_balance(&mut project);
+    let results = run(&mut project);
+    let OutputData::EnergyBalance(balance) = &results.outputs[0].data else {
+        panic!("an energy balance expected");
+    };
+    let totals = balance.totals.as_ref().unwrap();
+    assert!(totals.absorbed > 0.0, "{totals:?}");
+    assert!(
+        totals.modulation.abs() < 1e-3 * totals.injected,
+        "{totals:?}"
+    );
+    assert!(totals.residual.abs() < 1e-3 * totals.injected, "{totals:?}");
+
+    // A time-varying parameter would move the operating point.
+    let mut project = project_with_switching_diode();
+    let error = run_with(&mut project, StopCriterion::Duration { time: "1".into() }).unwrap_err();
+    assert!(
+        format!("{error:?}").contains("a biased diode's parameters must be constant"),
+        "{error:?}"
+    );
+}
+
+fn project_with_switching_diode() -> Project {
+    let mut project = project("100");
+    element(
+        &mut project,
+        "switching",
+        "50",
+        diode(
+            "0",
+            "1",
+            &[("IS", "1e-9 * (1 + 0.5 * sin($t))"), ("VBIAS", "0.3")],
+        ),
+    );
+    plane_wave(&mut project, Direction::PlusZ, Polarization::X);
+    project
 }

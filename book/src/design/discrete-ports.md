@@ -104,4 +104,5 @@ instant, the totals use ∫a² dt and ∫b² dt as for waveguide ports.
 
 - Voltage and current sources without S-parameters (an ideal source, R → 0
   or ∞).
-- A DC offset in signals, to bias [diodes](roadmap.md).
+- Diodes are biased on the element instead of by a DC offset here: see
+  [Diodes](diodes.md#bias).

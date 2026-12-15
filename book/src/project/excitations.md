@@ -147,7 +147,7 @@ one S-matrix, each referred to its own impedance.
 
 ## Later
 
-Voltage and current sources without S-parameters, a DC offset for biasing,
-and imported fields. In 2D and 3D, plane waves at any angle, waveguide ports
+Voltage and current sources without S-parameters, and imported fields.
+Diodes take their bias themselves ([Diodes](elements.md#bias)). In 2D and 3D, plane waves at any angle, waveguide ports
 on a region of a face (`region`), modes found by a mode solver, and discrete
 ports on an edge between two points.

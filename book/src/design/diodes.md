@@ -15,7 +15,8 @@ circuit
 └── diode { angle, pitch, saturation_current?, emission_coefficient?,
             series_resistance?, junction_capacitance?, junction_potential?,
             grading_coefficient?, depletion_coefficient?, transit_time?,
-            breakdown_voltage?, breakdown_current? }
+            breakdown_voltage?, breakdown_current?,
+            bias?: { current } | { voltage } }
 ```
 
 - The parameters are SPICE level-1's (IS, N, RS, CJO, VJ, M, FC, TT, BV,
@@ -78,6 +79,55 @@ The books, per step and per square: delivered Δt·Ē·J̄; dissipated
 Δt·(V̄j·Īd + R̄s·Ī²)/p²; stored U(Vj)/p². What is left is the modulation
 of time-varying parameters, plus a residue of the scheme's order.
 
+## Bias
+
+Status: implemented in the 1D FDTD (2026-12-15).
+
+A diode can sit at an operating point other than rest, as detectors
+(a forward current) and varactors (a reverse voltage) do:
+
+- `bias: { "current": "2e-5" }`: the DC current through the diode, A;
+- `bias: { "voltage": "-3" }`: the DC voltage across it, RS included, V.
+
+Both are forward positive and constant. The bias acts as an ideal bias
+tee: it holds the operating point, and the bias network stays out of the
+field model.
+
+### Why on the diode
+
+Field solvers have no bias setting of their own. Circuit simulators find
+the DC operating point first, then solve the signal around it; EM tools
+that hand diodes to a circuit simulator inherit that. Time-domain tools
+that keep the diode in the field (CST's lumped elements, XFdtd) bias it
+with ideal DC sources excited together with the RF port. That run holds
+the total field: its S-parameters mix the bias transient into the
+response, and CST filters out the DC by default to keep them usable.
+
+A bias on the diode takes the circuit simulators' route, locally. It needs
+no DC run before the signal, works with open faces (in 1D a DC field
+would leak out of them), lets each diode have its own operating point,
+and keeps S-parameters, spectra, energy decay and the books those of the
+signal alone. A discrete port with a DC offset was tried first and
+dropped for these reasons. Ideal sources and simultaneous excitation stay
+on the roadmap for modeling a bias network in the field.
+
+### How runs use it
+
+- The operating point V₀ is the junction voltage at which the bias holds:
+  Id(V₀) = I for a current, V₀ + RS·Id(V₀) = V for a voltage. Both grow
+  with V₀, so bisection over a widened bracket finds it. A current below
+  −IS has no V₀ without breakdown, and the run fails and says so.
+- The run's fields are the deviations from the operating point. Each step
+  uses the diode shifted to V₀: Id(V₀ + v) − Id(V₀), q(V₀ + v) − q(V₀),
+  and a stored energy U(V₀ + v) − U(V₀) − V₀·Δq, so nothing flows, and
+  nothing is stored, at rest.
+- The parameters of a biased diode must be constant, since the operating
+  point would move with them.
+- The DC that a strong signal rectifies settles through the structure.
+  That is right for a current bias, where it is the detector's video
+  voltage. A voltage bias would clamp it; an ideal choke in the run would
+  model that, if someone needs it.
+
 ## Checks
 
 - At rest, with a tiny pitch: S-parameters of RS in series with
@@ -87,12 +137,20 @@ of time-varying parameters, plus a residue of the scheme's order.
   integrated apart with RK4.
 - The energy totals close with no modulation from a constant diode.
 - A diode across the polarization is not there; at 30° the run fails.
+- Biased to −3 V, 20 µA, 200 µA and −1 µA (in breakdown), between two
+  ports: S-parameters of the small-signal circuit at the operating point
+  within 0.005.
+- A biased diode's books close with no modulation; one with a varying
+  parameter fails the run.
+- The operating point holds its current or voltage.
 - The model's current, charge and energy are consistent derivatives.
 
 ## Later
 
-- A DC offset in signals, to bias diodes from a discrete port.
+- An ideal choke for voltage biases, if rectified DC must be clamped.
 - Absolute spectra of port waves, since S-parameters of a nonlinear run
   depend on the drive.
-- Temperature; SPICE level-3 parameters (IKF, …) if users ask.
+- Temperature, a shunt conductance and a capacitance across the whole
+  diode, which together reproduce CST's diode (R, C, Gs, I0, T); SPICE
+  level-3 parameters (IKF, …) if users ask.
 - The same model as a device of the circuit solver.
