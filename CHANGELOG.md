@@ -62,7 +62,6 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
  - API test crate
 
 ### Fixed
- - 
  - Jobs no longer show as outdated after their project is saved and reopened unchanged.
  - Field series playback no longer shifts the layout as the time label changes
  - Time monitors with a region are checked for ending before they start
