@@ -1,6 +1,7 @@
 use crate::api::projects::ProjectSummary;
 use odezva_core::data::{
     domain::DomainInfo,
+    element::{ElementId, ElementInfo},
     excitation::{ExcitationId, ExcitationInfo},
     field::ExprInfo,
     material::{MaterialId, MaterialInfo},
@@ -79,6 +80,12 @@ pub enum ProjectChangeKind {
     Geometry {
         updated: Vec<ObjectInfo>,
         deleted: Vec<ObjectId>,
+    },
+    /// Lumped elements created or changed, with their full new state, and
+    /// deleted.
+    Elements {
+        updated: Vec<ElementInfo>,
+        deleted: Vec<ElementId>,
     },
     /// Signals created or changed, with their full new state, and deleted.
     Signals {

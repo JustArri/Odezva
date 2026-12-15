@@ -101,6 +101,18 @@ pub struct Units {
     pub length: LengthUnit,
     pub frequency: FrequencyUnit,
     pub time: TimeUnit,
+    #[serde(default = "default_inductance")]
+    pub inductance: InductanceUnit,
+    #[serde(default = "default_capacitance")]
+    pub capacitance: CapacitanceUnit,
+}
+
+fn default_inductance() -> InductanceUnit {
+    InductanceUnit::Nanohenry
+}
+
+fn default_capacitance() -> CapacitanceUnit {
+    CapacitanceUnit::Picofarad
 }
 
 impl Default for Units {
@@ -109,16 +121,20 @@ impl Default for Units {
             length: LengthUnit::Millimeter,
             frequency: FrequencyUnit::Gigahertz,
             time: TimeUnit::Nanosecond,
+            inductance: default_inductance(),
+            capacitance: default_capacitance(),
         }
     }
 }
 
 impl Units {
-    /// SI units: meter, hertz, second.
+    /// SI units: meter, hertz, second, henry, farad.
     pub const SI: Self = Self {
         length: LengthUnit::Meter,
         frequency: FrequencyUnit::Hertz,
         time: TimeUnit::Second,
+        inductance: InductanceUnit::Henry,
+        capacitance: CapacitanceUnit::Farad,
     };
 
     /// The factor that converts a value of `quantity` in these units to SI.
@@ -127,6 +143,8 @@ impl Units {
             Quantity::Length => self.length.si_factor(),
             Quantity::Frequency => self.frequency.si_factor(),
             Quantity::Time => self.time.si_factor(),
+            Quantity::Inductance => self.inductance.si_factor(),
+            Quantity::Capacitance => self.capacitance.si_factor(),
             Quantity::Dimensionless
             | Quantity::Conductivity
             | Quantity::MagneticConductivity
@@ -201,6 +219,29 @@ unit_enum!(
     }
 );
 
+unit_enum!(
+    /// Inductance unit. Serialized by its ASCII symbol (`uH` for µH).
+    InductanceUnit {
+        Henry = ("H", "H", 1.0),
+        Millihenry = ("mH", "mH", 1e-3),
+        Microhenry = ("uH", "µH", 1e-6),
+        Nanohenry = ("nH", "nH", 1e-9),
+        Picohenry = ("pH", "pH", 1e-12),
+    }
+);
+
+unit_enum!(
+    /// Capacitance unit. Serialized by its ASCII symbol (`uF` for µF).
+    CapacitanceUnit {
+        Farad = ("F", "F", 1.0),
+        Millifarad = ("mF", "mF", 1e-3),
+        Microfarad = ("uF", "µF", 1e-6),
+        Nanofarad = ("nF", "nF", 1e-9),
+        Picofarad = ("pF", "pF", 1e-12),
+        Femtofarad = ("fF", "fF", 1e-15),
+    }
+);
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -221,12 +262,22 @@ mod tests {
         let json = serde_json::to_value(Units::default()).unwrap();
         assert_eq!(
             json,
-            serde_json::json!({ "length": "mm", "frequency": "GHz", "time": "ns" })
+            serde_json::json!({
+                "length": "mm",
+                "frequency": "GHz",
+                "time": "ns",
+                "inductance": "nH",
+                "capacitance": "pF"
+            })
         );
         let units: Units = serde_json::from_value(
             serde_json::json!({ "length": "um", "frequency": "THz", "time": "fs" }),
         )
         .unwrap();
         assert_eq!(units.length, LengthUnit::Micrometer);
+        // Files from before elements load with the default units.
+        assert_eq!(units.inductance, InductanceUnit::Nanohenry);
+        assert_eq!(units.capacitance, CapacitanceUnit::Picofarad);
+        assert_eq!(units.si_factor(Quantity::Capacitance), 1e-12);
     }
 }

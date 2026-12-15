@@ -9,6 +9,7 @@ use odezva_core::{
     api_error::{ErrorBody, ErrorCode},
     data::{
         domain::{Dimension, DomainInfo},
+        element::ElementInfo,
         excitation::ExcitationInfo,
         field::ExprInfo,
         material::MaterialInfo,
@@ -91,6 +92,7 @@ pub struct ProjectDetails {
     pub materials: Vec<MaterialInfo>,
     pub domain: DomainInfo,
     pub geometry: Vec<ObjectInfo>,
+    pub elements: Vec<ElementInfo>,
     pub signals: Vec<SignalInfo>,
     pub excitations: Vec<ExcitationInfo>,
     pub outputs: Vec<OutputInfo>,
@@ -194,6 +196,7 @@ async fn project(
         materials: project.materials(),
         domain: project.domain(),
         geometry: project.geometry(),
+        elements: project.elements(),
         signals: project.signals(),
         excitations: project.excitations(),
         outputs: project.outputs(),

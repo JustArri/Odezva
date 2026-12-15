@@ -9,8 +9,9 @@
 │ Project      │ Slab   ↶ ↷   Edits not in the model  [Update model]    │
 │ Materials    ├───────────────────────────────────────────────────────┤
 │ Domain       │  geometry view: the z axis with objects, padding,      │
-│ Geometry     │  boundaries, ports, plane waves and probes             │
-│ Signals      ├───────────────────────────────────────────────────────┤
+│ Geometry     │  boundaries, elements, ports, plane waves and probes   │
+│ Elements     ├───────────────────────────────────────────────────────┤
+│ Signals      │                                                        │
 │ Excitations  │  editor of the selected section: a list of entities    │
 │ Outputs      │  and a form for the selected one                       │
 │ Setups       │                                                        │

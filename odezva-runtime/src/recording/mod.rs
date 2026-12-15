@@ -22,6 +22,7 @@ use crate::{
     data::{
         capability::DiagnosticSpec,
         domain::{Dimension, Face},
+        element::ElementId,
         excitation::{ExcitationId, Terminal},
         geometry::{Point, Region},
         material::MaterialId,
@@ -35,7 +36,7 @@ use crate::{
         solver::SolverInput,
     },
 };
-use balance::{FrequencyBalance, TimeBalance};
+use balance::{Books, FrequencyBalance, TimeBalance};
 use outputs::{FrequencyOutput, TimeOutput};
 use std::collections::HashMap;
 pub use waves::{EXCITATION, PORT_SIGNALS};
@@ -71,7 +72,10 @@ pub struct Exit {
 
 /// A scalar where a material takes energy from the field: one component of
 /// E at a point (electric) or of H (magnetic), standing for `volume` of the
-/// domain (m in 1D, m² in 2D, m³ in 3D).
+/// domain (m in 1D, m² in 2D, m³ in 3D). For a lumped element, `element`
+/// names it, `shares` is empty, and the field and current are its voltage
+/// and current (a sheet's E and surface current in 1D), possibly both
+/// delayed alike.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Lossy {
     pub magnetic: bool,
@@ -82,6 +86,8 @@ pub struct Lossy {
     pub conduction: bool,
     /// Whether it has a dispersive polarization.
     pub dispersive: bool,
+    /// The lumped element it is, if one.
+    pub element: Option<ElementId>,
 }
 
 /// What a solver's mesh offers the recording. Asked once per job, after
@@ -493,14 +499,26 @@ impl TimeRun<'_> {
     /// The run's results; `stored` is the energy still in the domain and
     /// `modulation` what time-varying materials gave the field over the
     /// run, both in the energy unit of the dimension.
-    pub fn finish(self, stored: f64, modulation: f64) -> Run {
+    /// `stored` is the energy the domain and its elements still hold,
+    /// `modulation` what time-varying materials and elements gave, and
+    /// `dissipated` what elements' resistances took, over the whole run.
+    pub fn finish(self, stored: f64, modulation: f64, dissipated: f64) -> Run {
         let plan = self.plan;
         let signal = self.waves.signal();
         let dimension = plan.input.model.domain.dimension;
         let mut outputs = Vec::new();
-        let mut balance = self
-            .balance
-            .map(|balance| balance.finish(plan, &self.waves, units(dimension), stored, modulation));
+        let mut balance = self.balance.map(|balance| {
+            balance.finish(
+                plan,
+                &self.waves,
+                units(dimension),
+                Books {
+                    stored,
+                    modulation,
+                    dissipated,
+                },
+            )
+        });
         for (output, recorded) in plan.input.model.outputs.iter().zip(self.outputs) {
             let data = match recorded {
                 TimeOutput::Balance => balance.take(),

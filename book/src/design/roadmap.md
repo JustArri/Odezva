@@ -1,0 +1,102 @@
+# Roadmap
+
+What is still to build, in the order we mean to build it. Each feature
+gets its own design page before it is built, as the loss tangent and the
+conversion results did. This page lists what is left; the other pages say
+how what exists works.
+
+Status: written 2026-12-15. Update it as features land or plans change.
+
+## 1. Circuit elements and ports
+
+The next features: they make 1D useful for circuits and antennas, and they
+are the base for the same features in 2D and 3D.
+
+1. **Lumped elements.** An R, L and C, in series or in parallel, at one
+   place. In 1D a lumped element is a sheet across the domain at one z,
+   its impedance per square; in 2D and 3D it sits on an edge between two
+   points. The values are expressions and may vary in time, giving
+   switches (R(t)) and varactors (C(t)), the parts of parametric
+   circuits. Design: [Lumped elements](lumped-elements.md). Done in 1D
+   (2026-12-15); left for 2D and 3D.
+2. **Discrete ports.** A lumped element with a source: a current sheet in
+   1D, a gap source in 3D, with an internal impedance (50 Ω by default)
+   that S-parameters are referred to. In 1D it sits inside the domain and
+   launches waves both ways.
+3. **Efficiencies.** Radiation efficiency (radiated / accepted) and total
+   efficiency (radiated / incident) per frequency, from the energy balance.
+   They mean something once a discrete port radiates through open faces.
+   In a time-varying run, the modulation counts in the accepted power.
+4. **Reference planes for waveguide ports.** The face ports are waveguide
+   ports with TEM modes, all 1D has. A distance to the reference plane
+   de-embeds a length of line from the S-parameters.
+
+## 2. Network results
+
+What an RF user expects first; cheap once the ports exist.
+
+- **Port signals as an output**: the incident and outgoing waves of each
+  port and mode over time. Today they are a diagnostic.
+- **Z and Y matrices**, from S and the reference impedances.
+- **Renormalizing S** to other reference impedances after the run.
+- **Touchstone export** (`.sNp`) of S-matrices.
+- **TDR**: impedance along a line from the reflected step response.
+- **Q factor and resonance frequency**, from the energy decay or a fit.
+- **Plots of dispersive fits**: each loss tangent's Debye fit against the
+  requested ε_r and tan δ.
+- **Extrapolating short runs** with an autoregressive filter, for slowly
+  decaying signals.
+
+Done: the S-matrix, group delay, VSWR, impedance and the Smith chart as
+views of complex results.
+
+## 3. Time-varying results
+
+Left from the [conversion results](conversion.md):
+
+- **Tone sweeps** over several runs, for signals as wide as f_m or wider,
+  where the orders overlap (`sidebands_overlap`).
+- **Renormalizing conversion matrices** to the reference impedances; they
+  are referred to each port's own wave impedance today.
+- **Absolute spectra of the port waves**, and energy spectra per frequency.
+- **Time-varying dispersion terms**: Debye and Lorentz terms whose
+  parameters vary in time.
+
+## 4. Fields
+
+- More monitor quantities: power loss density, electric and magnetic
+  energy density, surface current on metals.
+- Voltage and current monitors (E along a path, H around a loop), from 2D
+  on.
+
+## 5. Project model
+
+- **Excitations**: current sources, imported fields, elliptical
+  polarization (`ellipticity`). In 2D and 3D, plane waves at any angle,
+  ports on a region of a face, and modes from a mode solver.
+- **Materials**: anisotropic (tensor properties), lossy metal (surface
+  impedance), nonlinear, tabulated dispersion data.
+- **Geometry**: polygons and circles in 2D; cylinders, spheres,
+  extrusions, Booleans and imports in 3D.
+- **Units**: a rescale action that converts stored numbers when a unit
+  changes.
+- **Colors**: property variables in color expressions (`$eps_r`, `$sigma`).
+
+## 6. Solvers and jobs
+
+- **Solving excitations together** (superposition), as a setup option.
+- **Sparser Fourier transforms**: sampling every few steps, as an option.
+- **Meshers** described like solvers, with settings, capabilities and a
+  mesh a client can ask a job for.
+- **Remote workers**: an `odezva-worker` binary reading a job spec.
+- A **frequency-domain** solver; **2D and 3D** time-domain solvers.
+
+## 7. Later, with 2D and 3D
+
+- **Far field**: patterns, directivity, gain, realized gain, axial ratio,
+  beamwidth and side lobes; radar cross section for plane waves.
+- **Mixed-mode S-parameters**, with multi-conductor ports.
+- **SAR**, thermal coupling, equivalent circuits from S-parameters, eye
+  diagrams.
+- **Adaptive mesh refinement** and convergence curves.
+- **MCP service** beside the GUI, over the same API.

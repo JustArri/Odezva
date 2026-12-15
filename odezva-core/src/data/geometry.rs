@@ -224,6 +224,17 @@ impl Bounds {
             None => true,
         })
     }
+
+    /// Whether `point` lies in the box and off its faces, on every axis the
+    /// box has.
+    pub fn contains_strictly(&self, point: &Point<Real>) -> bool {
+        Axis::ALL.into_iter().all(|axis| match self.along(axis) {
+            Some(range) => point
+                .get(axis)
+                .is_some_and(|&value| range.start < value && value < range.end),
+            None => true,
+        })
+    }
 }
 
 #[cfg(test)]

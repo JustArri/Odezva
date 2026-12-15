@@ -12,6 +12,8 @@ export function sectionOf(target: IssueTarget): SectionId {
             return 'materials';
         case 'object':
             return 'geometry';
+        case 'element':
+            return 'elements';
         case 'signal':
             return 'signals';
         case 'excitation':
@@ -30,6 +32,7 @@ export function describeTarget(target: IssueTarget, details: ProjectDetails | nu
     const list = {
         material: details?.materials,
         object: details?.geometry,
+        element: details?.elements,
         signal: details?.signals,
         excitation: details?.excitations,
         output: details?.outputs,

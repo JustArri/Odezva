@@ -31,6 +31,7 @@ comes per run or one per job, `cost` how large it is.
 | `time_varying_materials` | Material properties that use `$t` |
 | `space_varying_materials` | Material properties that use `$x`, `$y` or `$z` |
 | `dispersion` | Debye, Lorentz and Drude terms |
+| `lumped_elements` | [Lumped elements](../project/elements.md) |
 | `loss_tangent` | [Loss tangents](../project/materials.md#loss-tangent), electric and magnetic |
 | `output_bands` | [Absolute spectra](../project/outputs.md#absolute-spectra) over a probe's band |
 | `conversion` | [Conversion](../project/outputs.md#conversion) functions and matrices |

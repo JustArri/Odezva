@@ -5,6 +5,7 @@ use crate::{
     data::{
         capability::Capabilities,
         domain::{Boundary, DomainPatch, Face, Faces},
+        element::{Circuit, ElementInput, Topology},
         excitation::{ExcitationInput, ExcitationKind, ExcitationPatch},
         geometry::{Point, Region},
         material::{MaterialId, MaterialInput, MaterialKind, NormalMaterial},
@@ -2080,4 +2081,339 @@ fn a_switched_slab_halves_the_frequency_of_what_it_lets_through() {
     let totals = fractions(&results).totals;
     assert!(totals.modulation < 0.0, "{totals:?}");
     assert!(totals.residual.abs() < 0.02 * totals.injected, "{totals:?}");
+}
+
+fn element(project: &mut Project, name: &str, z: &str, circuit: Circuit<String>) {
+    project
+        .create_element(ElementInput {
+            name: name.into(),
+            position: Point::z(z.into()),
+            circuit,
+        })
+        .unwrap();
+}
+
+/// An RLC circuit of `r` Ω, `l` nH and `c` pF.
+fn rlc(topology: Topology, r: Option<&str>, l: Option<&str>, c: Option<&str>) -> Circuit<String> {
+    Circuit::Rlc {
+        topology,
+        resistance: r.map(Into::into),
+        inductance: l.map(Into::into),
+        capacitance: c.map(Into::into),
+    }
+}
+
+/// The admittance per square of a circuit of `r` Ω, `l` H and `c` F at
+/// `frequency`.
+fn admittance(
+    topology: Topology,
+    r: Option<f64>,
+    l: Option<f64>,
+    c: Option<f64>,
+    frequency: f64,
+) -> Complex {
+    let w = 2.0 * PI * frequency;
+    let one = Complex::new(1.0, 0.0);
+    match topology {
+        Topology::Parallel => {
+            r.map_or(Complex::ZERO, |r| Complex::new(1.0 / r, 0.0))
+                + l.map_or(Complex::ZERO, |l| Complex::new(0.0, -1.0 / (w * l)))
+                + c.map_or(Complex::ZERO, |c| Complex::new(0.0, w * c))
+        }
+        Topology::Series => {
+            let z = Complex::new(r.unwrap_or(0.0), 0.0)
+                + l.map_or(Complex::ZERO, |l| Complex::new(0.0, w * l))
+                + c.map_or(Complex::ZERO, |c| Complex::new(0.0, -1.0 / (w * c)));
+            one / z
+        }
+    }
+}
+
+#[test]
+fn a_sheet_between_two_ports_has_the_analytic_s_parameters() {
+    let eta_0 = super::medium::MU_0 * C_0;
+    // (topology, Ω, nH, pF): a resistor, a capacitor, an inductor, a
+    // parallel tank and a series resonator near 5 GHz.
+    let cases = [
+        (Topology::Parallel, Some(200.0), None, None),
+        (Topology::Parallel, None, None, Some(0.05)),
+        (Topology::Parallel, None, Some(10.0), None),
+        (Topology::Parallel, Some(500.0), Some(20.0), Some(0.05)),
+        (Topology::Series, Some(50.0), Some(10.0), Some(0.1)),
+    ];
+    for (topology, r, l, c) in cases {
+        let mut project = project("100");
+        let text = |value: Option<f64>| value.map(|value| value.to_string());
+        let (rt, lt, ct) = (text(r), text(l), text(c));
+        element(
+            &mut project,
+            "sheet",
+            "50",
+            rlc(topology, rt.as_deref(), lt.as_deref(), ct.as_deref()),
+        );
+        port(&mut project, "p1", Face::ZMin, None);
+        port(&mut project, "p2", Face::ZMax, None);
+        s_parameters(&mut project);
+        let results = run(&mut project);
+        let (frequencies, matrices) = s_matrix(&results);
+        let worst = frequencies
+            .iter()
+            .zip(&matrices)
+            .map(|(&f, s)| {
+                let y =
+                    admittance(topology, r, l.map(|l| l * 1e-9), c.map(|c| c * 1e-12), f) * eta_0;
+                let two = Complex::new(2.0, 0.0);
+                // 50 mm of line to the sheet from either port.
+                let p = Complex::cis(-2.0 * PI * f * 0.05 / C_0);
+                let s11 = Complex::ZERO - y / (two + y) * p * p;
+                let s21 = two / (two + y) * p * p;
+                [
+                    (s[0][0] - s11).abs(),
+                    (s[1][1] - s11).abs(),
+                    (s[1][0] - s21).abs(),
+                    (s[0][1] - s21).abs(),
+                ]
+                .into_iter()
+                .fold(0.0, f64::max)
+            })
+            .fold(0.0, f64::max);
+        assert!(
+            worst < 0.01,
+            "{topology:?} {r:?} Ω {l:?} nH {c:?} pF: off by {worst}"
+        );
+    }
+}
+
+#[test]
+fn a_salisbury_screen_absorbs_its_frequency() {
+    // A sheet of η₀ a quarter wavelength at 5 GHz (15 mm) in front of an
+    // electric wall.
+    let eta_0 = super::medium::MU_0 * C_0;
+    let mut project = project("100");
+    boundaries(&mut project, Boundary::Open, Boundary::Electric);
+    element(
+        &mut project,
+        "screen",
+        "85",
+        Circuit::resistor(&eta_0.to_string()),
+    );
+    port(&mut project, "p1", Face::ZMin, None);
+    project
+        .create_output(OutputInput {
+            name: "S".into(),
+            kind: OutputKind::SParameters {
+                ports: None,
+                conversion: None,
+            },
+        })
+        .unwrap();
+    let results = run(&mut project);
+    let OutputData::SMatrix(matrix) = &results.outputs[0].data else {
+        panic!("an S-matrix expected");
+    };
+    let frequencies = real(&matrix.frequencies.data);
+    let values = complex(&matrix.values.data);
+    let one = Complex::new(1.0, 0.0);
+    let mut worst: f64 = 0.0;
+    let mut at_five = 1.0;
+    for (&f, &s11) in frequencies.iter().zip(values) {
+        let k = 2.0 * PI * f / C_0;
+        // The shorted line behind is jη tan kd, in parallel with R = η.
+        let short = Complex::new(0.0, eta_0 * (k * 15e-3).tan());
+        let z = one / (one / short + Complex::new(1.0 / eta_0, 0.0));
+        let eta = Complex::new(eta_0, 0.0);
+        let expected = (z - eta) / (z + eta) * Complex::cis(-2.0 * k * 85e-3);
+        // 200 mm of travel: above 8 GHz the mesh's dispersion shows.
+        if f <= 8e9 {
+            worst = worst.max((s11 - expected).abs());
+        }
+        if (f - 5e9).abs() < 5e6 {
+            at_five = s11.abs();
+        }
+    }
+    assert!(worst < 0.01, "off by {worst}");
+    assert!(at_five < 0.01, "|S11| {at_five} at 5 GHz");
+}
+
+#[test]
+fn a_resistive_sheet_absorbs_what_its_s_parameters_miss() {
+    let mut project = project("100");
+    element(&mut project, "sheet", "50", Circuit::resistor("150"));
+    port(&mut project, "p1", Face::ZMin, None);
+    port(&mut project, "p2", Face::ZMax, None);
+    s_parameters(&mut project);
+    energy_balance(&mut project);
+    let results = run(&mut project);
+    let (_, s) = s_matrix(&results);
+    let balance = results
+        .outputs
+        .iter()
+        .find_map(|result| match &result.data {
+            OutputData::EnergyBalance(balance) => Some(balance),
+            _ => None,
+        })
+        .expect("an energy balance");
+    assert_eq!(balance.element_ids.len(), 1);
+    assert_eq!(balance.element_ids[0].name, "sheet");
+    let incident = real(&balance.incident.data);
+    let absorbed = real(&balance.elements.as_ref().expect("element rows").data);
+    for (k, s) in s.iter().enumerate().step_by(50) {
+        let (s11, s21) = (s[0][0].abs().powi(2), s[1][0].abs().powi(2));
+        let share = absorbed[k] / incident[k];
+        assert!(
+            (share + s11 + s21 - 1.0).abs() < 0.01,
+            "{share} {s11} {s21}"
+        );
+    }
+    let totals = balance.totals.clone().unwrap();
+    assert!(totals.absorbed > 0.3 * totals.injected, "{totals:?}");
+    assert!(
+        totals.modulation.abs() < 1e-6 * totals.injected,
+        "{totals:?}"
+    );
+    assert!(totals.residual.abs() < 0.01 * totals.injected, "{totals:?}");
+}
+
+#[test]
+fn a_modulated_capacitance_matches_the_modulated_sheet() {
+    // C(t) = ΔC (1 + cos 2π·1 GHz·t) with ΔC = ε₀ · 0.4 · 2 mm: the
+    // sidebands of the 2 mm sheet of Δε = 0.4, through the static ΔC's
+    // transmission at both frequencies.
+    let eta_0 = super::medium::MU_0 * C_0;
+    let eps_0 = 1.0 / (eta_0 * C_0);
+    let delta = eps_0 * 0.4 * 2e-3;
+    let mut project = project_in("100", "4.8", "5.2");
+    let pf = delta * 1e12;
+    element(
+        &mut project,
+        "varactor",
+        "50",
+        rlc(
+            Topology::Parallel,
+            None,
+            None,
+            Some(&format!("{pf} * (1 + cos(2 * PI * $t))")),
+        ),
+    );
+    port(&mut project, "p1", Face::ZMin, None);
+    port(&mut project, "p2", Face::ZMax, None);
+    project
+        .create_output(OutputInput {
+            name: "S".into(),
+            kind: OutputKind::SParameters {
+                ports: None,
+                conversion: first_orders(),
+            },
+        })
+        .unwrap();
+    energy_balance(&mut project);
+    let results = run(&mut project);
+
+    let matrix = results
+        .outputs
+        .iter()
+        .find_map(|result| match &result.data {
+            OutputData::SMatrix(matrix) => Some(matrix),
+            _ => None,
+        })
+        .expect("an S-matrix");
+    let conversion = matrix.conversion.as_ref().expect("a conversion");
+    let count = real(&matrix.frequencies.data).len();
+    let values = complex(&conversion.values.data);
+    let frequencies = real(&conversion.frequencies.data);
+    let at =
+        |order: usize, k: usize, i: usize, j: usize| values[((order * count + k) * 2 + i) * 2 + j];
+    let transmission = |f: f64| {
+        let two = Complex::new(2.0, 0.0);
+        (two / (two + Complex::new(0.0, 2.0 * PI * f * delta * eta_0))).abs()
+    };
+    let mut worst: f64 = 0.0;
+    for (k, &f) in frequencies.iter().enumerate() {
+        for (row, order) in [(0, -1), (2, 1)] {
+            let shifted = f + f64::from(order) * 1e9;
+            let expected =
+                2.0 * PI * shifted * eta_0 * delta / 4.0 * transmission(f) * transmission(shifted);
+            let ratio = at(row, k, 1, 0).abs() / expected;
+            worst = worst.max((ratio - 1.0).abs());
+        }
+    }
+    assert!(worst < 0.01, "off by {worst}");
+
+    // The modulation's work closes the totals.
+    let totals = fractions(&results).totals;
+    assert!(
+        totals.modulation.abs() > 1e-5 * totals.injected,
+        "{totals:?}"
+    );
+    assert!(totals.residual.abs() < 0.01 * totals.injected, "{totals:?}");
+}
+
+#[test]
+fn elements_need_their_own_capability_and_a_constant_node() {
+    let mut project = project("100");
+    element(&mut project, "sheet", "50", Circuit::resistor("100"));
+    port(&mut project, "p1", Face::ZMin, None);
+    let setup = project
+        .create_setup(SetupInput {
+            name: "td".into(),
+            setup: SolverSetup::new("fdtd_1d"),
+        })
+        .unwrap();
+    let model = project.update_model().clone();
+    let without = Capabilities {
+        lumped_elements: false,
+        ..Fdtd1d.info().capabilities
+    };
+    let issues = model.unsupported(setup, "fdtd_1d", &without).unwrap();
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    assert!(issues[0].message.contains("lumped elements ('sheet')"));
+    assert!(
+        model
+            .unsupported(setup, "fdtd_1d", &Fdtd1d.info().capabilities)
+            .unwrap()
+            .is_empty()
+    );
+
+    // On the edge of a time-varying slab, the run fails and says why.
+    let varying = material(&mut project, "varying", normal("2 + 0.1 * sin($t)"));
+    layers(
+        &mut project,
+        &[
+            ("slab", varying, "50", "60"),
+            ("behind", VACUUM, "60", "100"),
+        ],
+    );
+    let error = run_with(&mut project, StopCriterion::Duration { time: "1".into() }).unwrap_err();
+    assert!(
+        format!("{error:?}").contains("element 'sheet' sits on a node of a time-varying"),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn a_switched_capacitance_closes_the_totals_with_its_modulation() {
+    // 0.01 pF to 0.5 pF within 10 ps while the pulse crosses it, beside a
+    // resistor that drains what it holds afterward.
+    let mut project = project("100");
+    element(
+        &mut project,
+        "switch",
+        "50",
+        rlc(
+            Topology::Parallel,
+            Some("300"),
+            None,
+            Some("0.255 + 0.245 * tanh(($t - 0.6) / 0.005)"),
+        ),
+    );
+    plane_wave(&mut project, Direction::PlusZ, Polarization::X);
+    energy_balance(&mut project);
+    let results = run_with(&mut project, StopCriterion::Duration { time: "3".into() }).unwrap();
+    let totals = fractions(&results).totals;
+    assert!(
+        totals.modulation.abs() > 0.01 * totals.injected,
+        "{totals:?}"
+    );
+    assert!(totals.absorbed > 0.0, "{totals:?}");
+    assert!(totals.residual.abs() < 0.01 * totals.injected, "{totals:?}");
 }

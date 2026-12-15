@@ -9,6 +9,7 @@
         unit = '',
         fallback,
         initial,
+        clearLabel = 'Use default',
         commit
     }: {
         label: string;
@@ -19,6 +20,8 @@
         fallback: string;
         /** The expression a new value starts from. */
         initial: string;
+        /** The action that drops the value. */
+        clearLabel?: string;
         /** Sends an expression, or `undefined` for the default. */
         commit: (expression: string | undefined) => Promise<unknown>;
     } = $props();
@@ -42,7 +45,7 @@
             type="button"
             class="text-accent ml-auto text-xs hover:underline"
             onclick={() => send(info ? undefined : initial)}>
-            {info ? 'Use default' : 'Set a value'}
+            {info ? clearLabel : 'Set a value'}
         </button>
     </div>
     {#if info}

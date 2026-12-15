@@ -8,6 +8,7 @@
 use crate::{
     data::{
         domain::{Dimension, Domain, DomainInfo, DomainPatch},
+        element::{ElementId, ElementInfo, ElementInput, ElementPatch, Elements},
         excitation::{ExcitationId, ExcitationInfo, ExcitationInput, ExcitationPatch, Excitations},
         field::{ExprField, ExprInfo, FieldError, FieldSpec, Quantity},
         material::{MaterialId, MaterialInfo, MaterialInput, MaterialPatch, Materials},
@@ -74,6 +75,9 @@ pub enum ProjectError {
     #[error("excitation {0} not found")]
     ExcitationNotFound(ExcitationId),
 
+    #[error("element {0} not found")]
+    ElementNotFound(ElementId),
+
     #[error("output {0} not found")]
     OutputNotFound(OutputId),
 
@@ -119,6 +123,9 @@ pub enum ProjectError {
 
     #[error("{0}")]
     InvalidExcitation(String),
+
+    #[error("{0}")]
+    InvalidElement(String),
 
     #[error(transparent)]
     Field(#[from] FieldError),
@@ -191,6 +198,9 @@ pub struct ProjectDefinition {
     pub(crate) materials: Materials,
     pub(crate) domain: Domain,
     pub(crate) geometry: Objects,
+    /// Lumped elements.
+    #[serde(default)]
+    pub(crate) elements: Elements,
     pub(crate) signals: Signals,
     pub(crate) excitations: Excitations,
     pub(crate) outputs: Outputs,
@@ -200,6 +210,10 @@ pub struct ProjectDefinition {
 impl ProjectDefinition {
     pub fn materials(&self) -> &Materials {
         &self.materials
+    }
+
+    pub fn elements(&self) -> &Elements {
+        &self.elements
     }
 
     /// Expressions owned by project sections, with the owning section's name.
@@ -220,6 +234,7 @@ impl ProjectDefinition {
                     .map(|id| (id, "domain")),
             )
             .chain(self.geometry.expression_ids().map(|id| (id, "geometry")))
+            .chain(self.elements.expression_ids().map(|id| (id, "elements")))
             .chain(self.signals.expression_ids().map(|id| (id, "signals")))
             .chain(
                 self.excitations
@@ -237,6 +252,7 @@ impl ProjectDefinition {
 
         self.materials.validate()?;
         self.geometry.validate(self.domain.dimension())?;
+        self.elements.validate(self.domain.dimension())?;
         self.signals.validate()?;
         self.excitations.validate()?;
         self.outputs.validate(self.domain.dimension())?;
@@ -365,6 +381,7 @@ impl Project {
             materials,
             domain,
             geometry: Objects::default(),
+            elements: Elements::default(),
             signals: Signals::with_builtin(),
             excitations: Excitations::default(),
             outputs: Outputs::default(),
@@ -696,6 +713,53 @@ impl Project {
         let definition = &mut self.definition;
         let changes = definition
             .geometry
+            .delete(id, &mut definition.expressions)?;
+        self.finish_entity_edit(&changes);
+        Ok(())
+    }
+
+    pub fn elements(&self) -> Vec<ElementInfo> {
+        self.definition.elements.infos(&self.definition.expressions)
+    }
+
+    pub fn element(&self, id: ElementId) -> Option<ElementInfo> {
+        self.definition
+            .elements
+            .info(id, &self.definition.expressions)
+    }
+
+    pub fn create_element(&mut self, input: ElementInput) -> Result<ElementId, ProjectError> {
+        let definition = &mut self.definition;
+        let (id, changes) = definition.elements.create(
+            input,
+            definition.domain.dimension(),
+            &mut definition.expressions,
+        )?;
+        self.finish_entity_edit(&changes);
+        Ok(id)
+    }
+
+    /// Applies a patch, all of it or nothing.
+    pub fn update_element(
+        &mut self,
+        id: ElementId,
+        patch: ElementPatch,
+    ) -> Result<(), ProjectError> {
+        let definition = &mut self.definition;
+        let changes = definition.elements.update(
+            id,
+            patch,
+            definition.domain.dimension(),
+            &mut definition.expressions,
+        )?;
+        self.finish_entity_edit(&changes);
+        Ok(())
+    }
+
+    pub fn delete_element(&mut self, id: ElementId) -> Result<(), ProjectError> {
+        let definition = &mut self.definition;
+        let changes = definition
+            .elements
             .delete(id, &mut definition.expressions)?;
         self.finish_entity_edit(&changes);
         Ok(())
@@ -1046,6 +1110,7 @@ mod tests {
         Real,
         data::{
             domain::{Boundary, Face, Faces},
+            element::{Circuit, Topology},
             excitation::ExcitationKind,
             geometry::{Axis, Point, Region},
             material::{
@@ -2593,6 +2658,135 @@ mod tests {
                 )]
             )
         );
+    }
+
+    fn rlc(
+        topology: Topology,
+        r: Option<&str>,
+        l: Option<&str>,
+        c: Option<&str>,
+    ) -> Circuit<String> {
+        Circuit::Rlc {
+            topology,
+            resistance: r.map(Into::into),
+            inductance: l.map(Into::into),
+            capacitance: c.map(Into::into),
+        }
+    }
+
+    fn element(name: &str, z: &str, circuit: Circuit<String>) -> ElementInput {
+        ElementInput {
+            name: name.into(),
+            position: Point::z(z.into()),
+            circuit,
+        }
+    }
+
+    #[test]
+    fn elements_are_checked_and_reach_the_model_in_si() {
+        let mut project = project();
+        add(&mut project, "0", "10");
+        let screen = project
+            .create_element(element("screen", "5", Circuit::resistor("376.73")))
+            .unwrap();
+        let tank = project
+            .create_element(element(
+                "tank",
+                "7",
+                rlc(
+                    Topology::Series,
+                    None,
+                    Some("2"),
+                    Some("0.5 + 0.1 * sin($t)"),
+                ),
+            ))
+            .unwrap();
+        let model = project.update_model();
+        assert!(model.is_valid(), "{:?}", model.issues);
+        assert_eq!(model.elements.len(), 2);
+        let Circuit::Rlc {
+            inductance,
+            capacitance,
+            ..
+        } = &model.elements[1].circuit;
+        // nH and pF by default.
+        assert_eq!(inductance.as_ref().unwrap().constant(), Some(2e-9));
+        assert!(matches!(
+            capacitance,
+            Some(ExpressionValue::Varying { variables, .. }) if variables.time
+        ));
+        assert_eq!(
+            model.elements[0].position.z.as_ref().unwrap().constant(),
+            Some(5e-3)
+        );
+
+        // Edits a circuit cannot take are refused.
+        let refused = |result: Result<ElementId, ProjectError>| result.unwrap_err().to_string();
+        assert_eq!(
+            refused(project.create_element(element(
+                "empty",
+                "3",
+                rlc(Topology::Series, None, None, None)
+            ))),
+            "an RLC circuit needs a resistance, an inductance or a capacitance"
+        );
+        assert_eq!(
+            refused(project.create_element(element("wide", "3", Circuit::resistor("50 + $z")))),
+            "circuit.resistance may not use $z"
+        );
+        assert_eq!(
+            refused(project.create_element(ElementInput {
+                name: "flat".into(),
+                position: Point {
+                    x: Some("1".into()),
+                    y: None,
+                    z: Some("3".into()),
+                },
+                circuit: Circuit::resistor("50"),
+            })),
+            "position gives x, which 1D projects do not have"
+        );
+
+        // On a face, at the same place as another, and not positive.
+        project
+            .update_element(
+                screen,
+                ElementPatch {
+                    position: Some(Point::z("10".into())),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        project
+            .update_element(
+                tank,
+                ElementPatch {
+                    position: Some(Point::z("10".into())),
+                    circuit: Some(rlc(Topology::Parallel, Some("-1"), None, None)),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let model = project.update_model();
+        let issues: Vec<_> = model
+            .issues
+            .iter()
+            .map(|issue| (issue.target, issue.field.as_deref(), issue.code))
+            .collect();
+        let screen = IssueTarget::Element { id: screen };
+        let tank = IssueTarget::Element { id: tank };
+        assert_eq!(
+            issues,
+            [
+                (screen, Some("position"), IssueCode::OutsideDomain),
+                (tank, Some("circuit.resistance"), IssueCode::OutOfRange),
+                (tank, Some("position"), IssueCode::OutsideDomain),
+                (tank, Some("position"), IssueCode::Overlap),
+            ]
+        );
+
+        project.delete_element(ElementId(0)).unwrap();
+        assert_eq!(project.elements().len(), 1);
     }
 
     fn probe(name: &str, component: Component, position: &str) -> OutputInput {

@@ -1,7 +1,8 @@
 //! The 1D Yee grid: nodes carry E, cells between them carry H.
 //!
-//! The mesh is non-uniform. Breakpoints sit on the domain ends and object
-//! edges, so material interfaces fall on nodes; each segment between them
+//! The mesh is non-uniform. Breakpoints sit on the domain ends, object
+//! edges and lumped elements, so material interfaces and elements fall on
+//! nodes; each segment between them
 //! gets uniform cells no longer than its shortest wavelength divided by
 //! `cells_per_wavelength`. Open faces get a graded PML backed by a
 //! conductor.
@@ -35,6 +36,8 @@ pub(super) struct Layout<'a> {
     pub end: f64,
     /// `(start, end, medium)` of each object, in any order.
     pub objects: &'a [(f64, f64, Medium)],
+    /// Lumped elements' positions, which need nodes.
+    pub sheets: &'a [f64],
     pub background: Medium,
 }
 
@@ -268,6 +271,7 @@ fn mesh_extent(layout: &Layout, mesh: &MeshSettings) -> (Vec<f64>, Vec<Medium>) 
         .objects
         .iter()
         .flat_map(|(start, end, _)| [*start, *end])
+        .chain(layout.sheets.iter().copied())
         .filter(|z| *z > layout.start && *z < layout.end)
         .collect();
     breaks.sort_by(f64::total_cmp);

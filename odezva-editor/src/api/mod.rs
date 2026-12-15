@@ -21,6 +21,7 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 use utoipa_scalar::{Scalar, Servable};
 
 mod domain;
+mod elements;
 mod excitations;
 mod geometry;
 mod materials;
@@ -119,6 +120,7 @@ pub fn api_router() -> OpenApiRouter<AppState> {
                 .merge(materials::router())
                 .merge(domain::router())
                 .merge(geometry::router())
+                .merge(elements::router())
                 .merge(signals::router())
                 .merge(excitations::router())
                 .merge(outputs::router())
@@ -153,6 +155,7 @@ pub fn project_error(error: ProjectError) -> ApiError {
         | ProjectError::ObjectNotFound(_)
         | ProjectError::SignalNotFound(_)
         | ProjectError::ExcitationNotFound(_)
+        | ProjectError::ElementNotFound(_)
         | ProjectError::OutputNotFound(_)
         | ProjectError::SetupNotFound(_)
         | ProjectError::Engine(
@@ -357,6 +360,7 @@ mod tests {
             "/api/projects/{project_id}/parameters/{parameter_id}",
             "/api/projects/{project_id}/materials/{material_id}",
             "/api/projects/{project_id}/geometry/{object_id}",
+            "/api/projects/{project_id}/elements/{element_id}",
             "/api/projects/{project_id}/domain",
             "/api/projects/{project_id}/signals/{signal_id}",
             "/api/projects/{project_id}/excitations/{excitation_id}",
@@ -376,6 +380,7 @@ mod tests {
             "ExpressionValue",
             "MaterialInfo",
             "ObjectInfo",
+            "ElementInfo",
             "DomainInfo",
             "SignalInfo",
             "ExcitationInfo",
