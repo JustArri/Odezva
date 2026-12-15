@@ -6,11 +6,14 @@
 //! where its modes are TEM, each with a polarization angle. A discrete port
 //! is a source with an internal impedance at a point inside the domain, a
 //! sheet across it in 1D. Each port mode is a terminal of the S-matrix.
+//! Voltage and current sources are ideal sources inside the domain: they
+//! drive, but are not ports and have no S-parameters.
 
 use crate::{
     data::{
         collection::{Collection, Entity, entity_id},
         domain::{Dimension, Face},
+        element::PITCH,
         field::{
             ExprField, ExprInfo, FieldSet, FieldSpec, Quantity, check_fields, create_fields,
             delete_fields, field_ids, field_infos, replace_fields,
@@ -92,6 +95,26 @@ pub enum ExcitationKind<F> {
         #[serde(default = "none", skip_serializing_if = "Option::is_none")]
         impedance: Option<F>,
     },
+    /// An ideal voltage source at `position`, strictly inside the domain,
+    /// driving `voltage` (V) at the signal's peak along `polarization`.
+    /// Idle, while another excitation drives, it is a short. In 1D it is a
+    /// sheet: a square array of sources of period `pitch`, each across a
+    /// gap `pitch`.
+    VoltageSource {
+        position: Point<F>,
+        polarization: Polarization<F>,
+        pitch: F,
+        voltage: F,
+    },
+    /// An ideal current source at `position`, strictly inside the domain,
+    /// driving `current` (A) at the signal's peak along `polarization`.
+    /// Idle, it is open. In 1D a square array of period `pitch`.
+    CurrentSource {
+        position: Point<F>,
+        polarization: Polarization<F>,
+        pitch: F,
+        current: F,
+    },
 }
 
 /// `None`, without the `Default` bound `#[serde(default)]` puts on `F`.
@@ -106,6 +129,8 @@ pub static IMPEDANCE: FieldSpec = FieldSpec::constant("impedance", Quantity::Imp
 pub static THETA: FieldSpec = FieldSpec::constant("theta", Quantity::Angle);
 pub static PHI: FieldSpec = FieldSpec::constant("phi", Quantity::Angle);
 pub static ANGLE: FieldSpec = FieldSpec::constant("angle", Quantity::Angle);
+pub static VOLTAGE: FieldSpec = FieldSpec::constant("voltage", Quantity::Voltage);
+pub static CURRENT: FieldSpec = FieldSpec::constant("current", Quantity::Current);
 
 impl<F> FieldSet<F> for ExcitationKind<F> {
     type With<G> = ExcitationKind<G>;
@@ -151,6 +176,28 @@ impl<F> FieldSet<F> for ExcitationKind<F> {
                 );
                 fields
             }
+            ExcitationKind::VoltageSource {
+                position,
+                polarization,
+                pitch,
+                voltage,
+            } => source_fields(
+                position,
+                polarization,
+                pitch,
+                ("voltage", &VOLTAGE, voltage),
+            ),
+            ExcitationKind::CurrentSource {
+                position,
+                polarization,
+                pitch,
+                current,
+            } => source_fields(
+                position,
+                polarization,
+                pitch,
+                ("current", &CURRENT, current),
+            ),
         }
     }
 
@@ -189,8 +236,50 @@ impl<F> FieldSet<F> for ExcitationKind<F> {
                 modes: map_modes(modes, f),
                 impedance: impedance.map(|value| f(&IMPEDANCE, value)),
             },
+            ExcitationKind::VoltageSource {
+                position,
+                polarization,
+                pitch,
+                voltage,
+            } => ExcitationKind::VoltageSource {
+                position: position.map(f),
+                polarization: Polarization {
+                    angle: f(&ANGLE, polarization.angle),
+                },
+                pitch: f(&PITCH, pitch),
+                voltage: f(&VOLTAGE, voltage),
+            },
+            ExcitationKind::CurrentSource {
+                position,
+                polarization,
+                pitch,
+                current,
+            } => ExcitationKind::CurrentSource {
+                position: position.map(f),
+                polarization: Polarization {
+                    angle: f(&ANGLE, polarization.angle),
+                },
+                pitch: f(&PITCH, pitch),
+                current: f(&CURRENT, current),
+            },
         }
     }
+}
+
+/// The fields of an ideal source, its amplitude last.
+fn source_fields<'a, F>(
+    position: &'a Point<F>,
+    polarization: &'a Polarization<F>,
+    pitch: &'a F,
+    (name, spec, amplitude): (&str, &'static FieldSpec, &'a F),
+) -> Vec<(String, &'static FieldSpec, &'a F)> {
+    let mut fields = position.prefixed_fields("position.");
+    fields.extend([
+        ("polarization.angle".to_owned(), &ANGLE, &polarization.angle),
+        ("pitch".to_owned(), &PITCH, pitch),
+        (name.to_owned(), spec, amplitude),
+    ]);
+    fields
 }
 
 fn mode_fields<F>(modes: &[Mode<F>]) -> Vec<(String, &'static FieldSpec, &F)> {
@@ -223,37 +312,51 @@ fn map_modes<F, G>(
 
 impl<F> ExcitationKind<F> {
     /// How many terminals, and so runs, the excitation has: one per port
-    /// mode, one for a plane wave.
+    /// mode, one for a plane wave or a source.
     pub fn terminal_count(&self) -> usize {
         match self {
-            ExcitationKind::PlaneWave { .. } => 1,
             ExcitationKind::WaveguidePort { modes, .. }
             | ExcitationKind::DiscretePort { modes, .. } => modes.len(),
+            _ => 1,
         }
     }
 
-    /// The port's modes; none for a plane wave.
+    /// The port's modes; none for a plane wave or a source.
     pub fn modes(&self) -> &[Mode<F>] {
         match self {
-            ExcitationKind::PlaneWave { .. } => &[],
             ExcitationKind::WaveguidePort { modes, .. }
             | ExcitationKind::DiscretePort { modes, .. } => modes,
+            _ => &[],
         }
     }
 
+    /// Whether it is a port, with S-parameters.
     pub fn is_port(&self) -> bool {
-        !matches!(self, ExcitationKind::PlaneWave { .. })
+        matches!(
+            self,
+            ExcitationKind::WaveguidePort { .. } | ExcitationKind::DiscretePort { .. }
+        )
+    }
+
+    /// Where a discrete port or a source is, inside the domain.
+    pub fn position(&self) -> Option<&Point<F>> {
+        match self {
+            ExcitationKind::DiscretePort { position, .. }
+            | ExcitationKind::VoltageSource { position, .. }
+            | ExcitationKind::CurrentSource { position, .. } => Some(position),
+            ExcitationKind::PlaneWave { .. } | ExcitationKind::WaveguidePort { .. } => None,
+        }
     }
 
     /// Checks what fields cannot: a port has at least one mode, and a
-    /// discrete port's position the axes of `dimension`.
+    /// position the axes of `dimension`.
     pub fn check_shape(&self, dimension: Dimension) -> Result<(), ProjectError> {
         if self.is_port() && self.modes().is_empty() {
             return Err(ProjectError::InvalidExcitation(
                 "a port needs at least one mode".into(),
             ));
         }
-        if let ExcitationKind::DiscretePort { position, .. } = self {
+        if let Some(position) = self.position() {
             position
                 .check_axes(dimension, "position")
                 .map_err(ProjectError::DimensionMismatch)?;
@@ -296,6 +399,30 @@ impl ExcitationKind<String> {
                 },
             }],
             impedance: None,
+        }
+    }
+
+    /// A voltage source at `z` along x, of `voltage` and `pitch`.
+    pub fn voltage_source_z(z: &str, voltage: &str, pitch: &str) -> Self {
+        ExcitationKind::VoltageSource {
+            position: Point::z(z.to_owned()),
+            polarization: Polarization {
+                angle: "0".to_owned(),
+            },
+            pitch: pitch.to_owned(),
+            voltage: voltage.to_owned(),
+        }
+    }
+
+    /// A current source at `z` along x, of `current` and `pitch`.
+    pub fn current_source_z(z: &str, current: &str, pitch: &str) -> Self {
+        ExcitationKind::CurrentSource {
+            position: Point::z(z.to_owned()),
+            polarization: Polarization {
+                angle: "0".to_owned(),
+            },
+            pitch: pitch.to_owned(),
+            current: current.to_owned(),
         }
     }
 

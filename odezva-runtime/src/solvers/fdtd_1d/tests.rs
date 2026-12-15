@@ -6,7 +6,7 @@ use crate::{
         capability::Capabilities,
         domain::{Boundary, DomainPatch, Face, Faces},
         element::{Circuit, Diode, DiodeBias, ElementInput, Topology},
-        excitation::{ExcitationInput, ExcitationKind, ExcitationPatch},
+        excitation::{ExcitationId, ExcitationInput, ExcitationKind, ExcitationPatch},
         geometry::{Point, Region},
         material::{MaterialId, MaterialInput, MaterialKind, NormalMaterial},
         object::{ObjectInput, Shape},
@@ -3187,4 +3187,207 @@ fn project_with_switching_diode() -> Project {
     );
     plane_wave(&mut project, Direction::PlusZ, Polarization::X);
     project
+}
+
+fn source(project: &mut Project, name: &str, kind: ExcitationKind<String>) -> ExcitationId {
+    project
+        .create_excitation(ExcitationInput {
+            name: name.into(),
+            signal: None,
+            kind,
+        })
+        .unwrap()
+}
+
+/// A run of `excitations` only, to a decay of 60 dB.
+fn run_only(
+    project: &mut Project,
+    excitations: Vec<ExcitationId>,
+) -> Result<Results<crate::jobs::results::Array>, JobError> {
+    let setup = project
+        .create_setup(SetupInput {
+            name: format!("only {}", project.revision()),
+            setup: SolverSetup {
+                excitations: Some(excitations),
+                ..SolverSetup::new("fdtd_1d")
+                    .with("cells_per_wavelength", "30")
+                    .with("min_cell_size", "0.01")
+                    .with_choice("stop", "energy_decay")
+                    .with("level_db", "-60")
+            },
+        })
+        .unwrap();
+    let spec = JobSpec::new(project, setup, None).unwrap();
+    let _ = Job::queued(&spec).unwrap();
+    run_job(&spec, &Fdtd1d, &mut RunContext::detached())
+}
+
+/// The worst difference between probe `index` and `peak` times the
+/// project's Gaussian delayed by `delay`, over the peak.
+fn off_by(
+    results: &Results<crate::jobs::results::Array>,
+    index: usize,
+    peak: f64,
+    delay: f64,
+) -> f64 {
+    let mut expected = gaussian();
+    let (start, step, values) = signal(results, index);
+    values
+        .iter()
+        .enumerate()
+        .map(|(n, value)| (value - peak * expected(start + n as f64 * step - delay)).abs())
+        .fold(0.0, f64::max)
+        / peak
+}
+
+#[test]
+fn ideal_sources_drive_both_halves_of_the_line() {
+    // A sheet of sources at 40 mm, pitch 1 mm. A voltage source of 1 V
+    // holds E = V/p there; a current source of 1 mA drives J = −I/p into
+    // the two halves in parallel, so E = (I/p) η₀/2. Both waves leave
+    // along ±z, and all they deliver leaves through the faces.
+    let eta_0 = super::medium::MU_0 * C_0;
+    for (kind, peak) in [
+        (ExcitationKind::voltage_source_z("40", "1", "1"), 1e3),
+        (
+            ExcitationKind::current_source_z("40", "0.001", "1"),
+            eta_0 / 2.0,
+        ),
+    ] {
+        let mut project = project("100");
+        source(&mut project, "source", kind);
+        probe(&mut project, ProbeField::E, Component::X, "10");
+        probe(&mut project, ProbeField::E, Component::X, "80");
+        energy_balance(&mut project);
+        let results = run(&mut project);
+        for (index, distance) in [(0, 30e-3), (1, 40e-3)] {
+            let error = off_by(&results, index, peak, distance / C_0);
+            assert!(
+                error < 0.01,
+                "{peak}: E {distance} m away is off by {error}"
+            );
+        }
+
+        // The faces read E²/η₀ while the source's V I is the grid's own
+        // power: they part with the mesh's dispersion, 0.56 % at 10 GHz
+        // and 0.24 % at twice the density.
+        let balance = fractions(&results);
+        assert!(balance.ports.is_empty());
+        for k in (0..balance.frequencies.len()).step_by(50) {
+            let out: f64 = balance.faces.iter().map(|(_, row)| row[k]).sum();
+            assert!((out - 1.0).abs() < 0.01, "{peak}: {out}");
+        }
+        // Per unit signal: V/p = peak delivers peak² · 2/η₀ / 2.
+        let incident = real(&balance_data(&results).incident.data)[0];
+        let expected = peak * peak / eta_0;
+        assert!(
+            (incident / expected - 1.0).abs() < 0.005,
+            "{incident} {expected}"
+        );
+        let totals = balance.totals;
+        assert!(totals.injected > 0.0, "{totals:?}");
+        assert!(
+            totals.residual.abs() < 0.005 * totals.injected,
+            "{totals:?}"
+        );
+        assert!(totals.radiation_efficiency.is_none());
+    }
+}
+
+#[test]
+fn an_idle_voltage_source_shorts_its_polarization_and_a_current_source_is_open() {
+    // A plane wave along x meets a source sheet at 50 mm that does not
+    // drive: a voltage source along x reflects it all, one along y and a
+    // current source let it pass.
+    let cases = [
+        (ExcitationKind::voltage_source_z("50", "1", "1"), None, 0.0),
+        (
+            ExcitationKind::voltage_source_z("50", "1", "1"),
+            Some("90"),
+            1.0,
+        ),
+        (ExcitationKind::current_source_z("50", "1", "1"), None, 1.0),
+    ];
+    for (mut kind, angle, transmitted) in cases {
+        if let (
+            ExcitationKind::VoltageSource { polarization, .. }
+            | ExcitationKind::CurrentSource { polarization, .. },
+            Some(angle),
+        ) = (&mut kind, angle)
+        {
+            polarization.angle = angle.into();
+        }
+        let mut project = project("100");
+        let wave = source(
+            &mut project,
+            "wave",
+            wave_kind(Direction::PlusZ, Polarization::X, "1"),
+        );
+        source(&mut project, "source", kind);
+        probe(&mut project, ProbeField::E, Component::X, "80");
+        let results = run_only(&mut project, vec![wave]).unwrap();
+        let (_, _, values) = signal(&results, 0);
+        let peak = values
+            .iter()
+            .fold(0.0, |peak: f64, value| peak.max(value.abs()));
+        assert!((peak - transmitted).abs() < 0.01, "{angle:?}: {peak}");
+    }
+}
+
+#[test]
+fn a_source_at_an_angle_to_the_run_fails_it() {
+    let mut project = project("100");
+    let wave = source(
+        &mut project,
+        "wave",
+        wave_kind(Direction::PlusZ, Polarization::X, "1"),
+    );
+    let mut kind = ExcitationKind::voltage_source_z("50", "1", "1");
+    if let ExcitationKind::VoltageSource { polarization, .. } = &mut kind {
+        polarization.angle = "30".into();
+    }
+    source(&mut project, "tilted", kind);
+    let error = run_only(&mut project, vec![wave]).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("voltage source 'tilted' is at 30.0°"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_voltage_source_drives_a_resistor_beside_it() {
+    // A voltage source at 40 mm holds its node; a resistor sheet of η₀/2
+    // at 60 mm absorbs half of what reaches it and reflects (η₀/2 ∥ η₀
+    // against η₀) a third back, which the source reflects again. The books
+    // close, and the absorber's row is what the resistor took.
+    let eta_0 = super::medium::MU_0 * C_0;
+    let mut project = project("100");
+    source(
+        &mut project,
+        "source",
+        ExcitationKind::voltage_source_z("40", "1", "1"),
+    );
+    element(
+        &mut project,
+        "screen",
+        "60",
+        Circuit::resistor(&(eta_0 / 2.0).to_string()),
+    );
+    energy_balance(&mut project);
+    let results = run(&mut project);
+    let balance = balance_data(&results);
+    let elements = real(&balance.elements.as_ref().unwrap().data);
+    assert!(elements.iter().all(|&value| value > 0.0));
+    let residual = real(&balance.residual.data);
+    let incident = real(&balance.incident.data);
+    for (residual, incident) in residual.iter().zip(incident) {
+        assert!(residual.abs() < 0.01 * incident, "{residual} {incident}");
+    }
+    let totals = balance.totals.as_ref().unwrap();
+    assert!(
+        totals.residual.abs() < 0.005 * totals.injected,
+        "{totals:?}"
+    );
 }

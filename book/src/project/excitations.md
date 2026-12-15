@@ -1,7 +1,8 @@
 # Excitations
 
 An excitation is a source: it brings energy into the domain, shaped in time
-by its [signal](signals.md).
+by its [signal](signals.md). Plane waves and ports bring in waves; voltage
+and current sources are ideal sources inside the domain.
 
 ```
 Excitation { name, signal, kind }
@@ -9,7 +10,9 @@ Excitation { name, signal, kind }
 kind
 ├── plane_wave     { direction: { theta, phi }, polarization: { angle }, amplitude }
 ├── waveguide_port { face, modes: [mode], reference_impedance? }
-└── discrete_port  { position, modes: [mode], impedance? }
+├── discrete_port  { position, modes: [mode], impedance? }
+├── voltage_source { position, polarization: { angle }, pitch, voltage }
+└── current_source { position, polarization: { angle }, pitch, current }
 
 mode
 └── tem { polarization: { angle } }
@@ -18,7 +21,8 @@ mode
 Angles are constant expressions in **degrees**.
 
 Each **terminal** a setup selects is **solved on its own**: a plane wave is
-one terminal, a port (of either kind) has one per mode. A setup with two ports of two modes
+one terminal, a port (of either kind) has one per mode, and a voltage or
+current source is one terminal. A setup with two ports of two modes
 each makes four runs, and every result is kept per terminal,
 `{ excitation, mode }`. That is what S-parameters need (column *j* of the
 S-matrix comes from exciting terminal *j* alone), and it matches what CST
@@ -145,9 +149,44 @@ Every project with ports of either kind can request
 [S-parameters](outputs.md#s-parameters); waveguide and discrete ports mix in
 one S-matrix, each referred to its own impedance.
 
+## Voltage and current sources
+
+An ideal source at a point inside the domain: a voltage source drives its
+voltage whatever it feeds, a current source its current. Neither is a
+port, so neither has S-parameters or a row in an energy balance.
+
+| Field | Values | Meaning |
+|---|---|---|
+| `position` | a point of constant lengths, `{ "z": … }` in 1D | Where it is, strictly inside the domain |
+| `polarization` | `{ "angle": … }`, degrees | The direction it drives, from x towards y |
+| `pitch` | a positive constant length | In 1D, the period of the array of sources the sheet is |
+| `voltage` | constant, voltage unit (V by default) | A voltage source's peak, at the signal's peak |
+| `current` | constant, current unit (A by default) | A current source's peak, at the signal's peak |
+
+```json
+{ "name": "drive", "signal": 0,
+  "kind": { "type": "voltage_source", "position": { "z": "40" },
+            "polarization": { "angle": "0" }, "pitch": "1", "voltage": "1" } }
+```
+
+- While another excitation's run drives, as in CST, an idle **voltage
+  source is a short** along its polarization and an idle **current source
+  is open**. A voltage source therefore reflects waves of its polarization
+  in other runs.
+- In 1D a source is a **sheet across the domain** at z: a square array of
+  sources of period p, each across a gap p. A voltage source holds
+  E = V/p; a current source drives the surface current I/p, so in an empty
+  line of vacuum E = (I/p)·η₀/2.
+- In 1D a run's polarization must lie along a source or across it; at
+  another angle the run fails.
+- Its position must lie strictly inside the domain (`outside_domain`),
+  not where an element, a discrete port or another source is (`overlap`).
+- In an [energy balance](outputs.md#energy-balance) what a source brings
+  in is what it delivers, ½ Re(V I\*) per frequency.
+
 ## Later
 
-Voltage and current sources without S-parameters, and imported fields.
+Imported fields.
 Diodes take their bias themselves ([Diodes](elements.md#bias)). In 2D and 3D, plane waves at any angle, waveguide ports
 on a region of a face (`region`), modes found by a mode solver, and discrete
 ports on an edge between two points.

@@ -2774,6 +2774,64 @@ mod tests {
     }
 
     #[test]
+    fn sources_are_placed_like_discrete_ports_but_are_not_ports() {
+        use crate::data::excitation::{ExcitationInput, ExcitationKind};
+        let mut project = project();
+        add(&mut project, "0", "10");
+        project
+            .create_element(element("screen", "5", Circuit::resistor("376.73")))
+            .unwrap();
+        let mut create = |name: &str, kind| {
+            project
+                .create_excitation(ExcitationInput {
+                    name: name.into(),
+                    signal: None,
+                    kind,
+                })
+                .unwrap()
+        };
+        let inside = create("drive", ExcitationKind::voltage_source_z("3", "1", "1"));
+        let on_screen = create("pump", ExcitationKind::current_source_z("5", "1e-3", "1"));
+        let outside = create("far", ExcitationKind::voltage_source_z("12", "1", "1"));
+        let flat = create("flat", ExcitationKind::current_source_z("7", "1", "0"));
+        let model = project.update_model();
+        let issues: Vec<_> = model
+            .issues
+            .iter()
+            .map(|issue| (issue.target, issue.field.as_deref(), issue.code))
+            .collect();
+        let target = |id| IssueTarget::Excitation { id };
+        assert_eq!(
+            issues,
+            [
+                (target(flat), Some("pitch"), IssueCode::OutOfRange),
+                (target(on_screen), Some("position"), IssueCode::Overlap),
+                (target(outside), Some("position"), IssueCode::OutsideDomain),
+            ],
+            "{:?}",
+            model.issues
+        );
+        let message = &model.issues[1].message;
+        assert!(message.contains("current source 'pump'"), "{message}");
+
+        // One terminal each, and no S-parameters.
+        let kind = &model.excitations[0].kind;
+        assert!(!kind.is_port());
+        assert_eq!(kind.terminal_count(), 1);
+        assert_eq!(model.terminals(&[inside]).len(), 1);
+
+        // As written in projects and requests.
+        let json = serde_json::to_value(ExcitationKind::voltage_source_z("3", "1", "1")).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "type": "voltage_source", "position": { "z": "3" },
+                "polarization": { "angle": "0" }, "pitch": "1", "voltage": "1"
+            })
+        );
+    }
+
+    #[test]
     fn diodes_are_checked_and_reach_the_model_in_si() {
         use crate::data::element::{Diode, DiodeBias};
         let mut project = project();

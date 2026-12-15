@@ -4,7 +4,7 @@
 differences in time and space (FDTD) on a non-uniform Yee grid along z.
 
 It supports everything the project format has in 1D: all four boundaries,
-plane waves, waveguide and discrete ports, all signals and outputs, time- and space-varying
+plane waves, waveguide and discrete ports, voltage and current sources, all signals and outputs, time- and space-varying
 materials and Debye, Lorentz and Drude dispersion, electric and magnetic,
 and electric and magnetic loss tangents as their Debye terms.
 
@@ -128,6 +128,13 @@ element of its impedance R, with its source V_s = 2√R · s(t) entering as
 the current −V̄_s/R averaged over the step. Its node follows the
 [lumped elements'](#lumped-elements) rules.
 
+A **voltage or current source** is a sheet on its node too: a voltage
+source sets E = V/p there each step (0 while idle), and its current is
+what that takes; a current source adds J = −I/p averaged over the step,
+and is left out while idle. What it delivers, Ē times the current it
+drives, is the run's injected energy. See [Voltage and current
+sources](../design/sources.md).
+
 ## Outputs
 
 - **Probes** record their field every step (H probes start half a step
@@ -226,7 +233,7 @@ node behind it; `extent_start` and `extent_end` mark the domain.
 | `materials_over_time` | job | `step` | `time`; `eps_r` and `sigma` against (`time`, `z`), `mu_r` and `sigma_m` against (`time`, `cell_z`) |
 | `energy` | run | `stop` (why the run ended), `steps`, `peak` (J/m²), `final_level` (dB) | `time`; `energy` (J/m²) and `level` (dB below the peak) against `time` |
 | `port_signals` | run | | `time`; `incident` (the excited port's) and `outgoing.e0m0`, … (each port mode's) against `time`, V/m |
-| `excitation` | run | `amplitude` (V/m) | `time`, `incident` against it; `frequency`, `spectrum` (V·s/m, complex) against it |
+| `excitation` | run | `amplitude` (V/m; V or A for a source) | `time`, `incident` against it; `frequency`, `spectrum` (V·s/m; V·s or A·s for a source, complex) against it |
 
 - **Materials** are what the update uses: ε_r and σ at the nodes (averaged
   over the cells beside them), μ_r and σ_m at the cells, with the PML's
@@ -241,8 +248,8 @@ node behind it; `extent_start` and `extent_end` mark the domain.
   column of the S-matrix referred to the lines' own impedances (when the
   lines match), before it is renormalized to the reference impedances.
 - **Excitation** is the incident E as injected (√η times the signal for a
-  port, the amplitude times it for a plane wave), and its Fourier transform
-  over the setup's frequency points.
+  port, the amplitude times it for a plane wave), or a source's voltage or
+  current, and its Fourier transform over the setup's frequency points.
 
 ## Progress
 

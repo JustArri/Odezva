@@ -27,12 +27,25 @@
     const excitation = $derived(excitations.find((entry) => entry.id === selectedId()) ?? null);
     const unit = $derived(lengthUnits[details.units.length]);
     const resistance = $derived(unitOf(details.units, 'resistance'));
+    const length = $derived(unitOf(details.units, 'length'));
+    const voltage = $derived(unitOf(details.units, 'voltage'));
+    const current = $derived(unitOf(details.units, 'current'));
     let error = $state<string | null>(null);
 
     const typeLabels: Record<ExcitationKindString['type'], string> = {
         waveguide_port: 'Waveguide port',
         discrete_port: 'Discrete port',
+        voltage_source: 'Voltage source',
+        current_source: 'Current source',
         plane_wave: 'Plane wave'
+    };
+
+    const newNames: Record<ExcitationKindString['type'], string> = {
+        waveguide_port: 'port',
+        discrete_port: 'port',
+        voltage_source: 'voltage source',
+        current_source: 'current source',
+        plane_wave: 'plane wave'
     };
 
     const tem = (angle: string): ModeString => ({ type: 'tem', polarization: { angle } });
@@ -46,10 +59,21 @@
             const face = (['z_min', 'z_max'] as Face[]).find((face) => !used.has(face)) ?? 'z_min';
             return { type, face, modes: [tem('0')] };
         }
+        const extent = domainExtent(details);
+        const z = extent ? formatNumber((extent.box.start + extent.box.end) / 2) : '0';
         if (type === 'discrete_port') {
-            const extent = domainExtent(details);
-            const z = extent ? formatNumber((extent.box.start + extent.box.end) / 2) : '0';
             return { type, position: { z }, modes: [tem('0')] };
+        }
+        if (type === 'voltage_source' || type === 'current_source') {
+            const source = {
+                position: { z },
+                polarization: { angle: '0' },
+                // 1 mm, 1 V and 1 A in the project's units.
+                pitch: formatNumber(1e-3 / length.scale)
+            };
+            return type === 'voltage_source'
+                ? { type, ...source, voltage: formatNumber(1 / voltage.scale) }
+                : { type, ...source, current: formatNumber(1 / current.scale) };
         }
         return {
             type,
@@ -73,6 +97,13 @@
                 : '50 Ω';
             return `Discrete port at z = ${kind.position.z?.expression} ${unit}, ${ohms}, ${modes.join(' and ')} · ${signal}`;
         }
+        if (kind.type === 'voltage_source' || kind.type === 'current_source') {
+            const amplitude =
+                kind.type === 'voltage_source'
+                    ? `${kind.voltage.expression} ${voltage.symbol}`
+                    : `${kind.current.expression} ${current.symbol}`;
+            return `${typeLabels[kind.type]} at z = ${kind.position.z?.expression} ${unit}, ${amplitude}, ${angleText(kind.polarization.angle)} · ${signal}`;
+        }
         const field = waveField(kind);
         const along = waveFace(kind) === 'z_min' ? '+z' : '−z';
         return `Plane wave ${along}${field ? `, ${fieldText(field)}` : ''} · ${signal}`;
@@ -80,20 +111,20 @@
 
     /** A new mode perpendicular to the port's first, or 90° when it has no value. */
     function nextMode(target: ExcitationInfo): ModeString {
-        if (target.kind.type === 'plane_wave') return tem('90');
+        if (!('modes' in target.kind)) return tem('90');
         const first = target.kind.modes[0]?.polarization.angle.value;
         const angle = first?.kind === 'value' ? first.value + 90 : 90;
         return tem(String(Number(angle.toFixed(9))));
     }
 
     function addMode(target: ExcitationInfo) {
-        if (target.kind.type === 'plane_wave') return;
+        if (!('modes' in target.kind)) return;
         const modes = toSource(target.kind).modes;
         return run(() => patchKind(target, ['modes'], [...modes, nextMode(target)]));
     }
 
     function removeMode(target: ExcitationInfo, index: number) {
-        if (target.kind.type === 'plane_wave') return;
+        if (!('modes' in target.kind)) return;
         const modes = toSource(target.kind).modes.filter((_, i) => i !== index);
         return run(() => patchKind(target, ['modes'], modes));
     }
@@ -111,7 +142,7 @@
         run(async () => {
             const builtin = details.signals.find((s) => s.builtin) ?? details.signals[0];
             const created = await edits.excitations.create(store, {
-                name: freshName(type === 'plane_wave' ? 'plane wave' : 'port', excitations),
+                name: freshName(newNames[type], excitations),
                 signal: builtin.id,
                 kind: defaults(type)
             });
@@ -230,7 +261,7 @@
                     </select>
                 </label>
 
-                {#if kind.type !== 'plane_wave'}
+                {#if kind.type === 'waveguide_port' || kind.type === 'discrete_port'}
                     {#if kind.type === 'waveguide_port'}
                         <p class="text-muted">
                             A waveguide port at a domain face launches the modes of the line beyond
@@ -325,6 +356,55 @@
                             </div>
                         {/each}
                     </section>
+                {:else if kind.type === 'voltage_source' || kind.type === 'current_source'}
+                    {#if kind.type === 'voltage_source'}
+                        <p class="text-muted">
+                            An ideal voltage source inside the domain drives its voltage along the
+                            polarization angle, the signal scaled to it. It is not a port and has no
+                            S-parameters. While another excitation drives, it is a short along its
+                            polarization. In 1D it is a sheet: a square array of sources of the
+                            pitch, each across a gap of the pitch, so it holds E = V/p.
+                        </p>
+                    {:else}
+                        <p class="text-muted">
+                            An ideal current source inside the domain drives its current along the
+                            polarization angle, the signal scaled to it. It is not a port and has no
+                            S-parameters. While another excitation drives, it is open. In 1D it is a
+                            sheet: a square array of sources of the pitch, so it carries a surface
+                            current I/p.
+                        </p>
+                    {/if}
+                    <div class="grid grid-cols-2 gap-3">
+                        <ExprInput
+                            label="z"
+                            {unit}
+                            info={kind.position.z!}
+                            commit={(value) => patchKind(target, ['position', 'z'], value)} />
+                        <ExprInput
+                            label="Polarization angle"
+                            unit="°"
+                            info={kind.polarization.angle}
+                            commit={(value) =>
+                                patchKind(target, ['polarization', 'angle'], value)} />
+                        <ExprInput
+                            label="Pitch"
+                            {unit}
+                            info={kind.pitch}
+                            commit={(value) => patchKind(target, ['pitch'], value)} />
+                        {#if kind.type === 'voltage_source'}
+                            <ExprInput
+                                label="Voltage"
+                                unit={voltage.symbol}
+                                info={kind.voltage}
+                                commit={(value) => patchKind(target, ['voltage'], value)} />
+                        {:else}
+                            <ExprInput
+                                label="Current"
+                                unit={current.symbol}
+                                info={kind.current}
+                                commit={(value) => patchKind(target, ['current'], value)} />
+                        {/if}
+                    </div>
                 {:else}
                     {@const field = waveField(kind)}
                     <p class="text-muted">
@@ -365,7 +445,9 @@
                 {/if}
             </div>
         {:else}
-            <p class="text-muted p-5">Select an excitation, or add a port or a plane wave.</p>
+            <p class="text-muted p-5">
+                Select an excitation, or add a port, a source or a plane wave.
+            </p>
         {/if}
     </div>
 </div>

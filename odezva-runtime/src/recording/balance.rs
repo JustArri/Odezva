@@ -8,7 +8,7 @@
 //! with their voltage as F and their current as C.
 
 use super::{
-    ExitKind, Fields, Incident, Loss, Lossy, Plan, Times,
+    ExitKind, Fields, Loss, Lossy, Plan, Times,
     spectral::DftBank,
     waves::{FrequencyWaves, TimeWaves},
 };
@@ -292,7 +292,7 @@ impl TimeBalance {
         }
         balance(
             plan,
-            (waves.incident(), waves.excited()),
+            (waves.incoming(), waves.excited()),
             &waves.spectra(),
             owners,
             absorbed,
@@ -337,7 +337,7 @@ impl FrequencyBalance {
         }
         balance(
             plan,
-            (waves.incident(), waves.excited()),
+            (waves.incoming(), waves.excited()),
             waves.spectra(),
             owners,
             absorbed,
@@ -352,7 +352,7 @@ impl FrequencyBalance {
 /// mode's exit, if a port drives the run.
 fn balance(
     plan: &Plan,
-    (incident, excited): (Incident, Option<usize>),
+    (incoming, excited): (Vec<f64>, Option<usize>),
     spectra: &[Vec<Complex>],
     owners: Owners,
     (absorbed, elements): (Vec<Vec<f64>>, Vec<Vec<f64>>),
@@ -360,8 +360,7 @@ fn balance(
     totals: Option<EnergyTotals>,
 ) -> OutputData<Array> {
     let count = plan.frequencies.len();
-    let incoming = 0.5 * incident.amplitude * incident.amplitude / incident.eta;
-    let mut residual = vec![incoming; count];
+    let mut residual = incoming.clone();
     let mut port_terminals = Vec::new();
     let mut face_names = Vec::new();
     let (mut ports, mut faces) = (Vec::new(), Vec::new());
@@ -401,7 +400,7 @@ fn balance(
     };
     OutputData::EnergyBalance(EnergyBalance {
         frequencies: Array::real("Hz", plan.frequencies.clone()),
-        incident: Array::real(power, vec![incoming; count]),
+        incident: Array::real(power, incoming.clone()),
         ports: table(port_terminals.len(), ports),
         port_terminals,
         faces: table(face_names.len(), faces),
@@ -416,14 +415,16 @@ fn balance(
             let values = radiated
                 .iter()
                 .zip(&reflected)
-                .map(|(&out, &back)| efficiency(out, incoming - back, incoming))
+                .zip(&incoming)
+                .map(|((&out, &back), &incoming)| efficiency(out, incoming - back, incoming))
                 .collect();
             Array::real("", values)
         }),
         total_efficiency: excited.map(|_| {
             let values = radiated
                 .iter()
-                .map(|&out| efficiency(out, incoming, incoming))
+                .zip(&incoming)
+                .map(|(&out, &incoming)| efficiency(out, incoming, incoming))
                 .collect();
             Array::real("", values)
         }),

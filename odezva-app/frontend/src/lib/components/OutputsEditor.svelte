@@ -33,7 +33,7 @@
         frequency: frequencyUnits[details.units.frequency],
         time: timeUnits[details.units.time]
     });
-    const ports = $derived(details.excitations.filter((e) => e.kind.type !== 'plane_wave'));
+    const ports = $derived(details.excitations.filter((e) => 'modes' in e.kind));
     let error = $state<string | null>(null);
 
     type OutputType = OutputKindString['type'];

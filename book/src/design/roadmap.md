@@ -116,9 +116,9 @@ Left from the [conversion results](conversion.md):
 
 - **Solving excitations together** (superposition), as a setup option,
   each with its own amplitude, phase and signal.
-- **Voltage and current source ports**: discrete ports as ideal sources,
-  without S-parameters, as CST has beside its S-parameter ports. With
-  excitations solved together they model a bias network in the field.
+- **Voltage and current sources**: done in the 1D FDTD, as excitations of
+  their own ([design](sources.md)). With excitations solved together they
+  would model a bias network in the field.
 - **Sparser Fourier transforms**: sampling every few steps, as an option.
 - **Meshers** described like solvers, with settings, capabilities and a
   mesh a client can ask a job for.
