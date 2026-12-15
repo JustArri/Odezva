@@ -100,13 +100,25 @@ The scattering matrix between [ports](excitations.md#port).
   `invalid_reference`. Listed excitations cannot be deleted (409).
 - The setup must excite every listed port: column *j* needs a run of port
   *j* (`invalid_reference` on the setup otherwise). A setup that solves
-  excitations together gives none, and the run logs a warning.
+  excitations together gives [active S-parameters](#active-s-parameters)
+  instead.
 - Results are over the project's frequencies of interest, sampled by the setup's
   frequency points, as a complex array `[frequency, i, j]`.
 - They are **power-wave** S-parameters, referred to each port's reference
   impedance, with the domain faces as reference planes. See
   [1D FDTD](../solvers/fdtd-1d.md#s-parameters) for how they are computed.
 - With a [conversion](#conversion), the conversion matrix comes with them.
+
+### Active S-parameters
+
+A setup that [solves excitations together](setups.md#solving-excitations-together)
+gives an S-parameter output's active S-parameters: for each listed port
+mode it drives, the outgoing wave over its own incident one with every
+drive on, Sᵢ = bᵢ/aᵢ (in a linear structure Σⱼ Sᵢⱼaⱼ/aᵢ), and the impedance
+the port sees, Zᵢ = Z<sub>ref,i</sub>(1 + Sᵢ)/(1 − Sᵢ). A value above 1 means the port takes in
+more than it sends. Listed ports the run does not drive are left out; when
+it drives none, there is no result and the run logs a warning. See
+[Results](../results.md) for the arrays.
 
 ## Absolute spectra
 

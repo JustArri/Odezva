@@ -10,7 +10,9 @@ use crate::{
         capability::DiagnosticSpec,
         excitation::{ExcitationId, Terminal},
     },
-    jobs::results::{Array, ArrayData, Complex, DiagnosticResult, OutputData, SMatrix},
+    jobs::results::{
+        ActiveSParameters, Array, ArrayData, Complex, DiagnosticResult, OutputData, SMatrix,
+    },
 };
 use std::collections::HashMap;
 
@@ -245,6 +247,28 @@ impl TimeWaves {
         incoming
     }
 
+    /// Per driven port mode, its outgoing wave over its incident one, bᵢ /
+    /// aᵢ, referred to its own wave impedance; a drive of zero amplitude
+    /// has none.
+    pub fn reflections(&self) -> Vec<(Terminal, Vec<Complex>)> {
+        self.drives
+            .iter()
+            .filter_map(|driven| {
+                let exit = driven.exit?;
+                if driven.values.sums().iter().all(|sum| sum.abs() == 0.0) {
+                    return None;
+                }
+                let a = unit_wave(driven.drive.incident);
+                let values = self.dfts[exit]
+                    .divided_by(&driven.values)
+                    .into_iter()
+                    .map(|value| value * (1.0 / a))
+                    .collect();
+                Some((driven.drive.terminal, values))
+            })
+            .collect()
+    }
+
     /// The exits of the port modes the run drives.
     pub fn excited(&self) -> Vec<usize> {
         self.drives
@@ -439,6 +463,53 @@ impl FrequencyWaves {
 /// The S-matrix of the modes of `ports` from the columns of their runs,
 /// renormalized from each port's own impedance to its reference impedance,
 /// and the matrix of the plan's conversion `conversion`, if one.
+/// The active S-parameters of `ports` that `reflections` holds, in the
+/// order of `ports`, or `None` when the run drives none of them.
+pub(super) fn active(
+    plan: &Plan,
+    ports: &[ExcitationId],
+    reflections: &[(Terminal, Vec<Complex>)],
+) -> Result<Option<OutputData<Array>>, String> {
+    let driven: Vec<_> = plan
+        .ports_of(ports)?
+        .into_iter()
+        .filter_map(|(_, terminal, exit)| {
+            let ExitKind::Port {
+                reference_impedance,
+                ..
+            } = exit.kind
+            else {
+                unreachable!("ports_of gives ports");
+            };
+            let (_, gamma) = reflections.iter().find(|(driven, _)| *driven == terminal)?;
+            Some((terminal, exit.eta, reference_impedance, gamma))
+        })
+        .collect();
+    if driven.is_empty() {
+        return Ok(None);
+    }
+    let (count, n) = (plan.frequencies.len(), driven.len());
+    let mut values = vec![Complex::ZERO; count * n];
+    let mut impedances = vec![Complex::ZERO; count * n];
+    let one = Complex::new(1.0, 0.0);
+    for (i, (_, eta, reference, gamma)) in driven.iter().enumerate() {
+        for (k, &gamma) in gamma.iter().enumerate() {
+            values[k * n + i] = spectral::renormalize(&[gamma], &[*eta], &[*reference])[0];
+            impedances[k * n + i] = (one + gamma) / (one - gamma) * Complex::new(*eta, 0.0);
+        }
+    }
+    Ok(Some(OutputData::ActiveSParameters(ActiveSParameters {
+        terminals: driven.iter().map(|(terminal, ..)| *terminal).collect(),
+        reference_impedances: driven
+            .iter()
+            .map(|(_, _, reference, _)| *reference)
+            .collect(),
+        frequencies: Array::real("Hz", plan.frequencies.clone()),
+        values: Array::new(vec![count, n], "", ArrayData::Complex(values)),
+        impedances: Array::new(vec![count, n], "Ω", ArrayData::Complex(impedances)),
+    })))
+}
+
 pub(super) fn s_matrix(
     plan: &Plan,
     ports: &[ExcitationId],

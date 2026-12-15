@@ -70,8 +70,9 @@ excitation's signal times an amplitude, starting after a delay:
 - It cannot be given with `excitations` (`conflict`). It needs a drive
   (`invalid_reference`), modes the excitation has (`out_of_range`), and each
   terminal once (`conflict`).
-- Results come once, with `terminal: null`. S-parameters need a run per
-  port, so a joint run gives none.
+- Results come once, with `terminal: null`. An S-matrix needs a run per
+  port, so a joint run gives [active
+  S-parameters](outputs.md#active-s-parameters) instead.
 - Unlike summing single runs, a joint run is right for nonlinear and
   time-varying structures, such as a biased diode driven by a source and a
   port. See [the design](../design/simultaneous.md).

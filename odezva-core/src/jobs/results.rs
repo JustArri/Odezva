@@ -381,6 +381,26 @@ pub struct SMatrix<A> {
     pub wave_impedances: Vec<f64>,
 }
 
+/// Active S-parameters of a run that drives several terminals together:
+/// each driven port mode's outgoing wave over its own incident one,
+/// Sᵢ = bᵢ / aᵢ = Σⱼ Sᵢⱼ aⱼ / aᵢ in a linear structure.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ActiveSParameters<A> {
+    /// The driven port modes, in the order of the arrays' columns.
+    pub terminals: Vec<Terminal>,
+    /// Ω, one per terminal: its port's.
+    pub reference_impedances: Vec<f64>,
+    /// `[frequencies]`, Hz.
+    pub frequencies: A,
+    /// `[frequencies, terminals]`, complex: Sᵢ referred to the port's
+    /// reference impedance.
+    pub values: A,
+    /// `[frequencies, terminals]`, complex, Ω: the impedance each port
+    /// sees, Z_ref (1 + Sᵢ) / (1 − Sᵢ).
+    pub impedances: A,
+}
+
 /// Where one run's power goes, per frequency: the steady state for the
 /// signal replaced by `cos(2πft)`, as spectra are. Powers are per unit area
 /// in 1D, W/m².
@@ -489,6 +509,7 @@ pub enum OutputData<A> {
     FieldSnapshot(FieldSnapshot<A>),
     FieldSeries(FieldSeries<A>),
     SMatrix(SMatrix<A>),
+    ActiveSParameters(ActiveSParameters<A>),
     EnergyBalance(EnergyBalance<A>),
 }
 
@@ -532,6 +553,11 @@ impl<A> OutputData<A> {
                 }
                 arrays
             }
+            OutputData::ActiveSParameters(data) => vec![
+                ("frequencies", &data.frequencies),
+                ("values", &data.values),
+                ("impedances", &data.impedances),
+            ],
             OutputData::EnergyBalance(data) => {
                 let mut arrays = vec![
                     ("frequencies", &data.frequencies),
@@ -620,6 +646,15 @@ impl<A> OutputData<A> {
                     .transpose()?,
                 wave_impedances: data.wave_impedances,
             }),
+            OutputData::ActiveSParameters(data) => {
+                OutputData::ActiveSParameters(ActiveSParameters {
+                    terminals: data.terminals,
+                    reference_impedances: data.reference_impedances,
+                    frequencies: f("frequencies", data.frequencies)?,
+                    values: f("values", data.values)?,
+                    impedances: f("impedances", data.impedances)?,
+                })
+            }
             OutputData::EnergyBalance(data) => OutputData::EnergyBalance(EnergyBalance {
                 frequencies: f("frequencies", data.frequencies)?,
                 incident: f("incident", data.incident)?,

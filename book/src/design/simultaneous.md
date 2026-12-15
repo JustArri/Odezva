@@ -51,9 +51,16 @@ Drive { excitation, mode?, amplitude?, delay? }
 - **One reference signal for spectra.** Outputs keep their usual meaning,
   "spectrum divided by the signal's", with one named signal. With drives
   on different signals this is CST's F-parameter normalization.
-- **No S-parameters from a joint run.** They need each port driven alone.
-  A requested S-parameter output is skipped with a warning instead of
-  failing the run; the model does not ask the setup to excite its ports.
+- **Active S-parameters, measured.** An S-matrix needs each port driven
+  alone, so a joint run gives an S-parameter output's **active
+  S-parameters** instead: for each listed port mode the run drives, its
+  outgoing wave over its own incident one, Sᵢ = bᵢ/aᵢ, with the impedance
+  it sees, Zᵢ = Z<sub>ref,i</sub>(1 + Sᵢ)/(1 − Sᵢ). Like CST's, they are measured in the run,
+  so they also hold for nonlinear structures at the drive level used,
+  where Σⱼ Sᵢⱼaⱼ/aᵢ from single runs would not. Ports the run does not
+  drive are left out, as is an output none of whose ports it drives (the
+  run logs a warning). The model does not ask the setup to excite every
+  port.
 - **Sources join in.** Ideal voltage and current sources are drives like
   ports, so a bias network in the field is a joint run of a DC source and
   an RF port. A [diode's own bias](diodes.md#why-on-the-diode) stays the
@@ -62,6 +69,11 @@ Drive { excitation, mode?, amplitude?, delay? }
 ## Results
 
 - Outputs and diagnostics of a joint run have `terminal: null`.
+- **Active S-parameters** (`active_s_parameters`): `terminals`,
+  `reference_impedances`, `frequencies`, `values` and `impedances`
+  (complex, `[frequency, terminal]`). bᵢ/aᵢ is measured against the port's
+  own wave impedance η, and then referred to its reference impedance
+  through Z = η(1 + Γ)/(1 − Γ). A drive of amplitude 0 has none.
 - The **energy balance** counts what every drive brings in: ½|a|² per wave
   and ½ Re(V I\*) per source, each divided by the reference signal's
   spectrum. Its efficiencies count the driven ports' exits together as
@@ -92,10 +104,16 @@ decay.
   with amplitude −1.
 - The model's checks, the delay's unit, the missing capability, and the
   references that block deletion.
+- Active S-parameters of a joint run with p2 at −½ and 0.2 ns later equal
+  Σⱼ Sᵢⱼaⱼ/aᵢ from the single runs' S-matrix, and their impedances give
+  them back. With p1 referred to 50 Ω its active impedance is unchanged
+  and its S follows from it.
 
 ## Later
 
-- Active S-parameters and F-parameters from a joint run, or from the
-  linear combination of single runs.
+- F-parameters: each port's outgoing wave over the reference signal,
+  driven or not.
+- Active S-parameters from the linear combination of single runs, for a
+  setup without a joint run.
 - A linear "combine results" post-processing step over finished jobs.
 - Two polarizations in one 1D run (two independent field sets).

@@ -557,6 +557,31 @@ impl TimeRun<'_> {
                 });
             }
         }
+        if self.terminal.is_none() {
+            let reflections = self.waves.reflections();
+            for output in &plan.input.model.outputs {
+                let OutputKind::SParameters {
+                    ports: Some(ports), ..
+                } = &output.kind
+                else {
+                    continue;
+                };
+                match waves::active(plan, ports, &reflections) {
+                    Ok(Some(data)) => outputs.push(OutputResult {
+                        output: output.id,
+                        name: output.name.clone(),
+                        terminal: None,
+                        data,
+                    }),
+                    Ok(None) => tracing::warn!(
+                        "S-parameters '{}': the run drives none of their ports, so there are \
+                         no active S-parameters",
+                        output.name
+                    ),
+                    Err(error) => tracing::warn!("S-parameters '{}': {error}", output.name),
+                }
+            }
+        }
         let (column, diagnostics) = self.waves.finish(plan, self.terminal);
         Run {
             outputs,

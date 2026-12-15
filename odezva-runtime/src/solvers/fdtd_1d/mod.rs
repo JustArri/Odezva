@@ -38,7 +38,6 @@ use crate::{
         geometry::Axis,
         model::{Model, ModelExcitation},
         object::Shape,
-        output::OutputKind,
         setting::{SettingSpec, Settings},
         signal::SignalId,
     },
@@ -157,15 +156,6 @@ impl Solver for Fdtd1d {
         let plan = Plan::new(input, &mut mesh, problem.frequencies.clone())
             .map_err(SolverError::Failed)?;
         if let Some(together) = problem.together(input).map_err(SolverError::Failed)? {
-            for output in &problem.model.outputs {
-                if matches!(output.kind, OutputKind::SParameters { .. }) {
-                    tracing::warn!(
-                        "S-parameters '{}' need runs of one terminal each; a simultaneous run \
-                         gives none",
-                        output.name
-                    );
-                }
-            }
             let (run, diagnostics) =
                 problem.solve(input, &plan, &mesh, &together, true, context)?;
             results.outputs.extend(run.outputs);

@@ -6,6 +6,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 ### Added
+ - Active S-parameters and impedances of runs that drive excitations together
  - Solving excitations together in one run, each drive with an amplitude and a delay
  - Ideal voltage and current sources (voltage_source, current_source): excitations inside the domain without S-parameters, a short or open while idle, supported by the 1D FDTD and the GUI
  - A project unit for conductance
