@@ -7,9 +7,10 @@ pub mod results;
 
 use crate::data::{
     excitation::Terminal,
-    model::{Model, ModelIssue},
+    model::{IssueCode, IssueTarget, Model, ModelIssue},
     project::{Project, ProjectId},
-    setup::SetupId,
+    setup::{Drive, SetupId, SetupInput, Simultaneous, SolverSetup},
+    signal::SignalId,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -84,6 +85,117 @@ impl JobSpec {
         check_runnable(&model, self.setup)?;
         Ok(model)
     }
+
+    /// The model of the snapshot with `combination`'s drives as a joint
+    /// setup of their own, and that setup's id, so its amplitudes and
+    /// delays are evaluated and checked like a joint run's. Rejected when
+    /// the drives have issues, when the job's setup solved its excitations
+    /// together or not every driven terminal, or when the structure is not
+    /// linear and time-invariant.
+    pub fn combination_model(
+        &self,
+        combination: &Combination,
+    ) -> Result<(Model, SetupId), SubmitError> {
+        let source = self
+            .project
+            .definition()
+            .setups
+            .get(self.setup)
+            .ok_or(SubmitError::SetupNotFound(self.setup))?
+            .setup();
+        // A copy through the saved form, as snapshots are taken.
+        let mut project: Project = serde_json::to_value(&self.project)
+            .and_then(serde_json::from_value)
+            .map_err(|error| SubmitError::Snapshot(error.to_string()))?;
+        let mut setup = SolverSetup::new(&source.solver);
+        setup.simultaneous = Some(Simultaneous {
+            drives: combination.drives.clone(),
+            reference_signal: combination.reference_signal,
+        });
+        let target = IssueTarget::Setup { id: self.setup };
+        let issue = |field: String, code, message: String| ModelIssue {
+            target,
+            field: Some(field),
+            code,
+            message,
+        };
+        let id = project
+            .create_setup(SetupInput {
+                name: format!("{} combined", project.revision()),
+                setup,
+            })
+            .map_err(|error| SubmitError::NotRunnable {
+                issues: vec![issue(
+                    "drives".into(),
+                    IssueCode::InvalidReference,
+                    error.to_string(),
+                )],
+            })?;
+        let model = Model::build(1, project.definition());
+        let mut issues: Vec<ModelIssue> = model
+            .setup_issues
+            .iter()
+            .filter(|report| report.setup == id)
+            .flat_map(|report| &report.issues)
+            .filter_map(|found| {
+                let field = found.field.as_deref()?.strip_prefix("simultaneous.")?;
+                let message = found.message.replace("simultaneous.", "");
+                Some(issue(field.to_owned(), found.code, message))
+            })
+            .collect();
+        if source.simultaneous.is_some() {
+            issues.push(issue(
+                "source".into(),
+                IssueCode::Conflict,
+                "the job solved its excitations together, so it has no run per terminal to \
+                 combine"
+                    .into(),
+            ));
+        }
+        // The model's setups list every excitation they run.
+        let selected = model
+            .setups
+            .iter()
+            .find(|entry| entry.id == self.setup)
+            .and_then(|entry| entry.setup.excitations())
+            .unwrap_or_default();
+        let solved = model.terminals(selected);
+        for (index, drive) in combination.drives.iter().enumerate() {
+            if !solved.contains(&drive.terminal()) {
+                issues.push(issue(
+                    format!("drives[{index}]"),
+                    IssueCode::InvalidReference,
+                    format!(
+                        "the job did not solve excitation {} mode {}",
+                        drive.excitation,
+                        drive.mode + 1
+                    ),
+                ));
+            }
+        }
+        issues.extend(model.nonlinear());
+        if !issues.is_empty() {
+            return Err(SubmitError::NotRunnable { issues });
+        }
+        Ok((model, id))
+    }
+}
+
+/// A job that combines another job's runs linearly instead of solving:
+/// each drive's run scaled by its amplitude and delayed, as if the drives
+/// had been solved together. The drives are written as a joint setup's
+/// are, in the project's units.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Combination {
+    /// The job whose runs are combined.
+    pub source: JobId,
+    /// At least one, each a terminal the job solved, once.
+    pub drives: Vec<Drive<String>>,
+    /// The signal spectra are divided by; by default the first drive's
+    /// excitation's signal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_signal: Option<SignalId>,
 }
 
 fn check_runnable(model: &Model, setup: SetupId) -> Result<(), SubmitError> {
@@ -137,6 +249,9 @@ pub struct Job {
     pub fingerprint: String,
     pub submitted_at: DateTime<Utc>,
     pub state: JobState,
+    /// For a job that combines another's runs instead of solving.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub combination: Option<Combination>,
 }
 
 impl Job {
@@ -158,6 +273,7 @@ impl Job {
             fingerprint: project.fingerprint(),
             submitted_at: Utc::now(),
             state: JobState::Queued,
+            combination: None,
         })
     }
 

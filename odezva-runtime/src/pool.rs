@@ -7,7 +7,8 @@
 use crate::{
     events::{JobDeleted, JobProgress, Notification},
     jobs::{
-        Job, JobId, JobSpec, JobState, Phase, Progress, SubmitError,
+        Combination, Job, JobId, JobSpec, JobState, Phase, Progress, SubmitError,
+        combine::combine,
         solver::{RunContext, Solver, check_supported, run_job},
         store::{JobStore, StoreError},
     },
@@ -42,6 +43,12 @@ pub enum JobsError {
 
     #[error("job {0} has already ended")]
     Ended(JobId),
+
+    #[error("job {0} has no results to combine")]
+    NoResults(JobId),
+
+    #[error("job {0} is a combination; combine the job it combines instead")]
+    Combined(JobId),
 
     #[error(transparent)]
     Store(#[from] StoreError),
@@ -165,6 +172,28 @@ impl JobManager {
             submitted_at: Utc::now(),
             state: JobState::Queued,
             ..old
+        };
+        self.enqueue(job, &spec)
+    }
+
+    /// Queues a job that combines the runs of `combination.source`, after
+    /// checking its drives against that job's snapshot.
+    pub fn combine(&self, combination: Combination) -> Result<Job, JobsError> {
+        let source = self.job(combination.source)?;
+        if source.combination.is_some() {
+            return Err(JobsError::Combined(source.id));
+        }
+        if !matches!(source.state, JobState::Finished { .. }) {
+            return Err(JobsError::NoResults(source.id));
+        }
+        let spec = self.store.spec(source.id)?;
+        spec.combination_model(&combination)?;
+        let job = Job {
+            id: JobId::random(),
+            submitted_at: Utc::now(),
+            state: JobState::Queued,
+            combination: Some(combination),
+            ..source
         };
         self.enqueue(job, &spec)
     }
@@ -352,7 +381,19 @@ impl JobManager {
             last = Some((now, progress.phase));
             self.progress(job.id, progress);
         });
-        match run_job(&spec, solver.as_ref(), &mut context) {
+        let outcome = match &job.combination {
+            Some(combination) => match self.store.load_results(combination.source) {
+                Ok(source) => combine(&spec, combination, source, &mut context),
+                Err(error) => {
+                    return Outcome::Failed(format!(
+                        "loading the results of job {} failed: {error}",
+                        combination.source
+                    ));
+                }
+            },
+            None => run_job(&spec, solver.as_ref(), &mut context),
+        };
+        match outcome {
             Ok(results) => match self.store.save_results(job.id, results) {
                 Ok(_) => Outcome::Finished,
                 Err(error) => Outcome::Failed(format!("saving the results failed: {error}")),
@@ -392,7 +433,7 @@ impl JobManager {
     fn publish_job(&self, job: &Job) {
         let _ = self
             .notifications
-            .send(Arc::new(Notification::Job(job.clone())));
+            .send(Arc::new(Notification::Job(Box::new(job.clone()))));
     }
 }
 
@@ -551,6 +592,68 @@ mod tests {
 
     fn ended(state: &JobState) -> bool {
         !matches!(state, JobState::Queued | JobState::Running { .. })
+    }
+
+    #[test]
+    fn a_combination_is_a_job_of_its_own_over_another_jobs_runs() {
+        use odezva_core::data::{excitation::ExcitationId, setup::Drive};
+        let fixture = start(0);
+        let manager = &fixture.manager;
+        let source = submit(manager, &project());
+        let drives = |delay: &str| Combination {
+            source: source.id,
+            drives: vec![Drive {
+                excitation: ExcitationId(0),
+                mode: 0,
+                amplitude: Some("2".into()),
+                delay: Some(delay.into()),
+            }],
+            reference_signal: None,
+        };
+        // Not before the job has results.
+        let early = manager.combine(drives("0"));
+        assert!(
+            matches!(early, Err(JobsError::NoResults(_))) || early.is_ok(),
+            "{early:?}"
+        );
+        wait(manager, source.id, ended);
+        let error = manager.combine(drives("-1")).unwrap_err();
+        assert!(
+            matches!(&error, JobsError::Submit(SubmitError::NotRunnable { issues })
+                if issues[0].field.as_deref() == Some("drives[0].delay")),
+            "{error:?}"
+        );
+
+        let job = manager.combine(drives("0.1")).unwrap();
+        assert_eq!(job.combination.as_ref().unwrap().source, source.id);
+        assert_eq!(job.setup, source.setup);
+        let job = wait(manager, job.id, ended);
+        assert!(
+            matches!(job.state, JobState::Finished { .. }),
+            "{:?}",
+            job.state
+        );
+        let results = manager.store().load_results(job.id).unwrap();
+        let OutputData::TimeSignal(signal) = &results.outputs[0].data else {
+            panic!("{:?}", results.outputs[0].data);
+        };
+        assert_eq!(results.outputs[0].terminal, None);
+        assert!(signal.spectrum.is_some());
+
+        // Rerunning combines again; a combination cannot be combined.
+        let again = wait(manager, manager.rerun(job.id).unwrap().id, ended);
+        assert!(
+            matches!(again.state, JobState::Finished { .. }),
+            "{:?}",
+            again.state
+        );
+        assert!(again.combination.is_some());
+        let mut nested = drives("0");
+        nested.source = job.id;
+        assert!(matches!(
+            manager.combine(nested),
+            Err(JobsError::Combined(_))
+        ));
     }
 
     #[test]

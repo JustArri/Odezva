@@ -5,13 +5,16 @@
     import rotate from '@iconify-icons/lucide/rotate-ccw';
     import play from '@iconify-icons/lucide/play';
     import trash from '@iconify-icons/lucide/trash-2';
+    import merge from '@iconify-icons/lucide/merge';
+    import { timeUnits } from '$lib/units';
     import { goto } from '$app/navigation';
     import { page } from '$app/state';
     import * as api from '$lib/generated/runtime/api';
     import { errorMessage, ok } from '$lib/api/fetch';
-    import type { Job, ResultsArrayRef } from '$lib/generated/runtime/models';
+    import type { Job, ResultsArrayRef, Terminal } from '$lib/generated/runtime/models';
     import {
         cancelJob,
+        combineJob,
         deleteJob,
         isActive,
         isOutdated,
@@ -110,6 +113,56 @@
             current = false;
         };
     });
+
+    // The terminals the selected job solved one at a time, which a
+    // combination can drive.
+    const solved = $derived.by(() => {
+        const seen = new Map<string, Terminal>();
+        for (const result of results?.outputs ?? []) {
+            const terminal = result.terminal;
+            if (terminal) seen.set(`${terminal.excitation}:${terminal.mode}`, terminal);
+        }
+        return [...seen.values()];
+    });
+    const combinable = $derived(
+        selectedJob?.state.type === 'finished' && !selectedJob.combination && solved.length > 0
+    );
+
+    type DriveDraft = { terminal: Terminal; on: boolean; amplitude: string; delay: string };
+    let combining = $state(false);
+    let drafts = $state<DriveDraft[]>([]);
+    let referenceSignal = $state<number | null>(null);
+    $effect(() => {
+        // A fresh form for each job.
+        void selectedJob?.id;
+        combining = false;
+    });
+
+    function startCombining() {
+        drafts = solved.map((terminal) => ({ terminal, on: true, amplitude: '1', delay: '0' }));
+        referenceSignal = null;
+        combining = true;
+    }
+
+    const combine = (job: Job) =>
+        act(async () => {
+            const next = await combineJob(job.id, {
+                drives: drafts
+                    .filter((draft) => draft.on)
+                    .map((draft) => ({
+                        excitation: draft.terminal.excitation,
+                        mode: draft.terminal.mode,
+                        amplitude: draft.amplitude.trim() || undefined,
+                        delay: draft.delay.trim() || undefined
+                    })),
+                reference_signal: referenceSignal
+            });
+            combining = false;
+            await open(next);
+        });
+
+    const sourceOf = (job: Job) =>
+        job.combination ? jobs.find((other) => other.id === job.combination?.source) : undefined;
 
     const dataNames = {
         time_signal: 'time signal and spectrum',
@@ -324,7 +377,11 @@
                                     {/if}
                                 </div>
                                 <div class="text-faint truncate text-xs">
-                                    {solverName(job.solver)}
+                                    {#if job.combination}
+                                        combined from {shortId(job.combination.source)}
+                                    {:else}
+                                        {solverName(job.solver)}
+                                    {/if}
                                 </div>
                             </td>
                             <td class="px-2 py-1.5"><JobState state={job.state} compact /></td>
@@ -429,6 +486,39 @@
                             {/if}
                         </dd>
                     {/if}
+                    {#if job.combination}
+                        {@const source = sourceOf(job)}
+                        <dt class="text-muted">Combines</dt>
+                        <dd>
+                            {#if source}
+                                <button
+                                    type="button"
+                                    class="text-accent font-mono text-xs hover:underline"
+                                    onclick={() => open(source)}>
+                                    {shortId(source.id)}
+                                </button>
+                            {:else}
+                                <span class="font-mono text-xs">
+                                    {shortId(job.combination.source)}
+                                </span>
+                                <span class="text-muted">(deleted)</span>
+                            {/if}
+                            <ul class="text-xs">
+                                {#each job.combination.drives as drive, index (index)}
+                                    <li>
+                                        {terminalLabel(store.details, {
+                                            excitation: drive.excitation,
+                                            mode: drive.mode ?? 0
+                                        })}
+                                        <span class="text-muted">
+                                            × {drive.amplitude ?? '1'}, delayed {drive.delay ?? '0'}
+                                            {timeUnits[store.details?.units.time ?? 'ns']}
+                                        </span>
+                                    </li>
+                                {/each}
+                            </ul>
+                        </dd>
+                    {/if}
                     <dt class="text-muted">Snapshot</dt>
                     <dd>
                         {#if outdated}
@@ -445,6 +535,15 @@
                         <button type="button" class="btn btn-secondary" onclick={() => rerun(job)}>
                             <Icon icon={rotate} class="size-3.5" /> Rerun
                         </button>
+                        {#if combinable && !combining}
+                            <button
+                                type="button"
+                                class="btn btn-secondary"
+                                title="Combine this job's runs as if their terminals had been driven together"
+                                onclick={startCombining}>
+                                <Icon icon={merge} class="size-3.5" /> Combine
+                            </button>
+                        {/if}
                         {#if outdated && setupExists}
                             <button
                                 type="button"
@@ -454,6 +553,81 @@
                             </button>
                         {/if}
                     </div>
+                {/if}
+                {#if combining}
+                    <form
+                        class="border-line grid gap-2 rounded border p-3"
+                        aria-label="Combine runs"
+                        onsubmit={(event) => {
+                            event.preventDefault();
+                            combine(job);
+                        }}>
+                        <h4 class="eyebrow">Combine runs</h4>
+                        <p class="text-muted text-xs">
+                            Each run scaled and delayed, then summed, as if the terminals had been
+                            driven together. Needs a linear, time-invariant structure.
+                        </p>
+                        <table class="text-xs">
+                            <thead class="text-muted text-left">
+                                <tr>
+                                    <th class="py-1 font-normal">Terminal</th>
+                                    <th class="px-1 py-1 font-normal">Amplitude</th>
+                                    <th class="py-1 font-normal">
+                                        Delay ({timeUnits[store.details?.units.time ?? 'ns']})
+                                    </th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {#each drafts as draft, index (index)}
+                                    <tr>
+                                        <td class="py-0.5 pr-1">
+                                            <label class="flex items-center gap-1.5">
+                                                <input type="checkbox" bind:checked={draft.on} />
+                                                {terminalLabel(store.details, draft.terminal)}
+                                            </label>
+                                        </td>
+                                        <td class="px-1 py-0.5">
+                                            <input
+                                                class="control w-full px-1.5 py-0.5 font-mono"
+                                                aria-label="Amplitude"
+                                                disabled={!draft.on}
+                                                bind:value={draft.amplitude} />
+                                        </td>
+                                        <td class="py-0.5">
+                                            <input
+                                                class="control w-full px-1.5 py-0.5 font-mono"
+                                                aria-label="Delay"
+                                                disabled={!draft.on}
+                                                bind:value={draft.delay} />
+                                        </td>
+                                    </tr>
+                                {/each}
+                            </tbody>
+                        </table>
+                        <label class="grid gap-1 text-xs">
+                            <span class="text-muted">Spectra divided by</span>
+                            <select class="control" bind:value={referenceSignal}>
+                                <option value={null}>the first drive's signal</option>
+                                {#each store.details?.signals ?? [] as signal (signal.id)}
+                                    <option value={signal.id}>{signal.name}</option>
+                                {/each}
+                            </select>
+                        </label>
+                        <div class="flex gap-2">
+                            <button
+                                type="submit"
+                                class="btn btn-primary"
+                                disabled={!drafts.some((draft) => draft.on)}>
+                                Combine
+                            </button>
+                            <button
+                                type="button"
+                                class="btn btn-secondary"
+                                onclick={() => (combining = false)}>
+                                Cancel
+                            </button>
+                        </div>
+                    </form>
                 {/if}
                 {#if results}
                     <div class="grid gap-1">
@@ -469,6 +643,13 @@
                                 </li>
                             {/each}
                         </ul>
+                        {#if results.warnings?.length}
+                            <ul class="text-warn text-xs">
+                                {#each results.warnings as warning, index (index)}
+                                    <li>{warning}</li>
+                                {/each}
+                            </ul>
+                        {/if}
                         {#if results.diagnostics?.length}
                             <h4 class="eyebrow mt-2">Solver data</h4>
                             <ul class="text-xs">

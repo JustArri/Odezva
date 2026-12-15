@@ -80,7 +80,11 @@ would not).
 
 **Run** in the project bar or in a setup submits the setup to the job
 service. The Jobs panel shows queued and running jobs with their progress;
-jobs whose project has changed since are marked *outdated*. The Results
+jobs whose project has changed since are marked *outdated*. **Combine**
+on a finished job opens a table of the terminals it solved, each with an
+amplitude and a delay, and queues their
+[combination](jobs.md#combining-runs); a combination is listed as
+"combined from" its source job. The Results
 section plots probes, monitors and S-parameters, each with its parameters
 as the job ran them, and offers every dataset for download as `.npy` or
 JSON. The diagnostics a setup asked for follow under **Solver data**: their

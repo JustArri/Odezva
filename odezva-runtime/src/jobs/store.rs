@@ -206,6 +206,7 @@ impl JobStore {
         let index = Results {
             outputs,
             diagnostics,
+            warnings: results.warnings,
         };
         write_json(&dir.join("results.json"), &index)?;
         Ok(index)
@@ -219,6 +220,29 @@ impl JobStore {
             return Err(StoreError::NoResults(id));
         }
         read_json(&path)
+    }
+
+    /// A job's output results with their arrays loaded.
+    pub fn load_results(&self, id: JobId) -> Result<Results<Array>, StoreError> {
+        let index = self.results(id)?;
+        let mut outputs = Vec::with_capacity(index.outputs.len());
+        for result in index.outputs {
+            let owner = Owner::Output(result.output);
+            let data = result
+                .data
+                .map(|_, array: ArrayRef| self.dataset(id, &owner, &array.dataset))?;
+            outputs.push(crate::jobs::results::OutputResult {
+                output: result.output,
+                name: result.name,
+                terminal: result.terminal,
+                data,
+            });
+        }
+        Ok(Results {
+            outputs,
+            diagnostics: Vec::new(),
+            warnings: index.warnings,
+        })
     }
 
     /// A dataset's entry in the index. Names are only ever looked up here,

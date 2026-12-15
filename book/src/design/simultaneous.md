@@ -19,8 +19,9 @@ amplitude and delay, on its own excitation's signal.
   is always "simultaneous", and S-parameters need one run per port.
 
 The linear combination of separate runs is post-processing and cannot
-model a nonlinear or time-varying structure; a real joint run can. That
-joint run is what this feature is.
+model a nonlinear or time-varying structure; a real joint run can. Both
+are here: the joint run as a setup option, and the combination as a job
+over another job's runs ([Combining runs](#combining-runs)).
 
 ## The setup
 
@@ -119,9 +120,80 @@ decay.
   and b is twice the S-matrix's first column; with both driven, a is the drive
   vector and b = S a.
 
+## Combining runs
+
+A finished job that solved its terminals one at a time can also be
+**combined** after the fact: a new job sums its runs, each scaled by a
+drive's amplitude and delayed by its delay. In a linear, time-invariant
+structure this equals the joint run, without solving again; any number of
+drive sets can be tried on one job. The API is in
+[Jobs](../jobs.md#combining-runs).
+
+### What other tools do
+
+- **CST** "Combine Results" (post-processing of the Time Domain solver,
+  and a task in Design Studio): amplitudes and phases or time shifts per
+  port mode over sequential results; a monitor selection says which field
+  monitors are combined; port signals, S-parameters' active forms, field
+  monitors and farfields follow. Its power definitions (stimulated,
+  accepted, outgoing) come from the combined port signals. It is a step on
+  the project, overwritten by the next combination.
+- **HFSS** "Edit Sources" sets magnitudes and phases of solved ports for
+  field post-processing; one active set at a time.
+- **openEMS** and **Meep** leave it to the user's scripts.
+
+### Where we differ
+
+- A combination is a **job**, not a state of the project: it keeps its
+  drives and its source job, several can sit side by side, and a rerun
+  recomputes it. Its results look like a joint run's (`terminal: null`),
+  so every result view works unchanged.
+- The drives are the **same form as a joint setup's** and are checked by
+  the same code (on a copy of the snapshot with a temporary joint setup),
+  so their issues read the same.
+- **Linearity is checked**, not assumed: time-varying materials and diodes
+  refuse the combination. CST leaves that to the user.
+- Instead of a monitor selection, **everything linear is combined** and the
+  rest is named in the results' `warnings`. Combining every monitor costs
+  little in 1D; a selection can come with 3D.
+
+### The math
+
+With drive j's amplitude Aⱼ, delay τⱼ and signal spectrum Gⱼ, and the
+reference signal's spectrum G<sub>ref</sub>, each run's normalized spectra
+are weighted by
+
+c<sub>j</sub>(f) = A<sub>j</sub> e<sup>−j2πfτ<sub>j</sub></sup> G<sub>j</sub>(f) / G<sub>ref</sub>(f),
+
+which is exactly what a joint run's spectra divided by the reference signal
+are. The signal spectra are transformed from the signals sampled at 40
+points per period of the highest frequency; a drive on the reference
+signal has the ratio 1 exactly.
+
+- **Probes**: the time series are summed, each delayed by linear
+  interpolation and zero outside its run; the spectra by c<sub>j</sub>; the
+  band's absolute spectra by A<sub>j</sub> e<sup>−j2πfτ<sub>j</sub></sup>
+  alone. A conversion (a time-varying result) is dropped.
+- **Frequency monitors**: E, H and current density by c<sub>j</sub> at the
+  monitor's frequency.
+- **S-parameters**: incident waves a<sub>j</sub> = c<sub>j</sub> on the
+  driven port modes, b = S a with S referred back to each port's own wave
+  impedance, then the same F-parameters, active S-parameters and active
+  impedances as a joint run's. A drive that is not a port (a plane wave or
+  a source) leaves them out, since its waves at the ports are not in the
+  S-matrix.
+- **Left out**, with a warning: power flow monitors and energy balances
+  (quadratic in the fields; a sum of runs is not the run of a sum), and
+  time monitors (sampled too sparsely to delay).
+
+The test combines two port runs, one on a Ricker pulse with amplitude −½
+and 0.2 ns delay, and compares them with the joint run: the probe's
+spectrum, its time series, the E monitor and the F-parameters agree to
+0.3 % (2 % for the interpolated time series).
+
 ## Later
 
-- Active S-parameters from the linear combination of single runs, for a
-  setup without a joint run.
-- A linear "combine results" post-processing step over finished jobs.
+- Time monitors and energy balances of a combination, by keeping the runs'
+  fields.
+- A monitor selection, for 3D.
 - Two polarizations in one 1D run (two independent field sets).

@@ -188,6 +188,11 @@
                                     <span class="text-faint ml-1 font-mono text-xs" title={job.id}>
                                         {shortId(job.id)}
                                     </span>
+                                    {#if job.combination}
+                                        <span class="text-muted ml-1 text-xs">
+                                            combined from {shortId(job.combination.source)}
+                                        </span>
+                                    {/if}
                                     {#if isOutdated(job)}
                                         <span
                                             class="text-warn ml-1 text-[10px] tracking-wide uppercase"

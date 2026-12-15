@@ -3,6 +3,7 @@
 
 pub use odezva_core::jobs::*;
 
+pub mod combine;
 pub mod solver;
 pub mod store;
 pub mod test_solver;

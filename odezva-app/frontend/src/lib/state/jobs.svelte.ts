@@ -2,7 +2,14 @@ import * as editorApi from '$lib/generated/editor/api';
 import * as api from '$lib/generated/runtime/api';
 import { ApiError, errorMessage, ok } from '$lib/api/fetch';
 import type { ErrorBody, ModelIssue, ProjectId, SetupId } from '$lib/generated/editor/models';
-import type { Job, JobId, JobSpec, Phase, Progress } from '$lib/generated/runtime/models';
+import type {
+    CombineBody,
+    Job,
+    JobId,
+    JobSpec,
+    Phase,
+    Progress
+} from '$lib/generated/runtime/models';
 import { runtime } from './connection.svelte';
 import { openProject } from './projects.svelte';
 
@@ -124,6 +131,22 @@ export async function cancelJob(id: JobId) {
 
 export async function rerunJob(id: JobId): Promise<Job> {
     return ok(await api.rerunJob(id)).data;
+}
+
+/**
+ * Queues a job combining the runs of a finished job. Throws `RunRefused`
+ * with the issues when the drives cannot be combined.
+ */
+export async function combineJob(id: JobId, body: CombineBody): Promise<Job> {
+    try {
+        return ok(await api.combineJob(id, body)).data;
+    } catch (error) {
+        if (error instanceof ApiError && error.code === 'not_runnable') {
+            const errorBody = error.body as ErrorBody;
+            throw new RunRefused(errorBody.message, errorBody.issues ?? []);
+        }
+        throw error;
+    }
 }
 
 export async function deleteJob(id: JobId) {

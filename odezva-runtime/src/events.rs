@@ -8,7 +8,7 @@ use utoipa::ToSchema;
 #[serde(tag = "type", content = "data")]
 pub enum Notification {
     /// A job was queued or changed state; carries the full job.
-    Job(Job),
+    Job(Box<Job>),
 
     /// A running job's progress, at most a few times per second per job.
     JobProgress(JobProgress),

@@ -116,8 +116,8 @@ Left from the [conversion results](conversion.md):
 
 - **Solving excitations together**: done in the 1D FDTD, as a setup
   option with an amplitude and a delay per drive
-  ([design](simultaneous.md)), with active S-parameters and F-parameters.
-  A linear combine step is left.
+  ([design](simultaneous.md)), with active S-parameters and F-parameters,
+  and as a linear combination of a finished job's runs.
 - **Voltage and current sources**: done in the 1D FDTD, as excitations of
   their own ([design](sources.md)). Solved together with a port they model
   a bias network in the field.
