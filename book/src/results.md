@@ -13,6 +13,7 @@ data (tagged by `type`)
 ├── field_snapshot   a frequency monitor
 ├── field_series     a time monitor
 ├── s_matrix         S-parameters: terminals, reference_impedances, frequencies, values
+├── active_s_parameters  of a joint run: terminals, reference_impedances, frequencies, values, impedances
 └── energy_balance   where a run's power went, per frequency, and its energies
 ```
 
@@ -27,6 +28,7 @@ have one result for the whole run (`terminal` is null).
 | `FieldSnapshot` | `frequency`, a `grid`, components `x`, `y`, `z` (complex phasors, the grid's shape) |
 | `FieldSeries` | `times`, a `grid`, components `x`, `y`, `z` (real, `[times, …the grid's shape]`) |
 | `SMatrix` | `terminals`, `reference_impedances` (Ω), `frequencies`, `values` (complex, `[frequency, i, j]`: S_ij with terminal j excited); with a conversion, `conversion` and the `wave_impedances` (Ω) it is referred to |
+| `ActiveSParameters` | `terminals` (the driven port modes), `reference_impedances` (Ω), `frequencies`, `values` (complex, `[frequency, terminal]`: Sᵢ = bᵢ/aᵢ) and `impedances` (complex, Ω, `[frequency, terminal]`) |
 | `ConversionData` | `modulation_frequency` (Hz), `orders` (real, `[order]`), `frequencies` (the input frequencies) and `values` (complex, `[order, frequency]` for a probe, `[order, frequency, i, j]` for S-parameters); datasets `conversion_orders`, `conversion_frequencies`, `conversion` |
 | `EnergyBalance` | `frequencies`; `incident` and `residual` (`[frequency]`); `ports` (`[port mode, frequency]`, rows named by `port_terminals`), `faces` (`[face, frequency]`, by `face_names`) and `materials` (`[material, frequency]`, by `material_ids`, each `{ id, name }`), all real, W/m² in 1D; in runs a port drives `radiation_efficiency` and `total_efficiency` (`[frequency]`, fractions); in time-domain runs `totals`: `injected`, `ports`, `radiated`, `absorbed`, `stored`, `modulation`, `residual` in `unit` (J/m² in 1D), and in port runs `radiation_efficiency` and `total_efficiency` |
 

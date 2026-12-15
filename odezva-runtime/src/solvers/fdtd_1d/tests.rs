@@ -3633,3 +3633,106 @@ fn ideal_sources_driven_together_close_the_balance() {
         "{totals:?}"
     );
 }
+
+/// The active S-parameters of a joint run.
+fn active_data(
+    results: &Results<crate::jobs::results::Array>,
+) -> &crate::jobs::results::ActiveSParameters<crate::jobs::results::Array> {
+    results
+        .outputs
+        .iter()
+        .find_map(|result| match &result.data {
+            OutputData::ActiveSParameters(active) => Some(active),
+            _ => None,
+        })
+        .expect("active S-parameters")
+}
+
+#[test]
+fn active_s_parameters_combine_the_s_matrix() {
+    use crate::data::excitation::Terminal;
+    let (p1, p2) = (ExcitationId(0), ExcitationId(1));
+    let mut project = two_ports_around_a_slab(Polarization::X);
+    s_parameters(&mut project);
+    let alone = run_with(
+        &mut project,
+        StopCriterion::EnergyDecay {
+            level_db: "-80".into(),
+        },
+    )
+    .unwrap();
+    let OutputData::SMatrix(matrix) = &alone
+        .outputs
+        .iter()
+        .find(|output| matches!(output.data, OutputData::SMatrix(_)))
+        .unwrap()
+        .data
+    else {
+        unreachable!()
+    };
+    let s = complex(&matrix.values.data);
+    let frequencies = real(&matrix.frequencies.data);
+
+    // p2 at −0.5, 0.2 ns later: a₂/a₁ = −0.5 e^(−jωτ).
+    let together =
+        run_together(&mut project, &[(p1, 0, "1", "0"), (p2, 0, "-0.5", "0.2")]).unwrap();
+    let active = active_data(&together);
+    assert_eq!(
+        active.terminals,
+        [Terminal::new(p1, 0), Terminal::new(p2, 0)]
+    );
+    let values = complex(&active.values.data);
+    let impedances = complex(&active.impedances.data);
+    let one = Complex::new(1.0, 0.0);
+    let mut worst: f64 = 0.0;
+    for (k, &f) in frequencies.iter().enumerate() {
+        let a = [one, Complex::cis(-2.0 * PI * f * 0.2e-9) * -0.5];
+        let at = |i: usize, j: usize| s[(k * 2 + i) * 2 + j];
+        for i in 0..2 {
+            let expected = (at(i, 0) * a[0] + at(i, 1) * a[1]) / a[i];
+            worst = worst.max((values[k * 2 + i] - expected).abs());
+            // Z = Z_ref (1 + S) / (1 − S), the line's own impedance here.
+            let z = Complex::new(active.reference_impedances[i], 0.0);
+            let from_z = (impedances[k * 2 + i] - z) / (impedances[k * 2 + i] + z);
+            assert!((from_z - values[k * 2 + i]).abs() < 1e-9, "{k} {i}");
+        }
+    }
+    assert!(worst < 2e-3, "off by {worst}");
+}
+
+#[test]
+fn active_s_parameters_follow_the_reference_impedance() {
+    use crate::data::excitation::Terminal;
+    let (p1, p2) = (ExcitationId(0), ExcitationId(1));
+    let together = |reference: Option<f64>| {
+        let mut project = project("100");
+        let slab = material(&mut project, "slab", normal("3"));
+        layers(
+            &mut project,
+            &[("slab", slab, "40", "60"), ("behind", VACUUM, "60", "100")],
+        );
+        port(&mut project, "p1", Face::ZMin, reference);
+        port(&mut project, "p2", Face::ZMax, None);
+        s_parameters(&mut project);
+        let results =
+            run_together(&mut project, &[(p1, 0, "1", "0"), (p2, 0, "1", "0.1")]).unwrap();
+        let active = active_data(&results).clone();
+        assert_eq!(active.terminals[0], Terminal::new(p1, 0));
+        active
+    };
+    let own = together(None);
+    let fifty = together(Some(50.0));
+    assert_eq!(fifty.reference_impedances[0], 50.0);
+    // The impedance p1 sees does not depend on what S is referred to.
+    let (z_own, z_fifty) = (
+        complex(&own.impedances.data),
+        complex(&fifty.impedances.data),
+    );
+    let values = complex(&fifty.values.data);
+    let r = Complex::new(50.0, 0.0);
+    for k in (0..z_own.len()).step_by(2) {
+        assert!((z_own[k] - z_fifty[k]).abs() < 1e-6 * z_own[k].abs(), "{k}");
+        let expected = (z_fifty[k] - r) / (z_fifty[k] + r);
+        assert!((values[k] - expected).abs() < 1e-9, "{k}");
+    }
+}
