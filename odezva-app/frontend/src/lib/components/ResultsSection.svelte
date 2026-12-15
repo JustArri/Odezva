@@ -8,7 +8,6 @@
     import type { ProjectStore } from '$lib/state/project.svelte';
     import { formatAgo, now } from '$lib/time.svelte';
     import ResultView from './ResultView.svelte';
-    import RunButton from './RunButton.svelte';
 
     let { store }: { store: ProjectStore } = $props();
 
@@ -80,7 +79,7 @@
             <label class="flex items-center gap-2 text-xs">
                 <span class="text-muted">of</span>
                 <select
-                    class="border-line bg-raised focus:border-accent rounded border px-1.5 py-1 outline-none"
+                    class="control"
                     value={job?.id}
                     onchange={(event) =>
                         show(finished.find((j) => j.id === event.currentTarget.value) ?? null)}>
@@ -106,7 +105,6 @@
                 </a>
             {/if}
         {/if}
-        <span class="ml-auto"><RunButton {store} /></span>
     </div>
 
     {#if !finished.length}

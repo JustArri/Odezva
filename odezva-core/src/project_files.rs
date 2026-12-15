@@ -15,9 +15,10 @@ pub enum ProjectFileError {
     Io(#[from] io::Error),
 }
 
-pub async fn list() -> io::Result<Vec<(ProjectId, Option<ProjectPreview>)>> {
+/// Every saved project: its preview, or why the file cannot be read.
+pub async fn list() -> io::Result<Vec<(ProjectId, Result<ProjectPreview, String>)>> {
     let mut entries = fs::read_dir(projects_dir().await?).await?;
-    let mut result: Vec<(ProjectId, Option<ProjectPreview>)> = Vec::new();
+    let mut result: Vec<(ProjectId, Result<ProjectPreview, String>)> = Vec::new();
 
     while let Some(entry) = entries.next_entry().await? {
         if !entry.file_type().await?.is_file() {
@@ -47,20 +48,24 @@ pub async fn list() -> io::Result<Vec<(ProjectId, Option<ProjectPreview>)>> {
         }
 
         let contents = fs::read_to_string(&path).await?;
-        let maybe_preview = serde_json::from_str::<ProjectPreview>(&contents).ok();
-        result.push((id.into(), maybe_preview))
+        let preview = if contents.trim().is_empty() {
+            Err("the file is empty".to_owned())
+        } else {
+            serde_json::from_str::<ProjectPreview>(&contents).map_err(|error| error.to_string())
+        };
+        result.push((id.into(), preview))
     }
 
     result.sort_by(
         |(id_a, preview_a), (id_b, preview_b)| match (preview_a, preview_b) {
-            (Some(a), Some(b)) => a
+            (Ok(a), Ok(b)) => a
                 .name
                 .to_lowercase()
                 .cmp(&b.name.to_lowercase())
                 .then_with(|| id_a.cmp(id_b)),
-            (Some(_), None) => std::cmp::Ordering::Less,
-            (None, Some(_)) => std::cmp::Ordering::Greater,
-            (None, None) => id_a.cmp(id_b),
+            (Ok(_), Err(_)) => std::cmp::Ordering::Less,
+            (Err(_), Ok(_)) => std::cmp::Ordering::Greater,
+            (Err(_), Err(_)) => id_a.cmp(id_b),
         },
     );
 

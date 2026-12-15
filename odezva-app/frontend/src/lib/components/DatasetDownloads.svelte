@@ -31,7 +31,7 @@
 </script>
 
 <div class="grid gap-1">
-    <h4 class="text-muted text-xs font-medium tracking-wide uppercase">Data</h4>
+    <h4 class="eyebrow">Data</h4>
     <ul class="grid gap-0.5 text-xs">
         {#each arrays as { name, ref } (ref.dataset)}
             <li class="flex items-center gap-2">

@@ -75,20 +75,19 @@
         fields: { name?: string; expression?: string; description?: string }
     ) => api.updateParameter(store.id, id, fields);
 
-    const field = 'rounded border border-line bg-raised px-2 py-1 outline-none focus:border-accent';
+    const field = 'control';
 </script>
 
 <div class="flex flex-col gap-4 p-6">
     <div class="flex items-center gap-3">
         <h2 class="text-base font-semibold">Parameters</h2>
-        <span class="text-muted text-xs">
+        <span class="label">
             {parameters.length}
             {parameters.length === 1 ? 'parameter' : 'parameters'}{errors
                 ? ` · ${errors} with errors`
                 : ''}
         </span>
-        <label
-            class="border-line bg-raised focus-within:border-accent ml-auto flex w-64 items-center gap-1.5 rounded border px-2">
+        <label class="control-box ml-auto flex h-8 w-64 items-center gap-1.5 px-2">
             <Icon icon={search} class="text-faint size-3.5" />
             <input
                 class="min-w-0 flex-1 bg-transparent py-1 outline-none"
@@ -189,7 +188,7 @@
             bind:value={description} />
         <button
             type="submit"
-            class="bg-accent text-on-accent inline-flex items-center gap-1 rounded px-2.5 py-1 hover:opacity-90 disabled:opacity-50"
+            class="btn btn-primary"
             disabled={adding || !name.trim() || !expression.trim()}>
             <Icon icon={plus} class="size-3.5" />
             Add

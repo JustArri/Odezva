@@ -1000,3 +1000,12 @@ fn s_parameters_need_every_port_excited() {
         "S-parameters 'S' need port 'p2', which the setup does not excite"
     );
 }
+
+#[test]
+fn progress_times_keep_four_significant_digits() {
+    use super::significant;
+    assert_eq!(significant(0.004_744_2, 4), "0.004744");
+    assert_eq!(significant(12.345_6, 4), "12.35");
+    assert_eq!(significant(1234.5, 4), "1234");
+    assert_eq!(significant(0.0, 4), "0");
+}

@@ -108,8 +108,7 @@
         });
     }
 
-    const select_ =
-        'rounded border border-line bg-raised px-2 py-1 outline-none focus:border-accent';
+    const select_ = 'control';
 </script>
 
 <div class="flex h-full min-h-0">
@@ -145,7 +144,7 @@
             <div class="grid max-w-2xl gap-5 p-5">
                 <div class="flex items-end gap-3">
                     <div class="flex flex-1 flex-col gap-1">
-                        <span class="text-muted text-xs">Name</span>
+                        <span class="label">Name</span>
                         <TextCell
                             boxed
                             label="Setup name"
@@ -154,7 +153,7 @@
                                 api.updateSetup(store.id, target.id, { name: name.trim() })} />
                     </div>
                     <label class="flex flex-col gap-1">
-                        <span class="text-muted text-xs">Solver</span>
+                        <span class="label">Solver</span>
                         <select
                             class={select_}
                             value={settings.solver}
@@ -170,10 +169,7 @@
                         </select>
                     </label>
                     <RunButton {store} setup={target.id} primary />
-                    <button
-                        type="button"
-                        class="text-danger hover:bg-danger-soft rounded px-2.5 py-1"
-                        onclick={() => remove(target)}>
+                    <button type="button" class="btn btn-danger" onclick={() => remove(target)}>
                         Delete
                     </button>
                 </div>
@@ -182,7 +178,7 @@
                 {/if}
 
                 {#if issues.length}
-                    <ul class="border-danger/40 bg-danger-soft grid gap-1 rounded border p-2">
+                    <ul class="border-danger/40 bg-danger-soft grid gap-1 rounded-lg border p-2">
                         {#each issues as issue, index (index)}
                             <li class="text-xs">
                                 {#if issue.field}<span class="text-muted">
@@ -194,7 +190,7 @@
                 {/if}
 
                 <section class="grid gap-2">
-                    <h3 class="text-muted text-xs font-medium tracking-wide uppercase">Mesh</h3>
+                    <h3 class="eyebrow">Mesh</h3>
                     <div class="grid grid-cols-2 gap-3">
                         <ExprInput
                             label="Cells per wavelength"
@@ -213,10 +209,10 @@
                 {#if settings.solver === 'time_domain'}
                     {@const stop = settings.stop}
                     <section class="grid gap-2">
-                        <h3 class="text-muted text-xs font-medium tracking-wide uppercase">Stop</h3>
+                        <h3 class="eyebrow">Stop</h3>
                         <div class="grid grid-cols-2 gap-3">
                             <label class="flex flex-col gap-1">
-                                <span class="text-muted text-xs">When</span>
+                                <span class="label">When</span>
                                 <select
                                     class={select_}
                                     value={stop.type}
@@ -270,9 +266,7 @@
                 {/if}
 
                 <section class="grid gap-2">
-                    <h3 class="text-muted text-xs font-medium tracking-wide uppercase">
-                        Excitations
-                    </h3>
+                    <h3 class="eyebrow">Excitations</h3>
                     <label class="flex items-center gap-2">
                         <input
                             type="checkbox"

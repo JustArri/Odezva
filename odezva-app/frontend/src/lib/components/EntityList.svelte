@@ -36,11 +36,11 @@
 <div class="border-line flex min-h-0 w-72 shrink-0 flex-col border-r">
     <div class="border-line flex h-9 shrink-0 items-center gap-2 border-b px-3">
         <h2 class="font-semibold">{title}</h2>
-        <span class="text-muted text-xs">{items.length}</span>
+        <span class="label">{items.length}</span>
         {#if add}
             <button
                 type="button"
-                class="text-accent hover:bg-hover ml-auto inline-flex items-center gap-1 rounded px-2 py-0.5"
+                class="btn btn-sm text-accent hover:bg-hover ml-auto gap-1"
                 onclick={add}>
                 <Icon icon={plus} class="size-3.5" />
                 {addLabel}
@@ -48,7 +48,7 @@
         {/if}
     </div>
     <ul
-        class="min-h-0 flex-1 overflow-auto py-1 outline-none"
+        class="flex min-h-0 flex-1 flex-col gap-px overflow-auto py-2 outline-none"
         role="listbox"
         aria-label={title}
         tabindex="0"
@@ -58,10 +58,8 @@
                 role="option"
                 aria-selected={item.id === selected}
                 class={[
-                    'cursor-pointer border-l-2 px-3 py-1.5',
-                    item.id === selected
-                        ? 'border-accent bg-accent-soft'
-                        : 'hover:bg-hover border-transparent'
+                    'mx-2 cursor-pointer rounded-md px-2.5 py-1.5 transition-colors',
+                    item.id === selected ? 'bg-accent-soft' : 'hover:bg-hover'
                 ]}
                 onclick={() => select(item.id)}
                 onkeydown={() => {}}>

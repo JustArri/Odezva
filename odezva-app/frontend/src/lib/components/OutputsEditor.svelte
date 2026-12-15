@@ -142,8 +142,7 @@
         });
     }
 
-    const select_ =
-        'rounded border border-line bg-raised px-2 py-1 outline-none focus:border-accent';
+    const select_ = 'control';
 </script>
 
 <div class="flex h-full min-h-0">
@@ -163,7 +162,7 @@
             {#each Object.entries(types) as [type, label] (type)}
                 <button
                     type="button"
-                    class="border-line hover:bg-hover flex-1 rounded border px-1 py-1 text-xs"
+                    class="btn btn-secondary btn-sm flex-1 px-1"
                     title="Add a {label.toLowerCase()}"
                     onclick={() => add(type as OutputType)}>
                     + {shortNames[type as OutputType]}
@@ -179,7 +178,7 @@
             <div class="grid max-w-2xl gap-5 p-5">
                 <div class="flex items-end gap-3">
                     <div class="flex flex-1 flex-col gap-1">
-                        <span class="text-muted text-xs">Name</span>
+                        <span class="label">Name</span>
                         <TextCell
                             boxed
                             label="Output name"
@@ -188,7 +187,7 @@
                                 api.updateOutput(store.id, target.id, { name: name.trim() })} />
                     </div>
                     <label class="flex flex-col gap-1">
-                        <span class="text-muted text-xs">Type</span>
+                        <span class="label">Type</span>
                         <select
                             class={select_}
                             value={kind.type}
@@ -203,10 +202,7 @@
                             {/each}
                         </select>
                     </label>
-                    <button
-                        type="button"
-                        class="text-danger hover:bg-danger-soft rounded px-2.5 py-1"
-                        onclick={() => remove(target)}>
+                    <button type="button" class="btn btn-danger" onclick={() => remove(target)}>
                         Delete
                     </button>
                 </div>
@@ -221,7 +217,7 @@
                     </p>
                     <div class="grid grid-cols-3 gap-3">
                         <label class="flex flex-col gap-1">
-                            <span class="text-muted text-xs">Field</span>
+                            <span class="label">Field</span>
                             <select
                                 class={select_}
                                 value={kind.field}
@@ -235,7 +231,7 @@
                             </select>
                         </label>
                         <label class="flex flex-col gap-1">
-                            <span class="text-muted text-xs">Component</span>
+                            <span class="label">Component</span>
                             <select
                                 class={select_}
                                 value={kind.component}
@@ -260,7 +256,7 @@
                     </p>
                     <div class="grid grid-cols-2 gap-3">
                         <label class="flex flex-col gap-1">
-                            <span class="text-muted text-xs">Quantity</span>
+                            <span class="label">Quantity</span>
                             <select
                                 class={select_}
                                 value={kind.field}
@@ -274,7 +270,7 @@
                             </select>
                         </label>
                         <label class="flex flex-col gap-1">
-                            <span class="text-muted text-xs">Sampling</span>
+                            <span class="label">Sampling</span>
                             <select
                                 class={select_}
                                 value={kind.at.type}

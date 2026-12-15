@@ -1,5 +1,6 @@
 <script lang="ts">
     import type { JobState } from '$lib/generated/models';
+    import { phaseLabels } from '$lib/state/jobs.svelte';
 
     let { state }: { state: JobState } = $props();
 
@@ -26,7 +27,7 @@
             </span>
         </span>
         <span class="text-muted truncate text-xs">
-            {state.progress.message || state.progress.phase}
+            {state.progress.message || phaseLabels[state.progress.phase]}
         </span>
     {/if}
 </span>

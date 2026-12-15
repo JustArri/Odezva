@@ -7,6 +7,8 @@
     import ProjectBar from '$lib/components/ProjectBar.svelte';
     import { provideProject } from '$lib/state/context';
     import GeometryView from '$lib/components/GeometryView.svelte';
+    import { showsGeometry } from '$lib/sections';
+    import { ui } from '$lib/state/ui.svelte';
 
     let { children } = $props();
 
@@ -26,7 +28,9 @@
         <SectionNav projectId={id} />
         <div class="flex min-w-0 flex-1 flex-col">
             <ProjectBar {store} />
-            <GeometryView {store} />
+            {#if showsGeometry(page.params.section) && ui.geometryOpen}
+                <GeometryView {store} />
+            {/if}
             <div class="min-h-0 flex-1 overflow-auto">
                 {@render children()}
             </div>

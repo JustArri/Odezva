@@ -50,8 +50,7 @@
         return patch({ boundaries: next });
     }
 
-    const select =
-        'rounded border border-line bg-raised px-2 py-1 outline-none focus:border-accent';
+    const select = 'control';
 </script>
 
 <div class="grid max-w-3xl gap-8 p-6">
@@ -108,12 +107,12 @@
         <h3 class="font-semibold">Faces</h3>
         <div class="grid grid-cols-2 gap-x-6 gap-y-3">
             {#each faces as face (face.key)}
-                <div class="border-line grid gap-3 rounded border p-3">
-                    <span class="text-muted text-xs font-medium tracking-wide uppercase">
+                <div class="border-line grid gap-3 rounded-lg border p-3">
+                    <span class="eyebrow">
                         {face.label}
                     </span>
                     <label class="flex flex-col gap-1">
-                        <span class="text-muted text-xs">Boundary</span>
+                        <span class="label">Boundary</span>
                         <select
                             class={select}
                             value={domain.boundaries[face.key]}

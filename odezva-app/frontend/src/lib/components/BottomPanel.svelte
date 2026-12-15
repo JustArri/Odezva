@@ -3,6 +3,8 @@
     import alert from '@iconify-icons/lucide/circle-alert';
     import { allJobs, isOutdated } from '$lib/state/jobs.svelte';
     import { ui } from '$lib/state/ui.svelte';
+    import chevronDown from '@iconify-icons/lucide/chevron-down';
+    import chevronUp from '@iconify-icons/lucide/chevron-up';
     import type { Issue, ProjectStore } from '$lib/state/project.svelte';
     import { describeTarget, sectionOf } from '$lib/issues';
     import JobState from './JobState.svelte';
@@ -25,93 +27,160 @@
     const active = $derived(
         jobs.filter((job) => job.state.type === 'queued' || job.state.type === 'running').length
     );
+
+    const tabs = $derived([
+        { id: 'issues' as const, label: 'Issues', count: issues.length, tone: 'danger' },
+        { id: 'jobs' as const, label: 'Jobs', count: active, tone: 'accent' }
+    ]);
+
+    // Resizing by dragging the top edge, at most 70 % of the window.
+    function startResize(event: PointerEvent) {
+        event.preventDefault();
+        const startY = event.clientY;
+        const startHeight = ui.bottomHeight;
+        const move = (moved: PointerEvent) => {
+            const limit = window.innerHeight * 0.7;
+            ui.bottomHeight = Math.min(limit, startHeight + startY - moved.clientY);
+        };
+        const up = () => {
+            window.removeEventListener('pointermove', move);
+            window.removeEventListener('pointerup', up);
+            document.body.style.cursor = '';
+        };
+        document.body.style.cursor = 'row-resize';
+        window.addEventListener('pointermove', move);
+        window.addEventListener('pointerup', up);
+    }
 </script>
 
-<section class="border-line bg-panel flex h-44 shrink-0 flex-col border-t">
-    <div class="border-line flex h-8 shrink-0 items-stretch border-b text-xs" role="tablist">
-        {#each [['issues', `Issues${issues.length ? ` (${issues.length})` : ''}`], ['jobs', `Jobs${active ? ` (${active} active)` : ''}`]] as [id, label] (id)}
+<section
+    class="border-line bg-panel relative flex shrink-0 flex-col border-t"
+    style:height={ui.bottomOpen ? `${ui.bottomHeight}px` : undefined}>
+    {#if ui.bottomOpen}
+        <!-- Drag the top edge to resize; the height is remembered. -->
+        <button
+            type="button"
+            class="hover:bg-accent/40 absolute inset-x-0 -top-1 z-10 h-2 cursor-row-resize"
+            aria-label="Resize the panel (arrow keys)"
+            onpointerdown={startResize}
+            onkeydown={(event) => {
+                if (event.key === 'ArrowUp') ui.bottomHeight += 24;
+                if (event.key === 'ArrowDown') ui.bottomHeight -= 24;
+            }}>
+        </button>
+    {/if}
+    <div class="flex h-8 shrink-0 items-stretch text-xs" role="tablist">
+        {#each tabs as tab (tab.id)}
+            {@const selected = ui.bottomOpen && ui.bottomTab === tab.id}
             <button
                 type="button"
                 role="tab"
-                aria-selected={ui.bottomTab === id}
+                aria-selected={selected}
                 class={[
-                    'px-3',
-                    ui.bottomTab === id
+                    'flex items-center gap-1.5 px-3',
+                    selected
                         ? 'text-fg shadow-[inset_0_-2px_0_var(--c-accent)]'
                         : 'text-muted hover:text-fg'
                 ]}
-                onclick={() => (ui.bottomTab = id as typeof ui.bottomTab)}>
-                {label}
+                title={selected ? 'Hide the panel' : undefined}
+                onclick={() => {
+                    if (selected) ui.bottomOpen = false;
+                    else ui.bottomTab = tab.id;
+                }}>
+                {tab.label}
+                {#if tab.count}
+                    <span
+                        class={[
+                            'rounded-full px-1.5 text-[10px] leading-4 font-medium tabular-nums',
+                            tab.tone === 'danger'
+                                ? 'bg-danger-soft text-danger'
+                                : 'bg-accent-soft text-accent'
+                        ]}>
+                        {tab.count}
+                    </span>
+                {/if}
             </button>
         {/each}
+        <button
+            type="button"
+            class="text-muted hover:text-fg ml-auto px-3"
+            aria-label={ui.bottomOpen ? 'Hide the panel' : 'Show the panel'}
+            title={ui.bottomOpen ? 'Hide the panel' : 'Show the panel'}
+            onclick={() => (ui.bottomOpen = !ui.bottomOpen)}>
+            <Icon icon={ui.bottomOpen ? chevronDown : chevronUp} class="size-4" />
+        </button>
     </div>
 
-    <div class="min-h-0 flex-1 overflow-auto px-3 py-2">
-        {#if ui.bottomTab === 'issues'}
-            {#if store.model == null}
-                <p class="text-muted">Update the model to check the project.</p>
-            {:else if issues.length === 0}
-                <p class="text-muted">
-                    No issues{store.dirty ? ' in the last model; it misses the latest edits' : ''}.
-                </p>
-            {:else}
-                {#if store.dirty}
-                    <p class="text-warn mb-1 text-xs">
-                        These are the last model's issues; it misses the latest edits.
+    {#if ui.bottomOpen}
+        <div class="border-line min-h-0 flex-1 overflow-auto border-t px-3 py-2">
+            {#if ui.bottomTab === 'issues'}
+                {#if store.model == null}
+                    <p class="text-muted">Update the model to check the project.</p>
+                {:else if issues.length === 0}
+                    <p class="text-muted">
+                        No issues{store.dirty
+                            ? ' in the last model; it misses the latest edits'
+                            : ''}.
                     </p>
-                {/if}
-                <ul>
-                    {#each issues as issue, index (index)}
-                        <li>
-                            <a
-                                href={issueLink(issue)}
-                                class="hover:bg-hover flex items-baseline gap-2 rounded px-1 py-0.5">
-                                <Icon
-                                    icon={alert}
-                                    class="text-danger size-3.5 shrink-0 self-center" />
-                                <span class="text-muted shrink-0 text-xs">
-                                    {ownSetup(issue)
-                                        ? ''
-                                        : `${setupName(issue.setup!)}: `}{describeTarget(
-                                        issue.target,
-                                        store.details
-                                    )}{issue.field ? ` · ${issue.field}` : ''}
-                                </span>
-                                <span>{issue.message}</span>
-                            </a>
-                        </li>
-                    {/each}
-                </ul>
-            {/if}
-        {:else if jobs.length === 0}
-            <p class="text-muted">No jobs for this project yet.</p>
-        {:else}
-            <table class="w-full text-left">
-                <tbody>
-                    {#each jobs as job (job.id)}
-                        <tr class="border-line border-b last:border-0">
-                            <td class="py-1 pr-4 whitespace-nowrap">
+                {:else}
+                    {#if store.dirty}
+                        <p class="text-warn mb-1 text-xs">
+                            These are the last model's issues; it misses the latest edits.
+                        </p>
+                    {/if}
+                    <ul>
+                        {#each issues as issue, index (index)}
+                            <li>
                                 <a
-                                    href="/projects/{projectId}/jobs?id={job.id}"
-                                    class="hover:underline">
-                                    {job.setup_name}
-                                </a>
-                                {#if isOutdated(job)}
-                                    <span
-                                        class="text-warn ml-1 text-[10px] tracking-wide uppercase"
-                                        title="The project changed since this job was queued">
-                                        outdated
+                                    href={issueLink(issue)}
+                                    class="hover:bg-hover flex items-baseline gap-2 rounded px-1 py-0.5">
+                                    <Icon
+                                        icon={alert}
+                                        class="text-danger size-3.5 shrink-0 self-center" />
+                                    <span class="text-muted shrink-0 text-xs">
+                                        {ownSetup(issue)
+                                            ? ''
+                                            : `${setupName(issue.setup!)}: `}{describeTarget(
+                                            issue.target,
+                                            store.details
+                                        )}{issue.field ? ` · ${issue.field}` : ''}
                                     </span>
-                                {/if}
-                            </td>
-                            <td class="py-1 pr-4"><JobState state={job.state} /></td>
-                            <td class="text-faint py-1 text-right text-xs whitespace-nowrap">
-                                {new Date(job.submitted_at).toLocaleString()}
-                            </td>
-                        </tr>
-                    {/each}
-                </tbody>
-            </table>
-        {/if}
-    </div>
+                                    <span>{issue.message}</span>
+                                </a>
+                            </li>
+                        {/each}
+                    </ul>
+                {/if}
+            {:else if jobs.length === 0}
+                <p class="text-muted">No jobs for this project yet.</p>
+            {:else}
+                <table class="w-full text-left">
+                    <tbody>
+                        {#each jobs as job (job.id)}
+                            <tr class="border-line border-b last:border-0">
+                                <td class="py-1 pr-4 whitespace-nowrap">
+                                    <a
+                                        href="/projects/{projectId}/jobs?id={job.id}"
+                                        class="hover:underline">
+                                        {job.setup_name}
+                                    </a>
+                                    {#if isOutdated(job)}
+                                        <span
+                                            class="text-warn ml-1 text-[10px] tracking-wide uppercase"
+                                            title="The project changed since this job was queued">
+                                            outdated
+                                        </span>
+                                    {/if}
+                                </td>
+                                <td class="py-1 pr-4"><JobState state={job.state} /></td>
+                                <td class="text-faint py-1 text-right text-xs whitespace-nowrap">
+                                    {new Date(job.submitted_at).toLocaleString()}
+                                </td>
+                            </tr>
+                        {/each}
+                    </tbody>
+                </table>
+            {/if}
+        </div>
+    {/if}
 </section>

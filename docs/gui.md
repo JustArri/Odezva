@@ -250,6 +250,24 @@ Development: run the app (`cargo run -p odezva-app`, port 8080) and
 - **Downloads** save each array as `<result>-<array>.npy`; a JSON link
   beside each gives the same array for a quick look or a script.
 
+### Polishing
+
+- **Space:** the geometry strip shows only on sections whose entities it
+  draws (parameters, materials, domain, objects, excitations, outputs), with
+  a toggle in the project bar. The bottom panel collapses (its chevron, or
+  its active tab) and resizes by its top edge. Both choices are remembered
+  in `localStorage` (`odezva-layout`). Run lives in the project bar and
+  setup forms only.
+- **Shared look:** `app.css` defines `.control`/`.control-box` (inputs,
+  selects), `.btn` with `-primary`/`-secondary`/`-ghost`/`-danger`/`-sm`,
+  `.label` and `.eyebrow`; every editor uses them, so they share one height,
+  focus ring and radius. Inter is bundled (`@fontsource-variable/inter`).
+- **Wording:** solver progress is in the project's time unit with four
+  significant digits, and its fraction is unknown (a busy bar, not 0 %)
+  while the signal still feeds energy in; durations under a second read
+  "< 1 s"; unreadable saved files say why. British spelling with -ize, as in
+  the docs.
+
 ## Steps
 
 1. (Done.) **Scaffold:** SvelteKit, Tailwind, orval from `generate-api`, embedded

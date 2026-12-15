@@ -34,17 +34,17 @@
         }
     }
 
-    const field = 'rounded border border-line bg-raised px-2 py-1 outline-none focus:border-accent';
+    const field = 'control';
 </script>
 
-<form class="border-line bg-panel grid gap-3 rounded border p-4" onsubmit={create}>
+<form class="border-line bg-panel grid gap-3 rounded-lg border p-4" onsubmit={create}>
     <label class="flex flex-col gap-1">
-        <span class="text-muted text-xs">Name</span>
+        <span class="label">Name</span>
         <input class={field} bind:value={name} required placeholder="Dielectric slab" />
     </label>
     <div class="grid grid-cols-3 gap-3">
         <label class="flex flex-col gap-1">
-            <span class="text-muted text-xs">Length</span>
+            <span class="label">Length</span>
             <select class={field} bind:value={length}>
                 {#each Object.entries(lengthUnits) as [unit, symbol] (unit)}
                     <option value={unit}>{symbol}</option>
@@ -52,7 +52,7 @@
             </select>
         </label>
         <label class="flex flex-col gap-1">
-            <span class="text-muted text-xs">Frequency</span>
+            <span class="label">Frequency</span>
             <select class={field} bind:value={frequency}>
                 {#each Object.entries(frequencyUnits) as [unit, symbol] (unit)}
                     <option value={unit}>{symbol}</option>
@@ -60,7 +60,7 @@
             </select>
         </label>
         <label class="flex flex-col gap-1">
-            <span class="text-muted text-xs">Time</span>
+            <span class="label">Time</span>
             <select class={field} bind:value={time}>
                 {#each Object.entries(timeUnits) as [unit, symbol] (unit)}
                     <option value={unit}>{symbol}</option>
@@ -70,11 +70,11 @@
     </div>
     <div class="grid grid-cols-2 gap-3">
         <label class="flex flex-col gap-1">
-            <span class="text-muted text-xs">Frequency from ({frequencyUnits[frequency]})</span>
+            <span class="label">Frequency from ({frequencyUnits[frequency]})</span>
             <input class="{field} font-mono" bind:value={start} required />
         </label>
         <label class="flex flex-col gap-1">
-            <span class="text-muted text-xs">to ({frequencyUnits[frequency]})</span>
+            <span class="label">to ({frequencyUnits[frequency]})</span>
             <input class="{field} font-mono" bind:value={end} required />
         </label>
     </div>
@@ -83,10 +83,7 @@
     {/if}
     <div class="flex items-center justify-between">
         <span class="text-faint text-xs">1D; the dimension is fixed for a project's lifetime.</span>
-        <button
-            type="submit"
-            class="bg-accent text-on-accent rounded px-3 py-1.5 font-medium hover:opacity-90 disabled:opacity-50"
-            disabled={busy || !name.trim()}>
+        <button type="submit" class="btn btn-primary" disabled={busy || !name.trim()}>
             Create project
         </button>
     </div>

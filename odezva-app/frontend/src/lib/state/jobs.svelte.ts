@@ -4,6 +4,7 @@ import type {
     JobId,
     JobView,
     ModelIssue,
+    Phase,
     Progress,
     ProjectId,
     RunRejected,
@@ -22,6 +23,14 @@ export function allJobs(): JobView[] {
 export function projectJobs(project: ProjectId): JobView[] {
     return jobs.filter((job) => job.project === project);
 }
+
+/** Phases of a running job, in words. */
+export const phaseLabels: Record<Phase, string> = {
+    preparing: 'Preparing',
+    meshing: 'Meshing',
+    solving: 'Solving',
+    post_processing: 'Post-processing'
+};
 
 export function isActive(job: JobView): boolean {
     return job.state.type === 'queued' || job.state.type === 'running';

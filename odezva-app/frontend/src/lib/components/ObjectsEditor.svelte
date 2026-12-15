@@ -121,7 +121,7 @@
             <div class="grid max-w-2xl gap-5 p-5">
                 <div class="flex items-end gap-3">
                     <div class="flex flex-1 flex-col gap-1">
-                        <span class="text-muted text-xs">Name</span>
+                        <span class="label">Name</span>
                         <TextCell
                             boxed
                             label="Object name"
@@ -129,9 +129,9 @@
                             commit={(name) => patch(target.id, { name: name.trim() })} />
                     </div>
                     <label class="flex flex-col gap-1">
-                        <span class="text-muted text-xs">Material</span>
+                        <span class="label">Material</span>
                         <select
-                            class="border-line bg-raised focus:border-accent rounded border px-2 py-1 outline-none"
+                            class="control"
                             value={target.material}
                             onchange={(event) =>
                                 setMaterial(target, Number(event.currentTarget.value))}>
@@ -140,10 +140,7 @@
                             {/each}
                         </select>
                     </label>
-                    <button
-                        type="button"
-                        class="text-danger hover:bg-danger-soft rounded px-2.5 py-1"
-                        onclick={() => remove(target)}>
+                    <button type="button" class="btn btn-danger" onclick={() => remove(target)}>
                         Delete
                     </button>
                 </div>

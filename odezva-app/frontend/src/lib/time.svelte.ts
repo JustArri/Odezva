@@ -1,6 +1,7 @@
-/** “3 s”, “2 min 5 s”, “1 h 4 min”. */
+/** “< 1 s”, “3 s”, “2 min 5 s”, “1 h 4 min”. */
 export function formatDuration(milliseconds: number): string {
-    const seconds = Math.max(0, Math.round(milliseconds / 1000));
+    if (milliseconds < 1000) return '< 1 s';
+    const seconds = Math.round(milliseconds / 1000);
     if (seconds < 60) return `${seconds} s`;
     const minutes = Math.floor(seconds / 60);
     if (minutes < 60) return `${minutes} min ${seconds % 60} s`;

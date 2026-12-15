@@ -135,18 +135,18 @@
 
 <div class="flex min-w-0 flex-col gap-1">
     {#if label}
-        <label for={listId + '-input'} class="text-muted text-xs">{label}</label>
+        <label for={listId + '-input'} class="label">{label}</label>
     {/if}
     <div class="relative">
         <div
             class={[
-                'bg-raised focus-within:border-accent flex items-center rounded border',
-                rejected || value.kind === 'error' ? 'border-danger' : 'border-line'
+                'control-box flex items-center',
+                (rejected || value.kind === 'error') && 'border-danger'
             ]}>
             <input
                 bind:this={input}
                 id={listId + '-input'}
-                class="min-w-0 flex-1 bg-transparent px-2 py-1 font-mono text-[13px] outline-none"
+                class="h-[30px] min-w-0 flex-1 bg-transparent px-2 font-mono text-[13px] outline-none"
                 spellcheck="false"
                 autocomplete="off"
                 role="combobox"

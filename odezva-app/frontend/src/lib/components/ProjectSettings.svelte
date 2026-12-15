@@ -22,8 +22,7 @@
         }
     }
 
-    const select =
-        'rounded border border-line bg-raised px-2 py-1 outline-none focus:border-accent';
+    const select = 'control';
 </script>
 
 <div class="grid max-w-2xl gap-8 p-6">
@@ -36,7 +35,7 @@
         <div class="mt-3 grid grid-cols-3 gap-3">
             {#each [['length', 'Length', lengthUnits], ['frequency', 'Frequency', frequencyUnits], ['time', 'Time', timeUnits]] as const as [key, label, options] (key)}
                 <label class="flex flex-col gap-1">
-                    <span class="text-muted text-xs">{label}</span>
+                    <span class="label">{label}</span>
                     <select
                         class={select}
                         value={details.units[key]}

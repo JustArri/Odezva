@@ -20,9 +20,8 @@
             <a
                 href="/projects/{project.id}"
                 class={[
-                    'border-line text-muted hover:bg-hover hover:text-fg flex max-w-56 items-center gap-2 border-r px-3 first:border-l',
-                    project.id === current &&
-                        'bg-canvas text-fg shadow-[inset_0_-2px_0_var(--c-accent)]'
+                    'text-muted hover:text-fg flex max-w-56 items-center gap-2 px-3 transition-colors',
+                    project.id === current && 'text-fg shadow-[inset_0_-2px_0_var(--c-accent)]'
                 ]}
                 aria-current={project.id === current ? 'page' : undefined}>
                 <span class="truncate">{project.name}</span>

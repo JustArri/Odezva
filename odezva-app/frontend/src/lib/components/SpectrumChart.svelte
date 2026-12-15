@@ -50,13 +50,13 @@
 
 <div class="grid gap-1">
     <div class="flex items-center gap-3">
-        <h4 class="text-muted text-xs font-medium tracking-wide uppercase">{title}</h4>
+        <h4 class="eyebrow">{title}</h4>
         <div class="ml-auto flex gap-1 text-xs" role="group" aria-label="Spectrum view">
             {#each [['db', 'dB'], ['phase', 'Phase'], ['reim', 'Re / Im']] as [id, label] (id)}
                 <button
                     type="button"
                     class={[
-                        'rounded px-2 py-0.5',
+                        'rounded-md px-2 py-0.5',
                         mode === id ? 'bg-accent-soft text-accent' : 'text-muted hover:bg-hover'
                     ]}
                     aria-pressed={mode === id}

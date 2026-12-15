@@ -57,7 +57,7 @@
 <span class="inline-flex items-center gap-1">
     {#if setup == null && setups.length > 1}
         <select
-            class="border-line bg-raised focus:border-accent max-w-40 rounded border px-1.5 py-1 text-xs outline-none"
+            class="control max-w-40 text-xs"
             aria-label="Setup to run"
             value={target}
             onchange={(event) => (chosen = Number(event.currentTarget.value))}>
@@ -68,12 +68,7 @@
     {/if}
     <button
         type="button"
-        class={[
-            'inline-flex items-center gap-1.5 rounded px-2.5 py-1 disabled:opacity-50',
-            primary
-                ? 'bg-accent text-on-accent hover:opacity-90'
-                : 'border-line hover:bg-hover border'
-        ]}
+        class={['btn', primary ? 'btn-primary' : 'btn-secondary']}
         disabled={busy || target == null}
         title={target == null
             ? 'Add a setup to run'

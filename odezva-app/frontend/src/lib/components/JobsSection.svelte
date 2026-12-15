@@ -14,6 +14,7 @@
         deleteJob,
         isActive,
         isOutdated,
+        phaseLabels,
         projectJobs,
         rerunJob,
         RunRefused,
@@ -23,7 +24,6 @@
     import type { ProjectStore } from '$lib/state/project.svelte';
     import { formatAgo, formatDuration, now } from '$lib/time.svelte';
     import JobState from './JobState.svelte';
-    import RunButton from './RunButton.svelte';
 
     let { store }: { store: ProjectStore } = $props();
 
@@ -34,12 +34,6 @@
     let error = $state<string | null>(null);
 
     const solvers = { time_domain: 'Time domain', frequency_domain: 'Frequency domain' };
-    const phases = {
-        preparing: 'Preparing',
-        meshing: 'Meshing',
-        solving: 'Solving',
-        post_processing: 'Post-processing'
-    };
 
     function open(job: JobView | null) {
         const url = `/projects/${store.id}/jobs${job ? `?id=${job.id}` : ''}`;
@@ -128,19 +122,18 @@
         s_matrix: 'S-matrix'
     };
 
-    const iconButton = 'rounded p-1.5 text-muted hover:bg-hover hover:text-fg disabled:opacity-30';
+    const iconButton = 'btn btn-ghost size-7 px-0';
 </script>
 
 <div class="grid gap-4 p-5">
     <div class="flex items-center gap-3">
         <h2 class="text-base font-semibold">Jobs</h2>
-        <span class="text-muted text-xs">
+        <span class="label">
             {jobs.length}
             {jobs.length === 1 ? 'job' : 'jobs'}{jobs.filter(isActive).length
                 ? ` · ${jobs.filter(isActive).length} active`
                 : ''}
         </span>
-        <span class="ml-auto"><RunButton {store} primary /></span>
     </div>
     <p class="text-muted max-w-3xl">
         A job runs a setup on a snapshot of the project taken when it was queued. A job is
@@ -245,7 +238,7 @@
         {@const state = job.state}
         {@const outdated = isOutdated(job)}
         {@const setupExists = store.details?.setups.some((s) => s.id === job.setup) ?? false}
-        <section class="border-line grid max-w-3xl gap-3 rounded border p-4">
+        <section class="border-line grid max-w-3xl gap-3 rounded-lg border p-4">
             <div class="flex items-center gap-3">
                 <h3 class="font-semibold">{job.setup_name}</h3>
                 <JobState {state} />
@@ -253,7 +246,7 @@
             </div>
             {#if state.type === 'running'}
                 <p>
-                    {phases[state.progress.phase]}{state.progress.excitation != null
+                    {phaseLabels[state.progress.phase]}{state.progress.excitation != null
                         ? ` · ${excitationName(state.progress.excitation)}`
                         : ''}{state.progress.fraction != null
                         ? ` · ${Math.round(state.progress.fraction * 100)} %`
@@ -293,16 +286,13 @@
             </dl>
             {#if !isActive(job)}
                 <div class="flex gap-2">
-                    <button
-                        type="button"
-                        class="border-line hover:bg-hover inline-flex items-center gap-1.5 rounded border px-2.5 py-1"
-                        onclick={() => rerun(job)}>
+                    <button type="button" class="btn btn-secondary" onclick={() => rerun(job)}>
                         <Icon icon={rotate} class="size-3.5" /> Rerun
                     </button>
                     {#if outdated && setupExists}
                         <button
                             type="button"
-                            class="bg-accent text-on-accent inline-flex items-center gap-1.5 rounded px-2.5 py-1 hover:opacity-90"
+                            class="btn btn-primary"
                             onclick={() => runCurrent(job)}>
                             <Icon icon={play} class="size-3.5" /> Run again with the current project
                         </button>
@@ -311,7 +301,7 @@
             {/if}
             {#if results}
                 <div class="grid gap-1">
-                    <h4 class="text-muted text-xs font-medium tracking-wide uppercase">Results</h4>
+                    <h4 class="eyebrow">Results</h4>
                     <ul class="text-xs">
                         {#each results.outputs as result, index (index)}
                             <li>

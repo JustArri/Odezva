@@ -55,7 +55,7 @@
     <input
         bind:this={input}
         class={[
-            'hover:border-line focus:border-accent focus:bg-raised w-full min-w-0 rounded border bg-transparent px-2 py-1 outline-none',
+            'hover:border-line focus:border-accent focus:bg-raised focus:ring-accent/15 h-8 w-full min-w-0 rounded-md border bg-transparent px-2 transition-[border-color,box-shadow] outline-none focus:ring-3',
             rejected ? 'border-danger' : boxed ? 'border-line bg-raised' : 'border-transparent',
             mono && 'font-mono text-[13px]'
         ]}

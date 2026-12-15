@@ -87,8 +87,7 @@
         });
     }
 
-    const select_ =
-        'rounded border border-line bg-raised px-2 py-1 outline-none focus:border-accent';
+    const select_ = 'control';
 </script>
 
 <div class="flex h-full min-h-0">
@@ -107,13 +106,13 @@
         <div class="border-line flex w-72 gap-2 border-t border-r p-2">
             <button
                 type="button"
-                class="border-line hover:bg-hover flex-1 rounded border px-2 py-1 text-xs"
+                class="btn btn-secondary btn-sm flex-1"
                 onclick={() => add('port')}>
                 + Port
             </button>
             <button
                 type="button"
-                class="border-line hover:bg-hover flex-1 rounded border px-2 py-1 text-xs"
+                class="btn btn-secondary btn-sm flex-1"
                 onclick={() => add('plane_wave')}>
                 + Plane wave
             </button>
@@ -127,7 +126,7 @@
             <div class="grid max-w-2xl gap-5 p-5">
                 <div class="flex items-end gap-3">
                     <div class="flex flex-1 flex-col gap-1">
-                        <span class="text-muted text-xs">Name</span>
+                        <span class="label">Name</span>
                         <TextCell
                             boxed
                             label="Excitation name"
@@ -136,7 +135,7 @@
                                 api.updateExcitation(store.id, target.id, { name: name.trim() })} />
                     </div>
                     <label class="flex flex-col gap-1">
-                        <span class="text-muted text-xs">Type</span>
+                        <span class="label">Type</span>
                         <select
                             class={select_}
                             value={kind.type}
@@ -153,10 +152,7 @@
                             <option value="plane_wave">Plane wave</option>
                         </select>
                     </label>
-                    <button
-                        type="button"
-                        class="text-danger hover:bg-danger-soft rounded px-2.5 py-1"
-                        onclick={() => remove(target)}>
+                    <button type="button" class="btn btn-danger" onclick={() => remove(target)}>
                         Delete
                     </button>
                 </div>
@@ -165,7 +161,7 @@
                 {/if}
 
                 <label class="flex flex-col gap-1">
-                    <span class="text-muted text-xs">Signal</span>
+                    <span class="label">Signal</span>
                     <select
                         class={select_}
                         value={target.signal}
@@ -188,7 +184,7 @@
                     </p>
                     <div class="grid grid-cols-2 gap-3">
                         <label class="flex flex-col gap-1">
-                            <span class="text-muted text-xs">Face</span>
+                            <span class="label">Face</span>
                             <select
                                 class={select_}
                                 value={kind.face}
@@ -216,7 +212,7 @@
                     </p>
                     <div class="grid grid-cols-3 gap-3">
                         <label class="flex flex-col gap-1">
-                            <span class="text-muted text-xs">Direction</span>
+                            <span class="label">Direction</span>
                             <select
                                 class={select_}
                                 value={kind.direction}
@@ -230,7 +226,7 @@
                             </select>
                         </label>
                         <label class="flex flex-col gap-1">
-                            <span class="text-muted text-xs">Polarization</span>
+                            <span class="label">Polarization</span>
                             <select
                                 class={select_}
                                 value={kind.polarization}

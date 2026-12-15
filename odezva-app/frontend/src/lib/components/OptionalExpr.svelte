@@ -37,7 +37,7 @@
 
 <div class="flex flex-col gap-1">
     <div class="flex items-baseline gap-2">
-        <span class="text-muted text-xs">{label}</span>
+        <span class="label">{label}</span>
         <button
             type="button"
             class="text-accent ml-auto text-xs hover:underline"

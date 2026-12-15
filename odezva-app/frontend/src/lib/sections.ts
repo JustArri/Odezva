@@ -11,23 +11,36 @@ import sliders from '@iconify-icons/lucide/sliders-horizontal';
 import play from '@iconify-icons/lucide/play';
 import chart from '@iconify-icons/lucide/chart-line';
 
-/** The editors of a project, in navigation order. */
+/**
+ * The editors of a project, in navigation order. `geometry` marks those
+ * where the geometry strip helps: what they edit is drawn there.
+ */
 export const sections = [
     { id: 'project', label: 'Project', icon: settings },
-    { id: 'parameters', label: 'Parameters', icon: variable },
-    { id: 'materials', label: 'Materials', icon: palette },
-    { id: 'domain', label: 'Domain', icon: ruler },
-    { id: 'objects', label: 'Objects', icon: boxes },
+    { id: 'parameters', geometry: true, label: 'Parameters', icon: variable },
+    { id: 'materials', geometry: true, label: 'Materials', icon: palette },
+    { id: 'domain', geometry: true, label: 'Domain', icon: ruler },
+    { id: 'objects', geometry: true, label: 'Objects', icon: boxes },
     { id: 'signals', label: 'Signals', icon: activity },
-    { id: 'excitations', label: 'Excitations', icon: radio },
-    { id: 'outputs', label: 'Outputs', icon: scan },
+    { id: 'excitations', geometry: true, label: 'Excitations', icon: radio },
+    { id: 'outputs', geometry: true, label: 'Outputs', icon: scan },
     { id: 'setups', label: 'Setups', icon: sliders },
     { id: 'jobs', label: 'Jobs', icon: play },
     { id: 'results', label: 'Results', icon: chart }
-] as const satisfies readonly { id: string; label: string; icon: IconifyIcon }[];
+] as const satisfies readonly {
+    id: string;
+    label: string;
+    icon: IconifyIcon;
+    geometry?: boolean;
+}[];
 
 export type SectionId = (typeof sections)[number]['id'];
 
 export function isSection(id: string): id is SectionId {
     return sections.some((section) => section.id === id);
+}
+
+/** Whether a section shows the geometry strip. */
+export function showsGeometry(id: string | undefined): boolean {
+    return sections.some((section) => section.id === id && 'geometry' in section);
 }

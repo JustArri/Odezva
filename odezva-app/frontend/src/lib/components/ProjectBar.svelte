@@ -10,6 +10,10 @@
     import { ui } from '$lib/state/ui.svelte';
     import type { ProjectStore } from '$lib/state/project.svelte';
     import RunButton from './RunButton.svelte';
+    import { page } from '$app/state';
+    import { showsGeometry } from '$lib/sections';
+    import panelOpen from '@iconify-icons/lucide/panel-top-open';
+    import panelClose from '@iconify-icons/lucide/panel-top-close';
 
     let { store }: { store: ProjectStore } = $props();
 
@@ -79,8 +83,7 @@
         });
     }
 
-    const button =
-        'inline-flex items-center gap-1.5 rounded px-2.5 py-1 hover:bg-hover disabled:opacity-50';
+    const button = 'btn btn-ghost';
 </script>
 
 <div class="border-line bg-panel flex h-10 shrink-0 items-center gap-3 border-b px-3">
@@ -99,7 +102,22 @@
             }
         }} />
 
-    <span class="text-faint text-xs">1D · revision {details.revision}</span>
+    <span
+        class="text-faint rounded border border-current/30 px-1 text-[10px] font-medium"
+        title="One-dimensional project · revision {details.revision}">
+        1D
+    </span>
+    {#if showsGeometry(page.params.section)}
+        <button
+            type="button"
+            class={[button, 'px-1.5', ui.geometryOpen ? 'text-accent' : 'text-muted']}
+            aria-pressed={ui.geometryOpen}
+            title={ui.geometryOpen ? 'Hide the geometry' : 'Show the geometry'}
+            aria-label="Geometry"
+            onclick={() => (ui.geometryOpen = !ui.geometryOpen)}>
+            <Icon icon={ui.geometryOpen ? panelClose : panelOpen} class="size-4" />
+        </button>
+    {/if}
 
     {#if error}
         <span class="text-danger truncate text-xs" title={error}>{error}</span>
@@ -117,12 +135,7 @@
         </span>
         <button
             type="button"
-            class={[
-                button,
-                store.dirty || store.model == null
-                    ? 'bg-accent text-on-accent hover:bg-accent hover:opacity-90'
-                    : 'border-line border'
-            ]}
+            class={['btn', store.dirty || store.model == null ? 'btn-primary' : 'btn-secondary']}
             disabled={busy !== null}
             onclick={updateModel}>
             <Icon icon={refresh} class={['size-3.5', busy === 'update' && 'animate-spin']} />

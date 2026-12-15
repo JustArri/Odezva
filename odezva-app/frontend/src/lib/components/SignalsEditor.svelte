@@ -164,7 +164,7 @@
             <div class="grid max-w-4xl gap-5 p-5">
                 <div class="flex items-end gap-3">
                     <div class="flex flex-1 flex-col gap-1">
-                        <span class="text-muted text-xs">Name</span>
+                        <span class="label">Name</span>
                         <TextCell
                             boxed
                             label="Signal name"
@@ -173,9 +173,9 @@
                                 api.updateSignal(store.id, target.id, { name: name.trim() })} />
                     </div>
                     <label class="flex flex-col gap-1">
-                        <span class="text-muted text-xs">Type</span>
+                        <span class="label">Type</span>
                         <select
-                            class="border-line bg-raised focus:border-accent rounded border px-2 py-1 outline-none disabled:opacity-60"
+                            class="control"
                             disabled={target.builtin}
                             value={kind.type}
                             onchange={(event) =>
@@ -191,7 +191,7 @@
                     </label>
                     <button
                         type="button"
-                        class="text-danger hover:bg-danger-soft rounded px-2.5 py-1 disabled:opacity-40"
+                        class="btn btn-danger"
                         disabled={target.builtin || users.length > 0}
                         title={target.builtin
                             ? 'The built-in signal cannot be deleted'
@@ -219,7 +219,7 @@
                     </p>
                     <div class="grid grid-cols-2 gap-3">
                         <ExprInput
-                            label="Center"
+                            label="Centre"
                             unit={frequency}
                             info={kind.center}
                             commit={(value) => patchKind(target, 'center', value)} />
@@ -249,7 +249,7 @@
                 {/if}
 
                 <section class="grid gap-2">
-                    <h3 class="text-muted text-xs font-medium tracking-wide uppercase">Preview</h3>
+                    <h3 class="eyebrow">Preview</h3>
                     {#if previewError}
                         <p class="text-warn text-xs">{previewError}</p>
                     {:else if preview}

@@ -343,6 +343,9 @@ impl<'a> Problem<'a> {
         let source = Source::new(grid, &excitation.kind).map_err(SolverError::Failed)?;
         let mut waveform = Waveform::of_model(input.project, self.model, excitation.signal)
             .map_err(SolverError::Failed)?;
+        // Progress is worded in the project's time unit.
+        let time_unit = input.project.units().time;
+        let (time_scale, time_symbol) = (time_unit.si_factor(), time_unit.symbol());
         let mut recorders: Vec<Recorder> = self
             .model
             .outputs
@@ -490,20 +493,24 @@ impl<'a> Problem<'a> {
                 }
             }
             if n % PROGRESS_INTERVAL == 0 {
+                // Unknown while the signal still feeds energy in.
                 let fraction = match self.stop {
-                    StopCriterion::Duration { .. } => time / end_time,
+                    StopCriterion::Duration { .. } => Some(time / end_time),
                     StopCriterion::EnergyDecay { level_db } if time > signal_end => {
-                        (energy_db / level_db).clamp(0.0, 1.0)
+                        Some((energy_db / level_db).clamp(0.0, 1.0))
                     }
-                    StopCriterion::EnergyDecay { .. } => 0.0,
+                    StopCriterion::EnergyDecay { .. } => None,
+                };
+                let shown = |seconds: f64| {
+                    format!("{} {time_symbol}", significant(seconds / time_scale, 4))
                 };
                 context.report(Progress {
                     phase: Phase::Solving,
-                    fraction: Some(fraction.min(1.0)),
+                    fraction: fraction.map(|fraction| fraction.min(1.0)),
                     excitation: Some(id),
                     message: match decay {
-                        Some(_) => format!("t = {time:.4e} s, energy {energy_db:.1} dB"),
-                        None => format!("t = {time:.4e} s of {end_time:.4e} s"),
+                        Some(_) => format!("t = {}, energy {energy_db:.1} dB", shown(time)),
+                        None => format!("t = {} of {}", shown(time), shown(end_time)),
                     },
                 });
             }
@@ -645,4 +652,15 @@ impl Source {
     fn correct_e(&self, grid: &Grid, e: &mut [f64], signal: f64) {
         e[self.node] += self.direction * grid.cb[self.node] * self.incident_h(signal);
     }
+}
+
+/// `value` with `digits` significant digits and no exponent: `0.004744`,
+/// `12.35`, `1235`.
+fn significant(value: f64, digits: i32) -> String {
+    if value == 0.0 || !value.is_finite() {
+        return format!("{value}");
+    }
+    let magnitude = value.abs().log10().floor() as i32;
+    let decimals = (digits - 1 - magnitude).max(0) as usize;
+    format!("{value:.decimals$}")
 }

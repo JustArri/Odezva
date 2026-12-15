@@ -106,6 +106,8 @@ pub struct SavedProject {
     pub id: ProjectId,
     /// `None` when the saved file could not be read as a project.
     pub name: Option<String>,
+    /// Why the file could not be read, when it could not.
+    pub error: Option<String>,
 }
 
 //--------------------------------------------------------------------------------------------------
@@ -376,9 +378,17 @@ async fn list_saved_projects() -> ApiResult<Json<Vec<SavedProject>>> {
     Ok(Json(
         saved
             .into_iter()
-            .map(|(id, preview)| SavedProject {
-                id,
-                name: preview.map(|preview| preview.name),
+            .map(|(id, preview)| match preview {
+                Ok(preview) => SavedProject {
+                    id,
+                    name: Some(preview.name),
+                    error: None,
+                },
+                Err(error) => SavedProject {
+                    id,
+                    name: None,
+                    error: Some(error),
+                },
             })
             .collect(),
     ))

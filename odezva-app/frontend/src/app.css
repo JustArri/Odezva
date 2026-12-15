@@ -64,7 +64,7 @@
     --color-warn: var(--c-warn);
     --color-danger: var(--c-danger);
     --color-danger-soft: var(--c-danger-soft);
-    --font-sans: 'Inter', ui-sans-serif, system-ui, sans-serif;
+    --font-sans: 'Inter Variable', 'Inter', ui-sans-serif, system-ui, sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, 'SFMono-Regular', Menlo, monospace;
 }
 
@@ -75,4 +75,51 @@ body {
 
 body {
     @apply bg-canvas text-fg font-sans text-sm antialiased;
+}
+
+/* Shared building blocks, so every editor looks and behaves alike. */
+@layer components {
+    /* Inputs and selects; `.control-box` for a box around an input. */
+    .control,
+    .control-box {
+        @apply border-line bg-raised rounded-md border transition-[border-color,box-shadow] outline-none;
+    }
+    .control {
+        @apply h-8 px-2;
+    }
+    .control:focus,
+    .control-box:focus-within {
+        @apply border-accent ring-accent/15 ring-3;
+    }
+    .control:disabled {
+        @apply opacity-60;
+    }
+
+    /* Buttons: one height, a few roles. */
+    .btn {
+        @apply inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-md px-3 font-medium whitespace-nowrap transition-colors disabled:pointer-events-none disabled:opacity-45;
+    }
+    .btn-sm {
+        @apply h-7 px-2 text-xs;
+    }
+    .btn-primary {
+        @apply bg-accent text-on-accent hover:brightness-110;
+    }
+    .btn-secondary {
+        @apply border-line bg-raised hover:bg-hover border;
+    }
+    .btn-ghost {
+        @apply text-muted hover:bg-hover hover:text-fg;
+    }
+    .btn-danger {
+        @apply text-danger hover:bg-danger-soft;
+    }
+
+    /* A field's label, and the small headings over groups of fields. */
+    .label {
+        @apply text-muted text-xs font-medium;
+    }
+    .eyebrow {
+        @apply text-muted text-[11px] font-semibold tracking-wider uppercase;
+    }
 }

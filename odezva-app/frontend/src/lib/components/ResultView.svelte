@@ -177,7 +177,7 @@
             (_, i) => (data.start + i * data.step) / units.time.scale
         )}
         <div class="grid gap-1">
-            <h4 class="text-muted text-xs font-medium tracking-wide uppercase">Time signal</h4>
+            <h4 class="eyebrow">Time signal</h4>
             <Plot
                 {x}
                 series={[
@@ -208,7 +208,7 @@
         {@const field = arrays[shown]}
         <div class="grid gap-1">
             <div class="flex items-center gap-3">
-                <h4 class="text-muted text-xs font-medium tracking-wide uppercase">
+                <h4 class="eyebrow">
                     Field at {formatNumber(data.frequency / units.frequency.scale)}
                     {units.frequency.name}
                 </h4>
@@ -233,9 +233,7 @@
         {@const top = peak(field) * 1.05 || 1}
         <div class="grid gap-1">
             <div class="flex items-center gap-3">
-                <h4 class="text-muted text-xs font-medium tracking-wide uppercase">
-                    Field over time
-                </h4>
+                <h4 class="eyebrow">Field over time</h4>
                 {@render componentPicker()}
             </div>
             <Plot
@@ -253,7 +251,7 @@
             <div class="flex items-center gap-3 text-xs">
                 <button
                     type="button"
-                    class="border-line hover:bg-hover rounded border p-1"
+                    class="border-line hover:bg-hover rounded-lg border p-1"
                     aria-label={playing ? 'Pause' : 'Play'}
                     onclick={() => (playing = !playing)}>
                     <Icon icon={playing ? pauseIcon : playIcon} class="size-3.5" />
@@ -284,7 +282,7 @@
         {@const chosen = entries ?? ports.map((_, i) => `${i},0`)}
         <div class="grid gap-2">
             <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
-                <h4 class="text-muted font-medium tracking-wide uppercase">S-parameters</h4>
+                <h4 class="eyebrow">S-parameters</h4>
                 {#each all as key (key)}
                     {@const [i, j] = key.split(',').map(Number)}
                     <label class="inline-flex items-center gap-1">
@@ -304,7 +302,7 @@
                         <button
                             type="button"
                             class={[
-                                'rounded px-2 py-0.5',
+                                'rounded-md px-2 py-0.5',
                                 sMode === id
                                     ? 'bg-accent-soft text-accent'
                                     : 'text-muted hover:bg-hover'
@@ -360,7 +358,7 @@
             <button
                 type="button"
                 class={[
-                    'rounded px-2 py-0.5',
+                    'rounded-md px-2 py-0.5',
                     shown === c ? 'bg-accent-soft text-accent' : 'text-muted hover:bg-hover'
                 ]}
                 aria-pressed={shown === c}

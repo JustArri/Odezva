@@ -140,15 +140,15 @@
             <div class="grid max-w-3xl gap-5 p-5">
                 <div class="flex items-end gap-3">
                     <label class="flex flex-col gap-1">
-                        <span class="text-muted text-xs">Colour</span>
+                        <span class="label">Colour</span>
                         <input
                             type="color"
-                            class="border-line bg-raised h-8 w-10 cursor-pointer rounded border"
+                            class="border-line bg-raised h-8 w-10 cursor-pointer rounded-md border"
                             value={hexColor(target.color)}
                             onchange={(event) => setColor(target, event.currentTarget.value)} />
                     </label>
                     <div class="flex flex-1 flex-col gap-1">
-                        <span class="text-muted text-xs">Name</span>
+                        <span class="label">Name</span>
                         <TextCell
                             boxed
                             label="Material name"
@@ -157,9 +157,9 @@
                     </div>
                     {#if !target.builtin}
                         <label class="flex flex-col gap-1">
-                            <span class="text-muted text-xs">Type</span>
+                            <span class="label">Type</span>
                             <select
-                                class="border-line bg-raised focus:border-accent rounded border px-2 py-1 outline-none"
+                                class="control"
                                 value={target.kind.type}
                                 onchange={(event) =>
                                     setType(target, event.currentTarget.value as 'normal' | 'pec')}>
@@ -170,7 +170,7 @@
                     {/if}
                     <button
                         type="button"
-                        class="text-danger hover:bg-danger-soft rounded px-2.5 py-1 disabled:opacity-40"
+                        class="btn btn-danger"
                         disabled={!!target.builtin || users.length > 0}
                         title={target.builtin
                             ? 'Built-in materials cannot be deleted'
