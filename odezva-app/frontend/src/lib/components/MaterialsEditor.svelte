@@ -34,7 +34,7 @@
     import TextCell from './TextCell.svelte';
     import DispersionTerms from './DispersionTerms.svelte';
     import { constant } from '$lib/geometry';
-    import { formatNumber, frequencyUnits } from '$lib/units';
+    import { formatNumber, frequencyUnits, unitOf } from '$lib/units';
 
     let { store }: { store: ProjectStore } = $props();
 
@@ -193,12 +193,20 @@
         return side && kind[side.loss] ? `${property.label} at f` : property.label;
     }
 
-    const properties = [
+    const properties = $derived([
         { key: 'epsilon_r', label: 'Relative permittivity εr', unit: '' },
         { key: 'mu_r', label: 'Relative permeability μr', unit: '' },
-        { key: 'sigma', label: 'Conductivity σ', unit: 'S/m' },
-        { key: 'sigma_m', label: 'Magnetic conductivity σm', unit: 'Ω/m' }
-    ] as const;
+        {
+            key: 'sigma',
+            label: 'Conductivity σ',
+            unit: unitOf(details.units, 'conductivity').symbol
+        },
+        {
+            key: 'sigma_m',
+            label: 'Magnetic conductivity σm',
+            unit: unitOf(details.units, 'magnetic_conductivity').symbol
+        }
+    ] as const);
 </script>
 
 <div class="flex h-full min-h-0">

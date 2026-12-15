@@ -15,8 +15,8 @@ kind
     │                         the value at f with a loss tangent)
     ├── mu_r                  relative permeability (μ∞ when dispersive,
     │                         the value at f with a magnetic loss tangent)
-    ├── sigma                 electric conductivity, S/m
-    ├── sigma_m               magnetic conductivity, Ω/m
+    ├── sigma                 electric conductivity, conductivity unit (S/m)
+    ├── sigma_m               magnetic conductivity, its unit (Ω/m)
     ├── electric_dispersion   list of dispersion terms
     ├── magnetic_dispersion   list of dispersion terms
     ├── loss_tangent?         { tan_delta, frequency }

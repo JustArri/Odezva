@@ -21,11 +21,14 @@
         formatNumber,
         inductanceUnits,
         lengthUnits,
-        timeUnits
+        timeUnits,
+        unitOf,
+        type UnitKey
     } from '$lib/units';
     import EntityList from './EntityList.svelte';
     import ExprInput from './ExprInput.svelte';
     import OptionalExpr from './OptionalExpr.svelte';
+    import UnitSymbol from './UnitSymbol.svelte';
     import TextCell from './TextCell.svelte';
 
     let { store }: { store: ProjectStore } = $props();
@@ -37,8 +40,12 @@
         length: lengthUnits[details.units.length],
         inductance: inductanceUnits[details.units.inductance ?? 'nH'],
         capacitance: capacitanceUnits[details.units.capacitance ?? 'pF'],
+        resistance: unitOf(details.units, 'resistance').symbol,
+        voltage: unitOf(details.units, 'voltage').symbol,
+        current: unitOf(details.units, 'current').symbol,
         time: timeUnits[details.units.time]
     });
+    const scale = (key: UnitKey) => unitOf(details.units, key).scale;
     let error = $state<string | null>(null);
 
     const parts = ['resistance', 'inductance', 'capacitance'] as const;
@@ -84,25 +91,58 @@
 
     type DiodeParameter = Exclude<keyof DiodeString, 'angle' | 'pitch' | 'bias'>;
 
-    /** A diode's optional parameters: label, SPICE name, unit, SPICE's default and a value to start from. */
-    const diodeParameters = $derived<[DiodeParameter, string, string, string, string, string][]>([
-        ['saturation_current', 'Saturation current', 'IS', 'A', '1e-14 A', '1e-14'],
-        ['emission_coefficient', 'Emission coefficient', 'N', '', '1', '1'],
-        ['series_resistance', 'Series resistance', 'RS', 'Ω', '0 Ω', '1'],
+    /**
+     * A diode's optional parameters: label, symbol as base and subscript,
+     * unit, SPICE's default and a value to start from.
+     */
+    const diodeParameters = $derived<
+        [DiodeParameter, string, [string, string], string, string, string][]
+    >([
+        [
+            'saturation_current',
+            'Saturation current',
+            ['I', 'S'],
+            units.current,
+            '1e-14 A',
+            formatNumber(1e-14 / scale('current'))
+        ],
+        ['emission_coefficient', 'Emission coefficient', ['N', ''], '', '1', '1'],
+        ['series_resistance', 'Series resistance', ['R', 'S'], units.resistance, '0 Ω', '1'],
         [
             'junction_capacitance',
             'Junction capacitance',
-            'CJO',
+            ['C', 'J0'],
             units.capacitance,
             `0 ${units.capacitance}`,
             '0.1'
         ],
-        ['junction_potential', 'Junction potential', 'VJ', 'V', '1 V', '1'],
-        ['grading_coefficient', 'Grading coefficient', 'M', '', '0.5', '0.5'],
-        ['depletion_coefficient', 'Depletion coefficient', 'FC', '', '0.5', '0.5'],
-        ['transit_time', 'Transit time', 'TT', units.time, `0 ${units.time}`, '0'],
-        ['breakdown_voltage', 'Breakdown voltage', 'BV', 'V', 'No breakdown', '10'],
-        ['breakdown_current', 'Breakdown current', 'IBV', 'A', '1e-3 A', '1e-3']
+        [
+            'junction_potential',
+            'Junction potential',
+            ['V', 'J'],
+            units.voltage,
+            '1 V',
+            formatNumber(1 / scale('voltage'))
+        ],
+        ['grading_coefficient', 'Grading coefficient', ['M', ''], '', '0.5', '0.5'],
+        ['depletion_coefficient', 'Depletion coefficient', ['F', 'C'], '', '0.5', '0.5'],
+        ['transit_time', 'Transit time', ['τ', 'T'], units.time, `0 ${units.time}`, '0'],
+        [
+            'breakdown_voltage',
+            'Breakdown voltage',
+            ['V', 'BR'],
+            units.voltage,
+            'No breakdown',
+            formatNumber(10 / scale('voltage'))
+        ],
+        [
+            'breakdown_current',
+            'Breakdown current',
+            ['I', 'BR'],
+            units.current,
+            '1e-3 A',
+            formatNumber(1e-3 / scale('current'))
+        ]
     ]);
 
     type BiasKind = 'none' | 'current' | 'voltage';
@@ -112,8 +152,8 @@
 
     /** The bias as another kind, starting from a typical operating point. */
     function biasAs(kind: BiasKind): DiodeBiasString | undefined {
-        if (kind === 'current') return { current: '1e-5' };
-        if (kind === 'voltage') return { voltage: '-1' };
+        if (kind === 'current') return { current: formatNumber(1e-5 / scale('current')) };
+        if (kind === 'voltage') return { voltage: formatNumber(-1 / scale('voltage')) };
         return undefined;
     }
 
@@ -172,14 +212,14 @@
             const circuit = target.circuit;
             const bias = circuit.bias
                 ? 'current' in circuit.bias
-                    ? `, bias ${circuit.bias.current.expression} A`
-                    : `, bias ${circuit.bias.voltage.expression} V`
+                    ? `, bias ${circuit.bias.current.expression} ${units.current}`
+                    : `, bias ${circuit.bias.voltage.expression} ${units.voltage}`
                 : '';
             return `Diode at ${circuit.angle.expression}°, pitch ${circuit.pitch.expression} ${units.length}${bias} · ${z}`;
         }
         const circuit = target.circuit;
         const unitOf: Record<Part, string> = {
-            resistance: 'Ω',
+            resistance: units.resistance,
             inductance: units.inductance,
             capacitance: units.capacitance
         };
@@ -286,9 +326,10 @@
                     <section class="grid gap-2">
                         <h3 class="font-semibold">SPICE parameters</h3>
                         <div class="grid grid-cols-2 gap-3">
-                            {#each diodeParameters as [key, label, spice, unit, fallback, initial] (key)}
+                            {#each diodeParameters as [key, label, symbol, unit, fallback, initial] (key)}
                                 <OptionalExpr
-                                    label={`${label} (${spice})`}
+                                    {label}
+                                    {symbol}
                                     {unit}
                                     info={circuit[key]}
                                     {fallback}
@@ -301,8 +342,9 @@
                         </div>
                         <p class="text-muted text-xs">
                             The SPICE level-1 junction diode at 27 °C; a parameter without a value
-                            takes SPICE's default. Parameters may vary in time with $t; M and FC
-                            stay at least 0 and below 1.
+                            takes SPICE's default. Parameters may vary in time with $t; M and <UnitSymbol
+                                base="F"
+                                sub="C" /> stay at least 0 and below 1.
                         </p>
                     </section>
                     <section class="grid gap-2">
@@ -331,7 +373,7 @@
                             {#if bias && 'current' in bias}
                                 <ExprInput
                                     label="Current"
-                                    unit="A"
+                                    unit={units.current}
                                     info={bias.current}
                                     commit={(current) =>
                                         patch(target.id, {
@@ -340,7 +382,7 @@
                             {:else if bias && 'voltage' in bias}
                                 <ExprInput
                                     label="Voltage"
-                                    unit="V"
+                                    unit={units.voltage}
                                     info={bias.voltage}
                                     commit={(voltage) =>
                                         patch(target.id, {
@@ -349,10 +391,12 @@
                             {/if}
                         </div>
                         <p class="text-muted text-xs">
-                            The DC current through each diode, or the voltage across it with RS,
-                            both forward positive, as an ideal bias tee holds them. Runs solve the
-                            waves around that operating point, so S-parameters are small-signal
-                            there. Constant; the diode's parameters must then be constant too.
+                            The DC current through each diode, or the voltage across it with <UnitSymbol
+                                base="R"
+                                sub="S" /> included, both forward positive, as an ideal bias tee holds
+                            them. Runs solve the waves around that operating point, so S-parameters are
+                            small-signal there. Constant; the diode's parameters must then be constant
+                            too.
                         </p>
                     </section>
                 {:else}
@@ -360,7 +404,7 @@
                     <section class="grid gap-2">
                         <h3 class="font-semibold">Circuit</h3>
                         <div class="grid grid-cols-3 gap-3">
-                            {#each [['resistance', 'Resistance', 'Ω', '50'], ['inductance', 'Inductance', units.inductance, '1'], ['capacitance', 'Capacitance', units.capacitance, '1']] as const as [part, label, unit, initial] (part)}
+                            {#each [['resistance', 'Resistance', units.resistance, formatNumber(50 / scale('resistance'))], ['inductance', 'Inductance', units.inductance, '1'], ['capacitance', 'Capacitance', units.capacitance, '1']] as const as [part, label, unit, initial] (part)}
                                 <OptionalExpr
                                     {label}
                                     {unit}

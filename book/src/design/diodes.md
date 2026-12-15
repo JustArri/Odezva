@@ -35,13 +35,13 @@ circuit
 
 ## The model
 
-For one diode, with Vt = kT/q:
+For one diode, with V<sub>t</sub> = kT/q:
 
-- Current: Id = IS (e^(V/N·Vt) − 1) − IBV (e^(−(V+BV)/N·Vt) − e^(−BV/N·Vt)),
-  the second term only with BV. SPICE's breakdown is piecewise; this sum is
-  smooth, 0 at rest, and gives IBV at −BV.
-- Charge: SPICE's depletion charge, CJO·VJ/(1−M)·(1 − (1 − V/VJ)^(1−M))
-  below FC·VJ and its linear-capacitance continuation above, plus TT times
+- Current: I<sub>d</sub> = I<sub>S</sub> (e^(V/N·V<sub>t</sub>) − 1) − I<sub>BR</sub> (e^(−(V+V<sub>BR</sub>)/N·V<sub>t</sub>) − e^(−V<sub>BR</sub>/N·V<sub>t</sub>)),
+  the second term only with V<sub>BR</sub>. SPICE's breakdown is piecewise; this sum is
+  smooth, 0 at rest, and gives I<sub>BR</sub> at −V<sub>BR</sub>.
+- Charge: SPICE's depletion charge, C<sub>J0</sub>·V<sub>J</sub>/(1−M)·(1 − (1 − V/V<sub>J</sub>)^(1−M))
+  below F<sub>C</sub>·V<sub>J</sub> and its linear-capacitance continuation above, plus τ<sub>T</sub> times
   the forward current (not the breakdown current).
 - Stored energy: U(V) = ∫₀ⱽ v dq, in closed form for both charges, so the
   books can separate what the junction stores from what it dissipates and
@@ -63,20 +63,20 @@ polarization, so the run fails and says so.
 
 ## In the 1D FDTD
 
-Per step, with the junction voltage Vj as the unknown:
+Per step, with the junction voltage V<sub>j</sub> as the unknown:
 
-- Ī = (Id + Id⁺)/2 + (q⁺ − q)/Δt, the diode's current over the step;
-- V̄ = V̄j + R̄s·Ī, with V̄ = s·p·Ē;
-- E⁺ = E_free − cb·s·Ī/p, the node's update.
+- Ī = (I<sub>d</sub> + I<sub>d</sub>⁺)/2 + (q⁺ − q)/Δt, the diode's current over the step;
+- V̄ = V̄<sub>j</sub> + R̄<sub>S</sub>·Ī, with V̄ = s·p·Ē;
+- E⁺ = E<sub>free</sub> − cb·s·Ī/p, the node's update.
 
-Together, g(Vj⁺) = s·p·(E + E_free)/2 − (Vj + Vj⁺)/2 − (cb/2 + R̄s)·Ī = 0.
+Together, g(V<sub>j</sub>⁺) = s·p·(E + E<sub>free</sub>)/2 − (V<sub>j</sub> + V<sub>j</sub>⁺)/2 − (cb/2 + R̄<sub>S</sub>)·Ī = 0.
 g is strictly decreasing, so it has one root: the step widens a bracket
-from the last Vj, then iterates Newton, falling back to bisection when a
+from the last V<sub>j</sub>, then iterates Newton, falling back to bisection when a
 step leaves the bracket. That replaces SPICE's voltage limiting and always
 converges.
 
 The books, per step and per square: delivered Δt·Ē·J̄; dissipated
-Δt·(V̄j·Īd + R̄s·Ī²)/p²; stored U(Vj)/p². What is left is the modulation
+Δt·(V̄<sub>j</sub>·Ī<sub>d</sub> + R̄<sub>S</sub>·Ī²)/p²; stored U(V<sub>j</sub>)/p². What is left is the modulation
 of time-varying parameters, plus a residue of the scheme's order.
 
 ## Bias
@@ -87,7 +87,7 @@ A diode can sit at an operating point other than rest, as detectors
 (a forward current) and varactors (a reverse voltage) do:
 
 - `bias: { "current": "2e-5" }`: the DC current through the diode, A;
-- `bias: { "voltage": "-3" }`: the DC voltage across it, RS included, V.
+- `bias: { "voltage": "-3" }`: the DC voltage across it, R<sub>S</sub> included, V.
 
 Both are forward positive and constant. The bias acts as an ideal bias
 tee: it holds the operating point, and the bias network stays out of the
@@ -114,11 +114,11 @@ on the roadmap for modeling a bias network in the field.
 ### How runs use it
 
 - The operating point V₀ is the junction voltage at which the bias holds:
-  Id(V₀) = I for a current, V₀ + RS·Id(V₀) = V for a voltage. Both grow
+  I<sub>d</sub>(V₀) = I for a current, V₀ + R<sub>S</sub>·I<sub>d</sub>(V₀) = V for a voltage. Both grow
   with V₀, so bisection over a widened bracket finds it. A current below
-  −IS has no V₀ without breakdown, and the run fails and says so.
+  −I<sub>S</sub> has no V₀ without breakdown, and the run fails and says so.
 - The run's fields are the deviations from the operating point. Each step
-  uses the diode shifted to V₀: Id(V₀ + v) − Id(V₀), q(V₀ + v) − q(V₀),
+  uses the diode shifted to V₀: I<sub>d</sub>(V₀ + v) − I<sub>d</sub>(V₀), q(V₀ + v) − q(V₀),
   and a stored energy U(V₀ + v) − U(V₀) − V₀·Δq, so nothing flows, and
   nothing is stored, at rest.
 - The parameters of a biased diode must be constant, since the operating
@@ -130,8 +130,8 @@ on the roadmap for modeling a bias network in the field.
 
 ## Checks
 
-- At rest, with a tiny pitch: S-parameters of RS in series with
-  g₀ = IS/(N·Vt) ∥ (CJO + TT·g₀), between two ports.
+- At rest, with a tiny pitch: S-parameters of R<sub>S</sub> in series with
+  g₀ = I<sub>S</sub>/(N·V<sub>t</sub>) ∥ (C<sub>J0</sub> + τ<sub>T</sub>·g₀), between two ports.
 - Driven by a strong plane wave into breakdown and forward bias: the
   transmitted field against the diode's circuit equation behind η₀/2,
   integrated apart with RK4.

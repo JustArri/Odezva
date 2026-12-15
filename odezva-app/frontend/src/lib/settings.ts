@@ -5,19 +5,7 @@ import type {
     SettingValueString,
     Units
 } from '$lib/generated/editor/models';
-import {
-    formatNumber,
-    capacitanceScale,
-    capacitanceUnits,
-    frequencyScale,
-    frequencyUnits,
-    inductanceScale,
-    inductanceUnits,
-    lengthScale,
-    lengthUnits,
-    timeScale,
-    timeUnits
-} from '$lib/units';
+import { formatNumber, unitOf } from '$lib/units';
 
 const siUnits: Record<Quantity, string> = {
     dimensionless: '',
@@ -38,25 +26,21 @@ const siUnits: Record<Quantity, string> = {
 /** How a quantity is written in the project: its unit symbol and how many SI units one is. */
 export function projectUnit(quantity: Quantity, units: Units): { symbol: string; scale: number } {
     switch (quantity) {
-        case 'length':
-            return { symbol: lengthUnits[units.length], scale: lengthScale[units.length] };
-        case 'frequency':
-            return {
-                symbol: frequencyUnits[units.frequency],
-                scale: frequencyScale[units.frequency]
-            };
-        case 'time':
-            return { symbol: timeUnits[units.time], scale: timeScale[units.time] };
         case 'angle':
             return { symbol: '°', scale: Math.PI / 180 };
-        case 'inductance': {
-            const unit = units.inductance ?? 'nH';
-            return { symbol: inductanceUnits[unit], scale: inductanceScale[unit] };
-        }
-        case 'capacitance': {
-            const unit = units.capacitance ?? 'pF';
-            return { symbol: capacitanceUnits[unit], scale: capacitanceScale[unit] };
-        }
+        case 'impedance':
+            return unitOf(units, 'resistance');
+        case 'length':
+        case 'frequency':
+        case 'time':
+        case 'inductance':
+        case 'capacitance':
+        case 'voltage':
+        case 'current':
+        case 'conductivity':
+        case 'magnetic_conductivity':
+        case 'electric_field':
+            return unitOf(units, quantity);
         default:
             return { symbol: siUnits[quantity], scale: 1 };
     }

@@ -33,7 +33,7 @@ A uniform plane wave entering the domain.
 | `direction.theta` | degrees | Angle of travel from +z |
 | `direction.phi` | degrees | Angle from +x towards +y |
 | `polarization.angle` | degrees | ψ: turns E from θ̂ towards φ̂ |
-| `amplitude` | constant, V/m | The peak electric field |
+| `amplitude` | constant, electric field unit (V/m by default) | The peak electric field |
 
 E points along cos ψ θ̂ + sin ψ φ̂, where θ̂ and φ̂ are the spherical unit
 vectors of the direction, and H along k̂ × E. In 1D the wave travels along z,
@@ -79,7 +79,7 @@ defines S-parameters. It was called `port` before discrete ports came;
 |---|---|---|
 | `face` | `z_min`, `z_max` | The domain face it sits on |
 | `modes` | at least one | The line's modes it drives and receives |
-| `reference_impedance` | optional, Ω, positive | The impedance S-parameters are referred to, for every mode |
+| `reference_impedance` | optional, resistance unit (Ω by default), positive | The impedance S-parameters are referred to, for every mode |
 
 ```json
 { "name": "port 1", "signal": 0,
@@ -116,7 +116,7 @@ launches and receives, and defines S-parameters referred to its impedance.
 |---|---|---|
 | `position` | a point of constant lengths, `{ "z": … }` in 1D | Where it is, strictly inside the domain |
 | `modes` | at least one | The polarizations it drives, each a terminal |
-| `impedance` | optional, Ω, positive, 50 by default | Its internal impedance, which S-parameters are referred to |
+| `impedance` | optional, resistance unit (Ω by default), positive, 50 Ω by default | Its internal impedance, which S-parameters are referred to |
 
 ```json
 { "name": "feed", "signal": 0,

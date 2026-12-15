@@ -1,9 +1,16 @@
 import type {
     CapacitanceUnit,
+    ConductivityUnit,
+    CurrentUnit,
+    ElectricFieldUnit,
     FrequencyUnit,
     InductanceUnit,
     LengthUnit,
-    TimeUnit
+    MagneticConductivityUnit,
+    ResistanceUnit,
+    TimeUnit,
+    Units,
+    VoltageUnit
 } from '$lib/generated/editor/models';
 
 /** Display symbols of the units, by their wire names. */
@@ -47,6 +54,52 @@ export const capacitanceUnits: Record<CapacitanceUnit, string> = {
     nF: 'nF',
     pF: 'pF',
     fF: 'fF'
+};
+
+export const resistanceUnits: Record<ResistanceUnit, string> = {
+    MOhm: 'MΩ',
+    kOhm: 'kΩ',
+    Ohm: 'Ω',
+    mOhm: 'mΩ'
+};
+
+export const voltageUnits: Record<VoltageUnit, string> = {
+    kV: 'kV',
+    V: 'V',
+    mV: 'mV',
+    uV: 'µV'
+};
+
+export const currentUnits: Record<CurrentUnit, string> = {
+    A: 'A',
+    mA: 'mA',
+    uA: 'µA',
+    nA: 'nA',
+    pA: 'pA',
+    fA: 'fA'
+};
+
+export const conductivityUnits: Record<ConductivityUnit, string> = {
+    'MS/m': 'MS/m',
+    'kS/m': 'kS/m',
+    'S/m': 'S/m',
+    'mS/m': 'mS/m',
+    'uS/m': 'µS/m'
+};
+
+export const magneticConductivityUnits: Record<MagneticConductivityUnit, string> = {
+    'MOhm/m': 'MΩ/m',
+    'kOhm/m': 'kΩ/m',
+    'Ohm/m': 'Ω/m',
+    'mOhm/m': 'mΩ/m'
+};
+
+export const electricFieldUnits: Record<ElectricFieldUnit, string> = {
+    'MV/m': 'MV/m',
+    'kV/m': 'kV/m',
+    'V/m': 'V/m',
+    'mV/m': 'mV/m',
+    'uV/m': 'µV/m'
 };
 
 export const inductanceScale: Record<InductanceUnit, number> = {
@@ -101,3 +154,109 @@ export const timeScale: Record<TimeUnit, number> = {
     ps: 1e-12,
     fs: 1e-15
 };
+
+export const resistanceScale: Record<ResistanceUnit, number> = {
+    MOhm: 1e6,
+    kOhm: 1e3,
+    Ohm: 1,
+    mOhm: 1e-3
+};
+
+export const voltageScale: Record<VoltageUnit, number> = { kV: 1e3, V: 1, mV: 1e-3, uV: 1e-6 };
+
+export const currentScale: Record<CurrentUnit, number> = {
+    A: 1,
+    mA: 1e-3,
+    uA: 1e-6,
+    nA: 1e-9,
+    pA: 1e-12,
+    fA: 1e-15
+};
+
+export const conductivityScale: Record<ConductivityUnit, number> = {
+    'MS/m': 1e6,
+    'kS/m': 1e3,
+    'S/m': 1,
+    'mS/m': 1e-3,
+    'uS/m': 1e-6
+};
+
+export const magneticConductivityScale: Record<MagneticConductivityUnit, number> = {
+    'MOhm/m': 1e6,
+    'kOhm/m': 1e3,
+    'Ohm/m': 1,
+    'mOhm/m': 1e-3
+};
+
+export const electricFieldScale: Record<ElectricFieldUnit, number> = {
+    'MV/m': 1e6,
+    'kV/m': 1e3,
+    'V/m': 1,
+    'mV/m': 1e-3,
+    'uV/m': 1e-6
+};
+
+/** The project's units with every optional one filled in by its default. */
+export function fullUnits(units: Units): Required<Units> {
+    return {
+        inductance: 'nH',
+        capacitance: 'pF',
+        resistance: 'Ohm',
+        voltage: 'V',
+        current: 'A',
+        conductivity: 'S/m',
+        magnetic_conductivity: 'Ohm/m',
+        electric_field: 'V/m',
+        ...Object.fromEntries(Object.entries(units).filter(([, value]) => value != null)),
+        length: units.length,
+        frequency: units.frequency,
+        time: units.time
+    } as Required<Units>;
+}
+
+/** Every unit a project chooses: its key, label, symbols and SI scales. */
+export const unitKinds = [
+    { key: 'length', label: 'Length', symbols: lengthUnits, scales: lengthScale },
+    { key: 'frequency', label: 'Frequency', symbols: frequencyUnits, scales: frequencyScale },
+    { key: 'time', label: 'Time', symbols: timeUnits, scales: timeScale },
+    { key: 'inductance', label: 'Inductance', symbols: inductanceUnits, scales: inductanceScale },
+    {
+        key: 'capacitance',
+        label: 'Capacitance',
+        symbols: capacitanceUnits,
+        scales: capacitanceScale
+    },
+    { key: 'resistance', label: 'Resistance', symbols: resistanceUnits, scales: resistanceScale },
+    { key: 'voltage', label: 'Voltage', symbols: voltageUnits, scales: voltageScale },
+    { key: 'current', label: 'Current', symbols: currentUnits, scales: currentScale },
+    {
+        key: 'conductivity',
+        label: 'Conductivity',
+        symbols: conductivityUnits,
+        scales: conductivityScale
+    },
+    {
+        key: 'magnetic_conductivity',
+        label: 'Magnetic conductivity',
+        symbols: magneticConductivityUnits,
+        scales: magneticConductivityScale
+    },
+    {
+        key: 'electric_field',
+        label: 'Electric field',
+        symbols: electricFieldUnits,
+        scales: electricFieldScale
+    }
+] as const;
+
+export type UnitKey = (typeof unitKinds)[number]['key'];
+
+/** The symbol and SI scale of the project's unit for `key`. */
+export function unitOf(units: Units, key: UnitKey): { symbol: string; scale: number } {
+    const kind = unitKinds.find((entry) => entry.key === key)!;
+    const unit = fullUnits(units)[key];
+    return {
+        symbol: (kind.symbols as Record<string, string>)[unit],
+        scale: (kind.scales as Record<string, number>)[unit]
+    };
+}

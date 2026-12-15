@@ -9,7 +9,7 @@
     } from '$lib/generated/editor/models';
     import { angleText, faces, fieldText, waveFace, waveField } from '$lib/excitations';
     import { domainExtent } from '$lib/geometry';
-    import { formatNumber, lengthUnits } from '$lib/units';
+    import { formatNumber, lengthUnits, unitOf } from '$lib/units';
     import { ask } from '$lib/state/dialog.svelte';
     import type { ProjectStore } from '$lib/state/project.svelte';
     import { select, selectedId } from '$lib/selection';
@@ -26,6 +26,7 @@
     const excitations = $derived(details.excitations);
     const excitation = $derived(excitations.find((entry) => entry.id === selectedId()) ?? null);
     const unit = $derived(lengthUnits[details.units.length]);
+    const resistance = $derived(unitOf(details.units, 'resistance'));
     let error = $state<string | null>(null);
 
     const typeLabels: Record<ExcitationKindString['type'], string> = {
@@ -67,8 +68,10 @@
         }
         if (kind.type === 'discrete_port') {
             const modes = kind.modes.map((mode) => angleText(mode.polarization.angle));
-            const ohms = kind.impedance?.expression ?? '50';
-            return `Discrete port at z = ${kind.position.z?.expression} ${unit}, ${ohms} Ω, ${modes.join(' and ')} · ${signal}`;
+            const ohms = kind.impedance
+                ? `${kind.impedance.expression} ${resistance.symbol}`
+                : '50 Ω';
+            return `Discrete port at z = ${kind.position.z?.expression} ${unit}, ${ohms}, ${modes.join(' and ')} · ${signal}`;
         }
         const field = waveField(kind);
         const along = waveFace(kind) === 'z_min' ? '+z' : '−z';
@@ -253,10 +256,10 @@
                             </label>
                             <OptionalExpr
                                 label="Reference impedance"
-                                unit="Ω"
+                                unit={resistance.symbol}
                                 info={kind.reference_impedance}
                                 fallback="The port medium's wave impedance"
-                                initial="50"
+                                initial={formatNumber(50 / resistance.scale)}
                                 commit={(value) =>
                                     patchKind(target, ['reference_impedance'], value)} />
                         </div>
@@ -277,10 +280,10 @@
                                 commit={(value) => patchKind(target, ['position', 'z'], value)} />
                             <OptionalExpr
                                 label="Impedance"
-                                unit="Ω"
+                                unit={resistance.symbol}
                                 info={kind.impedance}
                                 fallback="50 Ω"
-                                initial="50"
+                                initial={formatNumber(50 / resistance.scale)}
                                 commit={(value) => patchKind(target, ['impedance'], value)} />
                         </div>
                     {/if}
@@ -348,7 +351,7 @@
                                 patchKind(target, ['polarization', 'angle'], value)} />
                         <ExprInput
                             label="Amplitude"
-                            unit="V/m"
+                            unit={unitOf(details.units, 'electric_field').symbol}
                             info={kind.amplitude}
                             commit={(value) => patchKind(target, ['amplitude'], value)} />
                     </div>
