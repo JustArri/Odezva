@@ -1,0 +1,57 @@
+# The model and its issues
+
+`POST /api/projects/{id}/model/update` evaluates the whole project and
+returns the **model**: everything in SI units, plus the issues that would
+stop a run. `GET /api/projects/{id}/model` returns the last one.
+
+The model contains:
+
+- the frequency range in Hz,
+- the domain with its boundaries and extent in metres,
+- the materials something uses, with their evaluated properties, or which
+  variables they vary with,
+- every object with its evaluated shape,
+- the signals excitations use, with their bands,
+- excitations, outputs (S-parameters always with their resolved ports) and
+  setups (always with their resolved excitations),
+- `issues`: problems that stop every run,
+- `setup_issues`: one entry per setup with its own problems.
+
+A setup can run when `issues` is empty and so is its entry in
+`setup_issues`.
+
+## Issues
+
+Every issue is machine-readable, so scripts and agents can fix a project
+before running it:
+
+```json
+{
+  "target": { "kind": "object", "id": 2 },
+  "field": "end",
+  "code": "invalid_interval",
+  "message": "…"
+}
+```
+
+`target` is the frequency range, the domain, or a material, object, signal, excitation, output
+or setup with its id. `field` names the field when there is one (such as
+`epsilon_r`, `boundaries.z_min` or `excitations`).
+
+| Code | Meaning |
+|---|---|
+| `variable_not_allowed` | A field depends on `$t`, `$x`, `$y` or `$z` where it may not |
+| `unevaluable` | A field has no value: a syntax error, an unknown parameter, a cycle, a numerical error |
+| `invalid_interval` | A start that is not before its end |
+| `out_of_range` | A value outside its allowed range, such as a negative frequency |
+| `overlap` | Two objects occupy the same space |
+| `empty_domain` | No objects, so the domain has no size |
+| `boundary_mismatch` | Boundaries that do not fit: one periodic face alone, a port or incoming plane wave on a face that is not open |
+| `port_conflict` | Two ports on one face with the same polarization |
+| `dimension_mismatch` | Something the dimension does not have, such as a z component in 1D |
+| `outside_domain` | A position outside the domain's extent |
+| `invalid_reference` | A reference to the wrong kind of entity or to none: S-parameters of a non-port, a setup with no excitations, a port an S-parameter output needs but the setup does not excite |
+| `unsupported` | Something the setup's solver cannot do |
+
+Only what is used is checked: a material no object uses, or a signal no
+excitation uses, cannot block a run.

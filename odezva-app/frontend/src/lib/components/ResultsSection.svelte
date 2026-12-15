@@ -1,9 +1,9 @@
 <script lang="ts">
     import { goto } from '$app/navigation';
     import { page } from '$app/state';
-    import * as api from '$lib/generated/api';
+    import * as api from '$lib/generated/runtime/api';
     import { errorMessage, ok } from '$lib/api/fetch';
-    import type { JobView, ResultsArrayRef } from '$lib/generated/models';
+    import type { Job, ResultsArrayRef } from '$lib/generated/runtime/models';
     import { isOutdated, projectJobs, shortId } from '$lib/state/jobs.svelte';
     import type { ProjectStore } from '$lib/state/project.svelte';
     import { formatAgo, now } from '$lib/time.svelte';
@@ -20,7 +20,7 @@
     );
     const resultIndex = $derived(Number(page.url.searchParams.get('id') ?? 0) || 0);
 
-    function show(next: JobView | null, index = 0) {
+    function show(next: Job | null, index = 0) {
         const params = new URLSearchParams();
         if (next) params.set('job', next.id);
         if (index) params.set('id', String(index));

@@ -1,3 +1,5 @@
+import { loadServices, serviceNames, serviceUrl, type Service } from './services';
+
 /** An error answer of the API: its status and the server's message. */
 export class ApiError extends Error {
     constructor(
@@ -11,10 +13,10 @@ export class ApiError extends Error {
     }
 }
 
-/** The server could not be reached at all. */
+/** A service could not be reached at all. */
 export class OfflineError extends Error {
-    constructor(cause: unknown) {
-        super('The Odezva server is not reachable', { cause });
+    constructor(service: Service, cause: unknown) {
+        super(`The ${serviceNames[service]} is not reachable`, { cause });
         this.name = 'OfflineError';
     }
 }
@@ -35,16 +37,18 @@ function messageOf(body: unknown, status: number, statusText: string): string {
 }
 
 /**
- * The fetch every generated API function uses. Answers
- * `{ data, status, headers }` for success and throws `ApiError` otherwise.
+ * The fetch the generated API functions use, with `url` relative to the
+ * service. Answers `{ data, status, headers }` for success and throws
+ * `ApiError` otherwise.
  */
-export async function apiFetch<T>(url: string, options?: RequestInit): Promise<T> {
+async function serviceFetch<T>(service: Service, url: string, options?: RequestInit): Promise<T> {
+    await loadServices();
     let response: Response;
     try {
-        response = await fetch(url, options);
+        response = await fetch(serviceUrl(service) + url, options);
     } catch (error) {
         if (error instanceof DOMException && error.name === 'AbortError') throw error;
-        throw new OfflineError(error);
+        throw new OfflineError(service, error);
     }
     const text = [204, 205, 304].includes(response.status) ? '' : await response.text();
     const body = parse(text, response.headers.get('content-type'));
@@ -56,6 +60,14 @@ export async function apiFetch<T>(url: string, options?: RequestInit): Promise<T
         );
     }
     return { data: body, status: response.status, headers: response.headers } as T;
+}
+
+export function editorFetch<T>(url: string, options?: RequestInit): Promise<T> {
+    return serviceFetch('editor', url, options);
+}
+
+export function runtimeFetch<T>(url: string, options?: RequestInit): Promise<T> {
+    return serviceFetch('runtime', url, options);
 }
 
 export function errorMessage(error: unknown): string {

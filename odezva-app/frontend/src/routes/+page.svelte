@@ -1,10 +1,10 @@
 <script lang="ts">
     import { goto } from '$app/navigation';
-    import * as api from '$lib/generated/api';
+    import * as api from '$lib/generated/editor/api';
     import { errorMessage } from '$lib/api/fetch';
     import { openProjects, projectsLoaded } from '$lib/state/projects.svelte';
     import { refreshSaved, savedProjects, savedStatus } from '$lib/state/saved.svelte';
-    import { connection } from '$lib/state/connection.svelte';
+    import { editor } from '$lib/state/connection.svelte';
     import { ask } from '$lib/state/dialog.svelte';
     import NewProjectForm from '$lib/components/NewProjectForm.svelte';
 
@@ -55,8 +55,8 @@
         <div class="grid content-start gap-8">
             <section>
                 <h2 class="eyebrow">Open</h2>
-                {#if connection.status === 'offline'}
-                    <p class="text-muted mt-3">The server is unreachable; retrying.</p>
+                {#if editor.status === 'offline'}
+                    <p class="text-muted mt-3">The project editor is unreachable; retrying.</p>
                 {:else if !projectsLoaded()}
                     <p class="text-muted mt-3">Loading…</p>
                 {:else if openProjects().length === 0}

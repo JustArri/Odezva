@@ -1,6 +1,6 @@
 <script lang="ts">
-    import * as api from '$lib/generated/api';
-    import { errorMessage, ok } from '$lib/api/fetch';
+    import * as edits from '$lib/edits';
+    import { errorMessage } from '$lib/api/fetch';
     import type {
         Component,
         MonitorField,
@@ -8,7 +8,7 @@
         OutputKindString,
         ProbeField,
         SamplingString
-    } from '$lib/generated/models';
+    } from '$lib/generated/editor/models';
     import { ask } from '$lib/state/dialog.svelte';
     import type { ProjectStore } from '$lib/state/project.svelte';
     import { select, selectedId } from '$lib/selection';
@@ -108,17 +108,15 @@
             const base = { field_probe: 'probe', field_monitor: 'monitor', s_parameters: 'S' }[
                 type
             ];
-            const created = ok(
-                await api.createOutput(store.id, {
-                    name: freshName(base, outputs),
-                    kind: defaults(type)
-                })
-            );
-            await select(store.id, 'outputs', created.data.id);
+            const created = await edits.outputs.create(store, {
+                name: freshName(base, outputs),
+                kind: defaults(type)
+            });
+            await select(store.id, 'outputs', created);
         });
 
     const patchKind = (target: OutputInfo, path: string[], value: unknown) =>
-        api.updateOutput(store.id, target.id, {
+        edits.outputs.update(store, target.id, {
             kind: withValue(toSource(target.kind), path, value) as OutputKindString
         });
 
@@ -132,12 +130,12 @@
     }
 
     async function remove(target: OutputInfo) {
-        const answer = await ask(`Delete output ‘${target.name}’?`, 'This cannot be undone.', [
+        const answer = await ask(`Delete output ‘${target.name}’?`, 'Undo brings it back.', [
             { label: 'Delete', value: 'delete', tone: 'danger' }
         ]);
         if (answer !== 'delete') return;
         await run(async () => {
-            await api.deleteOutput(store.id, target.id);
+            await edits.outputs.remove(store, target.id);
             await select(store.id, 'outputs', null);
         });
     }
@@ -184,7 +182,7 @@
                             label="Output name"
                             value={target.name}
                             commit={(name) =>
-                                api.updateOutput(store.id, target.id, { name: name.trim() })} />
+                                edits.outputs.update(store, target.id, { name: name.trim() })} />
                     </div>
                     <label class="flex flex-col gap-1">
                         <span class="label">Type</span>
@@ -193,7 +191,7 @@
                             value={kind.type}
                             onchange={(event) =>
                                 run(() =>
-                                    api.updateOutput(store.id, target.id, {
+                                    edits.outputs.update(store, target.id, {
                                         kind: defaults(event.currentTarget.value as OutputType)
                                     })
                                 )}>

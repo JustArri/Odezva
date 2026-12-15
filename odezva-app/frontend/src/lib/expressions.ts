@@ -1,4 +1,4 @@
-import type { ExpressionValue, ParameterInfo } from '$lib/generated/models';
+import type { ExpressionValue, ParameterInfo } from '$lib/generated/editor/models';
 import { formatNumber } from '$lib/units';
 
 export type CompletionKind = 'parameter' | 'function' | 'constant' | 'variable';

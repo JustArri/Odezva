@@ -1,9 +1,10 @@
 import { ApiError, OfflineError } from '$lib/api/fetch';
 import { parseNpy, type NpyArray } from '$lib/api/npy';
-import type { ArrayRef, JobId, OutputId } from '$lib/generated/models';
+import { serviceUrl } from '$lib/api/services';
+import type { ArrayRef, JobId, OutputId } from '$lib/generated/runtime/models';
 
 export function datasetUrl(job: JobId, output: OutputId, dataset: string): string {
-    return `/api/jobs/${job}/results/${output}/${encodeURIComponent(dataset)}`;
+    return `${serviceUrl('runtime')}/api/jobs/${job}/results/${output}/${encodeURIComponent(dataset)}`;
 }
 
 // Results never change once written, so arrays are cached for the session,
@@ -16,7 +17,7 @@ async function fetchNpy(url: string): Promise<ArrayBuffer> {
     try {
         response = await fetch(url, { headers: { Accept: 'application/x-npy' } });
     } catch (error) {
-        throw new OfflineError(error);
+        throw new OfflineError('runtime', error);
     }
     if (!response.ok) {
         throw new ApiError(response.status, (await response.text()).trim() || response.statusText);

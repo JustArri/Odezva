@@ -1,20 +1,11 @@
-//! Jobs: running one setup of a project on a worker.
-//!
-//! A job is created from the project as it is when submitted ([`JobSpec`]),
-//! so it never changes afterwards. Workers need this module only, without the
-//! HTTP server. See `docs/project-model.md`, "Jobs, workers and results".
+//! Jobs as the editor and the job service share them: what is submitted
+//! ([`JobSpec`]), what a job looks like, and its results. Running jobs is
+//! `odezva-runtime`'s. See `docs/project-model.md`, "Services".
 
 pub mod npy;
 pub mod results;
-pub mod solver;
-pub mod store;
-pub mod test_solver;
-
-#[cfg(test)]
-mod tests;
 
 use crate::data::{
-    capability::SolverKind,
     excitation::ExcitationId,
     model::{Model, ModelIssue},
     project::{Project, ProjectId},
@@ -46,16 +37,29 @@ impl std::fmt::Display for JobId {
 
 /// Everything a worker needs: the project in its saved form, and the setup
 /// to run. Loading it validates the project, as loading a file does.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Serialize, Deserialize)]
 pub struct JobSpec {
+    /// A project in its saved form, as in a project file.
+    #[cfg_attr(feature = "openapi", schema(value_type = Object))]
     pub project: Project,
+
     pub setup: SetupId,
+
+    /// The id the project has in its editor, so clients can find its jobs;
+    /// only a label to the job service.
+    #[serde(default)]
+    pub project_id: Option<ProjectId>,
 }
 
 impl JobSpec {
     /// A snapshot of `project` for running `setup`. Rejected unless the
     /// model, built from the current definition, can run the setup.
-    pub fn new(project: &Project, setup: SetupId) -> Result<Self, SubmitError> {
+    pub fn new(
+        project: &Project,
+        setup: SetupId,
+        project_id: Option<ProjectId>,
+    ) -> Result<Self, SubmitError> {
         let model = Model::build(1, project.definition());
         check_runnable(&model, setup)?;
         // The saved form is the snapshot; a round trip also validates it.
@@ -65,7 +69,13 @@ impl JobSpec {
         Ok(Self {
             project: snapshot,
             setup,
+            project_id,
         })
+    }
+
+    /// Builds the snapshot's model, unchecked.
+    pub fn build_model(&self) -> Model {
+        Model::build(1, self.project.definition())
     }
 
     /// Builds the snapshot's model and checks the setup again.
@@ -116,11 +126,12 @@ fn summary(issues: &[ModelIssue]) -> String {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Job {
     pub id: JobId,
-    pub project: ProjectId,
+    pub project: Option<ProjectId>,
     pub project_name: String,
     pub setup: SetupId,
     pub setup_name: String,
-    pub solver: SolverKind,
+    /// The id of the solver the setup names.
+    pub solver: String,
     /// The project's [`Project::fingerprint`] when the job was submitted.
     /// The job is outdated while the project's fingerprint differs.
     pub fingerprint: String,
@@ -129,24 +140,25 @@ pub struct Job {
 }
 
 impl Job {
-    /// A queued job for `spec`, which [`JobSpec::new`] made from `project`.
-    pub fn queued(project_id: ProjectId, project: &Project, spec: &JobSpec) -> Self {
+    /// A queued job for `spec`; fails when the spec has no such setup.
+    pub fn queued(spec: &JobSpec) -> Result<Self, SubmitError> {
+        let project = &spec.project;
         let setup = project
             .definition()
             .setups
             .get(spec.setup)
-            .expect("the spec checked the setup");
-        Self {
+            .ok_or(SubmitError::SetupNotFound(spec.setup))?;
+        Ok(Self {
             id: JobId::random(),
-            project: project_id,
+            project: spec.project_id,
             project_name: project.name().to_owned(),
             setup: spec.setup,
             setup_name: setup.name().to_owned(),
-            solver: setup.setup().kind(),
+            solver: setup.setup().solver.clone(),
             fingerprint: project.fingerprint(),
             submitted_at: Utc::now(),
             state: JobState::Queued,
-        }
+        })
     }
 
     /// A job that has ended, with or without results.

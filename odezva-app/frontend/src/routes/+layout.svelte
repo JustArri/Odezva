@@ -1,9 +1,10 @@
 <script lang="ts">
     import '@fontsource-variable/inter';
     import '../app.css';
-    import { startConnection } from '$lib/state/connection.svelte';
-    import '$lib/state/projects.svelte';
+    import { startConnections } from '$lib/state/connection.svelte';
+    import { openProjects } from '$lib/state/projects.svelte';
     import '$lib/state/jobs.svelte';
+    import '$lib/state/solvers.svelte';
     import '$lib/state/theme.svelte';
     import TopBar from '$lib/components/TopBar.svelte';
     import ConfirmDialog from '$lib/components/ConfirmDialog.svelte';
@@ -13,8 +14,18 @@
 
     let { children } = $props();
 
-    startConnection();
+    startConnections();
+
+    /**
+     * Unsaved edits stay open in the editor service, but leaving loses the
+     * undo history. Browsers show their own wording.
+     */
+    function onbeforeunload(event: BeforeUnloadEvent) {
+        if (openProjects().some((project) => project.unsaved)) event.preventDefault();
+    }
 </script>
+
+<svelte:window {onbeforeunload} />
 
 <svelte:head>
     <title>Odezva</title>

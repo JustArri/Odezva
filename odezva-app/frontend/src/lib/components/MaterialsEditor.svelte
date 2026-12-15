@@ -1,7 +1,11 @@
 <script lang="ts">
-    import * as api from '$lib/generated/api';
-    import { errorMessage, ok } from '$lib/api/fetch';
-    import type { MaterialInfo, MaterialKindString, MaterialPatch } from '$lib/generated/models';
+    import * as edits from '$lib/edits';
+    import { errorMessage } from '$lib/api/fetch';
+    import type {
+        MaterialInfo,
+        MaterialKindString,
+        MaterialPatch
+    } from '$lib/generated/editor/models';
     import { ask } from '$lib/state/dialog.svelte';
     import type { ProjectStore } from '$lib/state/project.svelte';
     import { select, selectedId } from '$lib/selection';
@@ -38,20 +42,18 @@
     async function add() {
         error = null;
         try {
-            const created = ok(
-                await api.createMaterial(store.id, {
-                    name: freshName('material', materials),
-                    color: paletteColor(materials.length),
-                    kind: { type: 'normal', epsilon_r: '1', mu_r: '1', sigma: '0', sigma_m: '0' }
-                })
-            );
-            await select(store.id, 'materials', created.data.id);
+            const created = await edits.materials.create(store, {
+                name: freshName('material', materials),
+                color: paletteColor(materials.length),
+                kind: { type: 'normal', epsilon_r: '1', mu_r: '1', sigma: '0', sigma_m: '0' }
+            });
+            await select(store.id, 'materials', created);
         } catch (failure) {
             error = errorMessage(failure);
         }
     }
 
-    const patch = (id: number, fields: MaterialPatch) => api.updateMaterial(store.id, id, fields);
+    const patch = (id: number, fields: MaterialPatch) => edits.materials.update(store, id, fields);
 
     /** Sends the kind with one change applied to its sources. */
     function patchKind(
@@ -88,13 +90,13 @@
     }
 
     async function remove(target: MaterialInfo) {
-        const answer = await ask(`Delete material ‘${target.name}’?`, 'This cannot be undone.', [
+        const answer = await ask(`Delete material ‘${target.name}’?`, 'Undo brings it back.', [
             { label: 'Delete', value: 'delete', tone: 'danger' }
         ]);
         if (answer !== 'delete') return;
         error = null;
         try {
-            await api.deleteMaterial(store.id, target.id);
+            await edits.materials.remove(store, target.id);
             await select(store.id, 'materials', null);
         } catch (failure) {
             error = errorMessage(failure);

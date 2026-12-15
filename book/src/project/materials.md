@@ -1,0 +1,91 @@
+# Materials
+
+The material library. Objects and the domain's background refer to
+materials by id.
+
+```
+Material { name, color, kind }
+
+kind
+├── pec                       perfect electric conductor
+└── normal                    isotropic and linear
+    ├── epsilon_r             relative permittivity (ε∞ when dispersive)
+    ├── mu_r                  relative permeability (μ∞ when dispersive)
+    ├── sigma                 electric conductivity, S/m
+    ├── sigma_m               magnetic conductivity, Ω/m
+    ├── electric_dispersion   list of dispersion terms
+    └── magnetic_dispersion   list of dispersion terms
+```
+
+## Built-in materials
+
+Every project has **Vacuum** (id 0, the default background) and **PEC**
+(id 1). You can rename and recolour them, nothing else, and they cannot be
+deleted.
+
+## Normal materials
+
+`epsilon_r` and `mu_r` must be positive, `sigma` and `sigma_m` not negative.
+
+```json
+{
+  "name": "lossy glass",
+  "color": { "r": 78, "g": 121, "b": 167 },
+  "kind": { "type": "normal", "epsilon_r": "4", "mu_r": "1", "sigma": "0.01", "sigma_m": "0" }
+}
+```
+
+## Varying materials
+
+The four bulk properties may use `$t`, `$x`, `$y` and `$z`, in project
+units. This is how a material changes in time or across space:
+
+| Example | Meaning |
+|---|---|
+| `epsilon_r = 1 + 3 * ($z - 30) / 10` | ε_r rising linearly across a 10 mm slab starting at 30 mm |
+| `epsilon_r = 2 + sin(2 * PI * 0.5 * $t)` | ε_r oscillating at 0.5 GHz (t in ns) |
+| `sigma = $t > 1 …` | (no comparisons yet; use smooth functions such as `tanh`) |
+
+The value must stay in range everywhere and always (ε_r, μ_r positive,
+σ, σ_m not negative). Since it depends on where and when, the model cannot
+check it; the solver samples it and fails the job, naming the material,
+place and time, if it leaves its range (see [1D FDTD](../solvers/fdtd-1d.md)).
+
+A solver that does not handle varying materials reports an `unsupported`
+issue for setups that use one.
+
+## Dispersion
+
+Dispersion terms add frequency-dependent susceptibilities to ε (electric) or
+μ (magnetic). `epsilon_r` (`mu_r`) is then the value at infinite frequency.
+Every term is constant, and its frequencies are ordinary frequencies in the
+project's frequency unit (not angular frequencies).
+
+| Term | Fields | Susceptibility χ(f) |
+|---|---|---|
+| `debye` | `delta`, `relaxation_time` | Δ / (1 + j 2πf τ) |
+| `lorentz` | `delta`, `resonance_frequency`, `damping` | Δ f₀² / (f₀² − f² + j f γ) |
+| `drude` | `plasma_frequency`, `collision_frequency` | −f_p² / (f² − j f ν) |
+
+So ε_r(f) = ε∞ + Σ χ(f). Relaxation times, resonance and plasma
+frequencies must be positive; damping and collision frequencies not
+negative. (The exact sign conventions follow the time dependence
+e^{jωt}.)
+
+A gold-like Drude metal in GHz:
+
+```json
+{ "type": "normal", "epsilon_r": "1", "mu_r": "1", "sigma": "0", "sigma_m": "0",
+  "electric_dispersion": [
+    { "type": "drude", "plasma_frequency": "2.18e6", "collision_frequency": "6.5e3" }
+  ] }
+```
+
+## Rules
+
+- The model includes, and checks, only the materials something uses, so a
+  half-finished material in the library does not block a run.
+- Deleting a material that an object or the domain uses is refused (409),
+  with the list of users.
+- Changing a material's kind to one with the same fields keeps their
+  expressions; a different kind replaces them.

@@ -2,6 +2,7 @@
     import Icon from '@iconify/svelte';
     import plus from '@iconify-icons/lucide/plus';
     import gear from '@iconify-icons/lucide/settings';
+    import cpu from '@iconify-icons/lucide/cpu';
     import { page } from '$app/state';
     import { openProjects } from '$lib/state/projects.svelte';
     import ConnectionIndicator from './ConnectionIndicator.svelte';
@@ -50,6 +51,16 @@
 
     <div class="flex items-center gap-2">
         <ConnectionIndicator />
+        <a
+            href="/solvers"
+            class={[
+                'hover:bg-hover hover:text-fg rounded p-1.5',
+                page.url.pathname === '/solvers' ? 'text-accent' : 'text-muted'
+            ]}
+            title="Solvers"
+            aria-label="Solvers">
+            <Icon icon={cpu} class="size-4" />
+        </a>
         <a
             href="/settings"
             class={[

@@ -12,8 +12,8 @@
         "check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
         "format": "prettier --write .",
         "lint": "prettier --check . && eslint .",
-        "generate:specs": "cargo run --release -p odezva-app --bin generate-api -- .",
-        "generate:specs-dev": "cargo run -p odezva-app --bin generate-api -- .",
+        "generate:specs": "cargo run --release -p odezva-editor -- --openapi openapi-editor.json && cargo run --release -p odezva-runtime -- --openapi openapi-runtime.json",
+        "generate:specs-dev": "cargo run -p odezva-editor -- --openapi openapi-editor.json && cargo run -p odezva-runtime -- --openapi openapi-runtime.json",
         "generate:openapi": "orval",
         "generate:api": "bun run generate:specs && bun run generate:openapi",
         "generate:api-dev": "bun run generate:specs-dev && bun run generate:openapi"

@@ -1,5 +1,5 @@
 <script lang="ts">
-    import type { ExprInfo } from '$lib/generated/models';
+    import type { ExprInfo } from '$lib/generated/editor/models';
     import { errorMessage } from '$lib/api/fetch';
     import ExprInput from './ExprInput.svelte';
 

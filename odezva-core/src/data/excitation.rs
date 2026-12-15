@@ -33,11 +33,12 @@ pub enum Direction {
     MinusZ,
 }
 
-/// Direction of the electric field of a 1D plane wave.
+/// Direction of the electric field of a 1D plane wave or port mode.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Polarization {
+    #[default]
     X,
     Y,
 }
@@ -55,12 +56,17 @@ pub enum ExcitationKind<F> {
         polarization: Polarization,
         amplitude: F,
     },
-    /// A port on a domain face, driving its TEM mode with the signal.
-    /// S-parameters are referred to `reference_impedance` (Ω); absent means
-    /// the port's own line impedance, which in 1D is the wave impedance of
-    /// the medium at the face.
+    /// A port on a domain face, driving its TEM mode of `polarization`
+    /// (x when absent) with the signal. A port receives only waves of its
+    /// own polarization, so two ports on one face with different
+    /// polarizations make a dual-polarized port. S-parameters are referred
+    /// to `reference_impedance` (Ω); absent means the port's own line
+    /// impedance, which in 1D is the wave impedance of the medium at the
+    /// face.
     Port {
         face: Face,
+        #[serde(default)]
+        polarization: Polarization,
         #[serde(default = "none", skip_serializing_if = "Option::is_none")]
         reference_impedance: Option<F>,
     },
@@ -112,9 +118,11 @@ impl<F> FieldSet<F> for ExcitationKind<F> {
             },
             ExcitationKind::Port {
                 face,
+                polarization,
                 reference_impedance,
             } => ExcitationKind::Port {
                 face,
+                polarization,
                 reference_impedance: reference_impedance
                     .map(|value| f(&REFERENCE_IMPEDANCE, value)),
             },
@@ -123,10 +131,11 @@ impl<F> FieldSet<F> for ExcitationKind<F> {
 }
 
 impl ExcitationKind<String> {
-    /// A port on `face`, referred to its own line impedance.
+    /// An x-polarized port on `face`, referred to its own line impedance.
     pub fn port(face: Face) -> Self {
         ExcitationKind::Port {
             face,
+            polarization: Polarization::X,
             reference_impedance: None,
         }
     }

@@ -6,7 +6,7 @@ import type {
     MaterialInfo,
     MaterialKindExprInfo,
     MaterialKindString
-} from '$lib/generated/models';
+} from '$lib/generated/editor/models';
 
 export type TermType = DispersionTermString['type'];
 

@@ -1,13 +1,13 @@
 <script lang="ts">
-    import * as api from '$lib/generated/api';
-    import { errorMessage, ok } from '$lib/api/fetch';
+    import * as edits from '$lib/edits';
+    import { errorMessage } from '$lib/api/fetch';
     import type {
         Direction,
         ExcitationInfo,
         ExcitationKindString,
         Face,
         Polarization
-    } from '$lib/generated/models';
+    } from '$lib/generated/editor/models';
     import { ask } from '$lib/state/dialog.svelte';
     import type { ProjectStore } from '$lib/state/project.svelte';
     import { select, selectedId } from '$lib/selection';
@@ -31,10 +31,18 @@
 
     function defaults(type: ExcitationKindString['type']): ExcitationKindString {
         if (type === 'port') {
+            // The first face and polarization no port uses yet.
             const used = new Set(
-                excitations.flatMap((e) => (e.kind.type === 'port' ? [e.kind.face] : []))
+                excitations.flatMap((e) =>
+                    e.kind.type === 'port' ? [`${e.kind.face} ${e.kind.polarization ?? 'x'}`] : []
+                )
             );
-            return { type, face: used.has('z_min') ? 'z_max' : 'z_min' };
+            const free = (['x', 'y'] as Polarization[])
+                .flatMap((polarization) =>
+                    (['z_min', 'z_max'] as Face[]).map((face) => ({ face, polarization }))
+                )
+                .find(({ face, polarization }) => !used.has(`${face} ${polarization}`));
+            return { type, ...(free ?? { face: 'z_min', polarization: 'x' }) };
         }
         return { type, amplitude: '1', direction: 'plus_z', polarization: 'x' };
     }
@@ -42,7 +50,9 @@
     function summary(entry: ExcitationInfo): string {
         const kind = entry.kind;
         const signal = details.signals.find((s) => s.id === entry.signal)?.name ?? '?';
-        if (kind.type === 'port') return `Port at ${faces[kind.face]} · ${signal}`;
+        if (kind.type === 'port') {
+            return `Port at ${faces[kind.face]}, ${polarizations[kind.polarization ?? 'x']} · ${signal}`;
+        }
         return `Plane wave ${directions[kind.direction]}, ${polarizations[kind.polarization]} · ${signal}`;
     }
 
@@ -58,19 +68,17 @@
     const add = (type: ExcitationKindString['type']) =>
         run(async () => {
             const builtin = details.signals.find((s) => s.builtin) ?? details.signals[0];
-            const created = ok(
-                await api.createExcitation(store.id, {
-                    name: freshName(type === 'port' ? 'port' : 'plane wave', excitations),
-                    signal: builtin.id,
-                    kind: defaults(type)
-                })
-            );
-            await select(store.id, 'excitations', created.data.id);
+            const created = await edits.excitations.create(store, {
+                name: freshName(type === 'port' ? 'port' : 'plane wave', excitations),
+                signal: builtin.id,
+                kind: defaults(type)
+            });
+            await select(store.id, 'excitations', created);
         });
 
     /** Sends the kind with the value at `path` replaced. */
     const patchKind = (target: ExcitationInfo, path: string[], value: unknown) =>
-        api.updateExcitation(store.id, target.id, {
+        edits.excitations.update(store, target.id, {
             kind: withValue(toSource(target.kind), path, value) as ExcitationKindString
         });
 
@@ -82,7 +90,7 @@
         );
         if (answer !== 'delete') return;
         await run(async () => {
-            await api.deleteExcitation(store.id, target.id);
+            await edits.excitations.remove(store, target.id);
             await select(store.id, 'excitations', null);
         });
     }
@@ -132,7 +140,9 @@
                             label="Excitation name"
                             value={target.name}
                             commit={(name) =>
-                                api.updateExcitation(store.id, target.id, { name: name.trim() })} />
+                                edits.excitations.update(store, target.id, {
+                                    name: name.trim()
+                                })} />
                     </div>
                     <label class="flex flex-col gap-1">
                         <span class="label">Type</span>
@@ -141,7 +151,7 @@
                             value={kind.type}
                             onchange={(event) =>
                                 run(() =>
-                                    api.updateExcitation(store.id, target.id, {
+                                    edits.excitations.update(store, target.id, {
                                         kind: defaults(
                                             event.currentTarget
                                                 .value as ExcitationKindString['type']
@@ -167,7 +177,7 @@
                         value={target.signal}
                         onchange={(event) =>
                             run(() =>
-                                api.updateExcitation(store.id, target.id, {
+                                edits.excitations.update(store, target.id, {
                                     signal: Number(event.currentTarget.value)
                                 })
                             )}>
@@ -180,9 +190,10 @@
                 {#if kind.type === 'port'}
                     <p class="text-muted">
                         A port at a domain face launches a wave into the domain and records the wave
-                        that comes back, for S-parameters.
+                        that comes back, for S-parameters. It drives and receives only its own
+                        polarization: put two ports on one face, Ex and Ey, for both.
                     </p>
-                    <div class="grid grid-cols-2 gap-3">
+                    <div class="grid grid-cols-3 gap-3">
                         <label class="flex flex-col gap-1">
                             <span class="label">Face</span>
                             <select
@@ -193,6 +204,24 @@
                                         patchKind(target, ['face'], event.currentTarget.value)
                                     )}>
                                 {#each Object.entries(faces) as [value, label] (value)}
+                                    <option {value}>{label}</option>
+                                {/each}
+                            </select>
+                        </label>
+                        <label class="flex flex-col gap-1">
+                            <span class="label">Polarization</span>
+                            <select
+                                class={select_}
+                                value={kind.polarization ?? 'x'}
+                                onchange={(event) =>
+                                    run(() =>
+                                        patchKind(
+                                            target,
+                                            ['polarization'],
+                                            event.currentTarget.value
+                                        )
+                                    )}>
+                                {#each Object.entries(polarizations) as [value, label] (value)}
                                     <option {value}>{label}</option>
                                 {/each}
                             </select>

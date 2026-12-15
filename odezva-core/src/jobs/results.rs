@@ -2,7 +2,7 @@
 //! produced it.
 //!
 //! Result types are generic over the array type `A`: [`Array`] holds the
-//! data, [`ArrayRef`] names a stored dataset (see [`crate::jobs::store`]).
+//! data, [`ArrayRef`] names a stored dataset (see the job service's store).
 
 use crate::data::{excitation::ExcitationId, output::OutputId};
 use serde::{Deserialize, Serialize};

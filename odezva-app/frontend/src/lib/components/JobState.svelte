@@ -1,5 +1,5 @@
 <script lang="ts">
-    import type { JobState } from '$lib/generated/models';
+    import type { JobState } from '$lib/generated/runtime/models';
     import { phaseLabels } from '$lib/state/jobs.svelte';
 
     let { state }: { state: JobState } = $props();

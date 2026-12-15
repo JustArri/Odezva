@@ -1,9 +1,9 @@
 <script lang="ts">
+    import * as edits from '$lib/edits';
     import Icon from '@iconify/svelte';
     import plus from '@iconify-icons/lucide/plus';
     import trash from '@iconify-icons/lucide/trash-2';
     import search from '@iconify-icons/lucide/search';
-    import * as api from '$lib/generated/api';
     import { errorMessage } from '$lib/api/fetch';
     import { ask } from '$lib/state/dialog.svelte';
     import type { ProjectStore } from '$lib/state/project.svelte';
@@ -40,7 +40,7 @@
         adding = true;
         addError = null;
         try {
-            await api.createParameter(store.id, {
+            await edits.parameters.create(store, {
                 name: name.trim(),
                 expression,
                 description
@@ -64,7 +64,7 @@
         );
         if (answer !== 'delete') return;
         try {
-            await api.deleteParameter(store.id, id);
+            await edits.parameters.remove(store, id);
         } catch (failure) {
             await ask('Could not delete', errorMessage(failure), []);
         }
@@ -73,7 +73,7 @@
     const update = (
         id: number,
         fields: { name?: string; expression?: string; description?: string }
-    ) => api.updateParameter(store.id, id, fields);
+    ) => edits.parameters.update(store, id, fields);
 </script>
 
 <div class="flex max-w-5xl flex-col gap-4 p-6">

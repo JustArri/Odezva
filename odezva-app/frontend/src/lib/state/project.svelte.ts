@@ -1,4 +1,4 @@
-import * as api from '$lib/generated/api';
+import * as api from '$lib/generated/editor/api';
 import { ok } from '$lib/api/fetch';
 import type {
     Model,
@@ -6,8 +6,9 @@ import type {
     ProjectChange,
     ProjectDetails,
     ProjectId
-} from '$lib/generated/models';
-import { onNotification, onResync } from './connection.svelte';
+} from '$lib/generated/editor/models';
+import { editor } from './connection.svelte';
+import { forgetHistory } from './history.svelte';
 
 type Identified = { id: number };
 
@@ -150,13 +151,14 @@ export function projectStore(id: ProjectId): ProjectStore {
     return store;
 }
 
-onResync(() => Promise.allSettled([...stores.values()].map((store) => store.load())));
+editor.onResync(() => Promise.allSettled([...stores.values()].map((store) => store.load())));
 
-onNotification((notification) => {
+editor.onNotification((notification) => {
     if (notification.type !== 'ProjectChange') return;
     const change = notification.data;
     if (change.type === 'Closed') {
         stores.delete(change.project_id);
+        forgetHistory(change.project_id);
         return;
     }
     stores.get(change.project_id)?.receive(change);

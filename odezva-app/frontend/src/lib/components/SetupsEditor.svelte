@@ -1,15 +1,26 @@
 <script lang="ts">
-    import * as api from '$lib/generated/api';
-    import { errorMessage, ok } from '$lib/api/fetch';
-    import type { SetupInfo, SolverSetupString, StopCriterionString } from '$lib/generated/models';
+    import { solverById, solverName, solvers, solversLoaded } from '$lib/state/solvers.svelte';
+    import * as edits from '$lib/edits';
+    import { errorMessage } from '$lib/api/fetch';
+    import type { ModelIssue, SetupInfo, SolverSetupString } from '$lib/generated/editor/models';
+    import type { SettingSpec } from '$lib/generated/runtime/models';
+    import { checkSetup } from '$lib/state/jobs.svelte';
     import { ask } from '$lib/state/dialog.svelte';
     import type { ProjectStore } from '$lib/state/project.svelte';
     import { select, selectedId } from '$lib/selection';
     import { freshName } from '$lib/materials';
     import { toSource, withValue } from '$lib/source';
-    import { lengthUnits, timeUnits } from '$lib/units';
+    import {
+        applies,
+        carryOver,
+        checkValue,
+        chosen,
+        defaultSource,
+        describeDefault,
+        grouped,
+        settingUnit
+    } from '$lib/settings';
     import EntityList from './EntityList.svelte';
-    import ExprInput from './ExprInput.svelte';
     import RunButton from './RunButton.svelte';
     import OptionalExpr from './OptionalExpr.svelte';
     import TextCell from './TextCell.svelte';
@@ -19,35 +30,8 @@
     const details = $derived(store.details!);
     const setups = $derived(details.setups);
     const setup = $derived(setups.find((entry) => entry.id === selectedId()) ?? null);
-    const length = $derived(lengthUnits[details.units.length]);
-    const time = $derived(timeUnits[details.units.time]);
+    const runner = $derived(setup ? solverById(setup.setup.solver) : undefined);
     let error = $state<string | null>(null);
-
-    type Solver = SolverSetupString['solver'];
-    const solvers: Record<Solver, string> = {
-        time_domain: 'Time domain',
-        frequency_domain: 'Frequency domain'
-    };
-
-    /** A new setup keeps the mesh and the excitations of the one it replaces. */
-    function defaults(solver: Solver, from?: SetupInfo): SolverSetupString {
-        const previous = from ? toSource(from.setup) : null;
-        const mesh = previous?.mesh ?? { cells_per_wavelength: '20', min_cell_size: '0.01' };
-        const excitations = previous?.excitations;
-        if (solver === 'time_domain') {
-            return {
-                solver,
-                mesh,
-                excitations,
-                stop: { type: 'energy_decay', level_db: '-40' }
-            };
-        }
-        return { solver, mesh, excitations, points: '101' };
-    }
-
-    function stopDefaults(type: StopCriterionString['type']): StopCriterionString {
-        return type === 'energy_decay' ? { type, level_db: '-40' } : { type, time: '10' };
-    }
 
     function summary(entry: SetupInfo): string {
         const count = entry.setup.excitations?.length;
@@ -55,12 +39,78 @@
             count == null
                 ? 'all excitations'
                 : `${count} ${count === 1 ? 'excitation' : 'excitations'}`;
-        return `${solvers[entry.setup.solver]} · ${runs}`;
+        return `${solverName(entry.setup.solver)} · ${runs}`;
     }
 
-    const issues = $derived(
+    const editorIssues = $derived(
         setup
             ? (store.model?.setup_issues.find((entry) => entry.setup === setup.id)?.issues ?? [])
+            : []
+    );
+
+    // What the solver would reject, checked by the job service after each
+    // change; `null` while unknown.
+    let solverIssues = $state<ModelIssue[] | null>(null);
+    $effect(() => {
+        const id = setup?.id;
+        void JSON.stringify(setup?.setup);
+        void store.model?.revision;
+        void runner;
+        solverIssues = null;
+        if (id == null || !runner) return;
+        let stale = false;
+        const timer = setTimeout(async () => {
+            try {
+                const issues = await checkSetup(store.id, id);
+                if (!stale) solverIssues = issues;
+            } catch {
+                if (!stale) solverIssues = null;
+            }
+        }, 300);
+        return () => {
+            stale = true;
+            clearTimeout(timer);
+        };
+    });
+
+    const issues = $derived([
+        ...editorIssues,
+        ...(solverIssues ?? []).filter(
+            (issue) =>
+                !editorIssues.some(
+                    (other) => other.field === issue.field && other.message === issue.message
+                )
+        )
+    ]);
+
+    /** The issue shown under a setting's input. */
+    function fieldIssue(spec: SettingSpec, target: SetupInfo): string | null {
+        const value = target.setup.settings?.[spec.key];
+        if (value && 'value' in value) {
+            const local = checkValue(spec, value.value, details.units);
+            if (local) return `${spec.label} ${local}`;
+        }
+        return issues.find((issue) => issue.field === `settings.${spec.key}`)?.message ?? null;
+    }
+
+    /** Issues not shown under an input. */
+    const listed = $derived(
+        issues.filter(
+            (issue) =>
+                !runner?.settings.some(
+                    (spec) =>
+                        issue.field === `settings.${spec.key}` &&
+                        applies(spec, runner.settings, setup?.setup.settings)
+                )
+        )
+    );
+
+    /** Settings the setup gives that its solver does not take. */
+    const unknownKeys = $derived(
+        setup && runner
+            ? Object.keys(setup.setup.settings ?? {}).filter(
+                  (key) => !runner.settings.some((spec) => spec.key === key)
+              )
             : []
     );
 
@@ -75,19 +125,37 @@
 
     const add = () =>
         run(async () => {
-            const created = ok(
-                await api.createSetup(store.id, {
-                    name: freshName('setup', setups),
-                    setup: defaults('time_domain')
-                })
-            );
-            await select(store.id, 'setups', created.data.id);
+            const solver = solvers()[0]?.id ?? 'fdtd_1d';
+            const created = await edits.setups.create(store, {
+                name: freshName('setup', setups),
+                setup: { solver, settings: {} }
+            });
+            await select(store.id, 'setups', created);
         });
 
+    const source = (target: SetupInfo) => toSource(target.setup) as SolverSetupString;
+
     const patchSetup = (target: SetupInfo, path: string[], value: unknown) =>
-        api.updateSetup(store.id, target.id, {
-            setup: withValue(toSource(target.setup), path, value) as SolverSetupString
+        edits.setups.update(store, target.id, {
+            setup: withValue(source(target), path, value)
         });
+
+    /** A setup moving to another solver keeps what that solver also takes. */
+    function changeSolver(target: SetupInfo, solver: string) {
+        const current = source(target);
+        return run(() =>
+            edits.setups.update(store, target.id, {
+                setup: {
+                    solver,
+                    settings: carryOver(
+                        current.settings,
+                        solverById(solver)
+                    ) as SolverSetupString['settings'],
+                    excitations: current.excitations
+                }
+            })
+        );
+    }
 
     function toggleExcitation(target: SetupInfo, id: number, on: boolean) {
         const current = target.setup.excitations ?? details.excitations.map((e) => e.id);
@@ -103,7 +171,7 @@
         );
         if (answer !== 'delete') return;
         await run(async () => {
-            await api.deleteSetup(store.id, target.id);
+            await edits.setups.remove(store, target.id);
             await select(store.id, 'setups', null);
         });
     }
@@ -150,22 +218,22 @@
                             label="Setup name"
                             value={target.name}
                             commit={(name) =>
-                                api.updateSetup(store.id, target.id, { name: name.trim() })} />
+                                edits.setups.update(store, target.id, { name: name.trim() })} />
                     </div>
                     <label class="flex flex-col gap-1">
                         <span class="label">Solver</span>
                         <select
                             class={select_}
                             value={settings.solver}
-                            onchange={(event) =>
-                                run(() =>
-                                    api.updateSetup(store.id, target.id, {
-                                        setup: defaults(event.currentTarget.value as Solver, target)
-                                    })
-                                )}>
-                            {#each Object.entries(solvers) as [value, label] (value)}
-                                <option {value}>{label}</option>
+                            onchange={(event) => changeSolver(target, event.currentTarget.value)}>
+                            {#each solvers() as solver (solver.id)}
+                                <option value={solver.id}>{solver.name}</option>
                             {/each}
+                            {#if !runner}
+                                <option value={settings.solver} disabled>
+                                    {settings.solver}{solversLoaded() ? ' (not available)' : ''}
+                                </option>
+                            {/if}
                         </select>
                     </label>
                     <RunButton {store} setup={target.id} primary />
@@ -176,10 +244,25 @@
                 {#if error}
                     <p class="text-danger text-xs">{error}</p>
                 {/if}
+                {#if runner}
+                    <p class="text-muted text-xs">
+                        Runs with <a class="hover:text-fg underline" href="/solvers">
+                            {runner.name}
+                        </a>
+                        v{runner.version}. Settings left at their default follow the solver.
+                    </p>
+                {:else if solversLoaded()}
+                    <p class="text-warn text-xs">
+                        The job service has no solver <code>{settings.solver}</code>
+                        , so this setup cannot run and its settings cannot be checked.
+                        <a class="underline" href="/solvers">See the solvers</a>
+                        .
+                    </p>
+                {/if}
 
-                {#if issues.length}
+                {#if listed.length}
                     <ul class="border-danger/40 bg-danger-soft grid gap-1 rounded-lg border p-2">
-                        {#each issues as issue, index (index)}
+                        {#each listed as issue, index (index)}
                             <li class="text-xs">
                                 {#if issue.field}<span class="text-muted">
                                         {issue.field}:
@@ -189,79 +272,92 @@
                     </ul>
                 {/if}
 
-                <section class="grid gap-2">
-                    <h3 class="eyebrow">Mesh</h3>
-                    <div class="grid grid-cols-2 gap-3">
-                        <ExprInput
-                            label="Cells per wavelength"
-                            info={settings.mesh.cells_per_wavelength}
-                            commit={(value) =>
-                                patchSetup(target, ['mesh', 'cells_per_wavelength'], value)} />
-                        <ExprInput
-                            label="Minimum cell size"
-                            unit={length}
-                            info={settings.mesh.min_cell_size}
-                            commit={(value) =>
-                                patchSetup(target, ['mesh', 'min_cell_size'], value)} />
-                    </div>
-                </section>
+                {#if runner}
+                    {#each grouped(runner.settings) as group (group.title)}
+                        {@const shown = group.specs.filter((spec) =>
+                            applies(spec, runner.settings, settings.settings)
+                        )}
+                        {#if shown.length}
+                            <section class="grid gap-2">
+                                <h3 class="eyebrow">{group.title}</h3>
+                                <div class="grid grid-cols-2 gap-3">
+                                    {#each shown as spec (spec.key)}
+                                        {@const value = settings.settings?.[spec.key]}
+                                        {@const problem = fieldIssue(spec, target)}
+                                        <div class="flex flex-col gap-1" title={spec.description}>
+                                            {#if spec.kind.type === 'choice'}
+                                                <label class="flex flex-col gap-1">
+                                                    <span class="label">{spec.label}</span>
+                                                    <select
+                                                        class={select_}
+                                                        value={chosen(spec, settings.settings)}
+                                                        onchange={(event) =>
+                                                            run(() =>
+                                                                patchSetup(
+                                                                    target,
+                                                                    ['settings', spec.key],
+                                                                    {
+                                                                        choice: event.currentTarget
+                                                                            .value
+                                                                    }
+                                                                )
+                                                            )}>
+                                                        {#each spec.kind.options as option (option.value)}
+                                                            <option value={option.value}>
+                                                                {option.label}
+                                                            </option>
+                                                        {/each}
+                                                    </select>
+                                                </label>
+                                            {:else}
+                                                <OptionalExpr
+                                                    label={spec.label}
+                                                    info={value && 'expression' in value
+                                                        ? value
+                                                        : undefined}
+                                                    unit={settingUnit(spec, details.units)}
+                                                    fallback="default {describeDefault(
+                                                        spec,
+                                                        details.units
+                                                    )}"
+                                                    initial={defaultSource(spec, details.units)}
+                                                    commit={(expression) =>
+                                                        patchSetup(
+                                                            target,
+                                                            ['settings', spec.key],
+                                                            expression
+                                                        )} />
+                                            {/if}
+                                            {#if problem}
+                                                <p class="text-danger text-xs">{problem}</p>
+                                            {/if}
+                                        </div>
+                                    {/each}
+                                </div>
+                            </section>
+                        {/if}
+                    {/each}
+                {/if}
 
-                {#if settings.solver === 'time_domain'}
-                    {@const stop = settings.stop}
+                {#if unknownKeys.length}
                     <section class="grid gap-2">
-                        <h3 class="eyebrow">Stop</h3>
-                        <div class="grid grid-cols-2 gap-3">
-                            <label class="flex flex-col gap-1">
-                                <span class="label">When</span>
-                                <select
-                                    class={select_}
-                                    value={stop.type}
-                                    onchange={(event) =>
-                                        run(() =>
-                                            patchSetup(
-                                                target,
-                                                ['stop'],
-                                                stopDefaults(
-                                                    event.currentTarget
-                                                        .value as StopCriterionString['type']
-                                                )
-                                            )
-                                        )}>
-                                    <option value="energy_decay">Energy has decayed</option>
-                                    <option value="duration">After a duration</option>
-                                </select>
-                            </label>
-                            {#if stop.type === 'energy_decay'}
-                                <ExprInput
-                                    label="Level"
-                                    unit="dB"
-                                    info={stop.level_db}
-                                    commit={(value) =>
-                                        patchSetup(target, ['stop', 'level_db'], value)} />
-                            {:else}
-                                <ExprInput
-                                    label="Duration"
-                                    unit={time}
-                                    info={stop.time}
-                                    commit={(value) =>
-                                        patchSetup(target, ['stop', 'time'], value)} />
-                            {/if}
-                        </div>
-                    </section>
-                    <section class="grid grid-cols-2 gap-3">
-                        <OptionalExpr
-                            label="Frequency points"
-                            info={settings.frequency_points}
-                            fallback="1001 across the frequency range"
-                            initial="1001"
-                            commit={(value) => patchSetup(target, ['frequency_points'], value)} />
-                    </section>
-                {:else}
-                    <section class="grid grid-cols-2 gap-3">
-                        <ExprInput
-                            label="Frequency points"
-                            info={settings.points}
-                            commit={(value) => patchSetup(target, ['points'], value)} />
+                        <h3 class="eyebrow">Not taken by {runner?.name ?? 'the solver'}</h3>
+                        <ul class="grid gap-1">
+                            {#each unknownKeys as key (key)}
+                                <li class="flex items-center gap-2 text-sm">
+                                    <code>{key}</code>
+                                    <button
+                                        type="button"
+                                        class="btn btn-ghost ml-auto text-xs"
+                                        onclick={() =>
+                                            run(() =>
+                                                patchSetup(target, ['settings', key], undefined)
+                                            )}>
+                                        Remove
+                                    </button>
+                                </li>
+                            {/each}
+                        </ul>
                     </section>
                 {/if}
 

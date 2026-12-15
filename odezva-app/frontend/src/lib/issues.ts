@@ -1,4 +1,4 @@
-import type { IssueTarget, ProjectDetails } from '$lib/generated/models';
+import type { IssueTarget, ProjectDetails } from '$lib/generated/editor/models';
 import type { SectionId } from '$lib/sections';
 
 /** The section that edits an issue's target. */

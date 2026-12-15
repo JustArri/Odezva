@@ -1,4 +1,4 @@
-import type { FrequencyUnit, LengthUnit, TimeUnit } from '$lib/generated/models';
+import type { FrequencyUnit, LengthUnit, TimeUnit } from '$lib/generated/editor/models';
 
 /** Display symbols of the units, by their wire names. */
 export const lengthUnits: Record<LengthUnit, string> = {

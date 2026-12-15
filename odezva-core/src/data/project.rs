@@ -111,6 +111,9 @@ pub enum ProjectError {
         name: String,
     },
 
+    #[error("{0}")]
+    InvalidSetup(String),
+
     #[error(transparent)]
     Field(#[from] FieldError),
 
@@ -184,6 +187,10 @@ pub struct ProjectDefinition {
 }
 
 impl ProjectDefinition {
+    pub fn materials(&self) -> &Materials {
+        &self.materials
+    }
+
     /// Expressions owned by project sections, with the owning section's name.
     /// Every section with expression fields must list its fields here.
     fn owned_expressions(&self) -> impl Iterator<Item = (ExpressionId, &'static str)> + '_ {
@@ -384,7 +391,7 @@ impl Project {
         format!("{hash:016x}")
     }
 
-    pub(crate) fn definition(&self) -> &ProjectDefinition {
+    pub fn definition(&self) -> &ProjectDefinition {
         &self.definition
     }
 
@@ -1003,7 +1010,7 @@ mod tests {
             model::{IssueCode, IssueTarget, ModelIssue, ModelObject},
             object::Shape,
             output::{Component, MonitorField, ProbeField, Sampling},
-            setup::{Mesh, StopCriterion},
+            setup::SettingValue,
             signal::SignalKind,
             units::{FrequencyUnit, LengthUnit},
         },
@@ -1823,6 +1830,56 @@ mod tests {
         );
     }
 
+    #[test]
+    fn ports_may_share_a_face_in_different_polarizations() {
+        let mut project = project();
+        add(&mut project, "0", "1");
+        let polarized = |name: &str, polarization| ExcitationInput {
+            name: name.into(),
+            signal: None,
+            kind: ExcitationKind::Port {
+                face: Face::ZMin,
+                polarization,
+                reference_impedance: None,
+            },
+        };
+        project
+            .create_excitation(polarized("x", Polarization::X))
+            .unwrap();
+        project
+            .create_excitation(polarized("y", Polarization::Y))
+            .unwrap();
+        assert!(project.update_model().is_valid());
+
+        let again = project
+            .create_excitation(polarized("y again", Polarization::Y))
+            .unwrap();
+        let model = project.update_model();
+        assert_eq!(model.issues.len(), 1);
+        assert_eq!(
+            model.issues[0].target,
+            IssueTarget::Excitation { id: again }
+        );
+        assert_eq!(model.issues[0].code, IssueCode::PortConflict);
+        assert_eq!(
+            model.issues[0].message,
+            "port 'y again' is on z_min with the same polarization as port 'y'"
+        );
+
+        // Saved files without a polarization have x-polarized ports.
+        let mut saved = serde_json::to_value(&project).unwrap();
+        let kind = &mut saved["excitations"]["0"]["kind"];
+        kind.as_object_mut().unwrap().remove("polarization");
+        let loaded: Project = serde_json::from_value(saved).unwrap();
+        assert!(matches!(
+            loaded.excitations()[0].kind,
+            ExcitationKind::Port {
+                polarization: Polarization::X,
+                ..
+            }
+        ));
+    }
+
     fn probe(name: &str, component: Component, position: &str) -> OutputInput {
         OutputInput {
             name: name.into(),
@@ -1937,143 +1994,132 @@ mod tests {
         assert!(error.to_string().contains("lists missing excitation 42"));
     }
 
-    fn mesh() -> Mesh<String> {
-        Mesh {
-            cells_per_wavelength: "20".into(),
-            min_cell_size: "0.01".into(),
-        }
-    }
-
-    fn time_domain(name: &str) -> SetupInput {
+    fn setup(
+        name: &str,
+        settings: &[(&str, &str)],
+        excitations: Option<Vec<ExcitationId>>,
+    ) -> SetupInput {
         SetupInput {
             name: name.into(),
-            setup: SolverSetup::TimeDomain {
-                frequency_points: None,
-                mesh: mesh(),
-                stop: StopCriterion::EnergyDecay {
-                    level_db: "-40".into(),
-                },
-                excitations: None,
-            },
-        }
-    }
-
-    fn frequency_domain(name: &str, points: &str) -> SetupInput {
-        SetupInput {
-            name: name.into(),
-            setup: SolverSetup::FrequencyDomain {
-                mesh: mesh(),
-                points: points.into(),
-                excitations: None,
+            setup: SolverSetup {
+                solver: "fdtd_1d".into(),
+                settings: settings
+                    .iter()
+                    .map(|(key, source)| {
+                        let value = match source.strip_prefix('=') {
+                            Some(choice) => SettingValue::Choice {
+                                choice: choice.into(),
+                            },
+                            None => SettingValue::Expression((*source).to_owned()),
+                        };
+                        ((*key).to_owned(), value)
+                    })
+                    .collect(),
+                excitations,
             },
         }
     }
 
     #[test]
-    fn setups_are_checked_against_their_solver_capabilities() {
+    fn setups_keep_solver_settings_as_written() {
         let mut project = project();
-        let modulated = project
-            .create_material(material_input("modulated", normal("2 + sin($t)")))
-            .unwrap();
+        let w = project
+            .create_parameter("w".into(), String::new(), "20".into())
+            .unwrap()
+            .0;
         project
-            .create_object(ObjectInput::new(
-                "slab",
-                modulated,
-                Shape::interval("0", "1"),
-            ))
+            .create_object(ObjectInput::new("slab", VACUUM, Shape::interval("0", "1")))
             .unwrap();
         let p1 = project.create_excitation(port("p1", Face::ZMin)).unwrap();
-        let movie = project
-            .create_output(OutputInput {
-                name: "movie".into(),
-                kind: OutputKind::FieldMonitor {
-                    field: MonitorField::E,
-                    at: Sampling::Times {
-                        start: "0".into(),
-                        end: "1".into(),
-                        step: "0.1".into(),
-                    },
-                },
-            })
+
+        let td = project
+            .create_setup(setup(
+                "td",
+                &[
+                    ("cells_per_wavelength", "w * 2"),
+                    ("stop", "=duration"),
+                    ("time", "2.5"),
+                ],
+                None,
+            ))
             .unwrap();
-
-        let td = project.create_setup(time_domain("td")).unwrap();
-        let fd = project.create_setup(frequency_domain("fd", "101")).unwrap();
-        assert!(matches!(
-            project.create_setup(SetupInput {
-                name: "bad".into(),
-                setup: SolverSetup::TimeDomain {
-                    frequency_points: None,
-                    mesh: mesh(),
-                    stop: StopCriterion::Duration { time: "$t".into() },
-                    excitations: None,
-                },
-            }),
-            Err(ProjectError::Field(_))
-        ));
-
         let model = project.update_model();
-        assert!(model.is_valid(), "{:?}", model.issues);
         assert!(model.can_run(td), "{:?}", model.setup_issues);
-        assert!(!model.can_run(fd));
-        let SolverSetup::FrequencyDomain { excitations, .. } = &model.setups[1].setup else {
-            panic!("frequency-domain setup expected");
-        };
-        assert_eq!(excitations.as_deref(), Some(&[p1][..]));
-        let issues: Vec<_> = model.setup_issues[1]
-            .issues
-            .iter()
-            .map(|issue| (issue.target, issue.field.as_deref(), issue.code))
-            .collect();
+        let settings = &model.setups[0].setup.settings;
+        // In project units: the job service knows the quantities.
         assert_eq!(
-            issues,
-            [
-                (
-                    IssueTarget::Material { id: modulated },
-                    Some("epsilon_r"),
-                    IssueCode::Unsupported
-                ),
-                (
-                    IssueTarget::Output { id: movie },
-                    None,
-                    IssueCode::Unsupported
-                ),
-            ]
+            settings["cells_per_wavelength"],
+            SettingValue::Expression(ExpressionValue::Value { value: 40.0 })
+        );
+        assert_eq!(
+            settings["time"],
+            SettingValue::Expression(ExpressionValue::Value { value: 2.5 })
+        );
+        assert_eq!(
+            settings["stop"],
+            SettingValue::Choice {
+                choice: "duration".into()
+            }
+        );
+        assert_eq!(
+            model.setups[0].setup.excitations.as_deref(),
+            Some(&[p1][..])
         );
 
-        // Setup fields: a fractional point count, and an excitation list
-        // that is checked and protects its excitations.
+        // Settings are constant expressions, directly or through parameters.
+        assert!(matches!(
+            project.create_setup(setup("bad", &[("time", "$t")], None)),
+            Err(ProjectError::Field(_))
+        ));
         project
-            .update_setup(
-                fd,
-                SetupPatch {
-                    setup: Some(SolverSetup::FrequencyDomain {
-                        mesh: mesh(),
-                        points: "2.5".into(),
-                        excitations: Some(vec![p1]),
-                    }),
+            .update_parameter(
+                w,
+                ParameterUpdate {
+                    expression: Some("$t".into()),
                     ..Default::default()
                 },
             )
             .unwrap();
         let model = project.update_model();
-        assert!(model.setup_issues[1].issues.iter().any(|issue| {
-            issue.target == IssueTarget::Setup { id: fd }
-                && issue.field.as_deref() == Some("points")
-                && issue.code == IssueCode::OutOfRange
+        assert!(model.setup_issues[0].issues.iter().any(|issue| {
+            issue.target == IssueTarget::Setup { id: td }
+                && issue.field.as_deref() == Some("settings.cells_per_wavelength")
+                && issue.code == IssueCode::VariableNotAllowed
         }));
-        let error = project.delete_excitation(p1).unwrap_err();
-        assert_eq!(error.to_string(), "excitation 'p1' is used by setup 'fd'");
+
+        // Solver ids and keys must be identifiers.
+        let mut odd = setup("odd", &[("Cells", "1")], None);
         assert!(matches!(
-            project.create_setup(SetupInput {
-                name: "x".into(),
-                setup: SolverSetup::FrequencyDomain {
-                    mesh: mesh(),
-                    points: "1".into(),
-                    excitations: Some(vec![ExcitationId(9)]),
+            project.create_setup(odd.clone()),
+            Err(ProjectError::InvalidSetup(_))
+        ));
+        odd.setup.settings.clear();
+        odd.setup.solver = "FDTD 1D".into();
+        assert!(matches!(
+            project.create_setup(odd),
+            Err(ProjectError::InvalidSetup(_))
+        ));
+
+        // The excitation list is checked and protects its excitations.
+        project
+            .update_setup(
+                td,
+                SetupPatch {
+                    setup: Some(setup("td", &[("stop", "=energy_decay")], Some(vec![p1])).setup),
+                    ..Default::default()
                 },
-            }),
+            )
+            .unwrap();
+        let error = project.delete_excitation(p1).unwrap_err();
+        assert_eq!(error.to_string(), "excitation 'p1' is used by setup 'td'");
+        assert!(matches!(
+            project.create_setup(setup("x", &[], Some(vec![ExcitationId(9)]))),
             Err(ProjectError::UnknownExcitation(_))
         ));
+
+        // Saved and loaded unchanged.
+        let json = serde_json::to_string(&project).unwrap();
+        let loaded: Project = serde_json::from_str(&json).unwrap();
+        assert_eq!(loaded.setups(), project.setups());
     }
 }

@@ -6,9 +6,9 @@
     import trash from '@iconify-icons/lucide/trash-2';
     import { goto } from '$app/navigation';
     import { page } from '$app/state';
-    import * as api from '$lib/generated/api';
+    import * as api from '$lib/generated/runtime/api';
     import { errorMessage, ok } from '$lib/api/fetch';
-    import type { JobView, ResultsArrayRef } from '$lib/generated/models';
+    import type { Job, ResultsArrayRef } from '$lib/generated/runtime/models';
     import {
         cancelJob,
         deleteJob,
@@ -24,6 +24,7 @@
     import { ask } from '$lib/state/dialog.svelte';
     import type { ProjectStore } from '$lib/state/project.svelte';
     import { formatAgo, formatDateTime, formatDuration, now } from '$lib/time.svelte';
+    import { solverName } from '$lib/state/solvers.svelte';
     import JobState from './JobState.svelte';
 
     let { store }: { store: ProjectStore } = $props();
@@ -34,14 +35,12 @@
     );
     let error = $state<string | null>(null);
 
-    const solvers = { time_domain: 'Time domain', frequency_domain: 'Frequency domain' };
-
-    function open(job: JobView | null) {
+    function open(job: Job | null) {
         const url = `/projects/${store.id}/jobs${job ? `?id=${job.id}` : ''}`;
         return goto(url, { replaceState: true, keepFocus: true, noScroll: true });
     }
 
-    function duration(job: JobView): string {
+    function duration(job: Job): string {
         const state = job.state;
         if (state.type === 'running') return formatDuration(now() - Date.parse(state.started_at));
         if (state.type === 'finished' || state.type === 'failed') {
@@ -68,19 +67,19 @@
         }
     }
 
-    const rerun = (job: JobView) =>
+    const rerun = (job: Job) =>
         act(async () => {
             const next = await rerunJob(job.id);
             await open(next);
         });
 
-    const runCurrent = (job: JobView) =>
+    const runCurrent = (job: Job) =>
         act(async () => {
             const next = await runSetup(store.id, job.setup);
             await open(next);
         });
 
-    async function remove(job: JobView) {
+    async function remove(job: Job) {
         const answer = await ask(
             'Delete job?',
             `Job ${shortId(job.id)} (${job.setup_name}, queued ${formatDateTime(job.submitted_at)}) and its results will be deleted. This cannot be undone.`,
@@ -185,7 +184,7 @@
                                     </span>
                                 {/if}
                             </div>
-                            <div class="text-faint text-xs">{solvers[job.solver]}</div>
+                            <div class="text-faint text-xs">{solverName(job.solver)}</div>
                         </td>
                         <td class="px-2 py-1.5"><JobState state={job.state} /></td>
                         <td class="text-muted px-2 py-1.5 text-xs whitespace-nowrap">

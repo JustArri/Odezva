@@ -24,11 +24,12 @@ coefficients or a time step belong to a solver, not to the project.
    dimension (1D, 2D or 3D) and objects in it. Each solver meshes it its own
    way.
 3. **Solver settings live in simulation setups.** A project holds any number
-   of setups, each for one solver kind. A solver job is a snapshot of the
+   of setups, each naming one solver by id with that solver's settings. A solver job is a snapshot of the
    project plus one setup, and runs on a worker (see "Jobs, workers and results").
-4. **Solvers declare capabilities.** The model check reports what a chosen
-   setup cannot handle ("the frequency-domain solver does not support
-   time-varying ε"). The project itself never forbids a feature because some
+4. **Solvers declare capabilities and settings.** Every solver the job
+   service hosts reports what it supports and which settings it takes; the
+   job service refuses a job its solver cannot run ("1D FDTD does not
+   support …", "Decay level must be below 0"). The project itself never forbids a feature because some
    solver lacks it.
 5. **Every number is an expression.** Any numeric field accepts an expression
    over parameters, so studies and sweeps can vary anything. Fields are
@@ -51,35 +52,52 @@ coefficients or a time step belong to a solver, not to the project.
 ## Services
 
 ```
- GUI, MCP, scripts                  GUI, MCP, scripts
-        │                                   │
-        ▼                                   ▼
-┌─────────────────┐    JobSpec     ┌─────────────────┐
-│ Project editor  │ ─────────────▶ │ Job service     │
-│ projects, model │   (snapshot)   │ queue, workers  │
-│ files, issues   │                │ results         │
-└─────────────────┘                └─────────────────┘
+        GUI (odezva-app), MCP, scripts
+        ┌─────────────┴──────────────┐
+        │ projects       JobSpec ──▶ │ jobs, results
+        ▼                            ▼
+┌─────────────────┐          ┌─────────────────┐
+│ odezva-editor   │          │ odezva-runtime  │
+│ projects, model │          │ queue, workers  │
+│ files, issues   │          │ solvers, results│
+└─────────────────┘          └─────────────────┘
+        └──────── odezva-core ───────┘
 ```
 
-- **Editor:** open, edit, check and save projects; build a `JobSpec` from a
-  project and a setup and hand it to a job service.
-- **Job service:** accept a `JobSpec` from any client, queue it, run it on a
-  worker, keep its state and results. A job remembers where it came from
-  (project id, name, fingerprint) only as labels; it never reads the
-  editor's projects.
-- **Derived views** that need both sides, such as whether a job is outdated
-  (its fingerprint differs from the project's current one), are worked out
-  by the client from the two APIs.
+Three binaries:
 
-Today both run in one `odezva-app` process with one state. Still coupled:
-the run endpoint lives under `/projects/{id}/setups/{setup}/run`, and job
-listings compute `outdated` from the editor's open projects. Splitting
-them means a job service API that takes a `JobSpec`, the editor (or a
-client) submitting to it, and `outdated` moving to the clients.
+- **`odezva-editor`** (default port 8081), the project service: opens,
+  edits, checks and saves projects; reports changes as events.
+  `GET /api/projects/{id}/setups/{setup}/job-spec` answers the `JobSpec`
+  for a setup (409 with the issues when it cannot run). It never talks to
+  the job service.
+- **`odezva-runtime`** (default port 8082), the job service: `POST /api/jobs`
+  takes a `JobSpec` from any client, queues it, runs it on a worker with
+  the solvers and keeps its state and results; reports jobs as events. It
+  rebuilds and checks the model from the spec itself and trusts no client.
+- **`odezva-app`** (default port 8080), the GUI: serves the web front end and
+  `/config.json` with the two services' addresses (by default the same host
+  on their ports). It has no project or job logic of its own.
+
+Both services answer any origin (CORS), so the GUI, or a service, can live
+elsewhere. `odezva-core` is the contract they share: the project format and
+its validation, expressions, the model, `JobSpec`, jobs and results.
+
+The GUI connects to each service separately. To run a setup it fetches the
+spec from the editor and submits it to the runtime; it works out whether a
+job is outdated by comparing the job's fingerprint with the project's. A
+job keeps where it came from (project id when the spec carries one, project
+and setup names, fingerprint) only as labels.
+
+The GUI is one client. A later MCP service would be another, beside it: it
+drives the editor to create and change projects and the runtime to run
+them, for agents and user scripts alike. So both APIs are public contracts,
+not GUI details.
 
 ## Current state
 
-Implemented in `odezva-core` and `odezva-app`:
+Implemented in `odezva-core`, `odezva-editor`, `odezva-runtime` and
+`odezva-app`:
 
 - Project: name, units (default mm, GHz, ns), frequency range as constant
   expressions, revision, dirty flag, unsaved flag (the fingerprint differs
@@ -106,8 +124,8 @@ Implemented in `odezva-core` and `odezva-app`:
 - API: projects, units, frequency range, parameters, materials, domain,
   objects, signals, excitations, outputs,
   model, saved
-  projects, events. `generate-api <dir>` writes `openapi.json` for the
-  frontend's orval client, as in aaw.
+  projects, events. `--openapi <file>` on either service writes its OpenAPI
+  document for the front end's orval clients.
 
 This document generalizes layers into objects with materials and adds the
 missing sections.
@@ -369,15 +387,20 @@ Implemented:
 
 - `plane_wave { direction: plus_z | minus_z, polarization: x | y,
   amplitude }`; the amplitude is the peak electric field in V/m.
-- `port { face: z_min | z_max, reference_impedance? }`. S-parameters are
+- `port { face: z_min | z_max, polarization: x | y (default x),
+  reference_impedance? }`. A port drives and receives only its own
+  polarization; two ports on one face with different polarizations make a
+  dual-polarized port, and with isotropic materials their cross terms are
+  0. S-parameters are
   referred to `reference_impedance` (Ω, positive); absent means the port's
   own line impedance, in 1D the wave impedance of the medium at the face
-  (377 Ω in vacuum), so an empty line is a plain delay. The 1D port has the
-  single TEM mode, so there is no mode list yet.
+  (377 Ω in vacuum), so an empty line is a plain delay. The polarization is
+  the 1D port's mode choice, so there is no mode list yet.
 - An excitation without `signal` uses the built-in Gaussian; an unknown
   signal is rejected (400) and checked again on load.
 - Model issues: a port on a face whose boundary is not `open`
-  (`boundary_mismatch`), two ports on one face (`port_conflict`), and a
+  (`boundary_mismatch`), two ports on one face with the same polarization
+  (`port_conflict`), and a
   plane wave entering through a face that is not `open` (`boundary_mismatch`:
   a wave cannot come from behind a wall, and periodic domains have no
   outside).
@@ -419,35 +442,27 @@ Implemented:
 ## Simulation setups
 
 ```
-SimulationSetup { name, solver: SolverSetup }
+SimulationSetup { name, setup: SolverSetup }
 
-SolverSetup
-├── TimeDomain {
-│       mesh: { cells_per_wavelength, min_cell_size },
-│       stop: EnergyDecay { level_db } | Duration { time },
-│       frequency_points: default 1001,
-│       excitations: all | list,
-│   }
-├── FrequencyDomain { mesh, points, excitations: all | list }
-│       (later: adaptive sweep, tolerance, …)
-└── (later) Eigenmode { mode_count, target_frequency, … }
+SolverSetup {
+    solver: String,                          a solver id, such as fdtd_1d
+    settings: key → expression | { choice },  absent keys take the default
+    excitations: all | list,
+}
 ```
 
 - Setups are saved in the project, so a study is reproducible.
-- A project can hold several setups, for example a coarse and a fine
-  time-domain run, or time and frequency domain for comparison.
-
-Implemented:
-
-- `{ name, setup }` with `setup` tagged by `solver`:
-  `time_domain { mesh, stop, frequency_points?, excitations }` and
-  `frequency_domain { mesh, points, excitations }`.
-- `mesh { cells_per_wavelength, min_cell_size }`; `stop` is
-  `energy_decay { level_db }` (negative) or `duration { time }`; `points` is
-  a whole number of at least 1, spread over the project frequency range.
-  `frequency_points` (optional, default 1001, at least 1) does the same for
-  the S-parameters and probe spectra of a time-domain run. All fields are
-  constant expressions.
+- A project can hold several setups, for example a coarse and a fine run,
+  or two solvers for comparison.
+- The project format knows no solver: which settings exist, their meaning,
+  quantity, default and range are the solver's (`SettingSpec`, below). A
+  number setting is a constant expression in the project's units (the model
+  keeps it in project units, as only the solver knows its quantity; the
+  model carries `units` for the conversion); a choice is `{ "choice": … }`.
+- The editor checks only what needs no solver: the solver id and keys are
+  identifiers (400 otherwise), numbers are constant expressions, and the
+  excitation list. Unknown fields in a setup are rejected, so a project file
+  in an older setup format fails to load with a message naming the field.
 - A setup that does not excite every port of an S-parameter output has an
   `invalid_reference` issue on `excitations`: column *j* of an S-matrix
   needs port *j* excited.
@@ -456,29 +471,43 @@ Implemented:
   listed (409). In the model the list is always resolved; an empty one is
   `invalid_reference`.
 
-## Capabilities
+## Solvers: capabilities and settings
 
-Each solver kind declares what it supports:
+Each hosted solver reports a `SolverInfo { id, name, version, description,
+capabilities, settings }`; the runtime lists them at `GET /api/solvers`.
 
 ```
 Capabilities {
     dimensions, time_varying_materials, space_varying_materials,
-    dispersion, boundaries, excitations, outputs,
+    dispersion, boundaries, excitations, signals, outputs,
 }
+
+SettingSpec { key, label, description, group?, when?: { key, values }, kind }
+SettingKind
+├── Number  { quantity, unit?, default, min?, max? }   SI; limits { value, inclusive }
+├── Integer { default, min?, max? }
+└── Choice  { options: [{ value, label }], default }
 ```
 
-The model check runs the general checks once, then checks each setup against
-its solver's capabilities.
+The job service checks every submitted job against the solver its setup
+names (`check_supported`): `Model::unsupported` for capabilities, and
+`setting::resolve` for settings: unknown keys or a value of the wrong kind
+(`invalid_setting`), a value outside its range (`out_of_range`), no constant
+value (`unevaluable`). Settings whose `when` does not hold are ignored, missing
+ones take their default. It refuses with 409 and the issues; a worker checks
+again before running and hands the solver the resolved `Settings` in SI.
+`POST /api/jobs/check` answers the same issues without queueing, so the GUI
+can show them while a setup is edited. The GUI builds the setup form from
+the settings, shows the solvers and their settings on its Solvers page, and
+says in each setup which solver runs it, or that none does.
 
-Implemented: `GET /api/solvers` lists every solver kind with its
-capabilities (`dimensions`, `time_varying_materials`,
-`space_varying_materials`, `dispersion`, `boundaries`, `excitations`,
-`signals`, `outputs`). The frequency-domain solver rejects time-varying
-materials, expression signals and time-sampled monitors. Each setup gets a
-`setup_issues` entry with its own field issues and `unsupported` issues
-targeting the material, signal, output or domain the solver cannot handle;
-only the excitations the setup selects are checked. A setup can run when
-the model has no `issues` and its entry is empty.
+Later, meshers could be described the same way: a solver or a setup would
+pick one, the runtime would list them with their capabilities and settings,
+and the GUI could ask a job for its resulting mesh.
+
+Each setup gets a `setup_issues` entry with its own field issues (settings
+without a constant value, the excitation list). A setup can run when the
+model has no `issues` and its entry is empty, and its solver accepts it.
 
 ## Model
 
@@ -508,12 +537,12 @@ running it.
 
 ## Jobs, workers and results
 
-Status: implemented (steps 8–10): the core side in `odezva-core/src/jobs`,
-the worker pool and endpoints in `odezva-app/src/jobs.rs` and
-`odezva-app/src/api/jobs.rs`, the 1D time-domain solver in
-`odezva-core/src/solvers/fdtd_1d` (see "1D time-domain solver"). There is no
-frequency-domain solver yet: submitting such a setup answers 501.
-`--test-solver` replaces every solver with the test solver.
+Status: implemented (steps 8–10): the shared types in `odezva-core/src/jobs`,
+the solver interface, store, worker pool and endpoints in `odezva-runtime`,
+the 1D time-domain solver in `odezva-runtime/src/solvers/fdtd_1d` (see "1D
+time-domain solver"). A setup naming a solver the service does not host
+answers 501. `odezva-runtime --test-solver` also hosts the two test solvers
+(`test_time_domain`, `test_frequency_domain`).
 
 ### Jobs
 
@@ -524,12 +553,13 @@ when submitted, and does not change when the project changes afterwards.
 JobSpec {                        what a worker needs, nothing else
     project: ProjectDefinition,  the saved form, version 1
     setup: SetupId,
+    project_id: Option<ProjectId>, the editor's id, a label only
 }
 
 Job {
     id: JobId,                   UUID, unique across projects
-    project: ProjectId, project_name,
-    setup: SetupId, setup_name, solver: SolverKind,
+    project: Option<ProjectId>, project_name,
+    setup: SetupId, setup_name, solver: String,   the solver id
     fingerprint,                 the project's fingerprint at submission
     submitted_at,
     state: JobState,
@@ -553,16 +583,17 @@ Progress {
 - `JobSpec` uses the saved form because it is self-contained, versioned and
   validated on load. It serializes to JSON, so the same spec runs on a local
   or remote worker.
-- Submitting builds the model from the current definition, not from the last
-  `model/update`; the dirty flag does not matter. It is rejected (409, with
-  the issues in the body) unless `can_run(setup)` holds, so a queued job
-  never fails on a problem the model check could have found.
+- The editor's `job-spec` builds the model from the current definition, not
+  from the last `model/update`; the dirty flag does not matter. It is
+  rejected (409, with the issues in the body) unless `can_run(setup)` holds.
+  The runtime checks a submitted spec the same way, whoever made it, so a
+  queued job never fails on a problem the model check could have found.
 - A job keeps its spec, so it can be rerun exactly, and its results stay
   meaningful after the project changes. A job is `outdated` while the
   project's `fingerprint` differs from the job's: a stable hash of the saved
   form (64-bit FNV-1a over its JSON). Unlike the revision, which restarts
-  when a project opens, it can be stored. API responses add `outdated`,
-  `null` when the project is not open.
+  when a project opens, it can be stored. Clients compare it with the open
+  project's; the runtime knows no open projects.
 
 ### Workers
 
@@ -579,15 +610,16 @@ WorkerEvent
 The worker side lives in `odezva-core` only, without the HTTP server:
 
 1. Load the snapshot (`ProjectDefinition` with its validation).
-2. Build the model and check `can_run(setup)` again.
-3. Hand the snapshot, its model and the setup to the solver for the
-   setup's kind. The solver compiles an `ExpressionRuntime` for the varying
+2. Build the model and check `can_run(setup)` again, and the setup against
+   the solver's capabilities and settings.
+3. Hand the snapshot, its model, the setup and its resolved settings to the
+   solver the setup names. The solver compiles an `ExpressionRuntime` for the varying
    expressions it needs (`SolverInput::runtime`), because the runtime samples
    them at the solver's own points, known only after meshing:
 
 ```
 trait Solver {
-    fn kind(&self) -> SolverKind;
+    fn info(&self) -> SolverInfo;     // id, capabilities, settings
     fn run(&self, input: &SolverInput, context: &mut RunContext) -> Result<Results<Array>, SolverError>;
 }
 ```
@@ -652,7 +684,7 @@ FieldSeries   { times, positions, x, y, z }          real, [times, points]
   S-parameters, are divided by the excitation signal's spectrum, so they
   mean the same whichever solver made them.
 - S-parameters are always over the frequencies of the project's frequency
-  range (the setup's `frequency_points` or `points`); a time-domain solver
+  range (a solver setting, such as `frequency_points`); a time-domain solver
   gets them from DFTs of the port signals. They are referred to each
   port's `reference_impedance` with power waves.
 - Positions are the solver's sample points (cell centres in FDTD), in
@@ -683,28 +715,34 @@ Jobs and results are kept on disk, next to the projects:
   used as paths unchecked.
 - Small arrays could be returned inline, but the format is the same for
   every size.
-- When the app starts, any job left `Queued` or `Running` becomes `Failed`
+- When the runtime starts, any job left `Queued` or `Running` becomes `Failed`
   with "interrupted"; it can be rerun.
 - Results stay until their job is deleted. Closing or deleting a project
   leaves its jobs.
 
 ### API
 
+On the editor:
+
 | Resource | Methods |
 |---|---|
-| `/projects/{id}/setups/{setup_id}/run` | POST: submit a job, 201 with the job, 409 with `{ message, issues }`, or 501 when no solver of the kind is available |
-| `/projects/{id}/jobs` | GET: the project's jobs, newest first; the project need not be open |
-| `/jobs` | GET: every job, newest first |
+| `/projects/{id}/setups/{setup_id}/job-spec` | GET: the spec, or 409 with `{ message, issues }` |
+
+On the runtime:
+
+| Resource | Methods |
+|---|---|
+| `/jobs` | POST a spec: 201 with the job, 409 with `{ message, issues }`, 422 for an invalid spec or a missing setup, or 501 when no solver of the kind is available. GET: every job, newest first; `?project=<id>` for one project's |
 | `/jobs/{job_id}` | GET, DELETE (deletes its results; a running job must be cancelled first) |
 | `/jobs/{job_id}/cancel` | POST: a queued job ends at once; a running one is returned running and ends at the solver's next check. 409 once ended |
 | `/jobs/{job_id}/rerun` | POST: a new job from the same spec |
 | `/jobs/{job_id}/results` | GET: the results index with dataset URLs |
 | `/jobs/{job_id}/results/{output_id}/{dataset}` | GET: JSON by default, `.npy` with `Accept: application/x-npy` |
 
-Events: `Job` with the full job whenever its state changes, and
+Runtime events: `Job` with the full job whenever its state changes, and
 `JobProgress { job_id, progress }` at most every 250 ms per job (phase
-changes always), and `JobDeleted { job_id }`. Project summaries and every
-`ProjectChange` carry the project's `fingerprint`, so a client can tell
+changes always), and `JobDeleted { job_id }`. The editor's project
+summaries and every `ProjectChange` carry the project's `fingerprint`, so a client can tell
 which jobs are outdated as edits arrive, without refetching jobs. Store work runs off the async runtime
 (`spawn_blocking`).
 
@@ -722,8 +760,10 @@ Agreed on 2026-12-14:
 
 ## 1D time-domain solver
 
-`odezva-core/src/solvers/fdtd_1d`, the `time_domain` solver kind. FDTD on a
-non-uniform Yee grid along z.
+`odezva-runtime/src/solvers/fdtd_1d` (`fdtd_1d`, "1D FDTD"). FDTD on a
+non-uniform Yee grid along z. Settings: `cells_per_wavelength`,
+`min_cell_size` (Mesh), `stop` (`energy_decay` with `level_db`, or
+`duration` with `duration`), `frequency_points` (Results).
 
 - **Fields:** an x-polarized run has Eₓ and Hᵧ, a y-polarized one Eᵧ and Hₓ.
   E sits on nodes at whole time steps, H on cells half a step later.
@@ -783,7 +823,8 @@ non-uniform Yee grid along z.
   (phasors advanced by rotation, so a step costs one complex product per
   frequency), divided by the signal's DFT at E's steps.
 - **S-parameters:** each port's outgoing wave is the total E at its face
-  node, less the incident E (√η times the signal) at the excited port.
+  node, less the incident E (√η times the signal) at the excited port; a
+  port of the other polarization than the excited one receives nothing.
   With power waves a = E_inc/√η, b = E_out/√η, column *j* is b_i/a_j from
   port *j*'s run, referred to the faces as reference planes and to each
   port's medium η. It is then renormalized to the reference impedances,
