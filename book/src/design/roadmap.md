@@ -22,12 +22,26 @@ are the base for the same features in 2D and 3D.
 2. **Discrete ports.** A lumped element with a source: a current sheet in
    1D, a gap source in 3D, with an internal impedance (50 Ω by default)
    that S-parameters are referred to. In 1D it sits inside the domain and
-   launches waves both ways.
-3. **Efficiencies.** Radiation efficiency (radiated / accepted) and total
+   launches waves both ways. A DC offset in its signal biases nonlinear
+   elements.
+3. **Diode element.** A fixed device model, as in MWS and SPICE, not
+   values that depend on the element's voltage: a `diode` circuit beside
+   `rlc` with the SPICE level-1 parameters (IS, N, RS, CJO, VJ, M, FC, TT,
+   BV). Parameters are ordinary fields, constant or varying with `$t`, so
+   the expression engine does not change. The model gives its current, its
+   junction charge q(V) and their derivatives in native code; each step
+   solves the element's node with a few Newton iterations, with SPICE's
+   voltage limiting. Its books separate what RS and the junction dissipate
+   from what the junction charge stores. In 1D a nonlinear sheet is an
+   array of diodes, so it takes a `pitch`: each diode sees V = E·pitch and
+   carries J·pitch. Needs discrete ports for bias, and absolute port
+   spectra and harmonics as results, since S-parameters do not hold for
+   nonlinear runs. The same model is a device of the circuit solver below.
+4. **Efficiencies.** Radiation efficiency (radiated / accepted) and total
    efficiency (radiated / incident) per frequency, from the energy balance.
    They mean something once a discrete port radiates through open faces.
    In a time-varying run, the modulation counts in the accepted power.
-4. **Reference planes for waveguide ports.** The face ports are waveguide
+5. **Reference planes for waveguide ports.** The face ports are waveguide
    ports with TEM modes, all 1D has. A distance to the reference plane
    de-embeds a length of line from the S-parameters.
 
@@ -76,6 +90,16 @@ Left from the [conversion results](conversion.md):
   ports on a region of a face, and modes from a mode solver.
 - **Materials**: anisotropic (tensor properties), lossy metal (surface
   impedance), nonlinear, tabulated dispersion data.
+- **Touchstone blocks**: an `.sNp` file as an element, built with
+  tabulated dispersion, since both need one vector-fitting module: a
+  rational fit with passivity enforced, stepped as one auxiliary state
+  per pole. In 1D a one-port is a sheet with Y(ω) from the file. The
+  project carries the file's data, since projects are sent as
+  snapshots.
+- **Circuits**: a netlist of our own (R, L, C, coupled inductors,
+  sources, controlled sources, diodes) solved by modified nodal analysis
+  with the trapezoidal rule, its ports on element terminals. Each step
+  reduces it to the linear relation the field update takes.
 - **Geometry**: polygons and circles in 2D; cylinders, spheres,
   extrusions, Booleans and imports in 3D.
 - **Units**: a rescale action that converts stored numbers when a unit
@@ -96,6 +120,13 @@ Left from the [conversion results](conversion.md):
 - **Far field**: patterns, directivity, gain, realized gain, axial ratio,
   beamwidth and side lobes; radar cross section for plane waves.
 - **Mixed-mode S-parameters**, with multi-conductor ports.
+- **Behavioral elements**, only if users need them: one element type
+  whose current and charge are expressions of its voltage (`$v`), like
+  SPICE's B sources. It alone would need voltage-dependent expressions:
+  staged evaluation inside Newton, derivatives by dual numbers, and
+  convergence that depends on what the user writes.
+- **SPICE co-simulation** through ngspice's shared library, for
+  transistor models and model libraries.
 - **SAR**, thermal coupling, equivalent circuits from S-parameters, eye
   diagrams.
 - **Adaptive mesh refinement** and convergence curves.
