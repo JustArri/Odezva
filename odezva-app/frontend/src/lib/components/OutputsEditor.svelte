@@ -7,6 +7,7 @@
         OutputInfo,
         OutputKindString,
         ProbeField,
+        RegionString,
         SamplingString
     } from '$lib/generated/editor/models';
     import { ask } from '$lib/state/dialog.svelte';
@@ -73,6 +74,15 @@
         }
     }
 
+    /** A region over the whole domain, to start from. */
+    function regionDefaults(): RegionString {
+        const extent = domainExtent(details);
+        const [start, end] = extent
+            ? [formatNumber(extent.box.start), formatNumber(extent.box.end)]
+            : ['0', '1'];
+        return { min: { z: start }, max: { z: end } };
+    }
+
     function samplingDefaults(type: SamplingString['type']): SamplingString {
         if (type === 'frequency') return (defaults('field_monitor') as { at: SamplingString }).at;
         return { type, start: '0', end: '1', step: '0.01' };
@@ -83,10 +93,16 @@
         switch (kind.type) {
             case 'field_probe':
                 return `${probeFields[kind.field]}${kind.component} at z = ${kind.position.z?.expression} ${units.length}`;
-            case 'field_monitor':
-                return kind.at.type === 'frequency'
-                    ? `${monitorFields[kind.field]} at ${kind.at.frequency.expression} ${units.frequency}`
-                    : `${monitorFields[kind.field]} over time`;
+            case 'field_monitor': {
+                const at =
+                    kind.at.type === 'frequency'
+                        ? `${monitorFields[kind.field]} at ${kind.at.frequency.expression} ${units.frequency}`
+                        : `${monitorFields[kind.field]} over time`;
+                const region = kind.region;
+                return region
+                    ? `${at} · z ${region.min.z?.expression} to ${region.max.z?.expression} ${units.length}`
+                    : at;
+            }
             case 's_parameters': {
                 const count = kind.ports?.length ?? ports.length;
                 return `S-parameters · ${kind.ports ? count : 'all'} ${count === 1 ? 'port' : 'ports'}`;
@@ -248,7 +264,8 @@
                     </div>
                 {:else if kind.type === 'field_monitor'}
                     <p class="text-muted">
-                        Records a field along the whole domain, at one frequency or at times.
+                        Records a field along the domain, or a region of it, at one frequency or at
+                        times.
                     </p>
                     <div class="grid grid-cols-2 gap-3">
                         <label class="flex flex-col gap-1">
@@ -304,6 +321,40 @@
                                     commit={(value) => patchKind(target, ['at', key], value)} />
                             {/each}
                         </div>
+                    {/if}
+                    <label class="flex items-center gap-2">
+                        <input
+                            type="checkbox"
+                            checked={kind.region == null}
+                            onchange={(event) =>
+                                run(() =>
+                                    patchKind(
+                                        target,
+                                        ['region'],
+                                        event.currentTarget.checked ? undefined : regionDefaults()
+                                    )
+                                )} />
+                        The whole domain
+                    </label>
+                    {#if kind.region}
+                        {@const region = kind.region}
+                        <div class="grid grid-cols-2 gap-3">
+                            <ExprInput
+                                label="From z"
+                                unit={units.length}
+                                info={region.min.z!}
+                                commit={(value) =>
+                                    patchKind(target, ['region', 'min', 'z'], value)} />
+                            <ExprInput
+                                label="To z"
+                                unit={units.length}
+                                info={region.max.z!}
+                                commit={(value) =>
+                                    patchKind(target, ['region', 'max', 'z'], value)} />
+                        </div>
+                        <p class="text-muted text-xs">
+                            Equal ends record the one point nearest them.
+                        </p>
                     {/if}
                 {:else}
                     {@const chosen = kind.ports ?? null}

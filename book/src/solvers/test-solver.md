@@ -13,7 +13,8 @@ Both take `cells_per_wavelength` (ignored) and a frequency count:
 It writes results of the right shapes and units:
 
 - a Gaussian pulse at every probe, with its spectrum,
-- zero fields in monitors,
+- zero fields in monitors, on 51 points across their region or the
+  domain,
 - zero S-parameters.
 
 It reports progress like a real solver (10 steps per terminal), and

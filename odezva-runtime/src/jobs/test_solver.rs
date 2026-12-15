@@ -10,7 +10,7 @@ use crate::{
         domain::{Boundary, Dimension},
         excitation::ExcitationKind,
         field::Quantity,
-        geometry::Axis,
+        geometry::{Axis, Point, Region},
         model::ModelOutput,
         output::{OutputKind, ProbeField, Sampling},
         setting::{SettingSpec, Settings},
@@ -19,7 +19,7 @@ use crate::{
     jobs::{
         Phase, Progress,
         results::{
-            Array, ArrayData, Complex, FieldSeries, FieldSnapshot, OutputData, OutputResult,
+            Array, ArrayData, Complex, FieldSeries, FieldSnapshot, Grid, OutputData, OutputResult,
             Results, SMatrix, Spectrum, TimeSignal,
         },
         solver::{RunContext, Solver, SolverError, SolverInput},
@@ -281,7 +281,15 @@ impl TestSolver {
         band: (f64, f64),
         (z_min, z_max): (f64, f64),
     ) -> Option<OutputData<Array>> {
-        let positions = || Array::real("m", linspace(z_min, z_max, POINTS));
+        // POINTS along the monitor's region, or the whole domain.
+        let grid = |region: &Option<Region<ExpressionValue>>| {
+            let z = |point: &Point<ExpressionValue>| point.z.as_ref()?.constant();
+            let (start, end) = region
+                .as_ref()
+                .and_then(|region| Some((z(&region.min)?, z(&region.max)?)))
+                .unwrap_or((z_min, z_max));
+            Grid::z(Array::real("m", linspace(start, end, POINTS)))
+        };
         Some(match &output.kind {
             OutputKind::FieldProbe { field, .. } => {
                 let unit = field_unit(*field);
@@ -319,11 +327,12 @@ impl TestSolver {
             OutputKind::FieldMonitor {
                 field,
                 at: Sampling::Frequency { frequency },
+                region,
             } => {
                 let unit = field.unit();
                 OutputData::FieldSnapshot(FieldSnapshot {
                     frequency: frequency.constant().unwrap_or_default(),
-                    positions: positions(),
+                    grid: grid(region),
                     x: Array::complex(unit, vec![Complex::ZERO; POINTS]),
                     y: Array::complex(unit, vec![Complex::ZERO; POINTS]),
                     z: Array::complex(unit, vec![Complex::ZERO; POINTS]),
@@ -332,6 +341,7 @@ impl TestSolver {
             OutputKind::FieldMonitor {
                 field,
                 at: Sampling::Times { start, end, step },
+                region,
             } => {
                 let (start, end, step) = (
                     start.constant().unwrap_or_default(),
@@ -353,7 +363,7 @@ impl TestSolver {
                     x: zeros(),
                     y: zeros(),
                     z: zeros(),
-                    positions: positions(),
+                    grid: grid(region),
                     times: Array::real("s", times),
                 })
             }

@@ -12,15 +12,19 @@ use super::{
     spectral::Dft,
 };
 use crate::{
-    data::output::{Component, MonitorField, OutputKind, ProbeField, Sampling},
+    data::{
+        geometry::Region,
+        output::{Component, MonitorField, OutputKind, ProbeField, Sampling},
+    },
     expressions::engine::ExpressionValue,
     jobs::results::{
-        Array, ArrayData, Complex, FieldSeries, FieldSnapshot, OutputData, Spectrum, TimeSignal,
+        Array, ArrayData, Complex, FieldSeries, FieldSnapshot, Grid as ResultGrid, OutputData,
+        Spectrum, TimeSignal,
     },
 };
 use std::{
     f64::consts::PI,
-    ops::{Add, Mul},
+    ops::{Add, Mul, RangeInclusive},
 };
 
 /// At most this many values (snapshots × points) per time monitor.
@@ -42,6 +46,7 @@ pub(super) enum Recorder {
     Frequency {
         field: MonitorField,
         polarization: Polarization,
+        nodes: RangeInclusive<usize>,
         frequency: f64,
         e: Vec<Complex>,
         h: Vec<Complex>,
@@ -50,6 +55,7 @@ pub(super) enum Recorder {
     Times {
         field: MonitorField,
         polarization: Polarization,
+        nodes: RangeInclusive<usize>,
         targets: Vec<f64>,
         times: Vec<f64>,
         rows: [Vec<f64>; 3],
@@ -115,9 +121,11 @@ impl Recorder {
             OutputKind::FieldMonitor {
                 field,
                 at: Sampling::Frequency { frequency },
+                region,
             } => Recorder::Frequency {
                 field: *field,
                 polarization,
+                nodes: monitor_nodes(grid, region.as_ref()),
                 frequency: value(frequency),
                 e: vec![Complex::ZERO; grid.nodes()],
                 h: vec![Complex::ZERO; grid.h.len()],
@@ -126,10 +134,11 @@ impl Recorder {
             OutputKind::FieldMonitor {
                 field,
                 at: Sampling::Times { start, end, step },
+                region,
             } => {
                 let (start, end, step) = (value(start), value(end), value(step));
-                let points = grid.last - grid.first + 1;
-                let limit = MAX_SERIES_VALUES / points;
+                let nodes = monitor_nodes(grid, region.as_ref());
+                let limit = MAX_SERIES_VALUES / nodes.clone().count();
                 let targets = (0..)
                     .map(|n| start + n as f64 * step)
                     .take_while(|&time| time <= end * (1.0 + 1e-12))
@@ -138,6 +147,7 @@ impl Recorder {
                 Recorder::Times {
                     field: *field,
                     polarization,
+                    nodes,
                     targets,
                     times: Vec::new(),
                     rows: Default::default(),
@@ -226,15 +236,21 @@ impl Recorder {
             Recorder::Times {
                 field,
                 polarization,
+                nodes,
                 targets,
                 times,
                 rows,
             } => {
                 while times.len() < targets.len() && time >= targets[times.len()] - grid.dt / 2.0 {
                     times.push(time);
-                    for (i, &e) in e.iter().enumerate().take(grid.last + 1).skip(grid.first) {
-                        let values =
-                            components(*field, *polarization, e, node_h(grid, h, i, 0.0), sigma[i]);
+                    for i in nodes.clone() {
+                        let values = components(
+                            *field,
+                            *polarization,
+                            e[i],
+                            node_h(grid, h, i, 0.0),
+                            sigma[i],
+                        );
                         for (row, value) in rows.iter_mut().zip(values) {
                             row.push(value);
                         }
@@ -253,7 +269,9 @@ impl Recorder {
         signal: &Dft,
         frequencies: &[f64],
     ) -> Option<OutputData<Array>> {
-        let positions = || Array::real("m", grid.x[grid.first..=grid.last].to_vec());
+        let positions = |nodes: &RangeInclusive<usize>| {
+            ResultGrid::z(Array::real("m", grid.x[nodes.clone()].to_vec()))
+        };
         Some(match self {
             Recorder::Probe {
                 unit,
@@ -274,17 +292,18 @@ impl Recorder {
             Recorder::Frequency {
                 field,
                 polarization,
+                nodes,
                 frequency,
                 e,
                 h,
                 spectrum,
             } => {
                 let mut columns: [Vec<Complex>; 3] = Default::default();
-                for (i, &e) in e.iter().enumerate().take(grid.last + 1).skip(grid.first) {
+                for i in nodes.clone() {
                     let values = phasor_components(
                         field,
                         polarization,
-                        e / spectrum,
+                        e[i] / spectrum,
                         node_h(grid, &h, i, Complex::ZERO) / spectrum,
                         // The E sums already hold σE.
                         1.0,
@@ -296,22 +315,25 @@ impl Recorder {
                 let [x, y, z] = columns.map(|column| Array::complex(field.unit(), column));
                 OutputData::FieldSnapshot(FieldSnapshot {
                     frequency,
-                    positions: positions(),
+                    grid: positions(&nodes),
                     x,
                     y,
                     z,
                 })
             }
             Recorder::Times {
-                field, times, rows, ..
+                field,
+                nodes,
+                times,
+                rows,
+                ..
             } => {
-                let points = grid.last - grid.first + 1;
-                let shape = vec![times.len(), points];
+                let shape = vec![times.len(), nodes.clone().count()];
                 let [x, y, z] =
                     rows.map(|row| Array::new(shape.clone(), field.unit(), ArrayData::Real(row)));
                 OutputData::FieldSeries(FieldSeries {
                     times: Array::real("s", times),
-                    positions: positions(),
+                    grid: positions(&nodes),
                     x,
                     y,
                     z,
@@ -319,6 +341,41 @@ impl Recorder {
             }
             Recorder::Nothing => return None,
         })
+    }
+}
+
+/// The nodes a monitor records: those of the domain in `region`, or the
+/// node nearest the region when it falls between two.
+fn monitor_nodes(grid: &Grid, region: Option<&Region<ExpressionValue>>) -> RangeInclusive<usize> {
+    let all = grid.first..=grid.last;
+    let Some(region) = region else {
+        return all;
+    };
+    let z = |point: &crate::data::geometry::Point<ExpressionValue>| {
+        point.z.as_ref().and_then(ExpressionValue::constant)
+    };
+    let (Some(min), Some(max)) = (z(&region.min), z(&region.max)) else {
+        return all;
+    };
+    // Coordinates that differ by rounding alone count as equal.
+    let slack = 1e-9 * (grid.x[grid.last] - grid.x[grid.first]);
+    let inside: Vec<usize> = all
+        .clone()
+        .filter(|&i| grid.x[i] >= min - slack && grid.x[i] <= max + slack)
+        .collect();
+    match (inside.first(), inside.last()) {
+        (Some(&first), Some(&last)) => first..=last,
+        _ => {
+            let middle = (min + max) / 2.0;
+            let nearest = all
+                .min_by(|&a, &b| {
+                    (grid.x[a] - middle)
+                        .abs()
+                        .total_cmp(&(grid.x[b] - middle).abs())
+                })
+                .expect("a domain has nodes");
+            nearest..=nearest
+        }
     }
 }
 

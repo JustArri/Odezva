@@ -836,6 +836,15 @@ fn build_outputs(
             });
         };
 
+        if let OutputKind::FieldMonitor {
+            region: Some(region),
+            ..
+        } = &kind
+            && let Some(bounds) = constant_bounds(&region.min, &region.max)
+        {
+            check_region(&bounds, extent, &mut issue);
+        }
+
         match &mut kind {
             OutputKind::FieldProbe {
                 component,
@@ -918,6 +927,47 @@ fn build_outputs(
         });
     }
     model
+}
+
+/// Checks a monitor's region: no axis may end before it starts (a flat
+/// axis is fine), and it must lie in the domain.
+fn check_region(
+    region: &Bounds,
+    extent: Option<Bounds>,
+    issue: &mut impl FnMut(Option<&str>, IssueCode, String),
+) {
+    for axis in Axis::ALL {
+        if let Some(range) = region.along(axis)
+            && range.end < range.start
+        {
+            issue(
+                Some(&format!("region.max.{}", axis.name())),
+                IssueCode::InvalidInterval,
+                format!(
+                    "the region ends at {} m along {}, before its start {} m",
+                    range.end,
+                    axis.name(),
+                    range.start
+                ),
+            );
+            return;
+        }
+    }
+    if let Some(extent) = extent
+        && !(extent.contains(&region.min) && extent.contains(&region.max))
+    {
+        issue(
+            Some("region"),
+            IssueCode::OutsideDomain,
+            format!(
+                "the region, {} to {}, is not inside the domain, {} to {}",
+                describe_point(&region.min),
+                describe_point(&region.max),
+                describe_point(&extent.min),
+                describe_point(&extent.max)
+            ),
+        );
+    }
 }
 
 /// How the API spells a unit enum value, such as `s_parameters`.

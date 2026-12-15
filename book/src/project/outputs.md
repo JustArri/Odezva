@@ -9,7 +9,7 @@ Output { name, kind }
 
 kind
 ├── field_probe   { field, component, position }
-├── field_monitor { field, at: frequency { frequency } | times { start, end, step } }
+├── field_monitor { field, at: frequency { frequency } | times { start, end, step }, region? }
 └── s_parameters  { ports? }
 ```
 
@@ -36,13 +36,27 @@ A position outside the domain's extent is `outside_domain`.
 
 ## Field monitor
 
-A field over the whole domain.
+A field over the domain, or over a region of it.
 
 | Field | Values |
 |---|---|
 | `field` | `e`, `h`, `power_flow`, `current_density` |
 | `at` | `frequency { frequency }`: the steady-state phasor at one frequency |
 |  | `times { start, end, step }`: snapshots at those times |
+| `region` | optional `{ min, max }`, two points of constant lengths: the box it records; absent, the whole domain |
+
+```json
+{ "name": "slab field", "kind": { "type": "field_monitor", "field": "e",
+  "at": { "type": "frequency", "frequency": "5" },
+  "region": { "min": { "z": "25" }, "max": { "z": "45" } } } }
+```
+
+- A region records the solver's sample points inside it, edges included.
+  A region flat along an axis (equal ends) is a plane; in 1D it is a point,
+  and the solver gives the sample point nearest it.
+- A region whose end is before its start is `invalid_interval`, and one
+  that is not inside the domain's extent is `outside_domain`. Corners with
+  axes the project does not have are refused (400).
 
 - **E** and **H** give all transverse components.
 - **Power flow** is the Poynting vector's z component: ½ Re(E × H\*) for a
@@ -58,8 +72,9 @@ At **times**, the result is a series of snapshots (`start` to `end` by
 `step`). A monitor whose end is before its start is `invalid_interval`.
 Frequency-domain solvers cannot give time snapshots.
 
-Positions are the solver's own sample points (cell centres or nodes), in
-metres; results never expose the mesh otherwise.
+The result gives its values on a [grid](../results.md#field-grids): the
+solver's own sample points (cell centres or nodes) in metres. Results never
+expose the mesh otherwise.
 
 ## S-parameters
 

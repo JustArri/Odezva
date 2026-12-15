@@ -6,6 +6,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 ### Added
+ - Monitor regions
  - Plane-wave angles
  - Port modes
  - Dimension-ready geometry
@@ -39,6 +40,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
  - Project model
 
 ### Changed
+ - Field results give a grid instead of positions
  - Dev script runs the test solvers
  - Results are per terminal
  - Design docs moved into the book

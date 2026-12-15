@@ -1,7 +1,7 @@
 //! Outputs: the physical results a solver should produce.
 //!
 //! A probe records a field at one point; a monitor records a field over the
-//! whole domain at a frequency or at sampled times; S-parameters come from
+//! domain, or a region of it, at a frequency or at sampled times; S-parameters come from
 //! the project's ports. Each solver produces what it supports (see the
 //! capability checks of simulation setups).
 
@@ -14,7 +14,7 @@ use crate::{
             ExprField, ExprInfo, FieldSet, FieldSpec, Quantity, check_fields, create_fields,
             delete_fields, field_ids, field_infos, replace_fields,
         },
-        geometry::Point,
+        geometry::{Point, Region},
         project::ProjectError,
     },
     expressions::{
@@ -25,6 +25,11 @@ use crate::{
 use serde::{Deserialize, Serialize};
 
 entity_id!(OutputId);
+
+/// `None`, without the `Default` bound `#[serde(default)]` puts on `F`.
+fn none<T>() -> Option<T> {
+    None
+}
 
 /// The field a probe records.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -95,10 +100,12 @@ pub enum OutputKind<F> {
         component: Component,
         position: Point<F>,
     },
-    /// A field over the whole domain.
+    /// A field over `region` of the domain; absent or `null`, all of it.
     FieldMonitor {
         field: MonitorField,
         at: Sampling<F>,
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        region: Option<Region<F>>,
     },
     /// S-parameters between ports; `ports` absent or `null` means every
     /// port.
@@ -149,7 +156,13 @@ impl<F> FieldSet<F> for OutputKind<F> {
     fn fields(&self) -> Vec<(String, &'static FieldSpec, &F)> {
         match self {
             OutputKind::FieldProbe { position, .. } => position.prefixed_fields("position."),
-            OutputKind::FieldMonitor { at, .. } => at.fields(),
+            OutputKind::FieldMonitor { at, region, .. } => {
+                let mut fields = at.fields();
+                if let Some(region) = region {
+                    fields.extend(region.prefixed_fields("region."));
+                }
+                fields
+            }
             OutputKind::SParameters { .. } => Vec::new(),
         }
     }
@@ -165,9 +178,10 @@ impl<F> FieldSet<F> for OutputKind<F> {
                 component,
                 position: position.map(f),
             },
-            OutputKind::FieldMonitor { field, at } => OutputKind::FieldMonitor {
+            OutputKind::FieldMonitor { field, at, region } => OutputKind::FieldMonitor {
                 field,
                 at: at.map(f),
+                region: region.map(|region| region.map(f)),
             },
             OutputKind::SParameters { ports } => OutputKind::SParameters { ports },
         }
@@ -180,6 +194,12 @@ impl<F> OutputKind<F> {
         match self {
             OutputKind::FieldProbe { position, .. } => position
                 .check_axes(dimension, "position")
+                .map_err(ProjectError::DimensionMismatch),
+            OutputKind::FieldMonitor {
+                region: Some(region),
+                ..
+            } => region
+                .check_axes(dimension, "region")
                 .map_err(ProjectError::DimensionMismatch),
             OutputKind::FieldMonitor { .. } | OutputKind::SParameters { .. } => Ok(()),
         }
