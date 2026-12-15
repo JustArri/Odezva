@@ -3736,3 +3736,66 @@ fn active_s_parameters_follow_the_reference_impedance() {
         assert!((values[k] - expected).abs() < 1e-9, "{k}");
     }
 }
+
+#[test]
+fn f_parameters_are_the_port_waves_over_the_reference_signal() {
+    use crate::data::excitation::Terminal;
+    let (p1, p2) = (ExcitationId(0), ExcitationId(1));
+    let mut project = two_ports_around_a_slab(Polarization::X);
+    s_parameters(&mut project);
+    let alone = run_with(
+        &mut project,
+        StopCriterion::EnergyDecay {
+            level_db: "-80".into(),
+        },
+    )
+    .unwrap();
+    let OutputData::SMatrix(matrix) = &alone
+        .outputs
+        .iter()
+        .find(|output| matches!(output.data, OutputData::SMatrix(_)))
+        .unwrap()
+        .data
+    else {
+        unreachable!()
+    };
+    let s = complex(&matrix.values.data);
+    let frequencies = real(&matrix.frequencies.data);
+    let at = |k: usize, i: usize, j: usize| s[(k * 2 + i) * 2 + j];
+    let one = Complex::new(1.0, 0.0);
+
+    // p1 alone, at amplitude 2: p2 is listed but not driven.
+    let results = run_together(&mut project, &[(p1, 0, "2", "0")]).unwrap();
+    let ports = active_data(&results);
+    assert_eq!(ports.terminals, [Terminal::new(p1, 0), Terminal::new(p2, 0)]);
+    assert_eq!(ports.driven, [0]);
+    let (incident, outgoing) = (complex(&ports.incident.data), complex(&ports.outgoing.data));
+    let values = complex(&ports.values.data);
+    let mut worst: f64 = 0.0;
+    for k in 0..frequencies.len() {
+        worst = worst
+            .max((incident[k * 2] - one * 2.0).abs())
+            .max(incident[k * 2 + 1].abs())
+            .max((outgoing[k * 2] - at(k, 0, 0) * 2.0).abs())
+            .max((outgoing[k * 2 + 1] - at(k, 1, 0) * 2.0).abs())
+            .max((values[k] - at(k, 0, 0)).abs());
+    }
+    assert!(worst < 4e-3, "off by {worst}");
+
+    // Both, p2 at −0.5 and 0.2 ns later: b = S a.
+    let results =
+        run_together(&mut project, &[(p1, 0, "1", "0"), (p2, 0, "-0.5", "0.2")]).unwrap();
+    let ports = active_data(&results);
+    assert_eq!(ports.driven, [0, 1]);
+    let (incident, outgoing) = (complex(&ports.incident.data), complex(&ports.outgoing.data));
+    let mut worst: f64 = 0.0;
+    for (k, &f) in frequencies.iter().enumerate() {
+        let a = [one, Complex::cis(-2.0 * PI * f * 0.2e-9) * -0.5];
+        for i in 0..2 {
+            worst = worst
+                .max((incident[k * 2 + i] - a[i]).abs())
+                .max((outgoing[k * 2 + i] - (at(k, i, 0) * a[0] + at(k, i, 1) * a[1])).abs());
+        }
+    }
+    assert!(worst < 2e-3, "off by {worst}");
+}

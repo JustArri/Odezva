@@ -247,24 +247,33 @@ impl TimeWaves {
         incoming
     }
 
-    /// Per driven port mode, its outgoing wave over its incident one, bᵢ /
-    /// aᵢ, referred to its own wave impedance; a drive of zero amplitude
-    /// has none.
-    pub fn reflections(&self) -> Vec<(Terminal, Vec<Complex>)> {
-        self.drives
-            .iter()
-            .filter_map(|driven| {
-                let exit = driven.exit?;
-                if driven.values.sums().iter().all(|sum| sum.abs() == 0.0) {
-                    return None;
-                }
-                let a = unit_wave(driven.drive.incident);
-                let values = self.dfts[exit]
-                    .divided_by(&driven.values)
-                    .into_iter()
-                    .map(|value| value * (1.0 / a))
-                    .collect();
-                Some((driven.drive.terminal, values))
+    /// Per port mode, its incident wave over the reference signal, if the
+    /// run drives it (a drive of amplitude 0 does not), and its outgoing
+    /// one: power waves referred to its own wave impedance.
+    pub fn port_waves(
+        &self,
+        plan: &Plan,
+    ) -> HashMap<Terminal, (Option<Vec<Complex>>, Vec<Complex>)> {
+        plan.port_exits()
+            .map(|(index, terminal, _)| {
+                let incident = self
+                    .drives
+                    .iter()
+                    .find(|driven| driven.exit == Some(index))
+                    .filter(|driven| driven.values.sums().iter().any(|sum| sum.abs() > 0.0))
+                    .map(|driven| {
+                        let a = unit_wave(driven.drive.incident);
+                        driven
+                            .values
+                            .divided_by(&self.signal)
+                            .into_iter()
+                            .map(|value| value * a)
+                            .collect()
+                    });
+                (
+                    terminal,
+                    (incident, self.dfts[index].divided_by(&self.signal)),
+                )
             })
             .collect()
     }
@@ -463,51 +472,72 @@ impl FrequencyWaves {
 /// The S-matrix of the modes of `ports` from the columns of their runs,
 /// renormalized from each port's own impedance to its reference impedance,
 /// and the matrix of the plan's conversion `conversion`, if one.
-/// The active S-parameters of `ports` that `reflections` holds, in the
-/// order of `ports`, or `None` when the run drives none of them.
+/// The F-parameters of `ports` from a joint run's `waves`, and the active
+/// S-parameters of those it drives.
 pub(super) fn active(
     plan: &Plan,
     ports: &[ExcitationId],
-    reflections: &[(Terminal, Vec<Complex>)],
-) -> Result<Option<OutputData<Array>>, String> {
-    let driven: Vec<_> = plan
-        .ports_of(ports)?
-        .into_iter()
-        .filter_map(|(_, terminal, exit)| {
-            let ExitKind::Port {
-                reference_impedance,
-                ..
-            } = exit.kind
-            else {
-                unreachable!("ports_of gives ports");
-            };
-            let (_, gamma) = reflections.iter().find(|(driven, _)| *driven == terminal)?;
-            Some((terminal, exit.eta, reference_impedance, gamma))
-        })
-        .collect();
-    if driven.is_empty() {
-        return Ok(None);
-    }
-    let (count, n) = (plan.frequencies.len(), driven.len());
-    let mut values = vec![Complex::ZERO; count * n];
-    let mut impedances = vec![Complex::ZERO; count * n];
-    let one = Complex::new(1.0, 0.0);
-    for (i, (_, eta, reference, gamma)) in driven.iter().enumerate() {
-        for (k, &gamma) in gamma.iter().enumerate() {
-            values[k * n + i] = spectral::renormalize(&[gamma], &[*eta], &[*reference])[0];
-            impedances[k * n + i] = (one + gamma) / (one - gamma) * Complex::new(*eta, 0.0);
+    waves: &HashMap<Terminal, (Option<Vec<Complex>>, Vec<Complex>)>,
+) -> Result<OutputData<Array>, String> {
+    let ports = plan.ports_of(ports)?;
+    let (count, n) = (plan.frequencies.len(), ports.len());
+    let mut incident = vec![Complex::ZERO; count * n];
+    let mut outgoing = vec![Complex::ZERO; count * n];
+    let mut reference_impedances = Vec::with_capacity(n);
+    let mut driven = Vec::new();
+    let mut active: Vec<(Vec<Complex>, Vec<Complex>)> = Vec::new();
+    for (i, (_, terminal, exit)) in ports.iter().enumerate() {
+        let ExitKind::Port {
+            reference_impedance: r,
+            ..
+        } = exit.kind
+        else {
+            unreachable!("ports_of gives ports");
+        };
+        reference_impedances.push(r);
+        let (a, b) = &waves[terminal];
+        let zero = vec![Complex::ZERO; count];
+        let a = a.as_ref().unwrap_or(&zero);
+        // The port's voltage and current per unit wave impedance, then the
+        // power waves referred to R: (V ± R I) / (2√R).
+        let root = exit.eta.sqrt();
+        let mut column = (Vec::new(), Vec::new());
+        for (k, (&a, &b)) in a.iter().zip(b).enumerate() {
+            let v = (a + b) * root;
+            let current = (a - b) * (1.0 / root);
+            let scale = 1.0 / (2.0 * r.sqrt());
+            incident[k * n + i] = (v + current * r) * scale;
+            outgoing[k * n + i] = (v - current * r) * scale;
+            column.0.push(outgoing[k * n + i] / incident[k * n + i]);
+            column.1.push(v / current);
+        }
+        if waves[terminal].0.is_some() {
+            driven.push(i);
+            active.push(column);
         }
     }
-    Ok(Some(OutputData::ActiveSParameters(ActiveSParameters {
-        terminals: driven.iter().map(|(terminal, ..)| *terminal).collect(),
-        reference_impedances: driven
-            .iter()
-            .map(|(_, _, reference, _)| *reference)
-            .collect(),
+    let m = driven.len();
+    let mut values = vec![Complex::ZERO; count * m];
+    let mut impedances = vec![Complex::ZERO; count * m];
+    for (column, (s, z)) in active.into_iter().enumerate() {
+        for k in 0..count {
+            values[k * m + column] = s[k];
+            impedances[k * m + column] = z[k];
+        }
+    }
+    let unit = match plan.input.model.domain.dimension {
+        crate::data::domain::Dimension::One => "√(W/m²)",
+    };
+    Ok(OutputData::ActiveSParameters(ActiveSParameters {
+        terminals: ports.iter().map(|(_, terminal, _)| *terminal).collect(),
+        reference_impedances,
         frequencies: Array::real("Hz", plan.frequencies.clone()),
-        values: Array::new(vec![count, n], "", ArrayData::Complex(values)),
-        impedances: Array::new(vec![count, n], "Ω", ArrayData::Complex(impedances)),
-    })))
+        incident: Array::new(vec![count, n], unit, ArrayData::Complex(incident)),
+        outgoing: Array::new(vec![count, n], unit, ArrayData::Complex(outgoing)),
+        driven,
+        values: Array::new(vec![count, m], "", ArrayData::Complex(values)),
+        impedances: Array::new(vec![count, m], "Ω", ArrayData::Complex(impedances)),
+    }))
 }
 
 pub(super) fn s_matrix(

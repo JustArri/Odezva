@@ -57,10 +57,12 @@ Drive { excitation, mode?, amplitude?, delay? }
   outgoing wave over its own incident one, Sᵢ = bᵢ/aᵢ, with the impedance
   it sees, Zᵢ = Z<sub>ref,i</sub>(1 + Sᵢ)/(1 − Sᵢ). Like CST's, they are measured in the run,
   so they also hold for nonlinear structures at the drive level used,
-  where Σⱼ Sᵢⱼaⱼ/aᵢ from single runs would not. Ports the run does not
-  drive are left out, as is an output none of whose ports it drives (the
-  run logs a warning). The model does not ask the setup to excite every
-  port.
+  where Σⱼ Sᵢⱼaⱼ/aᵢ from single runs would not. With them come the
+  **F-parameters** of every listed port mode, driven or not: its incident
+  and outgoing waves over the reference signal's spectrum, as CST gives
+  them. A port the run does not drive has outgoing F-parameters only, the
+  waves it receives; with one plane wave as the drive, these are what each
+  port picks up. The model does not ask the setup to excite every port.
 - **Sources join in.** Ideal voltage and current sources are drives like
   ports, so a bias network in the field is a joint run of a DC source and
   an RF port. A [diode's own bias](diodes.md#why-on-the-diode) stays the
@@ -69,11 +71,16 @@ Drive { excitation, mode?, amplitude?, delay? }
 ## Results
 
 - Outputs and diagnostics of a joint run have `terminal: null`.
-- **Active S-parameters** (`active_s_parameters`): `terminals`,
-  `reference_impedances`, `frequencies`, `values` and `impedances`
-  (complex, `[frequency, terminal]`). bᵢ/aᵢ is measured against the port's
-  own wave impedance η, and then referred to its reference impedance
-  through Z = η(1 + Γ)/(1 − Γ). A drive of amplitude 0 has none.
+- **Port waves** (`active_s_parameters`), for each S-parameter output:
+  `terminals` (the listed port modes), `reference_impedances`,
+  `frequencies`, the F-parameters `incident` and `outgoing` (complex,
+  `[frequency, terminal]`, √(W/m²) in 1D), `driven` (the indices of the
+  driven terminals), and their `values` and `impedances` (complex,
+  `[frequency, driven]`). Each port's V and I come from its waves against
+  its own wave impedance η, V = √η(a + b) and I = (a − b)/√η. The waves are
+  then referred to its reference impedance R: (V ± R I)/(2√R). A port
+  terminated in η but referred to R ≠ η thus has an incident wave even
+  when it is not driven. A drive of amplitude 0 counts as not driven.
 - The **energy balance** counts what every drive brings in: ½|a|² per wave
   and ½ Re(V I\*) per source, each divided by the reference signal's
   spectrum. Its efficiencies count the driven ports' exits together as
@@ -108,11 +115,12 @@ decay.
   Σⱼ Sᵢⱼaⱼ/aᵢ from the single runs' S-matrix, and their impedances give
   them back. With p1 referred to 50 Ω its active impedance is unchanged
   and its S follows from it.
+- F-parameters: with p1 alone at amplitude 2 and p2 listed, a₁ = 2, a₂ = 0
+  and b is twice the S-matrix's first column; with both driven, a is the drive
+  vector and b = S a.
 
 ## Later
 
-- F-parameters: each port's outgoing wave over the reference signal,
-  driven or not.
 - Active S-parameters from the linear combination of single runs, for a
   setup without a joint run.
 - A linear "combine results" post-processing step over finished jobs.
