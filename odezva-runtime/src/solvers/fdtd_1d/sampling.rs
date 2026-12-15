@@ -346,6 +346,8 @@ pub(super) struct Viewer<'a> {
     pub polarization: Polarization,
     /// The node the incident wave enters at, and its peak E there.
     pub source: (usize, f64),
+    /// The driven ideal source's sheet, among the elements.
+    pub driven: Option<usize>,
     /// The general point of each lossy scalar, if it has one.
     pub general_points: Vec<Option<usize>>,
 }
@@ -369,6 +371,7 @@ impl Viewer<'_> {
             lumped,
             polarization: self.polarization,
             source: (self.source.0, self.source.1 * signal),
+            driven: self.driven,
             general,
             general_points: &self.general_points,
         }
@@ -387,6 +390,8 @@ pub(super) struct View<'a> {
     pub polarization: Polarization,
     /// The node the incident wave enters at, and its E there now.
     pub source: (usize, f64),
+    /// The driven ideal source's sheet, among the elements.
+    pub driven: Option<usize>,
     pub general: &'a General,
     /// The general point of each lossy scalar, if it has one.
     pub general_points: &'a [Option<usize>],
@@ -412,6 +417,11 @@ impl Fields<f64> for View<'_> {
             let own = if exit.node == source { incident } else { 0.0 };
             *wave = along * (self.e[exit.node] - own) / exit.eta.sqrt();
         }
+    }
+
+    fn source(&self) -> Option<(f64, f64)> {
+        self.driven
+            .map(|sheet| self.lumped.delivered(sheet, self.e))
     }
 
     fn losses(&self, losses: &mut [Loss<f64>]) {

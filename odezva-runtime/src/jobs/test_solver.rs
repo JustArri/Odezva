@@ -243,7 +243,7 @@ impl Solver for TestSolver {
             input.settings.integer(self.kind.points_key()) as usize,
         );
         let plan = Plan::new(input, &mut mesh, frequencies).map_err(failed)?;
-        let incident = Incident {
+        let incident = Incident::Wave {
             amplitude: 1.0,
             eta: VACUUM_IMPEDANCE,
         };

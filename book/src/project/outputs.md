@@ -177,7 +177,8 @@ material.
   short a run.
 - Powers are for the signal replaced by `cos(2πft)` (amplitude kept), as
   spectra are: a port brings in ½ W/m², a plane wave of amplitude E₀
-  brings in E₀²/(2η).
+  brings in E₀²/(2η), and a voltage or current source what it delivers,
+  ½ Re(V I\*) per square.
 - A material absorbs through its conductivities (σ, σ_m) and its
   dispersion (Debye, Lorentz, Drude). A node on an interface splits its
   loss between the lossy materials beside it, by length.

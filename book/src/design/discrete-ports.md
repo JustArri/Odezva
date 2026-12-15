@@ -102,7 +102,7 @@ instant, the totals use ∫a² dt and ∫b² dt as for waveguide ports.
 
 ## Later
 
-- Voltage and current sources without S-parameters (an ideal source, R → 0
-  or ∞).
+- Voltage and current sources without S-parameters: done as excitations
+  of their own, see [Voltage and current sources](sources.md).
 - Diodes are biased on the element instead of by a DC offset here: see
   [Diodes](diodes.md#bias).

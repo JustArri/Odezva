@@ -149,15 +149,36 @@ pub trait Fields<T> {
 
     /// At each lossy scalar, in the order of [`Mesh::lossy`].
     fn losses(&self, losses: &mut [Loss<T>]);
+
+    /// The run's ideal source, if one drives it: its voltage and the
+    /// current it drives into the structure, per square in 1D (V/m and
+    /// A/m). In the time domain the voltage is now and the current the
+    /// mean over the step that ended now, half a step earlier, as E and H
+    /// pair in a Yee scheme.
+    fn source(&self) -> Option<(T, T)> {
+        None
+    }
 }
 
-/// The wave a run brings in.
+/// What a run brings in.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Incident {
-    /// The peak incident E for the signal's peak, V/m.
-    pub amplitude: f64,
-    /// The wave impedance where it enters, Ω.
-    pub eta: f64,
+pub enum Incident {
+    /// A wave: its peak E for the signal's peak, V/m, entering where the
+    /// wave impedance is `eta`, Ω.
+    Wave { amplitude: f64, eta: f64 },
+    /// An ideal source of peak `amplitude` in `unit` for the signal's
+    /// peak. What it brings in is what [`Fields::source`] delivers.
+    Source { amplitude: f64, unit: &'static str },
+}
+
+impl Incident {
+    /// The peak value of what the run injects, and its unit.
+    fn amplitude(self) -> (f64, &'static str) {
+        match self {
+            Incident::Wave { amplitude, .. } => (amplitude, "V/m"),
+            Incident::Source { amplitude, unit } => (amplitude, unit),
+        }
+    }
 }
 
 /// The diagnostics the recording gives a time-domain solver.

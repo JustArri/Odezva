@@ -97,7 +97,13 @@ impl Solver for Fdtd1d {
                     Boundary::Open,
                     Boundary::Periodic,
                 ],
-                excitations: vec![PlaneWave, WaveguidePort, DiscretePort],
+                excitations: vec![
+                    PlaneWave,
+                    WaveguidePort,
+                    DiscretePort,
+                    VoltageSource,
+                    CurrentSource,
+                ],
                 signals: vec![
                     Gaussian,
                     ModulatedGaussian,
@@ -462,7 +468,9 @@ impl<'a> Problem<'a> {
                         .ok_or("a discrete port without its sheet")?;
                     (elements.list[sheet].node, resistance, resistance)
                 }
-                ExcitationKind::PlaneWave { .. } => continue,
+                ExcitationKind::PlaneWave { .. }
+                | ExcitationKind::VoltageSource { .. }
+                | ExcitationKind::CurrentSource { .. } => continue,
             };
             for (index, Mode::Tem { polarization }) in excitation.kind.modes().iter().enumerate() {
                 ports.push(Port {
@@ -515,14 +523,7 @@ impl<'a> Problem<'a> {
         // Progress is worded in the project's time unit.
         let time_unit = input.project.units().time;
         let (time_scale, time_symbol) = (time_unit.si_factor(), time_unit.symbol());
-        let mut run = plan.time_run(
-            terminal,
-            Incident {
-                amplitude: source.amplitude,
-                eta: source.eta,
-            },
-            grid.dt,
-        );
+        let mut run = plan.time_run(terminal, source.incident(), grid.dt);
 
         let materials = &self.materials;
         let failed = SolverError::Failed;
@@ -556,6 +557,7 @@ impl<'a> Problem<'a> {
             mesh,
             polarization: source.polarization,
             source: (source.node, source.amplitude),
+            driven: source.ideal.and(source.sheet),
             general_points: mesh
                 .lossy
                 .iter()
@@ -662,8 +664,8 @@ impl<'a> Problem<'a> {
                 let drive = source.sheet.map(|sheet| {
                     (
                         sheet,
-                        lumped.source_voltage(sheet, signal_now),
-                        lumped.source_voltage(sheet, signal_next),
+                        lumped.source(sheet, signal_now),
+                        lumped.source(sheet, signal_next),
                     )
                 });
                 lumped
@@ -800,19 +802,22 @@ fn energy(grid: &Grid, general: &General, e: &[f64], h: &[f64]) -> f64 {
 
 /// How a run's wave comes in: through a one-sided total-field/scattered-
 /// field plane, where the incident wave exists only on the total-field
-/// side, or from a discrete port's sheet.
+/// side, or from a discrete port's or an ideal source's sheet.
 struct Source {
     /// The node the wave enters at: the first total-field node, or the
-    /// port's sheet.
+    /// sheet's.
     node: usize,
-    /// Peak E of the incident wave, V/m; for a port, V_s/2 = √R.
+    /// Peak E of the incident wave, V/m; for a port, V_s/2 = √R; 0 for an
+    /// ideal source.
     amplitude: f64,
     /// The wave impedance it comes in with, Ω; a port's resistance.
     eta: f64,
     polarization: Polarization,
     plane: Option<Plane>,
-    /// The driven port's sheet, among the elements.
+    /// The driven port's or source's sheet, among the elements.
     sheet: Option<usize>,
+    /// An ideal source's peak value and unit.
+    ideal: Option<(f64, &'static str)>,
 }
 
 /// A total-field/scattered-field plane at a face.
@@ -876,6 +881,24 @@ impl Source {
                     polarization: polarization_of(modes)?,
                     plane: None,
                     sheet: Some(sheet),
+                    ideal: None,
+                });
+            }
+            ExcitationKind::VoltageSource { voltage: peak, .. }
+            | ExcitationKind::CurrentSource { current: peak, .. } => {
+                let (sheet, angle) = elements.source(id).ok_or("a source without its sheet")?;
+                let unit = match kind {
+                    ExcitationKind::VoltageSource { .. } => "V",
+                    _ => "A",
+                };
+                return Ok(Self {
+                    node: elements.list[sheet].node,
+                    amplitude: 0.0,
+                    eta: 1.0,
+                    polarization: Polarization::new(angle),
+                    plane: None,
+                    sheet: Some(sheet),
+                    ideal: Some((constant(peak, "the source's amplitude")?, unit)),
                 });
             }
         };
@@ -902,7 +925,19 @@ impl Source {
                 lead: grid.h[cell] / (2.0 * medium.speed()),
             }),
             sheet: None,
+            ideal: None,
         })
+    }
+
+    /// What the run brings in, for the recording.
+    fn incident(&self) -> Incident {
+        match self.ideal {
+            Some((amplitude, unit)) => Incident::Source { amplitude, unit },
+            None => Incident::Wave {
+                amplitude: self.amplitude,
+                eta: self.eta,
+            },
+        }
     }
 
     /// The signal at the scattered-field cell's center, where H is

@@ -104,6 +104,8 @@ pub enum ExcitationType {
     #[serde(alias = "port")]
     WaveguidePort,
     DiscretePort,
+    VoltageSource,
+    CurrentSource,
 }
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -138,6 +140,8 @@ impl<F> ExcitationKind<F> {
             ExcitationKind::PlaneWave { .. } => ExcitationType::PlaneWave,
             ExcitationKind::WaveguidePort { .. } => ExcitationType::WaveguidePort,
             ExcitationKind::DiscretePort { .. } => ExcitationType::DiscretePort,
+            ExcitationKind::VoltageSource { .. } => ExcitationType::VoltageSource,
+            ExcitationKind::CurrentSource { .. } => ExcitationType::CurrentSource,
         }
     }
 }

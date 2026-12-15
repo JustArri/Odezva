@@ -49,6 +49,7 @@
 - [Conversion results](design/conversion.md)
 - [Lumped elements](design/lumped-elements.md)
 - [Discrete ports](design/discrete-ports.md)
+- [Voltage and current sources](design/sources.md)
 - [Efficiencies](design/efficiencies.md)
 - [Diodes](design/diodes.md)
 - [Roadmap](design/roadmap.md)

@@ -935,7 +935,9 @@ fn build_excitations(
                 Some(Place::Face(*face))
             }
             ExcitationKind::DiscretePort { .. } => Some(Place::Port(id)),
-            ExcitationKind::PlaneWave { .. } => None,
+            ExcitationKind::PlaneWave { .. }
+            | ExcitationKind::VoltageSource { .. }
+            | ExcitationKind::CurrentSource { .. } => None,
         };
         if let Some(place) = place {
             // Modes in one place must be perpendicular, so each receives
@@ -1596,16 +1598,19 @@ fn check_sheets(
             &element.position,
         )
     });
-    let ports = excitations
-        .iter()
-        .filter_map(|excitation| match &excitation.kind {
-            ExcitationKind::DiscretePort { position, .. } => Some((
-                IssueTarget::Excitation { id: excitation.id },
-                format!("discrete port '{}'", excitation.name),
-                position,
-            )),
-            _ => None,
-        });
+    let ports = excitations.iter().filter_map(|excitation| {
+        let what = match &excitation.kind {
+            ExcitationKind::DiscretePort { .. } => "discrete port",
+            ExcitationKind::VoltageSource { .. } => "voltage source",
+            ExcitationKind::CurrentSource { .. } => "current source",
+            _ => return None,
+        };
+        Some((
+            IssueTarget::Excitation { id: excitation.id },
+            format!("{what} '{}'", excitation.name),
+            excitation.kind.position()?,
+        ))
+    });
     let mut placed: Vec<(String, Point<Real>)> = Vec::new();
     for (target, what, position) in elements.chain(ports) {
         let Some(point) = constant_point(position) else {

@@ -14,6 +14,12 @@
 //! V_s, so J = (E − V_s)/R. Its resistance belongs to the port, so it is
 //! left out of the elements' books and energy balance rows.
 //!
+//! A voltage or current source is a sheet too: a square array of ideal
+//! sources of period p along a direction. Driven, a voltage source sets
+//! E = V/p at its node and a current source carries J = −I/p; idle, the
+//! first is a short along its direction and the second open. What they
+//! deliver is the run's incoming power, not an element's.
+//!
 //! A diode sheet is a square array of diodes of period p along a direction
 //! in the plane: each sees V = ±E·p and carries ±J·p, the sign by its
 //! direction against the run's polarization. Its junction voltage solves
@@ -46,6 +52,7 @@ use crate::{
 pub(super) enum Owner {
     Element(ElementId),
     Port(ExcitationId),
+    Source(ExcitationId),
 }
 
 /// An element or a discrete port as the solver sees it.
@@ -68,6 +75,19 @@ enum Kind {
         capacitance: Option<Property>,
     },
     Diode(Box<DiodeSheet>),
+    Source(SourceSheet),
+}
+
+/// A sheet of ideal sources.
+struct SourceSheet {
+    /// A voltage source, or else a current source.
+    voltage: bool,
+    /// Radians from +x towards +y.
+    angle: f64,
+    /// m.
+    pitch: f64,
+    /// Peak V or A for the signal's peak.
+    amplitude: f64,
 }
 
 /// A sheet of diodes: their direction and period, and their parameters in
@@ -84,14 +104,19 @@ struct DiodeSheet {
 impl Lumped {
     /// "element 'tank'" or "discrete port 'feed'", for messages.
     fn what(&self) -> String {
-        match self.owner {
-            Owner::Element(_) => format!("element '{}'", self.name),
-            Owner::Port(_) => format!("discrete port '{}'", self.name),
-        }
+        let noun = match (&self.owner, &self.kind) {
+            (Owner::Element(_), _) => "element",
+            (Owner::Port(_), _) => "discrete port",
+            (Owner::Source(_), Kind::Source(SourceSheet { voltage: true, .. })) => "voltage source",
+            (Owner::Source(_), _) => "current source",
+        };
+        format!("{noun} '{}'", self.name)
     }
 
-    pub fn is_port(&self) -> bool {
-        matches!(self.owner, Owner::Port(_))
+    /// Whether it belongs to an excitation, whose books are not an
+    /// element's.
+    pub fn is_excitation(&self) -> bool {
+        matches!(self.owner, Owner::Port(_) | Owner::Source(_))
     }
 }
 
@@ -275,35 +300,67 @@ impl Elements {
             });
         }
         for excitation in &model.excitations {
-            let ExcitationKind::DiscretePort {
-                position,
-                impedance,
-                ..
-            } = &excitation.kind
-            else {
+            let Some(position) = excitation.kind.position() else {
                 continue;
             };
             let constant = |value: &ExpressionValue, what: &str| {
                 value.constant().ok_or_else(|| {
-                    format!("discrete port '{}' has no constant {what}", excitation.name)
+                    format!("excitation '{}' has no constant {what}", excitation.name)
                 })
             };
-            let z = constant(position.z.as_ref().ok_or("a discrete port needs z")?, "z")?;
-            let resistance = match impedance {
-                Some(value) => constant(value, "impedance")?,
-                None => DEFAULT_IMPEDANCE,
+            let z = constant(position.z.as_ref().ok_or("a position needs z")?, "z")?;
+            let source = |voltage: bool, angle: &ExpressionValue, pitch, amplitude| {
+                Ok::<_, String>(Kind::Source(SourceSheet {
+                    voltage,
+                    angle: constant(angle, "polarization")?,
+                    pitch: constant(pitch, "pitch")?,
+                    amplitude: constant(amplitude, if voltage { "voltage" } else { "current" })?,
+                }))
+            };
+            let (owner, kind) = match &excitation.kind {
+                ExcitationKind::DiscretePort { impedance, .. } => {
+                    let resistance = match impedance {
+                        Some(value) => constant(value, "impedance")?,
+                        None => DEFAULT_IMPEDANCE,
+                    };
+                    (
+                        Owner::Port(excitation.id),
+                        Kind::Rlc {
+                            topology: Topology::Parallel,
+                            resistance: Some(Property::Constant(resistance)),
+                            inductance: None,
+                            capacitance: None,
+                        },
+                    )
+                }
+                ExcitationKind::VoltageSource {
+                    polarization,
+                    pitch,
+                    voltage,
+                    ..
+                } => (
+                    Owner::Source(excitation.id),
+                    source(true, &polarization.angle, pitch, voltage)?,
+                ),
+                ExcitationKind::CurrentSource {
+                    polarization,
+                    pitch,
+                    current,
+                    ..
+                } => (
+                    Owner::Source(excitation.id),
+                    source(false, &polarization.angle, pitch, current)?,
+                ),
+                ExcitationKind::PlaneWave { .. } | ExcitationKind::WaveguidePort { .. } => {
+                    continue;
+                }
             };
             list.push(Lumped {
-                owner: Owner::Port(excitation.id),
+                owner,
                 name: excitation.name.clone(),
                 z,
                 node: 0,
-                kind: Kind::Rlc {
-                    topology: Topology::Parallel,
-                    resistance: Some(Property::Constant(resistance)),
-                    inductance: None,
-                    capacitance: None,
-                },
+                kind,
             });
         }
         Ok(Self {
@@ -330,6 +387,20 @@ impl Elements {
                         ..
                     },
                 ) if owner == id => Some((index, *r)),
+                _ => None,
+            })
+    }
+
+    /// The sheet of the voltage or current source `id`, and its direction,
+    /// radians from +x towards +y.
+    pub fn source(&self, id: ExcitationId) -> Option<(usize, f64)> {
+        self.list
+            .iter()
+            .enumerate()
+            .find_map(|(index, sheet)| match (sheet.owner, &sheet.kind) {
+                (Owner::Source(owner), Kind::Source(source)) if owner == id => {
+                    Some((index, source.angle))
+                }
                 _ => None,
             })
     }
@@ -382,8 +453,8 @@ impl Elements {
     }
 
     /// The state of every element for one run, its values at time 0. A
-    /// run's E points along `polarization`, (cos α, sin α); a diode must
-    /// lie along it or across it.
+    /// run's E points along `polarization`, (cos α, sin α); a diode or a
+    /// source must lie along it or across it.
     pub fn run(&self, input: &SolverInput, polarization: (f64, f64)) -> Result<Run<'_>, String> {
         let runtime = if self.expressions.is_empty() {
             None
@@ -400,23 +471,25 @@ impl Elements {
         let signs = self
             .list
             .iter()
-            .map(|element| match &element.kind {
-                Kind::Rlc { .. } => Ok(1.0),
-                Kind::Diode(sheet) => {
-                    let (sin, cos) = sheet.angle.sin_cos();
-                    let along = cos * polarization.0 + sin * polarization.1;
-                    if (along.abs() - 1.0).abs() < 1e-9 {
-                        Ok(along.signum())
-                    } else if along.abs() < 1e-9 {
-                        Ok(0.0)
-                    } else {
-                        Err(format!(
-                            "{} is at {:.1}° to the run's polarization; in 1D a diode \
-                             must lie along E or across it",
-                            element.what(),
-                            along.clamp(-1.0, 1.0).acos().to_degrees()
-                        ))
-                    }
+            .map(|element| {
+                let (angle, noun) = match &element.kind {
+                    Kind::Rlc { .. } => return Ok(1.0),
+                    Kind::Diode(sheet) => (sheet.angle, "diode"),
+                    Kind::Source(sheet) => (sheet.angle, "source"),
+                };
+                let (sin, cos) = angle.sin_cos();
+                let along = cos * polarization.0 + sin * polarization.1;
+                if (along.abs() - 1.0).abs() < 1e-9 {
+                    Ok(along.signum())
+                } else if along.abs() < 1e-9 {
+                    Ok(0.0)
+                } else {
+                    Err(format!(
+                        "{} is at {:.1}° to the run's polarization; in 1D a {noun} must lie \
+                         along E or across it",
+                        element.what(),
+                        along.clamp(-1.0, 1.0).acos().to_degrees()
+                    ))
                 }
             })
             .collect::<Result<_, String>>()?;
@@ -523,6 +596,7 @@ impl Run<'_> {
                 };
                 let positive = |value: f64| value > 0.0;
                 match &element.kind {
+                    Kind::Source(_) => Ok(Values::Rlc(RlcValues::default())),
                     Kind::Rlc {
                         resistance,
                         inductance,
@@ -592,8 +666,8 @@ impl Run<'_> {
 
     /// Advances every element to `time` with E: `before` the update, and
     /// in `e` as the update left it without the elements. `drive` is the
-    /// driven discrete port's sheet and its source voltage before and
-    /// after the step, V/m.
+    /// driven sheet, a discrete port or a source, and its source before and
+    /// after the step: V/m, or A/m for a current source.
     pub fn step(
         &mut self,
         grid: &Grid,
@@ -710,6 +784,26 @@ impl Run<'_> {
                         (e1, diode + (c1 * e1 - c0 * e0) / dt)
                     }
                 }
+                (Kind::Source(sheet), _, _) => {
+                    let sign = self.signs[index];
+                    let driven = match drive {
+                        Some((driven, v0, v1)) if driven == index => Some((v0, v1)),
+                        _ => None,
+                    };
+                    match (sheet.voltage, driven) {
+                        _ if sign == 0.0 => (free, 0.0),
+                        // E⁺ = free − cb J̄ holds the source's E, or 0 idle.
+                        (true, driven) => {
+                            let e1 = sign * driven.map_or(0.0, |(_, v1)| v1);
+                            (e1, (free - e1) / cb)
+                        }
+                        (false, Some((i0, i1))) => {
+                            let current = -sign * (i0 + i1) / 2.0;
+                            (free - cb * current, current)
+                        }
+                        (false, None) => (free, 0.0),
+                    }
+                }
                 _ => unreachable!("a sheet's values match its kind"),
             };
             e[i] = e1;
@@ -759,6 +853,7 @@ impl Run<'_> {
                 biased.energy(state.junction) / (sheet.pitch * sheet.pitch)
                     + diode.parallel_capacitance * v * v / 2.0
             }
+            (Kind::Source(_), _) => 0.0,
             _ => unreachable!("a sheet's values match its kind"),
         }
     }
@@ -768,11 +863,21 @@ impl Run<'_> {
         (0..self.states.len()).map(|k| self.stored(k, e)).sum()
     }
 
-    /// The source voltage of the discrete port with sheet `index` for a
-    /// signal of `signal`: V_s = 2√R per unit signal, so that it brings in
-    /// a = 1 √(W/m²).
-    pub fn source_voltage(&self, index: usize, signal: f64) -> f64 {
-        2.0 * self.values[index].rlc().resistance.unwrap_or(0.0).sqrt() * signal
+    /// What the discrete port or source with sheet `index` drives for a
+    /// signal of `signal`, per square. A port's V_s = 2√R per unit signal,
+    /// so that it brings in a = 1 √(W/m²); a source's V/p (V/m) or I/p
+    /// (A/m).
+    pub fn source(&self, index: usize, signal: f64) -> f64 {
+        match &self.elements.list[index].kind {
+            Kind::Source(sheet) => sheet.amplitude / sheet.pitch * signal,
+            _ => 2.0 * self.values[index].rlc().resistance.unwrap_or(0.0).sqrt() * signal,
+        }
+    }
+
+    /// A driven source's E now and the current it drove into the
+    /// structure over the last step: V/m and A/m.
+    pub fn delivered(&self, index: usize, e: &[f64]) -> (f64, f64) {
+        (e[self.elements.list[index].node], -self.states[index].last)
     }
 
     /// An element's E and current one step back, for the energy balance.
@@ -785,7 +890,7 @@ impl Run<'_> {
     pub fn totals(&self, e: &[f64]) -> Totals {
         let mut totals = Totals::default();
         for (k, state) in self.states.iter().enumerate() {
-            if self.elements.list[k].is_port() {
+            if self.elements.list[k].is_excitation() {
                 continue;
             }
             let stored = self.stored(k, e);

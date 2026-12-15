@@ -6,6 +6,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 ### Added
+ - Ideal voltage and current sources (voltage_source, current_source): excitations inside the domain without S-parameters, a short or open while idle, supported by the 1D FDTD and the GUI
  - A project unit for conductance
  - Diode temperature, shunt conductance and parallel capacitance, which together reproduce CST's diode
  - Project units for resistance, voltage, current, conductivity, magnetic conductivity and electric field
