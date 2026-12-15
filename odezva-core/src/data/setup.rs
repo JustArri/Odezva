@@ -45,6 +45,10 @@ pub struct SolverSetup<F> {
     /// The excitations the run uses; absent or `null` means all of them.
     #[serde(default)]
     pub excitations: Option<Vec<ExcitationId>>,
+
+    /// The solver's diagnostics to produce, by id; none when absent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub diagnostics: Vec<String>,
 }
 
 /// A setting's value: a constant expression in project units, or one of
@@ -94,6 +98,7 @@ impl<F> FieldSet<F> for SolverSetup<F> {
                 })
                 .collect(),
             excitations: self.excitations,
+            diagnostics: self.diagnostics,
         }
     }
 }
@@ -109,7 +114,7 @@ impl<F> SolverSetup<F> {
     }
 
     /// Checks what a project can check without knowing the solver: a solver
-    /// id and setting keys that are identifiers.
+    /// id, setting keys and diagnostic ids that are identifiers.
     pub fn check_names(&self) -> Result<(), ProjectError> {
         if !is_key(&self.solver) {
             return Err(ProjectError::InvalidSetup(format!(
@@ -117,9 +122,14 @@ impl<F> SolverSetup<F> {
                 self.solver
             )));
         }
-        match self.settings.keys().find(|key| !is_key(key)) {
-            Some(key) => Err(ProjectError::InvalidSetup(format!(
+        if let Some(key) = self.settings.keys().find(|key| !is_key(key)) {
+            return Err(ProjectError::InvalidSetup(format!(
                 "'{key}' is not a setting key: use lowercase letters, digits and underscores"
+            )));
+        }
+        match self.diagnostics.iter().find(|id| !is_key(id)) {
+            Some(id) => Err(ProjectError::InvalidSetup(format!(
+                "'{id}' is not a diagnostic id: use lowercase letters, digits and underscores"
             ))),
             None => Ok(()),
         }
@@ -134,7 +144,14 @@ impl SolverSetup<String> {
             solver: solver.to_owned(),
             settings: BTreeMap::new(),
             excitations: None,
+            diagnostics: Vec::new(),
         }
+    }
+
+    /// The same setup also asking for the diagnostic `id`.
+    pub fn with_diagnostic(mut self, id: &str) -> Self {
+        self.diagnostics.push(id.to_owned());
+        self
     }
 
     /// The same setup with the expression `source` for setting `key`.

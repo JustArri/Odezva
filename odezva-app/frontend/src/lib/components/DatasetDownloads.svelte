@@ -1,8 +1,8 @@
 <script lang="ts">
     import Icon from '@iconify/svelte';
     import download from '@iconify-icons/lucide/download';
-    import type { ArrayRef, JobId, OutputId } from '$lib/generated/runtime/models';
-    import { datasetUrl, downloadArray } from '$lib/results';
+    import type { ArrayRef, JobId } from '$lib/generated/runtime/models';
+    import { datasetUrl, downloadArray, type Owner } from '$lib/results';
     import { errorMessage } from '$lib/api/fetch';
 
     let {
@@ -12,7 +12,7 @@
         fileName
     }: {
         job: JobId;
-        output: OutputId;
+        output: Owner;
         arrays: { name: string; ref: ArrayRef }[];
         /** The start of each file's name. */
         fileName: string;

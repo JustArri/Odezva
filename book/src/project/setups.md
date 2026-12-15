@@ -1,14 +1,15 @@
 # Simulation setups
 
 A setup says how to run the project: which solver, with which settings, and
-which excitations. A project can hold several, for example a coarse and a
+which excitations, and which of the solver's diagnostics to keep. A project
+can hold several, for example a coarse and a
 fine run, or two solvers for comparison. Setups are saved with the project,
 so a study is reproducible.
 
 ```
 Setup { name, setup }
 
-setup { solver, settings?, excitations? }
+setup { solver, settings?, excitations?, diagnostics? }
 ```
 
 | Field | Meaning |
@@ -16,6 +17,7 @@ setup { solver, settings?, excitations? }
 | `solver` | The solver's id, such as `fdtd_1d` (lowercase letters, digits, `_`) |
 | `settings` | The solver's settings by key; absent ones take the solver's default |
 | `excitations` | The excitations to run, by id; absent or `null` means all of them. An empty list is `invalid_reference`. |
+| `diagnostics` | The solver's [diagnostics](#diagnostics) to produce, by id; none when absent |
 
 ## Settings belong to the solver
 
@@ -42,13 +44,34 @@ A setup only keeps what you wrote:
 Leaving a setting out uses the solver's default, which follows the solver
 if it changes; write it to pin it.
 
+## Diagnostics
+
+Outputs are what every solver gives the same way. A solver also knows
+things about its own run that it normally discards: its mesh and time step,
+the materials it actually stepped, how the energy decayed, the raw waves at
+the ports. **Diagnostics** keep them. Each solver lists what it offers
+(see [Solvers](../solvers/capabilities.md)); a setup asks for some by id,
+and the job stores them with its results, under
+[Solver data](../results.md#diagnostics).
+
+```json
+{ "solver": "fdtd_1d", "settings": { … }, "diagnostics": ["mesh", "energy"] }
+```
+
+They are off unless asked for, since some hold a value per time step. An id
+the solver does not offer is `invalid_setting` on `diagnostics`; switching
+solver keeps the ids the new one also offers. The
+[1D FDTD's](../solvers/fdtd-1d.md#diagnostics) are mesh, materials,
+materials over time, energy, port signals and excitation.
+
 ## Who checks what
 
 - **The editor** checks only what needs no solver: the solver id and keys
   are identifiers, every number is a constant expression (a setting that
   depends on `$t` is `variable_not_allowed`), and the excitation list.
 - **The job service** checks everything else against the setup's solver:
-  settings it does not take or values of the wrong kind (`invalid_setting`),
+  settings it does not take or values of the wrong kind, and diagnostics it
+  does not offer (`invalid_setting`),
   values outside their range (`out_of_range`), and features the project uses
   that the solver does not support (`unsupported`). A job that fails these
   is refused with `409`; `POST /api/jobs/check` finds the same issues
@@ -66,3 +89,8 @@ are flagged under the input at once, and the job service's check shows
 what the solver does not support. Switching solver keeps the settings the
 new solver also takes; settings no solver of the service takes are listed
 with a **Remove** button.
+
+**Diagnostics** lists the solver's diagnostics as checkboxes, each with what
+it holds, whether it comes per run or once per job, and what it costs. The
+solver's settings for them (the 1D FDTD's material sampling step) sit
+beneath.

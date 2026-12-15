@@ -3,8 +3,15 @@ import { parseNpy, type NpyArray } from '$lib/api/npy';
 import { serviceUrl } from '$lib/api/services';
 import type { ArrayRef, JobId, OutputId } from '$lib/generated/runtime/models';
 
-export function datasetUrl(job: JobId, output: OutputId, dataset: string): string {
-    return `${serviceUrl('runtime')}/api/jobs/${job}/results/${output}/${encodeURIComponent(dataset)}`;
+/** What a dataset belongs to: an output, or a diagnostic by its id. */
+export type Owner = OutputId | { diagnostic: string };
+
+export function datasetUrl(job: JobId, owner: Owner, dataset: string): string {
+    const path =
+        typeof owner === 'number'
+            ? `results/${owner}`
+            : `diagnostics/${encodeURIComponent(owner.diagnostic)}`;
+    return `${serviceUrl('runtime')}/api/jobs/${job}/${path}/${encodeURIComponent(dataset)}`;
 }
 
 // Results never change once written, so arrays are cached for the session,
@@ -26,8 +33,8 @@ async function fetchNpy(url: string): Promise<ArrayBuffer> {
 }
 
 /** One result array, fetched as `.npy`. */
-export function loadArray(job: JobId, output: OutputId, ref: ArrayRef): Promise<NpyArray> {
-    const url = datasetUrl(job, output, ref.dataset);
+export function loadArray(job: JobId, owner: Owner, ref: ArrayRef): Promise<NpyArray> {
+    const url = datasetUrl(job, owner, ref.dataset);
     let entry = cache.get(url);
     if (entry) {
         cache.delete(url);
@@ -41,8 +48,8 @@ export function loadArray(job: JobId, output: OutputId, ref: ArrayRef): Promise<
 }
 
 /** Saves an array as a `.npy` file through the browser. */
-export async function downloadArray(job: JobId, output: OutputId, ref: ArrayRef, name: string) {
-    const buffer = await fetchNpy(datasetUrl(job, output, ref.dataset));
+export async function downloadArray(job: JobId, owner: Owner, ref: ArrayRef, name: string) {
+    const buffer = await fetchNpy(datasetUrl(job, owner, ref.dataset));
     const url = URL.createObjectURL(new Blob([buffer], { type: 'application/x-npy' }));
     const link = document.createElement('a');
     link.href = url;

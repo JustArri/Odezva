@@ -66,8 +66,11 @@ would not).
 **Run** in the project bar or in a setup submits the setup to the job
 service. The Jobs panel shows queued and running jobs with their progress;
 jobs whose project has changed since are marked *outdated*. The Results
-section plots probes, monitors and S-parameters and offers every dataset
-for download as `.npy` or JSON.
+section plots probes, monitors and S-parameters, each with its parameters
+as the job ran them, and offers every dataset for download as `.npy` or
+JSON. The diagnostics a setup asked for follow under **Solver data**: their
+values in a table, their arrays plotted against their axes (two-dimensional
+ones with a slider).
 
 ## Solvers
 

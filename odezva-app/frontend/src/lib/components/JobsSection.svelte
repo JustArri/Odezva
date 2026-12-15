@@ -467,6 +467,21 @@
                                 </li>
                             {/each}
                         </ul>
+                        {#if results.diagnostics?.length}
+                            <h4 class="eyebrow mt-2">Solver data</h4>
+                            <ul class="text-xs">
+                                {#each results.diagnostics as diagnostic, index (index)}
+                                    <li>
+                                        <span class="font-medium">{diagnostic.name}</span>
+                                        <span class="text-muted">
+                                            · {diagnostic.terminal != null
+                                                ? terminalLabel(store.details, diagnostic.terminal)
+                                                : 'whole job'}
+                                        </span>
+                                    </li>
+                                {/each}
+                            </ul>
+                        {/if}
                         <a
                             class="text-accent text-xs hover:underline"
                             href="/projects/{store.id}/results?job={job.id}">

@@ -63,7 +63,7 @@ impl Dft {
         }
     }
 
-    #[cfg(test)]
+    /// The sums so far, unscaled by the time step.
     pub fn sums(&self) -> &[Complex] {
         &self.sums
     }

@@ -5,7 +5,9 @@
 //! ├── job.json        the Job, with its state
 //! ├── spec.json       the JobSpec
 //! ├── results.json    Results<ArrayRef>, the index
-//! └── data/<output id>/<dataset>.npy
+//! └── data/
+//!     ├── <output id>/<dataset>.npy
+//!     └── diagnostics/<diagnostic id>/<dataset>.npy
 //! ```
 //!
 //! The store is synchronous: workers write results from their own thread.
@@ -15,16 +17,33 @@ use crate::{
     data::output::OutputId,
     jobs::{
         Job, JobId, JobSpec, JobState, npy,
-        results::{Array, ArrayRef, Results},
+        results::{Array, ArrayRef, Results, dataset_name},
     },
 };
 use chrono::Utc;
 use directories::ProjectDirs;
 use std::{
+    fmt,
     fs::{self, File},
     io::{self, BufReader, BufWriter, Write},
     path::{Path, PathBuf},
 };
+
+/// What a dataset belongs to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Owner {
+    Output(OutputId),
+    Diagnostic(String),
+}
+
+impl fmt::Display for Owner {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Owner::Output(id) => write!(f, "output {id}"),
+            Owner::Diagnostic(id) => write!(f, "diagnostic '{id}'"),
+        }
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -34,10 +53,10 @@ pub enum StoreError {
     #[error("job {0} has no results")]
     NoResults(JobId),
 
-    #[error("output {output} of job {job} has no dataset '{dataset}'")]
+    #[error("{owner} of job {job} has no dataset '{dataset}'")]
     DatasetNotFound {
         job: JobId,
-        output: OutputId,
+        owner: Owner,
         dataset: String,
     },
 
@@ -165,16 +184,7 @@ impl JobStore {
             let mut datasets = datasets.into_iter();
             let data = result.data.map(|_, array: Array| {
                 let dataset = datasets.next().expect("one dataset per array");
-                let mut file =
-                    BufWriter::new(File::create(output_dir.join(format!("{dataset}.npy")))?);
-                npy::write(&mut file, &array.shape, &array.data)?;
-                file.flush()?;
-                Ok::<_, StoreError>(ArrayRef {
-                    dataset,
-                    dtype: array.data.dtype(),
-                    shape: array.shape,
-                    unit: array.unit,
-                })
+                write_array(&output_dir, dataset, array)
             })?;
             outputs.push(crate::jobs::results::OutputResult {
                 output: result.output,
@@ -183,8 +193,20 @@ impl JobStore {
                 data,
             });
         }
+        let mut diagnostics = Vec::with_capacity(results.diagnostics.len());
+        for result in results.diagnostics {
+            let diagnostic_dir = data_dir.join("diagnostics").join(&result.id);
+            fs::create_dir_all(&diagnostic_dir)?;
+            let terminal = result.terminal;
+            diagnostics.push(result.map(|name, array| {
+                write_array(&diagnostic_dir, dataset_name(terminal, name), array)
+            })?);
+        }
 
-        let index = Results { outputs };
+        let index = Results {
+            outputs,
+            diagnostics,
+        };
         write_json(&dir.join("results.json"), &index)?;
         Ok(index)
     }
@@ -204,32 +226,46 @@ impl JobStore {
     pub fn dataset_ref(
         &self,
         id: JobId,
-        output: OutputId,
+        owner: &Owner,
         dataset: &str,
     ) -> Result<ArrayRef, StoreError> {
-        self.results(id)?
-            .outputs
-            .into_iter()
-            .filter(|result| result.output == output)
-            .find_map(|result| {
-                result
-                    .data
-                    .arrays()
-                    .into_iter()
-                    .find(|(_, array)| array.dataset == dataset)
-                    .map(|(_, array)| array.clone())
-            })
-            .ok_or_else(|| StoreError::DatasetNotFound {
-                job: id,
-                output,
-                dataset: dataset.to_owned(),
-            })
+        let results = self.results(id)?;
+        let found = match owner {
+            Owner::Output(output) => results
+                .outputs
+                .into_iter()
+                .filter(|result| result.output == *output)
+                .find_map(|result| {
+                    result
+                        .data
+                        .arrays()
+                        .into_iter()
+                        .find(|(_, array)| array.dataset == dataset)
+                        .map(|(_, array)| array.clone())
+                }),
+            Owner::Diagnostic(diagnostic) => results
+                .diagnostics
+                .into_iter()
+                .filter(|result| &result.id == diagnostic)
+                .find_map(|result| {
+                    result
+                        .arrays
+                        .into_values()
+                        .map(|entry| entry.array)
+                        .find(|array| array.dataset == dataset)
+                }),
+        };
+        found.ok_or_else(|| StoreError::DatasetNotFound {
+            job: id,
+            owner: owner.clone(),
+            dataset: dataset.to_owned(),
+        })
     }
 
     /// One stored array.
-    pub fn dataset(&self, id: JobId, output: OutputId, dataset: &str) -> Result<Array, StoreError> {
-        let array = self.dataset_ref(id, output, dataset)?;
-        let path = self.dataset_path(id, output, &array.dataset);
+    pub fn dataset(&self, id: JobId, owner: &Owner, dataset: &str) -> Result<Array, StoreError> {
+        let array = self.dataset_ref(id, owner, dataset)?;
+        let path = self.dataset_path(id, owner, &array.dataset);
         let (shape, data) = npy::read(BufReader::new(File::open(path)?))?;
         Ok(Array {
             shape,
@@ -242,18 +278,21 @@ impl JobStore {
     pub fn dataset_file(
         &self,
         id: JobId,
-        output: OutputId,
+        owner: &Owner,
         dataset: &str,
     ) -> Result<Vec<u8>, StoreError> {
-        let array = self.dataset_ref(id, output, dataset)?;
-        Ok(fs::read(self.dataset_path(id, output, &array.dataset))?)
+        let array = self.dataset_ref(id, owner, dataset)?;
+        Ok(fs::read(self.dataset_path(id, owner, &array.dataset))?)
     }
 
-    fn dataset_path(&self, id: JobId, output: OutputId, dataset: &str) -> PathBuf {
-        self.dir(id)
-            .join("data")
-            .join(output.to_string())
-            .join(format!("{dataset}.npy"))
+    /// Only for owners and datasets found in the index.
+    fn dataset_path(&self, id: JobId, owner: &Owner, dataset: &str) -> PathBuf {
+        let data = self.dir(id).join("data");
+        let dir = match owner {
+            Owner::Output(output) => data.join(output.to_string()),
+            Owner::Diagnostic(diagnostic) => data.join("diagnostics").join(diagnostic),
+        };
+        dir.join(format!("{dataset}.npy"))
     }
 
     /// Deletes a job and its results.
@@ -265,6 +304,19 @@ impl JobStore {
         fs::remove_dir_all(dir)?;
         Ok(())
     }
+}
+
+/// Writes `array` as `<dir>/<dataset>.npy` and returns its index entry.
+fn write_array(dir: &Path, dataset: String, array: Array) -> Result<ArrayRef, StoreError> {
+    let mut file = BufWriter::new(File::create(dir.join(format!("{dataset}.npy")))?);
+    npy::write(&mut file, &array.shape, &array.data)?;
+    file.flush()?;
+    Ok(ArrayRef {
+        dataset,
+        dtype: array.data.dtype(),
+        shape: array.shape,
+        unit: array.unit,
+    })
 }
 
 fn not_found(error: StoreError, id: JobId) -> StoreError {

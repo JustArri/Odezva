@@ -5,7 +5,7 @@ use crate::{
         capability::SolverInfo,
         model::{Model, ModelSetup},
         project::Project,
-        setting::{Settings, resolve},
+        setting::{Settings, check_diagnostics, resolve},
         setup::SetupId,
     },
     expressions::{
@@ -33,6 +33,15 @@ pub struct SolverInput<'a> {
 }
 
 impl SolverInput<'_> {
+    /// Whether the setup asks for the diagnostic `id`.
+    pub fn wants(&self, id: &str) -> bool {
+        self.setup
+            .setup
+            .diagnostics
+            .iter()
+            .any(|wanted| wanted == id)
+    }
+
     /// Compiles the varying expressions a solver needs, sampled at its own
     /// points. Only the solver knows them, after meshing.
     pub fn runtime<C: Into<Coordinate>>(
@@ -140,6 +149,7 @@ pub fn check_supported(
         .iter()
         .find(|entry| entry.id == setup)
         .expect("found above");
+    issues.extend(check_diagnostics(&solver.name, &solver.diagnostics, entry));
     match resolve(&solver.name, &solver.settings, entry, &model.units) {
         Ok(settings) if issues.is_empty() => Ok(settings),
         Ok(_) => Err(SubmitError::NotRunnable { issues }),

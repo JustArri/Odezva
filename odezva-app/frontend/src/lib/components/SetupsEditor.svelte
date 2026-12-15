@@ -151,10 +151,34 @@
                         current.settings,
                         solverById(solver)
                     ) as SolverSetupString['settings'],
-                    excitations: current.excitations
+                    excitations: current.excitations,
+                    diagnostics: current.diagnostics?.filter((id) =>
+                        solverById(solver)?.diagnostics?.some((spec) => spec.id === id)
+                    )
                 }
             })
         );
+    }
+
+    /** Settings grouped under "Diagnostics" show with the diagnostics. */
+    const DIAGNOSTICS = 'Diagnostics';
+
+    /** Diagnostics the setup asks for that its solver does not offer. */
+    const unknownDiagnostics = $derived(
+        setup && runner
+            ? (setup.setup.diagnostics ?? []).filter(
+                  (id) => !runner.diagnostics?.some((spec) => spec.id === id)
+              )
+            : []
+    );
+
+    function toggleDiagnostic(target: SetupInfo, id: string, on: boolean) {
+        const current = target.setup.diagnostics ?? [];
+        const offered = runner?.diagnostics?.map((spec) => spec.id) ?? [];
+        const next = on
+            ? offered.filter((entry) => entry === id || current.includes(entry))
+            : current.filter((entry) => entry !== id);
+        return run(() => patchSetup(target, ['diagnostics'], next.length ? next : undefined));
     }
 
     function toggleExcitation(target: SetupInfo, id: number, on: boolean) {
@@ -178,6 +202,45 @@
 
     const select_ = 'control';
 </script>
+
+{#snippet settingField(target: SetupInfo, spec: SettingSpec)}
+    {@const settings = target.setup}
+    {@const value = settings.settings?.[spec.key]}
+    {@const problem = fieldIssue(spec, target)}
+    <div class="flex flex-col gap-1" title={spec.description}>
+        {#if spec.kind.type === 'choice'}
+            <label class="flex flex-col gap-1">
+                <span class="label">{spec.label}</span>
+                <select
+                    class={select_}
+                    value={chosen(spec, settings.settings)}
+                    onchange={(event) =>
+                        run(() =>
+                            patchSetup(target, ['settings', spec.key], {
+                                choice: event.currentTarget.value
+                            })
+                        )}>
+                    {#each spec.kind.options as option (option.value)}
+                        <option value={option.value}>
+                            {option.label}
+                        </option>
+                    {/each}
+                </select>
+            </label>
+        {:else}
+            <OptionalExpr
+                label={spec.label}
+                info={value && 'expression' in value ? value : undefined}
+                unit={settingUnit(spec, details.units)}
+                fallback="default {describeDefault(spec, details.units)}"
+                initial={defaultSource(spec, details.units)}
+                commit={(expression) => patchSetup(target, ['settings', spec.key], expression)} />
+        {/if}
+        {#if problem}
+            <p class="text-danger text-xs">{problem}</p>
+        {/if}
+    </div>
+{/snippet}
 
 <div class="flex h-full min-h-0">
     <EntityList
@@ -277,61 +340,12 @@
                         {@const shown = group.specs.filter((spec) =>
                             applies(spec, runner.settings, settings.settings)
                         )}
-                        {#if shown.length}
+                        {#if shown.length && group.title !== DIAGNOSTICS}
                             <section class="grid gap-2">
                                 <h3 class="eyebrow">{group.title}</h3>
                                 <div class="grid grid-cols-2 gap-3">
                                     {#each shown as spec (spec.key)}
-                                        {@const value = settings.settings?.[spec.key]}
-                                        {@const problem = fieldIssue(spec, target)}
-                                        <div class="flex flex-col gap-1" title={spec.description}>
-                                            {#if spec.kind.type === 'choice'}
-                                                <label class="flex flex-col gap-1">
-                                                    <span class="label">{spec.label}</span>
-                                                    <select
-                                                        class={select_}
-                                                        value={chosen(spec, settings.settings)}
-                                                        onchange={(event) =>
-                                                            run(() =>
-                                                                patchSetup(
-                                                                    target,
-                                                                    ['settings', spec.key],
-                                                                    {
-                                                                        choice: event.currentTarget
-                                                                            .value
-                                                                    }
-                                                                )
-                                                            )}>
-                                                        {#each spec.kind.options as option (option.value)}
-                                                            <option value={option.value}>
-                                                                {option.label}
-                                                            </option>
-                                                        {/each}
-                                                    </select>
-                                                </label>
-                                            {:else}
-                                                <OptionalExpr
-                                                    label={spec.label}
-                                                    info={value && 'expression' in value
-                                                        ? value
-                                                        : undefined}
-                                                    unit={settingUnit(spec, details.units)}
-                                                    fallback="default {describeDefault(
-                                                        spec,
-                                                        details.units
-                                                    )}"
-                                                    initial={defaultSource(spec, details.units)}
-                                                    commit={(expression) =>
-                                                        patchSetup(
-                                                            target,
-                                                            ['settings', spec.key],
-                                                            expression
-                                                        )} />
-                                            {/if}
-                                            {#if problem}
-                                                <p class="text-danger text-xs">{problem}</p>
-                                            {/if}
-                                        </div>
+                                        {@render settingField(target, spec)}
                                     {/each}
                                 </div>
                             </section>
@@ -404,6 +418,73 @@
                         </ul>
                     {/if}
                 </section>
+                {#if runner?.diagnostics?.length || unknownDiagnostics.length}
+                    {@const wanted = settings.diagnostics ?? []}
+                    {@const diagnosticSettings = (runner?.settings ?? []).filter(
+                        (spec) =>
+                            spec.group === DIAGNOSTICS &&
+                            applies(spec, runner?.settings ?? [], settings.settings)
+                    )}
+                    <section class="grid gap-2">
+                        <h3 class="eyebrow">{DIAGNOSTICS}</h3>
+                        <p class="text-muted text-xs">
+                            What the solver can tell about its own runs beyond the outputs. Each is
+                            stored with the job's results, under Solver data.
+                        </p>
+                        <ul class="grid gap-2">
+                            {#each runner?.diagnostics ?? [] as spec (spec.id)}
+                                <li>
+                                    <label class="flex items-start gap-2">
+                                        <input
+                                            type="checkbox"
+                                            class="mt-0.5"
+                                            checked={wanted.includes(spec.id)}
+                                            onchange={(event) =>
+                                                toggleDiagnostic(
+                                                    target,
+                                                    spec.id,
+                                                    event.currentTarget.checked
+                                                )} />
+                                        <span class="grid gap-0.5">
+                                            <span>
+                                                {spec.name}
+                                                <span class="text-faint text-xs">
+                                                    · {spec.per_terminal ? 'per run' : 'per job'}
+                                                    · {spec.cost}
+                                                </span>
+                                            </span>
+                                            <span class="text-muted text-xs">
+                                                {spec.description}
+                                            </span>
+                                        </span>
+                                    </label>
+                                </li>
+                            {/each}
+                            {#each unknownDiagnostics as id (id)}
+                                <li class="flex items-center gap-2 text-sm">
+                                    <code>{id}</code>
+                                    <span class="text-warn text-xs">
+                                        not offered by {runner?.name ?? 'the solver'}
+                                    </span>
+                                    <button
+                                        type="button"
+                                        class="btn btn-ghost ml-auto text-xs"
+                                        onclick={() => toggleDiagnostic(target, id, false)}>
+                                        Remove
+                                    </button>
+                                </li>
+                            {/each}
+                        </ul>
+                        {#if diagnosticSettings.length}
+                            <div class="grid grid-cols-2 gap-3">
+                                {#each diagnosticSettings as spec (spec.key)}
+                                    {@render settingField(target, spec)}
+                                {/each}
+                            </div>
+                        {/if}
+                    </section>
+                {/if}
+
                 {#if store.dirty || !store.model}
                     <p class="text-faint text-xs">Issues show after Update model.</p>
                 {/if}

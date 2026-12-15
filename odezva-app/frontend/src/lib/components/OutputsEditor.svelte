@@ -1,12 +1,11 @@
 <script lang="ts">
+    import { monitorFields, probeFields } from '$lib/outputs';
     import * as edits from '$lib/edits';
     import { errorMessage } from '$lib/api/fetch';
     import type {
         Component,
-        MonitorField,
         OutputInfo,
         OutputKindString,
-        ProbeField,
         RegionString,
         SamplingString
     } from '$lib/generated/editor/models';
@@ -44,13 +43,6 @@
         field_probe: 'Probe',
         field_monitor: 'Monitor',
         s_parameters: 'S-params'
-    };
-    const probeFields: Record<ProbeField, string> = { e: 'E', h: 'H' };
-    const monitorFields: Record<MonitorField, string> = {
-        e: 'E',
-        h: 'H',
-        power_flow: 'Power flow S',
-        current_density: 'Current density J'
     };
     const components: Component[] = ['x', 'y', 'z'];
 

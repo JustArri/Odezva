@@ -17,6 +17,9 @@ It writes results of the right shapes and units:
   domain,
 - zero S-parameters.
 
+It offers one diagnostic, `steps` (per run): the step count, and
+`fraction` against `step`.
+
 It reports progress like a real solver (10 steps per terminal), and
 `--test-solver-step-ms <ms>` slows each step down, to try cancelling or
 watch progress.

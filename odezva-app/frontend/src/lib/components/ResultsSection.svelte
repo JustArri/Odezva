@@ -4,27 +4,35 @@
     import { page } from '$app/state';
     import * as api from '$lib/generated/runtime/api';
     import { errorMessage, ok } from '$lib/api/fetch';
-    import type { Job, ResultsArrayRef } from '$lib/generated/runtime/models';
+    import type { Job, JobSnapshot, ResultsArrayRef } from '$lib/generated/runtime/models';
+    import { outputParameters } from '$lib/outputs';
     import { isOutdated, projectJobs, shortId } from '$lib/state/jobs.svelte';
     import type { ProjectStore } from '$lib/state/project.svelte';
     import { formatAgo, now } from '$lib/time.svelte';
+    import DiagnosticView from './DiagnosticView.svelte';
     import ResultView from './ResultView.svelte';
 
     let { store }: { store: ProjectStore } = $props();
 
     const finished = $derived(projectJobs(store.id).filter((job) => job.state.type === 'finished'));
-    // `?job=` picks the job, newest finished by default; `?id=` the result.
+    // `?job=` picks the job, newest finished by default; `?id=` the result,
+    // or `?diagnostic=` one of the solver's diagnostics.
     const job = $derived(
         finished.find((candidate) => candidate.id === page.url.searchParams.get('job')) ??
             finished[0] ??
             null
     );
     const resultIndex = $derived(Number(page.url.searchParams.get('id') ?? 0) || 0);
+    const diagnosticIndex = $derived.by(() => {
+        const value = page.url.searchParams.get('diagnostic');
+        return value == null ? null : Number(value) || 0;
+    });
 
-    function show(next: Job | null, index = 0) {
+    function show(next: Job | null, index = 0, diagnostic = false) {
         const params = new URLSearchParams();
         if (next) params.set('job', next.id);
-        if (index) params.set('id', String(index));
+        if (diagnostic) params.set('diagnostic', String(index));
+        else if (index) params.set('id', String(index));
         const query = params.size ? `?${params}` : '';
         return goto(`/projects/${store.id}/results${query}`, {
             replaceState: true,
@@ -61,7 +69,43 @@
         };
     });
 
-    const result = $derived(results?.outputs[resultIndex] ?? results?.outputs[0] ?? null);
+    // Snapshots never change either: what each output was set to.
+    const snapshots = new Map<string, Promise<JobSnapshot>>();
+    let snapshot = $state.raw<JobSnapshot | null>(null);
+    $effect(() => {
+        const id = job?.id;
+        snapshot = null;
+        if (!id) return;
+        let current = true;
+        let entry = snapshots.get(id);
+        if (!entry) {
+            entry = api.snapshot(id).then((response) => ok(response).data);
+            snapshots.set(id, entry);
+            entry.catch(() => snapshots.delete(id));
+        }
+        entry
+            .then((loaded) => {
+                if (current) snapshot = loaded;
+            })
+            .catch(() => {});
+        return () => {
+            current = false;
+        };
+    });
+
+    const diagnostics = $derived(results?.diagnostics ?? []);
+    const diagnostic = $derived(
+        diagnosticIndex == null ? null : (diagnostics[diagnosticIndex] ?? null)
+    );
+    const result = $derived(
+        diagnostic ? null : (results?.outputs[resultIndex] ?? results?.outputs[0] ?? null)
+    );
+    const parameters = $derived.by(() => {
+        const output = snapshot?.outputs.find((entry) => entry.id === result?.output);
+        return output && snapshot
+            ? outputParameters(output.kind, snapshot.units, snapshot.excitations)
+            : [];
+    });
     const kinds = {
         time_signal: 'time signal',
         spectrum: 'spectrum',
@@ -115,7 +159,7 @@
         <p class="text-danger p-5">{error}</p>
     {:else if !results}
         <p class="text-muted p-5">Loading…</p>
-    {:else if !results.outputs.length}
+    {:else if !results.outputs.length && !diagnostics.length}
         <p class="text-muted p-5">This job produced no results.</p>
     {:else}
         <div class="flex min-h-0 flex-1">
@@ -139,11 +183,39 @@
                         </button>
                     </li>
                 {/each}
+                {#if diagnostics.length}
+                    <li class="eyebrow px-4 pt-4 pb-1">Solver data</li>
+                    {#each diagnostics as entry, index (index)}
+                        <li>
+                            <button
+                                type="button"
+                                class={[
+                                    'w-full px-4 py-1.5 text-left',
+                                    entry === diagnostic
+                                        ? 'bg-accent-soft text-accent'
+                                        : 'hover:bg-hover'
+                                ]}
+                                aria-current={entry === diagnostic}
+                                onclick={() => show(job, index, true)}>
+                                <div class="truncate">{entry.name}</div>
+                                <div class="text-faint truncate text-xs">
+                                    {entry.terminal != null
+                                        ? terminalLabel(store.details, entry.terminal)
+                                        : 'whole job'}
+                                </div>
+                            </button>
+                        </li>
+                    {/each}
+                {/if}
             </ul>
             <div class="min-w-0 flex-1 overflow-auto p-5">
-                {#if job && result}
+                {#if job && diagnostic}
+                    {#key `${job.id}/d${diagnostics.indexOf(diagnostic)}`}
+                        <DiagnosticView {store} {job} result={diagnostic} />
+                    {/key}
+                {:else if job && result}
                     {#key `${job.id}/${results.outputs.indexOf(result)}`}
-                        <ResultView {store} {job} {result} />
+                        <ResultView {store} {job} {result} {parameters} />
                     {/key}
                 {/if}
             </div>

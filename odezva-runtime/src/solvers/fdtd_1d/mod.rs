@@ -17,6 +17,7 @@
 //! update with precomputed coefficients; those of varying or dispersive
 //! ones the general update in [`general`].
 
+mod diagnose;
 mod general;
 mod grid;
 mod medium;
@@ -40,7 +41,9 @@ use crate::{
     expressions::engine::ExpressionValue,
     jobs::{
         Phase, Progress,
-        results::{Array, ArrayData, Complex, OutputData, OutputResult, Results, SMatrix},
+        results::{
+            Array, ArrayData, Complex, DiagnosticResult, OutputData, OutputResult, Results, SMatrix,
+        },
         solver::{RunContext, Solver, SolverError, SolverInput},
     },
     waveform::Waveform,
@@ -98,6 +101,7 @@ impl Solver for Fdtd1d {
                 ],
             },
             settings: settings(),
+            diagnostics: diagnose::specs(),
         }
     }
 
@@ -109,11 +113,27 @@ impl Solver for Fdtd1d {
         context.report(Progress::new(Phase::Meshing));
         let problem = Problem::new(input).map_err(SolverError::Failed)?;
         let mut results = Results::default();
+        if input.wants(diagnose::MESH) {
+            results
+                .diagnostics
+                .push(diagnose::mesh(&problem.grid, problem.max_frequency));
+        }
+        if input.wants(diagnose::MATERIALS) {
+            let general = General::new(input, &problem.grid, &problem.materials)
+                .map_err(SolverError::Failed)?;
+            let values = diagnose::MaterialValues::new(&problem.grid, &general);
+            results.diagnostics.push(values.diagnostic(&problem.grid));
+        }
         let mut columns = HashMap::new();
         let selected = input.setup.setup.excitations().unwrap_or_default();
-        for terminal in problem.model.terminals(selected) {
-            let (outputs, column) = problem.solve(input, terminal, context)?;
+        for (index, terminal) in problem.model.terminals(selected).into_iter().enumerate() {
+            let Run {
+                outputs,
+                column,
+                diagnostics,
+            } = problem.solve(input, terminal, index == 0, context)?;
             results.outputs.extend(outputs);
+            results.diagnostics.extend(diagnostics);
             if let Some(column) = column {
                 columns.insert(terminal, column);
             }
@@ -174,6 +194,14 @@ struct Port {
 /// outgoing wave over the frequencies, for the excited one's unit incident
 /// wave.
 type Column = HashMap<Terminal, Vec<Complex>>;
+
+/// What one run gives: its outputs, its column of the S-matrix if it
+/// excites a port, and its diagnostics.
+struct Run {
+    outputs: Vec<OutputResult<Array>>,
+    column: Option<Column>,
+    diagnostics: Vec<DiagnosticResult<Array>>,
+}
 
 /// When a run stops.
 #[derive(Debug, Clone, Copy)]
@@ -237,6 +265,15 @@ fn settings() -> Vec<SettingSpec> {
             .when("stop", &["duration"])
             .grouped("Stop")
             .described("Stops after this much simulated time."),
+        SettingSpec::number(
+            "materials_step",
+            "Material sampling step",
+            Quantity::Time,
+            1e-10,
+        )
+        .min(0.0, false)
+        .grouped("Diagnostics")
+        .described("How often the materials-over-time diagnostic samples the material properties."),
         SettingSpec::integer("frequency_points", "Frequency points", 1001)
             .min(1.0, true)
             .max(1_000_000.0, true)
@@ -267,6 +304,8 @@ struct Problem<'a> {
     materials: Materials,
     grid: Grid,
     stop: StopCriterion,
+    /// That the mesh resolves, Hz.
+    max_frequency: f64,
     /// Of probe spectra and S-parameters, Hz.
     frequencies: Vec<f64>,
     /// Every port, if an output wants S-parameters.
@@ -380,7 +419,8 @@ impl<'a> Problem<'a> {
             .iter()
             .any(|output| matches!(output.kind, OutputKind::SParameters { .. }));
         let mut ports = Vec::new();
-        for excitation in model.excitations.iter().filter(|_| wants_s) {
+        let wants_ports = wants_s || input.wants(diagnose::PORT_SIGNALS);
+        for excitation in model.excitations.iter().filter(|_| wants_ports) {
             let ExcitationKind::Port {
                 face,
                 modes,
@@ -416,6 +456,7 @@ impl<'a> Problem<'a> {
             materials,
             grid,
             stop,
+            max_frequency,
             frequencies,
             ports,
         })
@@ -478,8 +519,9 @@ impl<'a> Problem<'a> {
         &self,
         input: &SolverInput,
         terminal: Terminal,
+        first: bool,
         context: &mut RunContext,
-    ) -> Result<(Vec<OutputResult<Array>>, Option<Column>), SolverError> {
+    ) -> Result<Run, SolverError> {
         let grid = &self.grid;
         let id = terminal.excitation;
         let excitation = self
@@ -508,14 +550,38 @@ impl<'a> Problem<'a> {
         let mut signal_dft = Dft::new(&self.frequencies, 0.0, grid.dt);
         let excited_port = self.ports.iter().position(|port| port.terminal == terminal);
         let mut port_dfts = vec![signal_dft.clone(); self.ports.len()];
-        let record_ports = |dfts: &mut [Dft], e: &[f64], signal: f64| {
-            for (index, (port, dft)) in self.ports.iter().zip(dfts).enumerate() {
-                let incident = if Some(index) == excited_port {
-                    source.amplitude * signal
+        let mut port_signals = input.wants(diagnose::PORT_SIGNALS).then(|| {
+            diagnose::PortSignals::new(
+                self.ports.iter().map(|port| port.terminal),
+                excited_port.is_some(),
+            )
+        });
+        let mut injected = input
+            .wants(diagnose::EXCITATION)
+            .then(|| diagnose::Injected::new(source.amplitude));
+        let mut record_ports = |dfts: &mut [Dft], e: &[f64], signal: f64| {
+            let incident = source.amplitude * signal;
+            let outgoing = self.ports.iter().enumerate().map(|(index, port)| {
+                let own = if Some(index) == excited_port {
+                    incident
                 } else {
                     0.0
                 };
-                dft.add(port.polarization.along(source.polarization) * e[port.node] - incident);
+                port.polarization.along(source.polarization) * e[port.node] - own
+            });
+            if let Some(signals) = &mut port_signals {
+                let outgoing: Vec<f64> = outgoing.clone().collect();
+                for (dft, &value) in dfts.iter_mut().zip(&outgoing) {
+                    dft.add(value);
+                }
+                signals.record(incident, outgoing.into_iter());
+            } else {
+                for (dft, value) in dfts.iter_mut().zip(outgoing) {
+                    dft.add(value);
+                }
+            }
+            if let Some(injected) = &mut injected {
+                injected.record(signal);
             }
         };
 
@@ -534,6 +600,15 @@ impl<'a> Problem<'a> {
             }
         };
         update_sigma(&mut sigma, &general);
+        let mut material_series =
+            (first && materials.time_varying() && input.wants(diagnose::MATERIALS_OVER_TIME))
+                .then(|| diagnose::MaterialSeries::new(input.settings.number("materials_step")));
+        if let Some(series) = &mut material_series {
+            series.record(grid, &general, 0.0);
+        }
+        let mut energy_series = input
+            .wants(diagnose::ENERGY)
+            .then(diagnose::EnergySeries::default);
 
         // When to stop.
         let signal_end = waveform.end();
@@ -563,6 +638,7 @@ impl<'a> Problem<'a> {
         record_ports(&mut port_dfts, &e, signal_now);
 
         let mut decayed = false;
+        let mut taken = steps;
         for n in 0..steps {
             let t = n as f64 * dt;
             if n % 64 == 0 {
@@ -623,6 +699,9 @@ impl<'a> Problem<'a> {
             if materials.time_varying() {
                 update_sigma(&mut sigma, &general);
             }
+            if let Some(series) = &mut material_series {
+                series.record(grid, &general, time);
+            }
             h[source.cell] += source.incident_h(signal_half);
             for recorder in &mut recorders {
                 recorder.record_e(grid, &e, &h, &sigma, time, signal_now);
@@ -631,14 +710,19 @@ impl<'a> Problem<'a> {
             signal_dft.add(signal_now);
             record_ports(&mut port_dfts, &e, signal_now);
 
-            if let Some(level) = decay
-                && n % ENERGY_INTERVAL == 0
-            {
+            if (decay.is_some() || energy_series.is_some()) && n % ENERGY_INTERVAL == 0 {
                 let energy = energy(grid, &e, &h);
                 peak_energy = peak_energy.max(energy);
                 energy_db = 10.0 * (energy / peak_energy).log10();
-                if time > signal_end && (peak_energy == 0.0 || energy <= level * peak_energy) {
+                if let Some(series) = &mut energy_series {
+                    series.record(time, energy);
+                }
+                if let Some(level) = decay
+                    && time > signal_end
+                    && (peak_energy == 0.0 || energy <= level * peak_energy)
+                {
                     decayed = true;
+                    taken = n + 1;
                     break;
                 }
             }
@@ -708,7 +792,30 @@ impl<'a> Problem<'a> {
                 })
             })
             .collect();
-        Ok((outputs, column))
+
+        let mut diagnostics = Vec::new();
+        if let Some(series) = material_series {
+            diagnostics.push(series.finish(grid));
+        }
+        if let Some(series) = energy_series {
+            let stop = match (decay, decayed) {
+                (Some(_), true) => "the energy decayed",
+                (Some(_), false) => "the time limit, before the energy decayed",
+                (None, _) => "the duration",
+            };
+            diagnostics.push(series.finish(terminal, stop, taken));
+        }
+        if let Some(signals) = port_signals {
+            diagnostics.push(signals.finish(terminal, dt));
+        }
+        if let Some(injected) = injected {
+            diagnostics.push(injected.finish(terminal, dt, &signal_dft, &self.frequencies));
+        }
+        Ok(Run {
+            outputs,
+            column,
+            diagnostics,
+        })
     }
 }
 

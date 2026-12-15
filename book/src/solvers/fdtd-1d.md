@@ -17,6 +17,7 @@ materials and Debye, Lorentz and Drude dispersion, electric and magnetic.
 | `level_db` | Stop | a number below 0, in dB, when `stop` is `energy_decay` | −40 |
 | `duration` | Stop | a time above 0, when `stop` is `duration` | 10 ns |
 | `frequency_points` | Results | a whole number from 1 to 1 000 000: frequencies of spectra and S-parameters over the project range | 1001 |
+| `materials_step` | Diagnostics | a time above 0: how often `materials_over_time` samples | 0.1 ns |
 
 ## Fields
 
@@ -130,6 +131,38 @@ The result lists the reference impedances used.
   once the signal has ended and the energy is `level_db` below its peak. It
   gives up, with a warning in the log, at 100 × (signal length + one transit
   of the domain). No run exceeds 20 million steps.
+
+## Diagnostics
+
+What a setup can ask the solver to keep (see
+[Setups](../project/setups.md#diagnostics)); the [results](../results.md#diagnostics)
+give each as named values and arrays. Grids include the PML and the PEC
+node behind it; `extent_start` and `extent_end` mark the domain.
+
+| Id | Per | Values | Arrays (against) |
+|---|---|---|---|
+| `mesh` | job | `dt`, `courant`, `nodes`, `cells`, `extent_start`, `extent_end`, `fewest_cells_per_wavelength` (in the extent, at `max_frequency`), `max_frequency` | `z` (nodes), `cell_z` (cell centres), `cell_size` and `cells_per_wavelength` (`cell_z`) |
+| `materials` | job | | `eps_r`, `sigma` (S/m) and `pec` (1 at PEC nodes) against `z`; `mu_r` and `sigma_m` (Ω/m) against `cell_z`; at t = 0 |
+| `materials_over_time` | job | `step` | `time`; `eps_r` and `sigma` against (`time`, `z`), `mu_r` and `sigma_m` against (`time`, `cell_z`) |
+| `energy` | run | `stop` (why the run ended), `steps`, `peak` (J/m²), `final_level` (dB) | `time`; `energy` (J/m²) and `level` (dB below the peak) against `time` |
+| `port_signals` | run | | `time`; `incident` (the excited port's) and `outgoing.e0m0`, … (each port mode's) against `time`, V/m |
+| `excitation` | run | `amplitude` (V/m) | `time`, `incident` against it; `frequency`, `spectrum` (V·s/m, complex) against it |
+
+- **Materials** are what the update uses: ε_r and σ at the nodes (averaged
+  over the cells beside them), μ_r and σ_m at the cells, with the PML's
+  graded conductivities. Varying and dispersive points give their current
+  instantaneous values (dispersion terms are not included).
+- **Materials over time** are sampled during the first run, every
+  `materials_step` and at t = 0, and only for time-varying materials.
+- **Energy** is sampled every 16 steps, whatever the stop criterion.
+- **Port signals** are one value per step at each port mode's node: the
+  total E projected on the mode's polarization, less the incident wave at
+  the excited mode. Divided by the incident's, their spectra are the run's
+  column of the S-matrix referred to the lines' own impedances (when the
+  lines match), before it is renormalized to the reference impedances.
+- **Excitation** is the incident E as injected (√η times the signal for a
+  port, the amplitude times it for a plane wave), and its Fourier transform
+  over the setup's frequency points.
 
 ## Progress
 

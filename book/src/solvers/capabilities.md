@@ -9,12 +9,18 @@ Solvers live in the job service. Each describes itself:
   "version": "0.0.0",
   "description": "Finite differences in the time domain on a non-uniform grid along z, one terminal at a time.",
   "capabilities": { … },
-  "settings": [ … ]
+  "settings": [ … ],
+  "diagnostics": [
+    { "id": "energy", "name": "Energy", "per_terminal": true, "cost": "small",
+      "description": "The electromagnetic energy in the domain over time, …" }
+  ]
 }
 ```
 
 `GET /api/solvers` on the job service lists them. Setups name their solver
-by `id`.
+by `id`, and ask for its `diagnostics` by theirs (see
+[Setups](../project/setups.md#diagnostics)): `per_terminal` says whether one
+comes per run or one per job, `cost` how large it is.
 
 ## Capabilities
 
@@ -59,7 +65,7 @@ and a list of issues, each naming its target and field:
 | Code | Meaning |
 |---|---|
 | `unsupported` | The project uses something the solver lacks |
-| `invalid_setting` | A setting the solver does not take, or a choice where it wants a number (or the other way round), or an option it does not have |
+| `invalid_setting` | A setting the solver does not take, or a choice where it wants a number (or the other way round), or an option it does not have; a diagnostic it does not offer |
 | `out_of_range` | A value outside the setting's limits, or not whole for an integer |
 | `unevaluable` | A setting without a constant value |
 
