@@ -7,23 +7,25 @@
 │ Odezva   [Slab ×] [Filter ×] [+]           ● connected  Solvers  ⚙   │
 ├──────────────┬───────────────────────────────────────────────────────┤
 │ Project      │ Slab   ↶ ↷   Edits not in the model  [Update model]    │
-│ Parameters   ├───────────────────────────────────────────────────────┤
-│ Materials    │  geometry view: the z axis with objects, padding,      │
-│ Domain       │  boundaries, ports, plane waves and probes             │
-│ Objects      ├───────────────────────────────────────────────────────┤
-│ Signals      │  editor of the selected section: a list of entities    │
-│ Excitations  │  and a form for the selected one                       │
-│ Outputs      │                                                        │
+│ Materials    ├───────────────────────────────────────────────────────┤
+│ Domain       │  geometry view: the z axis with objects, padding,      │
+│ Geometry     │  boundaries, ports, plane waves and probes             │
+│ Signals      ├───────────────────────────────────────────────────────┤
+│ Excitations  │  editor of the selected section: a list of entities    │
+│ Outputs      │  and a form for the selected one                       │
 │ Setups       │                                                        │
 │ Jobs         │                                                        │
 │ Results      │                                                        │
 ├──────────────┴───────────────────────────────────────────────────────┤
-│ Issues (3) · Jobs                                                     │
+│ Issues (3) · Jobs · Parameters                                        │
 └──────────────────────────────────────────────────────────────────────┘
 ```
 
-- **Projects** open as tabs. The start page lists open and saved projects
-  and creates new ones.
+- **Projects** open as tabs, on their geometry. The start page lists open
+  and saved projects and creates new ones.
+- **Parameters** are a tab of the bottom panel, next to Issues and Jobs, so
+  they can be edited from any section, with the field that uses them in
+  view.
 - **Expression fields** show the expression you typed and, beside it, its
   value in project units, or why it has none.
 - **Update model** evaluates the project and refreshes the Issues panel. An

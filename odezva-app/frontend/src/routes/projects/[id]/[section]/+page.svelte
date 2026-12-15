@@ -2,7 +2,6 @@
     import { page } from '$app/state';
     import { projectStore } from '$lib/state/project.svelte';
     import ProjectSettings from '$lib/components/ProjectSettings.svelte';
-    import ParametersEditor from '$lib/components/ParametersEditor.svelte';
     import MaterialsEditor from '$lib/components/MaterialsEditor.svelte';
     import DomainEditor from '$lib/components/DomainEditor.svelte';
     import GeometryEditor from '$lib/components/GeometryEditor.svelte';
@@ -20,8 +19,6 @@
 
 {#if data.section.id === 'project'}
     <ProjectSettings {store} />
-{:else if data.section.id === 'parameters'}
-    <ParametersEditor {store} />
 {:else if data.section.id === 'materials'}
     <MaterialsEditor {store} />
 {:else if data.section.id === 'domain'}

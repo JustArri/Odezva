@@ -4,6 +4,7 @@
     import plus from '@iconify-icons/lucide/plus';
     import trash from '@iconify-icons/lucide/trash-2';
     import search from '@iconify-icons/lucide/search';
+    import help from '@iconify-icons/lucide/circle-help';
     import { errorMessage } from '$lib/api/fetch';
     import { ask } from '$lib/state/dialog.svelte';
     import type { ProjectStore } from '$lib/state/project.svelte';
@@ -76,9 +77,8 @@
     ) => edits.parameters.update(store, id, fields);
 </script>
 
-<div class="flex max-w-5xl flex-col gap-4 p-6">
+<div class="flex max-w-5xl flex-col gap-2">
     <div class="flex items-center gap-3">
-        <h2 class="text-base font-semibold">Parameters</h2>
         <span class="label">
             {parameters.length}
             {parameters.length === 1 ? 'parameter' : 'parameters'}
@@ -86,7 +86,12 @@
                 · <span class="text-danger">{errors} with errors</span>
             {/if}
         </span>
-        <label class="control-box ml-auto flex h-8 w-64 items-center gap-1.5 px-2">
+        <span
+            class="text-faint hover:text-fg flex items-center"
+            title="Plain numbers without units: a field that uses one reads it in that field's unit. Renaming a parameter rewrites the expressions that use it.">
+            <Icon icon={help} class="size-3.5" />
+        </span>
+        <label class="control-box ml-auto flex h-7 w-56 shrink-0 items-center gap-1.5 px-2">
             <Icon icon={search} class="text-faint size-3.5" />
             <input
                 class="min-w-0 flex-1 bg-transparent py-1 outline-none"
@@ -98,11 +103,6 @@
                 }} />
         </label>
     </div>
-
-    <p class="text-muted max-w-3xl">
-        Plain numbers without units: a field that uses one reads it in that field's unit. Renaming a
-        parameter rewrites the expressions that use it.
-    </p>
 
     <table class="w-full table-fixed border-collapse">
         <colgroup>
@@ -155,7 +155,7 @@
                 </tr>
             {:else}
                 <tr>
-                    <td colspan="4" class="px-2 py-4 text-muted">
+                    <td colspan="4" class="px-2 py-2 text-muted">
                         {parameters.length
                             ? 'No parameter matches the filter.'
                             : 'No parameters yet.'}
@@ -165,7 +165,7 @@
         </tbody>
         <tfoot>
             <tr class="align-top">
-                <td class="px-1 pt-3">
+                <td class="px-1 pt-2">
                     <input
                         bind:this={nameInput}
                         form="new-parameter"
@@ -176,7 +176,7 @@
                         autocomplete="off"
                         bind:value={name} />
                 </td>
-                <td class="px-1 pt-3">
+                <td class="px-1 pt-2">
                     <input
                         form="new-parameter"
                         class="control w-full font-mono text-[13px]"
@@ -186,7 +186,7 @@
                         autocomplete="off"
                         bind:value={expression} />
                 </td>
-                <td class="px-1 pt-3">
+                <td class="px-1 pt-2">
                     <input
                         form="new-parameter"
                         class="control w-full"
@@ -194,7 +194,7 @@
                         aria-label="New parameter description"
                         bind:value={description} />
                 </td>
-                <td class="px-1 pt-3 text-right">
+                <td class="px-1 pt-2 text-right">
                     <button
                         type="submit"
                         form="new-parameter"

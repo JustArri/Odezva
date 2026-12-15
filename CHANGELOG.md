@@ -50,6 +50,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
  - Project model
 
 ### Changed
+ - Parameters are a tab of the bottom panel, editable from any section; projects open on Geometry
  - The geometry view is free, with Reset view instead of the range menu, and pans by dragging
  - Projects open with their model built
  - Every API error is JSON with a machine-readable code; refused runs are not_runnable with their issues

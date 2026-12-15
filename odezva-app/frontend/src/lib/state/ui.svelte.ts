@@ -4,7 +4,7 @@
  * geometry strip is shown, the z range it shows per project, and how fast
  * field series play.
  */
-type BottomTab = 'issues' | 'jobs';
+type BottomTab = 'issues' | 'jobs' | 'parameters';
 
 interface Layout {
     bottomTab: BottomTab;

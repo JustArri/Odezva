@@ -1,6 +1,5 @@
 import type { IconifyIcon } from '@iconify/svelte';
 import settings from '@iconify-icons/lucide/settings';
-import variable from '@iconify-icons/lucide/variable';
 import palette from '@iconify-icons/lucide/palette';
 import ruler from '@iconify-icons/lucide/ruler-dimension-line';
 import boxes from '@iconify-icons/lucide/boxes';
@@ -12,12 +11,12 @@ import play from '@iconify-icons/lucide/play';
 import chart from '@iconify-icons/lucide/chart-line';
 
 /**
- * The editors of a project, in navigation order. `geometry` marks those
+ * The editors of a project, in navigation order; parameters are a tab of
+ * the bottom panel, to be at hand in every section. `geometry` marks those
  * where the geometry strip helps: what they edit is drawn there.
  */
 export const sections = [
     { id: 'project', label: 'Project', icon: settings },
-    { id: 'parameters', geometry: true, label: 'Parameters', icon: variable },
     { id: 'materials', geometry: true, label: 'Materials', icon: palette },
     { id: 'domain', geometry: true, label: 'Domain', icon: ruler },
     { id: 'geometry', geometry: true, label: 'Geometry', icon: boxes },

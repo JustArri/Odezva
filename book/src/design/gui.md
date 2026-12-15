@@ -52,7 +52,7 @@ can wrap the same build later if a desktop app is wanted.
 ┌──────────────────────────────────────────────────────────────────────┐
 │ Odezva   [Slab ×] [Filter ×] [+]            dirty ● [Update model]   │  project tabs
 ├──────────────┬───────────────────────────────────────────────────────┤
-│ Parameters   │  geometry view: z strip with objects (material         │
+│ Project      │  geometry view: z strip with objects (material         │
 │ Materials    │  colors), padding, boundaries, ports, plane waves,    │
 │ Domain       │  probes                                                │
 │ Geometry     ├───────────────────────────────────────────────────────┤
@@ -63,7 +63,7 @@ can wrap the same build later if a desktop app is wanted.
 │ Jobs         │                                                        │
 │ Results      │                                                        │
 ├──────────────┴───────────────────────────────────────────────────────┤
-│ Issues (3)   │  Jobs: td #4 running 42 % · td #3 finished             │  bottom panel
+│ Issues (3) · Jobs · Parameters  │  td #4 running 42 % · td #3 finished │  bottom panel
 └──────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -201,7 +201,10 @@ other addresses). `bun run check` and
 - **The project store reaches nested inputs by context**
   (`state/context.ts`), so any field can suggest the project's parameters.
 - **Parameters editor:** a table edited in place (name, expression,
-  description), a filter, an add row and delete with confirmation.
+  description), a filter, an add row and delete with confirmation. It is
+  a tab of the bottom panel, not a section, so parameters can be edited
+  from any section; its badge counts parameters with errors.
+- **A project opens on Geometry**, so what it is about shows at once.
 - A rejected value stays in its field with the server's message; after
   Enter the focus returns, so Escape reverts it.
 
