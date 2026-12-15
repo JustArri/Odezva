@@ -43,8 +43,10 @@ for name, material, start, end in [
     post(f"{p}/geometry", {"name": name, "material": material,
                           "shape": {"type": "box", "min": {"z": start}, "max": {"z": end}}})
 
-post(f"{p}/excitations", {"name": "port 1", "kind": {"type": "port", "face": "z_min"}})
-post(f"{p}/excitations", {"name": "port 2", "kind": {"type": "port", "face": "z_max"}})
+mode = {"type": "tem", "polarization": {"angle": "0"}}
+for name, face in [("port 1", "z_min"), ("port 2", "z_max")]:
+    post(f"{p}/excitations", {"name": name, "signal": None,
+                              "kind": {"type": "port", "face": face, "modes": [mode]}})
 s_output = post(f"{p}/outputs", {"name": "S", "kind": {"type": "s_parameters"}})["id"]
 setup = post(f"{p}/setups", {"name": "td", "setup": {
     "solver": "fdtd_1d",

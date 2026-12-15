@@ -60,6 +60,18 @@ pub(super) struct Point {
 }
 
 impl Point {
+    /// The conductivity now: S/m at a node, Ω/m at a cell.
+    pub fn conductivity(&self) -> f64 {
+        self.conductivity
+    }
+
+    /// The polarization of its dispersion terms, C/m² at a node (P), T at a
+    /// cell (μ₀M), at the field's time.
+    pub fn polarization(&self) -> f64 {
+        self.debye.iter().map(|term| term.p).sum::<f64>()
+            + self.oscillators.iter().map(|term| term.p).sum::<f64>()
+    }
+
     fn new(
         index: usize,
         sides: Vec<(usize, f64)>,

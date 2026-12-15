@@ -58,5 +58,7 @@ export function outputParameters(
             );
             return [{ label: 'Ports', value: names ? names.join(', ') : 'all ports' }];
         }
+        case 'energy_balance':
+            return [];
     }
 }

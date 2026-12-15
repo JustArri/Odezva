@@ -37,12 +37,14 @@
     const types: Record<OutputType, string> = {
         field_probe: 'Field probe',
         field_monitor: 'Field monitor',
-        s_parameters: 'S-parameters'
+        s_parameters: 'S-parameters',
+        energy_balance: 'Energy balance'
     };
     const shortNames: Record<OutputType, string> = {
         field_probe: 'Probe',
         field_monitor: 'Monitor',
-        s_parameters: 'S-params'
+        s_parameters: 'S-params',
+        energy_balance: 'Balance'
     };
     const components: Component[] = ['x', 'y', 'z'];
 
@@ -62,6 +64,7 @@
                 return { type, field: 'e', at: { type: 'frequency', frequency: center } };
             }
             case 's_parameters':
+            case 'energy_balance':
                 return { type };
         }
     }
@@ -99,6 +102,8 @@
                 const count = kind.ports?.length ?? ports.length;
                 return `S-parameters · ${kind.ports ? count : 'all'} ${count === 1 ? 'port' : 'ports'}`;
             }
+            case 'energy_balance':
+                return 'Where each run’s power goes';
         }
     }
 
@@ -113,9 +118,12 @@
 
     const add = (type: OutputType) =>
         run(async () => {
-            const base = { field_probe: 'probe', field_monitor: 'monitor', s_parameters: 'S' }[
-                type
-            ];
+            const base = {
+                field_probe: 'probe',
+                field_monitor: 'monitor',
+                s_parameters: 'S',
+                energy_balance: 'balance'
+            }[type];
             const created = await edits.outputs.create(store, {
                 name: freshName(base, outputs),
                 kind: defaults(type)
@@ -167,7 +175,9 @@
                 <button
                     type="button"
                     class="btn btn-secondary btn-sm flex-1 px-1"
-                    title="Add a {label.toLowerCase()}"
+                    title="Add {label === 'S-parameters'
+                        ? label
+                        : `${/^[aeiou]/i.test(label) ? 'an' : 'a'} ${label.toLowerCase()}`}"
                     onclick={() => add(type as OutputType)}>
                     + {shortNames[type as OutputType]}
                 </button>
@@ -379,6 +389,13 @@
                             Equal ends record the one point nearest them.
                         </p>
                     {/if}
+                {:else if kind.type === 'energy_balance'}
+                    <p class="text-muted">
+                        Where each run’s power goes over the frequencies of interest: to each port,
+                        out through each open face without a port, and into each lossy material.
+                        What none of them accounts for is the residual, small in a converged run.
+                        Time-domain solvers add the energies of the whole run.
+                    </p>
                 {:else}
                     {@const chosen = kind.ports ?? null}
                     <p class="text-muted">

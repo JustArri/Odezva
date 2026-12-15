@@ -1,8 +1,10 @@
 //! A solver without physics, for testing everything around solvers.
 //!
-//! It produces results of the right shapes and units: a Gaussian pulse at
-//! every probe, zero fields in monitors and zero S-parameters. It reports
-//! progress and can be slowed down to test cancellation.
+//! Its field is the excitation's signal travelling along +z at c from the
+//! domain's start, unchanged by materials and boundaries; ports receive
+//! nothing. It records through [`crate::recording`] like real solvers, so
+//! results have the right shapes and units. It reports progress and can be
+//! slowed down to test cancellation.
 
 use crate::{
     data::{
@@ -12,33 +14,32 @@ use crate::{
         domain::{Boundary, Dimension},
         excitation::ExcitationKind,
         field::Quantity,
-        geometry::{Axis, Point, Region},
-        model::ModelOutput,
-        output::{OutputKind, ProbeField, Sampling},
-        setting::{SettingSpec, Settings},
+        geometry::Axis,
+        setting::SettingSpec,
     },
-    expressions::engine::ExpressionValue,
     jobs::{
         Phase, Progress,
-        results::{
-            Array, ArrayData, Complex, DiagnosticResult, FieldSeries, FieldSnapshot, Grid,
-            OutputData, OutputResult, Results, SMatrix, Spectrum, TimeSignal,
-        },
+        results::{Array, Complex, DiagnosticResult, Grid, Results},
         solver::{RunContext, Solver, SolverError, SolverInput},
     },
+    recording::{
+        Exit, ExitKind, Fields, Frame, Incident, Loss, Lossy, Mesh, Placement, Plan, Times,
+        spectral::linspace,
+    },
+    waveform::Waveform,
 };
-use std::time::Duration;
+use std::{cell::RefCell, collections::HashMap, f64::consts::PI, time::Duration};
 
 /// Points along the domain in field monitors.
 const POINTS: usize = 51;
 /// The wave impedance of vacuum, Ω.
 const VACUUM_IMPEDANCE: f64 = 376.730_313_668;
-/// Samples in probe time signals.
+/// The speed of light, m/s.
+const C_0: f64 = 299_792_458.0;
+/// A time-domain run takes at least this many steps.
 const SAMPLES: usize = 200;
-/// At most this many monitor snapshots.
-const MAX_TIMES: usize = 1000;
-/// Snapshot steps of a time monitor without an end.
-const OPEN_STEPS: usize = 10;
+/// And at most this many.
+const MAX_STEPS: usize = 100_000;
 
 /// Whether the test solver acts as a time-domain solver (probes give time
 /// signals) or a frequency-domain one (probes give spectra).
@@ -85,6 +86,7 @@ impl TestKind {
                     FieldMonitorFrequency,
                     FieldMonitorTimes,
                     SParameters,
+                    EnergyBalance,
                 ],
             },
             // At fixed frequencies nothing may change in time, and signals
@@ -104,7 +106,12 @@ impl TestKind {
                     ToneBurst,
                     Sine,
                 ],
-                outputs: vec![FieldProbe, FieldMonitorFrequency, SParameters],
+                outputs: vec![
+                    FieldProbe,
+                    FieldMonitorFrequency,
+                    SParameters,
+                    EnergyBalance,
+                ],
             },
         }
     }
@@ -202,8 +209,11 @@ impl Solver for TestSolver {
         input: &SolverInput,
         context: &mut RunContext,
     ) -> Result<Results<Array>, SolverError> {
+        let failed = SolverError::Failed;
         let model = input.model;
-        let value = |value: &ExpressionValue| value.constant().unwrap_or_default();
+        let value = |value: &crate::expressions::engine::ExpressionValue| {
+            value.constant().unwrap_or_default()
+        };
         let band = (
             value(&model.frequencies_of_interest.start),
             value(&model.frequencies_of_interest.end),
@@ -216,18 +226,89 @@ impl Solver for TestSolver {
         let excitations = input.setup.setup.excitations().unwrap_or_default();
 
         context.report(Progress::new(Phase::Meshing));
+        let mut mesh = TestMesh::new(input, extent);
+        let frequencies = linspace(
+            band.0,
+            band.1,
+            input.settings.integer(self.kind.points_key()) as usize,
+        );
+        let plan = Plan::new(input, &mut mesh, frequencies).map_err(failed)?;
+        let incident = Incident {
+            amplitude: 1.0,
+            eta: VACUUM_IMPEDANCE,
+        };
         let mut results = Results::default();
+        let mut columns = HashMap::new();
         for terminal in model.terminals(excitations) {
-            for step in 0..self.steps {
+            let excitation = model
+                .excitations
+                .iter()
+                .find(|excitation| excitation.id == terminal.excitation)
+                .ok_or_else(|| failed("the excitation is not in the model".into()))?;
+            let waveform =
+                Waveform::of_model(input.project, model, excitation.signal).map_err(failed)?;
+            let mut progress = |done: usize| -> Result<(), SolverError> {
                 context.check()?;
                 context.report(Progress {
                     phase: Phase::Solving,
-                    fraction: Some(step as f64 / self.steps as f64),
+                    fraction: Some(done as f64 / self.steps as f64),
                     terminal: Some(terminal),
-                    message: format!("step {step} of {}", self.steps),
+                    message: format!("step {done} of {}", self.steps),
                 });
                 std::thread::sleep(self.step_delay);
-            }
+                Ok(())
+            };
+            let run = match self.kind {
+                TestKind::TimeDomain => {
+                    let dt = 1.0 / (20.0 * band.1.max(1.0));
+                    let end = (waveform.end() + (extent.1 - extent.0) / C_0)
+                        .max(plan_end(input))
+                        .max(SAMPLES as f64 * dt);
+                    let count = ((end / dt).ceil() as usize).min(MAX_STEPS);
+                    let mut run = plan.time_run(terminal, incident, dt);
+                    let mut view = TimeView {
+                        mesh: &mesh,
+                        waveform: RefCell::new(waveform),
+                        start: extent.0,
+                        times: Times { e: 0.0, h: 0.0 },
+                    };
+                    let mut done = 0;
+                    for n in 0..=count {
+                        while done < self.steps && n >= done * count / self.steps {
+                            progress(done)?;
+                            done += 1;
+                        }
+                        let time = n as f64 * dt;
+                        view.times = Times {
+                            e: time,
+                            h: time - dt / 2.0,
+                        };
+                        let signal = view.signal(time);
+                        run.step(&view, view.times, signal);
+                    }
+                    run.finish(0.0)
+                }
+                TestKind::FrequencyDomain => {
+                    let mut run = plan.frequency_run(terminal, incident);
+                    let solve = plan.solve_frequencies();
+                    let mut done = 0;
+                    for (index, &frequency) in solve.iter().enumerate() {
+                        while done < self.steps && index >= done * solve.len() / self.steps {
+                            progress(done)?;
+                            done += 1;
+                        }
+                        run.at(
+                            frequency,
+                            &PhasorView {
+                                mesh: &mesh,
+                                start: extent.0,
+                                k: 2.0 * PI * frequency / C_0,
+                            },
+                        );
+                    }
+                    run.finish()
+                }
+            };
             if input.wants("steps") {
                 let count = self.steps as f64;
                 let steps: Vec<f64> = (0..self.steps).map(|step| step as f64).collect();
@@ -240,195 +321,158 @@ impl Solver for TestSolver {
                         .array("fraction", Array::real("", fractions), &["step"]),
                 );
             }
-            for output in &model.outputs {
-                if let Some(data) = self.excitation_data(output, input.settings, band, extent) {
-                    results.outputs.push(OutputResult {
-                        output: output.id,
-                        name: output.name.clone(),
-                        terminal: Some(terminal),
-                        data,
-                    });
-                }
+            results.outputs.extend(run.outputs);
+            results.diagnostics.extend(run.diagnostics);
+            if let Some((terminal, column)) = run.column {
+                columns.insert(terminal, column);
             }
         }
 
         context.report(Progress::new(Phase::PostProcessing));
-        for output in &model.outputs {
-            let OutputKind::SParameters { ports } = &output.kind else {
-                continue;
-            };
-            let terminals = model.terminals(ports.as_deref().unwrap_or_default());
-            let reference_impedances = terminals
-                .iter()
-                .map(|terminal| {
-                    model
-                        .excitations
-                        .iter()
-                        .find(|excitation| excitation.id == terminal.excitation)
-                        .and_then(|excitation| match &excitation.kind {
-                            ExcitationKind::Port {
-                                reference_impedance,
-                                ..
-                            } => reference_impedance
-                                .as_ref()
-                                .and_then(|value| value.constant()),
-                            ExcitationKind::PlaneWave { .. } => None,
-                        })
-                        // No media here: a port's own impedance is vacuum's.
-                        .unwrap_or(VACUUM_IMPEDANCE)
-                })
-                .collect();
-            let frequencies = self.frequencies(input.settings, band);
-            let n = terminals.len();
-            let count = frequencies.len() * n * n;
-            results.outputs.push(OutputResult {
-                output: output.id,
-                name: output.name.clone(),
-                terminal: None,
-                data: OutputData::SMatrix(SMatrix {
-                    values: Array::new(
-                        vec![frequencies.len(), n, n],
-                        "",
-                        ArrayData::Complex(vec![Complex::ZERO; count]),
-                    ),
-                    frequencies: Array::real("Hz", frequencies),
-                    terminals,
-                    reference_impedances,
-                }),
-            });
-        }
+        results
+            .outputs
+            .extend(plan.finish(&columns).map_err(failed)?);
         Ok(results)
     }
 }
 
-impl TestSolver {
-    fn frequencies(&self, settings: &Settings, (start, end): (f64, f64)) -> Vec<f64> {
-        linspace(
-            start,
-            end,
-            settings.integer(self.kind.points_key()) as usize,
-        )
-    }
+/// The latest end of a time monitor, s.
+fn plan_end(input: &SolverInput) -> f64 {
+    input
+        .model
+        .outputs
+        .iter()
+        .filter_map(|output| match &output.kind {
+            crate::data::output::OutputKind::FieldMonitor {
+                at: crate::data::output::Sampling::Times { end: Some(end), .. },
+                ..
+            } => end.constant(),
+            _ => None,
+        })
+        .fold(0.0, f64::max)
+}
 
-    /// One output's data for one excitation; `None` for S-parameters, which
-    /// belong to the whole run.
-    fn excitation_data(
-        &self,
-        output: &ModelOutput,
-        settings: &Settings,
-        band: (f64, f64),
-        (z_min, z_max): (f64, f64),
-    ) -> Option<OutputData<Array>> {
-        // POINTS along the monitor's region, or the whole domain.
-        let grid = |region: &Option<Region<ExpressionValue>>| {
-            let z = |point: &Point<ExpressionValue>| point.z.as_ref()?.constant();
-            let (start, end) = region
-                .as_ref()
-                .and_then(|region| Some((z(&region.min)?, z(&region.max)?)))
-                .unwrap_or((z_min, z_max));
-            Grid::z(Array::real("m", linspace(start, end, POINTS)))
-        };
-        Some(match &output.kind {
-            OutputKind::FieldProbe { field, .. } => {
-                let unit = field_unit(*field);
-                match self.kind {
-                    TestKind::TimeDomain => {
-                        // A Gaussian pulse covering the band.
-                        let step = 1.0 / (20.0 * band.1.max(1.0));
-                        let width = 1.0 / (std::f64::consts::PI * band.1.max(1.0));
-                        let center = 4.0 * width;
-                        let values = (0..SAMPLES)
-                            .map(|n| (-((n as f64 * step - center) / width).powi(2)).exp())
-                            .collect();
-                        let frequencies = self.frequencies(settings, band);
-                        let spectrum = vec![Complex::new(1.0, 0.0); frequencies.len()];
-                        OutputData::TimeSignal(TimeSignal {
-                            start: 0.0,
-                            step,
-                            values: Array::real(unit, values),
-                            spectrum: Some(Spectrum {
-                                frequencies: Array::real("Hz", frequencies),
-                                values: Array::complex(unit, spectrum),
-                            }),
-                        })
-                    }
-                    TestKind::FrequencyDomain => {
-                        let frequencies = self.frequencies(settings, band);
-                        let values = vec![Complex::new(1.0, 0.0); frequencies.len()];
-                        OutputData::Spectrum(Spectrum {
-                            frequencies: Array::real("Hz", frequencies),
-                            values: Array::complex(unit, values),
-                        })
-                    }
+/// Points along z: each tap's positions, and the ports.
+struct TestMesh {
+    extent: (f64, f64),
+    taps: Vec<Vec<f64>>,
+    exits: Vec<Exit>,
+}
+
+impl TestMesh {
+    fn new(input: &SolverInput, extent: (f64, f64)) -> Self {
+        let mut exits = Vec::new();
+        for excitation in &input.model.excitations {
+            if let ExcitationKind::Port {
+                reference_impedance,
+                ..
+            } = &excitation.kind
+            {
+                for mode in 0..excitation.kind.terminal_count() {
+                    exits.push(Exit {
+                        kind: ExitKind::Port {
+                            terminal: crate::data::excitation::Terminal::new(excitation.id, mode),
+                            // No media here: a port's own impedance is
+                            // vacuum's.
+                            reference_impedance: reference_impedance
+                                .as_ref()
+                                .and_then(|value| value.constant())
+                                .unwrap_or(VACUUM_IMPEDANCE),
+                        },
+                        eta: VACUUM_IMPEDANCE,
+                    });
                 }
             }
-            OutputKind::FieldMonitor {
-                field,
-                at: Sampling::Frequency { frequency },
-                region,
-            } => {
-                let unit = field.unit();
-                OutputData::FieldSnapshot(FieldSnapshot {
-                    frequency: frequency.constant().unwrap_or_default(),
-                    grid: grid(region),
-                    x: Array::complex(unit, vec![Complex::ZERO; POINTS]),
-                    y: Array::complex(unit, vec![Complex::ZERO; POINTS]),
-                    z: Array::complex(unit, vec![Complex::ZERO; POINTS]),
-                })
-            }
-            OutputKind::FieldMonitor {
-                field,
-                at: Sampling::Times { start, end, step },
-                region,
-            } => {
-                let (start, step) = (
-                    start.constant().unwrap_or_default(),
-                    step.constant().unwrap_or(1.0),
-                );
-                // Without an end, as if the run stopped after ten steps.
-                let end = end
+        }
+        Self {
+            extent,
+            taps: Vec::new(),
+            exits,
+        }
+    }
+}
+
+impl Mesh for TestMesh {
+    /// POINTS along a region or the whole domain.
+    fn tap(&mut self, placement: &Placement) -> Result<Grid<Array>, String> {
+        let positions = match placement {
+            Placement::Point(point) => vec![point.z.unwrap_or_default()],
+            Placement::Region(region) => {
+                let (start, end) = region
                     .as_ref()
-                    .map_or(start + OPEN_STEPS as f64 * step, |end| {
-                        end.constant().unwrap_or_default()
-                    });
-                let times: Vec<f64> = (0..MAX_TIMES)
-                    .map(|n| start + n as f64 * step)
-                    .take_while(|&time| time <= end * (1.0 + 1e-12))
-                    .collect();
-                let zeros = || {
-                    Array::new(
-                        vec![times.len(), POINTS],
-                        field.unit(),
-                        ArrayData::Real(vec![0.0; times.len() * POINTS]),
-                    )
-                };
-                OutputData::FieldSeries(FieldSeries {
-                    x: zeros(),
-                    y: zeros(),
-                    z: zeros(),
-                    grid: grid(region),
-                    times: Array::real("s", times),
-                })
+                    .and_then(|region| Some((region.min.z?, region.max.z?)))
+                    .unwrap_or(self.extent);
+                linspace(start, end, POINTS)
             }
-            OutputKind::SParameters { .. } => return None,
-        })
+        };
+        self.taps.push(positions.clone());
+        Ok(Grid::z(Array::real("m", positions)))
+    }
+
+    fn exits(&self) -> Vec<Exit> {
+        self.exits.clone()
+    }
+
+    fn lossy(&mut self) -> Vec<Lossy> {
+        Vec::new()
     }
 }
 
-fn field_unit(field: ProbeField) -> &'static str {
-    match field {
-        ProbeField::E => "V/m",
-        ProbeField::H => "A/m",
+/// The travelling signal at one step.
+struct TimeView<'a> {
+    mesh: &'a TestMesh,
+    waveform: RefCell<Waveform>,
+    start: f64,
+    times: Times,
+}
+
+impl TimeView<'_> {
+    fn signal(&self, time: f64) -> f64 {
+        self.waveform.borrow_mut().value(time).unwrap_or_default()
     }
 }
 
-/// `count` evenly spaced values from `start` to `end`, both included.
-fn linspace(start: f64, end: f64, count: usize) -> Vec<f64> {
-    match count {
-        0 => Vec::new(),
-        1 => vec![start],
-        _ => (0..count)
-            .map(|n| start + (end - start) * n as f64 / (count - 1) as f64)
-            .collect(),
+impl Fields<f64> for TimeView<'_> {
+    fn sample(&self, tap: usize, frame: &mut Frame<f64>) {
+        for (index, &z) in self.mesh.taps[tap].iter().enumerate() {
+            let delay = (z - self.start) / C_0;
+            let e = self.signal(self.times.e - delay);
+            let h = self.signal(self.times.h - delay) / VACUUM_IMPEDANCE;
+            frame.e[index] = [e, 0.0, 0.0];
+            frame.h[index] = [0.0, h, 0.0];
+            frame.sigma[index] = 0.0;
+        }
     }
+
+    fn waves(&self, outgoing: &mut [f64]) {
+        outgoing.fill(0.0);
+    }
+
+    fn losses(&self, _: &mut [Loss<f64>]) {}
+}
+
+/// The travelling wave's phasors at one frequency.
+struct PhasorView<'a> {
+    mesh: &'a TestMesh,
+    start: f64,
+    /// The wavenumber, rad/m.
+    k: f64,
+}
+
+impl Fields<Complex> for PhasorView<'_> {
+    fn sample(&self, tap: usize, frame: &mut Frame<Complex>) {
+        let zero = Complex::ZERO;
+        for (index, &z) in self.mesh.taps[tap].iter().enumerate() {
+            let e = Complex::cis(-self.k * (z - self.start));
+            frame.e[index] = [e, zero, zero];
+            frame.h[index] = [zero, e * (1.0 / VACUUM_IMPEDANCE), zero];
+            frame.sigma[index] = 0.0;
+        }
+    }
+
+    fn waves(&self, outgoing: &mut [Complex]) {
+        outgoing.fill(Complex::ZERO);
+    }
+
+    fn losses(&self, _: &mut [Loss<Complex>]) {}
 }

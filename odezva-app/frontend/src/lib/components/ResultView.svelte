@@ -101,6 +101,15 @@
                     { name: 'frequencies', ref: data.frequencies },
                     { name: 'values', ref: data.values }
                 ];
+            case 'energy_balance':
+                return [
+                    { name: 'frequencies', ref: data.frequencies },
+                    { name: 'incident', ref: data.incident },
+                    { name: 'ports', ref: data.ports },
+                    { name: 'faces', ref: data.faces },
+                    { name: 'materials', ref: data.materials },
+                    { name: 'residual', ref: data.residual }
+                ];
         }
     });
 
@@ -173,6 +182,14 @@
     // S-matrix entries shown, as [row, column]; by default port 1 excited.
     let entries = $state<string[] | null>(null);
     let sMode = $state<'db' | 'phase'>('db');
+
+    // Energy balances as shares of the incident power, or as powers.
+    let balanceMode = $state<'share' | 'power'>('share');
+
+    /** Row `index` of a `[rows, count]` array. */
+    function row(array: NpyArray, index: number, count: number): Float64Array {
+        return array.data.subarray(index * count, (index + 1) * count);
+    }
 </script>
 
 <div class="grid gap-5">
@@ -345,6 +362,100 @@
                     </span>
                 {/each}
             </p>
+        </div>
+    {:else if result.data.type === 'energy_balance'}
+        {@const data = result.data}
+        {@const count = arrays.frequencies.data.length}
+        {@const incident = arrays.incident.data}
+        {@const unit = data.incident.unit}
+        {@const shown = (values: Float64Array) =>
+            balanceMode === 'share'
+                ? values.map((value, k) => (100 * value) / incident[k])
+                : values}
+        <div class="grid gap-2">
+            <div class="flex flex-wrap items-center gap-3 text-xs">
+                <h4 class="eyebrow">Energy balance</h4>
+                <div class="ml-auto flex gap-1" role="group" aria-label="Energy balance view">
+                    {#each [['share', 'Share'], ['power', 'Power']] as [id, label] (id)}
+                        <button
+                            type="button"
+                            class={[
+                                'rounded-md px-2 py-0.5',
+                                balanceMode === id
+                                    ? 'bg-accent-soft text-accent'
+                                    : 'text-muted hover:bg-hover'
+                            ]}
+                            aria-pressed={balanceMode === id}
+                            onclick={() => (balanceMode = id as typeof balanceMode)}>
+                            {label}
+                        </button>
+                    {/each}
+                </div>
+            </div>
+            <Plot
+                x={scaled(arrays.frequencies, units.frequency.scale)}
+                series={[
+                    ...(balanceMode === 'power'
+                        ? [
+                              {
+                                  label: 'incident',
+                                  values: incident,
+                                  color: 'rgb(127 127 127)',
+                                  dash: true
+                              }
+                          ]
+                        : []),
+                    ...data.port_terminals.map((port, i) => ({
+                        label: `to ${terminalLabel(details, port)}`,
+                        values: shown(row(arrays!.ports, i, count))
+                    })),
+                    ...data.face_names.map((face, i) => ({
+                        label: `out through ${face.replace('_', '-')}`,
+                        values: shown(row(arrays!.faces, i, count))
+                    })),
+                    ...data.material_ids.map((material, i) => ({
+                        label: `absorbed in ${material.name}`,
+                        values: shown(row(arrays!.materials, i, count))
+                    })),
+                    { label: 'residual', values: shown(arrays.residual.data), dash: true }
+                ] satisfies PlotSeries[]}
+                xLabel="f ({units.frequency.name})"
+                yLabel={balanceMode === 'share' ? '% of incident' : unit}
+                bands={frequencyBand
+                    ? [{ ...frequencyBand, color: 'rgb(127 127 127 / 0.12)' }]
+                    : []} />
+            {#if data.totals}
+                {@const totals = data.totals}
+                {@const rows = [
+                    ['Injected', totals.injected],
+                    ['To ports', totals.ports],
+                    ['Radiated', totals.radiated],
+                    ['Absorbed', totals.absorbed],
+                    ['Left in the domain', totals.stored],
+                    ['Residual', totals.residual]
+                ] as const}
+                <div class="grid gap-1">
+                    <h4 class="eyebrow">Over the whole run</h4>
+                    <table class="w-fit text-xs tabular-nums">
+                        <tbody>
+                            {#each rows as [label, value] (label)}
+                                <tr>
+                                    <th class="text-muted pr-4 text-left font-normal">{label}</th>
+                                    <td class="pr-4 text-right">
+                                        {formatNumber(value)}
+                                        {totals.unit}
+                                    </td>
+                                    <td class="text-muted text-right">
+                                        {totals.injected
+                                            ? `${((100 * value) / totals.injected).toFixed(2)} %`
+                                            : ''}
+                                    </td>
+                                </tr>
+                            {/each}
+                        </tbody>
+                    </table>
+                </div>
+            {/if}
         </div>
     {/if}
 

@@ -10,7 +10,8 @@ Output { name, kind }
 kind
 ├── field_probe   { field, component, position }
 ├── field_monitor { field, at: frequency { frequency } | times { start, end?, step }, region? }
-└── s_parameters  { ports? }
+├── s_parameters  { ports? }
+└── energy_balance {}
 ```
 
 ## Field probe
@@ -98,3 +99,32 @@ The scattering matrix between [ports](excitations.md#port).
 - They are **power-wave** S-parameters, referred to each port's reference
   impedance, with the domain faces as reference planes. See
   [1D FDTD](../solvers/fdtd-1d.md#s-parameters) for how they are computed.
+
+## Energy balance
+
+Where each run's power goes, over the frequencies of interest: to each port
+mode, out through each open face without a port, and into each lossy
+material.
+
+```json
+{ "name": "balance", "kind": { "type": "energy_balance" } }
+```
+
+- It has no parameters and gives one result per run (terminal), like a
+  probe.
+- Per frequency, `incident = Σ ports + Σ faces + Σ materials + residual`.
+  The residual is what the other terms do not account for: within a
+  percent or two in a converged run; more means too coarse a mesh or too
+  short a run.
+- Powers are for the signal replaced by `cos(2πft)` (amplitude kept), as
+  spectra are: a port brings in ½ W/m², a plane wave of amplitude E₀
+  brings in E₀²/(2η).
+- A material absorbs through its conductivities (σ, σ_m) and its
+  dispersion (Debye, Lorentz, Drude). A node on an interface splits its
+  loss between the lossy materials beside it, by length.
+- A material that varies in time does work on the field. That work is
+  not a loss: it shows in the residual, and the absorbed power can be
+  negative.
+- Time-domain solvers add the energies of the whole run, which hold for
+  time-varying materials too: injected = ports + radiated + absorbed +
+  left in the domain + residual.

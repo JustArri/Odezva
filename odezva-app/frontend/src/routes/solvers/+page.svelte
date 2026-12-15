@@ -78,7 +78,8 @@
                     field_probe: 'Field probe',
                     field_monitor_frequency: 'Field monitor at a frequency',
                     field_monitor_times: 'Field monitor at times',
-                    s_parameters: 'S-parameters'
+                    s_parameters: 'S-parameters',
+                    energy_balance: 'Energy balance'
                 },
                 (c) => c.outputs
             )

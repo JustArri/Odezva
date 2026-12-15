@@ -113,6 +113,7 @@ pub enum OutputType {
     /// A field monitor at sampled times.
     FieldMonitorTimes,
     SParameters,
+    EnergyBalance,
 }
 
 impl<F> ExcitationKind<F> {
@@ -151,6 +152,7 @@ impl<F> OutputKind<F> {
                 ..
             } => OutputType::FieldMonitorTimes,
             OutputKind::SParameters { .. } => OutputType::SParameters,
+            OutputKind::EnergyBalance {} => OutputType::EnergyBalance,
         }
     }
 }

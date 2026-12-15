@@ -1243,6 +1243,8 @@ Running projects:
 11. (Done.) FDTD with varying materials: `$t` and `$z` through the
     `ExpressionRuntime`, and Debye, Lorentz and Drude dispersion.
 12. (Done.) S-parameters from port runs, and spectra of probe signals.
+13. (Done.) One shared recording layer for every solver's outputs, and an
+    energy balance output built on it (see [Recording outputs](recording.md)).
 
 Next: make the format ready for 2D and 3D while running 1D only (see
 "Dimensions: one format for 1D, 2D and 3D").

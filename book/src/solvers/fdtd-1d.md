@@ -125,6 +125,24 @@ C_i = \frac{\eta_i + R_i}{2\sqrt{\eta_i R_i}} \\]
 
 The result lists the reference impedances used.
 
+## Energy balance
+
+- **Ports** take ½|b|² with b their outgoing power wave, as for the
+  S-parameters. An **open face without a port** takes the same of the E
+  leaving it (less the incident wave where the run's wave enters).
+- **Materials** absorb ½ Re(E (σE + jωP)\*) at each node and ½ Re(H (σ_m H +
+  jωM)\*) at each cell, with P and μ₀M the polarizations of the dispersion
+  terms, times the node's or cell's length, inside the extent only (the PML
+  is not a material). Each is a Fourier transform of every lossy node and
+  cell over the frequency points, which costs about as much as a frequency
+  monitor over the lossy region at each frequency point.
+- The **totals** sum E·σE and E·dP/dt (and their magnetic twins) over the
+  steps; the energy left in the domain is the extent's when the run stops.
+
+Against the analytic slab, conductive, magnetic, Debye and magnetic Lorentz
+slabs match their reflection, transmission and absorption within 1 % at
+40 cells per wavelength, with a residual below 1 %.
+
 ## Stopping
 
 - `stop: duration` runs for `duration`.
@@ -186,4 +204,7 @@ The solver's tests compare it with analytic solutions:
 - power flow and port power match their definitions;
 - probe spectra in vacuum are e^{−jkz} over the whole band;
 - an empty line between ports and a slab between ports give the analytic
-  S-parameters within 1 % up to 8 GHz.
+  S-parameters within 1 % up to 8 GHz;
+- energy balances of lossy and dispersive slabs match their analytic
+  reflection, transmission and absorption within 1 %, port balances match
+  |S|², and a permittivity switch shows its work in the totals.

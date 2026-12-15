@@ -119,6 +119,9 @@ pub enum OutputKind<F> {
         #[serde(default)]
         ports: Option<Vec<ExcitationId>>,
     },
+    /// Where each run's power goes: to the ports, out through open faces
+    /// and into lossy materials.
+    EnergyBalance {},
 }
 
 pub static FREQUENCY: FieldSpec = FieldSpec::constant("frequency", Quantity::Frequency).positive();
@@ -172,7 +175,7 @@ impl<F> FieldSet<F> for OutputKind<F> {
                 }
                 fields
             }
-            OutputKind::SParameters { .. } => Vec::new(),
+            OutputKind::SParameters { .. } | OutputKind::EnergyBalance {} => Vec::new(),
         }
     }
 
@@ -193,6 +196,7 @@ impl<F> FieldSet<F> for OutputKind<F> {
                 region: region.map(|region| region.map(f)),
             },
             OutputKind::SParameters { ports } => OutputKind::SParameters { ports },
+            OutputKind::EnergyBalance {} => OutputKind::EnergyBalance {},
         }
     }
 }
@@ -210,7 +214,9 @@ impl<F> OutputKind<F> {
             } => region
                 .check_axes(dimension, "region")
                 .map_err(ProjectError::DimensionMismatch),
-            OutputKind::FieldMonitor { .. } | OutputKind::SParameters { .. } => Ok(()),
+            OutputKind::FieldMonitor { .. }
+            | OutputKind::SParameters { .. }
+            | OutputKind::EnergyBalance {} => Ok(()),
         }
     }
 

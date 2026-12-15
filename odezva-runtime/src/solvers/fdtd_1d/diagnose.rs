@@ -1,11 +1,11 @@
 //! What the solver can tell about its own runs: the mesh, the materials it
-//! sees, how the energy decayed, and the signals it computes on the way.
+//! sees and how the energy decayed. The port and excitation signals come
+//! from the recording.
 
 use super::{
     general::General,
     grid::{COURANT, Grid},
     medium::{EPS_0, MU_0},
-    spectral::Dft,
 };
 use crate::{
     data::{capability::DiagnosticSpec, excitation::Terminal},
@@ -16,8 +16,6 @@ pub(super) const MESH: &str = "mesh";
 pub(super) const MATERIALS: &str = "materials";
 pub(super) const MATERIALS_OVER_TIME: &str = "materials_over_time";
 pub(super) const ENERGY: &str = "energy";
-pub(super) const PORT_SIGNALS: &str = "port_signals";
-pub(super) const EXCITATION: &str = "excitation";
 
 pub(super) fn specs() -> Vec<DiagnosticSpec> {
     vec![
@@ -52,21 +50,6 @@ pub(super) fn specs() -> Vec<DiagnosticSpec> {
             "small",
             "The electromagnetic energy in the domain over time, its level below the peak, and \
              why the run stopped.",
-        ),
-        DiagnosticSpec::new(
-            PORT_SIGNALS,
-            "Port signals",
-            true,
-            "one value per step per port mode",
-            "The incident wave and each port mode's outgoing wave at every step, before any \
-             Fourier transform.",
-        ),
-        DiagnosticSpec::new(
-            EXCITATION,
-            "Excitation",
-            true,
-            "one value per step",
-            "The incident field as injected at every step, and its spectrum.",
         ),
     ]
 }
@@ -238,94 +221,4 @@ impl EnergySeries {
             .array("energy", Array::real("J/m²", self.energies), &["time"])
             .array("level", Array::real("dB", levels), &["time"])
     }
-}
-
-/// The incident and outgoing waves at the ports, one value per step.
-pub(super) struct PortSignals {
-    /// At the excited port, if the run excites one.
-    incident: Option<Vec<f64>>,
-    outgoing: Vec<(Terminal, Vec<f64>)>,
-}
-
-impl PortSignals {
-    pub fn new(ports: impl Iterator<Item = Terminal>, excited: bool) -> Self {
-        Self {
-            incident: excited.then(Vec::new),
-            outgoing: ports.map(|terminal| (terminal, Vec::new())).collect(),
-        }
-    }
-
-    /// `outgoing` per port, in the order they were given.
-    pub fn record(&mut self, incident: f64, outgoing: impl Iterator<Item = f64>) {
-        if let Some(values) = &mut self.incident {
-            values.push(incident);
-        }
-        for ((_, values), value) in self.outgoing.iter_mut().zip(outgoing) {
-            values.push(value);
-        }
-    }
-
-    pub fn finish(self, terminal: Terminal, dt: f64) -> DiagnosticResult<Array> {
-        let samples = self.outgoing.first().map_or(0, |(_, values)| values.len());
-        let mut result = DiagnosticResult::new(PORT_SIGNALS, "Port signals", Some(terminal)).array(
-            "time",
-            Array::real("s", times(samples, dt)),
-            &[],
-        );
-        if let Some(values) = self.incident {
-            result = result.array("incident", Array::real("V/m", values), &["time"]);
-        }
-        for (port, values) in self.outgoing {
-            result = result.array(
-                &format!("outgoing.{port}"),
-                Array::real("V/m", values),
-                &["time"],
-            );
-        }
-        result
-    }
-}
-
-/// The incident field as injected, one value per step.
-pub(super) struct Injected {
-    amplitude: f64,
-    values: Vec<f64>,
-}
-
-impl Injected {
-    pub fn new(amplitude: f64) -> Self {
-        Self {
-            amplitude,
-            values: Vec::new(),
-        }
-    }
-
-    pub fn record(&mut self, signal: f64) {
-        self.values.push(self.amplitude * signal);
-    }
-
-    pub fn finish(
-        self,
-        terminal: Terminal,
-        dt: f64,
-        spectrum: &Dft,
-        frequencies: &[f64],
-    ) -> DiagnosticResult<Array> {
-        let scale = self.amplitude * dt;
-        let spectrum = spectrum.sums().iter().map(|&sum| sum * scale).collect();
-        DiagnosticResult::new(EXCITATION, "Excitation", Some(terminal))
-            .number("amplitude", self.amplitude, "V/m")
-            .array("time", Array::real("s", times(self.values.len(), dt)), &[])
-            .array("incident", Array::real("V/m", self.values), &["time"])
-            .array("frequency", Array::real("Hz", frequencies.to_vec()), &[])
-            .array(
-                "spectrum",
-                Array::complex("V·s/m", spectrum),
-                &["frequency"],
-            )
-    }
-}
-
-fn times(count: usize, dt: f64) -> Vec<f64> {
-    (0..count).map(|n| n as f64 * dt).collect()
 }

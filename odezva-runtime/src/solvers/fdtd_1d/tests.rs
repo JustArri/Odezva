@@ -1505,3 +1505,255 @@ fn a_time_monitor_without_an_end_records_until_the_run_stops() {
     assert_eq!((open, open_x), (to_end, to_end_x));
     assert_eq!(short.len(), 4);
 }
+
+fn energy_balance(project: &mut Project) {
+    project
+        .create_output(OutputInput {
+            name: "balance".into(),
+            kind: OutputKind::EnergyBalance {},
+        })
+        .unwrap();
+}
+
+/// The run's energy balance, as fractions of the incident power: per
+/// frequency, the ports', faces' and materials' rows and the residual.
+struct Fractions {
+    frequencies: Vec<f64>,
+    ports: Vec<Vec<f64>>,
+    faces: Vec<(Face, Vec<f64>)>,
+    materials: Vec<(String, Vec<f64>)>,
+    residual: Vec<f64>,
+    totals: crate::jobs::results::EnergyTotals,
+}
+
+fn fractions(results: &Results<crate::jobs::results::Array>) -> Fractions {
+    let balance = results
+        .outputs
+        .iter()
+        .find_map(|result| match &result.data {
+            OutputData::EnergyBalance(balance) => Some(balance),
+            _ => None,
+        })
+        .expect("an energy balance");
+    let frequencies = real(&balance.frequencies.data).to_vec();
+    let incident = real(&balance.incident.data);
+    let count = frequencies.len();
+    let rows = |array: &crate::jobs::results::Array| -> Vec<Vec<f64>> {
+        real(&array.data)
+            .chunks(count.max(1))
+            .map(|row| row.iter().zip(incident).map(|(p, i)| p / i).collect())
+            .collect()
+    };
+    Fractions {
+        frequencies,
+        ports: rows(&balance.ports),
+        faces: balance
+            .face_names
+            .iter()
+            .copied()
+            .zip(rows(&balance.faces))
+            .collect(),
+        materials: balance
+            .material_ids
+            .iter()
+            .map(|material| material.name.clone())
+            .zip(rows(&balance.materials))
+            .collect(),
+        residual: rows(&balance.residual).remove(0),
+        totals: balance.totals.clone().expect("time-domain totals"),
+    }
+}
+
+#[test]
+fn energy_balances_account_for_lossy_and_dispersive_slabs() {
+    use crate::data::material::DispersionTerm;
+    let debye = DispersionTerm::Debye {
+        delta: "3".into(),
+        relaxation_time: "0.02".into(),
+    };
+    let lorentz = DispersionTerm::Lorentz {
+        delta: "3".into(),
+        resonance_frequency: "20".into(),
+        damping: "2".into(),
+    };
+    let tau = 0.02e-9;
+    let (w0, gamma) = (2.0 * PI * 20e9, 2.0 * PI * 2e9);
+    let lorentz_chi =
+        move |w: f64| Complex::new(3.0 * w0 * w0, 0.0) / Complex::new(w0 * w0 - w * w, w * gamma);
+    // (name, material, ε_r(ω), μ_r(ω))
+    type Relative = Box<dyn Fn(f64) -> Complex>;
+    let cases: Vec<(&str, NormalMaterial<String>, Relative, Relative)> = vec![
+        (
+            "conductive",
+            NormalMaterial {
+                sigma: "0.5".into(),
+                ..normal("2")
+            },
+            Box::new(|w| Complex::new(2.0, -0.5 / (w * super::medium::EPS_0))),
+            Box::new(|_| Complex::new(1.0, 0.0)),
+        ),
+        (
+            "magnetic",
+            NormalMaterial {
+                mu_r: "2".into(),
+                sigma_m: "20000".into(),
+                ..normal("2")
+            },
+            Box::new(|_| Complex::new(2.0, 0.0)),
+            Box::new(|w| Complex::new(2.0, -20_000.0 / (w * super::medium::MU_0))),
+        ),
+        (
+            "varying",
+            NormalMaterial {
+                sigma: "0.5 + 0 * $z".into(),
+                ..normal("2 + 0 * $z")
+            },
+            Box::new(|w| Complex::new(2.0, -0.5 / (w * super::medium::EPS_0))),
+            Box::new(|_| Complex::new(1.0, 0.0)),
+        ),
+        (
+            "debye",
+            NormalMaterial {
+                electric_dispersion: vec![debye],
+                ..normal("2")
+            },
+            Box::new(move |w| {
+                Complex::new(2.0, 0.0) + Complex::new(3.0, 0.0) / Complex::new(1.0, w * tau)
+            }),
+            Box::new(|_| Complex::new(1.0, 0.0)),
+        ),
+        (
+            "magnetic lorentz",
+            NormalMaterial {
+                magnetic_dispersion: vec![lorentz],
+                ..normal("2")
+            },
+            Box::new(|_| Complex::new(2.0, 0.0)),
+            Box::new(move |w| Complex::new(1.0, 0.0) + lorentz_chi(w)),
+        ),
+    ];
+    for (name, kind, eps, mu) in cases {
+        let mut project = project("100");
+        let slab = material(&mut project, name, kind);
+        layers(
+            &mut project,
+            &[("slab", slab, "40", "50"), ("behind", VACUUM, "50", "100")],
+        );
+        plane_wave(&mut project, Direction::PlusZ, Polarization::X);
+        energy_balance(&mut project);
+        let results = run_meshed(
+            &mut project,
+            "40",
+            StopCriterion::EnergyDecay {
+                level_db: "-60".into(),
+            },
+        )
+        .unwrap();
+        let balance = fractions(&results);
+        assert!(balance.ports.is_empty());
+        let faces: Vec<Face> = balance.faces.iter().map(|(face, _)| *face).collect();
+        assert_eq!(faces, [Face::ZMin, Face::ZMax]);
+        let names: Vec<&str> = balance
+            .materials
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect();
+        assert_eq!(names, [name], "only the slab absorbs");
+        for (k, &frequency) in balance.frequencies.iter().enumerate().step_by(100) {
+            let w = 2.0 * PI * frequency;
+            let field = |z| slab_field(frequency, eps(w), mu(w), 40e-3, 50e-3, z);
+            let reflected = (field(0.0) - Complex::new(1.0, 0.0)).abs().powi(2);
+            let transmitted = field(100e-3).abs().powi(2);
+            let absorbed = 1.0 - reflected - transmitted;
+            let measured = [
+                balance.faces[0].1[k],
+                balance.faces[1].1[k],
+                balance.materials[0].1[k],
+            ];
+            for (what, measured, expected) in [
+                ("reflected", measured[0], reflected),
+                ("transmitted", measured[1], transmitted),
+                ("absorbed", measured[2], absorbed),
+            ] {
+                assert!(
+                    (measured - expected).abs() < 0.01,
+                    "{name} at {frequency} Hz: {what} {measured}, analytic {expected}"
+                );
+            }
+            assert!(
+                balance.residual[k].abs() < 0.01,
+                "{name} at {frequency} Hz: residual {}",
+                balance.residual[k]
+            );
+        }
+        let totals = balance.totals;
+        assert!(
+            totals.residual.abs() < 0.01 * totals.injected,
+            "{name}: {totals:?}"
+        );
+        assert!(totals.absorbed > 0.0, "{name}: {totals:?}");
+    }
+}
+
+#[test]
+fn energy_balances_of_port_runs_match_the_s_parameters() {
+    let mut project = project("100");
+    let slab = material(
+        &mut project,
+        "lossy",
+        NormalMaterial {
+            sigma: "0.3".into(),
+            ..normal("3")
+        },
+    );
+    layers(
+        &mut project,
+        &[("slab", slab, "40", "50"), ("behind", VACUUM, "50", "100")],
+    );
+    port(&mut project, "p1", Face::ZMin, None);
+    port(&mut project, "p2", Face::ZMax, None);
+    s_parameters(&mut project);
+    energy_balance(&mut project);
+    let results = run(&mut project);
+    let (_, s) = s_matrix(&results);
+    let balance = fractions(&results);
+    assert!(balance.faces.is_empty(), "both faces are ports");
+    for (k, s) in s.iter().enumerate().step_by(50) {
+        let (s11, s21) = (s[0][0].abs().powi(2), s[1][0].abs().powi(2));
+        assert!((balance.ports[0][k] - s11).abs() < 1e-9);
+        assert!((balance.ports[1][k] - s21).abs() < 1e-9);
+        let absorbed = balance.materials[0].1[k];
+        assert!(
+            (absorbed + s11 + s21 - 1.0).abs() < 0.01,
+            "{absorbed} {s11} {s21}"
+        );
+    }
+}
+
+#[test]
+fn a_time_varying_material_shows_its_work_in_the_totals() {
+    // A lossless medium whose permittivity jumps from 1 to 4 while the
+    // pulse is inside keeps D, so E and the field's energy drop: no
+    // material absorbs, and the totals do not add up.
+    let mut project = project("2000");
+    let switched = material(
+        &mut project,
+        "switched",
+        normal("2.5 + 1.5 * tanh(($t - 2) / 0.005)"),
+    );
+    layers(
+        &mut project,
+        &[
+            ("switched", switched, "100", "1900"),
+            ("exit", VACUUM, "1900", "2000"),
+        ],
+    );
+    plane_wave(&mut project, Direction::PlusZ, Polarization::X);
+    energy_balance(&mut project);
+    let results = run_with(&mut project, StopCriterion::Duration { time: "8".into() }).unwrap();
+    let balance = fractions(&results);
+    assert!(balance.materials.is_empty());
+    let totals = balance.totals;
+    assert_eq!(totals.absorbed, 0.0);
+    assert!(totals.residual.abs() > 0.05 * totals.injected, "{totals:?}");
+}

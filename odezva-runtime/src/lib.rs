@@ -5,6 +5,7 @@ pub mod api;
 pub mod events;
 pub mod jobs;
 pub mod pool;
+pub mod recording;
 pub mod solvers;
 
 use odezva_core::{APP_ID, data, expressions, waveform};

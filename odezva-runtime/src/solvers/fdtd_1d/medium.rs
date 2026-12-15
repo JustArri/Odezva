@@ -104,6 +104,14 @@ impl Property {
     pub fn is_varying(&self) -> bool {
         matches!(self, Property::Varying { .. })
     }
+
+    /// Whether a conductivity can be other than zero.
+    pub fn is_lossy(&self) -> bool {
+        match *self {
+            Property::Constant(value) => value != 0.0,
+            Property::Varying { .. } => true,
+        }
+    }
 }
 
 /// A dispersion term with angular frequencies, rad/s.
@@ -166,6 +174,23 @@ impl Material {
     pub fn general_electric(&self) -> bool {
         !self.pec
             && (self.eps_r.is_varying() || self.sigma.is_varying() || !self.electric.is_empty())
+    }
+
+    /// Whether it carries a conduction current, and whether it is
+    /// dispersive, on the electric side.
+    pub fn electric_losses(&self) -> (bool, bool) {
+        (
+            !self.pec && self.sigma.is_lossy(),
+            !self.pec && !self.electric.is_empty(),
+        )
+    }
+
+    /// The same on the magnetic side.
+    pub fn magnetic_losses(&self) -> (bool, bool) {
+        (
+            !self.pec && self.sigma_m.is_lossy(),
+            !self.pec && !self.magnetic.is_empty(),
+        )
     }
 
     /// Needs the general update on the magnetic (cell) side.

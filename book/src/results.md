@@ -12,10 +12,11 @@ data (tagged by `type`)
 ├── spectrum         a probe in a frequency-domain run
 ├── field_snapshot   a frequency monitor
 ├── field_series     a time monitor
-└── s_matrix         S-parameters: terminals, reference_impedances, frequencies, values
+├── s_matrix         S-parameters: terminals, reference_impedances, frequencies, values
+└── energy_balance   where a run's power went, per frequency, and its energies
 ```
 
-Probes and monitors have one result per terminal, with `terminal` set to the
+Probes, monitors and energy balances have one result per terminal, with `terminal` set to the
 one solved, `{ excitation, mode }` (mode 0 for a plane wave); S-parameters
 have one result for the whole run (`terminal` is null).
 
@@ -26,8 +27,9 @@ have one result for the whole run (`terminal` is null).
 | `FieldSnapshot` | `frequency`, a `grid`, components `x`, `y`, `z` (complex phasors, the grid's shape) |
 | `FieldSeries` | `times`, a `grid`, components `x`, `y`, `z` (real, `[times, …the grid's shape]`) |
 | `SMatrix` | `terminals`, `reference_impedances` (Ω), `frequencies`, `values` (complex, `[frequency, i, j]`: S_ij with terminal j excited) |
+| `EnergyBalance` | `frequencies`; `incident` and `residual` (`[frequency]`); `ports` (`[port mode, frequency]`, rows named by `port_terminals`), `faces` (`[face, frequency]`, by `face_names`) and `materials` (`[material, frequency]`, by `material_ids`, each `{ id, name }`), all real, W/m² in 1D; in time-domain runs `totals`: `injected`, `ports`, `radiated`, `absorbed`, `stored`, `residual` in `unit` (J/m² in 1D) |
 
-- Spectra, monitor phasors and S-parameters are **divided by the
+- Spectra, monitor phasors, S-parameters and energy balances are **divided by the
   excitation signal's spectrum**, so they describe the structure, not the
   pulse.
 - Phasors follow x(t) = Re(X e^{jωt}).

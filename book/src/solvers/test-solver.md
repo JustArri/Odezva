@@ -10,13 +10,19 @@ signals or time snapshots). A setup picks one by id.
 Both take `cells_per_wavelength` (ignored) and a frequency count:
 `frequency_points` (default 1001) or `points` (default 101).
 
-It writes results of the right shapes and units:
+Its field is each excitation's signal travelling along +z at c from the
+domain's start, 1 V/m at the signal's peak, unchanged by materials and
+boundaries. It records it through the same recording as real solvers:
 
-- a Gaussian pulse at every probe, with its spectrum,
-- zero fields in monitors, on 51 points across their region or the
-  domain (a time monitor without an end as if the run stopped 10 steps
-  after its start),
-- zero S-parameters.
+- probes give the delayed signal and its spectrum e^{−jkz} (the time-domain
+  kind takes at least 200 steps of 1/(20 f_max), and runs past the last
+  time monitor's end), or that spectrum alone;
+- monitors have 51 points across their region or the domain;
+- ports receive nothing, so S-parameters are zero and an energy balance
+  keeps the incident power as its residual.
+
+Both kinds giving the same probe spectra and frequency monitors checks the
+recording's time-domain and frequency-domain paths against each other.
 
 It offers one diagnostic, `steps` (per run): the step count, and
 `fraction` against `step`.
