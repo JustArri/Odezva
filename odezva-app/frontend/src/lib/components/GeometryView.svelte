@@ -7,7 +7,7 @@
     import trash from '@iconify-icons/lucide/trash-2';
     import scan from '@iconify-icons/lucide/scan';
     import palette from '@iconify-icons/lucide/palette';
-    import { ui } from '$lib/state/ui.svelte';
+    import { ui, type ViewRange } from '$lib/state/ui.svelte';
     import { errorMessage } from '$lib/api/fetch';
     import * as edits from '$lib/edits';
     import { grouped } from '$lib/state/history.svelte';
@@ -278,6 +278,39 @@
 
     type Moves = { forward: Endpoint[]; backward: Endpoint[] };
 
+    /** A view being dragged along z, from where it was pressed. */
+    let pan = $state<{ x0: number; from: ViewRange; active: boolean } | null>(null);
+
+    /**
+     * Pans with the middle button anywhere, or the left one where no
+     * object, edge or probe took the press: the axis and empty space.
+     */
+    function pressView(event: PointerEvent) {
+        if (drag || probeDrag || !liveView) return;
+        if (event.button !== 0 && event.button !== 1) return;
+        // No autoscroll from the middle button.
+        if (event.button === 1) event.preventDefault();
+        pan = {
+            x0: event.clientX,
+            from: { start: liveView.start, end: liveView.end },
+            active: false
+        };
+    }
+
+    function movePan(event: PointerEvent, active: NonNullable<typeof pan>) {
+        const dx = event.clientX - active.x0;
+        if (!active.active) {
+            if (Math.abs(dx) < DRAG_PX) return;
+            active.active = true;
+            svg!.setPointerCapture(event.pointerId);
+        }
+        const shift = (dx / plotWidth) * (active.from.end - active.from.start);
+        ui.setGeometryRange(store.id, {
+            start: active.from.start - shift,
+            end: active.from.end - shift
+        });
+    }
+
     function begin(event: PointerEvent, loose: Moves, glued: Moves) {
         if (event.button !== 0 || !view) return;
         const forward = loose.forward;
@@ -380,6 +413,7 @@
     }
 
     function move(event: PointerEvent) {
+        if (pan) return movePan(event, pan);
         if (probeDrag) return moveProbe(event, probeDrag);
         if (!drag) return;
         if (!drag.active) {
@@ -429,6 +463,16 @@
     }
 
     async function end(event: PointerEvent) {
+        if (pan) {
+            const finished = pan;
+            pan = null;
+            if (svg?.hasPointerCapture(event.pointerId)) svg.releasePointerCapture(event.pointerId);
+            if (finished.active) {
+                swallowClick = true;
+                setTimeout(() => (swallowClick = false));
+            }
+            return;
+        }
         if (probeDrag) {
             const finished = probeDrag;
             probeDrag = null;
@@ -470,12 +514,13 @@
     }
 
     function cancel() {
+        pan = null;
         drag = null;
         probeDrag = null;
     }
 
     function onKey(event: KeyboardEvent) {
-        if (event.key === 'Escape' && (drag || probeDrag)) {
+        if (event.key === 'Escape' && (drag || probeDrag || pan)) {
             cancel();
             swallowClick = true;
             setTimeout(() => (swallowClick = false));
@@ -651,9 +696,11 @@
             bind:this={svg}
             {width}
             {height}
-            class={['block', drag?.active && 'cursor-grabbing']}
+            class={['block', (drag?.active || pan?.active) && 'cursor-grabbing']}
             role="img"
             aria-label="Geometry along z"
+            onpointerdown={pressView}
+            onauxclick={(event) => event.preventDefault()}
             onpointermove={move}
             onpointerup={end}
             onpointercancel={cancel}>
@@ -684,7 +731,9 @@
                     width={x(extent.end) - x(extent.start)}
                     height={band.bottom - band.top}
                     fill={showMap ? 'transparent' : cssColor(background, 0.25)}
-                    onclick={() => select(store.id, 'domain', null)}
+                    onclick={() => {
+                        if (!swallowClick) select(store.id, 'domain', null);
+                    }}
                     onkeydown={() => {}} />
                 {#if showMap && mapImage}
                     <!-- What the solver sees, colored, from the model. -->
@@ -869,7 +918,9 @@
                         tabindex="-1"
                         aria-label="{source.port ? 'Port' : 'Plane wave'} {source.name}"
                         class="cursor-pointer"
-                        onclick={() => select(store.id, 'excitations', source.id)}
+                        onclick={() => {
+                            if (!swallowClick) select(store.id, 'excitations', source.id);
+                        }}
                         onkeydown={() => {}}>
                         <title>{source.port ? 'Port' : 'Plane wave'} {source.name}</title>
                         <path
@@ -966,7 +1017,7 @@
         <button
             type="button"
             class="btn btn-ghost btn-sm size-6 px-0"
-            title="Reset the view to the whole domain (scroll to zoom, Shift+scroll to pan)"
+            title="Reset the view to the whole domain (scroll to zoom; Shift+scroll, middle-drag or drag the axis to pan)"
             aria-label="Reset view"
             disabled={!extent}
             onclick={resetView}>

@@ -243,8 +243,10 @@ other addresses). `bun run check` and
   (`odezva-layout`). It starts framing the domain, padding included, then
   stays where it is put, through edits too, so objects can be dragged into
   empty space and gaps left between them. The mouse wheel zooms around the
-  pointer and a sideways scroll (or Shift with the wheel) pans; *Reset
-  view* in the strip's margin frames the domain again. Drawing is cut at
+  pointer; a sideways scroll (or Shift with the wheel) pans, and so does
+  dragging with the middle button anywhere or with the left one on the
+  axis and empty space. *Reset view* in the strip's margin frames the
+  domain again. Drawing is cut at
   the plot's ends.
 - **Materials** send their whole kind on every edit (the API replaces
   `kind`); dispersion terms are added, edited and removed in the form.
