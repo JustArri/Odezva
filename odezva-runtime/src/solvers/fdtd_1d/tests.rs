@@ -370,6 +370,7 @@ fn slabs_reflect_and_transmit_as_the_analytic_solution_says() {
                     sigma_m: sigma_m.to_string(),
                     electric_dispersion: Vec::new(),
                     magnetic_dispersion: Vec::new(),
+                    loss_tangent: None,
                 }),
             })
             .unwrap();
@@ -581,6 +582,7 @@ fn normal(epsilon_r: &str) -> NormalMaterial<String> {
         sigma_m: "0".into(),
         electric_dispersion: Vec::new(),
         magnetic_dispersion: Vec::new(),
+        loss_tangent: None,
     }
 }
 
@@ -709,6 +711,42 @@ fn dispersive_slabs_follow_their_permittivity_and_permeability() {
             "{name}: off by {errors:?} at 3, 5 and 8 GHz"
         );
     }
+}
+
+#[test]
+fn a_loss_tangent_slab_follows_the_wideband_permittivity() {
+    use crate::data::material::{LossTangent, loss_tangent};
+    let mut project = project("100");
+    let slab = material(
+        &mut project,
+        "laminate",
+        NormalMaterial {
+            loss_tangent: Some(LossTangent {
+                tan_delta: "0.05".into(),
+                frequency: "5".into(),
+            }),
+            ..normal("4.4")
+        },
+    );
+    layers(
+        &mut project,
+        &[("slab", slab, "40", "50"), ("behind", VACUUM, "50", "100")],
+    );
+    let errors = slab_errors(&mut project, |frequency, z| {
+        let eps = loss_tangent::permittivity(4.4, 0.05, 5e9, frequency).unwrap();
+        Some(slab_field(
+            frequency,
+            eps,
+            Complex::new(1.0, 0.0),
+            40e-3,
+            50e-3,
+            z,
+        ))
+    });
+    assert!(
+        errors.iter().all(|error| *error < 0.01),
+        "off by {errors:?} at 3, 5 and 8 GHz"
+    );
 }
 
 #[test]

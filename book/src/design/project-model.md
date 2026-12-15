@@ -1,7 +1,7 @@
 # Odezva project model
 
-Status: agreed design. Nothing here is implemented yet beyond what
-"Current state" lists.
+Status: agreed design, implemented for 1D as "Current state" lists;
+"Order" says what comes next.
 
 ## Goal
 
@@ -97,38 +97,42 @@ not GUI details.
 ## Current state
 
 Implemented in `odezva-core`, `odezva-editor`, `odezva-runtime` and
-`odezva-app`:
+`odezva-app`, as of 2026-12-15. The format is ready for 2D and 3D; only 1D
+runs.
 
-- Project: name, units (default mm, GHz, ns), frequencies of interest as constant
-  expressions, revision, dirty flag, unsaved flag (the fingerprint differs
-  from the one last saved or loaded; a new project is unsaved); saved files
-  are versioned and migrated on load.
+- Project: name, units (default mm, GHz, ns), frequencies of interest as
+  constant expressions, revision, dirty and unsaved flags (the fingerprint
+  differs from the one last saved or loaded). Saved files are versioned,
+  stay at version 1 until the first release, and have a JSON Schema
+  (`GET /api/project-schema`).
 - Parameters: the expression `Engine`, with per-expression status and
   variable dependencies.
 - Expression fields (`ExprField`) with allowed variables and value ranges,
   used by every section through the `FieldSet` trait.
-- Materials: built-in Vacuum and PEC, normal materials with varying bulk
-  properties and constant dispersion terms.
-- Domain: 1D, background material, padding and boundaries per face.
-- Objects: 1D intervals with a material, replacing layers.
-- Signals: built-in Gaussian, modulated Gaussian, waveform expressions of
-  `$t`.
-- Excitations: 1D plane waves and ports.
-- Outputs: field probes, field monitors and S-parameters.
+- Materials: built-in Vacuum and PEC; normal materials with ε_r, μ_r, σ and
+  σ_m that may vary in `$t` and space, and constant Debye, Lorentz and Drude
+  terms; a preview color, optionally parametrized (see
+  [Material colors](material-colors.md)).
+- Domain: dimension, background material, padding and boundaries per face
+  (`Faces`), electric, magnetic, open and periodic.
+- Objects: `Box` shapes with a material, which can be disabled.
+- Signals: built-in Gaussian, modulated Gaussian, Gaussian pulse, Ricker
+  wavelet, tone burst, sine with ramps, and waveform expressions of `$t`,
+  each with a band.
+- Excitations: plane waves with direction and polarization angles, ports
+  with TEM modes, each mode a terminal.
+- Outputs: field probes, field monitors over a region, S-parameters and
+  energy balances, recorded by one shared layer.
 - Simulation setups (time and frequency domain) and solver capabilities.
-- Every collection (materials, objects, signals, excitations, outputs, setups) uses one
-  `Collection<Id, T>` for stable ids, unique names and id order.
-- Model: SI values of the frequencies of interest, the domain with its extent, the
-  used materials, the objects, the used signals with their bands, the
-  excitations and the outputs, and issues with target, field and code.
-- API: projects, units, frequencies of interest, parameters, materials, domain,
-  objects, signals, excitations, outputs,
-  model, saved
-  projects, events. `--openapi <file>` on either service writes its OpenAPI
-  document for the front end's orval clients.
-
-This document generalizes layers into objects with materials and adds the
-missing sections.
+- Every collection uses one `Collection<Id, T>` for stable ids, unique
+  names and id order.
+- Model: SI values of everything used, the domain's extent, issues and
+  warnings with target, field and code, and the material map.
+- Jobs: specs, a local worker pool, the test solver and the 1D FDTD,
+  results as `.npy` datasets on rectilinear grids, solver diagnostics.
+- API: every section, the model and its map, saved projects, jobs, results
+  and events; every error is JSON with a code. `--openapi <file>` on either
+  service writes its OpenAPI document for the front end's orval clients.
 
 ## Project structure
 
@@ -1253,13 +1257,19 @@ Running projects:
 13. (Done.) One shared recording layer for every solver's outputs, and an
     energy balance output built on it (see [Recording outputs](recording.md)).
 
-Next: colors as expressions and the material map (see
-[Material colors](material-colors.md)), then make the format ready for 2D
-and 3D while running 1D only (see "Dimensions: one format for 1D, 2D and
-3D").
+14. (Done.) Colors as expressions and the material map (see
+    [Material colors](material-colors.md)).
+15. (Done.) The format ready for 2D and 3D while running 1D only, JSON
+    errors and the project file schema (see "Dimensions: one format for 1D,
+    2D and 3D").
+
+Next: the 2D project definition: the x axis and its faces, 2D shapes, port
+regions, plane waves in the x–z plane, the 2D geometry view and its
+material map. Solvers refuse 2D through their capabilities until one runs
+it.
 
 Later: remote workers (an `odezva-worker` binary reading a `JobSpec`), a
-frequency-domain solver, 2D and 3D.
+frequency-domain solver, 2D and 3D solvers.
 
 ## Decisions
 

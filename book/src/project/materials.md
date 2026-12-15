@@ -4,19 +4,21 @@ The material library. Objects and the domain's background refer to
 materials by id.
 
 ```
-Material { name, color, kind }
+Material { name, preview_color, kind }
 
-color                         rgb, hsv, hsl or scale; see Color
+preview_color                 how views draw it; see Preview color
 
 kind
 ├── pec                       perfect electric conductor
 └── normal                    isotropic and linear
-    ├── epsilon_r             relative permittivity (ε∞ when dispersive)
+    ├── epsilon_r             relative permittivity (ε∞ when dispersive,
+    │                         the value at f with a loss tangent)
     ├── mu_r                  relative permeability (μ∞ when dispersive)
     ├── sigma                 electric conductivity, S/m
     ├── sigma_m               magnetic conductivity, Ω/m
     ├── electric_dispersion   list of dispersion terms
-    └── magnetic_dispersion   list of dispersion terms
+    ├── magnetic_dispersion   list of dispersion terms
+    └── loss_tangent?         { tan_delta, frequency }
 ```
 
 ## Built-in materials
@@ -151,6 +153,39 @@ A gold-like Drude metal in GHz:
     { "type": "drude", "plasma_frequency": "2.18e6", "collision_frequency": "6.5e3" }
   ] }
 ```
+
+## Loss tangent
+
+Datasheets give a dielectric as ε_r and tan δ at one frequency, such as
+FR-4 at 4.4 and 0.02 at 1 GHz. `loss_tangent` takes them as they are:
+
+```json
+{ "type": "normal", "epsilon_r": "4.4", "mu_r": "1", "sigma": "0", "sigma_m": "0",
+  "loss_tangent": { "tan_delta": "0.02", "frequency": "1" } }
+```
+
+- `epsilon_r` is then the real part of ε_r **at `frequency`** (in the
+  project's frequency unit), and must be constant.
+- `tan_delta` (not negative) and `frequency` (positive) are constants.
+- No electric dispersion terms alongside: the model reports `conflict`.
+- `sigma` still adds DC conduction.
+
+The loss is wideband, not a conductivity that is right at one frequency
+only. It follows the Djordjevic–Sarkar model, with tan δ nearly constant
+three decades either side of `frequency`:
+
+ε_r(f) = ε∞ + Δε / 6 · log₁₀((f₂ + j f) / (f₁ + j f)), f₁ = f₀ / 1000,
+f₂ = 1000 f₀,
+
+with ε∞ and Δε set so ε_r(f₀) has the given real part and loss tangent.
+Over six decades ε∞ reaches zero near tan δ = 0.22, so a larger tan δ is
+`out_of_range`.
+
+Time-domain solvers run it as 12 Debye terms, two per decade, matched
+exactly at f₀ and within 10⁻⁴ of the model over f₀/100 … 100 f₀. The model
+lists them with each material as `loss_tangent_fit`:
+`{ epsilon_inf, terms: [{ delta, relaxation_time }] }`, in SI. A loss
+tangent counts as dispersion for [solver capabilities](../solvers/capabilities.md).
 
 ## Rules
 

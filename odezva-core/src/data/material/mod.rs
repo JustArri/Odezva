@@ -24,9 +24,11 @@ use crate::{
 use serde::{Deserialize, Serialize};
 
 mod color;
+pub mod loss_tangent;
 
 pub(crate) use color::wraps;
 pub use color::{ColorInput, ColorScale, MaterialColor, PreviewColor, PreviewColorInput, Rgba};
+pub use loss_tangent::{LossTangent, LossTangentFit};
 
 entity_id!(MaterialId);
 
@@ -51,7 +53,8 @@ pub enum MaterialKind<F> {
 }
 
 /// An isotropic, linear material. With dispersion terms, `epsilon_r` and
-/// `mu_r` are the values at infinite frequency.
+/// `mu_r` are the values at infinite frequency; with a loss tangent,
+/// `epsilon_r` is the real part at its frequency.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NormalMaterial<F> {
@@ -67,6 +70,14 @@ pub struct NormalMaterial<F> {
     pub electric_dispersion: Vec<DispersionTerm<F>>,
     #[serde(default = "Vec::new")]
     pub magnetic_dispersion: Vec<DispersionTerm<F>>,
+    /// Wideband dielectric loss given at one frequency; excludes electric
+    /// dispersion terms and needs a constant `epsilon_r`.
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub loss_tangent: Option<LossTangent<F>>,
+}
+
+fn none<T>() -> Option<T> {
+    None
 }
 
 /// One term of a dispersive response. All fields must be constant.
@@ -151,6 +162,14 @@ impl<F> FieldSet<F> for NormalMaterial<F> {
                 );
             }
         }
+        if let Some(loss_tangent) = &self.loss_tangent {
+            fields.extend(
+                loss_tangent
+                    .fields()
+                    .into_iter()
+                    .map(|(name, spec, field)| (format!("loss_tangent.{name}"), spec, field)),
+            );
+        }
         fields
     }
 
@@ -170,6 +189,7 @@ impl<F> FieldSet<F> for NormalMaterial<F> {
                 .into_iter()
                 .map(|term| term.map(f))
                 .collect(),
+            loss_tangent: self.loss_tangent.map(|loss_tangent| loss_tangent.map(f)),
         }
     }
 }
@@ -346,6 +366,7 @@ impl Materials {
             sigma_m: "0".to_owned(),
             electric_dispersion: Vec::new(),
             magnetic_dispersion: Vec::new(),
+            loss_tangent: None,
         });
         let mut materials = Self::default();
         let mut changes = ChangeSet::default();

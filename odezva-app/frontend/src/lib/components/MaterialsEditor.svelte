@@ -32,6 +32,8 @@
     import ExprInput from './ExprInput.svelte';
     import TextCell from './TextCell.svelte';
     import DispersionTerms from './DispersionTerms.svelte';
+    import { constant } from '$lib/geometry';
+    import { formatNumber, frequencyUnits } from '$lib/units';
 
     let { store }: { store: ProjectStore } = $props();
 
@@ -146,6 +148,17 @@
         } as PreviewColorInput);
     }
 
+    /** Turns the loss tangent on, at the center of the frequencies of interest, or off. */
+    function setLossTangent(target: MaterialInfo, on: boolean) {
+        const range = details.frequencies_of_interest;
+        const start = constant(range.start.value);
+        const end = constant(range.end.value);
+        const center = start != null && end != null ? formatNumber((start + end) / 2) : '1';
+        return patchKind(target, (source) => {
+            source.loss_tangent = on ? { tan_delta: '0.02', frequency: center } : null;
+        });
+    }
+
     const properties = [
         { key: 'epsilon_r', label: 'Relative permittivity εr', unit: '' },
         { key: 'mu_r', label: 'Relative permeability μr', unit: '' },
@@ -241,12 +254,15 @@
                             Properties may vary with <code class="font-mono">$t</code>
                             and
                             <code class="font-mono">$z</code>
-                            . With dispersion terms, εr and μr are the values at infinite frequency.
+                            . With dispersion terms, εr and μr are the values at infinite frequency;
+                            with a loss tangent, εr is the value at its frequency.
                         </p>
                         <div class="grid grid-cols-2 gap-3">
                             {#each properties as property (property.key)}
                                 <ExprInput
-                                    label={property.label}
+                                    label={property.key === 'epsilon_r' && kind.loss_tangent
+                                        ? 'Relative permittivity εr at f'
+                                        : property.label}
                                     unit={property.unit}
                                     info={kind[property.key]}
                                     commit={(expression) =>
@@ -256,14 +272,54 @@
                             {/each}
                         </div>
                     </section>
-                    <DispersionTerms
-                        title="Electric dispersion"
-                        terms={kind.electric_dispersion ?? []}
-                        units={details.units}
-                        commit={(terms) =>
-                            patchKind(target, (source) => {
-                                source.electric_dispersion = terms;
-                            })} />
+                    <section class="grid gap-3">
+                        <label class="flex items-center gap-1.5">
+                            <input
+                                type="checkbox"
+                                class="accent-(--c-accent)"
+                                checked={!!kind.loss_tangent}
+                                onchange={(event) =>
+                                    setLossTangent(target, event.currentTarget.checked)} />
+                            <span class="eyebrow">Loss tangent</span>
+                        </label>
+                        {#if kind.loss_tangent}
+                            {@const loss = kind.loss_tangent}
+                            <p class="text-muted">
+                                Dielectric loss as a datasheet gives it: tan δ at one frequency,
+                                held nearly constant three decades either side of it by the
+                                Djordjevic–Sarkar model. Both are constants, εr must be too, and
+                                electric dispersion terms cannot be added alongside.
+                            </p>
+                            <div class="grid grid-cols-2 gap-3">
+                                <ExprInput
+                                    label="Loss tangent tan δ"
+                                    unit=""
+                                    info={loss.tan_delta}
+                                    commit={(expression) =>
+                                        patchKind(target, (source) => {
+                                            source.loss_tangent!.tan_delta = expression;
+                                        })} />
+                                <ExprInput
+                                    label="At frequency f"
+                                    unit={frequencyUnits[details.units.frequency]}
+                                    info={loss.frequency}
+                                    commit={(expression) =>
+                                        patchKind(target, (source) => {
+                                            source.loss_tangent!.frequency = expression;
+                                        })} />
+                            </div>
+                        {/if}
+                    </section>
+                    {#if !kind.loss_tangent || kind.electric_dispersion?.length}
+                        <DispersionTerms
+                            title="Electric dispersion"
+                            terms={kind.electric_dispersion ?? []}
+                            units={details.units}
+                            commit={(terms) =>
+                                patchKind(target, (source) => {
+                                    source.electric_dispersion = terms;
+                                })} />
+                    {/if}
                     <DispersionTerms
                         title="Magnetic dispersion"
                         terms={kind.magnetic_dispersion ?? []}

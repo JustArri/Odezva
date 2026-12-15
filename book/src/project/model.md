@@ -9,7 +9,7 @@ The model contains:
 - the frequencies of interest in Hz,
 - the domain with its boundaries and extent in meters,
 - the materials something uses, with their evaluated properties, or which
-  variables they vary with,
+  variables they vary with, and a loss tangent's Debye terms,
 - every object with its evaluated shape,
 - the signals excitations use, with their bands,
 - excitations, outputs (S-parameters always with their resolved ports) and
@@ -52,6 +52,7 @@ or setup with its id. `field` names the field when there is one (such as
 | `dimension_mismatch` | Something the dimension does not have, such as a z component in 1D, or a material using `$x` in 1D |
 | `outside_domain` | A position outside the domain's extent |
 | `invalid_reference` | A reference to the wrong kind of entity or to none: S-parameters of a non-port, a setup with no excitations, a port an S-parameter output needs but the setup does not excite |
+| `conflict` | Two things that cannot be used together, such as a [loss tangent](materials.md#loss-tangent) and electric dispersion terms |
 | `unsupported` | Something the setup's solver cannot do |
 
 ## Warnings

@@ -44,3 +44,4 @@
 - [GUI](design/gui.md)
 - [Recording outputs](design/recording.md)
 - [Material colors](design/material-colors.md)
+- [Loss tangent](design/loss-tangent.md)

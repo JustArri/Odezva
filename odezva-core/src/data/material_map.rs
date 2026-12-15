@@ -426,6 +426,7 @@ mod tests {
                     sigma_m: "0".into(),
                     electric_dispersion: Vec::new(),
                     magnetic_dispersion: Vec::new(),
+                    loss_tangent: None,
                 }),
             })
             .unwrap();
