@@ -3,7 +3,7 @@
     import alert from '@iconify-icons/lucide/circle-alert';
     import { allJobs } from '$lib/state/jobs.svelte';
     import { ui } from '$lib/state/ui.svelte';
-    import type { ProjectStore } from '$lib/state/project.svelte';
+    import type { Issue, ProjectStore } from '$lib/state/project.svelte';
     import { describeTarget, sectionOf } from '$lib/issues';
     import JobState from './JobState.svelte';
 
@@ -12,6 +12,14 @@
     const projectId = $derived(store.id);
     const jobs = $derived(allJobs().filter((job) => job.project === projectId));
     const issues = $derived(store.issues);
+    /** Whether an issue needs no setup prefix: a model issue, or about its setup. */
+    const ownSetup = (issue: Issue) =>
+        issue.setup == null || (issue.target.kind === 'setup' && issue.target.id === issue.setup);
+    function issueLink(issue: Issue): string {
+        const target = issue.target;
+        const id = 'id' in target ? `?id=${target.id}` : '';
+        return `/projects/${projectId}/${sectionOf(target)}${id}`;
+    }
     const setupName = (id: number) =>
         store.details?.setups.find((setup) => setup.id === id)?.name ?? `setup ${id}`;
     const active = $derived(
@@ -56,15 +64,15 @@
                     {#each issues as issue, index (index)}
                         <li>
                             <a
-                                href="/projects/{projectId}/{sectionOf(issue.target)}"
+                                href={issueLink(issue)}
                                 class="hover:bg-hover flex items-baseline gap-2 rounded px-1 py-0.5">
                                 <Icon
                                     icon={alert}
                                     class="text-danger size-3.5 shrink-0 self-center" />
                                 <span class="text-muted shrink-0 text-xs">
-                                    {issue.setup != null
-                                        ? `${setupName(issue.setup)}: `
-                                        : ''}{describeTarget(
+                                    {ownSetup(issue)
+                                        ? ''
+                                        : `${setupName(issue.setup!)}: `}{describeTarget(
                                         issue.target,
                                         store.details
                                     )}{issue.field ? ` · ${issue.field}` : ''}

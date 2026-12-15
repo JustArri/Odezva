@@ -7,6 +7,10 @@
     import MaterialsEditor from '$lib/components/MaterialsEditor.svelte';
     import DomainEditor from '$lib/components/DomainEditor.svelte';
     import ObjectsEditor from '$lib/components/ObjectsEditor.svelte';
+    import SignalsEditor from '$lib/components/SignalsEditor.svelte';
+    import ExcitationsEditor from '$lib/components/ExcitationsEditor.svelte';
+    import OutputsEditor from '$lib/components/OutputsEditor.svelte';
+    import SetupsEditor from '$lib/components/SetupsEditor.svelte';
 
     let { data } = $props();
 
@@ -23,6 +27,14 @@
     <DomainEditor {store} />
 {:else if data.section.id === 'objects'}
     <ObjectsEditor {store} />
+{:else if data.section.id === 'signals'}
+    <SignalsEditor {store} />
+{:else if data.section.id === 'excitations'}
+    <ExcitationsEditor {store} />
+{:else if data.section.id === 'outputs'}
+    <OutputsEditor {store} />
+{:else if data.section.id === 'setups'}
+    <SetupsEditor {store} />
 {:else}
     <Placeholder title={data.section.label}>
         This editor comes in a later step of the GUI plan (docs/gui.md).

@@ -1,6 +1,6 @@
 //! Checks against analytic solutions. Units: mm, GHz, ns.
 
-use super::{Fdtd1d, signal::Waveform};
+use super::Fdtd1d;
 use crate::{
     data::{
         domain::{Boundary, DomainPatch, Face, Faces},
@@ -18,6 +18,7 @@ use crate::{
         results::{ArrayData, Complex, OutputData, Results},
         solver::{JobError, RunContext, SolverError, run_job},
     },
+    waveform::Waveform,
 };
 use std::f64::consts::PI;
 

@@ -1,6 +1,6 @@
 # Odezva GUI
 
-Status: accepted (2026-12-14); steps 1–4 done.
+Status: accepted (2026-12-14); steps 1–5 done.
 
 The GUI is one more client of the HTTP API that agents and scripts use. It
 adds no endpoints of its own: anything the GUI can do, a script can do the
@@ -190,6 +190,25 @@ Development: run the app (`cargo run -p odezva-app`, port 8080) and
 - The event stream starts with a comment, so proxies that hold headers
   until the body starts (Vite's dev proxy) open it at once.
 
+### Decisions in step 5
+
+- **Signal preview from the server:** `GET …/signals/{id}/preview` samples
+  the waveform with the solver's own code (moved to
+  `odezva_core::waveform`), so the GUI never re-implements signal shapes.
+  The editor draws the waveform and the spectrum in dB with the frequency
+  range shaded, as small SVG charts; uPlot comes with results (step 7).
+- **Edits send whole kinds** built by `toSource` (`lib/source.ts`), which
+  turns any `…ExprInfo` into its request form; `withValue` replaces one
+  field. Changing a type sends that type's defaults.
+- **Optional fields** (a port's reference impedance, a setup's frequency
+  points) show their default in words, with *Set a value* / *Use default*.
+- **Lists of ports or excitations** (S-parameters, setups) are a checkbox
+  *every …* (absent in the API) or an explicit list.
+- **The geometry view** also draws excitations at the faces they enter
+  through (ports and plane waves, stacked) and probes at their positions;
+  each selects its entity. Issue links select their entity too.
+- A setup shows its issues from the last model in its form.
+
 ## Steps
 
 1. (Done.) **Scaffold:** SvelteKit, Tailwind, orval from `generate-api`, embedded
@@ -201,7 +220,7 @@ Development: run the app (`cargo run -p odezva-app`, port 8080) and
 4. (Done.) **Materials** (with dispersion terms), **domain** (extent, padding,
    background, boundaries), **objects**, and the 1D geometry view with
    selection.
-5. **Signals** (with a waveform preview), **excitations**, **outputs**,
+5. (Done.) **Signals** (with a waveform preview), **excitations**, **outputs**,
    **setups**.
 6. **Jobs:** run, live progress, cancel, rerun, delete, outdated.
 7. **Results:** npy reader, uPlot charts for probes, spectra, monitors and

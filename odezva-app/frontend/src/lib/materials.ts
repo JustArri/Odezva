@@ -1,3 +1,4 @@
+import { toSource } from '$lib/source';
 import type {
     DispersionTermExprInfo,
     DispersionTermString,
@@ -11,40 +12,11 @@ export type TermType = DispersionTermString['type'];
 
 /** A material's kind as expression sources, for a patch. */
 export function kindSource(kind: MaterialKindExprInfo): MaterialKindString {
-    if (kind.type === 'pec') return { type: 'pec' };
-    return {
-        type: 'normal',
-        epsilon_r: kind.epsilon_r.expression,
-        mu_r: kind.mu_r.expression,
-        sigma: kind.sigma.expression,
-        sigma_m: kind.sigma_m.expression,
-        electric_dispersion: (kind.electric_dispersion ?? []).map(termSource),
-        magnetic_dispersion: (kind.magnetic_dispersion ?? []).map(termSource)
-    };
+    return toSource(kind) as MaterialKindString;
 }
 
 export function termSource(term: DispersionTermExprInfo): DispersionTermString {
-    switch (term.type) {
-        case 'debye':
-            return {
-                type: 'debye',
-                delta: term.delta.expression,
-                relaxation_time: term.relaxation_time.expression
-            };
-        case 'lorentz':
-            return {
-                type: 'lorentz',
-                delta: term.delta.expression,
-                resonance_frequency: term.resonance_frequency.expression,
-                damping: term.damping.expression
-            };
-        case 'drude':
-            return {
-                type: 'drude',
-                plasma_frequency: term.plasma_frequency.expression,
-                collision_frequency: term.collision_frequency.expression
-            };
-    }
+    return toSource(term) as DispersionTermString;
 }
 
 /** A new term with typical values in GHz/ns-style projects. */

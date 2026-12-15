@@ -13,7 +13,10 @@
     const unit = $derived(lengthUnits[details.units.length]);
     const extent = $derived(domainExtent(details));
     const spans = $derived(objectSpans(details));
-    const selected = $derived(page.params.section === 'objects' ? selectedId() : null);
+    const section = $derived(page.params.section);
+    const selected = $derived(section === 'objects' ? selectedId() : null);
+    const selectedExcitation = $derived(section === 'excitations' ? selectedId() : null);
+    const selectedOutput = $derived(section === 'outputs' ? selectedId() : null);
     const background = $derived(details.materials.find((m) => m.id === details.domain.background));
 
     let width = $state(800);
@@ -50,6 +53,40 @@
         magnetic: { label: 'PMC', style: 'stroke-accent [stroke-width:3]' },
         periodic: { label: 'periodic', style: 'stroke-ok [stroke-dasharray:6_2]' }
     };
+
+    /** Excitations at their faces, stacked when several share one. */
+    const sources = $derived.by(() => {
+        if (!extent) return [];
+        const counts = { z_min: 0, z_max: 0 };
+        return details.excitations.map((excitation) => {
+            const kind = excitation.kind;
+            const face =
+                kind.type === 'port' ? kind.face : kind.direction === 'plus_z' ? 'z_min' : 'z_max';
+            const slot = counts[face]++;
+            return {
+                id: excitation.id,
+                name: excitation.name,
+                port: kind.type === 'port',
+                face,
+                z: face === 'z_min' ? extent.start : extent.end,
+                // Arrows point into the domain.
+                inward: face === 'z_min' ? 1 : -1,
+                slot
+            };
+        });
+    });
+
+    const probes = $derived(
+        details.outputs.flatMap((output) => {
+            if (output.kind.type !== 'field_probe' || output.kind.position.value.kind !== 'value') {
+                return [];
+            }
+            const field = output.kind.field.toUpperCase() + output.kind.component;
+            return [
+                { id: output.id, name: output.name, z: output.kind.position.value.value, field }
+            ];
+        })
+    );
 
     const faces = $derived(
         extent
@@ -140,6 +177,71 @@
                             {object.name}
                         </text>
                     {/if}
+                </g>
+            {/each}
+
+            {#each probes as probe (probe.id)}
+                {@const px = x(probe.z)}
+                <g
+                    role="button"
+                    tabindex="-1"
+                    aria-label="Probe {probe.name}"
+                    class="cursor-pointer"
+                    onclick={() => select(store.id, 'outputs', probe.id)}
+                    onkeydown={() => {}}>
+                    <title>
+                        {probe.name} · {probe.field} at z = {formatNumber(probe.z)}
+                        {unit}
+                    </title>
+                    <line
+                        x1={px}
+                        x2={px}
+                        y1={band.top}
+                        y2={band.bottom}
+                        class={probe.id === selectedOutput ? 'stroke-accent' : 'stroke-fg'}
+                        stroke-width={probe.id === selectedOutput ? 2 : 1}
+                        stroke-dasharray="2 2" />
+                    <circle
+                        cx={px}
+                        cy={band.top}
+                        r={probe.id === selectedOutput ? 4.5 : 3.5}
+                        class={probe.id === selectedOutput ? 'fill-accent' : 'fill-fg'} />
+                    <!-- A wider target than the thin line. -->
+                    <rect
+                        x={px - 5}
+                        y={band.top}
+                        width="10"
+                        height={band.bottom - band.top}
+                        fill="transparent" />
+                </g>
+            {/each}
+
+            {#each sources as source (source.id)}
+                {@const sx = x(source.z) + source.inward * 4}
+                {@const sy = band.top + 14 + source.slot * 16}
+                {@const chosen = source.id === selectedExcitation}
+                <g
+                    role="button"
+                    tabindex="-1"
+                    aria-label="{source.port ? 'Port' : 'Plane wave'} {source.name}"
+                    class="cursor-pointer"
+                    onclick={() => select(store.id, 'excitations', source.id)}
+                    onkeydown={() => {}}>
+                    <title>{source.port ? 'Port' : 'Plane wave'} {source.name}</title>
+                    <path
+                        d="M {sx} {sy - 6} L {sx + source.inward * 10} {sy} L {sx} {sy + 6} Z"
+                        class={[
+                            source.port ? 'fill-warn' : 'fill-ok',
+                            chosen ? 'stroke-accent' : 'stroke-canvas'
+                        ]}
+                        stroke-width={chosen ? 2 : 1} />
+                    <text
+                        x={sx + source.inward * 13}
+                        y={sy + 4}
+                        text-anchor={source.inward > 0 ? 'start' : 'end'}
+                        class="fill-fg text-[10px] font-medium">
+                        {source.name}
+                    </text>
                 </g>
             {/each}
 

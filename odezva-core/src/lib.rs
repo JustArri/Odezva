@@ -4,6 +4,7 @@ pub mod jobs;
 pub mod project_files;
 pub mod projects;
 pub mod solvers;
+pub mod waveform;
 
 /// Floating-point type used for all model and expression values.
 pub type Real = f64;

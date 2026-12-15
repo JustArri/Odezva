@@ -304,6 +304,12 @@ Implemented:
 - The model includes and checks only the signals excitations use, with their
   band in Hz.
 - Deleting a signal an excitation uses is rejected (409) and lists the users.
+- `GET /projects/{id}/signals/{signal_id}/preview?points=` samples a signal
+  as solvers run it (`odezva_core::waveform`, shared with the 1D FDTD) from
+  the current definition, without building the model: the waveform over its
+  duration in project time units, and its spectrum's magnitude in dB from
+  0 Hz past its band, in project frequency units. A signal or frequency
+  range without a constant value answers 422 with the reason.
 
 ## Excitations
 

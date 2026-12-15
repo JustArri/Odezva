@@ -19,7 +19,6 @@ mod general;
 mod grid;
 mod medium;
 mod record;
-mod signal;
 mod spectral;
 #[cfg(test)]
 mod tests;
@@ -40,12 +39,12 @@ use crate::{
         results::{Array, ArrayData, Complex, OutputData, OutputResult, Results, SMatrix},
         solver::{RunContext, Solver, SolverError, SolverInput},
     },
+    waveform::Waveform,
 };
 use general::General;
 use grid::{End, Grid, Layout, MeshSettings};
 use medium::{C_0, Materials};
 use record::Recorder;
-use signal::Waveform;
 use spectral::Dft;
 use std::collections::HashMap;
 
@@ -172,8 +171,8 @@ impl<'a> Problem<'a> {
             {
                 max_frequency = max_frequency.max(band.end);
             }
-            longest_signal =
-                longest_signal.max(Waveform::of(input, model, excitation.signal)?.end());
+            longest_signal = longest_signal
+                .max(Waveform::of_model(input.project, model, excitation.signal)?.end());
         }
         if max_frequency <= 0.0 {
             return Err("the highest frequency must be positive".into());
@@ -342,8 +341,8 @@ impl<'a> Problem<'a> {
             .find(|excitation| excitation.id == id)
             .ok_or_else(|| SolverError::Failed(format!("excitation {id} is not in the model")))?;
         let source = Source::new(grid, &excitation.kind).map_err(SolverError::Failed)?;
-        let mut waveform =
-            Waveform::of(input, self.model, excitation.signal).map_err(SolverError::Failed)?;
+        let mut waveform = Waveform::of_model(input.project, self.model, excitation.signal)
+            .map_err(SolverError::Failed)?;
         let mut recorders: Vec<Recorder> = self
             .model
             .outputs

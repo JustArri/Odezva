@@ -2,12 +2,15 @@ use super::{ApiResult, ProjectPath, get_project, project_error};
 use crate::{app_state::AppState, events::ProjectChangeKind};
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
 };
-use odezva_core::data::{
-    project::{Project, ProjectId},
-    signal::{SignalId, SignalInfo, SignalInput, SignalPatch},
+use odezva_core::{
+    data::{
+        project::{Project, ProjectId},
+        signal::{SignalId, SignalInfo, SignalInput, SignalPatch},
+    },
+    waveform::SignalPreview,
 };
 use serde::Deserialize;
 use utoipa::IntoParams;
@@ -17,6 +20,13 @@ pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(list_signals, create_signal))
         .routes(routes!(signal, update_signal, delete_signal))
+        .routes(routes!(signal_preview))
+}
+
+#[derive(Deserialize, IntoParams)]
+struct PreviewQuery {
+    /// Samples of the waveform, 2 to 100 000. Default 500.
+    points: Option<usize>,
 }
 
 #[derive(Deserialize, IntoParams)]
@@ -172,4 +182,39 @@ async fn delete_signal(
     project.delete_signal(signal_id).map_err(project_error)?;
     publish(&state, project_id, &project, Vec::new(), vec![signal_id]);
     Ok(StatusCode::NO_CONTENT)
+}
+
+//--------------------------------------------------------------------------------------------------
+
+#[utoipa::path(
+    get,
+    path = "/{project_id}/signals/{signal_id}/preview",
+    params(SignalPath, PreviewQuery),
+    description = "Samples the signal as solvers run it, from the current definition (the model \
+        need not be up to date): the waveform over its duration and the magnitude of its spectrum.",
+    responses(
+        (status = OK, body = SignalPreview, description = "The sampled signal"),
+        (status = NOT_FOUND, body = String, description = "Project is not open or signal not found"),
+        (status = UNPROCESSABLE_ENTITY, body = String, description = "The signal or the frequency range has no value"),
+    ),
+)]
+async fn signal_preview(
+    State(state): State<AppState>,
+    Path(SignalPath {
+        project_id,
+        signal_id,
+    }): Path<SignalPath>,
+    Query(PreviewQuery { points }): Query<PreviewQuery>,
+) -> ApiResult<Json<SignalPreview>> {
+    let project = get_project(&state, project_id).await?;
+    let project = project.read().await;
+    if project.signal(signal_id).is_none() {
+        return Err((
+            StatusCode::NOT_FOUND,
+            format!("signal {signal_id} not found"),
+        ));
+    }
+    SignalPreview::of_project(&project, signal_id, points.unwrap_or(500))
+        .map(Json)
+        .map_err(|message| (StatusCode::UNPROCESSABLE_ENTITY, message))
 }
