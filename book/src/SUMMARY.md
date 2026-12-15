@@ -49,4 +49,5 @@
 - [Conversion results](design/conversion.md)
 - [Lumped elements](design/lumped-elements.md)
 - [Discrete ports](design/discrete-ports.md)
+- [Efficiencies](design/efficiencies.md)
 - [Roadmap](design/roadmap.md)

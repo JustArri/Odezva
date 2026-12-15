@@ -417,6 +417,15 @@ pub struct EnergyBalance<A> {
     /// `[frequencies]`: what the other terms do not account for; small in
     /// a converged run of time-invariant materials.
     pub residual: A,
+    /// `[frequencies]`: radiated / accepted, where the excited port mode
+    /// accepts what it brings in less what comes back to it, and radiated
+    /// is what leaves through open faces without a port. Only in runs a
+    /// port drives; 0 where the port accepts almost nothing.
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub radiation_efficiency: Option<A>,
+    /// `[frequencies]`: radiated / incident. Only in runs a port drives.
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub total_efficiency: Option<A>,
     /// The energies of a time-domain run, summed over the whole run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub totals: Option<EnergyTotals>,
@@ -460,6 +469,14 @@ pub struct EnergyTotals {
     #[serde(default)]
     pub modulation: f64,
     pub residual: f64,
+    /// Radiated / accepted over the run, where the port accepts what it
+    /// brought in less what came back to it, plus the modulation. Only in
+    /// runs a port drives.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radiation_efficiency: Option<f64>,
+    /// Radiated / injected over the run. Only in runs a port drives.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_efficiency: Option<f64>,
 }
 
 /// The data of one output.
@@ -529,6 +546,16 @@ impl<A> OutputData<A> {
                         .map(|elements| ("elements", elements)),
                 );
                 arrays.push(("residual", &data.residual));
+                arrays.extend(
+                    data.radiation_efficiency
+                        .as_ref()
+                        .map(|values| ("radiation_efficiency", values)),
+                );
+                arrays.extend(
+                    data.total_efficiency
+                        .as_ref()
+                        .map(|values| ("total_efficiency", values)),
+                );
                 arrays
             }
         }
@@ -608,6 +635,14 @@ impl<A> OutputData<A> {
                     .map(|elements| f("elements", elements))
                     .transpose()?,
                 residual: f("residual", data.residual)?,
+                radiation_efficiency: data
+                    .radiation_efficiency
+                    .map(|values| f("radiation_efficiency", values))
+                    .transpose()?,
+                total_efficiency: data
+                    .total_efficiency
+                    .map(|values| f("total_efficiency", values))
+                    .transpose()?,
                 totals: data.totals,
             }),
         })

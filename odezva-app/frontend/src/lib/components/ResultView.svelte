@@ -138,7 +138,13 @@
                     { name: 'faces', ref: data.faces },
                     { name: 'materials', ref: data.materials },
                     ...(data.elements ? [{ name: 'elements', ref: data.elements }] : []),
-                    { name: 'residual', ref: data.residual }
+                    { name: 'residual', ref: data.residual },
+                    ...(data.radiation_efficiency
+                        ? [{ name: 'radiation_efficiency', ref: data.radiation_efficiency }]
+                        : []),
+                    ...(data.total_efficiency
+                        ? [{ name: 'total_efficiency', ref: data.total_efficiency }]
+                        : [])
                 ];
         }
     });
@@ -583,6 +589,26 @@
                 bands={frequencyBand
                     ? [{ ...frequencyBand, color: 'rgb(127 127 127 / 0.12)' }]
                     : []} />
+            {#if arrays.radiation_efficiency && arrays.total_efficiency}
+                <h4 class="eyebrow">Efficiencies</h4>
+                <Plot
+                    x={scaled(arrays.frequencies, units.frequency.scale)}
+                    series={[
+                        {
+                            label: 'radiation (radiated / accepted)',
+                            values: arrays.radiation_efficiency.data.map((value) => 100 * value)
+                        },
+                        {
+                            label: 'total (radiated / incident)',
+                            values: arrays.total_efficiency.data.map((value) => 100 * value)
+                        }
+                    ] satisfies PlotSeries[]}
+                    xLabel="f ({units.frequency.name})"
+                    yLabel="%"
+                    bands={frequencyBand
+                        ? [{ ...frequencyBand, color: 'rgb(127 127 127 / 0.12)' }]
+                        : []} />
+            {/if}
             {#if data.totals}
                 {@const totals = data.totals}
                 {@const rows = [
@@ -621,6 +647,22 @@
                             {/each}
                         </tbody>
                     </table>
+                    {#if totals.radiation_efficiency != null && totals.total_efficiency != null}
+                        <table class="w-fit text-xs tabular-nums">
+                            <tbody>
+                                {#each [['Radiation efficiency', totals.radiation_efficiency], ['Total efficiency', totals.total_efficiency]] as [label, value] (label)}
+                                    <tr>
+                                        <th class="text-muted pr-4 text-left font-normal">
+                                            {label}
+                                        </th>
+                                        <td class="text-right">
+                                            {(100 * Number(value)).toFixed(2)} %
+                                        </td>
+                                    </tr>
+                                {/each}
+                            </tbody>
+                        </table>
+                    {/if}
                 </div>
             {/if}
         </div>

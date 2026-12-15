@@ -2556,3 +2556,121 @@ fn discrete_and_waveguide_ports_share_one_s_matrix() {
         assert!((ports + faces - 1.0).abs() < 0.01, "{ports} {faces}");
     }
 }
+
+/// The run's energy balance, for the first result that has one.
+fn balance_data(
+    results: &Results<crate::jobs::results::Array>,
+) -> &crate::jobs::results::EnergyBalance<crate::jobs::results::Array> {
+    results
+        .outputs
+        .iter()
+        .find_map(|result| match &result.data {
+            OutputData::EnergyBalance(balance) => Some(balance),
+            _ => None,
+        })
+        .expect("an energy balance")
+}
+
+#[test]
+fn a_discrete_port_in_an_empty_line_radiates_all_it_accepts() {
+    let eta_0 = super::medium::MU_0 * C_0;
+    for r in [eta_0 / 2.0, 50.0] {
+        let mut project = project("100");
+        discrete_port(&mut project, "feed", "40", Some(r));
+        energy_balance(&mut project);
+        let results = run(&mut project);
+        let balance = balance_data(&results);
+        let radiation = real(&balance.radiation_efficiency.as_ref().unwrap().data);
+        let total = real(&balance.total_efficiency.as_ref().unwrap().data);
+        let gamma = (eta_0 / 2.0 - r) / (eta_0 / 2.0 + r);
+        for k in 0..radiation.len() {
+            assert!(
+                (radiation[k] - 1.0).abs() < 0.005,
+                "{r} Ω: {}",
+                radiation[k]
+            );
+            let expected = 1.0 - gamma * gamma;
+            assert!((total[k] - expected).abs() < 0.005, "{r} Ω: {}", total[k]);
+        }
+        let totals = balance.totals.as_ref().unwrap();
+        let (radiation, total) = (
+            totals.radiation_efficiency.unwrap(),
+            totals.total_efficiency.unwrap(),
+        );
+        assert!((radiation - 1.0).abs() < 0.005, "{totals:?}");
+        assert!((total - (1.0 - gamma * gamma)).abs() < 0.01, "{totals:?}");
+    }
+}
+
+#[test]
+fn a_lossy_slab_lowers_the_radiation_efficiency_by_what_it_absorbs() {
+    // A waveguide port on z-min, a lossy slab, and an open face behind it:
+    // what passes the slab is radiated, |t|², and the port accepts
+    // 1 − |S11|².
+    let mut project = project("100");
+    let lossy = material(
+        &mut project,
+        "lossy",
+        NormalMaterial {
+            sigma: "0.3".into(),
+            ..normal("3")
+        },
+    );
+    layers(
+        &mut project,
+        &[("slab", lossy, "40", "50"), ("behind", VACUUM, "50", "100")],
+    );
+    port(&mut project, "p1", Face::ZMin, None);
+    energy_balance(&mut project);
+    let stop = StopCriterion::EnergyDecay {
+        level_db: "-60".into(),
+    };
+    let results = run_meshed(&mut project, "45", stop).unwrap();
+    let balance = balance_data(&results);
+    let frequencies = real(&balance.frequencies.data);
+    let radiation = real(&balance.radiation_efficiency.as_ref().unwrap().data);
+    let total = real(&balance.total_efficiency.as_ref().unwrap().data);
+    let eps = Complex::new(3.0, 0.0);
+    let mu = Complex::new(1.0, 0.0);
+    let one = Complex::new(1.0, 0.0);
+    let mut worst: f64 = 0.0;
+    for (k, &f) in frequencies.iter().enumerate().filter(|(_, f)| **f <= 8e9) {
+        let w = 2.0 * PI * f;
+        let lossy = eps - Complex::new(0.0, 0.3 / (w * super::medium::EPS_0));
+        let reflected = (slab_field(f, lossy, mu, 40e-3, 50e-3, 0.0) - one)
+            .abs()
+            .powi(2);
+        let passed = slab_field(f, lossy, mu, 40e-3, 50e-3, 100e-3).abs().powi(2);
+        worst = worst
+            .max((total[k] - passed).abs())
+            .max((radiation[k] - passed / (1.0 - reflected)).abs());
+        assert!(radiation[k] < 0.999, "{f}: {}", radiation[k]);
+    }
+    assert!(worst < 0.01, "off by {worst}");
+}
+
+#[test]
+fn a_run_between_two_waveguide_ports_radiates_nothing() {
+    let mut line = project("100");
+    port(&mut line, "p1", Face::ZMin, None);
+    port(&mut line, "p2", Face::ZMax, None);
+    energy_balance(&mut line);
+    let results = run(&mut line);
+    let balance = balance_data(&results);
+    assert!(
+        real(&balance.radiation_efficiency.as_ref().unwrap().data)
+            .iter()
+            .all(|&value| value == 0.0)
+    );
+    let totals = balance.totals.as_ref().unwrap();
+    assert_eq!(totals.total_efficiency, Some(0.0));
+
+    // A plane wave is no port: it has no efficiencies.
+    let mut lit = project("100");
+    plane_wave(&mut lit, Direction::PlusZ, Polarization::X);
+    energy_balance(&mut lit);
+    let results = run(&mut lit);
+    let balance = balance_data(&results);
+    assert!(balance.radiation_efficiency.is_none());
+    assert!(balance.totals.as_ref().unwrap().total_efficiency.is_none());
+}

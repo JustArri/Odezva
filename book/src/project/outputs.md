@@ -192,3 +192,12 @@ material.
   time-varying permittivities, permeabilities and elements gave the field,
   negative when they took it. Elements count in `absorbed` (their
   resistances) and in what is left (their inductances and capacitances).
+- **Efficiencies**, in runs a port mode drives: the radiation efficiency
+  (radiated / accepted) and the total efficiency (radiated / incident),
+  where the port accepts what it brings in less what comes back to it, and
+  radiated is what leaves through open faces without a port. Power
+  delivered to other ports is not radiated. Both are fractions per
+  frequency (`radiation_efficiency`, `total_efficiency`), and time-domain
+  totals add them over the run, with the modulation counted as accepted.
+  Where a port accepts almost nothing the radiation efficiency is 0.
+  Details: [Efficiencies](../design/efficiencies.md).

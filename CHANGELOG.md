@@ -6,6 +6,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 ### Added
+ - Radiation and total efficiencies in the energy balances of port runs, per frequency and over the whole run, with a chart and totals in the GUI
  - Discrete ports: a source in series with its impedance (50 Ω by default) inside the domain, a sheet across it in 1D, with S-parameters referred to its impedance and mixing with waveguide ports in one S-matrix
  - A roadmap of what is left to build
  - Lumped elements: series or parallel RLC circuits at a point, sheets across the domain in 1D with values per square, optionally time-varying with $t; inductance and capacitance units; element rows and totals in energy balances; a lumped_elements solver capability; an Elements section and markers in the GUI
