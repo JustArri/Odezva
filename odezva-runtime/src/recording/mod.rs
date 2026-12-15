@@ -39,7 +39,7 @@ use crate::{
 use balance::{Books, FrequencyBalance, TimeBalance};
 use outputs::{FrequencyOutput, TimeOutput};
 use std::collections::HashMap;
-pub use waves::{EXCITATION, PORT_SIGNALS};
+pub use waves::{Drive, EXCITATION, PORT_SIGNALS};
 use waves::{FrequencyWaves, TimeWaves};
 
 /// Where an output asks for values, in meters.
@@ -150,12 +150,12 @@ pub trait Fields<T> {
     /// At each lossy scalar, in the order of [`Mesh::lossy`].
     fn losses(&self, losses: &mut [Loss<T>]);
 
-    /// The run's ideal source, if one drives it: its voltage and the
-    /// current it drives into the structure, per square in 1D (V/m and
-    /// A/m). In the time domain the voltage is now and the current the
-    /// mean over the step that ended now, half a step earlier, as E and H
-    /// pair in a Yee scheme.
-    fn source(&self) -> Option<(T, T)> {
+    /// The ideal source of the run's drive `drive`, if it is one: its
+    /// voltage and the current it drives into the structure, per square in
+    /// 1D (V/m and A/m). In the time domain the voltage is now and the
+    /// current the mean over the step that ended now, half a step earlier,
+    /// as E and H pair in a Yee scheme.
+    fn source(&self, _drive: usize) -> Option<(T, T)> {
         None
     }
 }
@@ -376,8 +376,9 @@ impl<'a> Plan<'a> {
         self.exits.len()
     }
 
-    /// Starts recording a time-domain run of `terminal`, stepping by `dt`.
-    pub fn time_run(&self, terminal: Terminal, incident: Incident, dt: f64) -> TimeRun<'_> {
+    /// Starts recording a time-domain run, stepping by `dt`: of `terminal`
+    /// alone, or of `drives` together when `terminal` is `None`.
+    pub fn time_run(&self, terminal: Option<Terminal>, drives: &[Drive], dt: f64) -> TimeRun<'_> {
         let outputs = self
             .input
             .model
@@ -390,7 +391,7 @@ impl<'a> Plan<'a> {
             plan: self,
             terminal,
             outputs,
-            waves: TimeWaves::new(self, terminal, incident, dt),
+            waves: TimeWaves::new(self, drives, dt),
             balance: self
                 .wants_balance()
                 .then(|| TimeBalance::new(&self.lossy, &self.frequencies, dt)),
@@ -496,7 +497,8 @@ pub struct Times {
 /// The recording of one time-domain run.
 pub struct TimeRun<'a> {
     plan: &'a Plan<'a>,
-    terminal: Terminal,
+    /// The terminal it solves alone, or `None` for drives together.
+    terminal: Option<Terminal>,
     outputs: Vec<TimeOutput>,
     waves: TimeWaves,
     balance: Option<TimeBalance>,
@@ -505,13 +507,14 @@ pub struct TimeRun<'a> {
 
 impl TimeRun<'_> {
     /// Records the fields after a step: E at `times.e`, H at `times.h`;
-    /// `signal` is the excitation signal at E's time. Call it once before
-    /// the first step too, with the initial fields.
-    pub fn step(&mut self, fields: &impl Fields<f64>, times: Times, signal: f64) {
+    /// `signal` is the reference signal and `drives` each drive's value
+    /// (its signal times its amplitude, delayed), at E's time. Call it
+    /// once before the first step too, with the initial fields.
+    pub fn step(&mut self, fields: &impl Fields<f64>, times: Times, signal: f64, drives: &[f64]) {
         for output in &mut self.outputs {
             output.record(fields, times, signal, self.dt);
         }
-        self.waves.record(self.plan, fields, signal);
+        self.waves.record(self.plan, fields, signal, drives);
         if let Some(balance) = &mut self.balance {
             balance.record(self.plan, fields, times);
         }
@@ -549,7 +552,7 @@ impl TimeRun<'_> {
                 outputs.push(OutputResult {
                     output: output.id,
                     name: output.name.clone(),
-                    terminal: Some(self.terminal),
+                    terminal: self.terminal,
                     data,
                 });
             }
@@ -558,7 +561,9 @@ impl TimeRun<'_> {
         Run {
             outputs,
             diagnostics,
-            column: column.map(|column| (self.terminal, column)),
+            column: column
+                .zip(self.terminal)
+                .map(|(column, terminal)| (terminal, column)),
         }
     }
 }

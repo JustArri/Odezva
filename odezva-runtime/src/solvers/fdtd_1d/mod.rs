@@ -36,9 +36,11 @@ use crate::{
         excitation::{ExcitationId, ExcitationKind, Mode, Terminal, plane_wave_vectors},
         field::Quantity,
         geometry::Axis,
-        model::Model,
+        model::{Model, ModelExcitation},
         object::Shape,
+        output::OutputKind,
         setting::{SettingSpec, Settings},
+        signal::SignalId,
     },
     expressions::engine::ExpressionValue,
     jobs::{
@@ -91,6 +93,7 @@ impl Solver for Fdtd1d {
                 conversion: true,
                 lumped_elements: true,
                 diodes: true,
+                simultaneous: true,
                 boundaries: vec![
                     Boundary::Electric,
                     Boundary::Magnetic,
@@ -153,11 +156,29 @@ impl Solver for Fdtd1d {
         );
         let plan = Plan::new(input, &mut mesh, problem.frequencies.clone())
             .map_err(SolverError::Failed)?;
+        if let Some(together) = problem.together(input).map_err(SolverError::Failed)? {
+            for output in &problem.model.outputs {
+                if matches!(output.kind, OutputKind::SParameters { .. }) {
+                    tracing::warn!(
+                        "S-parameters '{}' need runs of one terminal each; a simultaneous run \
+                         gives none",
+                        output.name
+                    );
+                }
+            }
+            let (run, diagnostics) =
+                problem.solve(input, &plan, &mesh, &together, true, context)?;
+            results.outputs.extend(run.outputs);
+            results.diagnostics.extend(diagnostics);
+            results.diagnostics.extend(run.diagnostics);
+            return Ok(results);
+        }
         let mut columns = HashMap::new();
         let selected = input.setup.setup.excitations().unwrap_or_default();
         for (index, terminal) in problem.model.terminals(selected).into_iter().enumerate() {
+            let alone = problem.alone(terminal).map_err(SolverError::Failed)?;
             let (run, diagnostics) =
-                problem.solve(input, &plan, &mesh, terminal, index == 0, context)?;
+                problem.solve(input, &plan, &mesh, &alone, index == 0, context)?;
             results.outputs.extend(run.outputs);
             results.diagnostics.extend(diagnostics);
             results.diagnostics.extend(run.diagnostics);
@@ -189,6 +210,11 @@ impl Polarization {
             cos: snap(cos),
             sin: snap(sin),
         }
+    }
+
+    /// Degrees from +x towards +y.
+    fn degrees(self) -> f64 {
+        self.sin.atan2(self.cos).to_degrees()
     }
 
     /// The share of a field along `self` that lies along `other`.
@@ -353,6 +379,14 @@ impl<'a> Problem<'a> {
             longest_signal = longest_signal
                 .max(Waveform::of_model(input.project, model, excitation.signal)?.end());
         }
+        // Drives start late by their delays.
+        longest_signal += input
+            .setup
+            .setup
+            .drives()
+            .iter()
+            .filter_map(|drive| drive.delay.as_ref()?.constant())
+            .fold(0.0, f64::max);
         // Bands and conversions may reach above both.
         if let Some(reach) = model.output_reach() {
             max_frequency = max_frequency.max(reach);
@@ -497,40 +531,124 @@ impl<'a> Problem<'a> {
         })
     }
 
-    /// Solves one terminal and returns what the recording made of it, and
-    /// the solver's own diagnostics.
+    /// The run of `terminal` alone, driven by its own signal.
+    fn alone(&self, terminal: Terminal) -> Result<RunPlan, String> {
+        Ok(RunPlan {
+            terminal: Some(terminal),
+            drives: vec![DriveSpec {
+                terminal,
+                amplitude: 1.0,
+                delay: 0.0,
+            }],
+            reference: self.excitation(terminal.excitation)?.signal,
+        })
+    }
+
+    /// The setup's simultaneous run, if it solves its excitations together.
+    fn together(&self, input: &SolverInput) -> Result<Option<RunPlan>, String> {
+        let Some(simultaneous) = input.setup.setup.simultaneous() else {
+            return Ok(None);
+        };
+        let drives = simultaneous
+            .drives
+            .iter()
+            .map(|drive| {
+                let value = |field: &Option<ExpressionValue>, default, what| {
+                    field
+                        .as_ref()
+                        .map_or(Ok(default), |value| constant(value, what))
+                };
+                Ok(DriveSpec {
+                    terminal: drive.terminal(),
+                    amplitude: value(&drive.amplitude, 1.0, "a drive's amplitude")?,
+                    delay: value(&drive.delay, 0.0, "a drive's delay")?,
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let first = drives.first().ok_or("a simultaneous run needs a drive")?;
+        let reference = match simultaneous.reference_signal {
+            Some(signal) => signal,
+            None => self.excitation(first.terminal.excitation)?.signal,
+        };
+        Ok(Some(RunPlan {
+            terminal: None,
+            drives,
+            reference,
+        }))
+    }
+
+    fn excitation(&self, id: ExcitationId) -> Result<&ModelExcitation, String> {
+        self.model
+            .excitations
+            .iter()
+            .find(|excitation| excitation.id == id)
+            .ok_or_else(|| format!("excitation {id} is not in the model"))
+    }
+
+    /// Solves a run and returns what the recording made of it, and the
+    /// solver's own diagnostics.
     fn solve(
         &self,
         input: &SolverInput,
         plan: &Plan,
         mesh: &FdtdMesh,
-        terminal: Terminal,
+        run_plan: &RunPlan,
         first: bool,
         context: &mut RunContext,
     ) -> Result<(recording::Run, Vec<DiagnosticResult<Array>>), SolverError> {
         let grid = &self.grid;
-        let id = terminal.excitation;
-        let excitation = self
-            .model
-            .excitations
+        let failed = SolverError::Failed;
+        let mut drivers = run_plan
+            .drives
             .iter()
-            .find(|excitation| excitation.id == id)
-            .ok_or_else(|| SolverError::Failed(format!("excitation {id} is not in the model")))?;
-        let source = Source::new(grid, &self.elements, id, &excitation.kind, terminal.mode)
-            .map_err(SolverError::Failed)?;
-        let mut waveform = Waveform::of_model(input.project, self.model, excitation.signal)
-            .map_err(SolverError::Failed)?;
+            .map(|drive| Driver::new(input, self, drive))
+            .collect::<Result<Vec<_>, String>>()
+            .map_err(failed)?;
+        let polarization = drivers
+            .first()
+            .ok_or_else(|| failed("a run needs a drive".into()))?
+            .source
+            .polarization;
+        // A 1D run holds one polarization: every drive lies along its axis,
+        // and one against it drives with the opposite sign. Sources take
+        // their sign from their own sheets.
+        let first_name = drivers[0].name.clone();
+        for driver in &mut drivers {
+            let along = driver.source.polarization.along(polarization);
+            if (along.abs() - 1.0).abs() > 1e-9 {
+                return Err(failed(format!(
+                    "'{}' drives at {:.1}° and '{}' at {:.1}°; a 1D run holds one \
+                     polarization, so excitations solved together must lie along one axis",
+                    first_name,
+                    polarization.degrees(),
+                    driver.name,
+                    driver.source.polarization.degrees()
+                )));
+            }
+            if driver.source.ideal.is_none() {
+                driver.factor *= along.signum();
+            }
+        }
+        let mut reference =
+            Waveform::of_model(input.project, self.model, run_plan.reference).map_err(failed)?;
         // Progress is worded in the project's time unit.
         let time_unit = input.project.units().time;
         let (time_scale, time_symbol) = (time_unit.si_factor(), time_unit.symbol());
-        let mut run = plan.time_run(terminal, source.incident(), grid.dt);
+        let drives: Vec<_> = drivers
+            .iter()
+            .map(|driver| recording::Drive {
+                terminal: driver.terminal,
+                incident: driver.source.incident(),
+            })
+            .collect();
+        let terminal = run_plan.terminal;
+        let mut run = plan.time_run(terminal, &drives, grid.dt);
 
         let materials = &self.materials;
-        let failed = SolverError::Failed;
         let mut general = General::new(input, grid, materials).map_err(failed)?;
         let mut lumped = self
             .elements
-            .run(input, (source.polarization.cos, source.polarization.sin))
+            .run(input, (polarization.cos, polarization.sin))
             .map_err(failed)?;
         let dt = grid.dt;
         let (nodes, cells) = (grid.nodes(), grid.h.len());
@@ -555,9 +673,15 @@ impl<'a> Problem<'a> {
         }
         let viewer = Viewer {
             mesh,
-            polarization: source.polarization,
-            source: (source.node, source.amplitude),
-            driven: source.ideal.and(source.sheet),
+            polarization,
+            incident: drivers
+                .iter()
+                .map(|driver| (driver.source.node, driver.source.amplitude))
+                .collect(),
+            driven: drivers
+                .iter()
+                .map(|driver| driver.source.ideal.and(driver.source.sheet))
+                .collect(),
             general_points: mesh
                 .lossy
                 .iter()
@@ -579,7 +703,10 @@ impl<'a> Problem<'a> {
             .then(diagnose::EnergySeries::default);
 
         // When to stop.
-        let signal_end = waveform.end();
+        let signal_end = drivers
+            .iter()
+            .map(|driver| driver.waveform.end() + driver.delay)
+            .fold(0.0, f64::max);
         let slowest = grid
             .cells
             .iter()
@@ -598,14 +725,22 @@ impl<'a> Problem<'a> {
         let mut peak_energy: f64 = 0.0;
         let mut energy_db = f64::NEG_INFINITY;
 
-        let mut signal_now = waveform.value(0.0).map_err(SolverError::Failed)?;
+        let values = |drivers: &mut [Driver], time: f64| {
+            drivers
+                .iter_mut()
+                .map(|driver| driver.at(time))
+                .collect::<Result<Vec<_>, String>>()
+        };
+        let mut signal_now = reference.value(0.0).map_err(failed)?;
+        let mut now = values(&mut drivers, 0.0).map_err(failed)?;
         run.step(
-            &viewer.view(&e, &h, &sigma, &general, &lumped, signal_now),
+            &viewer.view(&e, &h, &sigma, &general, &lumped, &now),
             Times {
                 e: 0.0,
                 h: -dt / 2.0,
             },
             signal_now,
+            &now,
         );
 
         let mut decayed = false;
@@ -632,11 +767,18 @@ impl<'a> Problem<'a> {
                 h[j] = grid.da[j] * h[j] - grid.db[j] * (e[j + 1] - e[j]);
             }
             general.store_h(&mut h);
-            source.correct_h(grid, &mut h, signal_now);
-            let signal_half = source
-                .h_signal(&mut waveform, half)
-                .map_err(SolverError::Failed)?;
-            let scattered = source.plane.as_ref().map(|plane| h[plane.cell]);
+            for (driver, &value) in drivers.iter().zip(&now) {
+                driver.source.correct_h(grid, &mut h, value);
+            }
+            let halves = drivers
+                .iter_mut()
+                .map(|driver| driver.h_value(half))
+                .collect::<Result<Vec<_>, String>>()
+                .map_err(failed)?;
+            let scattered: Vec<_> = drivers
+                .iter()
+                .map(|driver| driver.source.plane.as_ref().map(|plane| h[plane.cell]))
+                .collect();
 
             // E to t + dt, from H at t + dt/2.
             let time = t + dt;
@@ -659,20 +801,24 @@ impl<'a> Problem<'a> {
             e[nodes - 1] =
                 grid.ca[nodes - 1] * e[nodes - 1] - grid.cb[nodes - 1] * (0.0 - h[cells - 1]);
             general.store_e(&mut e);
-            let signal_next = waveform.value(time).map_err(SolverError::Failed)?;
+            let signal_next = reference.value(time).map_err(failed)?;
+            let next = values(&mut drivers, time).map_err(failed)?;
             if !self.elements.is_empty() {
-                let drive = source.sheet.map(|sheet| {
-                    (
-                        sheet,
-                        lumped.source(sheet, signal_now),
-                        lumped.source(sheet, signal_next),
-                    )
-                });
+                let drive: Vec<_> = drivers
+                    .iter()
+                    .zip(now.iter().zip(&next))
+                    .filter_map(|(driver, (&v0, &v1))| {
+                        let sheet = driver.source.sheet?;
+                        Some((sheet, lumped.source(sheet, v0), lumped.source(sheet, v1)))
+                    })
+                    .collect();
                 lumped
-                    .step(grid, &mut e, &before, time, drive)
+                    .step(grid, &mut e, &before, time, &drive)
                     .map_err(failed)?;
             }
-            source.correct_e(grid, &mut e, signal_half);
+            for (driver, &value) in drivers.iter().zip(&halves) {
+                driver.source.correct_e(grid, &mut e, value);
+            }
             for (value, pec) in e.iter_mut().zip(&grid.node_pec) {
                 if *pec {
                     *value = 0.0;
@@ -683,6 +829,7 @@ impl<'a> Problem<'a> {
             }
 
             signal_now = signal_next;
+            now = next;
             if materials.time_varying() {
                 update_sigma(&mut sigma, &general);
             }
@@ -690,17 +837,22 @@ impl<'a> Problem<'a> {
                 series.record(grid, &general, time);
             }
             // The recording sees the total field, also in the scattered-
-            // field cell next to the source, beside the extent's end.
-            if let Some(plane) = &source.plane {
-                h[plane.cell] += source.incident_h(plane, signal_half);
+            // field cell next to each source, beside the extent's end.
+            for (driver, &value) in drivers.iter().zip(&halves) {
+                if let Some(plane) = &driver.source.plane {
+                    h[plane.cell] += driver.source.incident_h(plane, value);
+                }
             }
             run.step(
-                &viewer.view(&e, &h, &sigma, &general, &lumped, signal_now),
+                &viewer.view(&e, &h, &sigma, &general, &lumped, &now),
                 Times { e: time, h: half },
                 signal_now,
+                &now,
             );
-            if let (Some(plane), Some(scattered)) = (&source.plane, scattered) {
-                h[plane.cell] = scattered;
+            for (driver, scattered) in drivers.iter().zip(&scattered).rev() {
+                if let (Some(plane), Some(scattered)) = (&driver.source.plane, scattered) {
+                    h[plane.cell] = *scattered;
+                }
             }
 
             if (decay.is_some() || energy_series.is_some()) && n % ENERGY_INTERVAL == 0 {
@@ -734,7 +886,7 @@ impl<'a> Problem<'a> {
                 context.report(Progress {
                     phase: Phase::Solving,
                     fraction: fraction.map(|fraction| fraction.min(1.0)),
-                    terminal: Some(terminal),
+                    terminal,
                     message: match decay {
                         Some(_) => format!("t = {}, energy {energy_db:.1} dB", shown(time)),
                         None => format!("t = {} of {}", shown(time), shown(end_time)),
@@ -743,16 +895,21 @@ impl<'a> Problem<'a> {
             }
         }
         if decay.is_some() && !decayed {
+            let run = match terminal {
+                Some(terminal) => format!(
+                    "excitation '{}' mode {}",
+                    drivers[0].name,
+                    terminal.mode + 1
+                ),
+                None => "the simultaneous run".to_owned(),
+            };
             tracing::warn!(
-                "excitation '{}' mode {}: the energy reached only {energy_db:.1} dB before the \
-                 time limit",
-                excitation.name,
-                terminal.mode + 1
+                "{run}: the energy reached only {energy_db:.1} dB before the time limit"
             );
         }
 
         context.report(Progress {
-            terminal: Some(terminal),
+            terminal,
             ..Progress::new(Phase::PostProcessing)
         });
         let books = lumped.totals(&e);
@@ -818,6 +975,80 @@ struct Source {
     sheet: Option<usize>,
     /// An ideal source's peak value and unit.
     ideal: Option<(f64, &'static str)>,
+}
+
+/// What a run drives: one terminal alone, or several together.
+struct RunPlan {
+    /// The terminal solved alone, or `None` for drives together.
+    terminal: Option<Terminal>,
+    drives: Vec<DriveSpec>,
+    /// The signal spectra are referred to.
+    reference: SignalId,
+}
+
+/// A terminal of a run, with its amplitude and its delay, s.
+#[derive(Debug, Clone, Copy)]
+struct DriveSpec {
+    terminal: Terminal,
+    amplitude: f64,
+    delay: f64,
+}
+
+/// A drive during a run: its source and its own signal, scaled and
+/// delayed.
+struct Driver {
+    terminal: Terminal,
+    /// Its excitation's, for messages.
+    name: String,
+    source: Source,
+    waveform: Waveform,
+    /// The amplitude, times −1 for a wave or port against the run's
+    /// polarization.
+    factor: f64,
+    /// s.
+    delay: f64,
+}
+
+impl Driver {
+    fn new(input: &SolverInput, problem: &Problem, drive: &DriveSpec) -> Result<Self, String> {
+        let id = drive.terminal.excitation;
+        let excitation = problem.excitation(id)?;
+        Ok(Self {
+            terminal: drive.terminal,
+            name: excitation.name.clone(),
+            source: Source::new(
+                &problem.grid,
+                &problem.elements,
+                id,
+                &excitation.kind,
+                drive.terminal.mode,
+            )?,
+            waveform: Waveform::of_model(input.project, problem.model, excitation.signal)?,
+            factor: drive.amplitude,
+            delay: drive.delay,
+        })
+    }
+
+    /// Its value at `time`: its signal `delay` later, times its factor, and
+    /// 0 before the delay.
+    fn at(&mut self, time: f64) -> Result<f64, String> {
+        let time = time - self.delay;
+        if time < 0.0 {
+            return Ok(0.0);
+        }
+        Ok(self.factor * self.waveform.value(time)?)
+    }
+
+    /// Its value where a plane corrects H, at `time`; 0 without a plane.
+    fn h_value(&mut self, time: f64) -> Result<f64, String> {
+        match &self.source.plane {
+            Some(plane) => {
+                let lead = plane.lead;
+                self.at(time + lead)
+            }
+            None => Ok(0.0),
+        }
+    }
 }
 
 /// A total-field/scattered-field plane at a face.
@@ -937,15 +1168,6 @@ impl Source {
                 amplitude: self.amplitude,
                 eta: self.eta,
             },
-        }
-    }
-
-    /// The signal at the scattered-field cell's center, where H is
-    /// corrected, at `time`; 0 without a plane.
-    fn h_signal(&self, waveform: &mut Waveform, time: f64) -> Result<f64, String> {
-        match &self.plane {
-            Some(plane) => waveform.value(time + plane.lead),
-            None => Ok(0.0),
         }
     }
 

@@ -344,16 +344,17 @@ fn monitor_nodes(grid: &Grid, z: Option<(f64, f64)>) -> std::ops::RangeInclusive
 pub(super) struct Viewer<'a> {
     pub mesh: &'a FdtdMesh<'a>,
     pub polarization: Polarization,
-    /// The node the incident wave enters at, and its peak E there.
-    pub source: (usize, f64),
-    /// The driven ideal source's sheet, among the elements.
-    pub driven: Option<usize>,
+    /// Per drive: the node its incident wave enters at, and its E there
+    /// for a drive value of 1; 0 for an ideal source.
+    pub incident: Vec<(usize, f64)>,
+    /// Per drive: its ideal source's sheet, among the elements.
+    pub driven: Vec<Option<usize>>,
     /// The general point of each lossy scalar, if it has one.
     pub general_points: Vec<Option<usize>>,
 }
 
 impl Viewer<'_> {
-    /// The fields now, for the signal's value `signal`.
+    /// The fields now, for the drives' values `drives`.
     pub fn view<'v>(
         &'v self,
         e: &'v [f64],
@@ -361,7 +362,7 @@ impl Viewer<'_> {
         sigma: &'v [f64],
         general: &'v General,
         lumped: &'v elements::Run<'v>,
-        signal: f64,
+        drives: &[f64],
     ) -> View<'v> {
         View {
             mesh: self.mesh,
@@ -370,8 +371,13 @@ impl Viewer<'_> {
             sigma,
             lumped,
             polarization: self.polarization,
-            source: (self.source.0, self.source.1 * signal),
-            driven: self.driven,
+            incident: self
+                .incident
+                .iter()
+                .zip(drives)
+                .map(|(&(node, amplitude), &value)| (node, amplitude * value))
+                .collect(),
+            driven: &self.driven,
             general,
             general_points: &self.general_points,
         }
@@ -388,10 +394,11 @@ pub(super) struct View<'a> {
     pub sigma: &'a [f64],
     pub lumped: &'a elements::Run<'a>,
     pub polarization: Polarization,
-    /// The node the incident wave enters at, and its E there now.
-    pub source: (usize, f64),
-    /// The driven ideal source's sheet, among the elements.
-    pub driven: Option<usize>,
+    /// Per drive: the node its incident wave enters at, and its E there
+    /// now.
+    pub incident: Vec<(usize, f64)>,
+    /// Per drive: its ideal source's sheet, among the elements.
+    pub driven: &'a [Option<usize>],
     pub general: &'a General,
     /// The general point of each lossy scalar, if it has one.
     pub general_points: &'a [Option<usize>],
@@ -409,19 +416,23 @@ impl Fields<f64> for View<'_> {
     }
 
     fn waves(&self, outgoing: &mut [f64]) {
-        let (source, incident) = self.source;
         for (wave, exit) in outgoing.iter_mut().zip(&self.mesh.exits) {
             let along = exit
                 .polarization
                 .map_or(1.0, |polarization| polarization.along(self.polarization));
-            let own = if exit.node == source { incident } else { 0.0 };
+            let own: f64 = self
+                .incident
+                .iter()
+                .filter(|(node, _)| *node == exit.node)
+                .map(|(_, value)| value)
+                .sum();
             *wave = along * (self.e[exit.node] - own) / exit.eta.sqrt();
         }
     }
 
-    fn source(&self) -> Option<(f64, f64)> {
-        self.driven
-            .map(|sheet| self.lumped.delivered(sheet, self.e))
+    fn source(&self, drive: usize) -> Option<(f64, f64)> {
+        let sheet = (*self.driven.get(drive)?)?;
+        Some(self.lumped.delivered(sheet, self.e))
     }
 
     fn losses(&self, losses: &mut [Loss<f64>]) {

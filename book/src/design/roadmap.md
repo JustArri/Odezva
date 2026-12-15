@@ -114,11 +114,13 @@ Left from the [conversion results](conversion.md):
 
 ## 6. Solvers and jobs
 
-- **Solving excitations together** (superposition), as a setup option,
-  each with its own amplitude, phase and signal.
+- **Solving excitations together**: done in the 1D FDTD, as a setup
+  option with an amplitude and a delay per drive
+  ([design](simultaneous.md)). Active S-parameters and a linear combine
+  step are left.
 - **Voltage and current sources**: done in the 1D FDTD, as excitations of
-  their own ([design](sources.md)). With excitations solved together they
-  would model a bias network in the field.
+  their own ([design](sources.md)). Solved together with a port they model
+  a bias network in the field.
 - **Sparser Fourier transforms**: sampling every few steps, as an option.
 - **Meshers** described like solvers, with settings, capabilities and a
   mesh a client can ask a job for.

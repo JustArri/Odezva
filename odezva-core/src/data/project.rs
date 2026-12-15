@@ -260,13 +260,23 @@ impl ProjectDefinition {
         for (_, setup) in self.setups.iter() {
             if let Some(missing) = setup
                 .setup()
-                .excitations()
-                .unwrap_or_default()
-                .iter()
-                .find(|&&id| self.excitations.get(id).is_none())
+                .named_excitations()
+                .into_iter()
+                .find(|&id| self.excitations.get(id).is_none())
             {
                 return Err(format!(
                     "setup '{}' lists missing excitation {missing}",
+                    setup.name()
+                ));
+            }
+            if let Some(signal) = setup
+                .setup()
+                .simultaneous()
+                .and_then(|simultaneous| simultaneous.reference_signal)
+                .filter(|&signal| !self.signals.contains(signal))
+            {
+                return Err(format!(
+                    "setup '{}' refers to missing signal {signal}",
                     setup.name()
                 ));
             }
@@ -819,14 +829,23 @@ impl Project {
             .signals
             .get(id)
             .ok_or(ProjectError::SignalNotFound(id))?;
-        let users = definition.excitations.using_signal(id);
+        let users: Vec<_> = definition
+            .excitations
+            .using_signal(id)
+            .into_iter()
+            .map(|name| format!("excitation '{name}'"))
+            .chain(
+                definition
+                    .setups
+                    .using_signal(id)
+                    .into_iter()
+                    .map(|name| format!("setup '{name}'")),
+            )
+            .collect();
         if !users.is_empty() {
             return Err(ProjectError::InUse {
                 entity: format!("signal '{}'", signal.name()),
-                users: users
-                    .into_iter()
-                    .map(|name| format!("excitation '{name}'"))
-                    .collect(),
+                users,
             });
         }
         let changes = definition.signals.delete(id, &mut definition.expressions)?;
@@ -1007,7 +1026,11 @@ impl Project {
     }
 
     fn check_setup_excitations(&self, setup: &SolverSetup<String>) -> Result<(), ProjectError> {
-        self.check_excitation_ids(setup.excitations().unwrap_or_default())
+        self.check_excitation_ids(&setup.named_excitations())?;
+        if let Some(signal) = setup.simultaneous().and_then(|s| s.reference_signal) {
+            self.check_signal(signal)?;
+        }
+        Ok(())
     }
 
     fn check_excitations(&self, kind: &OutputKind<String>) -> Result<(), ProjectError> {
@@ -2774,6 +2797,149 @@ mod tests {
     }
 
     #[test]
+    fn simultaneous_drives_are_checked() {
+        use crate::data::{
+            capability::Capabilities,
+            excitation::{ExcitationInput, ExcitationKind},
+            output::{OutputInput, OutputKind},
+            setup::{SetupInput, SolverSetup},
+        };
+        let mut project = project();
+        add(&mut project, "0", "10");
+        let mut excite = |name: &str, kind| {
+            project
+                .create_excitation(ExcitationInput {
+                    name: name.into(),
+                    signal: None,
+                    kind,
+                })
+                .unwrap()
+        };
+        let low = excite("low", ExcitationKind::port(Face::ZMin));
+        let high = excite("high", ExcitationKind::port(Face::ZMax));
+        let drive = excite("drive", ExcitationKind::voltage_source_z("5", "1", "1"));
+        // S-parameters of every port: a simultaneous run gives none, so it
+        // need not excite them.
+        project
+            .create_output(OutputInput {
+                name: "S".into(),
+                kind: OutputKind::SParameters {
+                    ports: None,
+                    conversion: None,
+                },
+            })
+            .unwrap();
+        let mut setup = |name: &str, setup: SolverSetup<String>| {
+            project
+                .create_setup(SetupInput {
+                    name: name.into(),
+                    setup,
+                })
+                .unwrap()
+        };
+        let good = setup(
+            "together",
+            SolverSetup::new("fdtd_1d").with_drives(&[(low, 0, "1", "0"), (drive, 0, "-2", "0.5")]),
+        );
+        let mut both = SolverSetup::new("fdtd_1d").with_drives(&[
+            (low, 1, "1", "0"),
+            (high, 0, "1", "-1"),
+            (high, 0, "1", "0"),
+        ]);
+        both.excitations = Some(vec![low]);
+        let bad = setup("bad", both);
+        let empty = setup("empty", SolverSetup::new("fdtd_1d").with_drives(&[]));
+        let model = project.update_model();
+        let issues = |id| {
+            model
+                .setup_issues
+                .iter()
+                .find(|report| report.setup == id)
+                .unwrap()
+                .issues
+                .iter()
+                .map(|issue| (issue.field.clone().unwrap_or_default(), issue.code))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(issues(good), [], "{:?}", model.setup_issues);
+        assert_eq!(
+            issues(bad),
+            [
+                ("simultaneous.drives[1].delay".into(), IssueCode::OutOfRange),
+                ("excitations".into(), IssueCode::Conflict),
+                ("simultaneous.drives[0].mode".into(), IssueCode::OutOfRange),
+                ("simultaneous.drives[2]".into(), IssueCode::Conflict),
+            ]
+        );
+        assert_eq!(
+            issues(empty),
+            [
+                ("simultaneous.drives".into(), IssueCode::InvalidReference),
+                ("excitations".into(), IssueCode::InvalidReference),
+            ]
+        );
+        // The delay is in the project's time unit, ns.
+        let delay = model
+            .setups
+            .iter()
+            .find(|setup| setup.id == good)
+            .unwrap()
+            .setup
+            .drives()[1]
+            .delay
+            .as_ref()
+            .and_then(|value| value.constant());
+        assert_eq!(delay, Some(0.5e-9));
+
+        // A solver that cannot solve them together says so.
+        let capabilities = Capabilities {
+            dimensions: vec![crate::data::domain::Dimension::One],
+            time_varying_materials: false,
+            space_varying_materials: false,
+            dispersion: false,
+            loss_tangent: false,
+            output_bands: false,
+            conversion: false,
+            lumped_elements: false,
+            diodes: false,
+            simultaneous: false,
+            boundaries: vec![crate::data::domain::Boundary::Open],
+            excitations: vec![
+                crate::data::capability::ExcitationType::WaveguidePort,
+                crate::data::capability::ExcitationType::VoltageSource,
+            ],
+            signals: vec![crate::data::capability::SignalType::Gaussian],
+            outputs: vec![crate::data::capability::OutputType::SParameters],
+        };
+        let unsupported = model.unsupported(good, "solver", &capabilities).unwrap();
+        assert_eq!(
+            unsupported
+                .iter()
+                .map(|issue| (issue.field.as_deref(), issue.message.as_str()))
+                .collect::<Vec<_>>(),
+            [(
+                Some("simultaneous"),
+                "solver does not solve excitations together"
+            )]
+        );
+
+        // Driven excitations and the reference signal are in use.
+        let error = project.delete_excitation(drive).unwrap_err();
+        assert!(error.to_string().contains("setup 'together'"), "{error}");
+        let mut referred = SolverSetup::new("fdtd_1d").with_drives(&[(high, 0, "1", "0")]);
+        let signal = project.excitations()[0].signal;
+        referred.simultaneous.as_mut().unwrap().reference_signal = Some(signal);
+        project
+            .create_setup(SetupInput {
+                name: "referred".into(),
+                setup: referred,
+            })
+            .unwrap();
+        let error = project.delete_signal(signal).unwrap_err();
+        assert!(error.to_string().contains("setup 'referred'"), "{error}");
+    }
+
+    #[test]
     fn sources_are_placed_like_discrete_ports_but_are_not_ports() {
         use crate::data::excitation::{ExcitationInput, ExcitationKind};
         let mut project = project();
@@ -3338,6 +3504,7 @@ mod tests {
                     })
                     .collect(),
                 excitations,
+                simultaneous: None,
                 diagnostics: Vec::new(),
             },
         }

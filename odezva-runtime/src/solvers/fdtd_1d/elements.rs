@@ -665,16 +665,16 @@ impl Run<'_> {
     }
 
     /// Advances every element to `time` with E: `before` the update, and
-    /// in `e` as the update left it without the elements. `drive` is the
-    /// driven sheet, a discrete port or a source, and its source before and
-    /// after the step: V/m, or A/m for a current source.
+    /// in `e` as the update left it without the elements. `drive` lists
+    /// the driven sheets, discrete ports or sources, and their source before
+    /// and after the step: V/m, or A/m for a current source.
     pub fn step(
         &mut self,
         grid: &Grid,
         e: &mut [f64],
         before: &[f64],
         time: f64,
-        drive: Option<(usize, f64, f64)>,
+        drive: &[(usize, f64, f64)],
     ) -> Result<(), String> {
         let next = self.evaluate(time)?;
         let dt = grid.dt;
@@ -701,11 +701,9 @@ impl Run<'_> {
                 ) => {
                     let (old, new) = (old.rlc(), new.rlc());
                     // A driven port's source, as the current −V̄_s/R.
-                    let source = match drive {
-                        Some((sheet, v0, v1)) if sheet == index => {
-                            -(v0 + v1) / 2.0 * new.parallel().0
-                        }
-                        _ => 0.0,
+                    let source = match drive.iter().find(|(sheet, ..)| *sheet == index) {
+                        Some((_, v0, v1)) => -(v0 + v1) / 2.0 * new.parallel().0,
+                        None => 0.0,
                     };
                     let (g0, gamma0, c0) = old.parallel();
                     let (g1, gamma1, c1) = new.parallel();
@@ -786,10 +784,10 @@ impl Run<'_> {
                 }
                 (Kind::Source(sheet), _, _) => {
                     let sign = self.signs[index];
-                    let driven = match drive {
-                        Some((driven, v0, v1)) if driven == index => Some((v0, v1)),
-                        _ => None,
-                    };
+                    let driven = drive
+                        .iter()
+                        .find(|(sheet, ..)| *sheet == index)
+                        .map(|&(_, v0, v1)| (v0, v1));
                     match (sheet.voltage, driven) {
                         _ if sign == 0.0 => (free, 0.0),
                         // E⁺ = free − cb J̄ holds the source's E, or 0 idle.

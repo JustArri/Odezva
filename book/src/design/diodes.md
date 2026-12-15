@@ -147,9 +147,9 @@ no DC run before the signal, works with open faces (in 1D a DC field
 would leak out of them), lets each diode have its own operating point,
 and keeps S-parameters, spectra, energy decay and the books those of the
 signal alone. A discrete port with a DC offset was tried first and
-dropped for these reasons. [Ideal sources](sources.md) exist now;
-simultaneous excitation stays on the roadmap for modeling a bias network
-in the field.
+dropped for these reasons. [Ideal sources](sources.md) and
+[solving excitations together](simultaneous.md) exist now, for modeling a
+bias network in the field.
 
 ### How runs use it
 

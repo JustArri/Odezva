@@ -23,7 +23,7 @@ use crate::{
         solver::{RunContext, Solver, SolverError, SolverInput},
     },
     recording::{
-        Exit, ExitKind, Fields, Frame, Incident, Loss, Lossy, Mesh, Placement, Plan, Times,
+        Drive, Exit, ExitKind, Fields, Frame, Incident, Loss, Lossy, Mesh, Placement, Plan, Times,
         spectral::linspace,
     },
     waveform::Waveform,
@@ -75,6 +75,7 @@ impl TestKind {
                 conversion: false,
                 lumped_elements: false,
                 diodes: false,
+                simultaneous: false,
                 boundaries,
                 excitations: vec![PlaneWave, WaveguidePort],
                 signals: vec![
@@ -106,6 +107,7 @@ impl TestKind {
                 conversion: false,
                 lumped_elements: false,
                 diodes: false,
+                simultaneous: false,
                 boundaries,
                 excitations: vec![PlaneWave, WaveguidePort],
                 signals: vec![
@@ -275,7 +277,8 @@ impl Solver for TestSolver {
                         .max(plan_end(input))
                         .max(SAMPLES as f64 * dt);
                     let count = ((end / dt).ceil() as usize).min(MAX_STEPS);
-                    let mut run = plan.time_run(terminal, incident, dt);
+                    let drive = Drive { terminal, incident };
+                    let mut run = plan.time_run(Some(terminal), &[drive], dt);
                     let mut view = TimeView {
                         mesh: &mesh,
                         waveform: RefCell::new(waveform),
@@ -294,7 +297,7 @@ impl Solver for TestSolver {
                             h: time - dt / 2.0,
                         };
                         let signal = view.signal(time);
-                        run.step(&view, view.times, signal);
+                        run.step(&view, view.times, signal, &[signal]);
                     }
                     run.finish(0.0, 0.0, 0.0)
                 }

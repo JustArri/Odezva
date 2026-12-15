@@ -285,8 +285,10 @@ impl TimeBalance {
             - totals.radiated
             - totals.absorbed
             - totals.stored;
-        if let Some(excited) = waves.excited() {
-            let accepted = injected - energies[excited] + totals.modulation;
+        let excited = waves.excited();
+        if !excited.is_empty() {
+            let back: f64 = excited.iter().map(|&exit| energies[exit]).sum();
+            let accepted = injected - back + totals.modulation;
             totals.radiation_efficiency = Some(efficiency(totals.radiated, accepted, injected));
             totals.total_efficiency = Some(efficiency(totals.radiated, injected, injected));
         }
@@ -352,7 +354,7 @@ impl FrequencyBalance {
 /// mode's exit, if a port drives the run.
 fn balance(
     plan: &Plan,
-    (incoming, excited): (Vec<f64>, Option<usize>),
+    (incoming, excited): (Vec<f64>, Vec<usize>),
     spectra: &[Vec<Complex>],
     owners: Owners,
     (absorbed, elements): (Vec<Vec<f64>>, Vec<Vec<f64>>),
@@ -376,8 +378,10 @@ fn balance(
                 *sum += power;
             }
         }
-        if excited == Some(index) {
-            reflected.clone_from(&powers);
+        if excited.contains(&index) {
+            for (sum, power) in reflected.iter_mut().zip(&powers) {
+                *sum += power;
+            }
         }
         match exit.kind {
             ExitKind::Port { terminal, .. } => {
@@ -411,7 +415,7 @@ fn balance(
             .then(|| table(owners.elements.len(), elements.concat())),
         element_ids: owners.elements,
         residual: Array::real(power, residual),
-        radiation_efficiency: excited.map(|_| {
+        radiation_efficiency: (!excited.is_empty()).then(|| {
             let values = radiated
                 .iter()
                 .zip(&reflected)
@@ -420,7 +424,7 @@ fn balance(
                 .collect();
             Array::real("", values)
         }),
-        total_efficiency: excited.map(|_| {
+        total_efficiency: (!excited.is_empty()).then(|| {
             let values = radiated
                 .iter()
                 .zip(&incoming)

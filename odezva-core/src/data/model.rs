@@ -23,7 +23,7 @@ use crate::{
         object::{ObjectId, Shape},
         output::{Component, MAX_ORDER, Orders, OutputId, OutputKind, Outputs, Sampling},
         project::{FREQUENCY_END, FREQUENCY_START, ProjectDefinition},
-        setup::{SetupId, SolverSetup},
+        setup::{Drive, SetupId, SolverSetup},
         signal::{SignalId, SignalKind, Signals},
         units::{FrequencyUnit, Interval, Units},
     },
@@ -431,6 +431,14 @@ impl Model {
         let setup = self.setups.iter().find(|entry| entry.id == setup)?;
         let selected = setup.setup.excitations().unwrap_or_default();
         let mut issues = Vec::new();
+        if setup.setup.simultaneous().is_some() && !capabilities.simultaneous {
+            issues.push(ModelIssue {
+                target: IssueTarget::Setup { id: setup.id },
+                field: Some("simultaneous".into()),
+                code: IssueCode::Unsupported,
+                message: format!("{solver} does not solve excitations together"),
+            });
+        }
         check_capabilities(
             solver,
             capabilities,
@@ -701,9 +709,34 @@ impl Model {
             let mut issues = Vec::new();
             let mut values = field_values(setup.setup(), engine, si);
             check_fields(target, "", &values, &mut issues);
-            let selected: Vec<_> = match values.excitations() {
-                Some(list) => list.to_vec(),
-                None => model_excitations
+            let selected: Vec<_> = match (values.simultaneous(), values.excitations()) {
+                (Some(simultaneous), excitations) => {
+                    if excitations.is_some() {
+                        issues.push(ModelIssue {
+                            target,
+                            field: Some("excitations".into()),
+                            code: IssueCode::Conflict,
+                            message: "a simultaneous run excites its drives; leave the \
+                                      excitations out"
+                                .into(),
+                        });
+                    }
+                    check_drives(
+                        target,
+                        &simultaneous.drives,
+                        &model_excitations,
+                        &mut issues,
+                    );
+                    let mut ids = Vec::new();
+                    for drive in &simultaneous.drives {
+                        if !ids.contains(&drive.excitation) {
+                            ids.push(drive.excitation);
+                        }
+                    }
+                    ids
+                }
+                (None, Some(list)) => list.to_vec(),
+                (None, None) => model_excitations
                     .iter()
                     .map(|excitation| excitation.id)
                     .collect(),
@@ -716,8 +749,12 @@ impl Model {
                     message: "a run needs at least one excitation".into(),
                 });
             }
-            // Column j of an S-matrix comes from exciting port j.
-            for output in &model_outputs {
+            // Column j of an S-matrix comes from exciting port j alone; a
+            // simultaneous run gives none.
+            for output in model_outputs
+                .iter()
+                .filter(|_| values.simultaneous().is_none())
+            {
                 let OutputKind::SParameters {
                     ports: Some(ports), ..
                 } = &output.kind
@@ -770,6 +807,63 @@ impl Model {
             setup_issues,
             issues,
             warnings,
+        }
+    }
+}
+
+/// Checks a simultaneous run's drives: at least one, each an existing
+/// terminal, none twice.
+fn check_drives(
+    target: IssueTarget,
+    drives: &[Drive<ExpressionValue>],
+    excitations: &[ModelExcitation],
+    issues: &mut Vec<ModelIssue>,
+) {
+    let mut issue = |field: String, code, message: String| {
+        issues.push(ModelIssue {
+            target,
+            field: Some(field),
+            code,
+            message,
+        });
+    };
+    if drives.is_empty() {
+        issue(
+            "simultaneous.drives".into(),
+            IssueCode::InvalidReference,
+            "a simultaneous run needs at least one drive".into(),
+        );
+    }
+    for (index, drive) in drives.iter().enumerate() {
+        let Some(excitation) = excitations.iter().find(|e| e.id == drive.excitation) else {
+            continue;
+        };
+        let count = excitation.kind.terminal_count();
+        if drive.mode >= count {
+            issue(
+                format!("simultaneous.drives[{index}].mode"),
+                IssueCode::OutOfRange,
+                format!(
+                    "'{}' has {count} terminal{}, so mode {} does not exist; modes count \
+                     from 0",
+                    excitation.name,
+                    if count == 1 { "" } else { "s" },
+                    drive.mode
+                ),
+            );
+        }
+        if drives[..index]
+            .iter()
+            .any(|other| other.terminal() == drive.terminal())
+        {
+            issue(
+                format!("simultaneous.drives[{index}]"),
+                IssueCode::Conflict,
+                format!(
+                    "'{}' mode {} is driven twice; give one drive the sum",
+                    excitation.name, drive.mode
+                ),
+            );
         }
     }
 }

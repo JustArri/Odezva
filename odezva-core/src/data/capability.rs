@@ -42,6 +42,9 @@ pub struct Capabilities {
     /// Diode elements, by the SPICE level-1 model.
     #[serde(default)]
     pub diodes: bool,
+    /// Setups that solve excitations together in one run.
+    #[serde(default)]
+    pub simultaneous: bool,
     pub boundaries: Vec<Boundary>,
     pub excitations: Vec<ExcitationType>,
     pub signals: Vec<SignalType>,
