@@ -6,7 +6,9 @@
 
 use crate::{
     data::{
-        capability::{Capabilities, ExcitationType, OutputType, SignalType, SolverInfo},
+        capability::{
+            Capabilities, DiagnosticSpec, ExcitationType, OutputType, SignalType, SolverInfo,
+        },
         domain::{Boundary, Dimension},
         excitation::ExcitationKind,
         field::Quantity,
@@ -19,8 +21,8 @@ use crate::{
     jobs::{
         Phase, Progress,
         results::{
-            Array, ArrayData, Complex, FieldSeries, FieldSnapshot, Grid, OutputData, OutputResult,
-            Results, SMatrix, Spectrum, TimeSignal,
+            Array, ArrayData, Complex, DiagnosticResult, FieldSeries, FieldSnapshot, Grid,
+            OutputData, OutputResult, Results, SMatrix, Spectrum, TimeSignal,
         },
         solver::{RunContext, Solver, SolverError, SolverInput},
     },
@@ -168,6 +170,13 @@ impl Solver for TestSolver {
                 .into(),
             capabilities: self.capabilities.clone(),
             settings: self.kind.settings(),
+            diagnostics: vec![DiagnosticSpec::new(
+                "steps",
+                "Steps",
+                true,
+                "small",
+                "Each step of a run and how far along it was.",
+            )],
         }
     }
 
@@ -201,6 +210,18 @@ impl Solver for TestSolver {
                     message: format!("step {step} of {}", self.steps),
                 });
                 std::thread::sleep(self.step_delay);
+            }
+            if input.wants("steps") {
+                let count = self.steps as f64;
+                let steps: Vec<f64> = (0..self.steps).map(|step| step as f64).collect();
+                let fractions = steps.iter().map(|step| step / count).collect();
+                results.diagnostics.push(
+                    DiagnosticResult::new("steps", "Steps", Some(terminal))
+                        .number("steps", count, "")
+                        .text("solver", "test")
+                        .array("step", Array::real("", steps), &[])
+                        .array("fraction", Array::real("", fractions), &["step"]),
+                );
             }
             for output in &model.outputs {
                 if let Some(data) = self.excitation_data(output, input.settings, band, extent) {

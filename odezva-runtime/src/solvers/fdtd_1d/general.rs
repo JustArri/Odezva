@@ -376,6 +376,22 @@ impl General {
         self.nodes.is_empty() && self.cells.is_empty()
     }
 
+    /// Each general node's index, relative permittivity and conductivity
+    /// (S/m) now.
+    pub fn node_values(&self) -> impl Iterator<Item = (usize, f64, f64)> + '_ {
+        self.nodes
+            .iter()
+            .map(|point| (point.index, point.relative, point.conductivity))
+    }
+
+    /// Each general cell's index, relative permeability and magnetic
+    /// conductivity (Ω/m) now.
+    pub fn cell_values(&self) -> impl Iterator<Item = (usize, f64, f64)> + '_ {
+        self.cells
+            .iter()
+            .map(|point| (point.index, point.relative, point.conductivity))
+    }
+
     /// The conductivity of each general node now, S/m.
     pub fn node_sigma(&self) -> impl Iterator<Item = (usize, f64)> + '_ {
         self.nodes

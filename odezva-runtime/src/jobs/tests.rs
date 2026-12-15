@@ -2,7 +2,7 @@ use super::{
     Job, JobSpec, JobState, Phase, SubmitError,
     results::{ArrayData, Complex, Dtype, Grid, OutputData},
     solver::{JobError, RunContext, run_job},
-    store::{JobStore, StoreError},
+    store::{JobStore, Owner, StoreError},
     test_solver::{TestKind, TestSolver},
 };
 use crate::data::{
@@ -26,7 +26,8 @@ use std::{
 };
 
 /// A slab between two ports, with a probe, a time monitor and S-parameters,
-/// and a time-domain setup (id 0) and a frequency-domain one (id 1).
+/// and a time-domain setup (id 0) asking for the `steps` diagnostic and a
+/// frequency-domain one (id 1).
 fn project() -> Project {
     let mut project = Project::new(
         "jobs".into(),
@@ -84,7 +85,7 @@ fn project() -> Project {
     project
         .create_setup(SetupInput {
             name: "td".into(),
-            setup: SolverSetup::new("test_time_domain"),
+            setup: SolverSetup::new("test_time_domain").with_diagnostic("steps"),
         })
         .unwrap();
     project
@@ -181,6 +182,18 @@ fn the_test_solver_produces_results_per_excitation() {
     // Ports without a reference impedance use their own line's.
     assert_eq!(s.reference_impedances, [376.730_313_668; 2]);
 
+    // One diagnostic per run, as asked.
+    let diagnostics: Vec<_> = results
+        .diagnostics
+        .iter()
+        .map(|result| (result.id.as_str(), result.terminal.unwrap().excitation.0))
+        .collect();
+    assert_eq!(diagnostics, [("steps", 0), ("steps", 1)]);
+    assert_eq!(
+        results.diagnostics[0].arrays["fraction"].axes,
+        ["step".to_owned()]
+    );
+
     let phases = phases.into_inner().unwrap();
     assert_eq!(phases.first(), Some(&Phase::Preparing));
     assert_eq!(phases.last(), Some(&Phase::PostProcessing));
@@ -203,6 +216,7 @@ fn settings_the_solver_does_not_take_fail_the_job() {
             SetupPatch {
                 setup: Some(
                     SolverSetup::new("test_time_domain")
+                        .with_diagnostic("mesh")
                         .with("frequency_points", "2.5")
                         .with_choice("cells_per_wavelength", "many")
                         .with("colour", "1"),
@@ -228,6 +242,7 @@ fn settings_the_solver_does_not_take_fail_the_job() {
     assert_eq!(
         fields,
         [
+            ("diagnostics", IssueCode::InvalidSetting),
             ("settings.colour", IssueCode::InvalidSetting),
             ("settings.cells_per_wavelength", IssueCode::InvalidSetting),
             ("settings.frequency_points", IssueCode::OutOfRange),
@@ -282,7 +297,7 @@ fn the_store_keeps_jobs_and_results() {
             stored.data.arrays().into_iter().zip(original.data.arrays())
         {
             let read = store
-                .dataset(job.id, stored.output, &reference.dataset)
+                .dataset(job.id, &Owner::Output(stored.output), &reference.dataset)
                 .unwrap();
             assert_eq!(&read, array, "{}", reference.dataset);
         }
@@ -308,10 +323,27 @@ fn the_store_keeps_jobs_and_results() {
     };
     assert_eq!(z.dataset, "e0m0.grid.z");
     let s = &index.outputs[4];
-    let read = store.dataset(job.id, s.output, "values").unwrap();
+    let read = store
+        .dataset(job.id, &Owner::Output(s.output), "values")
+        .unwrap();
     assert_eq!(read.data, ArrayData::Complex(vec![Complex::ZERO; 1001 * 4]));
     assert!(matches!(
-        store.dataset(job.id, s.output, "../job"),
+        store.dataset(job.id, &Owner::Output(s.output), "../job"),
+        Err(StoreError::DatasetNotFound { .. })
+    ));
+
+    // Diagnostics are stored apart, their datasets prefixed by the run.
+    for (stored, original) in index.diagnostics.iter().zip(&results.diagnostics) {
+        for (name, entry) in &stored.arrays {
+            let owner = Owner::Diagnostic(stored.id.clone());
+            let read = store.dataset(job.id, &owner, &entry.array.dataset).unwrap();
+            assert_eq!(read, original.arrays[name].array, "{name}");
+        }
+    }
+    let steps = &index.diagnostics[1];
+    assert_eq!(steps.arrays["fraction"].array.dataset, "e1m0.fraction");
+    assert!(matches!(
+        store.dataset(job.id, &Owner::Diagnostic("steps".into()), "fraction"),
         Err(StoreError::DatasetNotFound { .. })
     ));
 

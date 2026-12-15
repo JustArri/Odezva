@@ -910,8 +910,8 @@ Each section follows the pattern parameters, materials and objects use:
 
 ## Dimensions: one format for 1D, 2D and 3D
 
-Status: agreed (2026-12-15). Slice 1 (axes, points, boxes, `enabled`
-objects) is done; the rest is not implemented. Only 1D runs, but
+Status: agreed (2026-12-15). Slices 1–3 are done; slice 4 (JSON errors
+and the project schema) is not implemented. Only 1D runs, but
 parts of the format assume it: bare numbers for positions, intervals, two
 faces, ±z plane waves, ports with a polarization, and results on a list of z
 positions. Formats stay at version 1 with no migrations until the first
@@ -1075,6 +1075,131 @@ is in `excitation.rs`; `Model::terminals` lists a setup's runs.
 Done: slice 3. `Region` is in `geometry.rs` and `Grid` in
 `jobs/results.rs`. In 1D a flat region is a point: the FDTD gives the node
 nearest it. Only `rectilinear` grids are produced so far.
+
+## Solver diagnostics
+
+Status: agreed and implemented (2026-12-15), before slice 4 of
+"Dimensions". The user guide describes it in Setups, Results and the 1D
+FDTD; this section keeps the reasoning.
+
+Outputs are what any solver gives for the same request, the same way. A
+researcher often also needs what one solver knows about its own run: its
+mesh and time step, how the energy decayed, the waves at the ports before
+any Fourier transform, the signal it actually injected. CST computes most
+of this and shows little of it. **Diagnostics** expose it: data a solver
+offers about its own run, which a setup can ask for and a script can
+analyse.
+
+### Principles
+
+- **Diagnostics belong to a solver, not to the project.** What exists
+  depends on the method (an FDTD has a time step and a Courant number, a
+  frequency-domain solver a matrix and its residuals), so the project
+  format stays solver-agnostic: each solver declares what it offers, and a
+  setup, which already holds the solver's settings, asks for some.
+- **Off unless asked for.** Some are large; a setup that asks for none
+  costs nothing.
+- **One generic result shape.** Clients cannot know every solver's data in
+  advance, so a diagnostic is named values and named arrays, each array
+  saying which other array is its axis. The GUI and scripts can then show
+  and plot any of them without knowing it.
+- **Results, not logs.** Diagnostics are stored, indexed and fetched like
+  outputs, as arrays with units; free-form messages stay in progress
+  reports and errors.
+
+### Declared by the solver
+
+```
+SolverInfo { …, diagnostics: [DiagnosticSpec] }
+
+DiagnosticSpec {
+    id,             stable, such as `energy`
+    name,           for people
+    description,
+    per_terminal,   true: one result per run (terminal); false: one per job
+    cost,           a short note: "small", "one value per step per port mode"
+}
+```
+
+### Asked for by the setup
+
+```
+SolverSetup { solver, settings, excitations?, diagnostics: [id] }
+```
+
+- Absent or empty means none.
+- An id the setup's solver does not offer is an `invalid_setting` issue,
+  like an unknown setting, on `diagnostics`.
+- Changing the setup's solver keeps the ids the new solver also offers, as
+  settings it also has are kept.
+
+### Results
+
+```
+Results { outputs, diagnostics: [DiagnosticResult] }
+
+DiagnosticResult {
+    id, name,
+    terminal?,                     the run's, when per_terminal
+    values: { name: number | string },   with units where numbers have them
+    arrays: { name: Array + axes? },     axes: names of other arrays
+}
+```
+
+- `values` holds scalars: a time step, a step count, why a run stopped.
+  Numbers carry an SI unit as arrays do.
+- An array's `axes` name the arrays its dimensions run along, in order
+  (`energy` along `time`; `eps_r` over time along `time` and `z`); an array
+  without them is an axis or stands alone. One `axis` would have left
+  two-dimensional arrays unplottable.
+- Dataset names are unique within the diagnostic, prefixed with the
+  terminal for per-run ones (`e0m0.energy`), and fetched with
+  `GET /api/jobs/{id}/diagnostics/{diagnostic}/{dataset}`; the results index
+  lists them with shapes, units and types, as for outputs. On disk they sit
+  in `data/diagnostics/{id}/`.
+- A diagnostic the solver could not produce for a run (no ports, say) is
+  left out, not an error.
+
+### GUI
+
+- The setup editor lists the solver's diagnostics as checkboxes, each with
+  its description and cost note.
+- Results show a "Solver data" group under the outputs: values as a table,
+  arrays plotted against their axis, every dataset downloadable as for
+  outputs.
+
+### FDTD 1D: the first set
+
+| id | Per | Values | Arrays |
+|---|---|---|---|
+| `mesh` | job | dt, Courant number, smallest cells per wavelength at the top frequency | node `z`, `cell_size` (axis `cell_z`), `cell_z` |
+| `materials` | job | | ε_r, μ_r, σ at the nodes or cells at t = 0, PML σ included |
+| `materials_over_time` | job | the sampling step | ε_r, μ_r, σ over time at the nodes or cells; only for time-varying materials |
+| `energy` | run | why the run stopped, steps taken, the final level in dB | `time`, `energy` (J/m²), `level` (dB below the peak) |
+| `port_signals` | run | | `time`, the excited port's `incident` and each port mode's `outgoing` (V/m), before any Fourier transform |
+| `excitation` | run | | `time`, the incident field as injected; `frequency`, `spectrum` |
+
+- `energy`, `port_signals` and `excitation` are computed during every run
+  today and thrown away; with them a run's convergence can be judged and
+  S-parameters rebuilt by hand.
+- `materials_over_time` takes its sampling step from a setting; it is the
+  largest, at one value per sample per cell.
+
+### Describing results
+
+Results also show each output's parameters as the job ran them: the job
+service answers `GET /api/jobs/{id}/snapshot` with the snapshot's units,
+outputs and excitations in the editor's shapes, so a result stays described
+after the project changes.
+
+### Decisions
+
+- Named "diagnostics", not "solver data" or "intermediate results"; the GUI
+  groups them as "Solver data".
+- Opt-in per setup, even for the small ones, so jobs carry only what was
+  asked for.
+- Material properties over time are a diagnostic of their own, so the
+  small `materials` stays cheap.
 
 ## Implementation order
 

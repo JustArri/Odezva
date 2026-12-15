@@ -2,7 +2,7 @@
 
 use crate::{
     events::Notification,
-    jobs::store::StoreError,
+    jobs::store::{Owner, StoreError},
     pool::{JobManager, JobsError},
 };
 use axum::{
@@ -16,7 +16,14 @@ use axum::{
 };
 use futures_util::{Stream, StreamExt, stream};
 use odezva_core::{
-    data::{capability::SolverInfo, model::ModelIssue, output::OutputId, project::ProjectId},
+    data::{
+        capability::SolverInfo,
+        excitation::ExcitationInfo,
+        model::ModelIssue,
+        output::{OutputId, OutputInfo},
+        project::ProjectId,
+        units::Units,
+    },
     jobs::{
         Job, JobId, JobSpec, SubmitError,
         results::{Array, ArrayRef, Results},
@@ -64,8 +71,10 @@ pub fn api_router() -> OpenApiRouter<RuntimeState> {
         .routes(routes!(job, delete_job))
         .routes(routes!(cancel_job))
         .routes(routes!(rerun_job))
+        .routes(routes!(snapshot))
         .routes(routes!(results))
-        .routes(routes!(dataset));
+        .routes(routes!(dataset))
+        .routes(routes!(diagnostic_dataset));
     let api = OpenApiRouter::new()
         .routes(routes!(health))
         .routes(routes!(version))
@@ -154,6 +163,15 @@ async fn events(
 
 //--------------------------------------------------------------------------------------------------
 
+/// What a job's snapshot defined, for describing its results: as the editor
+/// gives them for an open project, fields in the snapshot's units.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct JobSnapshot {
+    pub units: Units,
+    pub outputs: Vec<OutputInfo>,
+    pub excitations: Vec<ExcitationInfo>,
+}
+
 /// Why a setup cannot run, with the model issues to fix.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct RunRejected {
@@ -236,6 +254,15 @@ struct DatasetPath {
     job_id: JobId,
     output_id: OutputId,
     /// From the results index: `values`, `e0m0.values`, …
+    dataset: String,
+}
+
+#[derive(Deserialize, IntoParams)]
+struct DiagnosticDatasetPath {
+    job_id: JobId,
+    /// The diagnostic's id, such as `energy`.
+    diagnostic: String,
+    /// From the results index: `energy`, `e0m0.energy`, …
     dataset: String,
 }
 
@@ -395,11 +422,37 @@ async fn rerun_job(
 
 #[utoipa::path(
     get,
+    path = "/{job_id}/snapshot",
+    params(JobPath),
+    description = "The outputs and excitations of the project snapshot a job ran, with their \
+        parameters as written, in the snapshot's units.",
+    responses(
+        (status = OK, body = JobSnapshot, description = "The snapshot's outputs and excitations"),
+        (status = NOT_FOUND, body = String, description = "Job not found"),
+    ),
+)]
+async fn snapshot(
+    State(state): State<RuntimeState>,
+    Path(JobPath { job_id }): Path<JobPath>,
+) -> JobResult<Json<JobSnapshot>> {
+    let spec = blocking(&state, move |jobs| Ok(jobs.store().spec(job_id)?)).await?;
+    Ok(Json(JobSnapshot {
+        units: spec.project.units(),
+        outputs: spec.project.outputs(),
+        excitations: spec.project.excitations(),
+    }))
+}
+
+//--------------------------------------------------------------------------------------------------
+
+#[utoipa::path(
+    get,
     path = "/{job_id}/results",
     params(JobPath),
-    description = "The results index of a finished job: every output's data, with each array \
-        named by its dataset. Values are in SI units. Fetch arrays from \
-        `/jobs/{job_id}/results/{output_id}/{dataset}`.",
+    description = "The results index of a finished job: every output's data, and the \
+        diagnostics its setup asked for, with each array named by its dataset. Values are in SI \
+        units. Fetch arrays from `/jobs/{job_id}/results/{output_id}/{dataset}` and \
+        `/jobs/{job_id}/diagnostics/{diagnostic}/{dataset}`.",
     responses(
         (status = OK, body = Results<ArrayRef>, description = "Results index"),
         (status = NOT_FOUND, body = String, description = "Job not found, or it has no results"),
@@ -436,19 +489,63 @@ async fn dataset(
     }): Path<DatasetPath>,
     headers: HeaderMap,
 ) -> JobResult<Response> {
+    serve_dataset(state, job_id, Owner::Output(output_id), dataset, &headers).await
+}
+
+//--------------------------------------------------------------------------------------------------
+
+#[utoipa::path(
+    get,
+    path = "/{job_id}/diagnostics/{diagnostic}/{dataset}",
+    params(DiagnosticDatasetPath),
+    description = "One array of a diagnostic. JSON by default; with `Accept: application/x-npy`, \
+        the NumPy file as stored.",
+    responses(
+        (status = OK, body = Array, description = "The array"),
+        (status = OK, body = Vec<u8>, content_type = "application/x-npy", description = "The array as a NumPy file"),
+        (status = NOT_FOUND, body = String, description = "Job, results or dataset not found"),
+    ),
+)]
+async fn diagnostic_dataset(
+    State(state): State<RuntimeState>,
+    Path(DiagnosticDatasetPath {
+        job_id,
+        diagnostic,
+        dataset,
+    }): Path<DiagnosticDatasetPath>,
+    headers: HeaderMap,
+) -> JobResult<Response> {
+    serve_dataset(
+        state,
+        job_id,
+        Owner::Diagnostic(diagnostic),
+        dataset,
+        &headers,
+    )
+    .await
+}
+
+/// A stored array, as JSON or as its `.npy` file if the client accepts it.
+async fn serve_dataset(
+    state: RuntimeState,
+    job_id: JobId,
+    owner: Owner,
+    dataset: String,
+    headers: &HeaderMap,
+) -> JobResult<Response> {
     let npy = headers
         .get(header::ACCEPT)
         .and_then(|accept| accept.to_str().ok())
         .is_some_and(|accept| accept.contains("application/x-npy"));
     if npy {
         let bytes = blocking(&state, move |jobs| {
-            Ok(jobs.store().dataset_file(job_id, output_id, &dataset)?)
+            Ok(jobs.store().dataset_file(job_id, &owner, &dataset)?)
         })
         .await?;
         Ok(([(header::CONTENT_TYPE, "application/x-npy")], bytes).into_response())
     } else {
         let array = blocking(&state, move |jobs| {
-            Ok(jobs.store().dataset(job_id, output_id, &dataset)?)
+            Ok(jobs.store().dataset(job_id, &owner, &dataset)?)
         })
         .await?;
         Ok(Json(array).into_response())

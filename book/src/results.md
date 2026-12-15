@@ -71,6 +71,42 @@ name, `shape`, `unit` and `dtype`.
 As JSON, an array is `{ "shape": [...], "unit": "V/m", "dtype": "real",
 "values": [...] }`; complex values are `{ "re": …, "im": … }`.
 
+## Diagnostics
+
+The diagnostics a setup asked for (see
+[Setups](project/setups.md#diagnostics)) come after the outputs, in the
+index's `diagnostics`:
+
+```json
+{ "id": "energy", "name": "Energy", "terminal": { "excitation": 0, "mode": 0 },
+  "values": {
+    "stop": "the energy decayed",
+    "final_level": { "value": -51.5, "unit": "dB" } },
+  "arrays": {
+    "time":   { "dataset": "e0m0.time", "shape": [56], "unit": "s", "dtype": "real" },
+    "energy": { "dataset": "e0m0.energy", "shape": [56], "unit": "J/m²", "dtype": "real",
+                "axes": ["time"] } } }
+```
+
+- What a diagnostic holds is the solver's own, so the shape is generic:
+  **values** are numbers with an SI unit or text; **arrays** are datasets,
+  each naming in `axes` the arrays its dimensions run along (none for an
+  axis itself). Clients can plot any diagnostic without knowing it.
+- `terminal` is the run's, or `null` for a diagnostic of the whole job.
+  Dataset names are prefixed with the terminal like outputs'.
+- A diagnostic a run cannot give (port signals without ports, materials
+  over time without time-varying materials) is left out.
+
+| Request | Answer |
+|---|---|
+| `GET /api/jobs/{id}/diagnostics/{diagnostic}/{dataset}` | The array as JSON, or `.npy` with `Accept: application/x-npy` |
+
+## What was run
+
+`GET /api/jobs/{id}/snapshot` gives the snapshot's `units`, `outputs` and
+`excitations` as the editor gives them for an open project, so results can
+be described as they were set up even after the project changed.
+
 ## Storage
 
 ```
@@ -78,7 +114,9 @@ As JSON, an array is `{ "shape": [...], "unit": "V/m", "dtype": "real",
 ├── job.json        the job with its state
 ├── spec.json       the job spec
 ├── results.json    the results index
-└── data/<output id>/<dataset>.npy
+└── data/
+    ├── <output id>/<dataset>.npy
+    └── diagnostics/<diagnostic id>/<dataset>.npy
 ```
 
 The `.npy` files are exactly what `numpy.save` writes (format 1.0, complex

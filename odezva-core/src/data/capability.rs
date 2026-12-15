@@ -3,7 +3,8 @@
 //! The project format knows no solvers: a setup names one by id and keeps
 //! its settings. Each solver the job service hosts describes itself in a
 //! [`SolverInfo`]: what it supports ([`Capabilities`]) and which settings it
-//! takes ([`SettingSpec`]). The job service checks every job against it, so
+//! takes ([`SettingSpec`]), and which diagnostics of its own runs it can
+//! give ([`DiagnosticSpec`]). The job service checks every job against it, so
 //! a project can be valid in general but not runnable with a particular
 //! solver.
 
@@ -46,6 +47,39 @@ pub struct SolverInfo {
 
     /// The settings a setup gives it, in the order to show them.
     pub settings: Vec<SettingSpec>,
+
+    /// What it can tell about its own runs, for setups to ask for.
+    #[serde(default)]
+    pub diagnostics: Vec<DiagnosticSpec>,
+}
+
+/// Data a solver can give about its own runs beyond the outputs: its mesh,
+/// how a run converged, signals it computes and normally discards.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiagnosticSpec {
+    /// Stable identifier, such as `energy`; setups ask for it by it.
+    pub id: String,
+    pub name: String,
+    pub description: String,
+
+    /// One result per run (excitation mode) rather than one per job.
+    pub per_terminal: bool,
+
+    /// What asking for it costs, such as "one value per step".
+    pub cost: String,
+}
+
+impl DiagnosticSpec {
+    pub fn new(id: &str, name: &str, per_terminal: bool, cost: &str, description: &str) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            description: description.into(),
+            per_terminal,
+            cost: cost.into(),
+        }
+    }
 }
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]

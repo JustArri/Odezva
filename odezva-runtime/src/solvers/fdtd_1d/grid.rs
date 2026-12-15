@@ -16,7 +16,7 @@ const PML_REFLECTION: f64 = 1e-8;
 /// The polynomial grading of the PML conductivity.
 const PML_ORDER: i32 = 3;
 /// The fraction of the stability limit used as time step.
-const COURANT: f64 = 0.95;
+pub(super) const COURANT: f64 = 0.95;
 
 /// How a grid end treats the field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

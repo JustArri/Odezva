@@ -6,6 +6,7 @@
 
 use crate::data::{excitation::Terminal, output::OutputId};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// A complex number; arrays of them are stored as `complex128`.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -180,7 +181,7 @@ impl Array {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArrayRef {
-    /// Unique within its output; the file is `<dataset>.npy`.
+    /// Unique within its output or diagnostic; the file is `<dataset>.npy`.
     pub dataset: String,
     pub shape: Vec<usize>,
     pub unit: String,
@@ -429,10 +430,16 @@ impl<A> OutputResult<A> {
     /// The dataset name of one of this result's arrays, unique within the
     /// output: `values`, or `e0m1.values` for mode 1 of excitation 0.
     pub fn dataset(&self, array: &str) -> String {
-        match self.terminal {
-            Some(terminal) => format!("{terminal}.{array}"),
-            None => array.to_owned(),
-        }
+        dataset_name(self.terminal, array)
+    }
+}
+
+/// A dataset's name: `array` for results of a whole run, prefixed with the
+/// terminal otherwise.
+pub fn dataset_name(terminal: Option<Terminal>, array: &str) -> String {
+    match terminal {
+        Some(terminal) => format!("{terminal}.{array}"),
+        None => array.to_owned(),
     }
 }
 
@@ -442,12 +449,129 @@ impl<A> OutputResult<A> {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Results<A> {
     pub outputs: Vec<OutputResult<A>>,
+
+    /// What the setup asked its solver to tell about the run.
+    #[serde(default = "Vec::new")]
+    pub diagnostics: Vec<DiagnosticResult<A>>,
 }
 
 impl<A> Default for Results<A> {
     fn default() -> Self {
         Self {
             outputs: Vec::new(),
+            diagnostics: Vec::new(),
         }
     }
+}
+
+/// One diagnostic's data, from a run or from the whole job. Its contents
+/// are the solver's own, so it is generic: named values and named arrays,
+/// each array naming the arrays it is plotted against.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DiagnosticResult<A> {
+    /// The id the solver declared it under.
+    pub id: String,
+    pub name: String,
+
+    /// The terminal of its run, or `None` for one of the whole job.
+    pub terminal: Option<Terminal>,
+    pub values: BTreeMap<String, DiagnosticValue>,
+    pub arrays: BTreeMap<String, DiagnosticArray<A>>,
+}
+
+impl<A> DiagnosticResult<A> {
+    pub fn new(id: &str, name: &str, terminal: Option<Terminal>) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            terminal,
+            values: BTreeMap::new(),
+            arrays: BTreeMap::new(),
+        }
+    }
+
+    /// Adds a number in the SI `unit` ("" for none).
+    pub fn number(mut self, name: &str, value: f64, unit: &str) -> Self {
+        self.values.insert(
+            name.into(),
+            DiagnosticValue::Number {
+                value,
+                unit: unit.into(),
+            },
+        );
+        self
+    }
+
+    pub fn text(mut self, name: &str, text: impl Into<String>) -> Self {
+        self.values
+            .insert(name.into(), DiagnosticValue::Text(text.into()));
+        self
+    }
+
+    /// Adds an array, plotted against the arrays named `axes`, one per
+    /// dimension; an axis itself has none.
+    pub fn array(mut self, name: &str, array: A, axes: &[&str]) -> Self {
+        self.arrays.insert(
+            name.into(),
+            DiagnosticArray {
+                array,
+                axes: axes.iter().map(|&axis| axis.to_owned()).collect(),
+            },
+        );
+        self
+    }
+
+    /// The dataset name of an array, unique within the diagnostic:
+    /// `energy`, or `e0m1.energy` for mode 1 of excitation 0.
+    pub fn dataset(&self, array: &str) -> String {
+        dataset_name(self.terminal, array)
+    }
+
+    pub fn map<B, E>(
+        self,
+        mut f: impl FnMut(&str, A) -> Result<B, E>,
+    ) -> Result<DiagnosticResult<B>, E> {
+        let mut arrays = BTreeMap::new();
+        for (name, entry) in self.arrays {
+            let array = f(&name, entry.array)?;
+            arrays.insert(
+                name,
+                DiagnosticArray {
+                    array,
+                    axes: entry.axes,
+                },
+            );
+        }
+        Ok(DiagnosticResult {
+            id: self.id,
+            name: self.name,
+            terminal: self.terminal,
+            values: self.values,
+            arrays,
+        })
+    }
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum DiagnosticValue {
+    /// In SI units; `unit` is "" for numbers without one.
+    Number {
+        value: f64,
+        unit: String,
+    },
+    Text(String),
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DiagnosticArray<A> {
+    #[serde(flatten)]
+    pub array: A,
+
+    /// The names of the arrays its dimensions run along, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub axes: Vec<String>,
 }

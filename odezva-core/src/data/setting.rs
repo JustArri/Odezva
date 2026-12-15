@@ -9,6 +9,7 @@
 use crate::{
     Real,
     data::{
+        capability::DiagnosticSpec,
         field::Quantity,
         model::{IssueCode, IssueTarget, ModelIssue, ModelSetup},
         setup::SettingValue,
@@ -251,6 +252,27 @@ impl Settings {
     }
 }
 
+/// The issues of diagnostics `setup` asks for that `solver` (named in
+/// messages) does not offer.
+pub fn check_diagnostics(
+    solver: &str,
+    offered: &[DiagnosticSpec],
+    setup: &ModelSetup,
+) -> Vec<ModelIssue> {
+    setup
+        .setup
+        .diagnostics
+        .iter()
+        .filter(|id| !offered.iter().any(|spec| &spec.id == *id))
+        .map(|id| ModelIssue {
+            target: IssueTarget::Setup { id: setup.id },
+            field: Some("diagnostics".into()),
+            code: IssueCode::InvalidSetting,
+            message: format!("{solver} has no diagnostic '{id}'"),
+        })
+        .collect()
+}
+
 /// Checks `setup`'s settings against what `solver` (named in messages)
 /// declares and converts them to SI with `units`. Settings that do not
 /// apply (their condition fails) are ignored, missing ones take their
@@ -457,6 +479,7 @@ mod tests {
                     .map(|(key, value)| ((*key).to_owned(), value.clone()))
                     .collect(),
                 excitations: Some(vec![]),
+                diagnostics: Vec::new(),
             },
         }
     }

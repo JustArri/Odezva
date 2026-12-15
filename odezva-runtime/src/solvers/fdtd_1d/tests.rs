@@ -1269,3 +1269,133 @@ fn a_monitor_region_keeps_the_nodes_inside_it() {
         (vec![all_z[nearest]], vec![all_ex[nearest]])
     );
 }
+
+#[test]
+fn diagnostics_tell_what_a_run_did() {
+    // A slab between two ports whose ε_r rises from 1 to 2 at 1 ns, run
+    // with every diagnostic.
+    let mut project = project("100");
+    let switched = material(
+        &mut project,
+        "switched",
+        normal("1.5 + 0.5 * tanh(($t - 1) / 0.01)"),
+    );
+    layers(
+        &mut project,
+        &[
+            ("switched", switched, "40", "60"),
+            ("exit", VACUUM, "60", "100"),
+        ],
+    );
+    port(&mut project, "p1", Face::ZMin, None);
+    port(&mut project, "p2", Face::ZMax, None);
+    s_parameters(&mut project);
+    let mut setup = SolverSetup::new("fdtd_1d")
+        .with("cells_per_wavelength", "20")
+        .with("min_cell_size", "0.01")
+        .with_choice("stop", "duration")
+        .with("duration", "2")
+        .with("materials_step", "0.5");
+    for id in [
+        "mesh",
+        "materials",
+        "materials_over_time",
+        "energy",
+        "port_signals",
+        "excitation",
+    ] {
+        setup = setup.with_diagnostic(id);
+    }
+    let setup = project
+        .create_setup(SetupInput {
+            name: "all".into(),
+            setup,
+        })
+        .unwrap();
+    let spec = JobSpec::new(&project, setup, None).unwrap();
+    let results = run_job(&spec, &Fdtd1d, &mut RunContext::detached()).unwrap();
+
+    let ids: Vec<_> = results
+        .diagnostics
+        .iter()
+        .map(|result| {
+            (
+                result.id.as_str(),
+                result.terminal.map(|terminal| terminal.excitation.0),
+            )
+        })
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            ("mesh", None),
+            ("materials", None),
+            ("materials_over_time", None),
+            ("energy", Some(0)),
+            ("port_signals", Some(0)),
+            ("excitation", Some(0)),
+            ("energy", Some(1)),
+            ("port_signals", Some(1)),
+            ("excitation", Some(1)),
+        ]
+    );
+    let array =
+        |index: usize, name: &str| real(&results.diagnostics[index].arrays[name].array.data);
+    let number = |index: usize, name: &str| match &results.diagnostics[index].values[name] {
+        crate::jobs::results::DiagnosticValue::Number { value, .. } => *value,
+        other => panic!("{name} is {other:?}"),
+    };
+
+    // The mesh keeps at least the cells per wavelength asked for.
+    let fewest = number(0, "fewest_cells_per_wavelength");
+    assert!(fewest >= 19.9, "fewest cells per wavelength {fewest}");
+    let dt = number(0, "dt");
+
+    // At t = 0 the slab is ε_r 1; the PML is lossy, the extent is not.
+    let z = array(1, "z");
+    let middle = z.iter().position(|&z| z >= 0.05).unwrap();
+    assert!((array(1, "eps_r")[middle] - 1.0).abs() < 1e-6);
+    let first = z.iter().position(|&z| z >= 0.0).unwrap();
+    // Node 0 is the PEC behind the PML.
+    assert_eq!(array(1, "pec")[0], 1.0);
+    assert!(array(1, "sigma")[1..first].iter().all(|&sigma| sigma > 0.0));
+    assert_eq!(array(1, "sigma")[middle], 0.0);
+
+    // Sampled every 0.5 ns: ε_r reaches 2.
+    let over_time = &results.diagnostics[2];
+    let eps_r = &over_time.arrays["eps_r"].array;
+    let samples = eps_r.shape[0];
+    assert_eq!(samples, array(2, "time").len());
+    assert!(samples >= 4, "{samples} samples");
+    let last = real(&eps_r.data)[(samples - 1) * z.len() + middle];
+    assert!((last - 2.0).abs() < 1e-6, "ε_r at the end {last}");
+
+    // A duration run says so, with its energy sampled throughout.
+    assert_eq!(
+        results.diagnostics[3].values["stop"],
+        crate::jobs::results::DiagnosticValue::Text("the duration".into())
+    );
+    assert!(number(3, "peak") > 0.0);
+    assert!(*array(3, "time").last().unwrap() > 1.9e-9);
+
+    // The port signals rebuild S21 of the first run, and the injected field
+    // is the incident wave.
+    let incident = array(4, "incident");
+    let outgoing = array(4, "outgoing.e1m0");
+    assert_eq!(incident, array(5, "incident"));
+    let (frequencies, matrices) = s_matrix(&results);
+    let dft = |values: &[f64], f: f64| {
+        values
+            .iter()
+            .enumerate()
+            .fold(Complex::ZERO, |sum, (n, &value)| {
+                sum + Complex::cis(-2.0 * PI * f * n as f64 * dt) * value
+            })
+    };
+    for index in [0, 500, 1000] {
+        let f = frequencies[index];
+        let s21 = dft(outgoing, f) / dft(incident, f);
+        let error = (s21 - matrices[index][1][0]).abs();
+        assert!(error < 1e-9, "S21 at {f} Hz off by {error}");
+    }
+}

@@ -14,6 +14,7 @@
     import { constant, objectSpans } from '$lib/geometry';
     import { cssColor } from '$lib/materials';
     import { complexPart, loadArray, peak, scaled } from '$lib/results';
+    import type { Parameter } from '$lib/outputs';
     import type { ProjectStore } from '$lib/state/project.svelte';
     import {
         formatNumber,
@@ -28,8 +29,18 @@
     import Plot, { type PlotBand, type PlotSeries } from './Plot.svelte';
     import SpectrumChart from './SpectrumChart.svelte';
 
-    let { store, job, result }: { store: ProjectStore; job: Job; result: OutputResultArrayRef } =
-        $props();
+    let {
+        store,
+        job,
+        result,
+        parameters = []
+    }: {
+        store: ProjectStore;
+        job: Job;
+        result: OutputResultArrayRef;
+        /** The output's parameters in the job's snapshot. */
+        parameters?: Parameter[];
+    } = $props();
 
     const details = $derived(store.details!);
     const units = $derived({
@@ -174,6 +185,16 @@
 </script>
 
 <div class="grid gap-5">
+    {#if parameters.length}
+        <dl class="flex flex-wrap gap-x-6 gap-y-1 text-xs" aria-label="Parameters">
+            {#each parameters as { label, value } (label)}
+                <div class="flex gap-1.5">
+                    <dt class="text-muted">{label}</dt>
+                    <dd>{value}</dd>
+                </div>
+            {/each}
+        </dl>
+    {/if}
     {#if loadError}
         <p class="text-danger">{loadError}</p>
     {:else if !arrays}

@@ -2248,6 +2248,7 @@ mod tests {
                     })
                     .collect(),
                 excitations,
+                diagnostics: Vec::new(),
             },
         }
     }
