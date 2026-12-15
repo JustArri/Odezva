@@ -74,18 +74,17 @@
         id: number,
         fields: { name?: string; expression?: string; description?: string }
     ) => api.updateParameter(store.id, id, fields);
-
-    const field = 'control';
 </script>
 
-<div class="flex flex-col gap-4 p-6">
+<div class="flex max-w-5xl flex-col gap-4 p-6">
     <div class="flex items-center gap-3">
         <h2 class="text-base font-semibold">Parameters</h2>
         <span class="label">
             {parameters.length}
-            {parameters.length === 1 ? 'parameter' : 'parameters'}{errors
-                ? ` · ${errors} with errors`
-                : ''}
+            {parameters.length === 1 ? 'parameter' : 'parameters'}
+            {#if errors}
+                · <span class="text-danger">{errors} with errors</span>
+            {/if}
         </span>
         <label class="control-box ml-auto flex h-8 w-64 items-center gap-1.5 px-2">
             <Icon icon={search} class="text-faint size-3.5" />
@@ -93,15 +92,16 @@
                 class="min-w-0 flex-1 bg-transparent py-1 outline-none"
                 placeholder="Filter"
                 aria-label="Filter parameters"
-                bind:value={filter} />
+                bind:value={filter}
+                onkeydown={(event) => {
+                    if (event.key === 'Escape') filter = '';
+                }} />
         </label>
     </div>
 
     <p class="text-muted max-w-3xl">
-        Parameters are plain numbers without units; a field that uses one reads it in that field's
-        unit. Renaming a parameter rewrites the expressions that use it. Type to get suggestions of
-        parameters, functions, constants and, after <code class="font-mono">$</code>
-        , variables.
+        Plain numbers without units: a field that uses one reads it in that field's unit. Renaming a
+        parameter rewrites the expressions that use it.
     </p>
 
     <table class="w-full table-fixed border-collapse">
@@ -109,7 +109,7 @@
             <col class="w-48" />
             <col />
             <col class="w-[30%]" />
-            <col class="w-10" />
+            <col class="w-12" />
         </colgroup>
         <thead>
             <tr class="border-line text-muted border-b text-left text-xs">
@@ -121,7 +121,7 @@
         </thead>
         <tbody>
             {#each shown as parameter (parameter.id)}
-                <tr class="group border-line border-b align-top">
+                <tr class="group border-line hover:bg-hover/40 border-b align-top">
                     <td class="px-1 py-1">
                         <TextCell
                             label="Name of {parameter.name}"
@@ -163,38 +163,54 @@
                 </tr>
             {/each}
         </tbody>
+        <tfoot>
+            <tr class="align-top">
+                <td class="px-1 pt-3">
+                    <input
+                        bind:this={nameInput}
+                        form="new-parameter"
+                        class="control w-full font-mono text-[13px]"
+                        placeholder="name"
+                        aria-label="New parameter name"
+                        spellcheck="false"
+                        autocomplete="off"
+                        bind:value={name} />
+                </td>
+                <td class="px-1 pt-3">
+                    <input
+                        form="new-parameter"
+                        class="control w-full font-mono text-[13px]"
+                        placeholder="expression, e.g. 2 * w"
+                        aria-label="New parameter expression"
+                        spellcheck="false"
+                        autocomplete="off"
+                        bind:value={expression} />
+                </td>
+                <td class="px-1 pt-3">
+                    <input
+                        form="new-parameter"
+                        class="control w-full"
+                        placeholder="description"
+                        aria-label="New parameter description"
+                        bind:value={description} />
+                </td>
+                <td class="px-1 pt-3 text-right">
+                    <button
+                        type="submit"
+                        form="new-parameter"
+                        class="btn btn-primary size-8 px-0"
+                        title="Add the parameter (Enter)"
+                        aria-label="Add the parameter"
+                        disabled={adding || !name.trim() || !expression.trim()}>
+                        <Icon icon={plus} class="size-4" />
+                    </button>
+                </td>
+            </tr>
+        </tfoot>
     </table>
 
-    <form class="grid grid-cols-[12rem_1fr_30%_auto] items-start gap-2" onsubmit={add}>
-        <input
-            bind:this={nameInput}
-            class="{field} font-mono text-[13px]"
-            placeholder="name"
-            aria-label="New parameter name"
-            spellcheck="false"
-            autocomplete="off"
-            bind:value={name} />
-        <input
-            class="{field} font-mono text-[13px]"
-            placeholder="expression, e.g. 2 * w"
-            aria-label="New parameter expression"
-            spellcheck="false"
-            autocomplete="off"
-            bind:value={expression} />
-        <input
-            class={field}
-            placeholder="description"
-            aria-label="New parameter description"
-            bind:value={description} />
-        <button
-            type="submit"
-            class="btn btn-primary"
-            disabled={adding || !name.trim() || !expression.trim()}>
-            <Icon icon={plus} class="size-3.5" />
-            Add
-        </button>
-        {#if addError}
-            <p class="text-danger col-span-4 text-xs">{addError}</p>
-        {/if}
-    </form>
+    <form id="new-parameter" onsubmit={add}></form>
+    {#if addError}
+        <p class="text-danger -mt-2 text-xs">{addError}</p>
+    {/if}
 </div>

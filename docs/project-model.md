@@ -40,6 +40,42 @@ coefficients or a time step belong to a solver, not to the project.
 7. **Agent- and script-friendly.** Every section is a typed API resource with
    atomic updates, machine-readable issues and events that carry the changed
    data.
+8. **Two separate services.** Odezva is a *project editor* and a
+   *solver/job service*, and neither depends on the other's state. The editor
+   defines projects; the job service runs whatever it is sent: a `JobSpec`,
+   a self-contained snapshot of a project and one of its setups. The GUI is
+   one client of the editor; MCP servers and user scripts are others, and
+   may also write project files or build a `JobSpec` themselves, so the
+   project format and both APIs are public contracts.
+
+## Services
+
+```
+ GUI, MCP, scripts                  GUI, MCP, scripts
+        │                                   │
+        ▼                                   ▼
+┌─────────────────┐    JobSpec     ┌─────────────────┐
+│ Project editor  │ ─────────────▶ │ Job service     │
+│ projects, model │   (snapshot)   │ queue, workers  │
+│ files, issues   │                │ results         │
+└─────────────────┘                └─────────────────┘
+```
+
+- **Editor:** open, edit, check and save projects; build a `JobSpec` from a
+  project and a setup and hand it to a job service.
+- **Job service:** accept a `JobSpec` from any client, queue it, run it on a
+  worker, keep its state and results. A job remembers where it came from
+  (project id, name, fingerprint) only as labels; it never reads the
+  editor's projects.
+- **Derived views** that need both sides, such as whether a job is outdated
+  (its fingerprint differs from the project's current one), are worked out
+  by the client from the two APIs.
+
+Today both run in one `odezva-app` process with one state. Still coupled:
+the run endpoint lives under `/projects/{id}/setups/{setup}/run`, and job
+listings compute `outdated` from the editor's open projects. Splitting
+them means a job service API that takes a `JobSpec`, the editor (or a
+client) submitting to it, and `outdated` moving to the clients.
 
 ## Current state
 

@@ -146,11 +146,41 @@ body {
         @apply text-danger hover:bg-danger-soft;
     }
 
+    .btn-destructive {
+        @apply bg-danger text-white hover:brightness-110;
+    }
+
     /* A field's label, and the small headings over groups of fields. */
     .label {
         @apply text-muted text-xs font-medium;
     }
     .eyebrow {
         @apply text-muted text-[11px] font-semibold tracking-wider uppercase;
+    }
+}
+
+dialog.modal {
+    opacity: 0;
+    scale: 0.97;
+    transition:
+        opacity 120ms ease-out,
+        scale 120ms ease-out,
+        overlay 120ms allow-discrete,
+        display 120ms allow-discrete;
+}
+
+dialog.modal[open] {
+    opacity: 1;
+    scale: 1;
+
+    @starting-style {
+        opacity: 0;
+        scale: 0.97;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    dialog.modal {
+        transition: none;
     }
 }

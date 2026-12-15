@@ -283,6 +283,12 @@ Development: run the app (`cargo run -p odezva-app`, port 8080) and
   focus ring and radius. Inter is bundled (`@fontsource-variable/inter`).
 - **Save** is greyed out while the project matches its file (the API's
   `unsaved` flag); closing such a project does not ask.
+- **Parameters:** the row for a new parameter is the table's last row, in
+  its columns (Enter adds it); Escape clears the filter.
+- **Dialogs** open with the primary choice focused, or Cancel when a choice
+  is destructive, so Enter never deletes; Escape or a click on the backdrop
+  cancels. A tone icon marks warnings, and they fade in unless reduced
+  motion is asked for.
 - **Wording:** solver progress is in the project's time unit with four
   significant digits, and its fraction is unknown (a busy bar, not 0 %)
   while the signal still feeds energy in; durations under a second read
