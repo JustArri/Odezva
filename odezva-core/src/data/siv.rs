@@ -289,10 +289,14 @@ where
     {
         use serde::ser::SerializeMap;
 
+        // In id order, not storage order (which removals shuffle), so that
+        // equal vectors serialize alike: project fingerprints hash this.
         let mut map = serializer.serialize_map(Some(self.values.len()))?;
 
-        for i in 0..self.values.len() {
-            map.serialize_entry(&self.ids[i], &self.values[i])?;
+        for (id, &index) in self.indices.iter().enumerate() {
+            if let Some(value) = self.values.get(index) {
+                map.serialize_entry(&id, value)?;
+            }
         }
 
         map.end()
@@ -315,6 +319,21 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn serializes_in_id_order_whatever_was_removed() {
+        let mut vector = StableIndexVector::new();
+        for value in ["a", "b", "c", "d"] {
+            vector.push(value);
+        }
+        vector.remove(0);
+
+        let json = serde_json::to_string(&vector).unwrap();
+        assert_eq!(json, r#"{"1":"b","2":"c","3":"d"}"#);
+
+        let restored: StableIndexVector<String> = serde_json::from_str(&json).unwrap();
+        assert_eq!(serde_json::to_string(&restored).unwrap(), json);
+    }
 
     #[test]
     fn deserialized_gaps_are_free_slots() {
