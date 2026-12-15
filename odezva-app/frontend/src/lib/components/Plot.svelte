@@ -1,0 +1,192 @@
+<script lang="ts" module>
+    export interface PlotSeries {
+        label: string;
+        values: ArrayLike<number>;
+        /** A CSS colour; by default the next of the palette. */
+        color?: string;
+        dash?: boolean;
+    }
+
+    export interface PlotBand {
+        start: number;
+        end: number;
+        /** A CSS colour, usually translucent. */
+        color: string;
+        label?: string;
+    }
+</script>
+
+<script lang="ts">
+    import uPlot from 'uplot';
+    import 'uplot/dist/uPlot.min.css';
+    import { untrack } from 'svelte';
+    import { formatNumber } from '$lib/units';
+
+    let {
+        x,
+        series,
+        xLabel,
+        yLabel,
+        yRange,
+        bands = [],
+        height = 240
+    }: {
+        x: ArrayLike<number>;
+        series: PlotSeries[];
+        xLabel: string;
+        yLabel: string;
+        /** A fixed y range, such as the peak of a whole field series. */
+        yRange?: [number, number] | null;
+        /** X ranges shaded behind the curves: objects, the frequency band. */
+        bands?: PlotBand[];
+        height?: number;
+    } = $props();
+
+    let container: HTMLDivElement;
+    let plot: uPlot | null = null;
+
+    // Charts are canvas, so they read the theme's colours and redraw when it
+    // changes.
+    let themeVersion = $state(0);
+    $effect(() => {
+        const observer = new MutationObserver(() => themeVersion++);
+        observer.observe(document.documentElement, {
+            attributes: true,
+            attributeFilter: ['class']
+        });
+        return () => observer.disconnect();
+    });
+
+    function colors() {
+        const style = getComputedStyle(document.documentElement);
+        const get = (name: string) => style.getPropertyValue(name).trim();
+        return {
+            fg: get('--c-muted'),
+            grid: get('--c-line'),
+            palette: [
+                get('--c-accent'),
+                get('--c-warn'),
+                get('--c-ok'),
+                get('--c-danger'),
+                '#9b7bd8',
+                '#d77bb0'
+            ]
+        };
+    }
+
+    const data = $derived([x, ...series.map((s) => s.values)] as uPlot.AlignedData);
+    // The chart is rebuilt only when what it shows changes shape.
+    const structure = $derived(
+        JSON.stringify([series.map((s) => [s.label, s.color, s.dash]), xLabel, yLabel, height])
+    );
+
+    function axis(label: string, theme: ReturnType<typeof colors>): uPlot.Axis {
+        return {
+            label,
+            stroke: theme.fg,
+            grid: { stroke: theme.grid, width: 1 },
+            ticks: { stroke: theme.grid, width: 1 },
+            font: '11px system-ui, sans-serif',
+            labelFont: '11px system-ui, sans-serif',
+            labelSize: 18,
+            values: (_u, splits) => splits.map((value) => formatNumber(value))
+        };
+    }
+
+    $effect(() => {
+        void structure;
+        void themeVersion;
+        return untrack(() => {
+            const theme = colors();
+            const options: uPlot.Options = {
+                width: container.clientWidth || 600,
+                height,
+                cursor: { drag: { x: true, y: false } },
+                scales: {
+                    x: { time: false },
+                    y: { range: (_u, min, max) => fixedOrPadded(min, max) }
+                },
+                axes: [axis(xLabel, theme), { ...axis(yLabel, theme), size: 56 }],
+                series: [
+                    {
+                        label: xLabel,
+                        value: (_u, value) => (value == null ? '—' : formatNumber(value))
+                    },
+                    ...series.map((s, index) => ({
+                        label: s.label,
+                        stroke: s.color ?? theme.palette[index % theme.palette.length],
+                        width: 1.5,
+                        dash: s.dash ? [4, 4] : undefined,
+                        points: { show: false },
+                        value: (_u: uPlot, value: number | null) =>
+                            value == null ? '—' : formatNumber(value)
+                    }))
+                ],
+                hooks: { drawClear: [drawBands] }
+            };
+            plot = new uPlot(options, data, container);
+            return () => {
+                plot?.destroy();
+                plot = null;
+            };
+        });
+    });
+
+    function fixedOrPadded(min: number, max: number): uPlot.Range.MinMax {
+        if (yRange) return [yRange[0], yRange[1]];
+        if (!(max > min)) return [min - 1, max + 1];
+        const pad = (max - min) * 0.05;
+        return [min - pad, max + pad];
+    }
+
+    function drawBands(u: uPlot) {
+        if (!bands.length) return;
+        const { ctx } = u;
+        const { top, height: plotHeight, left, width } = u.bbox;
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(left, top, width, plotHeight);
+        ctx.clip();
+        for (const band of bands) {
+            const start = u.valToPos(band.start, 'x', true);
+            const end = u.valToPos(band.end, 'x', true);
+            ctx.fillStyle = band.color;
+            ctx.fillRect(start, top, end - start, plotHeight);
+        }
+        ctx.restore();
+    }
+
+    // New data, same chart: much cheaper than rebuilding, so a time slider
+    // can step through a field series smoothly.
+    $effect(() => {
+        const next = data;
+        void yRange;
+        void bands;
+        untrack(() => plot?.setData(next, true));
+    });
+
+    $effect(() => {
+        const observer = new ResizeObserver(() => {
+            plot?.setSize({ width: container.clientWidth, height });
+        });
+        observer.observe(container);
+        return () => observer.disconnect();
+    });
+</script>
+
+<div class="plot w-full" bind:this={container} role="img" aria-label="{yLabel} over {xLabel}"></div>
+
+<style>
+    .plot :global(.u-legend) {
+        font-size: 11px;
+        color: var(--c-muted);
+        text-align: left;
+    }
+    .plot :global(.u-legend .u-marker) {
+        width: 0.8em;
+        height: 0.8em;
+    }
+    .plot :global(.u-select) {
+        background: var(--c-accent-soft);
+    }
+</style>

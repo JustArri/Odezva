@@ -1,6 +1,6 @@
 # Odezva GUI
 
-Status: accepted (2026-12-14); steps 1–6 done.
+Status: accepted (2026-12-14); steps 1–7 done.
 
 The GUI is one more client of the HTTP API that agents and scripts use. It
 adds no endpoints of its own: anything the GUI can do, a script can do the
@@ -225,6 +225,31 @@ Development: run the app (`cargo run -p odezva-app`, port 8080) and
   actions; the selected job shows progress, times, its error and the
   results it produced, which step 7 charts.
 
+### Decisions in step 7
+
+- **Arrays as `.npy`, cached:** `lib/api/npy.ts` reads the `<f8`/`<c16`
+  files the server writes into a `Float64Array` (complex interleaved);
+  `lib/results.ts` fetches them with `Accept: application/x-npy` and keeps
+  the last 24 for the session, since results never change.
+- **One uPlot wrapper** (`Plot.svelte`) for every result chart: it reads the
+  theme's colours and redraws when the theme changes, follows its width,
+  shades x ranges behind the curves and takes new data without rebuilding,
+  so a field series plays smoothly. Drag zooms, double-click resets. Signal
+  previews keep their small SVG chart.
+- **The Results section** picks a finished job (`?job=`, newest by
+  default) and one of its results (`?id=`, the index in the job's results):
+  - probes: the time signal and its spectrum (dB, phase or Re/Im) with the
+    frequency range shaded;
+  - monitors: a snapshot's |·|, Re and Im, and a series with a time slider
+    and play, its y range fixed to the series' peak; both over the objects
+    in their material colours, one component at a time (those with data);
+  - S-parameters: chosen entries (default: port 1 excited) in dB or phase,
+    with each port's reference impedance.
+- Values are shown in the project's display units; the drawn geometry and
+  names are the project's current ones, so an outdated job says so.
+- **Downloads** save each array as `<result>-<array>.npy`; a JSON link
+  beside each gives the same array for a quick look or a script.
+
 ## Steps
 
 1. (Done.) **Scaffold:** SvelteKit, Tailwind, orval from `generate-api`, embedded
@@ -239,7 +264,7 @@ Development: run the app (`cargo run -p odezva-app`, port 8080) and
 5. (Done.) **Signals** (with a waveform preview), **excitations**, **outputs**,
    **setups**.
 6. (Done.) **Jobs:** run, live progress, cancel, rerun, delete, outdated.
-7. **Results:** npy reader, uPlot charts for probes, spectra, monitors and
+7. (Done.) **Results:** npy reader, uPlot charts for probes, spectra, monitors and
    S-parameters, downloads.
 
 Each step ends usable and checked in the browser against a running app.

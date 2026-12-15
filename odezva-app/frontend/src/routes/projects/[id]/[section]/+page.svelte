@@ -1,7 +1,6 @@
 <script lang="ts">
     import { page } from '$app/state';
     import { projectStore } from '$lib/state/project.svelte';
-    import Placeholder from '$lib/components/Placeholder.svelte';
     import ProjectSettings from '$lib/components/ProjectSettings.svelte';
     import ParametersEditor from '$lib/components/ParametersEditor.svelte';
     import MaterialsEditor from '$lib/components/MaterialsEditor.svelte';
@@ -12,6 +11,7 @@
     import OutputsEditor from '$lib/components/OutputsEditor.svelte';
     import SetupsEditor from '$lib/components/SetupsEditor.svelte';
     import JobsSection from '$lib/components/JobsSection.svelte';
+    import ResultsSection from '$lib/components/ResultsSection.svelte';
 
     let { data } = $props();
 
@@ -38,8 +38,6 @@
     <SetupsEditor {store} />
 {:else if data.section.id === 'jobs'}
     <JobsSection {store} />
-{:else}
-    <Placeholder title={data.section.label}>
-        This editor comes in a later step of the GUI plan (docs/gui.md).
-    </Placeholder>
+{:else if data.section.id === 'results'}
+    <ResultsSection {store} />
 {/if}

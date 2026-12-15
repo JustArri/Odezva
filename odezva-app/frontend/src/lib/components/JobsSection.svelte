@@ -323,9 +323,11 @@
                             </li>
                         {/each}
                     </ul>
-                    <p class="text-faint text-xs">
-                        Charts of these come in the Results section (next step).
-                    </p>
+                    <a
+                        class="text-accent text-xs hover:underline"
+                        href="/projects/{store.id}/results?job={job.id}">
+                        Show the results
+                    </a>
                 </div>
             {/if}
         </section>

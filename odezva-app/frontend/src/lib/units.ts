@@ -35,3 +35,29 @@ export function formatNumber(value: number): string {
     }
     return String(Number(value.toPrecision(6)));
 }
+
+/** How many SI units one display unit is: `value_SI / scale` gives display. */
+export const lengthScale: Record<LengthUnit, number> = {
+    m: 1,
+    cm: 1e-2,
+    mm: 1e-3,
+    um: 1e-6,
+    nm: 1e-9
+};
+
+export const frequencyScale: Record<FrequencyUnit, number> = {
+    Hz: 1,
+    kHz: 1e3,
+    MHz: 1e6,
+    GHz: 1e9,
+    THz: 1e12
+};
+
+export const timeScale: Record<TimeUnit, number> = {
+    s: 1,
+    ms: 1e-3,
+    us: 1e-6,
+    ns: 1e-9,
+    ps: 1e-12,
+    fs: 1e-15
+};

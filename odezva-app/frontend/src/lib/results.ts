@@ -1,0 +1,113 @@
+import { ApiError, OfflineError } from '$lib/api/fetch';
+import { parseNpy, type NpyArray } from '$lib/api/npy';
+import type { ArrayRef, JobId, OutputId } from '$lib/generated/models';
+
+export function datasetUrl(job: JobId, output: OutputId, dataset: string): string {
+    return `/api/jobs/${job}/results/${output}/${encodeURIComponent(dataset)}`;
+}
+
+// Results never change once written, so arrays are cached for the session,
+// a few at a time (a field series can be tens of megabytes).
+const cache = new Map<string, Promise<NpyArray>>();
+const CACHE_SIZE = 24;
+
+async function fetchNpy(url: string): Promise<ArrayBuffer> {
+    let response: Response;
+    try {
+        response = await fetch(url, { headers: { Accept: 'application/x-npy' } });
+    } catch (error) {
+        throw new OfflineError(error);
+    }
+    if (!response.ok) {
+        throw new ApiError(response.status, (await response.text()).trim() || response.statusText);
+    }
+    return response.arrayBuffer();
+}
+
+/** One result array, fetched as `.npy`. */
+export function loadArray(job: JobId, output: OutputId, ref: ArrayRef): Promise<NpyArray> {
+    const url = datasetUrl(job, output, ref.dataset);
+    let entry = cache.get(url);
+    if (entry) {
+        cache.delete(url);
+    } else {
+        entry = fetchNpy(url).then(parseNpy);
+        entry.catch(() => cache.delete(url));
+    }
+    cache.set(url, entry);
+    while (cache.size > CACHE_SIZE) cache.delete(cache.keys().next().value!);
+    return entry;
+}
+
+/** Saves an array as a `.npy` file through the browser. */
+export async function downloadArray(job: JobId, output: OutputId, ref: ArrayRef, name: string) {
+    const buffer = await fetchNpy(datasetUrl(job, output, ref.dataset));
+    const url = URL.createObjectURL(new Blob([buffer], { type: 'application/x-npy' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${name}.npy`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+/** Real values, scaled: `values[i] / scale`. */
+export function scaled(array: NpyArray, scale = 1): Float64Array {
+    return scale === 1 ? array.data : array.data.map((value) => value / scale);
+}
+
+/** Views of complex values, from the interleaved re, im pairs. */
+export type ComplexPart = 'db' | 'abs' | 'phase' | 're' | 'im';
+
+export function complexPart(
+    array: NpyArray,
+    part: ComplexPart,
+    offset = 0,
+    count = array.data.length / 2,
+    stride = 1
+): Float64Array {
+    const out = new Float64Array(count);
+    const data = array.data;
+    for (let index = 0; index < count; index++) {
+        const at = 2 * (offset + index * stride);
+        const re = data[at];
+        const im = data[at + 1];
+        switch (part) {
+            case 're':
+                out[index] = re;
+                break;
+            case 'im':
+                out[index] = im;
+                break;
+            case 'abs':
+                out[index] = Math.hypot(re, im);
+                break;
+            case 'db':
+                // Floored, so exact zeros stay on the chart.
+                out[index] = Math.max(-300, 20 * Math.log10(Math.hypot(re, im)));
+                break;
+            case 'phase':
+                out[index] = (Math.atan2(im, re) * 180) / Math.PI;
+                break;
+        }
+    }
+    return out;
+}
+
+/** The largest |value| of an array, real or complex. */
+export function peak(array: NpyArray): number {
+    let max = 0;
+    const data = array.data;
+    if (array.complex) {
+        for (let index = 0; index < data.length; index += 2) {
+            max = Math.max(max, Math.hypot(data[index], data[index + 1]));
+        }
+    } else {
+        for (const value of data) max = Math.max(max, Math.abs(value));
+    }
+    return max;
+}
+
+/** Symbols for SI units as the server names them. */
+export function unitLabel(unit: string): string {
+    return unit || '1';
+}
