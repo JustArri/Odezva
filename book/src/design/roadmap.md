@@ -49,7 +49,8 @@ are the base for the same features in 2D and 3D.
    Design: [Efficiencies](efficiencies.md). Done (2026-12-15).
 5. **Reference planes for waveguide ports.** The face ports are waveguide
    ports with TEM modes, all 1D has. A distance to the reference plane
-   de-embeds a length of line from the S-parameters.
+   de-embeds a length of line from the S-parameters. Design:
+   [Reference planes](reference-planes.md). Done (2026-12-16).
 
 ## 2. Network results
 

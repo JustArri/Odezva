@@ -3533,6 +3533,7 @@ fn drives_together_share_one_polarization_axis() {
                             face: Face::ZMax,
                             modes: modes.clone(),
                             reference_impedance: None,
+                            reference_plane: None,
                         }),
                         ..Default::default()
                     },
@@ -3858,6 +3859,8 @@ fn combining_runs_matches_solving_them_together() {
             },
         )
         .unwrap();
+    // Both ways of de-embedding must agree too.
+    reference_plane(&mut project, p1, Face::ZMin, "-25");
     s_parameters(&mut project);
     monitor(&mut project, MonitorField::E, "5");
     monitor(&mut project, MonitorField::PowerFlow, "5");
@@ -3999,4 +4002,96 @@ fn only_linear_runs_of_solved_terminals_combine() {
             .any(|(_, message)| message.contains("is a diode")),
         "{found:?}"
     );
+}
+
+/// Makes `port` an x-polarized port on `face` with its reference plane
+/// `distance` mm out from the face.
+fn reference_plane(project: &mut Project, port: ExcitationId, face: Face, distance: &str) {
+    let mut kind = ExcitationKind::port_with_angles(face, &[Polarization::X.mode_angle()]);
+    if let ExcitationKind::WaveguidePort {
+        reference_plane, ..
+    } = &mut kind
+    {
+        *reference_plane = Some(distance.into());
+    }
+    project
+        .update_excitation(
+            port,
+            ExcitationPatch {
+                kind: Some(kind),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+}
+
+/// A 20 mm slab `before` mm after the first port and `after` mm before
+/// the second, in vacuum.
+fn slab_between_ports(before: f64, after: f64) -> Project {
+    let end = before + 20.0 + after;
+    let mut project = project(&end.to_string());
+    let slab = material(&mut project, "slab", normal("3"));
+    layers(
+        &mut project,
+        &[
+            (
+                "slab",
+                slab,
+                &before.to_string(),
+                &(before + 20.0).to_string(),
+            ),
+            (
+                "behind",
+                VACUUM,
+                &(before + 20.0).to_string(),
+                &end.to_string(),
+            ),
+        ],
+    );
+    port(&mut project, "p1", Face::ZMin, None);
+    port(&mut project, "p2", Face::ZMax, None);
+    s_parameters(&mut project);
+    project
+}
+
+#[test]
+fn reference_planes_move_the_s_parameters_along_the_lines() {
+    let (p1, p2) = (ExcitationId(0), ExcitationId(1));
+    let stop = || StopCriterion::EnergyDecay {
+        level_db: "-80".into(),
+    };
+    let s_of = |project: &mut Project| s_matrix(&run_meshed(project, "60", stop()).unwrap());
+    let worst = |a: &[[[Complex; 2]; 2]], b: &[[[Complex; 2]; 2]]| {
+        a.iter()
+            .zip(b)
+            .flat_map(|(a, b)| (0..4).map(move |n| (a[n / 2][n % 2] - b[n / 2][n % 2]).abs()))
+            .fold(0.0, f64::max)
+    };
+
+    // 40 mm and 30 mm of line moved inward leave 10 mm on either side.
+    let mut long = slab_between_ports(40.0, 30.0);
+    let (frequencies, plain) = s_of(&mut long);
+    reference_plane(&mut long, p1, Face::ZMin, "-30");
+    reference_plane(&mut long, p2, Face::ZMax, "-20");
+    let (_, inward) = s_of(&mut long);
+    let mut short = slab_between_ports(10.0, 10.0);
+    let (_, near) = s_of(&mut short);
+    let error = worst(&inward, &near);
+    assert!(error < 2e-3, "inward planes off by {error}");
+
+    // Moving the short one's planes out gives the long one back.
+    reference_plane(&mut short, p1, Face::ZMin, "30");
+    reference_plane(&mut short, p2, Face::ZMax, "20");
+    let (_, outward) = s_of(&mut short);
+    let error = worst(&outward, &plain);
+    assert!(error < 2e-3, "outward planes off by {error}");
+
+    // Only the phases turn: each |Sᵢⱼ| stays, and S₂₁ = S₁₂ still.
+    for ((s, t), f) in inward.iter().zip(&plain).zip(&frequencies) {
+        for n in 0..4 {
+            let (a, b) = (s[n / 2][n % 2], t[n / 2][n % 2]);
+            assert!((a.abs() - b.abs()).abs() < 1e-12, "|S| changed at {f} Hz");
+        }
+        assert!((s[1][0] - s[0][1]).abs() < 1e-3, "{f} Hz");
+    }
 }

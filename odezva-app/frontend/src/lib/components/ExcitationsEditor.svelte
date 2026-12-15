@@ -293,7 +293,19 @@
                                 initial={formatNumber(50 / resistance.scale)}
                                 commit={(value) =>
                                     patchKind(target, ['reference_impedance'], value)} />
+                            <OptionalExpr
+                                label="Reference plane"
+                                {unit}
+                                info={kind.reference_plane}
+                                fallback="At the face"
+                                initial="0"
+                                commit={(value) => patchKind(target, ['reference_plane'], value)} />
                         </div>
+                        <p class="text-muted text-xs">
+                            The reference plane is how far out from the face the S-parameters are
+                            referred to, as if the line went on: positive outward, negative into the
+                            domain. Only their phases change.
+                        </p>
                     {:else}
                         <p class="text-muted">
                             A discrete port is a source in series with its impedance inside the

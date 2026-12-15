@@ -84,6 +84,11 @@ pub enum ExcitationKind<F> {
         modes: Vec<Mode<F>>,
         #[serde(default = "none", skip_serializing_if = "Option::is_none")]
         reference_impedance: Option<F>,
+        /// The distance from the face to the plane its waves are referred
+        /// to, a length: positive outward, as if the line went on beyond
+        /// the face; negative inward. Absent means the face itself.
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        reference_plane: Option<F>,
     },
     /// A source in series with `impedance` (Ω, 50 when absent) at
     /// `position`, strictly inside the domain: in 1D a sheet across it.
@@ -126,6 +131,7 @@ pub static AMPLITUDE: FieldSpec = FieldSpec::constant("amplitude", Quantity::Ele
 pub static REFERENCE_IMPEDANCE: FieldSpec =
     FieldSpec::constant("reference_impedance", Quantity::Impedance).positive();
 pub static IMPEDANCE: FieldSpec = FieldSpec::constant("impedance", Quantity::Impedance).positive();
+pub static REFERENCE_PLANE: FieldSpec = FieldSpec::constant("reference_plane", Quantity::Length);
 pub static THETA: FieldSpec = FieldSpec::constant("theta", Quantity::Angle);
 pub static PHI: FieldSpec = FieldSpec::constant("phi", Quantity::Angle);
 pub static ANGLE: FieldSpec = FieldSpec::constant("angle", Quantity::Angle);
@@ -150,6 +156,7 @@ impl<F> FieldSet<F> for ExcitationKind<F> {
             ExcitationKind::WaveguidePort {
                 modes,
                 reference_impedance,
+                reference_plane,
                 ..
             } => {
                 let mut fields = mode_fields(modes);
@@ -160,6 +167,11 @@ impl<F> FieldSet<F> for ExcitationKind<F> {
                         value,
                     )
                 }));
+                fields.extend(
+                    reference_plane
+                        .iter()
+                        .map(|value| ("reference_plane".to_owned(), &REFERENCE_PLANE, value)),
+                );
                 fields
             }
             ExcitationKind::DiscretePort {
@@ -221,11 +233,13 @@ impl<F> FieldSet<F> for ExcitationKind<F> {
                 face,
                 modes,
                 reference_impedance,
+                reference_plane,
             } => ExcitationKind::WaveguidePort {
                 face,
                 modes: map_modes(modes, f),
                 reference_impedance: reference_impedance
                     .map(|value| f(&REFERENCE_IMPEDANCE, value)),
+                reference_plane: reference_plane.map(|value| f(&REFERENCE_PLANE, value)),
             },
             ExcitationKind::DiscretePort {
                 position,
@@ -385,6 +399,7 @@ impl ExcitationKind<String> {
                 })
                 .collect(),
             reference_impedance: None,
+            reference_plane: None,
         }
     }
 

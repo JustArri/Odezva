@@ -378,6 +378,7 @@ impl TestMesh {
         for excitation in &input.model.excitations {
             if let ExcitationKind::WaveguidePort {
                 reference_impedance,
+                reference_plane,
                 ..
             } = &excitation.kind
             {
@@ -391,6 +392,11 @@ impl TestMesh {
                                 .as_ref()
                                 .and_then(|value| value.constant())
                                 .unwrap_or(VACUUM_IMPEDANCE),
+                            reference_delay: reference_plane
+                                .as_ref()
+                                .and_then(|value| value.constant())
+                                .unwrap_or_default()
+                                / C_0,
                         },
                         eta: VACUUM_IMPEDANCE,
                     });
