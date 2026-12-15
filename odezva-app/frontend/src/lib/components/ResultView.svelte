@@ -133,6 +133,8 @@
             case 'active_s_parameters':
                 return [
                     { name: 'frequencies', ref: data.frequencies },
+                    { name: 'incident', ref: data.incident },
+                    { name: 'outgoing', ref: data.outgoing },
                     { name: 'values', ref: data.values },
                     { name: 'impedances', ref: data.impedances }
                 ];
@@ -267,6 +269,9 @@
     // S-matrix entries shown, as [row, column], by default port 1 excited;
     // active S-parameters shown, as their port.
     let entries = $state<string[] | null>(null);
+    // F-parameter waves shown, as `a` or `b` and the port; by default every
+    // outgoing one.
+    let fEntries = $state<string[] | null>(null);
 
     // For S-parameters, the conversion's entry as "i,j".
     let conversionEntry = $state<string | null>(null);
@@ -535,24 +540,77 @@
         {@const data = result.data}
         {@const ports = data.terminals}
         {@const count = ports.length}
-        {@const chosen = entries ?? ports.map((_, i) => `${i}`)}
+        {@const driven = data.driven}
+        {@const chosen = entries ?? driven.map((i) => `${i}`)}
+        {@const waves = fEntries ?? ports.map((_, i) => `b${i}`)}
         {@const frequencyCount = arrays.frequencies.data.length}
+        {@const waveUnit = data.outgoing.unit}
         <div class="grid gap-2">
+            {#if driven.length}
+                <ComplexChart
+                    title="Active S-parameters"
+                    kind="s_parameters"
+                    frequencies={arrays.frequencies}
+                    curves={driven
+                        .map((port, column) => ({ port, column }))
+                        .filter(({ port }) => chosen.includes(`${port}`))
+                        .map(({ port, column }) => ({
+                            label: `S${port + 1},active`,
+                            values: complexSeries(
+                                arrays!.values,
+                                column,
+                                frequencyCount,
+                                driven.length
+                            ),
+                            reflection: true,
+                            reference: data.reference_impedances[port]
+                        }))}
+                    unit=""
+                    views={scatteringViews(true)}
+                    frequencyScale={units.frequency.scale}
+                    frequencyUnit={units.frequency.name}
+                    timeScale={units.time.scale}
+                    timeUnit={units.time.name}
+                    band={frequencyBand}>
+                    {#snippet controls()}
+                        {#each driven as port (port)}
+                            <label class="inline-flex items-center gap-1">
+                                <input
+                                    type="checkbox"
+                                    checked={chosen.includes(`${port}`)}
+                                    onchange={(event) =>
+                                        (entries = event.currentTarget.checked
+                                            ? [...chosen, `${port}`]
+                                            : chosen.filter((entry) => entry !== `${port}`))} />
+                                S{port + 1},active
+                            </label>
+                        {/each}
+                    {/snippet}
+                </ComplexChart>
+                <p class="text-muted text-xs">
+                    Each driven port’s outgoing wave over its own incident one, with every drive on:
+                    Sᵢ = Σⱼ Sᵢⱼ aⱼ / aᵢ. Values above 1 mean the port takes in more than it sends.
+                </p>
+            {/if}
             <ComplexChart
-                title="Active S-parameters"
-                kind="s_parameters"
+                title="F-parameters"
+                kind="f_parameters"
                 frequencies={arrays.frequencies}
-                curves={ports
-                    .map((_, i) => i)
-                    .filter((i) => chosen.includes(`${i}`))
-                    .map((i) => ({
-                        label: `S${i + 1},active`,
-                        values: complexSeries(arrays!.values, i, frequencyCount, count),
-                        reflection: true,
-                        reference: data.reference_impedances[i]
-                    }))}
-                unit=""
-                views={scatteringViews(true)}
+                curves={ports.flatMap((_, i) =>
+                    (['a', 'b'] as const)
+                        .filter((wave) => waves.includes(`${wave}${i}`))
+                        .map((wave) => ({
+                            label: `${wave}${i + 1}`,
+                            values: complexSeries(
+                                wave === 'a' ? arrays!.incident : arrays!.outgoing,
+                                i,
+                                frequencyCount,
+                                count
+                            )
+                        }))
+                )}
+                unit={waveUnit}
+                views={generalViews}
                 frequencyScale={units.frequency.scale}
                 frequencyUnit={units.frequency.name}
                 timeScale={units.time.scale}
@@ -560,38 +618,35 @@
                 band={frequencyBand}>
                 {#snippet controls()}
                     {#each ports.keys() as i (i)}
-                        <label class="inline-flex items-center gap-1">
-                            <input
-                                type="checkbox"
-                                checked={chosen.includes(`${i}`)}
-                                onchange={(event) =>
-                                    (entries = event.currentTarget.checked
-                                        ? [...chosen, `${i}`]
-                                        : chosen.filter((entry) => entry !== `${i}`))} />
-                            S{i + 1},active
-                        </label>
+                        {#each ['a', 'b'] as wave (wave)}
+                            <label class="inline-flex items-center gap-1">
+                                <input
+                                    type="checkbox"
+                                    checked={waves.includes(`${wave}${i}`)}
+                                    onchange={(event) =>
+                                        (fEntries = event.currentTarget.checked
+                                            ? [...waves, `${wave}${i}`]
+                                            : waves.filter((entry) => entry !== `${wave}${i}`))} />
+                                {wave}{i + 1}
+                            </label>
+                        {/each}
                     {/each}
                 {/snippet}
             </ComplexChart>
             <p class="text-muted text-xs">
-                Each driven port’s outgoing wave over its own incident one, with every drive on: S
-                <sub>i</sub>
-                = Σ
-                <sub>j</sub>
-                S
-                <sub>ij</sub>
-                a
-                <sub>j</sub>
-                / a
-                <sub>i</sub>
-                . Values above 1 mean the port takes in more than it sends.
+                Each port’s incident (a) and outgoing (b) wave over the reference signal’s spectrum,
+                referred to its reference impedance.
             </p>
             <p class="text-muted text-xs">
                 {#each ports as port, index (index)}
                     <span class="mr-4">
                         {index + 1} = {terminalLabel(details, port)}
                         <span class="text-faint">
-                            ({formatNumber(data.reference_impedances[index])} Ω)
+                            ({formatNumber(data.reference_impedances[index])} Ω{driven.includes(
+                                index
+                            )
+                                ? ''
+                                : ', not driven'})
                         </span>
                     </span>
                 {/each}

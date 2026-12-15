@@ -381,22 +381,33 @@ pub struct SMatrix<A> {
     pub wave_impedances: Vec<f64>,
 }
 
-/// Active S-parameters of a run that drives several terminals together:
-/// each driven port mode's outgoing wave over its own incident one,
-/// Sᵢ = bᵢ / aᵢ = Σⱼ Sᵢⱼ aⱼ / aᵢ in a linear structure.
+/// The port waves of a run that drives several terminals together, for an
+/// S-parameter output: each listed port mode's incident and outgoing waves
+/// divided by the reference signal's spectrum (F-parameters), and each
+/// driven one's active S-parameter, Sᵢ = bᵢ / aᵢ = Σⱼ Sᵢⱼ aⱼ / aᵢ in a
+/// linear structure. Waves are power waves referred to each port's
+/// reference impedance.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ActiveSParameters<A> {
-    /// The driven port modes, in the order of the arrays' columns.
+    /// The listed port modes, in the order of the F-parameters' columns.
     pub terminals: Vec<Terminal>,
     /// Ω, one per terminal: its port's.
     pub reference_impedances: Vec<f64>,
     /// `[frequencies]`, Hz.
     pub frequencies: A,
-    /// `[frequencies, terminals]`, complex: Sᵢ referred to the port's
-    /// reference impedance.
+    /// `[frequencies, terminals]`, complex, √(W/m²) in 1D: the incident
+    /// F-parameters, aᵢ over the reference signal.
+    pub incident: A,
+    /// `[frequencies, terminals]`, complex, √(W/m²) in 1D: the outgoing
+    /// (reflected) F-parameters, bᵢ over the reference signal.
+    pub outgoing: A,
+    /// The indices into `terminals` of the port modes the run drives, in
+    /// the order of the active columns.
+    pub driven: Vec<usize>,
+    /// `[frequencies, driven]`, complex: the active S-parameters.
     pub values: A,
-    /// `[frequencies, terminals]`, complex, Ω: the impedance each port
+    /// `[frequencies, driven]`, complex, Ω: the impedance each driven port
     /// sees, Z_ref (1 + Sᵢ) / (1 − Sᵢ).
     pub impedances: A,
 }
@@ -555,6 +566,8 @@ impl<A> OutputData<A> {
             }
             OutputData::ActiveSParameters(data) => vec![
                 ("frequencies", &data.frequencies),
+                ("incident", &data.incident),
+                ("outgoing", &data.outgoing),
                 ("values", &data.values),
                 ("impedances", &data.impedances),
             ],
@@ -651,6 +664,9 @@ impl<A> OutputData<A> {
                     terminals: data.terminals,
                     reference_impedances: data.reference_impedances,
                     frequencies: f("frequencies", data.frequencies)?,
+                    incident: f("incident", data.incident)?,
+                    outgoing: f("outgoing", data.outgoing)?,
+                    driven: data.driven,
                     values: f("values", data.values)?,
                     impedances: f("impedances", data.impedances)?,
                 })
