@@ -6,6 +6,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 ### Added
+ - Discrete ports: a source in series with its impedance (50 Ω by default) inside the domain, a sheet across it in 1D, with S-parameters referred to its impedance and mixing with waveguide ports in one S-matrix
  - A roadmap of what is left to build
  - Lumped elements: series or parallel RLC circuits at a point, sheets across the domain in 1D with values per square, optionally time-varying with $t; inductance and capacitance units; element rows and totals in energy balances; a lumped_elements solver capability; an Elements section and markers in the GUI
  - Complex views for result charts: magnitude in dB or linear, phase wrapped or unwrapped, real and imaginary parts, group delay, polar, and for S-parameters VSWR, impedance and a Smith chart; automatic or manual axis scaling
@@ -55,6 +56,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
  - Project model
 
 ### Changed
+ - Face ports are now waveguide ports (waveguide_port); projects and requests with port still load
  - A loss tangent fit names its value at infinite frequency infinite instead of epsilon_inf
  - Parameters are a tab of the bottom panel, editable from any section; projects open on Geometry
  - The geometry view is free, with Reset view instead of the range menu, and pans by dragging
