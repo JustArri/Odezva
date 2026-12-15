@@ -3,7 +3,7 @@
 //! Signals are a library, so several excitations can share one. The waveform
 //! expression is the one field besides material properties that may vary: it
 //! may use `$t`. Every project has a built-in Gaussian signal covering the
-//! project frequency range.
+//! project's frequencies of interest.
 
 use crate::{
     data::{
@@ -30,7 +30,8 @@ entity_id!(SignalId);
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SignalKind<F> {
-    /// A Gaussian pulse whose spectrum covers the project frequency range.
+    /// A Gaussian pulse whose spectrum covers the project's frequencies of
+    /// interest.
     Gaussian,
     /// A Gaussian-modulated sine with the given centre frequency and
     /// bandwidth.

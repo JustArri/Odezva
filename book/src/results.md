@@ -31,7 +31,7 @@ have one result for the whole run (`terminal` is null).
   excitation signal's spectrum**, so they describe the structure, not the
   pulse.
 - Phasors follow x(t) = Re(X e^{jωt}).
-- S-parameters are over the project's frequency range, sampled by the
+- S-parameters are over the project's frequencies of interest, sampled by the
   setup's frequency points.
 
 ## Field grids

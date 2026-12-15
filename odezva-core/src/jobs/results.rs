@@ -307,7 +307,7 @@ pub struct FieldSeries<A> {
     pub z: A,
 }
 
-/// The S-matrix over the project frequency range.
+/// The S-matrix over the project's frequencies of interest.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SMatrix<A> {

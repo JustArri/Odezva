@@ -23,7 +23,7 @@ export type Span = { id: number; start: number; end: number };
 
 /** Enabled objects with constant, ordered bounds, in project length units. */
 export function objectSpans(details: ProjectDetails): Span[] {
-    return details.objects.flatMap((object) => {
+    return details.geometry.flatMap((object) => {
         if (!object.enabled) return [];
         const range = zRange(object.shape);
         const start = constant(range.start.value);
@@ -78,7 +78,7 @@ export const isLiteral = (expression: string) => LITERAL.test(expression);
 
 export function endpoints(details: ProjectDetails): Endpoint[] {
     return objectSpans(details).flatMap((span) => {
-        const shape = zRange(details.objects.find((object) => object.id === span.id)!.shape);
+        const shape = zRange(details.geometry.find((object) => object.id === span.id)!.shape);
         return (['start', 'end'] as const).map((side) => ({
             id: span.id,
             side,
@@ -137,7 +137,7 @@ export function shiftedShapes(
 ): Map<number, { start: string; end: string }> {
     const shapes = new Map<number, { start: string; end: string }>();
     for (const end of moving) {
-        const object = details.objects.find((entry) => entry.id === end.id)!;
+        const object = details.geometry.find((entry) => entry.id === end.id)!;
         const range = zRange(object.shape);
         const shape = shapes.get(end.id) ?? {
             start: range.start.expression,

@@ -9,7 +9,7 @@
     let { store }: { store: ProjectStore } = $props();
 
     const details = $derived(store.details!);
-    const range = $derived(details.frequency_range);
+    const range = $derived(details.frequencies_of_interest);
     const unit = $derived(frequencyUnits[details.units.frequency]);
     let error = $state<string | null>(null);
 
@@ -54,10 +54,11 @@
     </section>
 
     <section>
-        <h2 class="text-base font-semibold">Frequency range</h2>
+        <h2 class="text-base font-semibold">Frequencies of interest</h2>
         <p class="text-muted mt-1">
-            The band of interest: it sizes the mesh, shapes the default signal and spans
-            S-parameters and spectra. Both ends must be constant.
+            Where you want answers: S-parameters and spectra span it, and the mesh is fine enough
+            for it. The built-in Gaussian covers it; signals that do not are warned about. Both ends
+            must be constant.
         </p>
         <div class="mt-3 grid grid-cols-2 gap-3">
             <ExprInput
@@ -65,13 +66,16 @@
                 {unit}
                 info={range.start}
                 commit={(start) =>
-                    edits.setFrequencyRange(store, { start, end: range.end.expression })} />
+                    edits.setFrequenciesOfInterest(store, { start, end: range.end.expression })} />
             <ExprInput
                 label="To"
                 {unit}
                 info={range.end}
                 commit={(end) =>
-                    edits.setFrequencyRange(store, { start: range.start.expression, end })} />
+                    edits.setFrequenciesOfInterest(store, {
+                        start: range.start.expression,
+                        end
+                    })} />
         </div>
     </section>
 </div>

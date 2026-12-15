@@ -15,7 +15,7 @@
 - [Parameters](project/parameters.md)
 - [Materials](project/materials.md)
 - [Domain and boundaries](project/domain.md)
-- [Objects](project/objects.md)
+- [Geometry](project/geometry.md)
 - [Signals](project/signals.md)
 - [Excitations](project/excitations.md)
 - [Outputs](project/outputs.md)

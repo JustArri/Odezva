@@ -205,8 +205,8 @@ impl Solver for TestSolver {
         let model = input.model;
         let value = |value: &ExpressionValue| value.constant().unwrap_or_default();
         let band = (
-            value(&model.frequency_range.start),
-            value(&model.frequency_range.end),
+            value(&model.frequencies_of_interest.start),
+            value(&model.frequencies_of_interest.end),
         );
         let extent = model
             .domain

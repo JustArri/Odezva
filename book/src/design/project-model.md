@@ -99,7 +99,7 @@ not GUI details.
 Implemented in `odezva-core`, `odezva-editor`, `odezva-runtime` and
 `odezva-app`:
 
-- Project: name, units (default mm, GHz, ns), frequency range as constant
+- Project: name, units (default mm, GHz, ns), frequencies of interest as constant
   expressions, revision, dirty flag, unsaved flag (the fingerprint differs
   from the one last saved or loaded; a new project is unsaved); saved files
   are versioned and migrated on load.
@@ -118,10 +118,10 @@ Implemented in `odezva-core`, `odezva-editor`, `odezva-runtime` and
 - Simulation setups (time and frequency domain) and solver capabilities.
 - Every collection (materials, objects, signals, excitations, outputs, setups) uses one
   `Collection<Id, T>` for stable ids, unique names and id order.
-- Model: SI values of the frequency range, the domain with its extent, the
+- Model: SI values of the frequencies of interest, the domain with its extent, the
   used materials, the objects, the used signals with their bands, the
   excitations and the outputs, and issues with target, field and code.
-- API: projects, units, frequency range, parameters, materials, domain,
+- API: projects, units, frequencies of interest, parameters, materials, domain,
   objects, signals, excitations, outputs,
   model, saved
   projects, events. `--openapi <file>` on either service writes its OpenAPI
@@ -135,17 +135,17 @@ missing sections.
 ```
 Project
 ├── name, description
-├── version                   saved-file version, for migrations
-├── units                     display units for expressions
-├── frequency_range           band of interest (expressions)
-├── parameters                the expression Engine
-├── materials                 library: id → Material
-├── domain                    dimension, background material, padding, boundaries
-├── objects                   id → Object (shape + material)
-├── signals                   library: id → Signal (waveforms)
-├── excitations               id → Excitation (plane wave, port, …)
-├── outputs                   id → Output (probe, field monitor, …)
-└── setups                    id → SimulationSetup (one solver each)
+├── version                       saved-file version, for migrations
+├── units                         display units for expressions
+├── frequencies_of_interest       band of interest (expressions)
+├── parameters                    the expression Engine
+├── materials                     library: id → Material
+├── domain                        dimension, background material, padding, boundaries
+├── geometry                      id → Object (shape + material)
+├── signals                       library: id → Signal (waveforms)
+├── excitations                   id → Excitation (plane wave, port, …)
+├── outputs                       id → Output (probe, field monitor, …)
+└── setups                        id → SimulationSetup (one solver each)
 ```
 
 Every collection uses stable ids (`StableIndexVector`), and names are unique
@@ -186,10 +186,10 @@ only where the physics needs it, and only the variables listed:
 | Signal waveform | `$t` |
 | Everything else | none |
 
-"Everything else" includes the frequency range, units-dependent sizes,
+"Everything else" includes the frequencies of interest, units-dependent sizes,
 geometry, padding, dispersion parameters, excitation and port settings,
 output positions, frequencies and times, and setup settings. A time- or
-space-dependent frequency range, for example, has no meaning.
+space-dependent band of interest, for example, has no meaning.
 
 A field can break this rule directly (`end = 2 + $t`) or through a parameter
 (`end = w` after `w` is edited to `1 + $x`). The second case appears without
@@ -324,7 +324,7 @@ Shape
 - Overlapping objects are a model issue, as today. Boolean shapes will be the
   way to combine objects in 2D/3D.
 - Layers became `Interval` objects with a material, now `Box` objects
-  (see "Dimensions"); the API's `layers` are now `objects`.
+  (see "Dimensions"); the API's `layers` are now objects, listed as `geometry`.
 - `enabled` (default true): a disabled object is kept but left out of the
   model.
 - An object must refer to an existing material; unknown materials are
@@ -339,7 +339,7 @@ several excitations can share one.
 Signal { name, kind: SignalKind }
 
 SignalKind
-├── Gaussian                    derived from the project frequency range
+├── Gaussian                    derived from the frequencies of interest
 ├── ModulatedGaussian { center, bandwidth }
 ├── GaussianPulse { max_frequency }
 ├── Ricker { peak }
@@ -349,13 +349,13 @@ SignalKind
 ```
 
 - Every project has a built-in default Gaussian signal.
-- Frequency-domain solvers use only the band (frequency range or the
+- Frequency-domain solvers use only the band (frequencies of interest or the
   Gaussian's band). Time-domain solvers use the waveform.
 
 Implemented:
 
 - The built-in signal is a `gaussian` named "Gaussian" (id 0). Its band is
-  the project frequency range. It can be renamed, but not deleted or changed
+  the project's frequencies of interest. It can be renamed, but not deleted or changed
   in kind.
 - `modulated_gaussian { center, bandwidth }`: constant, positive
   frequencies; the band is `center ± bandwidth / 2`, so the model reports a
@@ -536,7 +536,7 @@ model has no `issues` and its entry is empty, and its solver accepts it.
 - `issues`: general problems,
 - `setup_issues`: problems per setup,
 - `warnings`: what runs but may mislead, such as a signal whose band does
-  not cover the frequency range (`band_not_covered`). They never block a
+  not cover the frequencies of interest (`band_not_covered`). They never block a
   run, and use the same `ModelIssue` shape.
 
 An issue is machine-readable:
@@ -827,7 +827,7 @@ non-uniform Yee grid along z. Settings: `cells_per_wavelength`,
   signal's peak (E = √η·s(t)).
 - **Signals:** a Gaussian signal is `exp(-((t−t₀)/τ)²) cos(2πf_c(t−t₀))`
   whose spectrum falls to −20 dB (amplitude) at the band edges and which
-  starts at −120 dB; the built-in one covers the frequency range, a
+  starts at −120 dB; the built-in one covers the frequencies of interest, a
   modulated one `center ± bandwidth/2`. Expression signals are evaluated
   with `$t` in project time units, zero after `duration`.
 - **Outputs:** probes record every step (H probes start at dt/2).
@@ -904,10 +904,10 @@ Each section follows the pattern parameters, materials and objects use:
 | Resource | Methods |
 |---|---|
 | `/projects/{id}/units` | GET, PUT |
-| `/projects/{id}/frequency-range` | PUT |
+| `/projects/{id}/frequencies-of-interest` | PUT |
 | `/projects/{id}/materials`, `/{material_id}` | GET, POST / GET, PATCH, DELETE |
 | `/projects/{id}/domain` | GET, PATCH |
-| `/projects/{id}/objects`, `/{object_id}` | GET, POST, PUT / GET, PATCH, DELETE |
+| `/projects/{id}/geometry`, `/{object_id}` | GET, POST, PUT / GET, PATCH, DELETE |
 | `/projects/{id}/signals`, `/{signal_id}` | GET, POST / GET, PATCH, DELETE |
 | `/projects/{id}/excitations`, `/{excitation_id}` | GET, POST / GET, PATCH, DELETE |
 | `/projects/{id}/outputs`, `/{output_id}` | GET, POST / GET, PATCH, DELETE |
@@ -1217,7 +1217,7 @@ after the project changes.
 
 1. Shared expression fields with allowed variables, ownership check over all
    sections, issue targets and codes; versioned saved files with migrations.
-2. Units, and the frequency range as constant expressions (it is plain
+2. Units, and the frequencies of interest as constant expressions (it is plain
    numbers today).
 3. Materials, and objects replacing layers.
 4. Domain: background, padding, boundaries.

@@ -101,8 +101,8 @@ export class ProjectStore {
             case 'Units':
                 details.units = change.data.units;
                 break;
-            case 'FrequencyRange':
-                details.frequency_range = change.data.frequency_range;
+            case 'FrequenciesOfInterest':
+                details.frequencies_of_interest = change.data.frequencies_of_interest;
                 break;
             case 'Parameters':
                 apply(details.parameters, change.data.changes.updated, change.data.changes.deleted);
@@ -116,8 +116,8 @@ export class ProjectStore {
             case 'Domain':
                 details.domain = change.data.domain;
                 break;
-            case 'Objects':
-                apply(details.objects, change.data.updated, change.data.deleted);
+            case 'Geometry':
+                apply(details.geometry, change.data.updated, change.data.deleted);
                 break;
             case 'Signals':
                 apply(details.signals, change.data.updated, change.data.deleted);

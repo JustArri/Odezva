@@ -32,7 +32,7 @@
 
     const users = $derived.by(() => {
         if (!material) return [];
-        const list = details.objects
+        const list = details.geometry
             .filter((object) => object.material === material.id)
             .map((object) => object.name);
         if (details.domain.background === material.id) list.unshift('domain background');

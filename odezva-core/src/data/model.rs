@@ -40,12 +40,12 @@ pub struct Model {
     /// knows each setting's quantity.
     pub units: Units,
     /// In Hz.
-    pub frequency_range: Interval<ExpressionValue>,
+    pub frequencies_of_interest: Interval<ExpressionValue>,
     pub domain: ModelDomain,
     /// Materials the domain and the objects use, in id order.
     pub materials: Vec<ModelMaterial>,
     /// Objects in id order.
-    pub objects: Vec<ModelObject>,
+    pub geometry: Vec<ModelObject>,
     /// Signals the excitations use, in id order.
     pub signals: Vec<ModelSignal>,
     /// Excitations in id order.
@@ -166,7 +166,7 @@ pub struct ModelIssue {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum IssueTarget {
-    FrequencyRange,
+    FrequenciesOfInterest,
     Domain,
     Material { id: MaterialId },
     Object { id: ObjectId },
@@ -211,7 +211,8 @@ pub enum IssueCode {
     Unsupported,
     /// A setting the solver does not have, or a value of the wrong kind.
     InvalidSetting,
-    /// A warning: a signal whose band does not cover the frequency range,
+    /// A warning: a signal whose band does not cover the frequencies of
+    /// interest,
     /// so results divided by its spectrum are noisy where it is weak.
     BandNotCovered,
 }
@@ -281,11 +282,11 @@ impl Model {
     pub(crate) fn build(revision: u64, definition: &ProjectDefinition) -> Self {
         let ProjectDefinition {
             units,
-            frequency_range,
+            frequencies_of_interest,
             expressions: engine,
             materials,
             domain,
-            objects,
+            geometry: objects,
             signals,
             excitations,
             outputs,
@@ -296,17 +297,17 @@ impl Model {
         let mut issues = Vec::new();
 
         let frequency = si(Quantity::Frequency);
-        let frequency_range = Interval::new(
-            frequency_range
+        let frequencies_of_interest = Interval::new(
+            frequencies_of_interest
                 .start
                 .value(&FREQUENCY_START, engine)
                 .scaled(frequency),
-            frequency_range
+            frequencies_of_interest
                 .end
                 .value(&FREQUENCY_END, engine)
                 .scaled(frequency),
         );
-        let band = check_frequency_range(&frequency_range, &mut issues);
+        let band = check_frequencies_of_interest(&frequencies_of_interest, &mut issues);
 
         let dimension = domain.dimension();
         let mut model_objects: Vec<_> = objects
@@ -544,7 +545,7 @@ impl Model {
         Self {
             revision,
             units: *units,
-            frequency_range,
+            frequencies_of_interest,
             domain: ModelDomain {
                 dimension: domain.dimension(),
                 background: domain.background(),
@@ -553,7 +554,7 @@ impl Model {
                 extent,
             },
             materials: model_materials,
-            objects: model_objects,
+            geometry: model_objects,
             signals: model_signals,
             excitations: model_excitations,
             outputs: model_outputs,
@@ -583,12 +584,12 @@ fn check_fields<T: FieldSet<ExpressionValue>>(
         .collect()
 }
 
-/// Checks the frequency range and returns it when it is usable.
-fn check_frequency_range(
+/// Checks the frequencies of interest and returns them when usable.
+fn check_frequencies_of_interest(
     range: &Interval<ExpressionValue>,
     issues: &mut Vec<ModelIssue>,
 ) -> Option<Interval<Real>> {
-    let target = IssueTarget::FrequencyRange;
+    let target = IssueTarget::FrequenciesOfInterest;
     let (Some(start), Some(end)) = (
         check_value(target, "start", &FREQUENCY_START, &range.start, issues),
         check_value(target, "end", &FREQUENCY_END, &range.end, issues),
@@ -600,7 +601,9 @@ fn check_frequency_range(
             target,
             field: None,
             code: IssueCode::InvalidInterval,
-            message: format!("frequency range start {start} Hz is not below its end {end} Hz"),
+            message: format!(
+                "the frequencies of interest start at {start} Hz, not below their end {end} Hz"
+            ),
         });
         return None;
     }
@@ -731,7 +734,7 @@ fn build_excitations(
 fn build_signals(
     signals: &Signals,
     excitations: &[ModelExcitation],
-    frequency_range: Option<Interval<Real>>,
+    frequencies_of_interest: Option<Interval<Real>>,
     engine: &Engine,
     si: impl Fn(Quantity) -> Real + Copy,
     issues: &mut Vec<ModelIssue>,
@@ -787,7 +790,7 @@ fn build_signals(
             },
             _ => true,
         };
-        let range = frequency_range.map(|range| (range.start, range.end));
+        let range = frequencies_of_interest.map(|range| (range.start, range.end));
         let band = valid
             .then(|| crate::waveform::band(&kind, range))
             .flatten()
@@ -804,8 +807,8 @@ fn build_signals(
 }
 
 /// A `band_not_covered` warning for each signal whose band does not cover
-/// the frequency range, within a part per million so that the built-in
-/// Gaussian, whose band is the range, never warns.
+/// the frequencies of interest, within a part per million so that the
+/// built-in Gaussian, whose band is exactly them, never warns.
 fn check_coverage(
     signals: &[ModelSignal],
     range: Option<Interval<Real>>,
@@ -825,7 +828,7 @@ fn check_coverage(
                     field: None,
                     code: IssueCode::BandNotCovered,
                     message: format!(
-                        "its band, {}, does not cover the frequency range {}: outside its band, \
+                        "its band, {}, does not cover the frequencies of interest, {}: outside its band, \
                          spectral results are divided by a spectrum more than 20 dB below its \
                          peak and may be noisy",
                         span(band, unit),

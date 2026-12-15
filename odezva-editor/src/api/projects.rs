@@ -32,7 +32,7 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(save_project))
         .routes(routes!(set_name))
         .routes(routes!(units, set_units))
-        .routes(routes!(set_frequency_range))
+        .routes(routes!(set_frequencies_of_interest))
 }
 
 pub fn saved_router() -> OpenApiRouter<AppState> {
@@ -85,11 +85,11 @@ pub struct ProjectDetails {
     pub summary: ProjectSummary,
     pub units: Units,
     /// In the project's frequency unit.
-    pub frequency_range: Interval<ExprInfo>,
+    pub frequencies_of_interest: Interval<ExprInfo>,
     pub parameters: Vec<ParameterInfo>,
     pub materials: Vec<MaterialInfo>,
     pub domain: DomainInfo,
-    pub objects: Vec<ObjectInfo>,
+    pub geometry: Vec<ObjectInfo>,
     pub signals: Vec<SignalInfo>,
     pub excitations: Vec<ExcitationInfo>,
     pub outputs: Vec<OutputInfo>,
@@ -106,7 +106,7 @@ pub struct CreateProject {
     #[serde(default)]
     pub units: Units,
     /// Expressions in the project's frequency unit; they must be constant.
-    pub frequency_range: Interval<String>,
+    pub frequencies_of_interest: Interval<String>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -149,7 +149,7 @@ async fn list_projects(State(state): State<AppState>) -> Json<Vec<ProjectSummary
     request_body = CreateProject,
     responses(
         (status = CREATED, body = ProjectSummary, description = "Project created and open"),
-        (status = BAD_REQUEST, body = String, description = "Empty name, or a frequency range bound uses $t, $x, $y or $z"),
+        (status = BAD_REQUEST, body = String, description = "Empty name, or a bound of the frequencies of interest uses $t, $x, $y or $z"),
     ),
 )]
 async fn create_project(
@@ -160,7 +160,7 @@ async fn create_project(
         request.name,
         request.dimension,
         request.units,
-        request.frequency_range,
+        request.frequencies_of_interest,
     )
     .map_err(project_error)?;
     let id = ProjectId::random();
@@ -188,11 +188,11 @@ async fn project(
     Ok(Json(ProjectDetails {
         summary: ProjectSummary::new(project_id, &project),
         units: project.units(),
-        frequency_range: project.frequency_range(),
+        frequencies_of_interest: project.frequencies_of_interest(),
         parameters: project.parameters(),
         materials: project.materials(),
         domain: project.domain(),
-        objects: project.objects(),
+        geometry: project.geometry(),
         signals: project.signals(),
         excitations: project.excitations(),
         outputs: project.outputs(),
@@ -335,39 +335,39 @@ async fn set_units(
 
 #[utoipa::path(
     put,
-    path = "/{project_id}/frequency-range",
+    path = "/{project_id}/frequencies-of-interest",
     params(ProjectPath),
     request_body = Interval<String>,
     description = "Sets both bounds, as expressions in the project's frequency unit. A range \
                    that is negative or reversed is accepted and reported by the model.",
     responses(
-        (status = OK, body = Interval<ExprInfo>, description = "The new frequency range"),
+        (status = OK, body = Interval<ExprInfo>, description = "The new frequencies of interest"),
         (status = BAD_REQUEST, body = String, description = "A bound uses $t, $x, $y or $z; nothing changes"),
         (status = NOT_FOUND, body = String, description = "Project is not open"),
     ),
 )]
-async fn set_frequency_range(
+async fn set_frequencies_of_interest(
     State(state): State<AppState>,
     Path(ProjectPath { project_id }): Path<ProjectPath>,
-    Json(frequency_range): Json<Interval<String>>,
+    Json(frequencies_of_interest): Json<Interval<String>>,
 ) -> ApiResult<Json<Interval<ExprInfo>>> {
     let project = get_project(&state, project_id).await?;
     let mut project = project.write().await;
     let revision = project.revision();
     project
-        .set_frequency_range(frequency_range)
+        .set_frequencies_of_interest(frequencies_of_interest)
         .map_err(project_error)?;
-    let frequency_range = project.frequency_range();
+    let frequencies_of_interest = project.frequencies_of_interest();
     if project.revision() != revision {
         state.publish(
             project_id,
             &project,
-            ProjectChangeKind::FrequencyRange {
-                frequency_range: frequency_range.clone(),
+            ProjectChangeKind::FrequenciesOfInterest {
+                frequencies_of_interest: frequencies_of_interest.clone(),
             },
         );
     }
-    Ok(Json(frequency_range))
+    Ok(Json(frequencies_of_interest))
 }
 
 //--------------------------------------------------------------------------------------------------

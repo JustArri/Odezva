@@ -24,7 +24,7 @@ export async function appendObject(target: Target, details: ProjectDetails): Pro
     const start = last ? last.end : 0;
     const width = last ? last.end - last.start : 10;
     return objects.create(target, {
-        name: freshName('object', details.objects),
+        name: freshName('object', details.geometry),
         material: defaultMaterial(details),
         shape: interval(formatNumber(start), formatNumber(start + width))
     });
@@ -40,7 +40,7 @@ export function splitObject(
     const range = zRange(target.shape);
     const start = range.start.expression;
     const end = range.end.expression;
-    const name = nextName(target.name, details.objects);
+    const name = nextName(target.name, details.geometry);
     return grouped(project.id, `split ‘${target.name}’`, async () => {
         await objects.update(project, target.id, { shape: interval(start, at) });
         return objects.create(project, {

@@ -18,7 +18,7 @@
         unit: string;
         frequencyScale: number;
         frequencyUnit: string;
-        /** The project's frequency range, in display units. */
+        /** The project's frequencies of interest, in display units. */
         band?: { start: number; end: number } | null;
         title?: string;
     } = $props();
@@ -44,7 +44,9 @@
         mode === 'db' ? `dB re 1 ${unit || ''}`.trim() : mode === 'phase' ? '°' : unit || '1'
     );
     const bands = $derived<PlotBand[]>(
-        band ? [{ ...band, color: 'rgb(127 127 127 / 0.12)', label: 'frequency range' }] : []
+        band
+            ? [{ ...band, color: 'rgb(127 127 127 / 0.12)', label: 'frequencies of interest' }]
+            : []
     );
 </script>
 

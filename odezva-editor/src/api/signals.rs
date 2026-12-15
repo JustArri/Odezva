@@ -195,7 +195,7 @@ async fn delete_signal(
     responses(
         (status = OK, body = SignalPreview, description = "The sampled signal"),
         (status = NOT_FOUND, body = String, description = "Project is not open or signal not found"),
-        (status = UNPROCESSABLE_ENTITY, body = String, description = "The signal or the frequency range has no value"),
+        (status = UNPROCESSABLE_ENTITY, body = String, description = "The signal or the frequencies of interest have no value"),
     ),
 )]
 async fn signal_preview(

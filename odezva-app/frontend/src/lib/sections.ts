@@ -20,7 +20,7 @@ export const sections = [
     { id: 'parameters', geometry: true, label: 'Parameters', icon: variable },
     { id: 'materials', geometry: true, label: 'Materials', icon: palette },
     { id: 'domain', geometry: true, label: 'Domain', icon: ruler },
-    { id: 'objects', geometry: true, label: 'Objects', icon: boxes },
+    { id: 'geometry', geometry: true, label: 'Geometry', icon: boxes },
     { id: 'signals', label: 'Signals', icon: activity },
     { id: 'excitations', geometry: true, label: 'Excitations', icon: radio },
     { id: 'outputs', geometry: true, label: 'Outputs', icon: scan },

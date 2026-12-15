@@ -5,16 +5,16 @@
 ```
 Project
 ├── name
-├── units                     length, frequency and time units
-├── frequency_range           the band of interest
-├── parameters                named expressions
-├── materials                 the material library
-├── domain                    dimension, background, padding, boundaries
-├── objects                   shapes made of materials
-├── signals                   waveforms
-├── excitations               plane waves and ports, each with a signal
-├── outputs                   probes, field monitors, S-parameters
-└── setups                    a solver id with its settings, each
+├── units                         length, frequency and time units
+├── frequencies_of_interest       the band of interest
+├── parameters                    named expressions
+├── materials                     the material library
+├── domain                        dimension, background, padding, boundaries
+├── geometry                      objects: shapes made of materials
+├── signals                       waveforms
+├── excitations                   plane waves and ports, each with a signal
+├── outputs                       probes, field monitors, S-parameters
+└── setups                        a solver id with its settings, each
 ```
 
 Every entity in a collection has a stable numeric **id** and a **name**

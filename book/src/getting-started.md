@@ -34,10 +34,10 @@ with `cargo run -p odezva-app` on port 8080.
 A dielectric slab between two ports, the classic test of any field solver:
 
 1. **Create a project** on the start page: a name, the length and frequency
-   units, and a frequency range, say 1 to 10 GHz.
+   units, and the frequencies of interest, say 1 to 10 GHz.
 2. **Parameters:** add `d = 10` (the slab's thickness) and `eps = 4`.
 3. **Materials:** add a material "glass" with ε_r = `eps`.
-4. **Objects:** add three intervals: air from 0 to 30, the slab from 30 to
+4. **Geometry:** add three objects: air from 0 to 30, the slab from 30 to
    `30 + d` made of glass, and air again from `30 + d` to 70.
 5. **Excitations:** add a port on z-min and a port on z-max.
 6. **Outputs:** add S-parameters, and a field probe at z = 20.

@@ -55,7 +55,7 @@ can wrap the same build later if a desktop app is wanted.
 │ Parameters   │  geometry view: z strip with objects (material         │
 │ Materials    │  colours), padding, boundaries, ports, plane waves,    │
 │ Domain       │  probes                                                │
-│ Objects      ├───────────────────────────────────────────────────────┤
+│ Geometry     ├───────────────────────────────────────────────────────┤
 │ Signals      │  editor of the selected section: a table of the        │
 │ Excitations  │  entities and a form for the selected one              │
 │ Outputs      │                                                        │
@@ -171,7 +171,7 @@ other addresses). `bun run check` and
 ### Decisions in step 2
 
 - **Project section:** a *Project* entry heads the navigation, for units
-  and the frequency range; issues about the frequency range link there.
+  and the frequencies of interest; issues about them link there.
 - **Project store** (`state/project.svelte.ts`): the project's details and
   last model, patched from events. A `Parameters` change refetches the
   project, since the fields that use the parameters were re-evaluated and
@@ -311,7 +311,7 @@ other addresses). `bun run check` and
 - **The Results section** picks a finished job (`?job=`, newest by
   default) and one of its results (`?id=`, the index in the job's results):
   - probes: the time signal and its spectrum (dB, phase or Re/Im) with the
-    frequency range shaded;
+    frequencies of interest shaded;
   - monitors: a snapshot's |·|, Re and Im, and a series with a time slider
     and play, its y range fixed to the series' peak; both over the objects
     in their material colours, one component at a time (those with data);
@@ -363,7 +363,7 @@ other addresses). `bun run check` and
    serving with fallback, dev proxy to the app, `check`/`lint`, the event
    stream and the app shell (tabs, navigation, bottom panel).
 2. (Done.) **Projects:** start page, create, open, save, close, rename, units,
-   frequency range, dirty state and Update model, issues panel.
+   frequencies of interest, dirty state and Update model, issues panel.
 3. (Done.) **Expression input and parameters.**
 4. (Done.) **Materials** (with dispersion terms), **domain** (extent, padding,
    background, boundaries), **objects**, and the 1D geometry view with

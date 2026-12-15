@@ -4,14 +4,14 @@ import type { SectionId } from '$lib/sections';
 /** The section that edits an issue's target. */
 export function sectionOf(target: IssueTarget): SectionId {
     switch (target.kind) {
-        case 'frequency_range':
+        case 'frequencies_of_interest':
             return 'project';
         case 'domain':
             return 'domain';
         case 'material':
             return 'materials';
         case 'object':
-            return 'objects';
+            return 'geometry';
         case 'signal':
             return 'signals';
         case 'excitation':
@@ -23,13 +23,13 @@ export function sectionOf(target: IssueTarget): SectionId {
     }
 }
 
-/** “material ‘glass’”, “frequency range”, … */
+/** “material ‘glass’”, “frequencies of interest”, … */
 export function describeTarget(target: IssueTarget, details: ProjectDetails | null): string {
-    if (target.kind === 'frequency_range') return 'frequency range';
+    if (target.kind === 'frequencies_of_interest') return 'frequencies of interest';
     if (target.kind === 'domain') return 'domain';
     const list = {
         material: details?.materials,
-        object: details?.objects,
+        object: details?.geometry,
         signal: details?.signals,
         excitation: details?.excitations,
         output: details?.outputs,

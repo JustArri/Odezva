@@ -34,7 +34,7 @@
     );
 
     const types = {
-        gaussian: 'Gaussian over the frequency range',
+        gaussian: 'Gaussian over the frequencies of interest',
         modulated_gaussian: 'Modulated Gaussian',
         gaussian_pulse: 'Gaussian pulse (from DC)',
         ricker: 'Ricker wavelet',
@@ -84,7 +84,7 @@
     };
 
     function defaults(type: SignalType): SignalKindString {
-        const range = details.frequency_range;
+        const range = details.frequencies_of_interest;
         const start = constant(range.start.value) ?? 1;
         const end = constant(range.end.value) ?? 10;
         switch (type) {
@@ -125,7 +125,7 @@
         const kind = entry.kind;
         switch (kind.type) {
             case 'gaussian':
-                return 'Gaussian · frequency range';
+                return 'Gaussian · frequencies of interest';
             case 'modulated_gaussian':
                 return `Gaussian · ${kind.center.expression} ± ${kind.bandwidth.expression}/2 ${frequency}`;
             case 'gaussian_pulse':
@@ -180,7 +180,12 @@
     let previewError = $state<string | null>(null);
     const previewKey = $derived(
         signal
-            ? JSON.stringify([signal.id, signal.kind, details.frequency_range, details.units])
+            ? JSON.stringify([
+                  signal.id,
+                  signal.kind,
+                  details.frequencies_of_interest,
+                  details.units
+              ])
             : null
     );
     $effect(() => {
@@ -205,8 +210,8 @@
     });
 
     const band = $derived.by(() => {
-        const start = constant(details.frequency_range.start.value);
-        const end = constant(details.frequency_range.end.value);
+        const start = constant(details.frequencies_of_interest.start.value);
+        const end = constant(details.frequencies_of_interest.end.value);
         return start != null && end != null ? { start, end } : null;
     });
 </script>
@@ -283,8 +288,8 @@
 
                 {#if kind.type === 'gaussian'}
                     <p class="text-muted">
-                        A Gaussian pulse whose spectrum covers the project's frequency range,
-                        falling to −20 dB at its ends. It follows the range when that changes.
+                        A Gaussian pulse whose spectrum covers the project's frequencies of
+                        interest, falling to −20 dB at its ends. It follows them when they change.
                         {#if target.builtin}The built-in signal is always this kind.{/if}
                     </p>
                 {:else if kind.type !== 'expression'}
@@ -344,7 +349,7 @@
                                 {band} />
                         </div>
                         <p class="text-faint text-xs">
-                            The shaded band is the project's frequency range.
+                            The shaded band is the project's frequencies of interest.
                         </p>
                     {:else}
                         <p class="text-muted text-xs">Loading…</p>

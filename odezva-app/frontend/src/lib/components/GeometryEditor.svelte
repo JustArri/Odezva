@@ -15,7 +15,7 @@
     let { store }: { store: ProjectStore } = $props();
 
     const details = $derived(store.details!);
-    const objects = $derived(details.objects);
+    const objects = $derived(details.geometry);
     const object = $derived(objects.find((entry) => entry.id === selectedId()) ?? null);
     const unit = $derived(lengthUnits[details.units.length]);
     const materialOf = (id: number) => details.materials.find((material) => material.id === id);
@@ -24,7 +24,7 @@
     async function add() {
         error = null;
         try {
-            await select(store.id, 'objects', await appendObject(store, details));
+            await select(store.id, 'geometry', await appendObject(store, details));
         } catch (failure) {
             error = errorMessage(failure);
         }
@@ -44,7 +44,7 @@
     async function remove(target: ObjectInfo) {
         error = null;
         try {
-            if (await confirmDeleteObject(store, target)) await select(store.id, 'objects', null);
+            if (await confirmDeleteObject(store, target)) await select(store.id, 'geometry', null);
         } catch (failure) {
             error = errorMessage(failure);
         }
@@ -59,10 +59,10 @@
 
 <div class="flex h-full min-h-0">
     <EntityList
-        title="Objects"
+        title="Geometry"
         items={objects}
         selected={object?.id ?? null}
-        select={(id) => select(store.id, 'objects', id)}
+        select={(id) => select(store.id, 'geometry', id)}
         {add}
         addLabel="New"
         empty="No objects: the domain has no size yet.">

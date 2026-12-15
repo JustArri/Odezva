@@ -34,7 +34,7 @@
     const unit = $derived(lengthUnits[details.units.length]);
     const saved = $derived(objectSpans(details));
     const section = $derived(page.params.section);
-    const selected = $derived(section === 'objects' ? selectedId() : null);
+    const selected = $derived(section === 'geometry' ? selectedId() : null);
     const selectedExcitation = $derived(section === 'excitations' ? selectedId() : null);
     const selectedOutput = $derived(section === 'outputs' ? selectedId() : null);
     const background = $derived(details.materials.find((m) => m.id === details.domain.background));
@@ -184,8 +184,8 @@
     function lockReason(moving: Endpoint[]): string | null {
         const fixed = moving.find((end) => !end.literal);
         if (!fixed) return null;
-        const name = details.objects.find((object) => object.id === fixed.id)?.name;
-        return `The ${fixed.side} of ‘${name}’ is ${fixed.expression}; change it in the Objects editor`;
+        const name = details.geometry.find((object) => object.id === fixed.id)?.name;
+        return `The ${fixed.side} of ‘${name}’ is ${fixed.expression}; change it in Geometry`;
     }
 
     /**
@@ -421,7 +421,7 @@
             finished.exact ? EXACT : precision
         );
         const names = [...shapes.keys()].map(
-            (id) => details.objects.find((entry) => entry.id === id)?.name
+            (id) => details.geometry.find((entry) => entry.id === id)?.name
         );
         const label = names.length === 1 ? `move ‘${names[0]}’` : 'move objects';
         try {
@@ -479,7 +479,7 @@
     }
 
     const selectedObject = $derived(
-        selected == null ? null : (details.objects.find((entry) => entry.id === selected) ?? null)
+        selected == null ? null : (details.geometry.find((entry) => entry.id === selected) ?? null)
     );
 
     async function act(action: () => Promise<void>) {
@@ -493,27 +493,27 @@
 
     const addObject = () =>
         act(async () => {
-            await select(store.id, 'objects', await appendObject(store, details));
+            await select(store.id, 'geometry', await appendObject(store, details));
         });
 
     const removeObject = (id: number) =>
         act(async () => {
-            const target = details.objects.find((entry) => entry.id === id);
+            const target = details.geometry.find((entry) => entry.id === id);
             if (target && (await confirmDeleteObject(store, target))) {
-                await select(store.id, 'objects', null);
+                await select(store.id, 'geometry', null);
             }
         });
 
     function split(event: MouseEvent, id: number) {
         const span = saved.find((entry) => entry.id === id);
-        const target = details.objects.find((entry) => entry.id === id);
+        const target = details.geometry.find((entry) => entry.id === id);
         if (!span || !target || !view) return;
         const raw = zAt(event.clientX);
         const z = aligned(event) ? Math.round(raw / step) * step : raw;
         if (!(z > span.start && z < span.end)) return;
         void act(async () => {
             const created = await splitObject(store, details, target, formatAt(z, precision));
-            await select(store.id, 'objects', created);
+            await select(store.id, 'geometry', created);
         });
     }
 
@@ -542,7 +542,7 @@
         const moving = new Set(drag?.active ? drag.moving.map((end) => end.id) : []);
         return spans
             .map((span) => {
-                const object = details.objects.find((entry) => entry.id === span.id)!;
+                const object = details.geometry.find((entry) => entry.id === span.id)!;
                 const material = details.materials.find((entry) => entry.id === object.material);
                 return { ...span, name: object.name, material };
             })
@@ -677,7 +677,7 @@
                         class={['outline-none', !drag?.active && 'cursor-grab']}
                         onpointerdown={(event) => pressObject(event, object.id)}
                         onclick={() => {
-                            if (!swallowClick) select(store.id, 'objects', object.id);
+                            if (!swallowClick) select(store.id, 'geometry', object.id);
                         }}
                         ondblclick={(event) => split(event, object.id)}
                         onkeydown={(event) => {

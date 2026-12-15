@@ -138,15 +138,15 @@
     );
 
     const frequencyBand = $derived.by(() => {
-        const start = constant(details.frequency_range.start.value);
-        const end = constant(details.frequency_range.end.value);
+        const start = constant(details.frequencies_of_interest.start.value);
+        const end = constant(details.frequencies_of_interest.end.value);
         return start != null && end != null ? { start, end } : null;
     });
 
     // Objects behind field plots, in display length units.
     const geometry = $derived<PlotBand[]>(
         objectSpans(details).map((span) => {
-            const object = details.objects.find((o) => o.id === span.id);
+            const object = details.geometry.find((o) => o.id === span.id);
             const material = details.materials.find((m) => m.id === object?.material);
             return { start: span.start, end: span.end, color: cssColor(material?.color, 0.14) };
         })

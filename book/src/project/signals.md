@@ -8,7 +8,7 @@ the excitation scales it.
 Signal { name, kind }
 
 kind
-├── gaussian                                  the band of the frequency range
+├── gaussian                                  the frequencies of interest
 ├── modulated_gaussian { center, bandwidth }  a band of its own
 ├── gaussian_pulse { max_frequency }          from DC, no carrier
 ├── ricker { peak }                           a wavelet with no DC
@@ -24,7 +24,7 @@ peaks at about 1.
 
 | Kind | Band | Good for |
 |---|---|---|
-| `gaussian` | the frequency range | S-parameters over the range |
+| `gaussian` | the frequencies of interest | S-parameters over them |
 | `modulated_gaussian` | `center ± bandwidth / 2` | a band of your own |
 | `gaussian_pulse` | 0 to `max_frequency` | the shortest pulse; watching it travel |
 | `ricker` | 0.196 to 2.21 × `peak` | a short pulse without DC |
@@ -39,14 +39,14 @@ with its centre, such as a `gaussian_pulse`; spectral results are divided
 by the signal's spectrum, so they are the same whatever pulse covers the
 range.
 
-A signal whose band does not cover the frequency range gets a
+A signal whose band does not cover the frequencies of interest gets a
 `band_not_covered` [warning](model.md#warnings): the run goes ahead, but
 spectral results where the pulse is weak may be noisy.
 
 ## Gaussian
 
 Every project has a built-in signal "Gaussian" (id 0). Its band is the
-project's frequency range, so a run with it covers exactly the frequencies
+project's frequencies of interest, so a run with it covers exactly the frequencies
 you asked for. It can be renamed, but not deleted or changed. An excitation
 without a signal uses it.
 
@@ -105,7 +105,7 @@ signal is zero.
 ```
 
 Its band is not analysed, so a solver cannot size its mesh by it; the mesh
-then follows the project's frequency range.
+then follows the project's frequencies of interest.
 
 ## How solvers use signals
 

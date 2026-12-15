@@ -113,8 +113,8 @@ impl Waveform {
             .find(|signal| signal.id == id)
             .ok_or_else(|| format!("signal {id} is not in the model"))?;
         let band = (
-            model.frequency_range.start.clone(),
-            model.frequency_range.end.clone(),
+            model.frequencies_of_interest.start.clone(),
+            model.frequencies_of_interest.end.clone(),
         );
         Self::new(project, id, &signal.name, &signal.kind, band)
     }
@@ -129,7 +129,7 @@ impl Waveform {
         let kind = signal
             .kind
             .map(&mut |spec, info| info.value.scaled(units.si_factor(spec.quantity)));
-        let range = project.frequency_range();
+        let range = project.frequencies_of_interest();
         let hertz = units.si_factor(Quantity::Frequency);
         let band = (
             range.start.value.scaled(hertz),
@@ -138,7 +138,7 @@ impl Waveform {
         Self::new(project, id, &signal.name, &kind, band)
     }
 
-    /// From a signal's values and the frequency range, both in SI.
+    /// From a signal's values and the frequencies of interest, both in SI.
     fn new(
         project: &Project,
         id: SignalId,
@@ -153,8 +153,8 @@ impl Waveform {
         };
         Ok(match kind {
             SignalKind::Gaussian => Waveform::gaussian(
-                value(&band.0, "frequency range")?,
-                value(&band.1, "frequency range")?,
+                value(&band.0, "start of the frequencies of interest")?,
+                value(&band.1, "end of the frequencies of interest")?,
             ),
             SignalKind::ModulatedGaussian { center, bandwidth } => {
                 let (center, bandwidth) =
@@ -326,7 +326,7 @@ impl SignalPreview {
 
         // Spectrum up past the band: about −60 dB for Gaussians and Ricker
         // wavelets, well past the main lobe for sines, or twice the
-        // frequency range for expressions.
+        // frequencies of interest for expressions.
         let top = match &waveform {
             Waveform::Gaussian { center, width, .. } => center + 2.7 / (PI * width),
             Waveform::Ricker { peak, .. } => 3.5 * peak,
@@ -335,7 +335,7 @@ impl SignalPreview {
                 frequency, ramp, ..
             } => frequency + 4.0 / ramp,
             Waveform::Expression { .. } => {
-                let range = project.frequency_range();
+                let range = project.frequencies_of_interest();
                 range
                     .end
                     .value
@@ -531,9 +531,9 @@ mod tests {
         let mut project = project();
         let id = project.signals()[0].id;
         project
-            .set_frequency_range(Interval::new("1".into(), "missing".into()))
+            .set_frequencies_of_interest(Interval::new("1".into(), "missing".into()))
             .unwrap();
         let error = SignalPreview::of_project(&project, id, 10).unwrap_err();
-        assert!(error.contains("frequency range"), "{error}");
+        assert!(error.contains("frequencies of interest"), "{error}");
     }
 }
