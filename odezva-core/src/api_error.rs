@@ -51,6 +51,9 @@ pub enum ErrorCode {
     JobNotEnded,
     /// 409: the job has ended already.
     JobEnded,
+    /// 409: the job cannot be combined: it has no results, or it is a
+    /// combination itself.
+    NotCombinable,
     /// 422: a value the request needs has none, such as a signal whose
     /// expression does not evaluate.
     NoValue,
@@ -75,7 +78,8 @@ impl ErrorCode {
             | ErrorCode::NotRunnable
             | ErrorCode::NoModel
             | ErrorCode::JobNotEnded
-            | ErrorCode::JobEnded => 409,
+            | ErrorCode::JobEnded
+            | ErrorCode::NotCombinable => 409,
             ErrorCode::NoValue | ErrorCode::Unsupported => 422,
             ErrorCode::Internal => 500,
             ErrorCode::NoSolver => 501,

@@ -375,8 +375,8 @@ pub struct SMatrix<A> {
     /// Sᵢⱼ,ₙ(f) = bᵢ(f + n·f_m) / aⱼ(f).
     #[serde(default = "none", skip_serializing_if = "Option::is_none")]
     pub conversion: Option<ConversionData<A>>,
-    /// Ω, one per terminal: the wave impedance the conversion is referred
-    /// to.
+    /// Ω, one per terminal: its port's own wave impedance, which the
+    /// conversion is referred to and combining needs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub wave_impedances: Vec<f64>,
 }
@@ -740,6 +740,11 @@ pub struct Results<A> {
     /// What the setup asked its solver to tell about the run.
     #[serde(default = "Vec::new")]
     pub diagnostics: Vec<DiagnosticResult<A>>,
+
+    /// What the job left out and why, such as outputs a combination
+    /// cannot form.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 impl<A> Default for Results<A> {
@@ -747,6 +752,7 @@ impl<A> Default for Results<A> {
         Self {
             outputs: Vec::new(),
             diagnostics: Vec::new(),
+            warnings: Vec::new(),
         }
     }
 }

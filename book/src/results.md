@@ -4,7 +4,7 @@ Results are physical and solver-agnostic: what the outputs asked for, in SI
 units, whichever solver made them.
 
 ```
-Results { job, outputs: [OutputResult] }
+Results { job, outputs: [OutputResult], diagnostics, warnings? }
 OutputResult { output, name, terminal, data }
 
 data (tagged by `type`)
@@ -27,7 +27,7 @@ have one result for the whole run (`terminal` is null).
 | `Spectrum` | `frequencies`, `values` (complex) |
 | `FieldSnapshot` | `frequency`, a `grid`, components `x`, `y`, `z` (complex phasors, the grid's shape) |
 | `FieldSeries` | `times`, a `grid`, components `x`, `y`, `z` (real, `[times, …the grid's shape]`) |
-| `SMatrix` | `terminals`, `reference_impedances` (Ω), `frequencies`, `values` (complex, `[frequency, i, j]`: S_ij with terminal j excited); with a conversion, `conversion` and the `wave_impedances` (Ω) it is referred to |
+| `SMatrix` | `terminals`, `reference_impedances` (Ω), `frequencies`, `values` (complex, `[frequency, i, j]`: S_ij with terminal j excited); `wave_impedances` (Ω, each port's own, which a conversion is referred to); with a conversion, `conversion` |
 | `ActiveSParameters` | `terminals` (the listed port modes), `reference_impedances` (Ω), `frequencies`; the F-parameters `incident` and `outgoing` (complex, √(W/m²) in 1D, `[frequency, terminal]`: aᵢ and bᵢ over the reference signal); `driven` (indices into `terminals`), and their `values` (complex, `[frequency, driven]`: Sᵢ = bᵢ/aᵢ) and `impedances` (complex, Ω, `[frequency, driven]`) |
 | `ConversionData` | `modulation_frequency` (Hz), `orders` (real, `[order]`), `frequencies` (the input frequencies) and `values` (complex, `[order, frequency]` for a probe, `[order, frequency, i, j]` for S-parameters); datasets `conversion_orders`, `conversion_frequencies`, `conversion` |
 | `EnergyBalance` | `frequencies`; `incident` and `residual` (`[frequency]`); `ports` (`[port mode, frequency]`, rows named by `port_terminals`), `faces` (`[face, frequency]`, by `face_names`) and `materials` (`[material, frequency]`, by `material_ids`, each `{ id, name }`), all real, W/m² in 1D; in runs a port drives `radiation_efficiency` and `total_efficiency` (`[frequency]`, fractions); in time-domain runs `totals`: `injected`, `ports`, `radiated`, `absorbed`, `stored`, `modulation`, `residual` in `unit` (J/m² in 1D), and in port runs `radiation_efficiency` and `total_efficiency` |
@@ -36,6 +36,8 @@ have one result for the whole run (`terminal` is null).
   excitation signal's spectrum**, so they describe the structure, not the
   pulse.
 - Phasors follow x(t) = Re(X e^{jωt}).
+- `warnings` names what a job left out and why, such as the outputs a
+  [combination](jobs.md#combining-runs) cannot form.
 - S-parameters are over the project's frequencies of interest, sampled by the
   setup's frequency points.
 

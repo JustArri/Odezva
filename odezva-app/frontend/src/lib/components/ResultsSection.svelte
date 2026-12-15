@@ -130,10 +130,9 @@
                         show(finished.find((j) => j.id === event.currentTarget.value) ?? null)}>
                     {#each finished as option (option.id)}
                         <option value={option.id}>
-                            {option.setup_name} · {shortId(option.id)} · {formatAgo(
-                                option.submitted_at,
-                                now()
-                            )}
+                            {option.setup_name} · {shortId(option.id)}{option.combination
+                                ? ` (combined from ${shortId(option.combination.source)})`
+                                : ''} · {formatAgo(option.submitted_at, now())}
                         </option>
                     {/each}
                 </select>

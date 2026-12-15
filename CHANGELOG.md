@@ -6,6 +6,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 ### Added
+ - linear combination of a finished job's runs, as a job of its own
  - F-parameters of runs that drive excitations together
  - Active S-parameters and impedances of runs that drive excitations together
  - Solving excitations together in one run, each drive with an amplitude and a delay

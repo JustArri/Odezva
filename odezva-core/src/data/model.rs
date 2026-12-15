@@ -422,6 +422,42 @@ impl Model {
 
     /// What `setup` uses that a solver with `capabilities` does not support;
     /// `None` when there is no such setup. `solver` names it in the messages.
+    /// Why runs of this model cannot be combined linearly: time-varying
+    /// materials break time-shift invariance, and diodes break linearity.
+    pub fn nonlinear(&self) -> Vec<ModelIssue> {
+        let mut issues = Vec::new();
+        for material in &self.materials {
+            let varying = material.kind.fields().into_iter().find(|(_, _, value)| {
+                matches!(value, ExpressionValue::Varying { variables, .. } if variables.time)
+            });
+            if let Some((path, ..)) = varying {
+                issues.push(ModelIssue {
+                    target: IssueTarget::Material { id: material.id },
+                    field: Some(path),
+                    code: IssueCode::Unsupported,
+                    message: format!(
+                        "'{}' varies in time, so runs cannot be combined linearly",
+                        material.name
+                    ),
+                });
+            }
+        }
+        for element in &self.elements {
+            if element.circuit.is_diode() {
+                issues.push(ModelIssue {
+                    target: IssueTarget::Element { id: element.id },
+                    field: None,
+                    code: IssueCode::Unsupported,
+                    message: format!(
+                        "'{}' is a diode, so runs cannot be combined linearly",
+                        element.name
+                    ),
+                });
+            }
+        }
+        issues
+    }
+
     pub fn unsupported(
         &self,
         setup: SetupId,

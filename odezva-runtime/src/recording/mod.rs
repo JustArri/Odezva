@@ -39,7 +39,7 @@ use crate::{
 use balance::{Books, FrequencyBalance, TimeBalance};
 use outputs::{FrequencyOutput, TimeOutput};
 use std::collections::HashMap;
-pub use waves::{Drive, EXCITATION, PORT_SIGNALS};
+pub use waves::{Drive, EXCITATION, PORT_SIGNALS, PortWaves, port_results, wave_unit};
 use waves::{FrequencyWaves, TimeWaves};
 
 /// Where an output asks for values, in meters.

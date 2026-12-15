@@ -3767,7 +3767,10 @@ fn f_parameters_are_the_port_waves_over_the_reference_signal() {
     // p1 alone, at amplitude 2: p2 is listed but not driven.
     let results = run_together(&mut project, &[(p1, 0, "2", "0")]).unwrap();
     let ports = active_data(&results);
-    assert_eq!(ports.terminals, [Terminal::new(p1, 0), Terminal::new(p2, 0)]);
+    assert_eq!(
+        ports.terminals,
+        [Terminal::new(p1, 0), Terminal::new(p2, 0)]
+    );
     assert_eq!(ports.driven, [0]);
     let (incident, outgoing) = (complex(&ports.incident.data), complex(&ports.outgoing.data));
     let values = complex(&ports.values.data);
@@ -3783,8 +3786,7 @@ fn f_parameters_are_the_port_waves_over_the_reference_signal() {
     assert!(worst < 4e-3, "off by {worst}");
 
     // Both, p2 at −0.5 and 0.2 ns later: b = S a.
-    let results =
-        run_together(&mut project, &[(p1, 0, "1", "0"), (p2, 0, "-0.5", "0.2")]).unwrap();
+    let results = run_together(&mut project, &[(p1, 0, "1", "0"), (p2, 0, "-0.5", "0.2")]).unwrap();
     let ports = active_data(&results);
     assert_eq!(ports.driven, [0, 1]);
     let (incident, outgoing) = (complex(&ports.incident.data), complex(&ports.outgoing.data));
@@ -3798,4 +3800,203 @@ fn f_parameters_are_the_port_waves_over_the_reference_signal() {
         }
     }
     assert!(worst < 2e-3, "off by {worst}");
+}
+
+/// A run of every terminal alone, with the spec it ran.
+fn run_alone(project: &mut Project) -> (JobSpec, Results<crate::jobs::results::Array>) {
+    let setup = project
+        .create_setup(SetupInput {
+            name: format!("alone {}", project.revision()),
+            setup: SolverSetup::new("fdtd_1d")
+                .with("cells_per_wavelength", "30")
+                .with("min_cell_size", "0.01")
+                .with_choice("stop", "energy_decay")
+                .with("level_db", "-80"),
+        })
+        .unwrap();
+    let spec = JobSpec::new(project, setup, None).unwrap();
+    let results = run_job(&spec, &Fdtd1d, &mut RunContext::detached()).unwrap();
+    (spec, results)
+}
+
+fn combination(drives: &[(ExcitationId, &str, &str)]) -> crate::jobs::Combination {
+    crate::jobs::Combination {
+        source: crate::jobs::JobId::random(),
+        drives: drives
+            .iter()
+            .map(
+                |&(excitation, amplitude, delay)| crate::data::setup::Drive {
+                    excitation,
+                    mode: 0,
+                    amplitude: Some(amplitude.into()),
+                    delay: Some(delay.into()),
+                },
+            )
+            .collect(),
+        reference_signal: None,
+    }
+}
+
+#[test]
+fn combining_runs_matches_solving_them_together() {
+    use crate::jobs::combine::combine;
+    let (p1, p2) = (ExcitationId(0), ExcitationId(1));
+    let mut project = two_ports_around_a_slab(Polarization::X);
+    // p2 on a pulse of its own, so the spectra need the signals' ratio.
+    let ricker = project
+        .create_signal(SignalInput {
+            name: "ricker".into(),
+            kind: SignalKind::Ricker { peak: "4.5".into() },
+        })
+        .unwrap();
+    project
+        .update_excitation(
+            p2,
+            ExcitationPatch {
+                signal: Some(ricker),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    s_parameters(&mut project);
+    monitor(&mut project, MonitorField::E, "5");
+    monitor(&mut project, MonitorField::PowerFlow, "5");
+    energy_balance(&mut project);
+    let (spec, alone) = run_alone(&mut project);
+    let drives = [(p1, "1", "0"), (p2, "-0.5", "0.2")];
+    let combined = combine(
+        &spec,
+        &combination(&drives),
+        alone,
+        &mut RunContext::detached(),
+    )
+    .unwrap();
+    let together =
+        run_together(&mut project, &[(p1, 0, "1", "0"), (p2, 0, "-0.5", "0.2")]).unwrap();
+
+    let close = |what: &str, a: &[Complex], b: &[Complex], tolerance: f64| {
+        let peak = b.iter().map(|value| value.abs()).fold(0.0, f64::max);
+        let worst = a
+            .iter()
+            .zip(b)
+            .map(|(a, b)| (*a - *b).abs())
+            .fold(0.0, f64::max);
+        assert_eq!(a.len(), b.len(), "{what}");
+        assert!(worst < tolerance * peak, "{what}: off by {worst} of {peak}");
+    };
+    let (_, combined_probe) = probe_spectrum(&combined, None);
+    let (_, joint_probe) = probe_spectrum(&together, None);
+    close("probe spectrum", &combined_probe, &joint_probe, 2e-3);
+
+    let series = |results: &Results<crate::jobs::results::Array>| {
+        results
+            .outputs
+            .iter()
+            .find_map(|result| match &result.data {
+                OutputData::TimeSignal(signal) => Some(real(&signal.values.data).to_vec()),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let (a, b) = (series(&combined), series(&together));
+    let peak = b.iter().map(|value| value.abs()).fold(0.0, f64::max);
+    let worst = a
+        .iter()
+        .zip(&b)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0, f64::max);
+    assert!(worst < 0.02 * peak, "probe series off by {worst} of {peak}");
+
+    let snapshot = |results: &Results<crate::jobs::results::Array>| {
+        results
+            .outputs
+            .iter()
+            .find_map(|result| match &result.data {
+                OutputData::FieldSnapshot(snapshot) if snapshot.x.unit == "V/m" => {
+                    Some(complex(&snapshot.x.data).to_vec())
+                }
+                _ => None,
+            })
+            .unwrap()
+    };
+    close(
+        "E monitor",
+        &snapshot(&combined),
+        &snapshot(&together),
+        2e-3,
+    );
+
+    let (c, t) = (active_data(&combined), active_data(&together));
+    assert_eq!(c.terminals, t.terminals);
+    assert_eq!(c.driven, t.driven);
+    close(
+        "incident F",
+        complex(&c.incident.data),
+        complex(&t.incident.data),
+        2e-3,
+    );
+    close(
+        "outgoing F",
+        complex(&c.outgoing.data),
+        complex(&t.outgoing.data),
+        3e-3,
+    );
+
+    // Power flow and the balance are quadratic; they are left out, saying so.
+    assert_eq!(combined.warnings.len(), 2, "{:?}", combined.warnings);
+    assert!(combined.warnings.iter().any(|w| w.contains("quadratic")));
+    assert!(
+        combined
+            .outputs
+            .iter()
+            .all(|result| result.terminal.is_none())
+    );
+}
+
+#[test]
+fn only_linear_runs_of_solved_terminals_combine() {
+    let (p1, p2) = (ExcitationId(0), ExcitationId(1));
+    let mut project = two_ports_around_a_slab(Polarization::X);
+    let setup = project
+        .create_setup(SetupInput {
+            name: "p1 only".into(),
+            setup: SolverSetup {
+                excitations: Some(vec![p1]),
+                ..SolverSetup::new("fdtd_1d")
+            },
+        })
+        .unwrap();
+    let spec = JobSpec::new(&project, setup, None).unwrap();
+    let issues = |spec: &JobSpec, drives: &[(ExcitationId, &str, &str)]| match spec
+        .combination_model(&combination(drives))
+    {
+        Ok(_) => Vec::new(),
+        Err(crate::jobs::SubmitError::NotRunnable { issues }) => issues
+            .into_iter()
+            .map(|issue| (issue.field.unwrap_or_default(), issue.message))
+            .collect(),
+        Err(error) => panic!("{error}"),
+    };
+    assert!(issues(&spec, &[(p1, "2", "0.1")]).is_empty());
+    let found = issues(&spec, &[(p1, "1", "-1"), (p2, "1", "0")]);
+    assert_eq!(found[0].0, "drives[0].delay", "{found:?}");
+    assert_eq!(found[1].0, "drives[1]", "{found:?}");
+    assert!(found[1].1.contains("did not solve"), "{found:?}");
+
+    // A diode makes the structure nonlinear.
+    element(&mut project, "diode", "50", diode("0", "1", &[]));
+    let setup = project
+        .create_setup(SetupInput {
+            name: "with diode".into(),
+            setup: SolverSetup::new("fdtd_1d"),
+        })
+        .unwrap();
+    let spec = JobSpec::new(&project, setup, None).unwrap();
+    let found = issues(&spec, &[(p1, "1", "0")]);
+    assert!(
+        found
+            .iter()
+            .any(|(_, message)| message.contains("is a diode")),
+        "{found:?}"
+    );
 }

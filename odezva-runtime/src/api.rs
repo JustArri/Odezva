@@ -24,10 +24,12 @@ use odezva_core::{
         model::ModelIssue,
         output::{OutputId, OutputInfo},
         project::ProjectId,
+        setup::Drive,
+        signal::SignalId,
         units::Units,
     },
     jobs::{
-        Job, JobId, JobSpec, SubmitError,
+        Combination, Job, JobId, JobSpec, SubmitError,
         results::{Array, ArrayRef, Results},
     },
 };
@@ -74,6 +76,7 @@ pub fn api_router() -> OpenApiRouter<RuntimeState> {
         .routes(routes!(job, delete_job))
         .routes(routes!(cancel_job))
         .routes(routes!(rerun_job))
+        .routes(routes!(combine_job))
         .routes(routes!(snapshot))
         .routes(routes!(material_map))
         .routes(routes!(results))
@@ -235,6 +238,7 @@ impl From<JobsError> for JobApiError {
             JobsError::NoSolver(_) => ErrorCode::NoSolver,
             JobsError::NotEnded(_) => ErrorCode::JobNotEnded,
             JobsError::Ended(_) => ErrorCode::JobEnded,
+            JobsError::NoResults(_) | JobsError::Combined(_) => ErrorCode::NotCombinable,
             JobsError::Submit(SubmitError::Snapshot(_)) | JobsError::Store(_) => {
                 ErrorCode::Internal
             }
@@ -440,6 +444,49 @@ async fn rerun_job(
     Path(JobPath { job_id }): Path<JobPath>,
 ) -> JobResult<(StatusCode, Json<Job>)> {
     let job = blocking(&state, move |jobs| jobs.rerun(job_id)).await?;
+    Ok((StatusCode::CREATED, Json(job)))
+}
+
+//--------------------------------------------------------------------------------------------------
+
+/// The drives of a combination, written as a joint setup's are.
+#[derive(Debug, Deserialize, ToSchema)]
+struct CombineBody {
+    /// At least one, each a terminal the job solved, once.
+    drives: Vec<Drive<String>>,
+    /// The signal spectra are divided by; by default the first drive's
+    /// excitation's signal.
+    #[serde(default)]
+    reference_signal: Option<SignalId>,
+}
+
+#[utoipa::path(
+    post,
+    path = "/{job_id}/combine",
+    params(JobPath),
+    request_body = CombineBody,
+    description = "Queues a job that combines this finished job's runs linearly, as if the \
+        drives had been solved together: each terminal's run scaled by its amplitude and \
+        delayed by its delay (in the project's time unit). Probes, frequency monitors and \
+        S-parameters (as F-parameters and active S-parameters) are combined; the results' \
+        `warnings` name what is left out. Needs a linear, time-invariant structure.",
+    responses(
+        (status = CREATED, body = Job, description = "The combination job"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Job not found"),
+        (status = CONFLICT, body = ErrorBody, description = "The job has no results or is a combination (`not_combinable`), or the drives have issues (`not_runnable`, with `issues`)"),
+    ),
+)]
+async fn combine_job(
+    State(state): State<RuntimeState>,
+    Path(JobPath { job_id }): Path<JobPath>,
+    Json(body): Json<CombineBody>,
+) -> JobResult<(StatusCode, Json<Job>)> {
+    let combination = Combination {
+        source: job_id,
+        drives: body.drives,
+        reference_signal: body.reference_signal,
+    };
+    let job = blocking(&state, move |jobs| jobs.combine(combination)).await?;
     Ok((StatusCode::CREATED, Json(job)))
 }
 

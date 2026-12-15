@@ -66,7 +66,41 @@ out.
 | `GET /api/jobs/{id}` | One job |
 | `POST /api/jobs/{id}/cancel` | A queued job ends at once; a running one at the solver's next check |
 | `POST /api/jobs/{id}/rerun` | A new job from the same spec |
+| `POST /api/jobs/{id}/combine` | A job combining a finished job's runs (below) |
 | `DELETE /api/jobs/{id}` | Deletes the job and its results (cancel a running one first) |
+
+## Combining runs
+
+A finished job that solved its terminals one at a time can be **combined**:
+its runs scaled, delayed and summed as if the terminals had been driven
+together. The combination is a job of its own, with the source job's
+snapshot and setup and a `combination`:
+
+```
+POST /api/jobs/{id}/combine  { drives: [Drive], reference_signal? }
+Drive { excitation, mode?, amplitude?, delay? }
+
+Job { …, combination: { source, drives, reference_signal? } }
+```
+
+The drives are written as a joint setup's are (see
+[Solving excitations together](design/simultaneous.md)): amplitude 1 and
+delay 0 by default, the delay in the project's time unit. The request is
+checked at once:
+
+- `not_combinable` (409): the job has not finished, or is a combination
+  itself.
+- `not_runnable` (409) with `issues`: a drive's amplitude or delay has an
+  issue, a drive is not a terminal the job solved, the job solved its
+  terminals together, or the structure is not linear and time-invariant
+  (a time-varying material or a diode).
+
+The job then runs in the queue like any other, takes no solver time, and
+can be rerun. Its results have `terminal: null`; outputs it cannot form are
+named in the results' `warnings`. A combination of a linear structure
+equals a joint run of the same drives up to each run's truncation: runs
+stopped at −40 dB energy decay differ from a joint run by a few percent
+where the signal's spectrum is weak, at −80 dB by less than 0.1 %.
 
 ## Outdated jobs
 
