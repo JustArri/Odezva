@@ -2,9 +2,11 @@
     import type { ExprInfo } from '$lib/generated/editor/models';
     import { errorMessage } from '$lib/api/fetch';
     import ExprInput from './ExprInput.svelte';
+    import UnitSymbol from './UnitSymbol.svelte';
 
     let {
         label,
+        symbol,
         info,
         unit = '',
         fallback,
@@ -13,6 +15,8 @@
         commit
     }: {
         label: string;
+        /** A symbol after the label, as its base and its subscript. */
+        symbol?: [string, string];
         /** The field, or nothing when the default applies. */
         info: ExprInfo | undefined;
         unit?: string;
@@ -40,7 +44,12 @@
 
 <div class="flex flex-col gap-1">
     <div class="flex items-baseline gap-2">
-        <span class="label">{label}</span>
+        <span class="label">
+            {label}
+            {#if symbol}
+                (<UnitSymbol base={symbol[0]} sub={symbol[1]} />)
+            {/if}
+        </span>
         <button
             type="button"
             class="text-accent ml-auto text-xs hover:underline"

@@ -747,7 +747,7 @@
                     role="button"
                     tabindex="-1"
                     aria-label="Domain"
-                    class="cursor-pointer"
+                    class="cursor-pointer outline-none"
                     x={x(extent.start)}
                     y={band.top}
                     width={x(extent.end) - x(extent.start)}
@@ -801,11 +801,7 @@
                             }
                         }}>
                         <title>
-                            {object.name} · {object.material?.name ?? '?'} · {formatNumber(
-                                object.start
-                            )} … {formatNumber(object.end)}
-                            {unit}
-                            &#10;{objectHint}
+                            {`${object.name} · ${object.material?.name ?? '?'} · ${formatNumber(object.start)} … ${formatNumber(object.end)} ${unit}\n${objectHint}`}
                         </title>
                         <rect
                             x={left}
@@ -883,14 +879,13 @@
                         role="button"
                         tabindex="-1"
                         aria-label="Discrete port {feed.name}"
-                        class="cursor-pointer"
+                        class="cursor-pointer outline-none"
                         onclick={() => {
                             if (!swallowClick) select(store.id, 'excitations', feed.id);
                         }}
                         onkeydown={() => {}}>
                         <title>
-                            {feed.name} · discrete port at z = {formatNumber(feed.z)}
-                            {unit}
+                            {`${feed.name} · discrete port at z = ${formatNumber(feed.z)} ${unit}`}
                         </title>
                         <line
                             x1={px}
@@ -927,14 +922,13 @@
                         role="button"
                         tabindex="-1"
                         aria-label="Element {sheet.name}"
-                        class="cursor-pointer"
+                        class="cursor-pointer outline-none"
                         onclick={() => {
                             if (!swallowClick) select(store.id, 'elements', sheet.id);
                         }}
                         onkeydown={() => {}}>
                         <title>
-                            {sheet.name} · lumped element at z = {formatNumber(sheet.z)}
-                            {unit}
+                            {`${sheet.name} · lumped element at z = ${formatNumber(sheet.z)} ${unit}`}
                         </title>
                         <line
                             x1={px}
@@ -968,21 +962,21 @@
                         tabindex="-1"
                         aria-label="Probe {probe.name}"
                         class={probeDrag?.active
-                            ? ''
+                            ? 'outline-none'
                             : isLiteral(probe.expression)
-                              ? 'cursor-ew-resize'
-                              : 'cursor-not-allowed'}
+                              ? 'cursor-ew-resize outline-none'
+                              : 'cursor-not-allowed outline-none'}
                         onpointerdown={(event) => pressProbe(event, probe.id)}
                         onclick={() => {
                             if (!swallowClick) select(store.id, 'outputs', probe.id);
                         }}
                         onkeydown={() => {}}>
                         <title>
-                            {probe.name} · {probe.field} at z = {formatNumber(probe.z)}
-                            {unit}
-                            &#10;{isLiteral(probe.expression)
-                                ? 'Drag to move (Ctrl: snap)'
-                                : `Position is ${probe.expression}; change it in the Outputs editor`}
+                            {`${probe.name} · ${probe.field} at z = ${formatNumber(probe.z)} ${unit}\n${
+                                isLiteral(probe.expression)
+                                    ? 'Drag to move (Ctrl: snap)'
+                                    : `Position is ${probe.expression}; change it in the Outputs editor`
+                            }`}
                         </title>
                         {#if probeDrag?.active && probeDrag.id === probe.id && !probeDrag.locked}
                             <text
@@ -1025,12 +1019,12 @@
                         role="button"
                         tabindex="-1"
                         aria-label="{source.port ? 'Port' : 'Plane wave'} {source.name}"
-                        class="cursor-pointer"
+                        class="cursor-pointer outline-none"
                         onclick={() => {
                             if (!swallowClick) select(store.id, 'excitations', source.id);
                         }}
                         onkeydown={() => {}}>
-                        <title>{source.port ? 'Port' : 'Plane wave'} {source.name}</title>
+                        <title>{`${source.port ? 'Port' : 'Plane wave'} ${source.name}`}</title>
                         <path
                             d="M {sx} {sy - 6} L {sx + source.inward * 10} {sy} L {sx} {sy + 6} Z"
                             class={[

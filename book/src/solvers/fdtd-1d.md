@@ -92,7 +92,8 @@ asks for padding of another material.
   by the trapezoidal rule. That gives one equation in the junction voltage
   that always has one root; a Newton iteration bracketed by bisection
   finds it to 10⁻¹³ relative. The energy books close to the order of the
-  scheme.
+  scheme. A biased diode runs around its operating point, found before
+  the run from the bias.
 - An element may not sit on a node of a time-varying, space-varying or
   dispersive material, on a perfect conductor, on the domain's faces, or
   on another element's node: the run fails and says which element.
@@ -101,7 +102,8 @@ asks for padding of another material.
   their closed forms within 1 %. A diode sheet at rest matches its
   small-signal circuit within 1 %, and one driven into breakdown and
   forward bias matches its circuit equation, integrated apart, within 2 %
-  of the peak field.
+  of the peak field. Biased diodes match their small-signal circuit at the
+  operating point within 0.005 in S.
 
 ### Sampling before the run
 

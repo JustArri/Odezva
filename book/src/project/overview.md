@@ -5,7 +5,7 @@
 ```
 Project
 ├── name
-├── units                         length, frequency, time, inductance and capacitance units
+├── units                         the units expressions are written in
 ├── frequencies_of_interest       the band of interest
 ├── parameters                    named expressions
 ├── materials                     the material library

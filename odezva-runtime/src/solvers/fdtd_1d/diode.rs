@@ -6,6 +6,8 @@
 //! smoothly, −IBV (e^(−(V+BV)/nVt) − e^(−BV/nVt)), so it is 0 at V = 0.
 //! The transit time stores the charge of the forward current only.
 
+use crate::data::element::DiodeBias;
+
 /// kT/q at 27 °C, V.
 const THERMAL_VOLTAGE: f64 = 1.380_649e-23 * 300.15 / 1.602_176_634e-19;
 
@@ -186,6 +188,84 @@ impl Diode {
     }
 }
 
+impl Diode {
+    /// The junction voltage at which `bias` holds, V: the current through
+    /// the diode, or the voltage across it with its series resistance.
+    /// Both grow with the junction voltage, so a bracket widened from 0
+    /// and bisection find it, if any junction voltage gives it.
+    pub fn operating_point(&self, bias: DiodeBias<f64>) -> Result<f64, String> {
+        let target = match bias {
+            DiodeBias::Current(value) | DiodeBias::Voltage(value) => value,
+        };
+        let at = |v: f64| match bias {
+            DiodeBias::Current(_) => self.current(v).0,
+            DiodeBias::Voltage(_) => v + self.series_resistance * self.current(v).0,
+        };
+        let (mut lo, mut hi) = (-1.0, 1.0);
+        let mut widened = 0;
+        while at(lo) > target || at(hi) < target {
+            if at(lo) > target {
+                lo *= 2.0;
+            }
+            if at(hi) < target {
+                hi *= 2.0;
+            }
+            widened += 1;
+            if widened > 60 {
+                return Err(match bias {
+                    DiodeBias::Current(current) => format!(
+                        "no junction voltage carries a bias current of {current} A; without \
+                         breakdown a diode carries no less than −IS"
+                    ),
+                    DiodeBias::Voltage(voltage) => {
+                        format!("no junction voltage gives a bias voltage of {voltage} V")
+                    }
+                });
+            }
+        }
+        for _ in 0..200 {
+            let mid = (lo + hi) / 2.0;
+            if at(mid) < target {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        Ok((lo + hi) / 2.0)
+    }
+}
+
+/// A diode around an operating point: its current, charge and energy as
+/// changes from their values at junction voltage `at`, for runs in
+/// deviations from a bias point.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Biased<'a> {
+    pub diode: &'a Diode,
+    pub at: f64,
+}
+
+impl Biased<'_> {
+    pub fn series_resistance(&self) -> f64 {
+        self.diode.series_resistance
+    }
+
+    pub fn current(&self, v: f64) -> (f64, f64) {
+        let (current, conductance) = self.diode.current(self.at + v);
+        (current - self.diode.current(self.at).0, conductance)
+    }
+
+    pub fn charge(&self, v: f64) -> (f64, f64) {
+        let (charge, capacitance) = self.diode.charge(self.at + v);
+        (charge - self.diode.charge(self.at).0, capacitance)
+    }
+
+    /// ∫₀ᵛ v′ dq(at + v′) = U(at + v) − U(at) − at·(q(at + v) − q(at)).
+    pub fn energy(&self, v: f64) -> f64 {
+        let (at, diode) = (self.at, self.diode);
+        diode.energy(at + v) - diode.energy(at) - at * self.charge(v).0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -236,6 +316,50 @@ mod tests {
                 v * c
             );
         }
+    }
+
+    #[test]
+    fn a_biased_diode_counts_from_its_operating_point() {
+        let diode = varactor();
+        for at in [-2.0, 0.0, 0.4] {
+            let biased = Biased { diode: &diode, at };
+            assert_eq!(biased.current(0.0).0, 0.0);
+            assert_eq!(biased.charge(0.0).0, 0.0);
+            assert_eq!(biased.energy(0.0), 0.0);
+            for v in [-0.3, -0.01, 0.02, 0.2] {
+                let h = 1e-6;
+                let (_, c) = biased.charge(v);
+                let slope = (biased.energy(v + h) - biased.energy(v - h)) / (2.0 * h);
+                assert!(
+                    (slope - v * c).abs() <= 1e-5 * (v * c).abs() + 1e-18,
+                    "{at} {v}"
+                );
+                assert!(biased.energy(v) > 0.0, "{at} {v}");
+            }
+        }
+    }
+
+    #[test]
+    fn operating_points_hold_their_bias() {
+        let diode = Diode {
+            series_resistance: 10.0,
+            ..varactor()
+        };
+        for current in [1e-6, 2e-5, 1e-2, -1e-9, -5e-5] {
+            let v = diode.operating_point(DiodeBias::Current(current)).unwrap();
+            assert!(
+                (diode.current(v).0 - current).abs() < 1e-12 * (1.0 + current.abs()),
+                "{current}"
+            );
+        }
+        for voltage in [-20.0, -3.0, 0.0, 0.5, 1.5] {
+            let v = diode.operating_point(DiodeBias::Voltage(voltage)).unwrap();
+            let across = v + diode.series_resistance * diode.current(v).0;
+            assert!((across - voltage).abs() < 1e-9, "{voltage}: {across}");
+        }
+        // Without breakdown, no junction voltage draws more than IS backwards.
+        let plain = Diode::default();
+        assert!(plain.operating_point(DiodeBias::Current(-1e-9)).is_err());
     }
 
     #[test]

@@ -105,6 +105,19 @@ pub struct Units {
     pub inductance: InductanceUnit,
     #[serde(default = "default_capacitance")]
     pub capacitance: CapacitanceUnit,
+    /// Of resistances and impedances.
+    #[serde(default = "default_resistance")]
+    pub resistance: ResistanceUnit,
+    #[serde(default = "default_voltage")]
+    pub voltage: VoltageUnit,
+    #[serde(default = "default_current")]
+    pub current: CurrentUnit,
+    #[serde(default = "default_conductivity")]
+    pub conductivity: ConductivityUnit,
+    #[serde(default = "default_magnetic_conductivity")]
+    pub magnetic_conductivity: MagneticConductivityUnit,
+    #[serde(default = "default_electric_field")]
+    pub electric_field: ElectricFieldUnit,
 }
 
 fn default_inductance() -> InductanceUnit {
@@ -115,6 +128,30 @@ fn default_capacitance() -> CapacitanceUnit {
     CapacitanceUnit::Picofarad
 }
 
+fn default_resistance() -> ResistanceUnit {
+    ResistanceUnit::Ohm
+}
+
+fn default_voltage() -> VoltageUnit {
+    VoltageUnit::Volt
+}
+
+fn default_current() -> CurrentUnit {
+    CurrentUnit::Ampere
+}
+
+fn default_conductivity() -> ConductivityUnit {
+    ConductivityUnit::SiemensPerMeter
+}
+
+fn default_magnetic_conductivity() -> MagneticConductivityUnit {
+    MagneticConductivityUnit::OhmPerMeter
+}
+
+fn default_electric_field() -> ElectricFieldUnit {
+    ElectricFieldUnit::VoltPerMeter
+}
+
 impl Default for Units {
     fn default() -> Self {
         Self {
@@ -123,18 +160,31 @@ impl Default for Units {
             time: TimeUnit::Nanosecond,
             inductance: default_inductance(),
             capacitance: default_capacitance(),
+            resistance: default_resistance(),
+            voltage: default_voltage(),
+            current: default_current(),
+            conductivity: default_conductivity(),
+            magnetic_conductivity: default_magnetic_conductivity(),
+            electric_field: default_electric_field(),
         }
     }
 }
 
 impl Units {
-    /// SI units: meter, hertz, second, henry, farad.
+    /// SI units: meter, hertz, second, henry, farad, ohm, volt, ampere,
+    /// S/m, Ω/m and V/m.
     pub const SI: Self = Self {
         length: LengthUnit::Meter,
         frequency: FrequencyUnit::Hertz,
         time: TimeUnit::Second,
         inductance: InductanceUnit::Henry,
         capacitance: CapacitanceUnit::Farad,
+        resistance: ResistanceUnit::Ohm,
+        voltage: VoltageUnit::Volt,
+        current: CurrentUnit::Ampere,
+        conductivity: ConductivityUnit::SiemensPerMeter,
+        magnetic_conductivity: MagneticConductivityUnit::OhmPerMeter,
+        electric_field: ElectricFieldUnit::VoltPerMeter,
     };
 
     /// The factor that converts a value of `quantity` in these units to SI.
@@ -145,13 +195,13 @@ impl Units {
             Quantity::Time => self.time.si_factor(),
             Quantity::Inductance => self.inductance.si_factor(),
             Quantity::Capacitance => self.capacitance.si_factor(),
-            Quantity::Dimensionless
-            | Quantity::Conductivity
-            | Quantity::MagneticConductivity
-            | Quantity::ElectricField
-            | Quantity::Impedance
-            | Quantity::Voltage
-            | Quantity::Current => 1.0,
+            Quantity::Impedance => self.resistance.si_factor(),
+            Quantity::Voltage => self.voltage.si_factor(),
+            Quantity::Current => self.current.si_factor(),
+            Quantity::Conductivity => self.conductivity.si_factor(),
+            Quantity::MagneticConductivity => self.magnetic_conductivity.si_factor(),
+            Quantity::ElectricField => self.electric_field.si_factor(),
+            Quantity::Dimensionless => 1.0,
             Quantity::Angle => std::f64::consts::PI / 180.0,
         }
     }
@@ -244,6 +294,74 @@ unit_enum!(
     }
 );
 
+unit_enum!(
+    /// Resistance and impedance unit, serialized by its ASCII name (`Ohm`
+    /// for Ω).
+    ResistanceUnit {
+        Megaohm = ("MOhm", "MΩ", 1e6),
+        Kiloohm = ("kOhm", "kΩ", 1e3),
+        Ohm = ("Ohm", "Ω", 1.0),
+        Milliohm = ("mOhm", "mΩ", 1e-3),
+    }
+);
+
+unit_enum!(
+    /// Voltage unit. Serialized by its ASCII symbol (`uV` for µV).
+    VoltageUnit {
+        Kilovolt = ("kV", "kV", 1e3),
+        Volt = ("V", "V", 1.0),
+        Millivolt = ("mV", "mV", 1e-3),
+        Microvolt = ("uV", "µV", 1e-6),
+    }
+);
+
+unit_enum!(
+    /// Current unit. Serialized by its ASCII symbol (`uA` for µA).
+    CurrentUnit {
+        Ampere = ("A", "A", 1.0),
+        Milliampere = ("mA", "mA", 1e-3),
+        Microampere = ("uA", "µA", 1e-6),
+        Nanoampere = ("nA", "nA", 1e-9),
+        Picoampere = ("pA", "pA", 1e-12),
+        Femtoampere = ("fA", "fA", 1e-15),
+    }
+);
+
+unit_enum!(
+    /// Electric conductivity unit. Serialized by its ASCII symbol (`uS/m`
+    /// for µS/m).
+    ConductivityUnit {
+        MegasiemensPerMeter = ("MS/m", "MS/m", 1e6),
+        KilosiemensPerMeter = ("kS/m", "kS/m", 1e3),
+        SiemensPerMeter = ("S/m", "S/m", 1.0),
+        MillisiemensPerMeter = ("mS/m", "mS/m", 1e-3),
+        MicrosiemensPerMeter = ("uS/m", "µS/m", 1e-6),
+    }
+);
+
+unit_enum!(
+    /// Magnetic conductivity unit, serialized by its ASCII name (`Ohm/m`
+    /// for Ω/m).
+    MagneticConductivityUnit {
+        MegaohmPerMeter = ("MOhm/m", "MΩ/m", 1e6),
+        KiloohmPerMeter = ("kOhm/m", "kΩ/m", 1e3),
+        OhmPerMeter = ("Ohm/m", "Ω/m", 1.0),
+        MilliohmPerMeter = ("mOhm/m", "mΩ/m", 1e-3),
+    }
+);
+
+unit_enum!(
+    /// Electric field unit. Serialized by its ASCII symbol (`uV/m` for
+    /// µV/m).
+    ElectricFieldUnit {
+        MegavoltPerMeter = ("MV/m", "MV/m", 1e6),
+        KilovoltPerMeter = ("kV/m", "kV/m", 1e3),
+        VoltPerMeter = ("V/m", "V/m", 1.0),
+        MillivoltPerMeter = ("mV/m", "mV/m", 1e-3),
+        MicrovoltPerMeter = ("uV/m", "µV/m", 1e-6),
+    }
+);
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -269,7 +387,13 @@ mod tests {
                 "frequency": "GHz",
                 "time": "ns",
                 "inductance": "nH",
-                "capacitance": "pF"
+                "capacitance": "pF",
+                "resistance": "Ohm",
+                "voltage": "V",
+                "current": "A",
+                "conductivity": "S/m",
+                "magnetic_conductivity": "Ohm/m",
+                "electric_field": "V/m"
             })
         );
         let units: Units = serde_json::from_value(
@@ -281,5 +405,22 @@ mod tests {
         assert_eq!(units.inductance, InductanceUnit::Nanohenry);
         assert_eq!(units.capacitance, CapacitanceUnit::Picofarad);
         assert_eq!(units.si_factor(Quantity::Capacitance), 1e-12);
+        assert_eq!(units.resistance, ResistanceUnit::Ohm);
+        assert_eq!(units.voltage, VoltageUnit::Volt);
+        assert_eq!(units.current, CurrentUnit::Ampere);
+
+        let units: Units = serde_json::from_value(serde_json::json!({
+            "length": "mm", "frequency": "GHz", "time": "ns",
+            "resistance": "kOhm", "voltage": "mV", "current": "uA",
+            "conductivity": "MS/m", "magnetic_conductivity": "kOhm/m", "electric_field": "kV/m"
+        }))
+        .unwrap();
+        assert_eq!(units.si_factor(Quantity::Impedance), 1e3);
+        assert_eq!(units.si_factor(Quantity::Voltage), 1e-3);
+        assert_eq!(units.si_factor(Quantity::Current), 1e-6);
+        assert_eq!(units.si_factor(Quantity::Conductivity), 1e6);
+        assert_eq!(units.si_factor(Quantity::MagneticConductivity), 1e3);
+        assert_eq!(units.si_factor(Quantity::ElectricField), 1e3);
+        assert_eq!(ResistanceUnit::Kiloohm.symbol(), "kΩ");
     }
 }

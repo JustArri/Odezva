@@ -23,8 +23,8 @@ are the base for the same features in 2D and 3D.
    1D, a gap source in 3D, with an internal impedance (50 Ω by default)
    that S-parameters are referred to. In 1D it sits inside the domain and
    launches waves both ways. Design: [Discrete ports](discrete-ports.md).
-   Done in 1D (2026-12-15), with face ports renamed waveguide ports. Left:
-   a DC offset in signals to bias nonlinear elements.
+   Done in 1D (2026-12-15), with face ports renamed waveguide ports.
+   Diodes take their bias themselves (see 3).
 3. **Diode element.** A fixed device model, as in MWS and SPICE, not
    values that depend on the element's voltage: a `diode` circuit beside
    `rlc` with the SPICE level-1 parameters (IS, N, RS, CJO, VJ, M, FC, TT,
@@ -38,8 +38,10 @@ are the base for the same features in 2D and 3D.
    carries J·pitch. Needs discrete ports for bias, and absolute port
    spectra and harmonics as results, since S-parameters do not hold for
    nonlinear runs. The same model is a device of the circuit solver below.
-   Design: [Diodes](diodes.md). Done in 1D (2026-12-15); left: a DC offset
-   in signals for bias, absolute port spectra.
+   Design: [Diodes](diodes.md). Done in 1D (2026-12-15), with a bias on
+   the diode (a current or a voltage) that runs solve around (2026-12-15).
+   Left: absolute port spectra; temperature, a shunt conductance and a
+   capacitance across the diode for CST's diode.
 4. **Efficiencies.** Radiation efficiency (radiated / accepted) and total
    efficiency (radiated / incident) per frequency, from the energy balance.
    They mean something once a discrete port radiates through open faces.
@@ -112,7 +114,11 @@ Left from the [conversion results](conversion.md):
 
 ## 6. Solvers and jobs
 
-- **Solving excitations together** (superposition), as a setup option.
+- **Solving excitations together** (superposition), as a setup option,
+  each with its own amplitude, phase and signal.
+- **Voltage and current source ports**: discrete ports as ideal sources,
+  without S-parameters, as CST has beside its S-parameter ports. With
+  excitations solved together they model a bias network in the field.
 - **Sparser Fourier transforms**: sampling every few steps, as an option.
 - **Meshers** described like solvers, with settings, capabilities and a
   mesh a client can ask a job for.

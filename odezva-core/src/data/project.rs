@@ -2775,7 +2775,7 @@ mod tests {
 
     #[test]
     fn diodes_are_checked_and_reach_the_model_in_si() {
-        use crate::data::element::Diode;
+        use crate::data::element::{Diode, DiodeBias};
         let mut project = project();
         add(&mut project, "0", "10");
         let diode: Diode<String> = serde_json::from_value(serde_json::json!({
@@ -2856,14 +2856,43 @@ mod tests {
             transit_time: None,
             breakdown_voltage: None,
             breakdown_current: None,
+            bias: Some(DiodeBias::Current("2e-5".to_owned())),
         })))
         .unwrap();
         assert_eq!(
             written,
             serde_json::json!({
-                "type": "diode", "angle": "0", "pitch": "1", "emission_coefficient": "1.1"
+                "type": "diode", "angle": "0", "pitch": "1", "emission_coefficient": "1.1",
+                "bias": { "current": "2e-5" }
             })
         );
+
+        // A bias is constant, and the model holds it in SI.
+        assert_eq!(
+            refused(serde_json::json!({ "angle": "0", "pitch": "1", "bias": { "voltage": "$t" } })),
+            "circuit.bias.voltage may not use $t"
+        );
+        let diode: Diode<String> = serde_json::from_value(serde_json::json!({
+            "angle": "0", "pitch": "1", "bias": { "voltage": "-3" }
+        }))
+        .unwrap();
+        project
+            .update_element(
+                detector,
+                ElementPatch {
+                    circuit: Some(Circuit::Diode(Box::new(diode))),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let model = project.update_model();
+        let Circuit::Diode(diode) = &model.elements[0].circuit else {
+            panic!("a diode")
+        };
+        assert!(matches!(
+            &diode.bias,
+            Some(DiodeBias::Voltage(value)) if value.constant() == Some(-3.0)
+        ));
     }
 
     #[test]
