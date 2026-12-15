@@ -26,7 +26,7 @@ pub fn router() -> OpenApiRouter<AppState> {
 struct ModelState {
     /// Whether edits are not yet reflected in `model`.
     dirty: bool,
-    /// The last built model; `None` until the first update.
+    /// The last built model; projects open with one.
     model: Option<Model>,
 }
 
@@ -96,7 +96,7 @@ async fn update_model(
         (status = OK, body = MaterialMap, description = "The sampled map"),
         (status = BAD_REQUEST, body = ErrorBody, description = "The span is empty or not finite, or the frames out of range"),
         (status = NOT_FOUND, body = ErrorBody, description = "Project is not open"),
-        (status = CONFLICT, body = ErrorBody, description = "The model was never built or its domain has no extent"),
+        (status = CONFLICT, body = ErrorBody, description = "The model's domain has no extent"),
         (status = UNPROCESSABLE_ENTITY, body = ErrorBody, description = "The project is not 1D"),
     ),
 )]

@@ -4,6 +4,9 @@
 returns the **model**: everything in SI units, plus the issues that would
 stop a run. `GET /api/projects/{id}/model` returns the last one.
 
+A project opens, or is created, with its model built. Edits after that
+only mark it out of date (`dirty`) until the next update.
+
 The model contains:
 
 - the frequencies of interest in Hz,
