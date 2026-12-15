@@ -4,7 +4,7 @@
 //! Result types are generic over the array type `A`: [`Array`] holds the
 //! data, [`ArrayRef`] names a stored dataset (see the job service's store).
 
-use crate::data::{excitation::ExcitationId, output::OutputId};
+use crate::data::{excitation::Terminal, output::OutputId};
 use serde::{Deserialize, Serialize};
 
 /// A complex number; arrays of them are stored as `complex128`.
@@ -256,14 +256,14 @@ pub struct FieldSeries<A> {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SMatrix<A> {
-    /// The ports, in matrix order.
-    pub ports: Vec<ExcitationId>,
-    /// Ω, one per port.
+    /// The port modes, in matrix order.
+    pub terminals: Vec<Terminal>,
+    /// Ω, one per terminal: its port's.
     pub reference_impedances: Vec<f64>,
     /// `[frequencies]`, Hz.
     pub frequencies: A,
-    /// `[frequencies, ports, ports]`, complex: `values[f][i][j]` is S_ij,
-    /// port `j` excited.
+    /// `[frequencies, terminals, terminals]`, complex: `values[f][i][j]` is
+    /// S_ij, terminal `j` excited.
     pub values: A,
 }
 
@@ -351,7 +351,7 @@ impl<A> OutputData<A> {
                 z: f("z", data.z)?,
             }),
             OutputData::SMatrix(data) => OutputData::SMatrix(SMatrix {
-                ports: data.ports,
+                terminals: data.terminals,
                 reference_impedances: data.reference_impedances,
                 frequencies: f("frequencies", data.frequencies)?,
                 values: f("values", data.values)?,
@@ -360,24 +360,25 @@ impl<A> OutputData<A> {
     }
 }
 
-/// One output's data. Probes and monitors have one result per excitation;
-/// S-parameters have one for the whole run.
+/// One output's data. Probes and monitors have one result per terminal
+/// (each port mode, each plane wave); S-parameters have one for the whole
+/// run.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OutputResult<A> {
     pub output: OutputId,
     pub name: String,
-    /// The excitation solved alone, or `None` for results of the whole run.
-    pub excitation: Option<ExcitationId>,
+    /// The terminal solved alone, or `None` for results of the whole run.
+    pub terminal: Option<Terminal>,
     pub data: OutputData<A>,
 }
 
 impl<A> OutputResult<A> {
     /// The dataset name of one of this result's arrays, unique within the
-    /// output: `values`, or `e0.values` for excitation 0.
+    /// output: `values`, or `e0m1.values` for mode 1 of excitation 0.
     pub fn dataset(&self, array: &str) -> String {
-        match self.excitation {
-            Some(excitation) => format!("e{excitation}.{array}"),
+        match self.terminal {
+            Some(terminal) => format!("{terminal}.{array}"),
             None => array.to_owned(),
         }
     }

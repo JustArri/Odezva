@@ -179,7 +179,7 @@ impl JobStore {
             outputs.push(crate::jobs::results::OutputResult {
                 output: result.output,
                 name: result.name,
-                excitation: result.excitation,
+                terminal: result.terminal,
                 data,
             });
         }

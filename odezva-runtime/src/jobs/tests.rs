@@ -150,7 +150,12 @@ fn the_test_solver_produces_results_per_excitation() {
     let summary: Vec<_> = results
         .outputs
         .iter()
-        .map(|result| (result.name.as_str(), result.excitation.map(|id| id.0)))
+        .map(|result| {
+            (
+                result.name.as_str(),
+                result.terminal.map(|terminal| terminal.excitation.0),
+            )
+        })
         .collect();
     assert_eq!(
         summary,
@@ -287,7 +292,7 @@ fn the_store_keeps_jobs_and_results() {
     };
     assert_eq!(
         (signal.values.dataset.as_str(), signal.values.dtype),
-        ("e1.values", Dtype::Real)
+        ("e1m0.values", Dtype::Real)
     );
     let s = &index.outputs[4];
     let read = store.dataset(job.id, s.output, "values").unwrap();

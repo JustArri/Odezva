@@ -23,7 +23,8 @@ const siUnits: Record<Quantity, string> = {
     conductivity: 'S/m',
     magnetic_conductivity: 'Ω/m',
     electric_field: 'V/m',
-    impedance: 'Ω'
+    impedance: 'Ω',
+    angle: 'rad'
 };
 
 /** How a quantity is written in the project: its unit symbol and how many SI units one is. */
@@ -38,6 +39,8 @@ export function projectUnit(quantity: Quantity, units: Units): { symbol: string;
             };
         case 'time':
             return { symbol: timeUnits[units.time], scale: timeScale[units.time] };
+        case 'angle':
+            return { symbol: '°', scale: Math.PI / 180 };
         default:
             return { symbol: siUnits[quantity], scale: 1 };
     }

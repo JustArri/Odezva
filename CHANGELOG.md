@@ -6,6 +6,8 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 ### Added
+ - Plane-wave angles
+ - Port modes
  - Dimension-ready geometry
  - Disabled objects
  - User guide
@@ -37,6 +39,8 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
  - Project model
 
 ### Changed
+ - Dev script runs the test solvers
+ - Results are per terminal
  - Design docs moved into the book
  - Shapes are boxes and positions are points
  - Setups name their solver

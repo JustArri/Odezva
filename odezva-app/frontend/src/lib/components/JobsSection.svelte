@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { terminalLabel } from '$lib/excitations';
     import Icon from '@iconify/svelte';
     import square from '@iconify-icons/lucide/square';
     import rotate from '@iconify-icons/lucide/rotate-ccw';
@@ -108,11 +109,6 @@
             current = false;
         };
     });
-
-    const excitationName = (id: number | null | undefined) =>
-        id == null
-            ? null
-            : (store.details?.excitations.find((e) => e.id === id)?.name ?? `excitation ${id}`);
 
     const dataNames = {
         time_signal: 'time signal and spectrum',
@@ -249,8 +245,8 @@
             </div>
             {#if state.type === 'running'}
                 <p>
-                    {phaseLabels[state.progress.phase]}{state.progress.excitation != null
-                        ? ` · ${excitationName(state.progress.excitation)}`
+                    {phaseLabels[state.progress.phase]}{state.progress.terminal != null
+                        ? ` · ${terminalLabel(store.details, state.progress.terminal)}`
                         : ''}{state.progress.fraction != null
                         ? ` · ${Math.round(state.progress.fraction * 100)} %`
                         : ''}
@@ -310,8 +306,8 @@
                         {#each results.outputs as result, index (index)}
                             <li>
                                 <span class="font-medium">{result.name}</span>
-                                {#if result.excitation != null}<span class="text-muted">
-                                        · {excitationName(result.excitation)}
+                                {#if result.terminal != null}<span class="text-muted">
+                                        · {terminalLabel(store.details, result.terminal)}
                                     </span>{/if}
                                 <span class="text-faint">· {dataNames[result.data.type]}</span>
                             </li>

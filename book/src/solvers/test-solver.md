@@ -2,7 +2,7 @@
 
 A solver without physics, for testing everything around solvers: the GUI,
 scripts, job handling and result storage. Start the job service with
-`--test-solver` (or `scripts/dev.sh --test-solver`) and it hosts two next
+`--test-solver` (`scripts/dev.sh` does by default) and it hosts two next
 to the real solvers: `test_time_domain` (probes give time signals) and
 `test_frequency_domain` (spectra, no time-varying materials, expression
 signals or time snapshots). A setup picks one by id.
@@ -16,6 +16,6 @@ It writes results of the right shapes and units:
 - zero fields in monitors,
 - zero S-parameters.
 
-It reports progress like a real solver (10 steps per excitation), and
+It reports progress like a real solver (10 steps per terminal), and
 `--test-solver-step-ms <ms>` slows each step down, to try cancelling or
 watch progress.

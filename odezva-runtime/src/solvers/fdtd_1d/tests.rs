@@ -4,7 +4,7 @@ use super::Fdtd1d;
 use crate::{
     data::{
         domain::{Boundary, DomainPatch, Face, Faces},
-        excitation::{Direction, ExcitationInput, ExcitationKind, Polarization},
+        excitation::{ExcitationInput, ExcitationKind},
         geometry::Point,
         material::{MaterialId, MaterialInput, MaterialKind, NormalMaterial},
         object::{ObjectInput, Shape},
@@ -54,16 +54,52 @@ fn boundaries(project: &mut Project, z_min: Boundary, z_max: Boundary) {
         .unwrap();
 }
 
+/// The direction of a test plane wave.
+#[derive(Debug, Clone, Copy)]
+enum Direction {
+    PlusZ,
+    MinusZ,
+}
+
+/// The direction of a test wave's or port's E.
+#[derive(Debug, Clone, Copy)]
+enum Polarization {
+    X,
+    Y,
+}
+
+impl Polarization {
+    /// The polarization angle of a port mode.
+    fn mode_angle(self) -> &'static str {
+        match self {
+            Polarization::X => "0",
+            Polarization::Y => "90",
+        }
+    }
+}
+
+/// A plane wave of `amplitude` along ±z with E along +x or +y. Backwards,
+/// θ̂ is −x and φ̂ is +y, so +x takes ψ = 180°.
+fn wave_kind(
+    direction: Direction,
+    polarization: Polarization,
+    amplitude: &str,
+) -> ExcitationKind<String> {
+    let (forward, psi) = match (direction, polarization) {
+        (Direction::PlusZ, Polarization::X) => (true, "0"),
+        (Direction::PlusZ, Polarization::Y) => (true, "90"),
+        (Direction::MinusZ, Polarization::X) => (false, "180"),
+        (Direction::MinusZ, Polarization::Y) => (false, "90"),
+    };
+    ExcitationKind::plane_wave_z(forward, psi, amplitude)
+}
+
 fn plane_wave(project: &mut Project, direction: Direction, polarization: Polarization) {
     project
         .create_excitation(ExcitationInput {
             name: "wave".into(),
             signal: None,
-            kind: ExcitationKind::PlaneWave {
-                direction,
-                polarization,
-                amplitude: "1".into(),
-            },
+            kind: wave_kind(direction, polarization, "1"),
         })
         .unwrap();
 }
@@ -489,11 +525,7 @@ fn expression_signals_are_evaluated_in_project_time_units() {
         .create_excitation(ExcitationInput {
             name: "wave".into(),
             signal: Some(burst),
-            kind: ExcitationKind::PlaneWave {
-                direction: Direction::PlusZ,
-                polarization: Polarization::X,
-                amplitude: "2".into(),
-            },
+            kind: wave_kind(Direction::PlusZ, Polarization::X, "2"),
         })
         .unwrap();
     probe(&mut project, ProbeField::E, Component::X, "30");
@@ -868,10 +900,16 @@ fn polarized_port(
         .create_excitation(ExcitationInput {
             name: name.into(),
             signal: None,
-            kind: ExcitationKind::Port {
-                face,
-                polarization,
-                reference_impedance: reference_impedance.map(|value| value.to_string()),
+            kind: {
+                let mut kind = ExcitationKind::port_with_angles(face, &[polarization.mode_angle()]);
+                if let ExcitationKind::Port {
+                    reference_impedance: reference,
+                    ..
+                } = &mut kind
+                {
+                    *reference = reference_impedance.map(|value| value.to_string());
+                }
+                kind
             },
         })
         .unwrap();
@@ -1032,6 +1070,110 @@ fn dual_polarized_ports_couple_only_within_a_polarization() {
         }
         assert!(s(f, 2, 0).abs() > 0.5, "the slab lets most through");
     }
+}
+
+#[test]
+fn a_dual_mode_port_matches_two_single_mode_ports() {
+    let build = |dual: bool| {
+        let mut project = project("100");
+        let slab = material(&mut project, "slab", normal("4"));
+        layers(
+            &mut project,
+            &[("slab", slab, "40", "50"), ("behind", VACUUM, "50", "100")],
+        );
+        for (name, face) in [("p1", Face::ZMin), ("p2", Face::ZMax)] {
+            if dual {
+                project
+                    .create_excitation(ExcitationInput {
+                        name: name.into(),
+                        signal: None,
+                        kind: ExcitationKind::port_with_angles(face, &["0", "90"]),
+                    })
+                    .unwrap();
+            } else {
+                polarized_port(
+                    &mut project,
+                    &format!("{name} x"),
+                    face,
+                    Polarization::X,
+                    None,
+                );
+                polarized_port(
+                    &mut project,
+                    &format!("{name} y"),
+                    face,
+                    Polarization::Y,
+                    None,
+                );
+            }
+        }
+        s_parameters(&mut project);
+        let results = run(&mut project);
+        let matrix = results
+            .outputs
+            .into_iter()
+            .find_map(|output| match output.data {
+                OutputData::SMatrix(matrix) => Some(matrix),
+                _ => None,
+            })
+            .expect("an S-matrix");
+        (complex(&matrix.values.data).to_vec(), matrix.terminals)
+    };
+    let (dual, terminals) = build(true);
+    let (single, _) = build(false);
+    let summary: Vec<_> = terminals
+        .iter()
+        .map(|terminal| (terminal.excitation.0, terminal.mode))
+        .collect();
+    assert_eq!(summary, [(0, 0), (0, 1), (1, 0), (1, 1)]);
+    assert_eq!(dual.len(), single.len());
+    let worst = dual
+        .iter()
+        .zip(&single)
+        .map(|(a, b)| (*a - *b).abs())
+        .fold(0.0, f64::max);
+    assert!(worst < 1e-12, "the matrices differ by {worst}");
+}
+
+#[test]
+fn a_tilted_plane_wave_splits_between_x_and_y() {
+    let mut project = project("100");
+    project
+        .create_excitation(ExcitationInput {
+            name: "tilted".into(),
+            signal: None,
+            kind: ExcitationKind::plane_wave_z(true, "30", "1"),
+        })
+        .unwrap();
+    probe(&mut project, ProbeField::E, Component::X, "50");
+    probe(&mut project, ProbeField::E, Component::Y, "50");
+    probe(&mut project, ProbeField::H, Component::X, "50");
+    let results = run(&mut project);
+    let peak = |index: usize| {
+        let OutputData::TimeSignal(signal) = &results.outputs[index].data else {
+            panic!("a time signal expected");
+        };
+        real(&signal.values.data)
+            .iter()
+            .copied()
+            .fold(0.0, |peak: f64, value| {
+                if value.abs() > peak.abs() {
+                    value
+                } else {
+                    peak
+                }
+            })
+    };
+    let (ex, ey, hx) = (peak(0), peak(1), peak(2));
+    let angle = 30f64.to_radians();
+    assert!((ex - angle.cos()).abs() < 0.01, "Ex peaks at {ex}");
+    assert!((ey - angle.sin()).abs() < 0.01, "Ey peaks at {ey}");
+    // H = k̂ × E / η: Hx = −Ey / η for a wave along +z.
+    let eta = 376.730_313;
+    assert!(
+        (hx + angle.sin() / eta).abs() < 0.01 / eta,
+        "Hx peaks at {hx}"
+    );
 }
 
 #[test]

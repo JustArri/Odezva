@@ -1,7 +1,8 @@
 # Outputs
 
 An output is a result you ask a solver to produce. A solver produces only
-what outputs request, and every result is kept per excitation.
+what outputs request, and every result is kept per terminal (each plane
+wave, each port mode).
 
 ```
 Output { name, kind }
@@ -69,7 +70,8 @@ The scattering matrix between [ports](excitations.md#port).
 { "name": "S21 only", "kind": { "type": "s_parameters", "ports": [3, 4] } }
 ```
 
-- `ports` lists port excitations by id; without it, every port.
+- `ports` lists port excitations by id; without it, every port. The matrix
+  has a row and column for each mode of each listed port, in that order.
 - A listed excitation that is not a port, or no ports at all, is
   `invalid_reference`. Listed excitations cannot be deleted (409).
 - The setup must excite every listed port: column *j* needs a run of port

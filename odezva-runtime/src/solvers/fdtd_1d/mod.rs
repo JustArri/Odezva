@@ -1,12 +1,14 @@
 //! The 1D time-domain solver: FDTD on a non-uniform Yee grid along z.
 //!
-//! Fields are transverse: an x-polarized run has Eₓ and Hᵧ, a y-polarized
-//! one Eᵧ and Hₓ. Internally both are one pair (E, H) with H = Hᵧ or −Hₓ, so
-//! the update is the same. E sits on nodes at whole time steps, H on cells
+//! Fields are transverse. Materials are isotropic, so a run keeps its
+//! source's polarization: E along p = (cos α, sin α) and H along ẑ × p.
+//! Internally the run is one scalar pair (E, H) along those, so the update
+//! is the same for every α. E sits on nodes at whole time steps, H on cells
 //! half a step later.
 //!
-//! Each excitation is solved on its own. Plane waves and ports enter through
-//! a total-field/scattered-field plane at the face they come from.
+//! Each terminal (each port mode, each plane wave) is solved on its own.
+//! Plane waves and ports enter through a total-field/scattered-field plane
+//! at the face they come from.
 //!
 //! Probes get spectra and S-parameters come from the ports' outgoing waves,
 //! both divided by the signal's spectrum (see [`spectral`]).
@@ -27,7 +29,7 @@ use crate::{
     data::{
         capability::{Capabilities, ExcitationType, OutputType, SignalType, SolverInfo},
         domain::{Boundary, Dimension, Face},
-        excitation::{Direction, ExcitationId, ExcitationKind, Polarization},
+        excitation::{ExcitationId, ExcitationKind, Mode, Terminal, plane_wave_vectors},
         field::Quantity,
         geometry::Axis,
         model::Model,
@@ -108,11 +110,12 @@ impl Solver for Fdtd1d {
         let problem = Problem::new(input).map_err(SolverError::Failed)?;
         let mut results = Results::default();
         let mut columns = HashMap::new();
-        for &excitation in input.setup.setup.excitations().unwrap_or_default() {
-            let (outputs, column) = problem.solve(input, excitation, context)?;
+        let selected = input.setup.setup.excitations().unwrap_or_default();
+        for terminal in problem.model.terminals(selected) {
+            let (outputs, column) = problem.solve(input, terminal, context)?;
             results.outputs.extend(outputs);
             if let Some(column) = column {
-                columns.insert(excitation, column);
+                columns.insert(terminal, column);
             }
         }
         for output in &problem.model.outputs {
@@ -123,7 +126,7 @@ impl Solver for Fdtd1d {
                 results.outputs.push(OutputResult {
                     output: output.id,
                     name: output.name.clone(),
-                    excitation: None,
+                    terminal: None,
                     data,
                 });
             }
@@ -132,19 +135,45 @@ impl Solver for Fdtd1d {
     }
 }
 
-/// A port as the solver sees it: where its waves are taken, in which
+/// The direction of a run's E in the x–y plane.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Polarization {
+    cos: f64,
+    sin: f64,
+}
+
+impl Polarization {
+    /// E along (cos α, sin α), `alpha` in radians. Components below
+    /// rounding are 0, so a field along x has exactly no y part.
+    fn new(alpha: f64) -> Self {
+        let (sin, cos) = alpha.sin_cos();
+        let snap = |value: f64| if value.abs() < 1e-15 { 0.0 } else { value };
+        Self {
+            cos: snap(cos),
+            sin: snap(sin),
+        }
+    }
+
+    /// The share of a field along `self` that lies along `other`.
+    fn along(self, other: Polarization) -> f64 {
+        self.cos * other.cos + self.sin * other.sin
+    }
+}
+
+/// A port mode as the solver sees it: where its waves are taken, in which
 /// polarization, and its medium's wave impedance.
 struct Port {
-    id: ExcitationId,
+    terminal: Terminal,
     node: usize,
     polarization: Polarization,
     eta: f64,
     reference_impedance: f64,
 }
 
-/// One column of an S-matrix before renormalization: each port's outgoing
-/// wave over the frequencies, for the excited port's unit incident wave.
-type Column = HashMap<ExcitationId, Vec<Complex>>;
+/// One column of an S-matrix before renormalization: each terminal's
+/// outgoing wave over the frequencies, for the excited one's unit incident
+/// wave.
+type Column = HashMap<Terminal, Vec<Complex>>;
 
 /// When a run stops.
 #[derive(Debug, Clone, Copy)]
@@ -354,7 +383,7 @@ impl<'a> Problem<'a> {
         for excitation in model.excitations.iter().filter(|_| wants_s) {
             let ExcitationKind::Port {
                 face,
-                polarization,
+                modes,
                 reference_impedance,
             } = &excitation.kind
             else {
@@ -365,16 +394,22 @@ impl<'a> Problem<'a> {
                 Face::ZMax => (grid.last, grid.last - 1),
             };
             let eta = grid.cells[cell].eta();
-            ports.push(Port {
-                id: excitation.id,
-                node,
-                polarization: *polarization,
-                eta,
-                reference_impedance: match reference_impedance {
-                    Some(value) => constant(value, "a reference impedance")?,
-                    None => eta,
-                },
-            });
+            let reference_impedance = match reference_impedance {
+                Some(value) => constant(value, "a reference impedance")?,
+                None => eta,
+            };
+            for (index, Mode::Tem { polarization }) in modes.iter().enumerate() {
+                ports.push(Port {
+                    terminal: Terminal::new(excitation.id, index),
+                    node,
+                    polarization: Polarization::new(constant(
+                        &polarization.angle,
+                        "a mode's polarization",
+                    )?),
+                    eta,
+                    reference_impedance,
+                });
+            }
         }
         Ok(Self {
             model,
@@ -386,27 +421,31 @@ impl<'a> Problem<'a> {
         })
     }
 
-    /// The S-matrix of `ports` from the columns of their runs, renormalized
-    /// to their reference impedances.
+    /// The S-matrix of the modes of `ports` from the columns of their runs,
+    /// renormalized to their reference impedances.
     fn s_matrix(
         &self,
         ports: &[ExcitationId],
-        columns: &HashMap<ExcitationId, Column>,
+        columns: &HashMap<Terminal, Column>,
     ) -> Result<OutputData<Array>, String> {
-        let ports: Vec<&Port> = ports
-            .iter()
-            .map(|id| {
-                self.ports
-                    .iter()
-                    .find(|port| port.id == *id)
-                    .ok_or_else(|| format!("excitation {id} is not a port"))
-            })
-            .collect::<Result<_, _>>()?;
+        let mut terminals = Vec::new();
+        for id in ports {
+            let modes: Vec<&Port> = self
+                .ports
+                .iter()
+                .filter(|port| port.terminal.excitation == *id)
+                .collect();
+            if modes.is_empty() {
+                return Err(format!("excitation {id} is not a port"));
+            }
+            terminals.extend(modes);
+        }
+        let ports = terminals;
         let n = ports.len();
         let column = |j: &Port| {
             columns
-                .get(&j.id)
-                .ok_or_else(|| format!("port {} was not excited", j.id))
+                .get(&j.terminal)
+                .ok_or_else(|| format!("terminal {} was not excited", j.terminal))
         };
         let eta: Vec<f64> = ports.iter().map(|port| port.eta).collect();
         let reference: Vec<f64> = ports.iter().map(|port| port.reference_impedance).collect();
@@ -416,13 +455,13 @@ impl<'a> Problem<'a> {
             for (j, port_j) in ports.iter().enumerate() {
                 let column = column(port_j)?;
                 for (i, port_i) in ports.iter().enumerate() {
-                    s[i * n + j] = column[&port_i.id][k];
+                    s[i * n + j] = column[&port_i.terminal][k];
                 }
             }
             values.extend(spectral::renormalize(&s, &eta, &reference));
         }
         Ok(OutputData::SMatrix(SMatrix {
-            ports: ports.iter().map(|port| port.id).collect(),
+            terminals: ports.iter().map(|port| port.terminal).collect(),
             reference_impedances: reference,
             frequencies: Array::real("Hz", self.frequencies.clone()),
             values: Array::new(
@@ -433,22 +472,24 @@ impl<'a> Problem<'a> {
         }))
     }
 
-    /// Solves one excitation and returns the results of every output that
-    /// has some per excitation, and the S-matrix column if it is a port.
+    /// Solves one terminal and returns the results of every output that has
+    /// some per terminal, and the S-matrix column if it is a port mode.
     fn solve(
         &self,
         input: &SolverInput,
-        id: ExcitationId,
+        terminal: Terminal,
         context: &mut RunContext,
     ) -> Result<(Vec<OutputResult<Array>>, Option<Column>), SolverError> {
         let grid = &self.grid;
+        let id = terminal.excitation;
         let excitation = self
             .model
             .excitations
             .iter()
             .find(|excitation| excitation.id == id)
             .ok_or_else(|| SolverError::Failed(format!("excitation {id} is not in the model")))?;
-        let source = Source::new(grid, &excitation.kind).map_err(SolverError::Failed)?;
+        let source =
+            Source::new(grid, &excitation.kind, terminal.mode).map_err(SolverError::Failed)?;
         let mut waveform = Waveform::of_model(input.project, self.model, excitation.signal)
             .map_err(SolverError::Failed)?;
         // Progress is worded in the project's time unit.
@@ -460,13 +501,12 @@ impl<'a> Problem<'a> {
             .iter()
             .map(|output| Recorder::new(grid, &output.kind, source.polarization, &self.frequencies))
             .collect();
-        // The signal's spectrum, sampled with E, and each port's outgoing
-        // wave: the total E at its node, less the incident one at the
-        // excited port. Materials are isotropic, so the field keeps the
-        // source's polarization and a port of the other one receives
-        // nothing.
+        // The signal's spectrum, sampled with E, and each port mode's
+        // outgoing wave: the total E at its node projected on its
+        // polarization, less the incident one at the excited mode. Modes on
+        // a face are perpendicular, so each receives only its own wave.
         let mut signal_dft = Dft::new(&self.frequencies, 0.0, grid.dt);
-        let excited_port = self.ports.iter().position(|port| port.id == id);
+        let excited_port = self.ports.iter().position(|port| port.terminal == terminal);
         let mut port_dfts = vec![signal_dft.clone(); self.ports.len()];
         let record_ports = |dfts: &mut [Dft], e: &[f64], signal: f64| {
             for (index, (port, dft)) in self.ports.iter().zip(dfts).enumerate() {
@@ -475,11 +515,7 @@ impl<'a> Problem<'a> {
                 } else {
                     0.0
                 };
-                if port.polarization == source.polarization {
-                    dft.add(e[port.node] - incident);
-                } else {
-                    dft.add(0.0);
-                }
+                dft.add(port.polarization.along(source.polarization) * e[port.node] - incident);
             }
         };
 
@@ -621,7 +657,7 @@ impl<'a> Problem<'a> {
                 context.report(Progress {
                     phase: Phase::Solving,
                     fraction: fraction.map(|fraction| fraction.min(1.0)),
-                    excitation: Some(id),
+                    terminal: Some(terminal),
                     message: match decay {
                         Some(_) => format!("t = {}, energy {energy_db:.1} dB", shown(time)),
                         None => format!("t = {} of {}", shown(time), shown(end_time)),
@@ -631,12 +667,15 @@ impl<'a> Problem<'a> {
         }
         if decay.is_some() && !decayed {
             tracing::warn!(
-                "excitation {id}: the energy reached only {energy_db:.1} dB before the time limit"
+                "excitation '{}' mode {}: the energy reached only {energy_db:.1} dB before the \
+                 time limit",
+                excitation.name,
+                terminal.mode + 1
             );
         }
 
         context.report(Progress {
-            excitation: Some(id),
+            terminal: Some(terminal),
             ..Progress::new(Phase::PostProcessing)
         });
         // b_i / a_j with power waves a = E_inc/√η, b = E_out/√η; a port's
@@ -651,7 +690,7 @@ impl<'a> Problem<'a> {
                         .into_iter()
                         .map(|value| value / Complex::new(port.eta.sqrt(), 0.0))
                         .collect();
-                    (port.id, wave)
+                    (port.terminal, wave)
                 })
                 .collect()
         });
@@ -664,7 +703,7 @@ impl<'a> Problem<'a> {
                 Some(OutputResult {
                     output: output.id,
                     name: output.name.clone(),
-                    excitation: Some(id),
+                    terminal: Some(terminal),
                     data: recorder.finish(grid, &signal_dft, &self.frequencies)?,
                 })
             })
@@ -703,35 +742,45 @@ struct Source {
 }
 
 impl Source {
-    fn new(grid: &Grid, kind: &ExcitationKind<ExpressionValue>) -> Result<Self, String> {
-        let (direction, polarization, amplitude) = match kind {
+    /// The source of `mode` of an excitation (0 for a plane wave).
+    fn new(
+        grid: &Grid,
+        kind: &ExcitationKind<ExpressionValue>,
+        mode: usize,
+    ) -> Result<Self, String> {
+        let (forward, polarization, amplitude) = match kind {
             ExcitationKind::PlaneWave {
                 direction,
                 polarization,
                 amplitude,
-            } => (
-                *direction,
-                *polarization,
-                Some(constant(amplitude, "the amplitude")?),
-            ),
-            ExcitationKind::Port {
-                face, polarization, ..
-            } => (
-                match face {
-                    Face::ZMin => Direction::PlusZ,
-                    Face::ZMax => Direction::MinusZ,
-                },
-                *polarization,
-                None,
-            ),
+            } => {
+                let (k, e) = plane_wave_vectors(
+                    constant(&direction.theta, "the direction")?,
+                    constant(&direction.phi, "the direction")?,
+                    constant(&polarization.angle, "the polarization")?,
+                );
+                (
+                    k[2] > 0.0,
+                    Polarization::new(e[1].atan2(e[0])),
+                    Some(constant(amplitude, "the amplitude")?),
+                )
+            }
+            ExcitationKind::Port { face, modes, .. } => {
+                let Mode::Tem { polarization } = modes
+                    .get(mode)
+                    .ok_or_else(|| format!("the port has no mode {}", mode + 1))?;
+                (
+                    *face == Face::ZMin,
+                    Polarization::new(constant(&polarization.angle, "a mode's polarization")?),
+                    None,
+                )
+            }
         };
         // Enter at the face's node; the model makes sure the face is open,
         // so a PML lies behind it.
-        let (node, cell, total_cell, sign) = match direction {
-            Direction::PlusZ if grid.first > 0 => (grid.first, grid.first - 1, grid.first, 1.0),
-            Direction::MinusZ if grid.last + 1 < grid.nodes() => {
-                (grid.last, grid.last, grid.last - 1, -1.0)
-            }
+        let (node, cell, total_cell, sign) = match forward {
+            true if grid.first > 0 => (grid.first, grid.first - 1, grid.first, 1.0),
+            false if grid.last + 1 < grid.nodes() => (grid.last, grid.last, grid.last - 1, -1.0),
             _ => return Err("the excitation must enter through an open face".into()),
         };
         let medium = grid.cells[total_cell];

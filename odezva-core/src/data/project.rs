@@ -117,6 +117,9 @@ pub enum ProjectError {
     #[error("{0}")]
     DimensionMismatch(String),
 
+    #[error("{0}")]
+    InvalidExcitation(String),
+
     #[error(transparent)]
     Field(#[from] FieldError),
 
@@ -1020,7 +1023,7 @@ mod tests {
         Real,
         data::{
             domain::{Boundary, Face, Faces},
-            excitation::{Direction, ExcitationKind, Polarization},
+            excitation::ExcitationKind,
             geometry::{Axis, Point},
             material::{BuiltinMaterial, DispersionTerm, MaterialKind, NormalMaterial},
             model::{IssueCode, IssueTarget, ModelIssue, ModelObject},
@@ -1929,11 +1932,7 @@ mod tests {
             .create_excitation(ExcitationInput {
                 name: "wave".into(),
                 signal: None,
-                kind: ExcitationKind::PlaneWave {
-                    direction: Direction::PlusZ,
-                    polarization: Polarization::X,
-                    amplitude: "1 + $t".into(),
-                },
+                kind: ExcitationKind::plane_wave_z(true, "0", "1 + $t"),
             })
             .unwrap_err();
 
@@ -1949,7 +1948,11 @@ mod tests {
             [
                 (excitation(p1), Some("face"), IssueCode::BoundaryMismatch),
                 (excitation(p2), Some("face"), IssueCode::BoundaryMismatch),
-                (excitation(p2), Some("face"), IssueCode::PortConflict),
+                (
+                    excitation(p2),
+                    Some("modes[0].polarization.angle"),
+                    IssueCode::PortConflict
+                ),
                 (
                     IssueTarget::Signal { id: pulse },
                     Some("bandwidth"),
@@ -1960,53 +1963,92 @@ mod tests {
     }
 
     #[test]
-    fn ports_may_share_a_face_in_different_polarizations() {
+    fn modes_on_a_face_must_be_perpendicular() {
         let mut project = project();
         add(&mut project, "0", "1");
-        let polarized = |name: &str, polarization| ExcitationInput {
+        let port = |name: &str, angles: &[&str]| ExcitationInput {
             name: name.into(),
             signal: None,
-            kind: ExcitationKind::Port {
-                face: Face::ZMin,
-                polarization,
-                reference_impedance: None,
-            },
+            kind: ExcitationKind::port_with_angles(Face::ZMin, angles),
         };
-        project
-            .create_excitation(polarized("x", Polarization::X))
-            .unwrap();
-        project
-            .create_excitation(polarized("y", Polarization::Y))
+        let dual = project
+            .create_excitation(port("dual", &["0", "90"]))
             .unwrap();
         assert!(project.update_model().is_valid());
 
-        let again = project
-            .create_excitation(polarized("y again", Polarization::Y))
+        // A second port on the face needs a mode perpendicular to all.
+        project.delete_excitation(dual).unwrap();
+        project.create_excitation(port("x", &["0"])).unwrap();
+        project.create_excitation(port("y", &["-90"])).unwrap();
+        assert!(project.update_model().is_valid());
+        let tilted = project.create_excitation(port("tilted", &["45"])).unwrap();
+        let model = project.update_model();
+        assert_eq!(model.issues.len(), 1);
+        let issue = &model.issues[0];
+        assert_eq!(issue.target, IssueTarget::Excitation { id: tilted });
+        assert_eq!(issue.field.as_deref(), Some("modes[0].polarization.angle"));
+        assert_eq!(issue.code, IssueCode::PortConflict);
+        assert_eq!(
+            issue.message,
+            "mode 1 of port 'tilted' (45°) is not perpendicular to mode 1 of port 'x' (0°) on z_min"
+        );
+
+        let error = project.create_excitation(port("none", &[])).unwrap_err();
+        assert_eq!(error.to_string(), "a port needs at least one mode");
+    }
+
+    #[test]
+    fn plane_waves_travel_along_z_in_1d() {
+        let mut project = project();
+        add(&mut project, "0", "1");
+        let mut wave = ExcitationKind::plane_wave_z(false, "30", "1");
+        project
+            .create_excitation(ExcitationInput {
+                name: "back".into(),
+                signal: None,
+                kind: wave.clone(),
+            })
+            .unwrap();
+        assert!(project.update_model().is_valid());
+
+        let ExcitationKind::PlaneWave { direction, .. } = &mut wave else {
+            unreachable!()
+        };
+        direction.theta = "45".into();
+        let oblique = project
+            .create_excitation(ExcitationInput {
+                name: "oblique".into(),
+                signal: None,
+                kind: wave,
+            })
             .unwrap();
         let model = project.update_model();
         assert_eq!(model.issues.len(), 1);
         assert_eq!(
             model.issues[0].target,
-            IssueTarget::Excitation { id: again }
+            IssueTarget::Excitation { id: oblique }
         );
-        assert_eq!(model.issues[0].code, IssueCode::PortConflict);
+        assert_eq!(model.issues[0].code, IssueCode::DimensionMismatch);
         assert_eq!(
             model.issues[0].message,
-            "port 'y again' is on z_min with the same polarization as port 'y'"
+            "1D plane waves travel along z: theta must be 0° or 180°, not 45°"
         );
+    }
 
-        // Saved files without a polarization have x-polarized ports.
-        let mut saved = serde_json::to_value(&project).unwrap();
-        let kind = &mut saved["excitations"]["0"]["kind"];
-        kind.as_object_mut().unwrap().remove("polarization");
-        let loaded: Project = serde_json::from_value(saved).unwrap();
-        assert!(matches!(
-            loaded.excitations()[0].kind,
-            ExcitationKind::Port {
-                polarization: Polarization::X,
-                ..
-            }
-        ));
+    #[test]
+    fn plane_wave_vectors_follow_the_spherical_basis() {
+        use crate::data::excitation::plane_wave_vectors;
+        let close = |a: [f64; 3], b: [f64; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-12);
+        let deg = f64::to_radians;
+        let (k, e) = plane_wave_vectors(0.0, 0.0, 0.0);
+        assert!(close(k, [0.0, 0.0, 1.0]) && close(e, [1.0, 0.0, 0.0]));
+        let (_, e) = plane_wave_vectors(0.0, 0.0, deg(90.0));
+        assert!(close(e, [0.0, 1.0, 0.0]));
+        // Backwards, θ̂ is −x and φ̂ is +y.
+        let (k, e) = plane_wave_vectors(deg(180.0), 0.0, 0.0);
+        assert!(close(k, [0.0, 0.0, -1.0]) && close(e, [-1.0, 0.0, 0.0]));
+        let (_, e) = plane_wave_vectors(deg(180.0), 0.0, deg(90.0));
+        assert!(close(e, [0.0, 1.0, 0.0]));
     }
 
     fn probe(name: &str, component: Component, position: &str) -> OutputInput {
@@ -2029,11 +2071,7 @@ mod tests {
             .create_excitation(ExcitationInput {
                 name: "wave".into(),
                 signal: None,
-                kind: ExcitationKind::PlaneWave {
-                    direction: Direction::PlusZ,
-                    polarization: Polarization::X,
-                    amplitude: "1".into(),
-                },
+                kind: ExcitationKind::plane_wave_z(true, "0", "1"),
             })
             .unwrap();
 

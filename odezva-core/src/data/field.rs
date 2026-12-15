@@ -34,6 +34,8 @@ pub enum Quantity {
     ElectricField,
     /// Impedance, Ω.
     Impedance,
+    /// Angle, written in degrees; radians in the model.
+    Angle,
 }
 
 /// The values a field may take, checked by the model on constant values.

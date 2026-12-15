@@ -379,8 +379,8 @@ ExcitationKind
 └── Port      { face, reference_impedance, modes }
 ```
 
-- **Plane wave:** in 1D, the direction is +z or −z and the polarization is x
-  or y. In 3D, direction and polarization become vectors.
+- **Plane wave:** direction and polarization are angles (see
+  "Dimensions"); in 1D the direction is +z or −z.
 - **Port:** a port sits on a domain face; in 1D, z-min or z-max with the
   plane-wave (TEM) mode. Ports define S-parameters: every project with ports
   can request them.
@@ -388,22 +388,22 @@ ExcitationKind
 
 Implemented:
 
-- `plane_wave { direction: plus_z | minus_z, polarization: x | y,
-  amplitude }`; the amplitude is the peak electric field in V/m.
-- `port { face: z_min | z_max, polarization: x | y (default x),
-  reference_impedance? }`. A port drives and receives only its own
-  polarization; two ports on one face with different polarizations make a
-  dual-polarized port, and with isotropic materials their cross terms are
-  0. S-parameters are
-  referred to `reference_impedance` (Ω, positive); absent means the port's
-  own line impedance, in 1D the wave impedance of the medium at the face
-  (377 Ω in vacuum), so an empty line is a plain delay. The polarization is
-  the 1D port's mode choice, so there is no mode list yet.
+- `plane_wave { direction: { theta, phi }, polarization: { angle },
+  amplitude }`, angles in degrees (radians in the model, `Quantity::Angle`);
+  E = cos ψ θ̂ + sin ψ φ̂ (`plane_wave_vectors`). In 1D θ is 0 or 180,
+  otherwise `dimension_mismatch`. The amplitude is the peak E in V/m.
+- `port { face: z_min | z_max, modes: [tem { polarization: { angle } }],
+  reference_impedance? }`, at least one mode (400 otherwise). Each mode is a
+  terminal `{ excitation, mode }`: one run, one row and column of the
+  S-matrix. A 1D TEM mode's E points at its angle from +x towards +y.
+  S-parameters are referred to `reference_impedance` (Ω, positive); absent
+  means the port's own line impedance, in 1D the wave impedance of the
+  medium at the face (377 Ω in vacuum), so an empty line is a plain delay.
 - An excitation without `signal` uses the built-in Gaussian; an unknown
   signal is rejected (400) and checked again on load.
 - Model issues: a port on a face whose boundary is not `open`
-  (`boundary_mismatch`), two ports on one face with the same polarization
-  (`port_conflict`), and a
+  (`boundary_mismatch`), modes on one face that are not perpendicular,
+  within a port or across ports (`port_conflict`), and a
   plane wave entering through a face that is not `open` (`boundary_mismatch`:
   a wave cannot come from behind a wall, and periodic domains have no
   outside).
@@ -648,10 +648,11 @@ worker later receives the same
 
 ### Excitations in a run
 
-Each excitation a setup selects is solved on its own, as CST does by
-default. Results are kept per excitation, so a probe in a run with two ports
-has two time signals. S-parameters need this: column *j* of the S-matrix
-comes from exciting port *j* alone. Solving selected excitations together
+Each terminal a setup selects (each plane wave, each mode of each port) is
+solved on its own, as CST does by default. Results are kept per terminal,
+so a probe in a run with two single-mode ports has two time signals.
+S-parameters need this: column *j* of the S-matrix comes from exciting
+terminal *j* alone. Solving selected excitations together
 (superposition) can come later as a setup option.
 
 ### Results
@@ -668,9 +669,9 @@ Results {
 OutputResult { output: OutputId, name, data: OutputData }
 
 OutputData
-├── FieldProbe   { per excitation: TimeSignal | Spectrum }
-├── FieldMonitor { per excitation: FieldSnapshot | FieldSeries }
-└── SParameters  { ports: [ExcitationId], reference_impedances, frequencies,
+├── FieldProbe   { per terminal: TimeSignal | Spectrum }
+├── FieldMonitor { per terminal: FieldSnapshot | FieldSeries }
+└── SParameters  { terminals: [Terminal], reference_impedances, frequencies,
                    values: [port i][port j][frequency] complex }
 
 TimeSignal    { start, step, values,                 real, sampled evenly
@@ -681,7 +682,7 @@ FieldSeries   { times, positions, x, y, z }          real, [times, points]
 ```
 
 - A time-domain solver gives probes a `TimeSignal` with its spectrum
-  (datasets `e0.values`, `e0.frequencies`, `e0.spectrum`) and frequency
+  (datasets `e0m0.values`, `e0m0.frequencies`, `e0m0.spectrum`) and frequency
   monitors a `FieldSnapshot` (a running DFT); a frequency-domain solver
   gives probes a `Spectrum`. Spectra, like monitor phasors and
   S-parameters, are divided by the excitation signal's spectrum, so they
@@ -696,7 +697,7 @@ FieldSeries   { times, positions, x, y, z }          real, [times, points]
   data (shape, SI unit, `real` or `complex` values); `Results<ArrayRef>` is
   the stored index, naming each array's dataset with its shape, unit and
   dtype. Datasets are named by array, prefixed with the excitation:
-  `e0.values`, or `values` for S-parameters.
+  `e0m0.values` (excitation 0, mode 0), or `values` for S-parameters.
 
 ### Storage
 
@@ -998,8 +999,9 @@ Mode
   becomes one port with `modes: [tem 0°, tem 90°]`.
 - This replaces the port `polarization` added on 2026-12-15; that field
   was the 1D form of a mode choice.
-- Two ports conflict (`port_conflict`) when their regions on a face
-  overlap, as two 1D ports on one face do.
+- Modes that share a face must be perpendicular, whether in one port or in
+  several (`port_conflict` otherwise), so each receives only its own wave.
+  In 2D and 3D, ports whose regions overlap will conflict.
 - The S-matrix lists terminals, `{ excitation, mode }`, instead of
   excitation ids, and setups still select excitations (all their modes).
 
@@ -1026,7 +1028,7 @@ Grid
   snapshot is `[nz]` and a 3D one `[nx, ny, nz]`.
 - Every component of a result is given on the result's grid: a solver with
   staggered components (FDTD) interpolates them to one grid. The grid
-  replaces `positions`; datasets become `e0.grid.z`, … .
+  replaces `positions`; datasets become `e0m0.grid.z`, … .
 - Probes, spectra and S-parameters do not change.
 
 ### API conventions
@@ -1047,7 +1049,7 @@ Each slice changes core, both services, the FDTD, the GUI, tests and the
 book together, and stays 1D in what runs:
 
 1. (Done.) Axes, points, `Box`, `enabled` objects, `$x`/`$y` checks.
-2. Plane-wave angles; ports with regions and modes; terminals in S-matrices.
+2. (Done.) Plane-wave angles; ports with modes; terminals in S-matrices.
 3. Monitor regions and the results grid.
 4. JSON errors and the project schema.
 
@@ -1062,6 +1064,10 @@ Agreed on 2026-12-15:
 Done: slice 1. `Point` is in `odezva-core/src/data/geometry.rs`;
 `Shape::Box` replaced `Interval`; `Faces` still has only the z faces, which
 grow with 2D. The extent's padding applies to z only until then.
+
+Done: slice 2. Ports have no `region` yet: in 1D a face is a point, so it
+would always be absent; it arrives with 2D as an optional field. `Terminal`
+is in `excitation.rs`; `Model::terminals` lists a setup's runs.
 
 ## Implementation order
 

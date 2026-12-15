@@ -20,7 +20,10 @@ materials and Debye, Lorentz and Drude dispersion, electric and magnetic.
 
 ## Fields
 
-An x-polarized run has Eₓ and Hᵧ, a y-polarized one Eᵧ and Hₓ. E sits on the
+A run keeps its source's polarization, since materials are isotropic: E
+along p = (cos α, sin α) and H along ẑ × p, so an x-polarized run has Eₓ and
+Hᵧ and a y-polarized one Eᵧ and −Hₓ. The update works on the one transverse
+pair. E sits on the
 grid's **nodes** at whole time steps, H on the **cells** between them half a
 step later (the Yee scheme).
 
@@ -82,9 +85,9 @@ below 0.95² of its sampled minimum, the job fails rather than go unstable.
 
 ## Sources
 
-Each selected excitation is a separate run. Plane waves and ports enter
+Each selected terminal (each plane wave, each port mode) is a separate run. Plane waves and ports enter
 through a **total-field/scattered-field** plane just inside their face,
-with the PML behind it. A port launches an x-polarized wave of 1 √(W/m²) at
+with the PML behind it. A port mode launches a wave polarized at its angle, of 1 √(W/m²) at
 the signal's peak: E = √η · s(t).
 
 ## Outputs
@@ -102,10 +105,10 @@ the signal's peak: E = √η · s(t).
 
 For each port run:
 
-1. Each port's outgoing wave is the total E at its face node, less, at the
-   excited port, the incident E (√η times the signal). A run carries the
-   excited port's polarization only, so a port of the other polarization
-   receives nothing.
+1. Each port mode's outgoing wave is the total E at its face node projected
+   on its polarization, less, at the excited mode, the incident E (√η times
+   the signal). Modes on a face are perpendicular, so a mode receives
+   nothing from a run of the other.
 2. With power waves a = E_inc/√η and b = E_out/√η, column *j* is
    S_ij = b_i / a_j from port *j*'s run, over the frequency points.
 3. This S is referred to the faces as reference planes and to each port's
