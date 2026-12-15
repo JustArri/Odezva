@@ -27,6 +27,7 @@
     import { formatAgo, formatDateTime, formatDuration, now } from '$lib/time.svelte';
     import { solverName } from '$lib/state/solvers.svelte';
     import JobState from './JobState.svelte';
+    import { SvelteSet } from 'svelte/reactivity';
 
     let { store }: { store: ProjectStore } = $props();
 
@@ -118,12 +119,83 @@
         s_matrix: 'S-matrix'
     };
 
+    // Ticked jobs, for acting on several at once. Ids of jobs that are gone
+    // are ignored rather than pruned.
+    const ticked = new SvelteSet<string>();
+    const chosen = $derived(jobs.filter((job) => ticked.has(job.id)));
+    const chosenActive = $derived(chosen.filter(isActive));
+    const chosenDone = $derived(chosen.filter((job) => !isActive(job)));
+    const allTicked = $derived(jobs.length > 0 && chosen.length === jobs.length);
+    let anchor: string | null = null;
+    let tickAllBox = $state<HTMLInputElement>();
+    $effect(() => {
+        if (tickAllBox) tickAllBox.indeterminate = chosen.length > 0 && !allTicked;
+    });
+
+    // Shift-click ticks or unticks the range from the last ticked row.
+    function tick(job: Job, on: boolean, range: boolean) {
+        const from = range && anchor ? jobs.findIndex((other) => other.id === anchor) : -1;
+        const to = jobs.findIndex((other) => other.id === job.id);
+        const span = from < 0 ? [job] : jobs.slice(Math.min(from, to), Math.max(from, to) + 1);
+        for (const each of span) {
+            if (on) ticked.add(each.id);
+            else ticked.delete(each.id);
+        }
+        anchor = job.id;
+    }
+
+    function tickAll() {
+        if (allTicked) ticked.clear();
+        else for (const job of jobs) ticked.add(job.id);
+    }
+
+    async function settle(work: Promise<unknown>[], verb: string) {
+        const failures = (await Promise.allSettled(work)).filter(
+            (outcome) => outcome.status === 'rejected'
+        );
+        if (failures.length) {
+            error = `${failures.length} could not be ${verb}: ${errorMessage(failures[0].reason)}`;
+        }
+    }
+
+    async function removeChosen() {
+        const targets = chosenDone;
+        const skipped = chosenActive.length;
+        const answer = await ask(
+            targets.length === 1 ? 'Delete 1 job?' : `Delete ${targets.length} jobs?`,
+            `${targets.length === 1 ? 'The job and its results' : `The ${targets.length} jobs and their results`} will be deleted. This cannot be undone.` +
+                (skipped
+                    ? ` ${skipped} running or queued ${skipped === 1 ? 'job stays' : 'jobs stay'}: cancel ${skipped === 1 ? 'it' : 'them'} first.`
+                    : ''),
+            [{ label: 'Delete', value: 'delete', tone: 'danger' }]
+        );
+        if (answer !== 'delete') return;
+        error = null;
+        await settle(
+            targets.map(async (job) => {
+                await deleteJob(job.id);
+                ticked.delete(job.id);
+            }),
+            'deleted'
+        );
+        if (selectedJob && targets.some((job) => job.id === selectedJob.id)) await open(null);
+    }
+
+    async function cancelChosen() {
+        error = null;
+        await settle(
+            chosenActive.map((job) => cancelJob(job.id)),
+            'cancelled'
+        );
+    }
+
     const iconButton = 'btn btn-ghost size-7 px-0';
 </script>
 
 <div class="flex h-full min-h-0">
     <div class="grid min-w-0 flex-1 content-start gap-4 overflow-auto p-5">
-        <div class="flex items-center gap-3">
+        <!-- Fixed height, so the selection's buttons appear without a shift. -->
+        <div class="flex h-7 items-center gap-3">
             <h2 class="text-base font-semibold">Jobs</h2>
             <span class="label">
                 {jobs.length}
@@ -131,6 +203,30 @@
                     ? ` · ${jobs.filter(isActive).length} active`
                     : ''}
             </span>
+            {#if chosen.length}
+                <div class="ml-auto flex items-center gap-1">
+                    <span class="text-muted mr-1 text-xs">{chosen.length} selected</span>
+                    {#if chosenActive.length}
+                        <button
+                            type="button"
+                            class="btn btn-secondary btn-sm"
+                            onclick={cancelChosen}>
+                            <Icon icon={square} class="size-3.5" /> Cancel {chosenActive.length}
+                        </button>
+                    {/if}
+                    {#if chosenDone.length}
+                        <button type="button" class="btn btn-danger btn-sm" onclick={removeChosen}>
+                            <Icon icon={trash} class="size-3.5" /> Delete {chosenDone.length}
+                        </button>
+                    {/if}
+                    <button
+                        type="button"
+                        class="btn btn-ghost btn-sm"
+                        onclick={() => ticked.clear()}>
+                        Clear
+                    </button>
+                </div>
+            {/if}
         </div>
         <p class="text-muted max-w-3xl">
             A job runs a setup on a snapshot of the project taken when it was queued. A job is
@@ -151,6 +247,7 @@
             <!-- Fixed columns, so rows don't reflow as jobs start and finish. -->
             <table class="w-full table-fixed border-collapse text-left">
                 <colgroup>
+                    <col class="w-10" />
                     <col />
                     <col class="w-24" />
                     <col class="w-26" />
@@ -159,6 +256,20 @@
                 </colgroup>
                 <thead>
                     <tr class="border-line text-muted border-b text-xs">
+                        <!-- The whole cell toggles, for an easier target. -->
+                        <th
+                            class="cursor-pointer py-1.5 pl-3 select-none"
+                            onclick={(event) => {
+                                if (event.target === event.currentTarget) tickAll();
+                            }}>
+                            <input
+                                bind:this={tickAllBox}
+                                type="checkbox"
+                                class="block"
+                                checked={allTicked}
+                                aria-label="Select all jobs"
+                                onchange={tickAll} />
+                        </th>
                         <th class="px-2 py-1.5 font-medium">Setup</th>
                         <th class="px-2 py-1.5 font-medium">State</th>
                         <th class="px-2 py-1.5 font-medium">Queued</th>
@@ -175,13 +286,30 @@
                                 job.id === selectedJob?.id ? 'bg-accent-soft' : 'hover:bg-hover'
                             ]}
                             onclick={() => open(job)}>
+                            <!-- Ticking acts without selecting the row; the whole cell ticks. -->
+                            <td
+                                class="cursor-pointer py-1.5 pl-3 select-none"
+                                onclick={(event) => {
+                                    event.stopPropagation();
+                                    if (event.target === event.currentTarget) {
+                                        tick(job, !ticked.has(job.id), event.shiftKey);
+                                    }
+                                }}>
+                                <input
+                                    type="checkbox"
+                                    class="block"
+                                    checked={ticked.has(job.id)}
+                                    aria-label="Select job {shortId(job.id)}"
+                                    onclick={(event) =>
+                                        tick(job, event.currentTarget.checked, event.shiftKey)} />
+                            </td>
                             <td class="px-2 py-1.5">
                                 <div class="flex min-w-0 items-center gap-2">
                                     <span class="truncate" title={job.setup_name}>
                                         {job.setup_name}
                                     </span>
                                     <span
-                                        class="text-faint shrink-0 font-mono text-xs"
+                                        class="text-faint hidden shrink-0 font-mono text-xs xl:inline"
                                         title={job.id}>
                                         {shortId(job.id)}
                                     </span>

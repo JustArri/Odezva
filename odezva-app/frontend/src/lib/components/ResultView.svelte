@@ -286,7 +286,6 @@
                     <label class="inline-flex items-center gap-1">
                         <input
                             type="checkbox"
-                            class="accent-accent"
                             checked={chosen.includes(key)}
                             onchange={(event) =>
                                 (entries = event.currentTarget.checked

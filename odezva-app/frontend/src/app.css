@@ -62,6 +62,60 @@
     [contenteditable='true'] {
         user-select: text;
     }
+
+    /* Checkboxes: a rounded box that fills with the accent, the tick drawn
+       in its contrast colour so it suits a custom accent too. */
+    input[type='checkbox'] {
+        appearance: none;
+        display: inline-grid;
+        place-content: center;
+        flex-shrink: 0;
+        width: 1rem;
+        height: 1rem;
+        margin: 0;
+        border: 1px solid var(--c-line-strong);
+        border-radius: 0.3rem;
+        background: var(--c-raised);
+        cursor: pointer;
+        transition:
+            background-color 120ms,
+            border-color 120ms,
+            box-shadow 120ms;
+    }
+    input[type='checkbox']::before {
+        content: '';
+        width: 0.625rem;
+        height: 0.625rem;
+        background: var(--c-on-accent);
+        clip-path: polygon(14% 44%, 0 65%, 40% 100%, 100% 20%, 82% 4%, 38% 64%);
+        scale: 0;
+        transition: scale 120ms;
+    }
+    input[type='checkbox']:hover:not(:disabled) {
+        border-color: var(--c-accent);
+    }
+    input[type='checkbox']:checked,
+    input[type='checkbox']:indeterminate {
+        border-color: var(--c-accent);
+        background: var(--c-accent);
+    }
+    input[type='checkbox']:checked::before {
+        scale: 1;
+    }
+    input[type='checkbox']:indeterminate::before {
+        height: 2px;
+        border-radius: 1px;
+        clip-path: none;
+        scale: 1;
+    }
+    input[type='checkbox']:focus-visible {
+        outline: none;
+        box-shadow: 0 0 0 3px color-mix(in srgb, var(--c-accent) 25%, transparent);
+    }
+    input[type='checkbox']:disabled {
+        cursor: default;
+        opacity: 0.5;
+    }
 }
 
 /* 72 % matches LIGHT_ACCENT_SHARE in theme.svelte.ts. */
