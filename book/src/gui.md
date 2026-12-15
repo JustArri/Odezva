@@ -43,6 +43,12 @@
   selected object.
 - Only plain numbers move. An end written as `30 + d` cannot be dragged; edit
   the expression instead.
+- **Colours:** while the model is up to date, the view draws the
+  [material map](project/materials.md#the-material-map): each material in
+  its colour as the model samples it, so a colour that varies along z shows
+  as a gradient. When a colour depends on `$t`, a slider below plays it
+  over the preview span, which you can change beside it. After an edit,
+  objects take their preview colours until the next update.
 - Escape cancels a drag. The mouse wheel zooms, Shift+wheel pans.
 - A **disabled** object (the Enabled box in its form) is not drawn; the
   object list marks it "disabled".

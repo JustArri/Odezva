@@ -1,8 +1,8 @@
 # Material colours
 
-Status: agreed (2026-12-15). Slice 1 (colour models and fields, warnings,
-the model's colours, previews, the materials editor) is implemented; the
-material map is not.
+Status: agreed (2026-12-15). Slices 1 (colour models and fields, warnings,
+the model's colours, previews, the materials editor) and 2 (the material
+map in 1D, drawn in the geometry view) are implemented; 2D and 3D are not.
 
 A material's colour is one fixed RGB value today, and the geometry view
 fills each object with it, from the live project. A material whose ε_r
@@ -102,10 +102,10 @@ MaterialMap {
 ```
 
 - **Built from the model**, at its revision, so it is current exactly when
-  the model is. It is computed on the first request and cached per
-  revision and span; an update invalidates it. A project whose model was
-  never built, or has issues that leave the geometry undefined, has no map
-  (409, with the issues).
+  the model is. It is computed on each request: in 1D that takes
+  milliseconds. 2D may need a cache per revision and span. A project whose
+  model was never built, or whose domain has no extent, has no map (409);
+  a span that is empty is 400, a project that is not 1D 422 for now.
 - **The whole domain, not each object**: the background, padding and
   disabled objects resolve as the solvers' meshers resolve them, so the
   view shows what will be simulated, not what the outlines suggest.
@@ -127,8 +127,8 @@ MaterialMap {
   ends plus one transit of the domain at c: about as long as a run with
   the signal lasts. The span is a view setting, not saved in the project.
 - **Evaluation** uses the `ExpressionRuntime`, as solvers sample materials:
-  one runtime over the map's points, `evaluate_space` once and
-  `evaluate_time_space` per frame for the colours that need it.
+  one runtime over the map's points for the varying channels of the
+  materials in use, evaluated once per frame.
 - Scripts can read it too, which helps an agent check that a varying
   material was written as meant, without running a job.
 
@@ -190,8 +190,8 @@ resolution.
 
 1. (Done.) Core: colour fields, their checks as warnings, the model's
    colours; API, GUI materials editor, book. Views draw preview colours.
-2. Material map in 1D: sampling, the endpoint, its cache and warnings; the
-   geometry view's image and time slider.
+2. (Done.) Material map in 1D: sampling, the endpoint and its warnings;
+   the geometry view's image and time slider.
 3. 2D, with the 2D geometry view; 3D with the 3D view.
 
 Each slice is checked in the GUI on two test projects, kept saved:

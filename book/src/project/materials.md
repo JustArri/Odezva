@@ -91,8 +91,26 @@ colour in step with the property it shows:
 A colour's problems are [warnings](model.md#warnings), never issues: a
 broken colour does not stop a run. A material's `preview` gives the colour
 drawn, as bytes `{ r, g, b, a }`, with varying channels at their preview
-values (the variables at 0); see [Material colours](../design/material-colors.md)
-for the map that samples them.
+values (the variables at 0).
+
+### The material map
+
+`GET /api/projects/{id}/model/map` samples the last built model: 512
+points over the domain (padding included), the material at each and its
+colour. When a colour depends on `$t`, it has 100 frames over a preview
+span, by default from 0 until the longest signal ends plus one transit of
+the domain at c; `start` and `end` (in the project's time unit) choose
+another.
+
+```
+{ revision, grid: { z }, materials: [id, …], times?: [s, …],
+  colors: base64 of RGBA bytes [times?, points, 4], warnings }
+```
+
+`warnings` lists varying channels that left 0 to 1 somewhere. The map is
+409 until the model has been built with a domain, and 1D only for now. The
+GUI draws it behind the geometry while the model is up to date, with a
+time slider and the span when it has frames.
 
 ## Dispersion
 

@@ -277,8 +277,9 @@
                         <code class="font-mono">$t</code>
                         and
                         <code class="font-mono">$z</code>
-                        like the properties, to show how the material behaves. A varying colour is drawn
-                        at its preview value, with the variables at 0.
+                        like the properties, to show how the material behaves. The geometry view draws
+                        them as sampled by the last model update; swatches show the preview value, with
+                        the variables at 0.
                     </p>
                     <div class="flex flex-wrap items-end gap-3">
                         <label class="flex flex-col gap-1">

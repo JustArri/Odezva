@@ -25,7 +25,9 @@
     import { appendObject, confirmDeleteObject, splitObject } from '$lib/objects';
     import { cssColor } from '$lib/materials';
     import { waveFace } from '$lib/excitations';
-    import { formatNumber, lengthUnits } from '$lib/units';
+    import { formatNumber, lengthUnits, timeScale, timeUnits } from '$lib/units';
+    import { loadMap, type MapFrames } from '$lib/materialMap';
+    import Playback from './Playback.svelte';
     import { select, selectedId } from '$lib/selection';
 
     let { store }: { store: ProjectStore } = $props();
@@ -97,6 +99,44 @@
 
     // Set when a drag ends, so the click that follows does not select.
     let swallowClick = false;
+
+    // The material map of the last built model, drawn behind the geometry
+    // while the model is up to date; the span is in the project's time unit.
+    let span = $state<{ start?: number; end?: number }>({});
+    let map = $state<MapFrames | null>(null);
+    let frame = $state(0);
+
+    $effect(() => {
+        const revision = store.model?.revision;
+        const wanted = { ...span };
+        if (revision == null || store.dirty) return;
+        let current = true;
+        loadMap(store.id, wanted)
+            .then((loaded) => {
+                if (current) map = loaded;
+            })
+            .catch(() => {
+                if (current) map = null;
+            });
+        return () => {
+            current = false;
+        };
+    });
+
+    const timeUnit = $derived(timeScale[details.units.time]);
+    const showMap = $derived(
+        !!map && !store.dirty && map.revision === store.model?.revision && !drag?.active
+    );
+    const mapTimes = $derived(showMap ? (map?.times ?? null) : null);
+    const mapImage = $derived(map ? map.frames[Math.min(frame, map.frames.length - 1)] : null);
+
+    function setSpan(side: 'start' | 'end', text: string) {
+        const value = Number(text);
+        span = {
+            ...span,
+            [side]: text.trim() === '' || !Number.isFinite(value) ? undefined : value
+        };
+    }
 
     const ends = $derived(endpoints(details));
 
@@ -609,10 +649,10 @@
 <svelte:window onkeydown={onKey} onpointerdown={closeRangeOutside} />
 
 <div
-    class="border-line bg-inset relative h-28 shrink-0 border-b select-none"
+    class={['border-line bg-inset relative shrink-0 border-b select-none', !mapTimes && 'h-28']}
     bind:clientWidth={width}>
     {#if !view || !extent}
-        <div class="text-faint flex h-full items-center justify-center text-xs">
+        <div class="text-faint flex h-28 items-center justify-center text-xs">
             Add an object (+) to give the domain a size.
         </div>
     {:else}
@@ -652,9 +692,21 @@
                     y={band.top}
                     width={x(extent.end) - x(extent.start)}
                     height={band.bottom - band.top}
-                    fill={cssColor(background, 0.25)}
+                    fill={showMap ? 'transparent' : cssColor(background, 0.25)}
                     onclick={() => select(store.id, 'domain', null)}
                     onkeydown={() => {}} />
+                {#if showMap && mapImage}
+                    <!-- What the solver sees, coloured, from the model. -->
+                    <image
+                        href={mapImage}
+                        x={x(extent.start)}
+                        y={band.top}
+                        width={x(extent.end) - x(extent.start)}
+                        height={band.bottom - band.top}
+                        preserveAspectRatio="none"
+                        opacity="0.85"
+                        pointer-events="none" />
+                {/if}
                 {#each [[extent.start, extent.box.start], [extent.box.end, extent.end]] as [from, to], index (index)}
                     {#if to > from}
                         <rect
@@ -699,7 +751,7 @@
                             width={w}
                             height={band.bottom - band.top - 8}
                             rx="2"
-                            fill={cssColor(object.material, 0.8)}
+                            fill={showMap ? 'transparent' : cssColor(object.material, 0.8)}
                             class={object.id === selected ? 'stroke-accent' : 'stroke-line-strong'}
                             stroke-width={object.id === selected ? 2.5 : 1} />
                         {#if w > object.name.length * 6.5 + 8}
@@ -887,6 +939,36 @@
                 </text>
             {/each}
         </svg>
+    {/if}
+
+    {#if mapTimes}
+        {@const times = mapTimes}
+        <div class="flex flex-wrap items-center gap-x-4 gap-y-1 px-2 pb-2">
+            <Playback
+                times={times.map((time) => time / timeUnit)}
+                unit={timeUnits[details.units.time]}
+                bind:index={frame} />
+            <div
+                class="text-muted flex items-center gap-1 text-xs"
+                role="group"
+                aria-label="Preview span">
+                <span>Preview from</span>
+                <input
+                    class="control h-7 w-20 tabular-nums"
+                    type="number"
+                    aria-label="Preview start"
+                    value={formatNumber(times[0] / timeUnit)}
+                    onchange={(event) => setSpan('start', event.currentTarget.value)} />
+                <span>to</span>
+                <input
+                    class="control h-7 w-20 tabular-nums"
+                    type="number"
+                    aria-label="Preview end"
+                    value={formatNumber(times[times.length - 1] / timeUnit)}
+                    onchange={(event) => setSpan('end', event.currentTarget.value)} />
+                <span>{timeUnits[details.units.time]}</span>
+            </div>
+        </div>
     {/if}
 
     <div class="absolute top-1 right-1.5 flex flex-col gap-1" bind:this={rangePanel}>
