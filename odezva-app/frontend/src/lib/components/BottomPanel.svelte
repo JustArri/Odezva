@@ -1,7 +1,7 @@
 <script lang="ts">
     import Icon from '@iconify/svelte';
     import alert from '@iconify-icons/lucide/circle-alert';
-    import { allJobs } from '$lib/state/jobs.svelte';
+    import { allJobs, isOutdated } from '$lib/state/jobs.svelte';
     import { ui } from '$lib/state/ui.svelte';
     import type { Issue, ProjectStore } from '$lib/state/project.svelte';
     import { describeTarget, sectionOf } from '$lib/issues';
@@ -90,7 +90,20 @@
                 <tbody>
                     {#each jobs as job (job.id)}
                         <tr class="border-line border-b last:border-0">
-                            <td class="py-1 pr-4 whitespace-nowrap">{job.setup_name}</td>
+                            <td class="py-1 pr-4 whitespace-nowrap">
+                                <a
+                                    href="/projects/{projectId}/jobs?id={job.id}"
+                                    class="hover:underline">
+                                    {job.setup_name}
+                                </a>
+                                {#if isOutdated(job)}
+                                    <span
+                                        class="text-warn ml-1 text-[10px] tracking-wide uppercase"
+                                        title="The project changed since this job was queued">
+                                        outdated
+                                    </span>
+                                {/if}
+                            </td>
                             <td class="py-1 pr-4"><JobState state={job.state} /></td>
                             <td class="text-faint py-1 text-right text-xs whitespace-nowrap">
                                 {new Date(job.submitted_at).toLocaleString()}

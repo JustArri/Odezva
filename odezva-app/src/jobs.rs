@@ -4,7 +4,7 @@
 //! running, its current state (with progress) is kept here and saved on
 //! every state change, not on every progress report.
 
-use crate::events::{JobProgress, Notification};
+use crate::events::{JobDeleted, JobProgress, Notification};
 use chrono::Utc;
 use odezva_core::{
     data::{
@@ -218,7 +218,13 @@ impl JobManager {
         if self.queue.lock().unwrap().active.contains_key(&id) {
             return Err(JobsError::NotEnded(id));
         }
-        Ok(self.store.delete(id)?)
+        self.store.delete(id)?;
+        let _ = self
+            .notifications
+            .send(Arc::new(Notification::JobDeleted(JobDeleted {
+                job_id: id,
+            })));
+        Ok(())
     }
 
     /// Stops the workers: queued jobs and running ones fail as interrupted.
@@ -554,11 +560,17 @@ mod tests {
         wait(&fixture.manager, rerun.id, ended);
         assert_eq!(fixture.manager.jobs().unwrap().len(), 2);
 
+        while fixture.events.try_recv().is_ok() {}
         fixture.manager.delete(job.id).unwrap();
         assert!(matches!(
             fixture.manager.job(job.id),
             Err(JobsError::Store(StoreError::JobNotFound(_)))
         ));
+        // Clients learn of the deletion.
+        let deleted = std::iter::from_fn(|| fixture.events.try_recv().ok()).any(|notification| {
+            matches!(notification.as_ref(), Notification::JobDeleted(event) if event.job_id == job.id)
+        });
+        assert!(deleted);
     }
 
     #[test]

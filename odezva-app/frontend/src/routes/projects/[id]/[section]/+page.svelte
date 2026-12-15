@@ -11,6 +11,7 @@
     import ExcitationsEditor from '$lib/components/ExcitationsEditor.svelte';
     import OutputsEditor from '$lib/components/OutputsEditor.svelte';
     import SetupsEditor from '$lib/components/SetupsEditor.svelte';
+    import JobsSection from '$lib/components/JobsSection.svelte';
 
     let { data } = $props();
 
@@ -35,6 +36,8 @@
     <OutputsEditor {store} />
 {:else if data.section.id === 'setups'}
     <SetupsEditor {store} />
+{:else if data.section.id === 'jobs'}
+    <JobsSection {store} />
 {:else}
     <Placeholder title={data.section.label}>
         This editor comes in a later step of the GUI plan (docs/gui.md).

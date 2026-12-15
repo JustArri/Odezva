@@ -9,6 +9,7 @@
     import { ask } from '$lib/state/dialog.svelte';
     import { ui } from '$lib/state/ui.svelte';
     import type { ProjectStore } from '$lib/state/project.svelte';
+    import RunButton from './RunButton.svelte';
 
     let { store }: { store: ProjectStore } = $props();
 
@@ -127,6 +128,7 @@
             <Icon icon={refresh} class={['size-3.5', busy === 'update' && 'animate-spin']} />
             Update model
         </button>
+        <RunButton {store} />
         <button type="button" class={button} disabled={busy !== null} onclick={saveProject}>
             <Icon icon={save} class="size-3.5" />
             {saved ? 'Saved' : 'Save'}

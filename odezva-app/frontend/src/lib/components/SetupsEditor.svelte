@@ -10,6 +10,7 @@
     import { lengthUnits, timeUnits } from '$lib/units';
     import EntityList from './EntityList.svelte';
     import ExprInput from './ExprInput.svelte';
+    import RunButton from './RunButton.svelte';
     import OptionalExpr from './OptionalExpr.svelte';
     import TextCell from './TextCell.svelte';
 
@@ -168,6 +169,7 @@
                             {/each}
                         </select>
                     </label>
+                    <RunButton {store} setup={target.id} primary />
                     <button
                         type="button"
                         class="text-danger hover:bg-danger-soft rounded px-2.5 py-1"

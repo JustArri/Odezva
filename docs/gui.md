@@ -1,6 +1,6 @@
 # Odezva GUI
 
-Status: accepted (2026-12-14); steps 1–5 done.
+Status: accepted (2026-12-14); steps 1–6 done.
 
 The GUI is one more client of the HTTP API that agents and scripts use. It
 adds no endpoints of its own: anything the GUI can do, a script can do the
@@ -209,6 +209,22 @@ Development: run the app (`cargo run -p odezva-app`, port 8080) and
   each selects its entity. Issue links select their entity too.
 - A setup shows its issues from the last model in its form.
 
+### Decisions in step 6
+
+- **Outdated live:** summaries and `ProjectChange` events carry the
+  project's fingerprint, and the GUI compares it with each job's, so jobs
+  turn outdated (and back, after an undo) as edits arrive. A new
+  `JobDeleted` event keeps every client's list right when a script deletes a
+  job.
+- **Run** sits in the project bar (with a setup choice when there are
+  several), in each setup's form and in the Jobs section. It opens the new
+  job. A refused run lists its issues by entity in a dialog.
+- **Rerun** repeats a job's snapshot; an outdated job also offers *Run again
+  with the current project*.
+- The Jobs section lists the project's jobs with state, age, duration and
+  actions; the selected job shows progress, times, its error and the
+  results it produced, which step 7 charts.
+
 ## Steps
 
 1. (Done.) **Scaffold:** SvelteKit, Tailwind, orval from `generate-api`, embedded
@@ -222,7 +238,7 @@ Development: run the app (`cargo run -p odezva-app`, port 8080) and
    selection.
 5. (Done.) **Signals** (with a waveform preview), **excitations**, **outputs**,
    **setups**.
-6. **Jobs:** run, live progress, cancel, rerun, delete, outdated.
+6. (Done.) **Jobs:** run, live progress, cancel, rerun, delete, outdated.
 7. **Results:** npy reader, uPlot charts for probes, spectra, monitors and
    S-parameters, downloads.
 

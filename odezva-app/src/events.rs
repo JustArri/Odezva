@@ -19,6 +19,8 @@ use serde::Serialize;
 use utoipa::ToSchema;
 
 /// One server-sent event of `/api/events`, serialized as JSON.
+// Sent once in an `Arc` to every subscriber, so variant sizes do not matter.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(tag = "type", content = "data")]
 pub enum Notification {
@@ -27,6 +29,13 @@ pub enum Notification {
     Job(Job),
     /// A running job's progress, at most a few times per second per job.
     JobProgress(JobProgress),
+    /// A job and its results were deleted.
+    JobDeleted(JobDeleted),
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct JobDeleted {
+    pub job_id: JobId,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -44,6 +53,9 @@ pub struct ProjectChange {
     pub revision: u64,
     /// Whether the project has edits not yet reflected in its model.
     pub dirty: bool,
+    /// The project's fingerprint after the change, to tell which jobs it
+    /// made outdated.
+    pub fingerprint: String,
 
     #[serde(flatten)]
     pub kind: ProjectChangeKind,

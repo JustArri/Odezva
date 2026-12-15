@@ -37,13 +37,13 @@
         choose(null);
     }}>
     <h2 class="text-base font-semibold">{title}</h2>
-    <p class="text-muted mt-2">{message}</p>
+    <p class="text-muted mt-2 whitespace-pre-line">{message}</p>
     <div class="mt-5 flex justify-end gap-2">
         <button
             type="button"
             class="text-muted hover:bg-hover hover:text-fg rounded px-3 py-1.5"
             onclick={() => choose(null)}>
-            Cancel
+            {choices.length ? 'Cancel' : 'Close'}
         </button>
         {#each choices as choice (choice.value)}
             <button

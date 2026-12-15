@@ -1,4 +1,5 @@
 import * as api from '$lib/generated/api';
+import { ok } from '$lib/api/fetch';
 import type { ProjectId, ProjectSummary } from '$lib/generated/models';
 import { onNotification, onResync } from './connection.svelte';
 
@@ -20,7 +21,7 @@ export function openProject(id: ProjectId): ProjectSummary | undefined {
 }
 
 async function refresh() {
-    const { data } = await api.listProjects();
+    const { data } = ok(await api.listProjects());
     open.splice(0, open.length, ...data);
     status.loaded = true;
 }
@@ -47,6 +48,7 @@ onNotification((notification) => {
     const project = open[index];
     project.revision = change.revision;
     project.dirty = change.dirty;
+    project.fingerprint = change.fingerprint;
     if (change.type === 'Name') project.name = change.data.name;
     if (change.type === 'Model') project.model_revision = change.data.model.revision;
 });

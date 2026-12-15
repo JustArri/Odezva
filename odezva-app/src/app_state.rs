@@ -55,6 +55,7 @@ impl AppState {
             project_id,
             revision: project.revision(),
             dirty: project.is_dirty(),
+            fingerprint: project.fingerprint(),
             kind,
         };
         // No subscribers is not an error.

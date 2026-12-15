@@ -52,6 +52,9 @@ pub struct ProjectSummary {
     pub dirty: bool,
     /// Revision of the last built model, if any.
     pub model_revision: Option<u64>,
+    /// A hash of the definition; a job is outdated while it differs from
+    /// the job's `fingerprint`.
+    pub fingerprint: String,
 }
 
 impl ProjectSummary {
@@ -62,6 +65,7 @@ impl ProjectSummary {
             revision: project.revision(),
             dirty: project.is_dirty(),
             model_revision: project.model().map(|model| model.revision),
+            fingerprint: project.fingerprint(),
         }
     }
 }

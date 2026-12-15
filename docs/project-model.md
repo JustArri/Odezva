@@ -666,7 +666,9 @@ Jobs and results are kept on disk, next to the projects:
 
 Events: `Job` with the full job whenever its state changes, and
 `JobProgress { job_id, progress }` at most every 250 ms per job (phase
-changes always). Store work runs off the async runtime
+changes always), and `JobDeleted { job_id }`. Project summaries and every
+`ProjectChange` carry the project's `fingerprint`, so a client can tell
+which jobs are outdated as edits arrive, without refetching jobs. Store work runs off the async runtime
 (`spawn_blocking`).
 
 ### Decisions
