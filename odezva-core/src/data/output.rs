@@ -175,6 +175,15 @@ pub enum OutputKind<F> {
     /// Where each run's power goes: to the ports, out through open faces
     /// and into lossy materials.
     EnergyBalance {},
+    /// The incident and outgoing power waves of port modes over time, and
+    /// their absolute spectra over `band` (absent: the frequencies of
+    /// interest). `ports` absent or `null` means every port.
+    PortSignals {
+        #[serde(default)]
+        ports: Option<Vec<ExcitationId>>,
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        band: Option<Band<F>>,
+    },
 }
 
 pub static FREQUENCY: FieldSpec = FieldSpec::constant("frequency", Quantity::Frequency).positive();
@@ -288,6 +297,9 @@ impl<F> FieldSet<F> for OutputKind<F> {
                 .map(FieldSet::fields)
                 .unwrap_or_default(),
             OutputKind::EnergyBalance {} => Vec::new(),
+            OutputKind::PortSignals { band, .. } => {
+                band.as_ref().map(FieldSet::fields).unwrap_or_default()
+            }
         }
     }
 
@@ -316,6 +328,10 @@ impl<F> FieldSet<F> for OutputKind<F> {
                 conversion: conversion.map(|conversion| conversion.map(f)),
             },
             OutputKind::EnergyBalance {} => OutputKind::EnergyBalance {},
+            OutputKind::PortSignals { ports, band } => OutputKind::PortSignals {
+                ports,
+                band: band.map(|band| band.map(f)),
+            },
         }
     }
 }
@@ -328,6 +344,7 @@ impl<F> OutputKind<F> {
                 band, conversion, ..
             } => (band.as_ref(), conversion.as_ref()),
             OutputKind::SParameters { conversion, .. } => (None, conversion.as_ref()),
+            OutputKind::PortSignals { band, .. } => (band.as_ref(), None),
             OutputKind::FieldMonitor { .. } | OutputKind::EnergyBalance {} => (None, None),
         }
     }
@@ -346,7 +363,8 @@ impl<F> OutputKind<F> {
                 .map_err(ProjectError::DimensionMismatch),
             OutputKind::FieldMonitor { .. }
             | OutputKind::SParameters { .. }
-            | OutputKind::EnergyBalance {} => Ok(()),
+            | OutputKind::EnergyBalance {}
+            | OutputKind::PortSignals { .. } => Ok(()),
         }
     }
 
@@ -354,6 +372,9 @@ impl<F> OutputKind<F> {
     pub fn excitations(&self) -> &[ExcitationId] {
         match self {
             OutputKind::SParameters {
+                ports: Some(ports), ..
+            }
+            | OutputKind::PortSignals {
                 ports: Some(ports), ..
             } => ports,
             _ => &[],

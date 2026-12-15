@@ -60,5 +60,18 @@ export function outputParameters(
         }
         case 'energy_balance':
             return [];
+        case 'port_signals': {
+            const names = kind.ports?.map(
+                (id) => excitations.find((excitation) => excitation.id === id)?.name ?? `#${id}`
+            );
+            const rows = [{ label: 'Ports', value: names ? names.join(', ') : 'all ports' }];
+            if (kind.band) {
+                rows.push({
+                    label: 'Band',
+                    value: `${kind.band.start.expression} to ${kind.band.end.expression} ${frequencyUnits[units.frequency]}`
+                });
+            }
+            return rows;
+        }
     }
 }

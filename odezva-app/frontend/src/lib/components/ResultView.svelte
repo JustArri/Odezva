@@ -130,6 +130,14 @@
                     { name: 'values', ref: data.values },
                     ...conversionRefs(data.conversion)
                 ];
+            case 'port_signals':
+                return [
+                    { name: 'incident', ref: data.incident },
+                    { name: 'outgoing', ref: data.outgoing },
+                    { name: 'frequencies', ref: data.frequencies },
+                    { name: 'incident_spectrum', ref: data.incident_spectrum },
+                    { name: 'outgoing_spectrum', ref: data.outgoing_spectrum }
+                ];
             case 'active_s_parameters':
                 return [
                     { name: 'frequencies', ref: data.frequencies },
@@ -298,6 +306,12 @@
 
     // Energy balances as shares of the incident power, or as powers.
     let balanceMode = $state<'share' | 'power'>('share');
+
+    /** Column `index` of a real `[rows, count]` array. */
+    function column(array: NpyArray, index: number, count: number): Float64Array {
+        const rows = Math.floor(array.data.length / count);
+        return Float64Array.from({ length: rows }, (_, r) => array.data[r * count + index]);
+    }
 
     /** Row `index` of a `[rows, count]` array. */
     function row(array: NpyArray, index: number, count: number): Float64Array {
@@ -536,6 +550,85 @@
                 {data.wave_impedances?.map((value) => `${formatNumber(value)} Ω`).join(', ')}.
             </p>
         {/if}
+    {:else if result.data.type === 'port_signals'}
+        {@const data = result.data}
+        {@const ports = data.terminals}
+        {@const count = ports.length}
+        {@const driven = ports
+            .map((_, i) => i)
+            .filter((i) => column(arrays!.incident, i, count).some((value) => value !== 0))}
+        {@const waves = fEntries ?? [
+            ...driven.map((i) => `a${i}`),
+            ...ports.map((_, i) => `b${i}`)
+        ]}
+        {@const shownWaves = ports.flatMap((_, i) =>
+            (['a', 'b'] as const)
+                .filter((wave) => waves.includes(`${wave}${i}`))
+                .map((wave) => ({ wave, i }))
+        )}
+        {@const times = arrays.incident.data.length / Math.max(count, 1)}
+        {@const x = Float64Array.from(
+            { length: times },
+            (_, n) => (data.start + n * data.step) / units.time.scale
+        )}
+        {#snippet waveControls()}
+            {#each ports.keys() as i (i)}
+                {#each ['a', 'b'] as wave (wave)}
+                    <label class="inline-flex items-center gap-1">
+                        <input
+                            type="checkbox"
+                            checked={waves.includes(`${wave}${i}`)}
+                            onchange={(event) =>
+                                (fEntries = event.currentTarget.checked
+                                    ? [...waves, `${wave}${i}`]
+                                    : waves.filter((entry) => entry !== `${wave}${i}`))} />
+                        {wave}{i + 1}
+                    </label>
+                {/each}
+            {/each}
+        {/snippet}
+        <div class="grid gap-2">
+            <div class="grid gap-1">
+                <div class="flex flex-wrap items-center gap-3">
+                    <h4 class="eyebrow">Port waves</h4>
+                    <div class="flex flex-wrap gap-3 text-xs">{@render waveControls()}</div>
+                </div>
+                <Plot
+                    {x}
+                    series={shownWaves.map(({ wave, i }) => ({
+                        label: `${wave}${i + 1} (${data.incident.unit})`,
+                        values: column(wave === 'a' ? arrays!.incident : arrays!.outgoing, i, count)
+                    }))}
+                    xLabel="t ({units.time.name})"
+                    yLabel={data.incident.unit} />
+            </div>
+            <ComplexChart
+                title="Absolute spectra"
+                kind="spectrum"
+                frequencies={arrays.frequencies}
+                curves={shownWaves.map(({ wave, i }) => ({
+                    label: `${wave}${i + 1}`,
+                    values: complexSeries(
+                        wave === 'a' ? arrays!.incident_spectrum : arrays!.outgoing_spectrum,
+                        i,
+                        arrays!.frequencies.data.length,
+                        count
+                    )
+                }))}
+                unit={data.outgoing_spectrum.unit}
+                views={generalViews}
+                frequencyScale={units.frequency.scale}
+                frequencyUnit={units.frequency.name}
+                timeScale={units.time.scale}
+                timeUnit={units.time.name}
+                band={frequencyBand} />
+            <p class="text-muted text-xs">
+                Each port’s incident (a) and outgoing (b) power wave as it is, referred to its
+                reference impedance, and its Fourier transform, not divided by the excitation’s
+                spectrum: what a nonlinear or time-varying structure sends to DC, harmonics and
+                sidebands shows here.
+            </p>
+        </div>
     {:else if result.data.type === 'active_s_parameters'}
         {@const data = result.data}
         {@const ports = data.terminals}

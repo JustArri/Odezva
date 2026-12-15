@@ -121,6 +121,7 @@ impl Solver for Fdtd1d {
                     FieldMonitorTimes,
                     SParameters,
                     EnergyBalance,
+                    PortSignals,
                 ],
             },
             settings: settings(),

@@ -135,6 +135,7 @@ pub enum OutputType {
     FieldMonitorTimes,
     SParameters,
     EnergyBalance,
+    PortSignals,
 }
 
 impl<F> ExcitationKind<F> {
@@ -177,6 +178,7 @@ impl<F> OutputKind<F> {
             } => OutputType::FieldMonitorTimes,
             OutputKind::SParameters { .. } => OutputType::SParameters,
             OutputKind::EnergyBalance {} => OutputType::EnergyBalance,
+            OutputKind::PortSignals { .. } => OutputType::PortSignals,
         }
     }
 }

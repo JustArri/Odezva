@@ -54,4 +54,5 @@
 - [Diodes](design/diodes.md)
 - [Solving excitations together](design/simultaneous.md)
 - [Reference planes](design/reference-planes.md)
+- [Port signals](design/port-signals.md)
 - [Roadmap](design/roadmap.md)

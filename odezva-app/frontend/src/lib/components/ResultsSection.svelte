@@ -113,6 +113,7 @@
         field_series: 'field over time',
         s_matrix: 'S-matrix',
         active_s_parameters: 'active S-parameters',
+        port_signals: 'port signals',
         energy_balance: 'energy balance'
     };
 </script>

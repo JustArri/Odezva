@@ -41,13 +41,15 @@
         field_probe: 'Field probe',
         field_monitor: 'Field monitor',
         s_parameters: 'S-parameters',
-        energy_balance: 'Energy balance'
+        energy_balance: 'Energy balance',
+        port_signals: 'Port signals'
     };
     const shortNames: Record<OutputType, string> = {
         field_probe: 'Probe',
         field_monitor: 'Monitor',
         s_parameters: 'S-params',
-        energy_balance: 'Balance'
+        energy_balance: 'Balance',
+        port_signals: 'Ports'
     };
     const components: Component[] = ['x', 'y', 'z'];
 
@@ -68,6 +70,7 @@
             }
             case 's_parameters':
             case 'energy_balance':
+            case 'port_signals':
                 return { type };
         }
     }
@@ -130,6 +133,13 @@
             }
             case 'energy_balance':
                 return 'Where each run’s power goes';
+            case 'port_signals': {
+                const count = kind.ports?.length ?? ports.length;
+                const signals = `Port waves · ${kind.ports ? count : 'all'} ${count === 1 ? 'port' : 'ports'}`;
+                return kind.band
+                    ? `${signals} · ${kind.band.start.expression} to ${kind.band.end.expression} ${units.frequency}`
+                    : signals;
+            }
         }
     }
 
@@ -148,7 +158,8 @@
                 field_probe: 'probe',
                 field_monitor: 'monitor',
                 s_parameters: 'S',
-                energy_balance: 'balance'
+                energy_balance: 'balance',
+                port_signals: 'ports'
             }[type];
             const created = await edits.outputs.create(store, {
                 name: freshName(base, outputs),
@@ -163,7 +174,7 @@
         });
 
     function togglePort(target: OutputInfo, port: number, on: boolean) {
-        if (target.kind.type !== 's_parameters') return;
+        if (target.kind.type !== 's_parameters' && target.kind.type !== 'port_signals') return;
         const current = target.kind.ports ?? ports.map((p) => p.id);
         const next = on
             ? [...current, port].sort((a, b) => a - b)
@@ -184,6 +195,42 @@
 
     const select_ = 'control';
 </script>
+
+{#snippet portsSection(target: OutputInfo, chosen: number[] | null)}
+    <label class="flex items-center gap-2">
+        <input
+            type="checkbox"
+            checked={chosen == null}
+            onchange={(event) =>
+                run(() =>
+                    patchKind(
+                        target,
+                        ['ports'],
+                        event.currentTarget.checked ? undefined : ports.map((p) => p.id)
+                    )
+                )} />
+        Every port of the project
+    </label>
+    {#if ports.length === 0}
+        <p class="text-warn text-xs">The project has no ports yet.</p>
+    {:else}
+        <ul class="grid gap-1 pl-6">
+            {#each ports as port (port.id)}
+                <li>
+                    <label class="flex items-center gap-2">
+                        <input
+                            type="checkbox"
+                            disabled={chosen == null}
+                            checked={chosen == null || chosen.includes(port.id)}
+                            onchange={(event) =>
+                                togglePort(target, port.id, event.currentTarget.checked)} />
+                        {port.name}
+                    </label>
+                </li>
+            {/each}
+        </ul>
+    {/if}
+{/snippet}
 
 {#snippet bandSection(target: OutputInfo, band: BandExprInfo | null)}
     <section class="grid gap-3">
@@ -293,7 +340,9 @@
                     class="btn btn-secondary btn-sm flex-1 px-1"
                     title="Add {label === 'S-parameters'
                         ? label
-                        : `${/^[aeiou]/i.test(label) ? 'an' : 'a'} ${label.toLowerCase()}`}"
+                        : label === 'Port signals'
+                          ? label.toLowerCase()
+                          : `${/^[aeiou]/i.test(label) ? 'an' : 'a'} ${label.toLowerCase()}`}"
                     onclick={() => add(type as OutputType)}>
                     + {shortNames[type as OutputType]}
                 </button>
@@ -515,51 +564,62 @@
                         Time-domain solvers add the energies of the whole run, with the work
                         time-varying materials do on the field.
                     </p>
+                {:else if kind.type === 'port_signals'}
+                    <p class="text-muted">
+                        Each port mode’s incident and outgoing power waves over time, referred to
+                        its reference impedance, and their absolute spectra: the Fourier transforms
+                        as they are, not divided by the excitation’s spectrum. For runs where
+                        S-parameters do not hold, such as with diodes, they show DC, harmonics and
+                        sidebands.
+                    </p>
+                    {@render portsSection(target, kind.ports ?? null)}
+                    <section class="grid gap-3">
+                        <label class="flex items-center gap-1.5">
+                            <input
+                                type="checkbox"
+                                class="accent-(--c-accent)"
+                                checked={!!kind.band}
+                                onchange={(event) =>
+                                    run(() =>
+                                        patchKind(
+                                            target,
+                                            ['band'],
+                                            event.currentTarget.checked ? bandDefaults() : undefined
+                                        )
+                                    )} />
+                            <span class="eyebrow">Own band</span>
+                        </label>
+                        {#if kind.band}
+                            {@const band = kind.band}
+                            <p class="text-muted">
+                                The spectra over this band instead of the frequencies of interest.
+                                From 0 it holds DC; the mesh is made fine enough for its end.
+                            </p>
+                            <div class="grid grid-cols-2 gap-3">
+                                <ExprInput
+                                    label="From"
+                                    unit={units.frequency}
+                                    info={band.start}
+                                    commit={(value) =>
+                                        patchKind(target, ['band', 'start'], value)} />
+                                <ExprInput
+                                    label="To"
+                                    unit={units.frequency}
+                                    info={band.end}
+                                    commit={(value) => patchKind(target, ['band', 'end'], value)} />
+                            </div>
+                        {:else}
+                            <p class="text-muted text-xs">
+                                The spectra cover the frequencies of interest.
+                            </p>
+                        {/if}
+                    </section>
                 {:else}
-                    {@const chosen = kind.ports ?? null}
                     <p class="text-muted">
                         The scattering matrix between ports, over the frequencies of interest. Each
                         port it names must be excited by the setup that runs it.
                     </p>
-                    <label class="flex items-center gap-2">
-                        <input
-                            type="checkbox"
-                            checked={chosen == null}
-                            onchange={(event) =>
-                                run(() =>
-                                    patchKind(
-                                        target,
-                                        ['ports'],
-                                        event.currentTarget.checked
-                                            ? undefined
-                                            : ports.map((p) => p.id)
-                                    )
-                                )} />
-                        Every port of the project
-                    </label>
-                    {#if ports.length === 0}
-                        <p class="text-warn text-xs">The project has no ports yet.</p>
-                    {:else}
-                        <ul class="grid gap-1 pl-6">
-                            {#each ports as port (port.id)}
-                                <li>
-                                    <label class="flex items-center gap-2">
-                                        <input
-                                            type="checkbox"
-                                            disabled={chosen == null}
-                                            checked={chosen == null || chosen.includes(port.id)}
-                                            onchange={(event) =>
-                                                togglePort(
-                                                    target,
-                                                    port.id,
-                                                    event.currentTarget.checked
-                                                )} />
-                                        {port.name}
-                                    </label>
-                                </li>
-                            {/each}
-                        </ul>
-                    {/if}
+                    {@render portsSection(target, kind.ports ?? null)}
                     {@render conversionSection(target, kind.conversion ?? null)}
                 {/if}
             </div>

@@ -41,7 +41,9 @@ are the base for the same features in 2D and 3D.
    Design: [Diodes](diodes.md). Done in 1D (2026-12-15), with a bias on
    the diode (a current or a voltage) that runs solve around (2026-12-15).
    With a temperature, a shunt conductance and a parallel capacitance it
-   reproduces CST's diode (2026-12-15). Left: absolute port spectra.
+   reproduces CST's diode (2026-12-15), and absolute port spectra
+   show what it sends to DC and harmonics ([port signals](port-signals.md),
+   2026-12-16).
 4. **Efficiencies.** Radiation efficiency (radiated / accepted) and total
    efficiency (radiated / incident) per frequency, from the energy balance.
    They mean something once a discrete port radiates through open faces.
@@ -56,8 +58,8 @@ are the base for the same features in 2D and 3D.
 
 What an RF user expects first; cheap once the ports exist.
 
-- **Port signals as an output**: the incident and outgoing waves of each
-  port and mode over time. Today they are a diagnostic.
+- **Port signals as an output**: done (2026-12-16), with their absolute
+  spectra ([design](port-signals.md)).
 - **Z and Y matrices**, from S and the reference impedances.
 - **Renormalizing S** to other reference impedances after the run.
 - **Touchstone export** (`.sNp`) of S-matrices.
@@ -79,7 +81,8 @@ Left from the [conversion results](conversion.md):
   where the orders overlap (`sidebands_overlap`).
 - **Renormalizing conversion matrices** to the reference impedances; they
   are referred to each port's own wave impedance today.
-- **Absolute spectra of the port waves**, and energy spectra per frequency.
+- **Energy spectra per frequency**; the absolute spectra of the port waves
+  are done, as [port signals](port-signals.md).
 - **Time-varying dispersion terms**: Debye and Lorentz terms whose
   parameters vary in time.
 
