@@ -6,6 +6,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 ### Added
+ - Energy balance output: where each run's power goes, to ports, out through open faces and into lossy materials, with the residual and the energies of the whole run.
  - A playback speed setting for field series
  - Model warnings, starting with signals whose band does not cover the frequencies of interest
  - Built-in pulse signals: Gaussian pulse, Ricker wavelet, tone burst and sine with ramps
@@ -46,6 +47,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
  - Project model
 
 ### Changed
+ - Solvers record outputs through one shared recording layer; the test solver now records a travelling wave instead of made-up results.
  - Objects are now the geometry, and the frequency range the frequencies of interest, in the API, project files and GUI
  - Field results give a grid instead of positions
  - Dev script runs the test solvers
