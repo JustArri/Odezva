@@ -161,6 +161,7 @@ pub struct SignalInfo {
     pub kind: SignalKind<ExprInfo>,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Signal {
     name: String,
@@ -201,6 +202,9 @@ impl Signal {
 pub struct Signals {
     items: Collection<SignalId, Signal>,
 }
+
+#[cfg(feature = "openapi")]
+crate::data::collection::collection_schema!(Signals, Signal);
 
 impl Signals {
     /// A library with the built-in Gaussian signal (id 0).

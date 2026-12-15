@@ -18,3 +18,22 @@ load.
 
 Other tools may write project files: the format is a public contract, like
 the APIs.
+
+## Schema
+
+The editor serves the file's JSON Schema (draft 2020-12) at
+`GET /api/project-schema`, generated from the types a file is read into, so
+it always matches what loads. A tool can check a project against it before
+saving or submitting it:
+
+```python
+import json, requests
+from jsonschema import Draft202012Validator
+
+schema = requests.get("http://localhost:8081/api/project-schema").json()
+Draft202012Validator(schema).validate(json.load(open("project.json")))
+```
+
+Loading checks more than a schema can: that every id refers to something,
+names are unique and each expression belongs to one field. In the file,
+fields hold expression ids; their sources are in `expressions`.

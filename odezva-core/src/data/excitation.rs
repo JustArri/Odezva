@@ -298,6 +298,7 @@ pub struct ExcitationInfo {
     pub kind: ExcitationKind<ExprInfo>,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Excitation {
     name: String,
@@ -342,6 +343,9 @@ impl Excitation {
 pub struct Excitations {
     items: Collection<ExcitationId, Excitation>,
 }
+
+#[cfg(feature = "openapi")]
+crate::data::collection::collection_schema!(Excitations, Excitation);
 
 impl Excitations {
     pub fn get(&self, id: ExcitationId) -> Option<&Excitation> {

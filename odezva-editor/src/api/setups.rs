@@ -1,21 +1,20 @@
-use super::{ApiResult, ProjectPath, get_project, project_error};
+use super::{ApiError, ApiResult, ProjectPath, get_project, project_error};
 use crate::{app_state::AppState, events::ProjectChangeKind};
 use axum::{
     Json,
     extract::{Path, State},
     http::StatusCode,
-    response::{IntoResponse, Response},
 };
 use odezva_core::{
+    api_error::{ErrorBody, ErrorCode},
     data::{
-        model::ModelIssue,
         project::{Project, ProjectId},
         setup::{SetupId, SetupInfo, SetupInput, SetupPatch},
     },
     jobs::{JobSpec, SubmitError},
 };
-use serde::{Deserialize, Serialize};
-use utoipa::{IntoParams, ToSchema};
+use serde::Deserialize;
+use utoipa::IntoParams;
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 pub fn router() -> OpenApiRouter<AppState> {
@@ -53,7 +52,7 @@ fn publish(
     params(ProjectPath),
     responses(
         (status = OK, body = Vec<SetupInfo>, description = "Setups in id order"),
-        (status = NOT_FOUND, body = String, description = "Project is not open"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open"),
     ),
 )]
 async fn list_setups(
@@ -75,8 +74,8 @@ async fn list_setups(
         constant. The model checks it against the solver's capabilities (see /solvers).",
     responses(
         (status = CREATED, body = SetupInfo, description = "Setup created"),
-        (status = BAD_REQUEST, body = String, description = "Empty or duplicate name, unknown excitation, or a field uses $t, $x, $y or $z"),
-        (status = NOT_FOUND, body = String, description = "Project is not open"),
+        (status = BAD_REQUEST, body = ErrorBody, description = "Empty or duplicate name, unknown excitation, or a field uses $t, $x, $y or $z"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open"),
     ),
 )]
 async fn create_setup(
@@ -100,7 +99,7 @@ async fn create_setup(
     params(SetupPath),
     responses(
         (status = OK, body = SetupInfo, description = "The setup"),
-        (status = NOT_FOUND, body = String, description = "Project is not open or setup not found"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open or setup not found"),
     ),
 )]
 async fn setup(
@@ -113,7 +112,7 @@ async fn setup(
     let project = get_project(&state, project_id).await?;
     let info = project.read().await.setup(setup_id);
     info.map(Json)
-        .ok_or_else(|| (StatusCode::NOT_FOUND, format!("setup {setup_id} not found")))
+        .ok_or_else(|| ApiError::not_found(format!("setup {setup_id} not found")))
 }
 
 //--------------------------------------------------------------------------------------------------
@@ -127,8 +126,8 @@ async fn setup(
         changes.",
     responses(
         (status = OK, body = SetupInfo, description = "The updated setup"),
-        (status = BAD_REQUEST, body = String, description = "Empty or duplicate name, unknown excitation, or a field uses $t, $x, $y or $z"),
-        (status = NOT_FOUND, body = String, description = "Project is not open or setup not found"),
+        (status = BAD_REQUEST, body = ErrorBody, description = "Empty or duplicate name, unknown excitation, or a field uses $t, $x, $y or $z"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open or setup not found"),
     ),
 )]
 async fn update_setup(
@@ -157,7 +156,7 @@ async fn update_setup(
     params(SetupPath),
     responses(
         (status = NO_CONTENT, description = "Setup deleted"),
-        (status = NOT_FOUND, body = String, description = "Project is not open or setup not found"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open or setup not found"),
     ),
 )]
 async fn delete_setup(
@@ -176,13 +175,6 @@ async fn delete_setup(
 
 //--------------------------------------------------------------------------------------------------
 
-/// Why a setup cannot run, with the model issues to fix.
-#[derive(Debug, Serialize, ToSchema)]
-pub struct RunRejected {
-    pub message: String,
-    pub issues: Vec<ModelIssue>,
-}
-
 #[utoipa::path(
     get,
     path = "/{project_id}/setups/{setup_id}/job-spec",
@@ -193,8 +185,8 @@ pub struct RunRejected {
         this setup.",
     responses(
         (status = OK, body = JobSpec, description = "The spec"),
-        (status = NOT_FOUND, body = String, description = "Project is not open or setup not found"),
-        (status = CONFLICT, body = RunRejected, description = "The setup cannot run; `issues` says why"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open or setup not found"),
+        (status = CONFLICT, body = ErrorBody, description = "The setup cannot run; `issues` says why"),
     ),
 )]
 async fn job_spec(
@@ -203,21 +195,19 @@ async fn job_spec(
         project_id,
         setup_id,
     }): Path<SetupPath>,
-) -> Response {
-    let project = match get_project(&state, project_id).await {
-        Ok(project) => project,
-        Err(error) => return error.into_response(),
-    };
+) -> ApiResult<Json<JobSpec>> {
+    let project = get_project(&state, project_id).await?;
     let error = match JobSpec::new(&*project.read().await, setup_id, Some(project_id)) {
-        Ok(spec) => return Json(spec).into_response(),
+        Ok(spec) => return Ok(Json(spec)),
         Err(error) => error,
     };
     let message = error.to_string();
-    match error {
-        SubmitError::SetupNotFound(_) => (StatusCode::NOT_FOUND, message).into_response(),
-        SubmitError::NotRunnable { issues } => {
-            (StatusCode::CONFLICT, Json(RunRejected { message, issues })).into_response()
-        }
-        SubmitError::Snapshot(_) => (StatusCode::INTERNAL_SERVER_ERROR, message).into_response(),
-    }
+    Err(match error {
+        SubmitError::SetupNotFound(_) => ApiError::not_found(message),
+        SubmitError::NotRunnable { issues } => ApiError(ErrorBody {
+            issues: Some(issues),
+            ..ErrorBody::new(ErrorCode::NotRunnable, message)
+        }),
+        SubmitError::Snapshot(_) => ApiError::internal(message),
+    })
 }

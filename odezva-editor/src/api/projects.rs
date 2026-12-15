@@ -1,4 +1,4 @@
-use super::{ApiResult, ProjectPath, get_project, project_error};
+use super::{ApiError, ApiResult, ProjectPath, get_project, project_error};
 use crate::{app_state::AppState, events::ProjectChangeKind};
 use axum::{
     Json,
@@ -6,6 +6,7 @@ use axum::{
     http::StatusCode,
 };
 use odezva_core::{
+    api_error::{ErrorBody, ErrorCode},
     data::{
         domain::{Dimension, DomainInfo},
         excitation::ExcitationInfo,
@@ -149,7 +150,7 @@ async fn list_projects(State(state): State<AppState>) -> Json<Vec<ProjectSummary
     request_body = CreateProject,
     responses(
         (status = CREATED, body = ProjectSummary, description = "Project created and open"),
-        (status = BAD_REQUEST, body = String, description = "Empty name, or a bound of the frequencies of interest uses $t, $x, $y or $z"),
+        (status = BAD_REQUEST, body = ErrorBody, description = "Empty name, or a bound of the frequencies of interest uses $t, $x, $y or $z"),
     ),
 )]
 async fn create_project(
@@ -176,7 +177,7 @@ async fn create_project(
     params(ProjectPath),
     responses(
         (status = OK, body = ProjectDetails, description = "The project definition"),
-        (status = NOT_FOUND, body = String, description = "Project is not open"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open"),
     ),
 )]
 async fn project(
@@ -209,8 +210,8 @@ async fn project(
     description = "Closes the project without saving it.",
     responses(
         (status = NO_CONTENT, description = "Project closed"),
-        (status = NOT_FOUND, body = String, description = "Project is not open"),
-        (status = CONFLICT, body = String, description = "Project is busy; retry"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open"),
+        (status = CONFLICT, body = ErrorBody, description = "Project is busy; retry"),
     ),
 )]
 async fn close_project(
@@ -222,11 +223,10 @@ async fn close_project(
         .remove(project_id)
         .await
         .map_err(|error| match error {
-            RemoveError::NotFound => (
-                StatusCode::NOT_FOUND,
-                format!("project {project_id} is not open"),
-            ),
-            RemoveError::ProjectInUse => (StatusCode::CONFLICT, error.to_string()),
+            RemoveError::NotFound => {
+                ApiError::not_found(format!("project {project_id} is not open"))
+            }
+            RemoveError::ProjectInUse => ApiError::new(ErrorCode::InUse, error.to_string()),
         })?;
     state.publish(project_id, &project, ProjectChangeKind::Closed);
     Ok(StatusCode::NO_CONTENT)
@@ -240,8 +240,8 @@ async fn close_project(
     params(ProjectPath),
     responses(
         (status = NO_CONTENT, description = "Project saved"),
-        (status = NOT_FOUND, body = String, description = "Project is not open"),
-        (status = INTERNAL_SERVER_ERROR, body = String, description = "Saving failed"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open"),
+        (status = INTERNAL_SERVER_ERROR, body = ErrorBody, description = "Saving failed"),
     ),
 )]
 async fn save_project(
@@ -252,7 +252,7 @@ async fn save_project(
     let mut project = project.write().await;
     project_files::save(project_id, &project)
         .await
-        .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+        .map_err(ApiError::internal)?;
     project.mark_saved();
     state.publish(project_id, &project, ProjectChangeKind::Saved);
     Ok(StatusCode::NO_CONTENT)
@@ -267,8 +267,8 @@ async fn save_project(
     request_body(content = String, content_type = "application/json", description = "The new name, as a JSON string"),
     responses(
         (status = NO_CONTENT, description = "Name set"),
-        (status = BAD_REQUEST, body = String, description = "Empty name"),
-        (status = NOT_FOUND, body = String, description = "Project is not open"),
+        (status = BAD_REQUEST, body = ErrorBody, description = "Empty name"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open"),
     ),
 )]
 async fn set_name(
@@ -291,7 +291,7 @@ async fn set_name(
     params(ProjectPath),
     responses(
         (status = OK, body = Units, description = "The units expressions are written in"),
-        (status = NOT_FOUND, body = String, description = "Project is not open"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open"),
     ),
 )]
 async fn units(
@@ -313,7 +313,7 @@ async fn units(
                    rescaled: `2` stays `2` and now means 2 of the new unit.",
     responses(
         (status = NO_CONTENT, description = "Units set"),
-        (status = NOT_FOUND, body = String, description = "Project is not open"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open"),
     ),
 )]
 async fn set_units(
@@ -342,8 +342,8 @@ async fn set_units(
                    that is negative or reversed is accepted and reported by the model.",
     responses(
         (status = OK, body = Interval<ExprInfo>, description = "The new frequencies of interest"),
-        (status = BAD_REQUEST, body = String, description = "A bound uses $t, $x, $y or $z; nothing changes"),
-        (status = NOT_FOUND, body = String, description = "Project is not open"),
+        (status = BAD_REQUEST, body = ErrorBody, description = "A bound uses $t, $x, $y or $z; nothing changes"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open"),
     ),
 )]
 async fn set_frequencies_of_interest(
@@ -377,13 +377,13 @@ async fn set_frequencies_of_interest(
     path = "",
     responses(
         (status = OK, body = Vec<SavedProject>, description = "Saved projects, by name"),
-        (status = INTERNAL_SERVER_ERROR, body = String, description = "Projects directory unreadable"),
+        (status = INTERNAL_SERVER_ERROR, body = ErrorBody, description = "Projects directory unreadable"),
     ),
 )]
 async fn list_saved_projects() -> ApiResult<Json<Vec<SavedProject>>> {
     let saved = project_files::list()
         .await
-        .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+        .map_err(ApiError::internal)?;
     Ok(Json(
         saved
             .into_iter()
@@ -411,8 +411,8 @@ async fn list_saved_projects() -> ApiResult<Json<Vec<SavedProject>>> {
     params(ProjectPath),
     responses(
         (status = OK, body = ProjectSummary, description = "Project opened"),
-        (status = BAD_REQUEST, body = String, description = "Saved project is missing or invalid"),
-        (status = CONFLICT, body = String, description = "Project is already open"),
+        (status = BAD_REQUEST, body = ErrorBody, description = "Saved project is missing or invalid"),
+        (status = CONFLICT, body = ErrorBody, description = "Project is already open"),
     ),
 )]
 async fn open_saved_project(
@@ -421,7 +421,7 @@ async fn open_saved_project(
 ) -> ApiResult<Json<ProjectSummary>> {
     let project = project_files::load(project_id)
         .await
-        .map_err(|error| (StatusCode::BAD_REQUEST, error.to_string()))?;
+        .map_err(|error| ApiError::new(ErrorCode::InvalidRequest, error.to_string()))?;
     Ok(Json(open(&state, project_id, project).await?))
 }
 
@@ -432,9 +432,9 @@ async fn open_saved_project(
     description = "Deletes a saved project's file. An open project must be closed first.",
     responses(
         (status = NO_CONTENT, description = "Saved project deleted"),
-        (status = NOT_FOUND, body = String, description = "No saved project with this id"),
-        (status = CONFLICT, body = String, description = "Project is open"),
-        (status = INTERNAL_SERVER_ERROR, body = String, description = "File could not be deleted"),
+        (status = NOT_FOUND, body = ErrorBody, description = "No saved project with this id"),
+        (status = CONFLICT, body = ErrorBody, description = "Project is open"),
+        (status = INTERNAL_SERVER_ERROR, body = ErrorBody, description = "File could not be deleted"),
     ),
 )]
 async fn delete_saved_project(
@@ -442,18 +442,17 @@ async fn delete_saved_project(
     Path(ProjectPath { project_id }): Path<ProjectPath>,
 ) -> ApiResult<StatusCode> {
     if state.projects.get(project_id).await.is_some() {
-        return Err((
-            StatusCode::CONFLICT,
+        return Err(ApiError::new(
+            ErrorCode::ProjectOpen,
             format!("project {project_id} is open; close it first"),
         ));
     }
     match project_files::delete(project_id).await {
         Ok(true) => Ok(StatusCode::NO_CONTENT),
-        Ok(false) => Err((
-            StatusCode::NOT_FOUND,
-            format!("no saved project {project_id}"),
-        )),
-        Err(error) => Err((StatusCode::INTERNAL_SERVER_ERROR, error.to_string())),
+        Ok(false) => Err(ApiError::not_found(format!(
+            "no saved project {project_id}"
+        ))),
+        Err(error) => Err(ApiError::internal(error)),
     }
 }
 
@@ -464,8 +463,8 @@ async fn open(state: &AppState, id: ProjectId, project: Project) -> ApiResult<Pr
         .insert(id, project)
         .await
         .map_err(|error| match error {
-            InsertError::AlreadyExists => (
-                StatusCode::CONFLICT,
+            InsertError::AlreadyExists => ApiError::new(
+                ErrorCode::ProjectOpen,
                 format!("project {id} is already open"),
             ),
         })?;

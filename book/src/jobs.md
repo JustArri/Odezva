@@ -9,8 +9,8 @@ when you keep editing.
 1. The client asks the editor for the **job spec**:
    `GET /api/projects/{id}/setups/{setup_id}/job-spec`. The editor builds
    the model from the current definition (updating the model first is not
-   needed) and answers the spec, or `409` with the issues when the setup
-   cannot run.
+   needed) and answers the spec, or `409` `not_runnable` with the issues
+   when the setup cannot run.
 2. The client posts the spec to the job service: `POST /api/jobs`. The job
    service checks it again, also against its solver's capabilities, and
    answers the queued job (`201`).
@@ -29,9 +29,12 @@ setup id, so a script can run a project file without the editor.
 | Answer | Meaning |
 |---|---|
 | `201` | Queued |
-| `409` | The setup cannot run; the body lists the issues, the solver's (`unsupported`, `invalid_setting`, `out_of_range`) included |
-| `422` | The spec is invalid, or the setup does not exist |
-| `501` | The job service has no solver with the setup's solver id |
+| `400` `invalid_request` | The spec is invalid, or the setup does not exist |
+| `409` `not_runnable` | The setup cannot run; `issues` lists them, the solver's (`unsupported`, `invalid_setting`, `out_of_range`) included |
+| `501` `no_solver` | The job service has no solver with the setup's solver id |
+
+Errors are JSON with a `code`, as everywhere; see
+[Scripting the API](scripting.md#errors).
 
 `POST /api/jobs/check` takes the same spec and answers, without queueing,
 what the setup's solver would refuse: a list of issues, empty when it

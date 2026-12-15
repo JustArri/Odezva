@@ -27,7 +27,14 @@ async function fetchNpy(url: string): Promise<ArrayBuffer> {
         throw new OfflineError('runtime', error);
     }
     if (!response.ok) {
-        throw new ApiError(response.status, (await response.text()).trim() || response.statusText);
+        const text = (await response.text()).trim();
+        let body: { message?: string } | undefined;
+        try {
+            body = JSON.parse(text);
+        } catch {
+            body = undefined;
+        }
+        throw new ApiError(response.status, body?.message || text || response.statusText, body);
     }
     return response.arrayBuffer();
 }

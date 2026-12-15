@@ -132,6 +132,7 @@ pub struct ObjectInfo {
     pub enabled: bool,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Object {
     name: String,
@@ -184,6 +185,9 @@ impl Object {
 pub struct Objects {
     items: Collection<ObjectId, Object>,
 }
+
+#[cfg(feature = "openapi")]
+crate::data::collection::collection_schema!(Objects, Object);
 
 impl Objects {
     pub fn get(&self, id: ObjectId) -> Option<&Object> {

@@ -16,6 +16,7 @@ use axum::{
 };
 use futures_util::{Stream, StreamExt, stream};
 use odezva_core::{
+    api_error::{ErrorBody, ErrorCode},
     data::{
         capability::SolverInfo,
         excitation::ExcitationInfo,
@@ -59,6 +60,7 @@ pub fn router() -> axum::Router<RuntimeState> {
             axum::routing::get(move || async move { axum::Json(openapi_json) }),
         )
         .merge(Scalar::with_url("/api/docs", openapi))
+        .layer(axum::middleware::map_response(json_errors))
 }
 
 pub fn api_router() -> OpenApiRouter<RuntimeState> {
@@ -174,49 +176,70 @@ pub struct JobSnapshot {
     pub excitations: Vec<ExcitationInfo>,
 }
 
-/// Why a setup cannot run, with the model issues to fix.
-#[derive(Debug, Serialize, ToSchema)]
-pub struct RunRejected {
-    pub message: String,
-    pub issues: Vec<ModelIssue>,
-}
+/// An error answer: its JSON body, with the status its code stands for.
+#[derive(Debug)]
+pub struct JobApiError(pub ErrorBody);
 
-pub enum JobApiError {
-    Rejected(RunRejected),
-    Other(StatusCode, String),
+impl JobApiError {
+    fn new(code: ErrorCode, message: impl Into<String>) -> Self {
+        Self(ErrorBody::new(code, message))
+    }
 }
 
 impl IntoResponse for JobApiError {
     fn into_response(self) -> Response {
-        match self {
-            JobApiError::Rejected(rejected) => {
-                (StatusCode::CONFLICT, Json(rejected)).into_response()
-            }
-            JobApiError::Other(status, message) => (status, message).into_response(),
-        }
+        let status = StatusCode::from_u16(self.0.code.status()).expect("a valid status");
+        (status, Json(self.0)).into_response()
     }
+}
+
+/// Rewrites error answers that are not JSON, such as a body that does not
+/// parse or an unknown route, into an [`ErrorBody`] with its code's status.
+async fn json_errors(response: Response) -> Response {
+    let status = response.status();
+    let json = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.contains("json"));
+    if !(status.is_client_error() || status.is_server_error()) || json {
+        return response;
+    }
+    let text = axum::body::to_bytes(response.into_body(), 64 * 1024)
+        .await
+        .map(|bytes| String::from_utf8_lossy(&bytes).trim().to_owned())
+        .unwrap_or_default();
+    let message = match text.is_empty() {
+        true => status.canonical_reason().unwrap_or("error").to_lowercase(),
+        false => text,
+    };
+    JobApiError::new(ErrorCode::of_status(status.as_u16()), message).into_response()
 }
 
 impl From<JobsError> for JobApiError {
     fn from(error: JobsError) -> Self {
         let message = error.to_string();
-        let status = match error {
+        let code = match error {
             JobsError::Submit(SubmitError::NotRunnable { issues }) => {
-                return JobApiError::Rejected(RunRejected { message, issues });
+                return JobApiError(ErrorBody {
+                    issues: Some(issues),
+                    ..ErrorBody::new(ErrorCode::NotRunnable, message)
+                });
             }
-            JobsError::Submit(SubmitError::SetupNotFound(_)) => StatusCode::UNPROCESSABLE_ENTITY,
+            JobsError::Submit(SubmitError::SetupNotFound(_)) => ErrorCode::InvalidRequest,
             JobsError::Store(
                 StoreError::JobNotFound(_)
                 | StoreError::NoResults(_)
                 | StoreError::DatasetNotFound { .. },
-            ) => StatusCode::NOT_FOUND,
-            JobsError::NoSolver(_) => StatusCode::NOT_IMPLEMENTED,
-            JobsError::NotEnded(_) | JobsError::Ended(_) => StatusCode::CONFLICT,
+            ) => ErrorCode::NotFound,
+            JobsError::NoSolver(_) => ErrorCode::NoSolver,
+            JobsError::NotEnded(_) => ErrorCode::JobNotEnded,
+            JobsError::Ended(_) => ErrorCode::JobEnded,
             JobsError::Submit(SubmitError::Snapshot(_)) | JobsError::Store(_) => {
-                StatusCode::INTERNAL_SERVER_ERROR
+                ErrorCode::Internal
             }
         };
-        JobApiError::Other(status, message)
+        JobApiError::new(code, message)
     }
 }
 
@@ -236,7 +259,7 @@ async fn blocking<T: Send + 'static>(
     let jobs = state.jobs.clone();
     tokio::task::spawn_blocking(move || work(&jobs))
         .await
-        .map_err(|error| JobApiError::Other(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
+        .map_err(|error| JobApiError::new(ErrorCode::Internal, error.to_string()))?
         .map_err(Into::into)
 }
 
@@ -281,9 +304,9 @@ struct DiagnosticDatasetPath {
         projects' setups.",
     responses(
         (status = CREATED, body = Job, description = "Job queued"),
-        (status = UNPROCESSABLE_ENTITY, body = String, description = "The spec or its project is not valid, or the project has no such setup"),
-        (status = CONFLICT, body = RunRejected, description = "The setup cannot run; `issues` says why"),
-        (status = NOT_IMPLEMENTED, body = String, description = "This service has no solver with the setup's solver id"),
+        (status = UNPROCESSABLE_ENTITY, body = ErrorBody, description = "The spec or its project is not valid, or the project has no such setup"),
+        (status = CONFLICT, body = ErrorBody, description = "The setup cannot run; `issues` says why"),
+        (status = NOT_IMPLEMENTED, body = ErrorBody, description = "This service has no solver with the setup's solver id"),
     ),
 )]
 async fn submit_job(
@@ -304,8 +327,8 @@ async fn submit_job(
         An empty list means the solver accepts it; general model issues are the editor's.",
     responses(
         (status = OK, body = Vec<ModelIssue>, description = "What the solver would reject"),
-        (status = UNPROCESSABLE_ENTITY, body = String, description = "The project has no such setup"),
-        (status = NOT_IMPLEMENTED, body = String, description = "This service has no solver with the setup's solver id"),
+        (status = UNPROCESSABLE_ENTITY, body = ErrorBody, description = "The project has no such setup"),
+        (status = NOT_IMPLEMENTED, body = ErrorBody, description = "This service has no solver with the setup's solver id"),
     ),
 )]
 async fn check_job(
@@ -344,7 +367,7 @@ async fn list_jobs(
     params(JobPath),
     responses(
         (status = OK, body = Job, description = "The job; a running one with its progress"),
-        (status = NOT_FOUND, body = String, description = "Job not found"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Job not found"),
     ),
 )]
 async fn job(
@@ -364,8 +387,8 @@ async fn job(
     description = "Deletes an ended job and its results.",
     responses(
         (status = NO_CONTENT, description = "Job deleted"),
-        (status = NOT_FOUND, body = String, description = "Job not found"),
-        (status = CONFLICT, body = String, description = "The job is queued or running; cancel it first"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Job not found"),
+        (status = CONFLICT, body = ErrorBody, description = "The job is queued or running; cancel it first"),
     ),
 )]
 async fn delete_job(
@@ -387,8 +410,8 @@ async fn delete_job(
         event says when.",
     responses(
         (status = OK, body = Job, description = "The job after the request"),
-        (status = NOT_FOUND, body = String, description = "Job not found"),
-        (status = CONFLICT, body = String, description = "The job has already ended"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Job not found"),
+        (status = CONFLICT, body = ErrorBody, description = "The job has already ended"),
     ),
 )]
 async fn cancel_job(
@@ -408,8 +431,8 @@ async fn cancel_job(
     description = "Queues a new job with the same project snapshot and setup.",
     responses(
         (status = CREATED, body = Job, description = "The new job"),
-        (status = NOT_FOUND, body = String, description = "Job not found"),
-        (status = NOT_IMPLEMENTED, body = String, description = "No solver of the setup's kind is available"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Job not found"),
+        (status = NOT_IMPLEMENTED, body = ErrorBody, description = "No solver of the setup's kind is available"),
     ),
 )]
 async fn rerun_job(
@@ -430,7 +453,7 @@ async fn rerun_job(
         parameters as written, in the snapshot's units.",
     responses(
         (status = OK, body = JobSnapshot, description = "The snapshot's outputs and excitations"),
-        (status = NOT_FOUND, body = String, description = "Job not found"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Job not found"),
     ),
 )]
 async fn snapshot(
@@ -456,10 +479,10 @@ async fn snapshot(
         unit.",
     responses(
         (status = OK, body = MaterialMap, description = "The sampled map"),
-        (status = BAD_REQUEST, body = String, description = "The span is empty or not finite, or the frames out of range"),
-        (status = NOT_FOUND, body = String, description = "Job not found"),
-        (status = CONFLICT, body = String, description = "The snapshot's domain has no extent"),
-        (status = UNPROCESSABLE_ENTITY, body = String, description = "The snapshot is not 1D"),
+        (status = BAD_REQUEST, body = ErrorBody, description = "The span is empty or not finite, or the frames out of range"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Job not found"),
+        (status = CONFLICT, body = ErrorBody, description = "The snapshot's domain has no extent"),
+        (status = UNPROCESSABLE_ENTITY, body = ErrorBody, description = "The snapshot is not 1D"),
     ),
 )]
 async fn material_map(
@@ -474,11 +497,9 @@ async fn material_map(
         query_map(&project, &query)
     })
     .await
-    .map_err(|error| JobApiError::Other(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
-    map.map(Json).map_err(|error| {
-        let status = StatusCode::from_u16(error.status()).expect("a valid status");
-        JobApiError::Other(status, error.to_string())
-    })
+    .map_err(|error| JobApiError::new(ErrorCode::Internal, error.to_string()))?;
+    map.map(Json)
+        .map_err(|error| JobApiError::new(error.code(), error.to_string()))
 }
 
 //--------------------------------------------------------------------------------------------------
@@ -493,7 +514,7 @@ async fn material_map(
         `/jobs/{job_id}/diagnostics/{diagnostic}/{dataset}`.",
     responses(
         (status = OK, body = Results<ArrayRef>, description = "Results index"),
-        (status = NOT_FOUND, body = String, description = "Job not found, or it has no results"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Job not found, or it has no results"),
     ),
 )]
 async fn results(
@@ -515,7 +536,7 @@ async fn results(
     responses(
         (status = OK, body = Array, description = "The array"),
         (status = OK, body = Vec<u8>, content_type = "application/x-npy", description = "The array as a NumPy file"),
-        (status = NOT_FOUND, body = String, description = "Job, results or dataset not found"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Job, results or dataset not found"),
     ),
 )]
 async fn dataset(
@@ -541,7 +562,7 @@ async fn dataset(
     responses(
         (status = OK, body = Array, description = "The array"),
         (status = OK, body = Vec<u8>, content_type = "application/x-npy", description = "The array as a NumPy file"),
-        (status = NOT_FOUND, body = String, description = "Job, results or dataset not found"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Job, results or dataset not found"),
     ),
 )]
 async fn diagnostic_dataset(

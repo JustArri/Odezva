@@ -271,6 +271,7 @@ pub struct MaterialInfo {
     pub kind: MaterialKind<ExprInfo>,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Material {
     name: String,
@@ -331,6 +332,9 @@ fn angle_si(quantity: Quantity) -> crate::Real {
 pub struct Materials {
     items: Collection<MaterialId, Material>,
 }
+
+#[cfg(feature = "openapi")]
+crate::data::collection::collection_schema!(Materials, Material);
 
 impl Materials {
     /// A library with the built-in Vacuum (id 0) and PEC (id 1).

@@ -1,4 +1,4 @@
-use super::{ApiResult, ProjectPath, get_project, project_error};
+use super::{ApiError, ApiResult, ProjectPath, get_project, project_error};
 use crate::{app_state::AppState, events::ProjectChangeKind};
 use axum::{
     Json,
@@ -6,6 +6,7 @@ use axum::{
     http::StatusCode,
 };
 use odezva_core::{
+    api_error::ErrorBody,
     data::project::{ParameterChanges, ParameterInfo, ParameterUpdate, ProjectId},
     expressions::ParameterId,
 };
@@ -48,7 +49,7 @@ struct ParameterCreated {
     params(ProjectPath),
     responses(
         (status = OK, body = Vec<ParameterInfo>, description = "Parameters in id order"),
-        (status = NOT_FOUND, body = String, description = "Project is not open"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open"),
     ),
 )]
 async fn list_parameters(
@@ -69,8 +70,8 @@ async fn list_parameters(
     description = "Creates a parameter. An invalid expression is accepted and reported in the parameter's value, so it can be fixed later.",
     responses(
         (status = CREATED, body = ParameterCreated, description = "Parameter created"),
-        (status = BAD_REQUEST, body = String, description = "Invalid, reserved or duplicate name"),
-        (status = NOT_FOUND, body = String, description = "Project is not open"),
+        (status = BAD_REQUEST, body = ErrorBody, description = "Invalid, reserved or duplicate name"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open"),
     ),
 )]
 async fn create_parameter(
@@ -108,7 +109,7 @@ async fn create_parameter(
     params(ParameterPath),
     responses(
         (status = OK, body = ParameterInfo, description = "The parameter"),
-        (status = NOT_FOUND, body = String, description = "Project is not open or parameter not found"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open or parameter not found"),
     ),
 )]
 async fn parameter(
@@ -120,12 +121,8 @@ async fn parameter(
 ) -> ApiResult<Json<ParameterInfo>> {
     let project = get_project(&state, project_id).await?;
     let info = project.read().await.parameter_info(parameter_id);
-    info.map(Json).ok_or_else(|| {
-        (
-            StatusCode::NOT_FOUND,
-            format!("parameter {parameter_id} not found"),
-        )
-    })
+    info.map(Json)
+        .ok_or_else(|| ApiError::not_found(format!("parameter {parameter_id} not found")))
 }
 
 //--------------------------------------------------------------------------------------------------
@@ -139,8 +136,8 @@ async fn parameter(
         Renaming also rewrites references to the parameter in other expressions.",
     responses(
         (status = OK, body = ParameterChanges, description = "Every parameter the update affected"),
-        (status = BAD_REQUEST, body = String, description = "Invalid, reserved or duplicate name"),
-        (status = NOT_FOUND, body = String, description = "Project is not open or parameter not found"),
+        (status = BAD_REQUEST, body = ErrorBody, description = "Invalid, reserved or duplicate name"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open or parameter not found"),
     ),
 )]
 async fn update_parameter(
@@ -178,7 +175,7 @@ async fn update_parameter(
     description = "Deletes the parameter. Expressions that referenced it report it as unresolved.",
     responses(
         (status = OK, body = ParameterChanges, description = "The deleted parameter and the parameters that depended on it"),
-        (status = NOT_FOUND, body = String, description = "Project is not open or parameter not found"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open or parameter not found"),
     ),
 )]
 async fn delete_parameter(

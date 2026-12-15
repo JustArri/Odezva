@@ -1,13 +1,16 @@
-use super::{ApiResult, ProjectPath, get_project, project_error};
+use super::{ApiError, ApiResult, ProjectPath, get_project, project_error};
 use crate::{app_state::AppState, events::ProjectChangeKind};
 use axum::{
     Json,
     extract::{Path, State},
     http::StatusCode,
 };
-use odezva_core::data::{
-    material::{MaterialId, MaterialInfo, MaterialInput, MaterialPatch},
-    project::{Project, ProjectId},
+use odezva_core::{
+    api_error::ErrorBody,
+    data::{
+        material::{MaterialId, MaterialInfo, MaterialInput, MaterialPatch},
+        project::{Project, ProjectId},
+    },
 };
 use serde::Deserialize;
 use utoipa::IntoParams;
@@ -47,7 +50,7 @@ fn publish(
     params(ProjectPath),
     responses(
         (status = OK, body = Vec<MaterialInfo>, description = "Materials in id order"),
-        (status = NOT_FOUND, body = String, description = "Project is not open"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open"),
     ),
 )]
 async fn list_materials(
@@ -69,8 +72,8 @@ async fn list_materials(
         may use `$t $x $y $z`; dispersion terms must be constant.",
     responses(
         (status = CREATED, body = MaterialInfo, description = "Material created"),
-        (status = BAD_REQUEST, body = String, description = "Empty or duplicate name, or a field uses a variable it may not use"),
-        (status = NOT_FOUND, body = String, description = "Project is not open"),
+        (status = BAD_REQUEST, body = ErrorBody, description = "Empty or duplicate name, or a field uses a variable it may not use"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open"),
     ),
 )]
 async fn create_material(
@@ -94,7 +97,7 @@ async fn create_material(
     params(MaterialPath),
     responses(
         (status = OK, body = MaterialInfo, description = "The material"),
-        (status = NOT_FOUND, body = String, description = "Project is not open or material not found"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open or material not found"),
     ),
 )]
 async fn material(
@@ -106,12 +109,8 @@ async fn material(
 ) -> ApiResult<Json<MaterialInfo>> {
     let project = get_project(&state, project_id).await?;
     let info = project.read().await.material(material_id);
-    info.map(Json).ok_or_else(|| {
-        (
-            StatusCode::NOT_FOUND,
-            format!("material {material_id} not found"),
-        )
-    })
+    info.map(Json)
+        .ok_or_else(|| ApiError::not_found(format!("material {material_id} not found")))
 }
 
 //--------------------------------------------------------------------------------------------------
@@ -126,9 +125,9 @@ async fn material(
         accept only `name` and `color`.",
     responses(
         (status = OK, body = MaterialInfo, description = "The updated material"),
-        (status = BAD_REQUEST, body = String, description = "Empty or duplicate name, or a field uses a variable it may not use"),
-        (status = NOT_FOUND, body = String, description = "Project is not open or material not found"),
-        (status = CONFLICT, body = String, description = "The material is built in and its kind cannot change"),
+        (status = BAD_REQUEST, body = ErrorBody, description = "Empty or duplicate name, or a field uses a variable it may not use"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open or material not found"),
+        (status = CONFLICT, body = ErrorBody, description = "The material is built in and its kind cannot change"),
     ),
 )]
 async fn update_material(
@@ -159,8 +158,8 @@ async fn update_material(
     params(MaterialPath),
     responses(
         (status = NO_CONTENT, description = "Material deleted"),
-        (status = NOT_FOUND, body = String, description = "Project is not open or material not found"),
-        (status = CONFLICT, body = String, description = "The material is built in or in use; the message lists its users"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open or material not found"),
+        (status = CONFLICT, body = ErrorBody, description = "The material is built in or in use; the message lists its users"),
     ),
 )]
 async fn delete_material(

@@ -184,6 +184,7 @@ pub struct ExprInfo {
 }
 
 /// A numeric input owned by a project section. Saved as its expression id.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct ExprField(ExpressionId);

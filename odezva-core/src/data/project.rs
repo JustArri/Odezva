@@ -176,7 +176,12 @@ pub struct Project {
 /// as `ProjectDefinitionV{n}` (including any nested types that change) and
 /// implement `From<ProjectDefinitionV{n}> for ProjectDefinitionV{n + 1}`.
 #[derive(Debug, Migrations)]
-#[migrations(version = 1, version_type = u32, schema = false)]
+#[cfg_attr(feature = "openapi", migrations(version = 1, version_type = u32))]
+#[cfg_attr(
+    not(feature = "openapi"),
+    migrations(version = 1, version_type = u32, schema = false)
+)]
+#[cfg_attr(feature = "openapi", schema(as = Project))]
 pub struct ProjectDefinition {
     pub(crate) name: String,
     pub(crate) units: Units,

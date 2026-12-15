@@ -167,6 +167,35 @@ pub(crate) fn check_name<'a>(
     Ok(name.to_owned())
 }
 
+/// A collection's schema: an object from ids, as strings, to entities.
+#[cfg(feature = "openapi")]
+macro_rules! collection_schema {
+    ($name:ident, $item:ident) => {
+        impl utoipa::PartialSchema for $name {
+            fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+                <std::collections::BTreeMap<String, $item> as utoipa::PartialSchema>::schema()
+            }
+        }
+
+        impl utoipa::ToSchema for $name {
+            fn schemas(
+                schemas: &mut Vec<(
+                    String,
+                    utoipa::openapi::RefOr<utoipa::openapi::schema::Schema>,
+                )>,
+            ) {
+                schemas.push((
+                    <$item as utoipa::ToSchema>::name().into(),
+                    <$item as utoipa::PartialSchema>::schema(),
+                ));
+                <$item as utoipa::ToSchema>::schemas(schemas);
+            }
+        }
+    };
+}
+#[cfg(feature = "openapi")]
+pub(crate) use collection_schema;
+
 impl<I, T: Serialize> Serialize for Collection<I, T> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         self.items.serialize(serializer)

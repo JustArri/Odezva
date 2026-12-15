@@ -1,13 +1,16 @@
-use super::{ApiResult, ProjectPath, get_project, project_error};
+use super::{ApiError, ApiResult, ProjectPath, get_project, project_error};
 use crate::{app_state::AppState, events::ProjectChangeKind};
 use axum::{
     Json,
     extract::{Path, State},
     http::StatusCode,
 };
-use odezva_core::data::{
-    object::{ObjectId, ObjectInfo, ObjectInput, ObjectPatch},
-    project::{Project, ProjectId},
+use odezva_core::{
+    api_error::ErrorBody,
+    data::{
+        object::{ObjectId, ObjectInfo, ObjectInput, ObjectPatch},
+        project::{Project, ProjectId},
+    },
 };
 use serde::Deserialize;
 use utoipa::IntoParams;
@@ -47,7 +50,7 @@ fn publish(
     params(ProjectPath),
     responses(
         (status = OK, body = Vec<ObjectInfo>, description = "Objects in id order"),
-        (status = NOT_FOUND, body = String, description = "Project is not open"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open"),
     ),
 )]
 async fn list_geometry(
@@ -68,8 +71,8 @@ async fn list_geometry(
     description = "Creates an object. Shape fields are lengths in the project's unit and must be constant.",
     responses(
         (status = CREATED, body = ObjectInfo, description = "Object created"),
-        (status = BAD_REQUEST, body = String, description = "Empty or duplicate name, unknown material, or a shape field uses $t, $x, $y or $z"),
-        (status = NOT_FOUND, body = String, description = "Project is not open"),
+        (status = BAD_REQUEST, body = ErrorBody, description = "Empty or duplicate name, unknown material, or a shape field uses $t, $x, $y or $z"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open"),
     ),
 )]
 async fn create_object(
@@ -96,8 +99,8 @@ async fn create_object(
         Nothing changes if any object is rejected.",
     responses(
         (status = OK, body = Vec<ObjectInfo>, description = "The new objects"),
-        (status = BAD_REQUEST, body = String, description = "An object is rejected; nothing changes"),
-        (status = NOT_FOUND, body = String, description = "Project is not open"),
+        (status = BAD_REQUEST, body = ErrorBody, description = "An object is rejected; nothing changes"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open"),
     ),
 )]
 async fn replace_geometry(
@@ -126,7 +129,7 @@ async fn replace_geometry(
     params(ObjectPath),
     responses(
         (status = OK, body = ObjectInfo, description = "The object"),
-        (status = NOT_FOUND, body = String, description = "Project is not open or object not found"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open or object not found"),
     ),
 )]
 async fn object(
@@ -138,12 +141,8 @@ async fn object(
 ) -> ApiResult<Json<ObjectInfo>> {
     let project = get_project(&state, project_id).await?;
     let info = project.read().await.object(object_id);
-    info.map(Json).ok_or_else(|| {
-        (
-            StatusCode::NOT_FOUND,
-            format!("object {object_id} not found"),
-        )
-    })
+    info.map(Json)
+        .ok_or_else(|| ApiError::not_found(format!("object {object_id} not found")))
 }
 
 //--------------------------------------------------------------------------------------------------
@@ -156,8 +155,8 @@ async fn object(
     description = "Changes the given fields. The update is atomic: if a field is rejected, nothing changes.",
     responses(
         (status = OK, body = ObjectInfo, description = "The updated object"),
-        (status = BAD_REQUEST, body = String, description = "Empty or duplicate name, unknown material, or a shape field uses $t, $x, $y or $z"),
-        (status = NOT_FOUND, body = String, description = "Project is not open or object not found"),
+        (status = BAD_REQUEST, body = ErrorBody, description = "Empty or duplicate name, unknown material, or a shape field uses $t, $x, $y or $z"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open or object not found"),
     ),
 )]
 async fn update_object(
@@ -186,7 +185,7 @@ async fn update_object(
     params(ObjectPath),
     responses(
         (status = NO_CONTENT, description = "Object deleted"),
-        (status = NOT_FOUND, body = String, description = "Project is not open or object not found"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open or object not found"),
     ),
 )]
 async fn delete_object(

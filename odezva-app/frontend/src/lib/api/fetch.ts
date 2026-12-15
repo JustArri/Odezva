@@ -1,15 +1,21 @@
+import type { ErrorCode } from '$lib/generated/editor/models';
 import { loadServices, serviceNames, serviceUrl, type Service } from './services';
 
-/** An error answer of the API: its status and the server's message. */
+/** An error answer of the API: its status, code and the server's message. */
 export class ApiError extends Error {
+    /** The machine-readable code, such as `not_found` or `not_runnable`. */
+    readonly code: ErrorCode | null;
+
     constructor(
         public readonly status: number,
         message: string,
-        /** The body when it is JSON, such as a rejected run's issues. */
+        /** The JSON body, such as a refused run's issues. */
         public readonly body?: unknown
     ) {
         super(message);
         this.name = 'ApiError';
+        const code = body && typeof body === 'object' ? Reflect.get(body, 'code') : null;
+        this.code = typeof code === 'string' ? (code as ErrorCode) : null;
     }
 }
 
