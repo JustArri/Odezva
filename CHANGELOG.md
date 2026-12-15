@@ -6,6 +6,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 ### Added
+ - complex views for result charts: magnitude in dB or linear, phase wrapped or unwrapped, real and imaginary parts, group delay, polar, and for S-parameters VSWR, impedance and a Smith chart; automatic or manual axis scaling
  - Magnetic loss tangents on materials, tan δ of μ at one frequency, run as Debye terms like the electric ones
  - Loss tangents on materials: tan δ at one frequency, wideband by the Djordjevic–Sarkar model, run as Debye terms, with a loss_tangent solver capability
  - JSON Schema of the project file at GET /api/project-schema
