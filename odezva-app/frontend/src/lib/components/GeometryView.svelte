@@ -685,6 +685,15 @@
         current_source: 'Current source'
     };
 
+    /**
+     * Whether an element's or feed's marker crosses an object's name centered
+     * at `cx`: the glyphs would show beside the marker, so the name is left out.
+     */
+    function labelCovered(cx: number, name: string): boolean {
+        const half = (name.length * 6.5) / 2 + 8;
+        return [...sheets, ...feeds].some((marker) => Math.abs(x(marker.z) - cx) < half);
+    }
+
     /** Discrete ports and sources, as sheets with a source at their z. */
     const feeds = $derived(
         details.excitations.flatMap((excitation) => {
@@ -830,7 +839,7 @@
                             fill={showMap ? 'transparent' : cssColor(object.material, 0.8)}
                             class={object.id === selected ? 'stroke-accent' : 'stroke-line-strong'}
                             stroke-width={object.id === selected ? 2.5 : 1} />
-                        {#if w > object.name.length * 6.5 + 8}
+                        {#if w > object.name.length * 6.5 + 8 && !labelCovered(left + w / 2, object.name)}
                             <text
                                 x={left + w / 2}
                                 y={(band.top + band.bottom) / 2 + 4}
