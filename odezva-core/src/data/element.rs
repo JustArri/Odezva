@@ -53,12 +53,15 @@ pub enum Circuit<F> {
         #[serde(default = "none", skip_serializing_if = "Option::is_none")]
         capacitance: Option<F>,
     },
-    /// A junction diode by the SPICE level-1 model, at 27 °C. Absent
-    /// parameters take SPICE's defaults.
+    /// A junction diode by the SPICE level-1 model, with a temperature, a
+    /// shunt conductance and a parallel capacitance. Absent parameters take
+    /// SPICE's defaults.
     Diode(Box<Diode<F>>),
 }
 
-/// A diode's orientation and SPICE level-1 parameters.
+/// A diode's orientation, its SPICE level-1 parameters, and what CST's
+/// diode adds: a temperature, a shunt conductance and a capacitance across
+/// the whole diode.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -100,6 +103,16 @@ pub struct Diode<F> {
     /// IBV, A, the current at −BV; 10⁻³ by default.
     #[serde(default = "none", skip_serializing_if = "Option::is_none")]
     pub breakdown_current: Option<F>,
+    /// T, K, which sets the thermal voltage kT/q; 300.15 K (27 °C) by
+    /// default. IS and the rest are taken as given at T.
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<F>,
+    /// GS, a conductance across the junction, inside RS; 0 by default.
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub shunt_conductance: Option<F>,
+    /// CP, a capacitance across the whole diode, RS included; 0 by default.
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub parallel_capacitance: Option<F>,
     /// The operating point, as an ideal bias tee holds it; at rest when
     /// absent.
     #[serde(default = "none", skip_serializing_if = "Option::is_none")]
@@ -201,12 +214,31 @@ pub static BREAKDOWN_CURRENT: FieldSpec = FieldSpec::varying(
 )
 .positive();
 
+pub static TEMPERATURE: FieldSpec = FieldSpec::varying(
+    "temperature",
+    Quantity::Temperature,
+    VariableDependencies::TIME,
+)
+.positive();
+pub static SHUNT_CONDUCTANCE: FieldSpec = FieldSpec::varying(
+    "shunt_conductance",
+    Quantity::Conductance,
+    VariableDependencies::TIME,
+)
+.non_negative();
+pub static PARALLEL_CAPACITANCE: FieldSpec = FieldSpec::varying(
+    "parallel_capacitance",
+    Quantity::Capacitance,
+    VariableDependencies::TIME,
+)
+.non_negative();
+
 pub static BIAS_CURRENT: FieldSpec = FieldSpec::constant("current", Quantity::Current);
 pub static BIAS_VOLTAGE: FieldSpec = FieldSpec::constant("voltage", Quantity::Voltage);
 
-/// A diode's optional parameters, in SPICE's order: IS, N, RS, CJO, VJ, M,
-/// FC, TT, BV, IBV.
-pub static DIODE_PARAMETERS: [&FieldSpec; 10] = [
+/// A diode's optional parameters: SPICE's in its order (IS, N, RS, CJO, VJ,
+/// M, FC, TT, BV, IBV), then T, GS and CP.
+pub static DIODE_PARAMETERS: [&FieldSpec; 13] = [
     &SATURATION_CURRENT,
     &EMISSION_COEFFICIENT,
     &SERIES_RESISTANCE,
@@ -217,12 +249,15 @@ pub static DIODE_PARAMETERS: [&FieldSpec; 10] = [
     &TRANSIT_TIME,
     &BREAKDOWN_VOLTAGE,
     &BREAKDOWN_CURRENT,
+    &TEMPERATURE,
+    &SHUNT_CONDUCTANCE,
+    &PARALLEL_CAPACITANCE,
 ];
 
 impl<F> Diode<F> {
     /// Its optional parameters with their specs, in [`DIODE_PARAMETERS`]'
     /// order.
-    pub fn parameters(&self) -> [(&'static FieldSpec, &Option<F>); 10] {
+    pub fn parameters(&self) -> [(&'static FieldSpec, &Option<F>); 13] {
         let values = [
             &self.saturation_current,
             &self.emission_coefficient,
@@ -234,6 +269,9 @@ impl<F> Diode<F> {
             &self.transit_time,
             &self.breakdown_voltage,
             &self.breakdown_current,
+            &self.temperature,
+            &self.shunt_conductance,
+            &self.parallel_capacitance,
         ];
         std::array::from_fn(|k| (DIODE_PARAMETERS[k], values[k]))
     }
@@ -326,6 +364,12 @@ impl<F> FieldSet<F> for Circuit<F> {
                     transit_time: optional(&TRANSIT_TIME, diode.transit_time),
                     breakdown_voltage: optional(&BREAKDOWN_VOLTAGE, diode.breakdown_voltage),
                     breakdown_current: optional(&BREAKDOWN_CURRENT, diode.breakdown_current),
+                    temperature: optional(&TEMPERATURE, diode.temperature),
+                    shunt_conductance: optional(&SHUNT_CONDUCTANCE, diode.shunt_conductance),
+                    parallel_capacitance: optional(
+                        &PARALLEL_CAPACITANCE,
+                        diode.parallel_capacitance,
+                    ),
                     bias: diode.bias.map(|bias| match bias {
                         DiodeBias::Current(value) => DiodeBias::Current(f(&BIAS_CURRENT, value)),
                         DiodeBias::Voltage(value) => DiodeBias::Voltage(f(&BIAS_VOLTAGE, value)),

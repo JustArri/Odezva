@@ -118,6 +118,8 @@ pub struct Units {
     pub magnetic_conductivity: MagneticConductivityUnit,
     #[serde(default = "default_electric_field")]
     pub electric_field: ElectricFieldUnit,
+    #[serde(default = "default_conductance")]
+    pub conductance: ConductanceUnit,
 }
 
 fn default_inductance() -> InductanceUnit {
@@ -152,6 +154,10 @@ fn default_electric_field() -> ElectricFieldUnit {
     ElectricFieldUnit::VoltPerMeter
 }
 
+fn default_conductance() -> ConductanceUnit {
+    ConductanceUnit::Siemens
+}
+
 impl Default for Units {
     fn default() -> Self {
         Self {
@@ -166,13 +172,14 @@ impl Default for Units {
             conductivity: default_conductivity(),
             magnetic_conductivity: default_magnetic_conductivity(),
             electric_field: default_electric_field(),
+            conductance: default_conductance(),
         }
     }
 }
 
 impl Units {
     /// SI units: meter, hertz, second, henry, farad, ohm, volt, ampere,
-    /// S/m, Ω/m and V/m.
+    /// S/m, Ω/m, V/m and siemens.
     pub const SI: Self = Self {
         length: LengthUnit::Meter,
         frequency: FrequencyUnit::Hertz,
@@ -185,6 +192,7 @@ impl Units {
         conductivity: ConductivityUnit::SiemensPerMeter,
         magnetic_conductivity: MagneticConductivityUnit::OhmPerMeter,
         electric_field: ElectricFieldUnit::VoltPerMeter,
+        conductance: ConductanceUnit::Siemens,
     };
 
     /// The factor that converts a value of `quantity` in these units to SI.
@@ -201,7 +209,8 @@ impl Units {
             Quantity::Conductivity => self.conductivity.si_factor(),
             Quantity::MagneticConductivity => self.magnetic_conductivity.si_factor(),
             Quantity::ElectricField => self.electric_field.si_factor(),
-            Quantity::Dimensionless => 1.0,
+            Quantity::Conductance => self.conductance.si_factor(),
+            Quantity::Dimensionless | Quantity::Temperature => 1.0,
             Quantity::Angle => std::f64::consts::PI / 180.0,
         }
     }
@@ -362,6 +371,18 @@ unit_enum!(
     }
 );
 
+unit_enum!(
+    /// Conductance unit. Serialized by its ASCII symbol (`uS` for µS).
+    ConductanceUnit {
+        Kilosiemens = ("kS", "kS", 1e3),
+        Siemens = ("S", "S", 1.0),
+        Millisiemens = ("mS", "mS", 1e-3),
+        Microsiemens = ("uS", "µS", 1e-6),
+        Nanosiemens = ("nS", "nS", 1e-9),
+        Picosiemens = ("pS", "pS", 1e-12),
+    }
+);
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -393,7 +414,8 @@ mod tests {
                 "current": "A",
                 "conductivity": "S/m",
                 "magnetic_conductivity": "Ohm/m",
-                "electric_field": "V/m"
+                "electric_field": "V/m",
+                "conductance": "S"
             })
         );
         let units: Units = serde_json::from_value(
@@ -412,7 +434,8 @@ mod tests {
         let units: Units = serde_json::from_value(serde_json::json!({
             "length": "mm", "frequency": "GHz", "time": "ns",
             "resistance": "kOhm", "voltage": "mV", "current": "uA",
-            "conductivity": "MS/m", "magnetic_conductivity": "kOhm/m", "electric_field": "kV/m"
+            "conductivity": "MS/m", "magnetic_conductivity": "kOhm/m", "electric_field": "kV/m",
+            "conductance": "mS"
         }))
         .unwrap();
         assert_eq!(units.si_factor(Quantity::Impedance), 1e3);
@@ -421,6 +444,7 @@ mod tests {
         assert_eq!(units.si_factor(Quantity::Conductivity), 1e6);
         assert_eq!(units.si_factor(Quantity::MagneticConductivity), 1e3);
         assert_eq!(units.si_factor(Quantity::ElectricField), 1e3);
+        assert_eq!(units.si_factor(Quantity::Conductance), 1e-3);
         assert_eq!(ResistanceUnit::Kiloohm.symbol(), "kΩ");
     }
 }

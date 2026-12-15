@@ -1,5 +1,6 @@
 import type {
     CapacitanceUnit,
+    ConductanceUnit,
     ConductivityUnit,
     CurrentUnit,
     ElectricFieldUnit,
@@ -102,6 +103,15 @@ export const electricFieldUnits: Record<ElectricFieldUnit, string> = {
     'uV/m': 'µV/m'
 };
 
+export const conductanceUnits: Record<ConductanceUnit, string> = {
+    kS: 'kS',
+    S: 'S',
+    mS: 'mS',
+    uS: 'µS',
+    nS: 'nS',
+    pS: 'pS'
+};
+
 export const inductanceScale: Record<InductanceUnit, number> = {
     H: 1,
     mH: 1e-3,
@@ -196,6 +206,15 @@ export const electricFieldScale: Record<ElectricFieldUnit, number> = {
     'uV/m': 1e-6
 };
 
+export const conductanceScale: Record<ConductanceUnit, number> = {
+    kS: 1e3,
+    S: 1,
+    mS: 1e-3,
+    uS: 1e-6,
+    nS: 1e-9,
+    pS: 1e-12
+};
+
 /** The project's units with every optional one filled in by its default. */
 export function fullUnits(units: Units): Required<Units> {
     return {
@@ -207,6 +226,7 @@ export function fullUnits(units: Units): Required<Units> {
         conductivity: 'S/m',
         magnetic_conductivity: 'Ohm/m',
         electric_field: 'V/m',
+        conductance: 'S',
         ...Object.fromEntries(Object.entries(units).filter(([, value]) => value != null)),
         length: units.length,
         frequency: units.frequency,
@@ -227,6 +247,12 @@ export const unitKinds = [
         scales: capacitanceScale
     },
     { key: 'resistance', label: 'Resistance', symbols: resistanceUnits, scales: resistanceScale },
+    {
+        key: 'conductance',
+        label: 'Conductance',
+        symbols: conductanceUnits,
+        scales: conductanceScale
+    },
     { key: 'voltage', label: 'Voltage', symbols: voltageUnits, scales: voltageScale },
     { key: 'current', label: 'Current', symbols: currentUnits, scales: currentScale },
     {

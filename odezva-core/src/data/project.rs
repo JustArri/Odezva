@@ -2856,6 +2856,9 @@ mod tests {
             transit_time: None,
             breakdown_voltage: None,
             breakdown_current: None,
+            temperature: Some("290".to_owned()),
+            shunt_conductance: None,
+            parallel_capacitance: None,
             bias: Some(DiodeBias::Current("2e-5".to_owned())),
         })))
         .unwrap();
@@ -2863,6 +2866,7 @@ mod tests {
             written,
             serde_json::json!({
                 "type": "diode", "angle": "0", "pitch": "1", "emission_coefficient": "1.1",
+                "temperature": "290",
                 "bias": { "current": "2e-5" }
             })
         );

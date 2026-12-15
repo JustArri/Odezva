@@ -2696,8 +2696,8 @@ fn a_run_between_two_waveguide_ports_radiates_nothing() {
 }
 
 /// A diode sheet along `angle` degrees with a pitch of `pitch` mm and the
-/// given SPICE parameters, in A, Ω, pF, V and ns; `IBIAS` or `VBIAS` bias
-/// it.
+/// given SPICE parameters, in A, Ω, pF, V and ns, and T (K), GS (S) and CP
+/// (pF); `IBIAS` or `VBIAS` bias it.
 fn diode(angle: &str, pitch: &str, parameters: &[(&str, &str)]) -> Circuit<String> {
     let value = |name: &str| {
         parameters
@@ -2718,6 +2718,9 @@ fn diode(angle: &str, pitch: &str, parameters: &[(&str, &str)]) -> Circuit<Strin
         transit_time: value("TT"),
         breakdown_voltage: value("BV"),
         breakdown_current: value("IBV"),
+        temperature: value("T"),
+        shunt_conductance: value("GS"),
+        parallel_capacitance: value("CP"),
         bias: value("IBIAS")
             .map(DiodeBias::Current)
             .or_else(|| value("VBIAS").map(DiodeBias::Voltage)),
@@ -2726,47 +2729,59 @@ fn diode(angle: &str, pitch: &str, parameters: &[(&str, &str)]) -> Circuit<Strin
 
 #[test]
 fn a_diode_sheet_at_rest_is_its_small_signal_circuit() {
-    // A tiny pitch keeps the voltage far below nVt, so the sheet is RS in
-    // series with g₀ = IS/(N·Vt) in parallel with CJO + TT·g₀, per square.
+    // A tiny pitch keeps the voltage far below nVt, so the sheet is CP in
+    // parallel with RS in series with g₀ = IS/(N·Vt) + GS in parallel with
+    // CJO + TT·IS/(N·Vt), per square.
     let eta_0 = super::medium::MU_0 * C_0;
-    let vt = 1.380_649e-23 * 300.15 / 1.602_176_634e-19;
-    let (is, n, rs, cjo, tt) = (5e-5, 1.2, 40.0, 0.04e-12, 5e-12);
-    let mut project = project("100");
-    element(
-        &mut project,
-        "detector",
-        "50",
-        diode(
-            "0",
-            "1e-6",
-            &[
-                ("IS", "5e-5"),
-                ("N", "1.2"),
-                ("RS", "40"),
-                ("CJO", "0.04"),
-                ("TT", "0.005"),
-            ],
-        ),
-    );
-    port(&mut project, "p1", Face::ZMin, None);
-    port(&mut project, "p2", Face::ZMax, None);
-    s_parameters(&mut project);
-    let results = run(&mut project);
-    let (frequencies, matrices) = s_matrix(&results);
-    let g0 = is / (n * vt);
-    let mut worst: f64 = 0.0;
-    for (&f, s) in frequencies.iter().zip(&matrices) {
-        let w = 2.0 * PI * f;
-        let one = Complex::new(1.0, 0.0);
-        let junction = one / Complex::new(g0, w * (cjo + tt * g0));
-        let y = one / (junction + Complex::new(rs, 0.0)) * eta_0;
-        let two = Complex::new(2.0, 0.0);
-        let p = Complex::cis(-2.0 * PI * f * 0.05 / C_0);
-        let s11 = Complex::ZERO - y / (two + y) * p * p;
-        let s21 = two / (two + y) * p * p;
-        worst = worst.max((s[0][0] - s11).abs()).max((s[1][0] - s21).abs());
+    let k_q = 1.380_649e-23 / 1.602_176_634e-19;
+    let spice = [
+        ("IS", "5e-5"),
+        ("N", "1.2"),
+        ("RS", "40"),
+        ("CJO", "0.04"),
+        ("TT", "0.005"),
+    ];
+    let extended = [
+        spice.as_slice(),
+        &[("T", "350"), ("GS", "2e-3"), ("CP", "0.02")],
+    ]
+    .concat();
+    let cases = [
+        (spice.as_slice(), 300.15, 0.0, 0.0),
+        (extended.as_slice(), 350.0, 2e-3, 0.02e-12),
+    ];
+    for (parameters, t, gs, cp) in cases {
+        let (is, n, rs, cjo, tt) = (5e-5, 1.2, 40.0, 0.04e-12, 5e-12);
+        let mut project = project("100");
+        element(
+            &mut project,
+            "detector",
+            "50",
+            diode("0", "1e-6", parameters),
+        );
+        port(&mut project, "p1", Face::ZMin, None);
+        port(&mut project, "p2", Face::ZMax, None);
+        s_parameters(&mut project);
+        let results = run(&mut project);
+        let (frequencies, matrices) = s_matrix(&results);
+        let gd = is / (n * k_q * t);
+        let mut worst: f64 = 0.0;
+        for (&f, s) in frequencies.iter().zip(&matrices) {
+            let w = 2.0 * PI * f;
+            let one = Complex::new(1.0, 0.0);
+            let junction = one / Complex::new(gd + gs, w * (cjo + tt * gd));
+            let y = (one / (junction + Complex::new(rs, 0.0)) + Complex::new(0.0, w * cp)) * eta_0;
+            let two = Complex::new(2.0, 0.0);
+            let p = Complex::cis(-2.0 * PI * f * 0.05 / C_0);
+            let s11 = Complex::ZERO - y / (two + y) * p * p;
+            let s21 = two / (two + y) * p * p;
+            worst = worst.max((s[0][0] - s11).abs()).max((s[1][0] - s21).abs());
+        }
+        assert!(
+            worst < 0.01,
+            "T = {t} K, GS = {gs} S, CP = {cp} F: off by {worst}"
+        );
     }
-    assert!(worst < 0.01, "off by {worst}");
 }
 
 /// E along +x at `z` mm over time from a plane wave of `amplitude` V/m
@@ -2868,6 +2883,80 @@ fn a_driven_diode_sheet_follows_its_circuit_equation() {
 }
 
 #[test]
+fn a_cst_diode_sheet_follows_its_circuit_equation() {
+    // CST's diode: R in series with an ideal junction, a blocking
+    // conductance GS, and C across both, here at 350 K. The incident wave
+    // drives it as V_th = p·E_inc behind η₀/2; the terminal voltage u then
+    // follows CP du/dt = (V_th − u)/(η₀/2) − I(u), where I(u) = (u − v)/R
+    // = Id(v) fixes the junction voltage v, and the probe sees E = u/p.
+    let eta_0 = super::medium::MU_0 * C_0;
+    let pitch = 1e-3;
+    let parameters = [
+        ("IS", "1e-9"),
+        ("RS", "10"),
+        ("T", "350"),
+        ("GS", "1e-4"),
+        ("CP", "0.05"),
+    ];
+    let model = super::diode::Diode {
+        saturation_current: 1e-9,
+        series_resistance: 10.0,
+        temperature: 350.0,
+        shunt_conductance: 1e-4,
+        ..super::diode::Diode::default()
+    };
+    let cp = 0.05e-12;
+    let (dt, incident) = transmitted(
+        rlc(Topology::Parallel, Some("1e12"), None, None),
+        "8000",
+        "70",
+    );
+    let (_, through) = transmitted(diode("0", "1", &parameters), "8000", "70");
+    let branch = |u: f64| {
+        // (u − v)/R − Id(v) falls with v: bisect for its root.
+        let (mut lo, mut hi) = (-1e3, 1e3);
+        for _ in 0..200 {
+            let v = (lo + hi) / 2.0;
+            if (u - v) / model.series_resistance > model.current(v).0 {
+                lo = v;
+            } else {
+                hi = v;
+            }
+        }
+        let v = (lo + hi) / 2.0;
+        ((u - v) / model.series_resistance, v)
+    };
+    let derivative = |u: f64, source: f64| ((source - u) / (eta_0 / 2.0) - branch(u).0) / cp;
+    let substeps = 20;
+    let h = dt / substeps as f64;
+    let mut u = 0.0;
+    let mut worst: f64 = 0.0;
+    let peak = incident.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+    let (mut low, mut high) = (0.0_f64, 0.0_f64);
+    for n in 0..incident.len().min(through.len()) - 1 {
+        let (a, b) = (pitch * incident[n], pitch * incident[n + 1]);
+        let at = |k: f64| a + (b - a) * k / substeps as f64;
+        worst = worst.max((through[n] - u / pitch).abs() / peak);
+        let v = branch(u).1;
+        low = low.min(v);
+        high = high.max(v);
+        for k in 0..substeps {
+            let k = k as f64;
+            let k1 = derivative(u, at(k));
+            let k2 = derivative(u + h * k1 / 2.0, at(k + 0.5));
+            let k3 = derivative(u + h * k2 / 2.0, at(k + 0.5));
+            let k4 = derivative(u + h * k3, at(k + 1.0));
+            u += h * (k1 + 2.0 * k2 + 2.0 * k3 + k4) / 6.0;
+        }
+    }
+    assert!(
+        low < -2.0 && high > 0.3,
+        "the drive should block and conduct: {low} to {high} V, off by {worst}"
+    );
+    assert!(worst < 0.02, "off by {worst} of the peak");
+}
+
+#[test]
 fn a_diode_sheet_closes_its_energy_books() {
     let mut project = project("100");
     element(
@@ -2883,6 +2972,9 @@ fn a_diode_sheet_closes_its_energy_books() {
                 ("CJO", "0.05"),
                 ("BV", "3"),
                 ("TT", "0.01"),
+                ("T", "320"),
+                ("GS", "1e-4"),
+                ("CP", "0.03"),
             ],
         ),
     );
@@ -2903,6 +2995,41 @@ fn a_diode_sheet_closes_its_energy_books() {
     assert!(
         totals.modulation.abs() < 1e-3 * totals.injected,
         "a diode gives no energy: {totals:?}"
+    );
+    assert!(totals.residual.abs() < 1e-3 * totals.injected, "{totals:?}");
+
+    // A modulated CP gives the field energy, and the books still close.
+    let mut pumped = self::project("100");
+    element(
+        &mut pumped,
+        "pumped",
+        "50",
+        diode(
+            "0",
+            "1",
+            &[
+                ("IS", "1e-9"),
+                ("RS", "5"),
+                ("CP", "0.5 * (1 + 0.8 * sin(18.85 * $t))"),
+            ],
+        ),
+    );
+    pumped
+        .create_excitation(ExcitationInput {
+            name: "wave".into(),
+            signal: None,
+            kind: wave_kind(Direction::PlusZ, Polarization::X, "4000"),
+        })
+        .unwrap();
+    energy_balance(&mut pumped);
+    let results = run_with(&mut pumped, StopCriterion::Duration { time: "2".into() }).unwrap();
+    let OutputData::EnergyBalance(balance) = &results.outputs[0].data else {
+        panic!("an energy balance expected");
+    };
+    let totals = balance.totals.as_ref().unwrap();
+    assert!(
+        totals.modulation.abs() > 1e-3 * totals.injected,
+        "{totals:?}"
     );
     assert!(totals.residual.abs() < 1e-3 * totals.injected, "{totals:?}");
 }

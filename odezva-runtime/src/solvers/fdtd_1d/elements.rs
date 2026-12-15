@@ -539,7 +539,7 @@ impl Run<'_> {
                         )?,
                     })),
                     Kind::Diode(sheet) => {
-                        let mut values = [None; 10];
+                        let mut values = [None; 13];
                         for ((value, property), spec) in values
                             .iter_mut()
                             .zip(&sheet.parameters)
@@ -563,7 +563,7 @@ impl Run<'_> {
                             };
                         }
                         let defaults = Diode::default();
-                        let [is, n, rs, cjo, vj, m, fc, tt, bv, ibv] = values;
+                        let [is, n, rs, cjo, vj, m, fc, tt, bv, ibv, t, gs, cp] = values;
                         Ok(Values::Diode(Diode {
                             saturation_current: is.unwrap_or(defaults.saturation_current),
                             emission_coefficient: n.unwrap_or(defaults.emission_coefficient),
@@ -575,6 +575,9 @@ impl Run<'_> {
                             transit_time: tt.unwrap_or(defaults.transit_time),
                             breakdown_voltage: bv,
                             breakdown_current: ibv.unwrap_or(defaults.breakdown_current),
+                            temperature: t.unwrap_or(defaults.temperature),
+                            shunt_conductance: gs.unwrap_or(defaults.shunt_conductance),
+                            parallel_capacitance: cp.unwrap_or(defaults.parallel_capacitance),
                         }))
                     }
                 }
@@ -682,20 +685,29 @@ impl Run<'_> {
                     } else {
                         let p = sheet.pitch;
                         let at = self.operating[index];
+                        // CP sees the sheet's E·p and carries its J·p, so per
+                        // square it is a capacitance CP across the node, in
+                        // charge: J̄_P = (C₁E⁺ − C₀E)/Δt. Folded into the node,
+                        // E⁺ = free′ − cb′ J̄_d.
+                        let (c0, c1) = (old.parallel_capacitance, new.parallel_capacitance);
+                        let fold = 1.0 + cb * c1 / dt;
+                        let free_folded = (free + cb * c0 * e0 / dt) / fold;
+                        let cb_folded = cb / fold;
                         let step = diode_step(
                             Biased { diode: old, at },
                             Biased { diode: new, at },
                             state.junction,
-                            sign * p * (e0 + free) / 2.0,
-                            cb,
+                            sign * p * (e0 + free_folded) / 2.0,
+                            cb_folded,
                             dt,
                         )
                         .map_err(|error| format!("{} at t = {time} s: {error}", element.what()))?;
                         let area = p * p;
                         state.dissipated += dt * step.dissipated / area;
                         state.junction = step.junction;
-                        let current = sign * step.current / p;
-                        (free - cb * current, current)
+                        let diode = sign * step.current / p;
+                        let e1 = free_folded - cb_folded * diode;
+                        (e1, diode + (c1 * e1 - c0 * e0) / dt)
                     }
                 }
                 _ => unreachable!("a sheet's values match its kind"),
@@ -743,7 +755,9 @@ impl Run<'_> {
                     diode,
                     at: self.operating[index],
                 };
+                let v = e[element.node];
                 biased.energy(state.junction) / (sheet.pitch * sheet.pitch)
+                    + diode.parallel_capacitance * v * v / 2.0
             }
             _ => unreachable!("a sheet's values match its kind"),
         }

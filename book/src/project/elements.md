@@ -54,8 +54,9 @@ all of a normal wave at that frequency: a Salisbury screen.
 
 ## Diodes
 
-A `diode` is a junction diode by the **SPICE level-1 model** at 27 °C, its
-parameters SPICE's, by name:
+A `diode` is a junction diode by the **SPICE level-1 model**, its
+parameters SPICE's by name, plus a temperature, a shunt conductance and a
+parallel capacitance, which together give CST's diode:
 
 | Field | Symbol | SPICE | Unit (by default) | Default | Range |
 |---|---|---|---|---|---|
@@ -69,6 +70,9 @@ parameters SPICE's, by name:
 | `transit_time` | τ<sub>T</sub> | TT | time (ns) | 0 | not negative |
 | `breakdown_voltage` | V<sub>BR</sub> | BV | voltage (V) | none: no breakdown | positive |
 | `breakdown_current` | I<sub>BR</sub> | IBV | current (A) | 10⁻³ A | positive |
+| `temperature` | T | | K | 300.15 K (27 °C) | positive |
+| `shunt_conductance` | G<sub>S</sub> | | conductance (S) | 0 | not negative |
+| `parallel_capacitance` | C<sub>P</sub> | | capacitance (pF) | 0 | not negative |
 
 ```json
 { "name": "detector", "position": { "z": "40" },
@@ -83,11 +87,19 @@ parameters SPICE's, by name:
 - Absent parameters take SPICE's defaults. Parameters may vary in time
   with `$t`; values out of their range are `out_of_range`, and a varying
   one that leaves it fails the run.
-- The junction current is I<sub>S</sub> (e^(V/N·V<sub>t</sub>) − 1), with V<sub>t</sub> = kT/q at 27 °C, and
+- The junction current is I<sub>S</sub> (e^(V/N·V<sub>t</sub>) − 1), with V<sub>t</sub> = kT/q at T, plus G<sub>S</sub>·V, and
   with V<sub>BR</sub>, a breakdown current −I<sub>BR</sub> (e^(−(V+V<sub>BR</sub>)/N·V<sub>t</sub>) − e^(−V<sub>BR</sub>/N·V<sub>t</sub>)) that
   reaches I<sub>BR</sub> at −V<sub>BR</sub>. The junction charge is SPICE's depletion charge (C<sub>J0</sub>,
   V<sub>J</sub>, M, linear beyond F<sub>C</sub>·V<sub>J</sub>) plus τ<sub>T</sub> times the forward current. R<sub>S</sub> lies in
-  series with the junction.
+  series with the junction, and C<sub>P</sub> across the whole diode.
+- I<sub>S</sub> and the rest are taken as given at T, as in CST; SPICE's
+  temperature scaling is not applied.
+- **CST's diode** (R, C, Gs, I0, T) is `saturation_current` = I0,
+  `series_resistance` = R, `shunt_conductance` = Gs,
+  `parallel_capacitance` = C and `temperature` = T, with the rest at their
+  defaults. Its Gs conducts only in reverse; ours at every voltage, which
+  differs from it by I<sub>S</sub> in reverse and G<sub>S</sub>·V
+  forward.
 - The exponentials continue as straight lines beyond e⁸⁰, far past any
   physical current.
 - Solvers need the `diodes` capability too.
