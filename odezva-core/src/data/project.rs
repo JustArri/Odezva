@@ -181,11 +181,11 @@ pub struct ProjectDefinition {
     pub(crate) name: String,
     pub(crate) units: Units,
     /// In the project's frequency unit.
-    pub(crate) frequency_range: Interval<ExprField>,
+    pub(crate) frequencies_of_interest: Interval<ExprField>,
     pub(crate) expressions: Engine,
     pub(crate) materials: Materials,
     pub(crate) domain: Domain,
-    pub(crate) objects: Objects,
+    pub(crate) geometry: Objects,
     pub(crate) signals: Signals,
     pub(crate) excitations: Excitations,
     pub(crate) outputs: Outputs,
@@ -200,9 +200,12 @@ impl ProjectDefinition {
     /// Expressions owned by project sections, with the owning section's name.
     /// Every section with expression fields must list its fields here.
     fn owned_expressions(&self) -> impl Iterator<Item = (ExpressionId, &'static str)> + '_ {
-        let frequency_range = [self.frequency_range.start, self.frequency_range.end]
-            .map(|field| (field.expression_id(), "frequency range"));
-        frequency_range
+        let frequencies_of_interest = [
+            self.frequencies_of_interest.start,
+            self.frequencies_of_interest.end,
+        ]
+        .map(|field| (field.expression_id(), "frequencies of interest"));
+        frequencies_of_interest
             .into_iter()
             .chain(self.materials.expression_ids().map(|id| (id, "materials")))
             .chain(
@@ -211,7 +214,7 @@ impl ProjectDefinition {
                     .into_iter()
                     .map(|id| (id, "domain")),
             )
-            .chain(self.objects.expression_ids().map(|id| (id, "objects")))
+            .chain(self.geometry.expression_ids().map(|id| (id, "geometry")))
             .chain(self.signals.expression_ids().map(|id| (id, "signals")))
             .chain(
                 self.excitations
@@ -228,7 +231,7 @@ impl ProjectDefinition {
         check_name(&self.name).map_err(|error| error.to_string())?;
 
         self.materials.validate()?;
-        self.objects.validate(self.domain.dimension())?;
+        self.geometry.validate(self.domain.dimension())?;
         self.signals.validate()?;
         self.excitations.validate()?;
         self.outputs.validate(self.domain.dimension())?;
@@ -275,7 +278,7 @@ impl ProjectDefinition {
                 self.domain.background()
             ));
         }
-        for (_, object) in self.objects.iter() {
+        for (_, object) in self.geometry.iter() {
             if !self.materials.contains(object.material()) {
                 return Err(format!(
                     "object '{}' uses missing material {}",
@@ -323,33 +326,40 @@ impl<'de> Deserialize<'de> for Project {
 }
 
 impl Project {
-    /// Creates a project. The frequency range is written in `units`; the
+    /// Creates a project. The frequencies of interest are written in `units`; the
     /// dimension cannot change later.
     pub fn new(
         name: String,
         dimension: Dimension,
         units: Units,
-        frequency_range: Interval<String>,
+        frequencies_of_interest: Interval<String>,
     ) -> Result<Self, ProjectError> {
         check_name(&name)?;
-        FREQUENCY_START.check(&frequency_range.start)?;
-        FREQUENCY_END.check(&frequency_range.end)?;
+        FREQUENCY_START.check(&frequencies_of_interest.start)?;
+        FREQUENCY_END.check(&frequencies_of_interest.end)?;
 
         let mut expressions = Engine::default();
-        let (start, _) =
-            ExprField::create(&FREQUENCY_START, frequency_range.start, &mut expressions)?;
-        let (end, _) = ExprField::create(&FREQUENCY_END, frequency_range.end, &mut expressions)?;
+        let (start, _) = ExprField::create(
+            &FREQUENCY_START,
+            frequencies_of_interest.start,
+            &mut expressions,
+        )?;
+        let (end, _) = ExprField::create(
+            &FREQUENCY_END,
+            frequencies_of_interest.end,
+            &mut expressions,
+        )?;
         let (materials, _) = Materials::with_builtins(&mut expressions);
         let (domain, _) = Domain::new(dimension, &materials, &mut expressions);
 
         Ok(Self::from_definition(ProjectDefinition {
             name,
             units,
-            frequency_range: Interval::new(start, end),
+            frequencies_of_interest: Interval::new(start, end),
             expressions,
             materials,
             domain,
-            objects: Objects::default(),
+            geometry: Objects::default(),
             signals: Signals::with_builtin(),
             excitations: Excitations::default(),
             outputs: Outputs::default(),
@@ -376,9 +386,9 @@ impl Project {
         self.definition.units
     }
 
-    /// The frequency range in the project's frequency unit.
-    pub fn frequency_range(&self) -> Interval<ExprInfo> {
-        let range = &self.definition.frequency_range;
+    /// The frequencies of interest in the project's frequency unit.
+    pub fn frequencies_of_interest(&self) -> Interval<ExprInfo> {
+        let range = &self.definition.frequencies_of_interest;
         let engine = &self.definition.expressions;
         Interval::new(
             range.start.info(&FREQUENCY_START, engine),
@@ -444,21 +454,27 @@ impl Project {
         }
     }
 
-    /// Sets both frequency range bounds, in the project's frequency unit.
+    /// Sets both bounds of the frequencies of interest, in the project's
+    /// frequency unit.
     /// Nothing changes if either bound is rejected.
-    pub fn set_frequency_range(
+    pub fn set_frequencies_of_interest(
         &mut self,
-        frequency_range: Interval<String>,
+        frequencies_of_interest: Interval<String>,
     ) -> Result<(), ProjectError> {
-        FREQUENCY_START.check(&frequency_range.start)?;
-        FREQUENCY_END.check(&frequency_range.end)?;
+        FREQUENCY_START.check(&frequencies_of_interest.start)?;
+        FREQUENCY_END.check(&frequencies_of_interest.end)?;
 
-        let range = self.definition.frequency_range;
+        let range = self.definition.frequencies_of_interest;
         let engine = &mut self.definition.expressions;
-        let mut changes = range
-            .start
-            .set(&FREQUENCY_START, frequency_range.start, engine)?;
-        changes.merge(range.end.set(&FREQUENCY_END, frequency_range.end, engine)?);
+        let mut changes =
+            range
+                .start
+                .set(&FREQUENCY_START, frequencies_of_interest.start, engine)?;
+        changes.merge(
+            range
+                .end
+                .set(&FREQUENCY_END, frequencies_of_interest.end, engine)?,
+        );
         self.finish_edit(&changes);
         Ok(())
     }
@@ -593,7 +609,7 @@ impl Project {
             .get(id)
             .ok_or(ProjectError::MaterialNotFound(id))?;
         let mut users: Vec<_> = definition
-            .objects
+            .geometry
             .using_material(id)
             .into_iter()
             .map(|name| format!("object '{name}'"))
@@ -629,24 +645,24 @@ impl Project {
         Ok(())
     }
 
-    pub fn objects(&self) -> Vec<ObjectInfo> {
-        self.definition.objects.infos(&self.definition.expressions)
+    pub fn geometry(&self) -> Vec<ObjectInfo> {
+        self.definition.geometry.infos(&self.definition.expressions)
     }
 
     pub fn object(&self, id: ObjectId) -> Option<ObjectInfo> {
         self.definition
-            .objects
+            .geometry
             .info(id, &self.definition.expressions)
     }
 
     pub fn object_ids(&self) -> Vec<ObjectId> {
-        self.definition.objects.ids()
+        self.definition.geometry.ids()
     }
 
     pub fn create_object(&mut self, input: ObjectInput) -> Result<ObjectId, ProjectError> {
         self.check_material(input.material)?;
         let definition = &mut self.definition;
-        let (id, changes) = definition.objects.create(
+        let (id, changes) = definition.geometry.create(
             input,
             definition.domain.dimension(),
             &mut definition.expressions,
@@ -661,7 +677,7 @@ impl Project {
             self.check_material(material)?;
         }
         let definition = &mut self.definition;
-        let changes = definition.objects.update(
+        let changes = definition.geometry.update(
             id,
             patch,
             definition.domain.dimension(),
@@ -673,19 +689,21 @@ impl Project {
 
     pub fn delete_object(&mut self, id: ObjectId) -> Result<(), ProjectError> {
         let definition = &mut self.definition;
-        let changes = definition.objects.delete(id, &mut definition.expressions)?;
+        let changes = definition
+            .geometry
+            .delete(id, &mut definition.expressions)?;
         self.finish_entity_edit(&changes);
         Ok(())
     }
 
     /// Replaces all objects. The new objects get ids 0, 1, … in order.
     /// Nothing changes if any object is rejected.
-    pub fn replace_objects(&mut self, inputs: Vec<ObjectInput>) -> Result<(), ProjectError> {
+    pub fn replace_geometry(&mut self, inputs: Vec<ObjectInput>) -> Result<(), ProjectError> {
         for input in &inputs {
             self.check_material(input.material)?;
         }
         let definition = &mut self.definition;
-        let changes = definition.objects.replace(
+        let changes = definition.geometry.replace(
             inputs,
             definition.domain.dimension(),
             &mut definition.expressions,
@@ -1096,7 +1114,7 @@ mod tests {
         assert_eq!(model.revision, 1);
         assert!(model.is_valid());
         // 0.5 mm, in metres.
-        assert_eq!(end(&model.objects[0]), Some(0.5e-3));
+        assert_eq!(end(&model.geometry[0]), Some(0.5e-3));
         assert!(!project.is_dirty());
 
         project.set_name("renamed".into()).unwrap();
@@ -1114,12 +1132,12 @@ mod tests {
         assert_eq!(changes.updated.len(), 1);
         assert_eq!(changes.updated[0].value.constant(), Some(2.0));
         assert!(project.is_dirty());
-        assert_eq!(end(&project.model().unwrap().objects[0]), Some(0.5e-3));
+        assert_eq!(end(&project.model().unwrap().geometry[0]), Some(0.5e-3));
 
         let model = project.update_model();
         assert_eq!(model.revision, 2);
-        assert_eq!(model.objects[0].id, layer);
-        assert_eq!(end(&model.objects[0]), Some(2e-3));
+        assert_eq!(model.geometry[0].id, layer);
+        assert_eq!(end(&model.geometry[0]), Some(2e-3));
     }
 
     #[test]
@@ -1257,7 +1275,7 @@ mod tests {
         assert!(!project.object(off).unwrap().enabled);
         let model = project.update_model();
         assert!(model.is_valid(), "{:?}", model.issues);
-        assert_eq!(model.objects.len(), 1);
+        assert_eq!(model.geometry.len(), 1);
         assert_eq!(
             model.domain.extent.unwrap().along(Axis::Z).map(|z| z.end),
             Some(1e-3)
@@ -1308,7 +1326,7 @@ mod tests {
             Err(ProjectError::Field(_))
         ));
         assert_eq!(project.revision(), revision);
-        assert!(project.objects().is_empty());
+        assert!(project.geometry().is_empty());
     }
 
     #[test]
@@ -1323,9 +1341,9 @@ mod tests {
 
         let json = serde_json::to_string(&project).unwrap();
         let mut restored: Project = serde_json::from_str(&json).unwrap();
-        assert_eq!(restored.objects(), project.objects());
+        assert_eq!(restored.geometry(), project.geometry());
         assert!(restored.is_dirty());
-        assert_eq!(end(&restored.update_model().objects[0]), Some(3e-3));
+        assert_eq!(end(&restored.update_model().geometry[0]), Some(3e-3));
         add(&mut restored, "5", "6");
 
         let load = |value: serde_json::Value| {
@@ -1336,16 +1354,16 @@ mod tests {
         let saved: serde_json::Value = serde_json::from_str(&json).unwrap();
 
         let mut broken = saved.clone();
-        broken["objects"]["0"]["shape"]["max"]["z"] = 99.into();
+        broken["geometry"]["0"]["shape"]["max"]["z"] = 99.into();
         assert!(load(broken).contains("missing expression 99"));
 
         let mut shared = saved.clone();
-        let start = shared["objects"]["0"]["shape"]["min"]["z"].clone();
-        shared["objects"]["0"]["shape"]["max"]["z"] = start;
+        let start = shared["geometry"]["0"]["shape"]["min"]["z"].clone();
+        shared["geometry"]["0"]["shape"]["max"]["z"] = start;
         assert!(load(shared).contains("more than one owner"));
 
         let mut flat = saved.clone();
-        flat["objects"]["0"]["shape"]["min"]["x"] = 7.into();
+        flat["geometry"]["0"]["shape"]["min"]["x"] = 7.into();
         assert!(
             load(flat).contains("object 'object 1': min gives x, which 1D projects do not have")
         );
@@ -1393,9 +1411,9 @@ mod tests {
         let mut project = project();
         add(&mut project, "0", "2");
         let model = project.update_model();
-        assert_eq!(model.frequency_range.start.constant(), Some(1e9));
-        assert_eq!(model.frequency_range.end.constant(), Some(2e9));
-        assert_eq!(end(&model.objects[0]), Some(2e-3));
+        assert_eq!(model.frequencies_of_interest.start.constant(), Some(1e9));
+        assert_eq!(model.frequencies_of_interest.end.constant(), Some(2e9));
+        assert_eq!(end(&model.geometry[0]), Some(2e-3));
 
         let revision = project.revision();
         project.set_units(Units {
@@ -1405,36 +1423,39 @@ mod tests {
         });
         assert_eq!(project.revision(), revision + 1);
         assert!(project.is_dirty());
-        assert_eq!(project.frequency_range().end.expression, "2");
+        assert_eq!(project.frequencies_of_interest().end.expression, "2");
 
         let model = project.update_model();
-        assert_eq!(model.frequency_range.end.constant(), Some(2e6));
-        assert_eq!(end(&model.objects[0]), Some(2.0));
+        assert_eq!(model.frequencies_of_interest.end.constant(), Some(2e6));
+        assert_eq!(end(&model.geometry[0]), Some(2.0));
 
         project.set_units(project.units());
         assert_eq!(project.revision(), revision + 1);
     }
 
     #[test]
-    fn frequency_range_is_a_constant_expression_checked_by_the_model() {
+    fn frequencies_of_interest_is_a_constant_expression_checked_by_the_model() {
         let mut project = project();
         add(&mut project, "0", "1");
         project
             .create_parameter("f".into(), String::new(), "3".into())
             .unwrap();
         project
-            .set_frequency_range(Interval::new("f - 1".into(), "f * 2".into()))
+            .set_frequencies_of_interest(Interval::new("f - 1".into(), "f * 2".into()))
             .unwrap();
-        assert_eq!(project.frequency_range().start.value.constant(), Some(2.0));
+        assert_eq!(
+            project.frequencies_of_interest().start.value.constant(),
+            Some(2.0)
+        );
         assert!(project.update_model().is_valid());
 
         let revision = project.revision();
         assert!(matches!(
-            project.set_frequency_range(Interval::new("1".into(), "2 + $t".into())),
+            project.set_frequencies_of_interest(Interval::new("1".into(), "2 + $t".into())),
             Err(ProjectError::Field(_))
         ));
         assert_eq!(project.revision(), revision);
-        assert_eq!(project.frequency_range().start.expression, "f - 1");
+        assert_eq!(project.frequencies_of_interest().start.expression, "f - 1");
 
         let issues = |project: &mut Project| -> Vec<_> {
             project
@@ -1444,10 +1465,10 @@ mod tests {
                 .map(|issue| (issue.target, issue.field.clone(), issue.code))
                 .collect()
         };
-        let target = IssueTarget::FrequencyRange;
+        let target = IssueTarget::FrequenciesOfInterest;
 
         project
-            .set_frequency_range(Interval::new("-f".into(), "f".into()))
+            .set_frequencies_of_interest(Interval::new("-f".into(), "f".into()))
             .unwrap();
         assert_eq!(
             issues(&mut project),
@@ -1455,7 +1476,7 @@ mod tests {
         );
 
         project
-            .set_frequency_range(Interval::new("f".into(), "1".into()))
+            .set_frequencies_of_interest(Interval::new("f".into(), "1".into()))
             .unwrap();
         assert_eq!(
             issues(&mut project),
@@ -1671,7 +1692,7 @@ mod tests {
         let mut project = project();
         add(&mut project, "0", "1");
         let mut saved = serde_json::to_value(&project).unwrap();
-        saved["objects"]["0"]["material"] = 7.into();
+        saved["geometry"]["0"]["material"] = 7.into();
         let error = serde_json::from_value::<Project>(saved).unwrap_err();
         assert!(error.to_string().contains("uses missing material 7"));
     }
@@ -1960,6 +1981,87 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn built_in_pulses_have_bands_and_sines_must_fit_their_ramps() {
+        let mut project = project();
+        add(&mut project, "0", "1");
+        let port = project.create_excitation(port("p", Face::ZMin)).unwrap();
+        // The built-in Gaussian covers the frequencies of interest exactly.
+        assert_eq!(project.update_model().warnings, []);
+        let mut model_of = |kind: SignalKind<String>| {
+            let signal = project
+                .create_signal(SignalInput {
+                    name: format!("{kind:?}"),
+                    kind,
+                })
+                .unwrap();
+            project
+                .update_excitation(
+                    port,
+                    ExcitationPatch {
+                        signal: Some(signal),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let model = project.update_model();
+            let band = model.signals[0].band.map(|band| (band.start, band.end));
+            let issues: Vec<_> = model
+                .issues
+                .iter()
+                .map(|issue| (issue.field.clone(), issue.code))
+                .collect();
+            let warnings: Vec<_> = model.warnings.iter().map(|issue| issue.code).collect();
+            (band, issues, warnings)
+        };
+        let close = |band: Option<(f64, f64)>, (start, end): (f64, f64)| {
+            let (low, high) = band.unwrap();
+            assert!(
+                (low - start).abs() < 1e6 && (high - end).abs() < 1e6,
+                "{band:?}"
+            );
+        };
+
+        // The frequencies of interest are 1–2 GHz.
+        let (band, issues, warnings) = model_of(SignalKind::GaussianPulse {
+            max_frequency: "5".into(),
+        });
+        assert!(issues.is_empty(), "{issues:?}");
+        assert_eq!(warnings, []);
+        close(band, (0.0, 5e9));
+
+        let (band, _, warnings) = model_of(SignalKind::Ricker { peak: "2".into() });
+        assert_eq!(warnings, []);
+        close(band, (0.391e9, 4.423e9));
+
+        // 1.65 × 3 GHz / 5 cycles either side: above them.
+        let (band, issues, warnings) = model_of(SignalKind::ToneBurst {
+            frequency: "3".into(),
+            cycles: "5".into(),
+        });
+        assert!(issues.is_empty(), "{issues:?}");
+        assert_eq!(warnings, [IssueCode::BandNotCovered]);
+        close(band, (2.010e9, 3.990e9));
+
+        // Covers only part of them, and runs all the same.
+        let (band, issues, warnings) = model_of(SignalKind::Sine {
+            frequency: "2".into(),
+            ramp: "2".into(),
+            duration: "10".into(),
+        });
+        assert!(issues.is_empty(), "{issues:?}");
+        assert_eq!(warnings, [IssueCode::BandNotCovered]);
+        close(band, (1.5e9, 2.5e9));
+
+        let (band, issues, _) = model_of(SignalKind::Sine {
+            frequency: "2".into(),
+            ramp: "2".into(),
+            duration: "3".into(),
+        });
+        assert_eq!(band, None);
+        assert_eq!(issues, [(Some("ramp".into()), IssueCode::OutOfRange)]);
     }
 
     #[test]

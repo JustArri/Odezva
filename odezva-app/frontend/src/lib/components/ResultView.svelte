@@ -1,8 +1,5 @@
 <script lang="ts">
     import { terminalLabel } from '$lib/excitations';
-    import Icon from '@iconify/svelte';
-    import playIcon from '@iconify-icons/lucide/play';
-    import pauseIcon from '@iconify-icons/lucide/pause';
     import type { NpyArray } from '$lib/api/npy';
     import type {
         ArrayRef,
@@ -26,6 +23,7 @@
         timeUnits
     } from '$lib/units';
     import DatasetDownloads from './DatasetDownloads.svelte';
+    import Playback from './Playback.svelte';
     import Plot, { type PlotBand, type PlotSeries } from './Plot.svelte';
     import SpectrumChart from './SpectrumChart.svelte';
 
@@ -138,15 +136,15 @@
     );
 
     const frequencyBand = $derived.by(() => {
-        const start = constant(details.frequency_range.start.value);
-        const end = constant(details.frequency_range.end.value);
+        const start = constant(details.frequencies_of_interest.start.value);
+        const end = constant(details.frequencies_of_interest.end.value);
         return start != null && end != null ? { start, end } : null;
     });
 
     // Objects behind field plots, in display length units.
     const geometry = $derived<PlotBand[]>(
         objectSpans(details).map((span) => {
-            const object = details.objects.find((o) => o.id === span.id);
+            const object = details.geometry.find((o) => o.id === span.id);
             const material = details.materials.find((m) => m.id === object?.material);
             return { start: span.start, end: span.end, color: cssColor(material?.color, 0.14) };
         })
@@ -163,15 +161,8 @@
         component && components.includes(component) ? component : (components[0] ?? 'x')
     );
 
-    // Field series playback.
+    // The field series' frame shown.
     let frame = $state(0);
-    let playing = $state(false);
-    $effect(() => {
-        if (!playing || !arrays?.times) return;
-        const count = arrays.times.data.length;
-        const timer = setInterval(() => (frame = (frame + 1) % count), 60);
-        return () => clearInterval(timer);
-    });
 
     const fieldLabel = $derived(
         result.data.type === 'field_snapshot' || result.data.type === 'field_series'
@@ -278,34 +269,10 @@
                 yLabel={fieldLabel || '1'}
                 yRange={[-top, top]}
                 bands={geometry} />
-            <div class="flex items-center gap-3 text-xs">
-                <button
-                    type="button"
-                    class="btn btn-secondary size-7 px-0"
-                    aria-label={playing ? 'Pause' : 'Play'}
-                    onclick={() => (playing = !playing)}>
-                    <Icon icon={playing ? pauseIcon : playIcon} class="size-3.5" />
-                </button>
-                <input
-                    type="range"
-                    class="range flex-1"
-                    style:--fill="{times.data.length > 1
-                        ? (index / (times.data.length - 1)) * 100
-                        : 0}%"
-                    min="0"
-                    max={times.data.length - 1}
-                    value={index}
-                    aria-label="Time"
-                    oninput={(event) => {
-                        playing = false;
-                        frame = Number(event.currentTarget.value);
-                    }} />
-                <span class="w-36 text-right tabular-nums">
-                    t = {formatNumber(times.data[index] / units.time.scale)}
-                    {units.time.name}
-                    <span class="text-faint">({index + 1}/{times.data.length})</span>
-                </span>
-            </div>
+            <Playback
+                times={scaled(times, units.time.scale)}
+                unit={units.time.name}
+                bind:index={frame} />
         </div>
     {:else if result.data.type === 's_matrix'}
         {@const data = result.data}

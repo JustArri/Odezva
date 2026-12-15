@@ -93,7 +93,7 @@ The scattering matrix between [ports](excitations.md#port).
   `invalid_reference`. Listed excitations cannot be deleted (409).
 - The setup must excite every listed port: column *j* needs a run of port
   *j* (`invalid_reference` on the setup otherwise).
-- Results are over the project's frequency range, sampled by the setup's
+- Results are over the project's frequencies of interest, sampled by the setup's
   frequency points, as a complex array `[frequency, i, j]`.
 - They are **power-wave** S-parameters, referred to each port's reference
   impedance, with the domain faces as reference planes. See

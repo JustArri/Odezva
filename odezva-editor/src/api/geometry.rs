@@ -15,7 +15,7 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
-        .routes(routes!(list_objects, create_object, replace_objects))
+        .routes(routes!(list_geometry, create_object, replace_geometry))
         .routes(routes!(object, update_object, delete_object))
 }
 
@@ -35,7 +35,7 @@ fn publish(
     state.publish(
         project_id,
         project,
-        ProjectChangeKind::Objects { updated, deleted },
+        ProjectChangeKind::Geometry { updated, deleted },
     );
 }
 
@@ -43,26 +43,26 @@ fn publish(
 
 #[utoipa::path(
     get,
-    path = "/{project_id}/objects",
+    path = "/{project_id}/geometry",
     params(ProjectPath),
     responses(
         (status = OK, body = Vec<ObjectInfo>, description = "Objects in id order"),
         (status = NOT_FOUND, body = String, description = "Project is not open"),
     ),
 )]
-async fn list_objects(
+async fn list_geometry(
     State(state): State<AppState>,
     Path(ProjectPath { project_id }): Path<ProjectPath>,
 ) -> ApiResult<Json<Vec<ObjectInfo>>> {
     let project = get_project(&state, project_id).await?;
-    Ok(Json(project.read().await.objects()))
+    Ok(Json(project.read().await.geometry()))
 }
 
 //--------------------------------------------------------------------------------------------------
 
 #[utoipa::path(
     post,
-    path = "/{project_id}/objects",
+    path = "/{project_id}/geometry",
     params(ProjectPath),
     request_body = ObjectInput,
     description = "Creates an object. Shape fields are lengths in the project's unit and must be constant.",
@@ -89,7 +89,7 @@ async fn create_object(
 
 #[utoipa::path(
     put,
-    path = "/{project_id}/objects",
+    path = "/{project_id}/geometry",
     params(ProjectPath),
     request_body = Vec<ObjectInput>,
     description = "Replaces all objects. The new objects get ids 0, 1, … in request order. \
@@ -100,7 +100,7 @@ async fn create_object(
         (status = NOT_FOUND, body = String, description = "Project is not open"),
     ),
 )]
-async fn replace_objects(
+async fn replace_geometry(
     State(state): State<AppState>,
     Path(ProjectPath { project_id }): Path<ProjectPath>,
     Json(inputs): Json<Vec<ObjectInput>>,
@@ -108,8 +108,8 @@ async fn replace_objects(
     let project = get_project(&state, project_id).await?;
     let mut project = project.write().await;
     let old = project.object_ids();
-    project.replace_objects(inputs).map_err(project_error)?;
-    let objects = project.objects();
+    project.replace_geometry(inputs).map_err(project_error)?;
+    let objects = project.geometry();
     let deleted = old
         .into_iter()
         .filter(|id| objects.iter().all(|object| object.id != *id))
@@ -122,7 +122,7 @@ async fn replace_objects(
 
 #[utoipa::path(
     get,
-    path = "/{project_id}/objects/{object_id}",
+    path = "/{project_id}/geometry/{object_id}",
     params(ObjectPath),
     responses(
         (status = OK, body = ObjectInfo, description = "The object"),
@@ -150,7 +150,7 @@ async fn object(
 
 #[utoipa::path(
     patch,
-    path = "/{project_id}/objects/{object_id}",
+    path = "/{project_id}/geometry/{object_id}",
     params(ObjectPath),
     request_body = ObjectPatch,
     description = "Changes the given fields. The update is atomic: if a field is rejected, nothing changes.",
@@ -182,7 +182,7 @@ async fn update_object(
 
 #[utoipa::path(
     delete,
-    path = "/{project_id}/objects/{object_id}",
+    path = "/{project_id}/geometry/{object_id}",
     params(ObjectPath),
     responses(
         (status = NO_CONTENT, description = "Object deleted"),

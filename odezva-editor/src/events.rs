@@ -60,8 +60,8 @@ pub enum ProjectChangeKind {
     Units {
         units: Units,
     },
-    FrequencyRange {
-        frequency_range: Interval<ExprInfo>,
+    FrequenciesOfInterest {
+        frequencies_of_interest: Interval<ExprInfo>,
     },
     Parameters {
         changes: ParameterChanges,
@@ -74,8 +74,9 @@ pub enum ProjectChangeKind {
     Domain {
         domain: DomainInfo,
     },
-    /// Objects created or changed, with their full new state, and deleted.
-    Objects {
+    /// Objects of the geometry created or changed, with their full new
+    /// state, and deleted.
+    Geometry {
         updated: Vec<ObjectInfo>,
         deleted: Vec<ObjectId>,
     },

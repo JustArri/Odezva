@@ -1,7 +1,8 @@
 /**
  * Layout choices shared across the app and remembered between visits: the
  * bottom panel's tab, whether it is open and its height, whether the
- * geometry strip is shown, and the z range it shows per project.
+ * geometry strip is shown, the z range it shows per project, and how fast
+ * field series play.
  */
 type BottomTab = 'issues' | 'jobs';
 
@@ -11,6 +12,7 @@ interface Layout {
     bottomHeight: number;
     geometryOpen: boolean;
     geometryRanges: Record<string, ViewRange>;
+    playbackFps: number;
 }
 
 export type ViewRange = { start: number; end: number };
@@ -21,7 +23,8 @@ const defaults: Layout = {
     bottomOpen: true,
     bottomHeight: 176,
     geometryOpen: true,
-    geometryRanges: {}
+    geometryRanges: {},
+    playbackFps: 15
 };
 
 function stored(): Layout {
@@ -86,6 +89,15 @@ export const ui = {
     setGeometryRange(projectId: string, range: ViewRange | null) {
         if (range && range.end > range.start) state.geometryRanges[projectId] = { ...range };
         else delete state.geometryRanges[projectId];
+        remember();
+    },
+    /** Frames per second of field series playback. */
+    get playbackFps() {
+        const fps = state.playbackFps;
+        return Number.isFinite(fps) && fps > 0 ? fps : defaults.playbackFps;
+    },
+    set playbackFps(fps: number) {
+        state.playbackFps = fps;
         remember();
     }
 };

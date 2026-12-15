@@ -6,6 +6,9 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 ### Added
+ - A playback speed setting for field series
+ - Model warnings, starting with signals whose band does not cover the frequencies of interest
+ - Built-in pulse signals: Gaussian pulse, Ricker wavelet, tone burst and sine with ramps
  - Time monitors can record until the run stops
  - Output parameters shown in Results
  - Solver diagnostics
@@ -43,6 +46,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
  - Project model
 
 ### Changed
+ - Objects are now the geometry, and the frequency range the frequencies of interest, in the API, project files and GUI
  - Field results give a grid instead of positions
  - Dev script runs the test solvers
  - Results are per terminal
@@ -54,6 +58,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
  - API test crate
 
 ### Fixed
+ - Field series playback no longer shifts the layout as the time label changes
  - Time monitors with a region are checked for ending before they start
 
 [Unreleased]: https://github.com/SuperiorArri/Odezva/compare/main...dev

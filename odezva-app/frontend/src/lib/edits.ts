@@ -97,11 +97,11 @@ function collection<I extends Entity, Input, Patch>(kind: string, ops: Ops<I, In
     };
 }
 
-export const objects = collection<ProjectDetails['objects'][number], ObjectInput, ObjectPatch>(
+export const objects = collection<ProjectDetails['geometry'][number], ObjectInput, ObjectPatch>(
     'objects',
     {
         noun: 'object',
-        list: (details) => details.objects,
+        list: (details) => details.geometry,
         state: (info) => ({
             name: info.name,
             material: info.material,
@@ -250,11 +250,11 @@ export const setUnits = (target: Target, units: Units) =>
         (project, value) => api.setUnits(project, value)
     );
 
-export const setFrequencyRange = (target: Target, range: IntervalString) =>
+export const setFrequenciesOfInterest = (target: Target, range: IntervalString) =>
     setting(
         target,
-        'change the frequency range',
-        target.details ? toSource(target.details.frequency_range) : undefined,
+        'change the frequencies of interest',
+        target.details ? toSource(target.details.frequencies_of_interest) : undefined,
         range,
-        (project, value) => api.setFrequencyRange(project, value)
+        (project, value) => api.setFrequenciesOfInterest(project, value)
     );

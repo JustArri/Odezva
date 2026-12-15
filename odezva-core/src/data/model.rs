@@ -21,7 +21,7 @@ use crate::{
         project::{FREQUENCY_END, FREQUENCY_START, ProjectDefinition},
         setup::{SetupId, SolverSetup},
         signal::{SignalId, SignalKind, Signals},
-        units::{Interval, Units},
+        units::{FrequencyUnit, Interval, Units},
     },
     expressions::engine::{Engine, ExpressionErrorKind, ExpressionValue},
 };
@@ -40,12 +40,12 @@ pub struct Model {
     /// knows each setting's quantity.
     pub units: Units,
     /// In Hz.
-    pub frequency_range: Interval<ExpressionValue>,
+    pub frequencies_of_interest: Interval<ExpressionValue>,
     pub domain: ModelDomain,
     /// Materials the domain and the objects use, in id order.
     pub materials: Vec<ModelMaterial>,
     /// Objects in id order.
-    pub objects: Vec<ModelObject>,
+    pub geometry: Vec<ModelObject>,
     /// Signals the excitations use, in id order.
     pub signals: Vec<ModelSignal>,
     /// Excitations in id order.
@@ -56,6 +56,10 @@ pub struct Model {
     pub setups: Vec<ModelSetup>,
     /// Problems that make the model unusable for any solver run.
     pub issues: Vec<ModelIssue>,
+    /// What runs but may not give what you expect. Warnings never block a
+    /// run.
+    #[serde(default = "Vec::new")]
+    pub warnings: Vec<ModelIssue>,
     /// Problems with each setup's own fields. What its solver does not
     /// support, the job service checks against the solver. One entry per
     /// setup, in id order.
@@ -162,7 +166,7 @@ pub struct ModelIssue {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum IssueTarget {
-    FrequencyRange,
+    FrequenciesOfInterest,
     Domain,
     Material { id: MaterialId },
     Object { id: ObjectId },
@@ -207,6 +211,10 @@ pub enum IssueCode {
     Unsupported,
     /// A setting the solver does not have, or a value of the wrong kind.
     InvalidSetting,
+    /// A warning: a signal whose band does not cover the frequencies of
+    /// interest,
+    /// so results divided by its spectrum are noisy where it is weak.
+    BandNotCovered,
 }
 
 impl Model {
@@ -274,11 +282,11 @@ impl Model {
     pub(crate) fn build(revision: u64, definition: &ProjectDefinition) -> Self {
         let ProjectDefinition {
             units,
-            frequency_range,
+            frequencies_of_interest,
             expressions: engine,
             materials,
             domain,
-            objects,
+            geometry: objects,
             signals,
             excitations,
             outputs,
@@ -289,17 +297,17 @@ impl Model {
         let mut issues = Vec::new();
 
         let frequency = si(Quantity::Frequency);
-        let frequency_range = Interval::new(
-            frequency_range
+        let frequencies_of_interest = Interval::new(
+            frequencies_of_interest
                 .start
                 .value(&FREQUENCY_START, engine)
                 .scaled(frequency),
-            frequency_range
+            frequencies_of_interest
                 .end
                 .value(&FREQUENCY_END, engine)
                 .scaled(frequency),
         );
-        let band = check_frequency_range(&frequency_range, &mut issues);
+        let band = check_frequencies_of_interest(&frequencies_of_interest, &mut issues);
 
         let dimension = domain.dimension();
         let mut model_objects: Vec<_> = objects
@@ -480,6 +488,7 @@ impl Model {
             build_outputs(outputs, &model_excitations, extent, engine, si, &mut issues);
         let model_signals =
             build_signals(signals, &model_excitations, band, engine, si, &mut issues);
+        let warnings = check_coverage(&model_signals, band, units.frequency);
 
         let mut model_setups = Vec::new();
         let mut setup_issues = Vec::new();
@@ -536,7 +545,7 @@ impl Model {
         Self {
             revision,
             units: *units,
-            frequency_range,
+            frequencies_of_interest,
             domain: ModelDomain {
                 dimension: domain.dimension(),
                 background: domain.background(),
@@ -545,13 +554,14 @@ impl Model {
                 extent,
             },
             materials: model_materials,
-            objects: model_objects,
+            geometry: model_objects,
             signals: model_signals,
             excitations: model_excitations,
             outputs: model_outputs,
             setups: model_setups,
             setup_issues,
             issues,
+            warnings,
         }
     }
 }
@@ -574,12 +584,12 @@ fn check_fields<T: FieldSet<ExpressionValue>>(
         .collect()
 }
 
-/// Checks the frequency range and returns it when it is usable.
-fn check_frequency_range(
+/// Checks the frequencies of interest and returns them when usable.
+fn check_frequencies_of_interest(
     range: &Interval<ExpressionValue>,
     issues: &mut Vec<ModelIssue>,
 ) -> Option<Interval<Real>> {
-    let target = IssueTarget::FrequencyRange;
+    let target = IssueTarget::FrequenciesOfInterest;
     let (Some(start), Some(end)) = (
         check_value(target, "start", &FREQUENCY_START, &range.start, issues),
         check_value(target, "end", &FREQUENCY_END, &range.end, issues),
@@ -591,7 +601,9 @@ fn check_frequency_range(
             target,
             field: None,
             code: IssueCode::InvalidInterval,
-            message: format!("frequency range start {start} Hz is not below its end {end} Hz"),
+            message: format!(
+                "the frequencies of interest start at {start} Hz, not below their end {end} Hz"
+            ),
         });
         return None;
     }
@@ -722,7 +734,7 @@ fn build_excitations(
 fn build_signals(
     signals: &Signals,
     excitations: &[ModelExcitation],
-    frequency_range: Option<Interval<Real>>,
+    frequencies_of_interest: Option<Interval<Real>>,
     engine: &Engine,
     si: impl Fn(Quantity) -> Real + Copy,
     issues: &mut Vec<ModelIssue>,
@@ -738,31 +750,51 @@ fn build_signals(
         };
         let target = IssueTarget::Signal { id };
         let kind = field_values(signal.kind(), engine, si);
-        let values = check_fields(target, "", &kind, issues);
-
-        let band = match (&kind, &values[..]) {
-            (SignalKind::Gaussian, _) => frequency_range,
-            (SignalKind::ModulatedGaussian { .. }, &[Some(center), Some(bandwidth)]) => {
-                if bandwidth / 2.0 > center {
-                    issues.push(ModelIssue {
-                        target,
-                        field: Some("bandwidth".into()),
-                        code: IssueCode::OutOfRange,
-                        message: format!(
-                            "bandwidth {bandwidth} Hz reaches below 0 Hz: it must be at most \
-                             twice the centre frequency {center} Hz"
-                        ),
-                    });
-                    None
-                } else {
-                    Some(Interval::new(
-                        center - bandwidth / 2.0,
-                        center + bandwidth / 2.0,
-                    ))
+        check_fields(target, "", &kind, issues);
+        let mut invalid = |field: &str, message: String| {
+            issues.push(ModelIssue {
+                target,
+                field: Some(field.into()),
+                code: IssueCode::OutOfRange,
+                message,
+            });
+        };
+        let constant = |value: &ExpressionValue| value.constant();
+        let valid = match &kind {
+            SignalKind::ModulatedGaussian { center, bandwidth } => {
+                match (constant(center), constant(bandwidth)) {
+                    (Some(center), Some(bandwidth)) if bandwidth / 2.0 > center => {
+                        invalid(
+                            "bandwidth",
+                            format!(
+                                "bandwidth {bandwidth} Hz reaches below 0 Hz: it must be at most \
+                                 twice the centre frequency {center} Hz"
+                            ),
+                        );
+                        false
+                    }
+                    _ => true,
                 }
             }
-            _ => None,
+            SignalKind::Sine { ramp, duration, .. } => match (constant(ramp), constant(duration)) {
+                (Some(ramp), Some(duration)) if 2.0 * ramp > duration => {
+                    invalid(
+                        "ramp",
+                        format!(
+                            "the ramps, {ramp} s each, are longer than half the duration {duration} s"
+                        ),
+                    );
+                    false
+                }
+                _ => true,
+            },
+            _ => true,
         };
+        let range = frequencies_of_interest.map(|range| (range.start, range.end));
+        let band = valid
+            .then(|| crate::waveform::band(&kind, range))
+            .flatten()
+            .map(|(start, end)| Interval::new(start, end));
 
         model.push(ModelSignal {
             id,
@@ -772,6 +804,59 @@ fn build_signals(
         });
     }
     model
+}
+
+/// A `band_not_covered` warning for each signal whose band does not cover
+/// the frequencies of interest, within a part per million so that the
+/// built-in Gaussian, whose band is exactly them, never warns.
+fn check_coverage(
+    signals: &[ModelSignal],
+    range: Option<Interval<Real>>,
+    unit: FrequencyUnit,
+) -> Vec<ModelIssue> {
+    let Some(range) = range else {
+        return Vec::new();
+    };
+    let tolerance = 1e-6 * range.end;
+    signals
+        .iter()
+        .filter_map(|signal| {
+            let band = signal.band?;
+            (band.start > range.start + tolerance || band.end < range.end - tolerance).then(|| {
+                ModelIssue {
+                    target: IssueTarget::Signal { id: signal.id },
+                    field: None,
+                    code: IssueCode::BandNotCovered,
+                    message: format!(
+                        "its band, {}, does not cover the frequencies of interest, {}: outside its band, \
+                         spectral results are divided by a spectrum more than 20 dB below its \
+                         peak and may be noisy",
+                        span(band, unit),
+                        span(range, unit)
+                    ),
+                }
+            })
+        })
+        .collect()
+}
+
+/// `start–end unit`, to four significant figures, from Hz.
+fn span(interval: Interval<Real>, unit: FrequencyUnit) -> String {
+    let show = |hz: Real| {
+        let value = hz / unit.si_factor();
+        let digits = (3 - value.abs().max(1e-300).log10().floor() as i32).max(0) as usize;
+        let text = format!("{value:.digits$}");
+        match text.contains('.') {
+            true => text.trim_end_matches('0').trim_end_matches('.').to_owned(),
+            false => text,
+        }
+    };
+    format!(
+        "{}–{} {}",
+        show(interval.start),
+        show(interval.end),
+        unit.symbol()
+    )
 }
 
 /// The constant SI value of a field, or `None` when it has none. Pushes an
@@ -1156,5 +1241,25 @@ fn set(point: &mut Point<Real>, axis: Axis, value: Real) {
         Axis::X => point.x = Some(value),
         Axis::Y => point.y = Some(value),
         Axis::Z => point.z = Some(value),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spans_read_in_the_project_unit_to_four_figures() {
+        let span = |start, end, unit| span(Interval::new(start, end), unit);
+        assert_eq!(span(1e9, 2e9, FrequencyUnit::Gigahertz), "1–2 GHz");
+        assert_eq!(
+            span(2.0104e9, 3.98963e9, FrequencyUnit::Gigahertz),
+            "2.01–3.99 GHz"
+        );
+        assert_eq!(span(0.0, 450e6, FrequencyUnit::Gigahertz), "0–0.45 GHz");
+        assert_eq!(
+            span(12.5e3, 1234.6e3, FrequencyUnit::Kilohertz),
+            "12.5–1235 kHz"
+        );
     }
 }

@@ -1,6 +1,7 @@
-# Objects
+# Geometry
 
-An object is a shape made of a material.
+The geometry is a list of objects (`geometry` in projects and models). An
+object is a shape made of a material.
 
 ```
 Object { name, material, shape, enabled? }
@@ -34,8 +35,14 @@ Later shapes: polygons and circles in 2D; cylinders, spheres, extrusions,
 Boolean combinations and imported geometry in 3D. A box covers rectangles
 and bricks. Boolean shapes and groups will be how objects combine.
 
+## Routes
+
+`/api/projects/{id}/geometry` lists the objects (GET), creates one (POST)
+or replaces them all (PUT); `/api/projects/{id}/geometry/{object_id}` reads
+(GET), changes (PATCH) or deletes (DELETE) one.
+
 ## Replacing objects at once
 
-`PUT /api/projects/{id}/objects` replaces the whole list in one edit, giving
+`PUT /api/projects/{id}/geometry` replaces the whole list in one edit, giving
 every object a new id. `PATCH` on one object changes only the given fields
 and keeps its id.

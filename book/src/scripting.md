@@ -24,7 +24,7 @@ def post(url, body=None):
 # A project in mm and GHz from 1 to 10 GHz.
 project = post(f"{EDITOR}/projects", {
     "name": "Dielectric slab",
-    "frequency_range": {"start": "1", "end": "10"},
+    "frequencies_of_interest": {"start": "1", "end": "10"},
 })
 p = f"{EDITOR}/projects/{project['id']}"
 
@@ -40,7 +40,7 @@ for name, material, start, end in [
     ("slab", glass, "30", "30 + d"),
     ("air 2", 0, "30 + d", "70"),
 ]:
-    post(f"{p}/objects", {"name": name, "material": material,
+    post(f"{p}/geometry", {"name": name, "material": material,
                           "shape": {"type": "box", "min": {"z": start}, "max": {"z": end}}})
 
 post(f"{p}/excitations", {"name": "port 1", "kind": {"type": "port", "face": "z_min"}})

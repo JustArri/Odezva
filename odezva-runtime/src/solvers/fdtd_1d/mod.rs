@@ -92,7 +92,15 @@ impl Solver for Fdtd1d {
                     Boundary::Periodic,
                 ],
                 excitations: vec![PlaneWave, Port],
-                signals: vec![Gaussian, ModulatedGaussian, Expression],
+                signals: vec![
+                    Gaussian,
+                    ModulatedGaussian,
+                    GaussianPulse,
+                    Ricker,
+                    ToneBurst,
+                    Sine,
+                    Expression,
+                ],
                 outputs: vec![
                     FieldProbe,
                     FieldMonitorFrequency,
@@ -279,8 +287,8 @@ fn settings() -> Vec<SettingSpec> {
             .max(1_000_000.0, true)
             .grouped("Results")
             .described(
-                "Frequencies of probe spectra and S-parameters, spread evenly over the project \
-                 frequency range.",
+                "Frequencies of probe spectra and S-parameters, spread evenly over the project's \
+                 frequencies of interest.",
             ),
     ]
 }
@@ -326,7 +334,10 @@ impl<'a> Problem<'a> {
 
         // Resolve the project band and the band of every signal the run
         // uses.
-        let mut max_frequency = constant(&model.frequency_range.end, "the frequency range")?;
+        let mut max_frequency = constant(
+            &model.frequencies_of_interest.end,
+            "the end of the frequencies of interest",
+        )?;
         let mut longest_signal: f64 = 0.0;
         let selected = input.setup.setup.excitations().unwrap_or_default();
         for excitation in model
@@ -354,7 +365,7 @@ impl<'a> Problem<'a> {
         let mut regions = vec![Vec::new(); materials.list.len()];
         regions[materials.index(model.domain.background)?].push((extent.start, extent.end));
         let mut objects = Vec::new();
-        for object in &model.objects {
+        for object in &model.geometry {
             let Shape::Box { min, max } = &object.shape;
             let (Some(start), Some(end)) = (&min.z, &max.z) else {
                 return Err("an object has no z coordinates".into());
@@ -410,8 +421,14 @@ impl<'a> Problem<'a> {
             }
         }
         let frequencies = spectral::linspace(
-            constant(&model.frequency_range.start, "the frequency range")?,
-            constant(&model.frequency_range.end, "the frequency range")?,
+            constant(
+                &model.frequencies_of_interest.start,
+                "the start of the frequencies of interest",
+            )?,
+            constant(
+                &model.frequencies_of_interest.end,
+                "the end of the frequencies of interest",
+            )?,
             settings.integer("frequency_points") as usize,
         );
         let wants_s = model

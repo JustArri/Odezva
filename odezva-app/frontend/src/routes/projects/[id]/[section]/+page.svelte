@@ -5,7 +5,7 @@
     import ParametersEditor from '$lib/components/ParametersEditor.svelte';
     import MaterialsEditor from '$lib/components/MaterialsEditor.svelte';
     import DomainEditor from '$lib/components/DomainEditor.svelte';
-    import ObjectsEditor from '$lib/components/ObjectsEditor.svelte';
+    import GeometryEditor from '$lib/components/GeometryEditor.svelte';
     import SignalsEditor from '$lib/components/SignalsEditor.svelte';
     import ExcitationsEditor from '$lib/components/ExcitationsEditor.svelte';
     import OutputsEditor from '$lib/components/OutputsEditor.svelte';
@@ -26,8 +26,8 @@
     <MaterialsEditor {store} />
 {:else if data.section.id === 'domain'}
     <DomainEditor {store} />
-{:else if data.section.id === 'objects'}
-    <ObjectsEditor {store} />
+{:else if data.section.id === 'geometry'}
+    <GeometryEditor {store} />
 {:else if data.section.id === 'signals'}
     <SignalsEditor {store} />
 {:else if data.section.id === 'excitations'}

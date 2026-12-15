@@ -2,14 +2,19 @@
     import * as edits from '$lib/edits';
     import * as api from '$lib/generated/editor/api';
     import { errorMessage, ok } from '$lib/api/fetch';
-    import type { SignalInfo, SignalKindString, SignalPreview } from '$lib/generated/editor/models';
+    import type {
+        ExprInfo,
+        SignalInfo,
+        SignalKindString,
+        SignalPreview
+    } from '$lib/generated/editor/models';
     import { ask } from '$lib/state/dialog.svelte';
     import type { ProjectStore } from '$lib/state/project.svelte';
     import { select, selectedId } from '$lib/selection';
     import { freshName } from '$lib/materials';
     import { toSource, withValue } from '$lib/source';
     import { constant } from '$lib/geometry';
-    import { formatNumber, frequencyUnits, timeUnits } from '$lib/units';
+    import { formatNumber, frequencyScale, frequencyUnits, timeScale, timeUnits } from '$lib/units';
     import EntityList from './EntityList.svelte';
     import ExprInput from './ExprInput.svelte';
     import TextCell from './TextCell.svelte';
@@ -29,14 +34,57 @@
     );
 
     const types = {
-        gaussian: 'Gaussian over the frequency range',
+        gaussian: 'Gaussian over the frequencies of interest',
         modulated_gaussian: 'Modulated Gaussian',
+        gaussian_pulse: 'Gaussian pulse (from DC)',
+        ricker: 'Ricker wavelet',
+        tone_burst: 'Tone burst',
+        sine: 'Sine with ramps',
         expression: 'Expression of $t'
     } as const;
     type SignalType = keyof typeof types;
 
+    /** What each built-in pulse with parameters is, and its parameters. */
+    const pulses: Partial<
+        Record<
+            SignalType,
+            { about: string; fields: { key: string; label: string; unit: 'f' | 't' | '' }[] }
+        >
+    > = {
+        modulated_gaussian: {
+            about: 'A Gaussian-modulated cosine covering centre ± bandwidth/2, falling to −20 dB at its edges.',
+            fields: [
+                { key: 'center', label: 'Centre', unit: 'f' },
+                { key: 'bandwidth', label: 'Bandwidth', unit: 'f' }
+            ]
+        },
+        gaussian_pulse: {
+            about: 'A Gaussian pulse without a carrier: its spectrum runs from DC, falling to −20 dB at the maximum frequency. The shortest pulse for a given maximum frequency.',
+            fields: [{ key: 'max_frequency', label: 'Maximum frequency', unit: 'f' }]
+        },
+        ricker: {
+            about: 'The second derivative of a Gaussian ("Mexican hat"): one short pulse with no DC, its spectrum peaking at the given frequency and −20 dB at 0.2 and 2.2 times it.',
+            fields: [{ key: 'peak', label: 'Peak frequency', unit: 'f' }]
+        },
+        tone_burst: {
+            about: 'A few cycles of a sine under a Hann window: fewer cycles, a shorter pulse and a wider band (±1.65 × frequency / cycles at −20 dB).',
+            fields: [
+                { key: 'frequency', label: 'Frequency', unit: 'f' },
+                { key: 'cycles', label: 'Cycles', unit: '' }
+            ]
+        },
+        sine: {
+            about: 'A sine switched on and off smoothly over the ramp time, for a steady state at one frequency. Longer ramps give a narrower band.',
+            fields: [
+                { key: 'frequency', label: 'Frequency', unit: 'f' },
+                { key: 'ramp', label: 'Ramp', unit: 't' },
+                { key: 'duration', label: 'Duration', unit: 't' }
+            ]
+        }
+    };
+
     function defaults(type: SignalType): SignalKindString {
-        const range = details.frequency_range;
+        const range = details.frequencies_of_interest;
         const start = constant(range.start.value) ?? 1;
         const end = constant(range.end.value) ?? 10;
         switch (type) {
@@ -48,6 +96,26 @@
                     center: formatNumber((start + end) / 2),
                     bandwidth: formatNumber(end - start)
                 };
+            case 'gaussian_pulse':
+                return { type, max_frequency: formatNumber(end) };
+            case 'ricker':
+                return { type, peak: formatNumber(end / 2.2) };
+            case 'tone_burst':
+                return { type, frequency: formatNumber((start + end) / 2), cycles: '5' };
+            case 'sine': {
+                const center = (start + end) / 2;
+                // Periods in the project's time unit.
+                const period =
+                    1 /
+                    (center * frequencyScale[details.units.frequency]) /
+                    timeScale[details.units.time];
+                return {
+                    type,
+                    frequency: formatNumber(center),
+                    ramp: formatNumber(Number((5 * period).toPrecision(2))),
+                    duration: formatNumber(Number((30 * period).toPrecision(2)))
+                };
+            }
             case 'expression':
                 return { type, waveform: 'sin(2 * PI * 1 * $t)', duration: '10' };
         }
@@ -57,9 +125,17 @@
         const kind = entry.kind;
         switch (kind.type) {
             case 'gaussian':
-                return 'Gaussian · frequency range';
+                return 'Gaussian · frequencies of interest';
             case 'modulated_gaussian':
                 return `Gaussian · ${kind.center.expression} ± ${kind.bandwidth.expression}/2 ${frequency}`;
+            case 'gaussian_pulse':
+                return `Gaussian pulse · up to ${kind.max_frequency.expression} ${frequency}`;
+            case 'ricker':
+                return `Ricker · peak ${kind.peak.expression} ${frequency}`;
+            case 'tone_burst':
+                return `Tone burst · ${kind.cycles.expression} cycles of ${kind.frequency.expression} ${frequency}`;
+            case 'sine':
+                return `Sine · ${kind.frequency.expression} ${frequency} for ${kind.duration.expression} ${time}`;
             case 'expression':
                 return `${kind.waveform.expression} · ${kind.duration.expression} ${time}`;
         }
@@ -104,7 +180,12 @@
     let previewError = $state<string | null>(null);
     const previewKey = $derived(
         signal
-            ? JSON.stringify([signal.id, signal.kind, details.frequency_range, details.units])
+            ? JSON.stringify([
+                  signal.id,
+                  signal.kind,
+                  details.frequencies_of_interest,
+                  details.units
+              ])
             : null
     );
     $effect(() => {
@@ -129,8 +210,8 @@
     });
 
     const band = $derived.by(() => {
-        const start = constant(details.frequency_range.start.value);
-        const end = constant(details.frequency_range.end.value);
+        const start = constant(details.frequencies_of_interest.start.value);
+        const end = constant(details.frequencies_of_interest.end.value);
         return start != null && end != null ? { start, end } : null;
     });
 </script>
@@ -207,26 +288,26 @@
 
                 {#if kind.type === 'gaussian'}
                     <p class="text-muted">
-                        A Gaussian pulse whose spectrum covers the project's frequency range,
-                        falling to −20 dB at its ends. It follows the range when that changes.
+                        A Gaussian pulse whose spectrum covers the project's frequencies of
+                        interest, falling to −20 dB at its ends. It follows them when they change.
                         {#if target.builtin}The built-in signal is always this kind.{/if}
                     </p>
-                {:else if kind.type === 'modulated_gaussian'}
-                    <p class="text-muted">
-                        A Gaussian pulse covering center ± bandwidth/2, falling to −20 dB at its
-                        edges.
-                    </p>
-                    <div class="grid grid-cols-2 gap-3">
-                        <ExprInput
-                            label="Centre"
-                            unit={frequency}
-                            info={kind.center}
-                            commit={(value) => patchKind(target, 'center', value)} />
-                        <ExprInput
-                            label="Bandwidth"
-                            unit={frequency}
-                            info={kind.bandwidth}
-                            commit={(value) => patchKind(target, 'bandwidth', value)} />
+                {:else if kind.type !== 'expression'}
+                    {@const pulse = pulses[kind.type]!}
+                    {@const values = kind as unknown as Record<string, ExprInfo>}
+                    <p class="text-muted">{pulse.about}</p>
+                    <div class="grid grid-cols-3 gap-3">
+                        {#each pulse.fields as field (field.key)}
+                            <ExprInput
+                                label={field.label}
+                                unit={field.unit === 'f'
+                                    ? frequency
+                                    : field.unit === 't'
+                                      ? time
+                                      : undefined}
+                                info={values[field.key]}
+                                commit={(value) => patchKind(target, field.key, value)} />
+                        {/each}
                     </div>
                 {:else}
                     <p class="text-muted">
@@ -268,7 +349,7 @@
                                 {band} />
                         </div>
                         <p class="text-faint text-xs">
-                            The shaded band is the project's frequency range.
+                            The shaded band is the project's frequencies of interest.
                         </p>
                     {:else}
                         <p class="text-muted text-xs">Loading…</p>

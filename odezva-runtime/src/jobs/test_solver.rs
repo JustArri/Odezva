@@ -71,7 +71,15 @@ impl TestKind {
                 dispersion: true,
                 boundaries,
                 excitations: vec![PlaneWave, Port],
-                signals: vec![Gaussian, ModulatedGaussian, Expression],
+                signals: vec![
+                    Gaussian,
+                    ModulatedGaussian,
+                    GaussianPulse,
+                    Ricker,
+                    ToneBurst,
+                    Sine,
+                    Expression,
+                ],
                 outputs: vec![
                     FieldProbe,
                     FieldMonitorFrequency,
@@ -88,7 +96,14 @@ impl TestKind {
                 dispersion: true,
                 boundaries,
                 excitations: vec![PlaneWave, Port],
-                signals: vec![Gaussian, ModulatedGaussian],
+                signals: vec![
+                    Gaussian,
+                    ModulatedGaussian,
+                    GaussianPulse,
+                    Ricker,
+                    ToneBurst,
+                    Sine,
+                ],
                 outputs: vec![FieldProbe, FieldMonitorFrequency, SParameters],
             },
         }
@@ -190,8 +205,8 @@ impl Solver for TestSolver {
         let model = input.model;
         let value = |value: &ExpressionValue| value.constant().unwrap_or_default();
         let band = (
-            value(&model.frequency_range.start),
-            value(&model.frequency_range.end),
+            value(&model.frequencies_of_interest.start),
+            value(&model.frequencies_of_interest.end),
         );
         let extent = model
             .domain

@@ -27,7 +27,8 @@ function apply<T extends Identified>(list: T[], updated: T[], deleted: number[])
 }
 
 /** An issue with where it belongs: the model's or a setup's. */
-export type Issue = ModelIssue & { setup?: number };
+/** A model issue, or a warning, which does not block runs. */
+export type Issue = ModelIssue & { setup?: number; warning?: boolean };
 
 /**
  * One open project as the GUI sees it: its definition (`details`), its last
@@ -40,14 +41,18 @@ export class ProjectStore {
     dirty = $state(false);
     error = $state<string | null>(null);
 
-    /** Every issue of the last built model, setup issues after the model's. */
+    /**
+     * Every issue of the last built model, setup issues after the model's,
+     * then its warnings.
+     */
     issues = $derived.by((): Issue[] => {
         if (!this.model) return [];
         return [
             ...this.model.issues,
             ...this.model.setup_issues.flatMap((entry) =>
                 entry.issues.map((issue) => ({ ...issue, setup: entry.setup }))
-            )
+            ),
+            ...(this.model.warnings ?? []).map((issue) => ({ ...issue, warning: true }))
         ];
     });
 
@@ -96,8 +101,8 @@ export class ProjectStore {
             case 'Units':
                 details.units = change.data.units;
                 break;
-            case 'FrequencyRange':
-                details.frequency_range = change.data.frequency_range;
+            case 'FrequenciesOfInterest':
+                details.frequencies_of_interest = change.data.frequencies_of_interest;
                 break;
             case 'Parameters':
                 apply(details.parameters, change.data.changes.updated, change.data.changes.deleted);
@@ -111,8 +116,8 @@ export class ProjectStore {
             case 'Domain':
                 details.domain = change.data.domain;
                 break;
-            case 'Objects':
-                apply(details.objects, change.data.updated, change.data.deleted);
+            case 'Geometry':
+                apply(details.geometry, change.data.updated, change.data.deleted);
                 break;
             case 'Signals':
                 apply(details.signals, change.data.updated, change.data.deleted);

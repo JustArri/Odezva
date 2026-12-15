@@ -56,8 +56,8 @@
             case 'field_probe':
                 return { type, field: 'e', component: 'x', position: { z: middle() } };
             case 'field_monitor': {
-                const end = constant(details.frequency_range.end.value);
-                const start = constant(details.frequency_range.start.value);
+                const end = constant(details.frequencies_of_interest.end.value);
+                const start = constant(details.frequencies_of_interest.start.value);
                 const center = start != null && end != null ? formatNumber((start + end) / 2) : '1';
                 return { type, field: 'e', at: { type: 'frequency', frequency: center } };
             }
@@ -382,8 +382,8 @@
                 {:else}
                     {@const chosen = kind.ports ?? null}
                     <p class="text-muted">
-                        The scattering matrix between ports, over the frequency range. Each port it
-                        names must be excited by the setup that runs it.
+                        The scattering matrix between ports, over the frequencies of interest. Each
+                        port it names must be excited by the setup that runs it.
                     </p>
                     <label class="flex items-center gap-2">
                         <input

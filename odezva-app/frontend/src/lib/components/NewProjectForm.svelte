@@ -23,7 +23,7 @@
                 await api.createProject({
                     name: name.trim(),
                     units: { length, frequency, time },
-                    frequency_range: { start, end }
+                    frequencies_of_interest: { start, end }
                 })
             );
             await goto(`/projects/${data.id}`);
@@ -70,7 +70,7 @@
     </div>
     <div class="grid grid-cols-2 gap-3">
         <label class="flex flex-col gap-1">
-            <span class="label">Frequency from ({frequencyUnits[frequency]})</span>
+            <span class="label">Frequencies of interest from ({frequencyUnits[frequency]})</span>
             <input class="{field} font-mono" bind:value={start} required />
         </label>
         <label class="flex flex-col gap-1">
