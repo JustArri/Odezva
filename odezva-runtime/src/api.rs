@@ -1,0 +1,456 @@
+//! The job service's HTTP API.
+
+use crate::{
+    events::Notification,
+    jobs::store::StoreError,
+    pool::{JobManager, JobsError},
+};
+use axum::{
+    Json,
+    extract::{Path, Query, State},
+    http::{HeaderMap, StatusCode, header},
+    response::{
+        IntoResponse, Response,
+        sse::{Event, KeepAlive, Sse},
+    },
+};
+use futures_util::{Stream, StreamExt, stream};
+use odezva_core::{
+    data::{capability::SolverInfo, model::ModelIssue, output::OutputId, project::ProjectId},
+    jobs::{
+        Job, JobId, JobSpec, SubmitError,
+        results::{Array, ArrayRef, Results},
+    },
+};
+use serde::{Deserialize, Serialize};
+use std::{convert::Infallible, sync::Arc};
+use tokio::sync::broadcast::{self, error::RecvError};
+use tokio_util::sync::CancellationToken;
+use utoipa::{IntoParams, OpenApi, ToSchema};
+use utoipa_axum::{router::OpenApiRouter, routes};
+use utoipa_scalar::{Scalar, Servable};
+
+const VERSION: &str = env!("APP_VERSION");
+
+#[derive(Clone)]
+pub struct RuntimeState {
+    pub stop: CancellationToken,
+    pub notifications: broadcast::Sender<Arc<Notification>>,
+    pub jobs: Arc<JobManager>,
+}
+
+/// The API, its OpenAPI document at `/api/openapi.json` and interactive docs
+/// at `/api/docs`.
+pub fn router() -> axum::Router<RuntimeState> {
+    let (router, openapi) = api_router().split_for_parts();
+    let openapi_json = openapi.clone();
+
+    router
+        .route(
+            "/api/openapi.json",
+            axum::routing::get(move || async move { axum::Json(openapi_json) }),
+        )
+        .merge(Scalar::with_url("/api/docs", openapi))
+}
+
+pub fn api_router() -> OpenApiRouter<RuntimeState> {
+    #[derive(OpenApi)]
+    #[openapi(info(title = "Odezva runtime API"), components(schemas(Notification)))]
+    struct Api;
+
+    let jobs = OpenApiRouter::new()
+        .routes(routes!(list_jobs, submit_job))
+        .routes(routes!(check_job))
+        .routes(routes!(job, delete_job))
+        .routes(routes!(cancel_job))
+        .routes(routes!(rerun_job))
+        .routes(routes!(results))
+        .routes(routes!(dataset));
+    let api = OpenApiRouter::new()
+        .routes(routes!(health))
+        .routes(routes!(version))
+        .routes(routes!(events))
+        .routes(routes!(solvers))
+        .nest("/jobs", jobs);
+
+    let mut router = OpenApiRouter::with_openapi(Api::openapi()).nest("/api", api);
+    router.get_openapi_mut().info.version = VERSION.to_owned();
+    router
+}
+
+#[utoipa::path(
+    get,
+    path = "/health",
+    responses((status = OK, body = String, description = "Server is up")),
+)]
+async fn health() -> &'static str {
+    "ok"
+}
+
+#[utoipa::path(
+    get,
+    path = "/version",
+    responses((status = OK, body = String, content_type = "application/json", description = "Application version")),
+)]
+async fn version() -> axum::Json<&'static str> {
+    axum::Json(VERSION)
+}
+
+#[utoipa::path(
+    get,
+    path = "/solvers",
+    description = "The solvers this service runs jobs with, each with what it supports. A \
+        submitted job is checked against its solver: what the solver does not support is \
+        reported as `unsupported` issues in a 409.",
+    responses((status = OK, body = Vec<SolverInfo>, description = "Solvers")),
+)]
+async fn solvers(State(state): State<RuntimeState>) -> Json<Vec<SolverInfo>> {
+    Json(state.jobs.solvers().to_vec())
+}
+
+#[utoipa::path(
+    get,
+    path = "/events",
+    description = "Server-sent events. Each event's data is a JSON [Notification](#/components/schemas/Notification). \
+        Events are not replayed; a client that falls behind is disconnected and should refetch what it shows.",
+    responses(
+        (status = OK, body = String, content_type = "text/event-stream", description = "Stream of JSON Notification events"),
+    )
+)]
+async fn events(
+    State(state): State<RuntimeState>,
+) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let receiver = state.notifications.subscribe();
+
+    let stream = stream::unfold(receiver, |mut receiver| async move {
+        loop {
+            match receiver.recv().await {
+                Ok(notification) => match serde_json::to_string(notification.as_ref()) {
+                    Ok(json) => return Some((Ok(Event::default().data(json)), receiver)),
+                    Err(error) => {
+                        tracing::error!(?error, "failed to serialize notification");
+                    }
+                },
+                Err(RecvError::Lagged(count)) => {
+                    tracing::warn!(count, "event stream receiver lagged; disconnecting");
+                    return None;
+                }
+                Err(RecvError::Closed) => return None,
+            }
+        }
+    });
+
+    // Opens the stream at once through proxies that hold headers until the
+    // body starts.
+    let opened = stream::once(async { Ok(Event::default().comment("connected")) });
+
+    Sse::new(
+        opened
+            .chain(stream)
+            .take_until(state.stop.cancelled_owned()),
+    )
+    .keep_alive(KeepAlive::default())
+}
+
+//--------------------------------------------------------------------------------------------------
+
+/// Why a setup cannot run, with the model issues to fix.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct RunRejected {
+    pub message: String,
+    pub issues: Vec<ModelIssue>,
+}
+
+pub enum JobApiError {
+    Rejected(RunRejected),
+    Other(StatusCode, String),
+}
+
+impl IntoResponse for JobApiError {
+    fn into_response(self) -> Response {
+        match self {
+            JobApiError::Rejected(rejected) => {
+                (StatusCode::CONFLICT, Json(rejected)).into_response()
+            }
+            JobApiError::Other(status, message) => (status, message).into_response(),
+        }
+    }
+}
+
+impl From<JobsError> for JobApiError {
+    fn from(error: JobsError) -> Self {
+        let message = error.to_string();
+        let status = match error {
+            JobsError::Submit(SubmitError::NotRunnable { issues }) => {
+                return JobApiError::Rejected(RunRejected { message, issues });
+            }
+            JobsError::Submit(SubmitError::SetupNotFound(_)) => StatusCode::UNPROCESSABLE_ENTITY,
+            JobsError::Store(
+                StoreError::JobNotFound(_)
+                | StoreError::NoResults(_)
+                | StoreError::DatasetNotFound { .. },
+            ) => StatusCode::NOT_FOUND,
+            JobsError::NoSolver(_) => StatusCode::NOT_IMPLEMENTED,
+            JobsError::NotEnded(_) | JobsError::Ended(_) => StatusCode::CONFLICT,
+            JobsError::Submit(SubmitError::Snapshot(_)) | JobsError::Store(_) => {
+                StatusCode::INTERNAL_SERVER_ERROR
+            }
+        };
+        JobApiError::Other(status, message)
+    }
+}
+
+impl From<StoreError> for JobApiError {
+    fn from(error: StoreError) -> Self {
+        JobsError::Store(error).into()
+    }
+}
+
+type JobResult<T> = Result<T, JobApiError>;
+
+/// Runs store work off the async runtime.
+async fn blocking<T: Send + 'static>(
+    state: &RuntimeState,
+    work: impl FnOnce(&JobManager) -> Result<T, JobsError> + Send + 'static,
+) -> JobResult<T> {
+    let jobs = state.jobs.clone();
+    tokio::task::spawn_blocking(move || work(&jobs))
+        .await
+        .map_err(|error| JobApiError::Other(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
+        .map_err(Into::into)
+}
+
+#[derive(Deserialize, IntoParams)]
+struct JobsQuery {
+    /// Only the jobs of the project with this id.
+    project: Option<ProjectId>,
+}
+
+#[derive(Deserialize, IntoParams)]
+struct JobPath {
+    job_id: JobId,
+}
+
+#[derive(Deserialize, IntoParams)]
+struct DatasetPath {
+    job_id: JobId,
+    output_id: OutputId,
+    /// From the results index: `values`, `e0.values`, …
+    dataset: String,
+}
+
+//--------------------------------------------------------------------------------------------------
+
+#[utoipa::path(
+    post,
+    path = "",
+    request_body = JobSpec,
+    description = "Queues a job running a setup of the project in the spec. The job service \
+        builds the model from the project itself; the spec is rejected unless the model has no \
+        issues, in general or for this setup, and the setup's solver supports everything the \
+        setup uses and takes its settings. The project editor answers the spec of any of its \
+        projects' setups.",
+    responses(
+        (status = CREATED, body = Job, description = "Job queued"),
+        (status = UNPROCESSABLE_ENTITY, body = String, description = "The spec or its project is not valid, or the project has no such setup"),
+        (status = CONFLICT, body = RunRejected, description = "The setup cannot run; `issues` says why"),
+        (status = NOT_IMPLEMENTED, body = String, description = "This service has no solver with the setup's solver id"),
+    ),
+)]
+async fn submit_job(
+    State(state): State<RuntimeState>,
+    Json(spec): Json<JobSpec>,
+) -> JobResult<(StatusCode, Json<Job>)> {
+    let job = blocking(&state, move |jobs| jobs.submit(&spec)).await?;
+    Ok((StatusCode::CREATED, Json(job)))
+}
+
+#[utoipa::path(
+    post,
+    path = "/check",
+    request_body = JobSpec,
+    description = "Checks a spec against its setup's solver without queueing it: what the setup \
+        uses that the solver does not support (`unsupported`), and settings the solver does not \
+        take or values outside their range (`invalid_setting`, `out_of_range`, `unevaluable`). \
+        An empty list means the solver accepts it; general model issues are the editor's.",
+    responses(
+        (status = OK, body = Vec<ModelIssue>, description = "What the solver would reject"),
+        (status = UNPROCESSABLE_ENTITY, body = String, description = "The project has no such setup"),
+        (status = NOT_IMPLEMENTED, body = String, description = "This service has no solver with the setup's solver id"),
+    ),
+)]
+async fn check_job(
+    State(state): State<RuntimeState>,
+    Json(spec): Json<JobSpec>,
+) -> JobResult<Json<Vec<ModelIssue>>> {
+    let issues = blocking(&state, move |jobs| jobs.check(&spec)).await?;
+    Ok(Json(issues))
+}
+
+//--------------------------------------------------------------------------------------------------
+
+#[utoipa::path(
+    get,
+    path = "",
+    params(JobsQuery),
+    description = "Every job, newest first.",
+    responses((status = OK, body = Vec<Job>, description = "Jobs")),
+)]
+async fn list_jobs(
+    State(state): State<RuntimeState>,
+    Query(JobsQuery { project }): Query<JobsQuery>,
+) -> JobResult<Json<Vec<Job>>> {
+    let mut jobs = blocking(&state, JobManager::jobs).await?;
+    if let Some(project) = project {
+        jobs.retain(|job| job.project == Some(project));
+    }
+    Ok(Json(jobs))
+}
+
+//--------------------------------------------------------------------------------------------------
+
+#[utoipa::path(
+    get,
+    path = "/{job_id}",
+    params(JobPath),
+    responses(
+        (status = OK, body = Job, description = "The job; a running one with its progress"),
+        (status = NOT_FOUND, body = String, description = "Job not found"),
+    ),
+)]
+async fn job(
+    State(state): State<RuntimeState>,
+    Path(JobPath { job_id }): Path<JobPath>,
+) -> JobResult<Json<Job>> {
+    let job = blocking(&state, move |jobs| jobs.job(job_id)).await?;
+    Ok(Json(job))
+}
+
+//--------------------------------------------------------------------------------------------------
+
+#[utoipa::path(
+    delete,
+    path = "/{job_id}",
+    params(JobPath),
+    description = "Deletes an ended job and its results.",
+    responses(
+        (status = NO_CONTENT, description = "Job deleted"),
+        (status = NOT_FOUND, body = String, description = "Job not found"),
+        (status = CONFLICT, body = String, description = "The job is queued or running; cancel it first"),
+    ),
+)]
+async fn delete_job(
+    State(state): State<RuntimeState>,
+    Path(JobPath { job_id }): Path<JobPath>,
+) -> JobResult<StatusCode> {
+    blocking(&state, move |jobs| jobs.delete(job_id)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+//--------------------------------------------------------------------------------------------------
+
+#[utoipa::path(
+    post,
+    path = "/{job_id}/cancel",
+    params(JobPath),
+    description = "Cancels a job. A queued job ends at once. A running one is returned still \
+        running and ends as cancelled, without results, when its solver next checks; a `job` \
+        event says when.",
+    responses(
+        (status = OK, body = Job, description = "The job after the request"),
+        (status = NOT_FOUND, body = String, description = "Job not found"),
+        (status = CONFLICT, body = String, description = "The job has already ended"),
+    ),
+)]
+async fn cancel_job(
+    State(state): State<RuntimeState>,
+    Path(JobPath { job_id }): Path<JobPath>,
+) -> JobResult<Json<Job>> {
+    let job = blocking(&state, move |jobs| jobs.cancel(job_id)).await?;
+    Ok(Json(job))
+}
+
+//--------------------------------------------------------------------------------------------------
+
+#[utoipa::path(
+    post,
+    path = "/{job_id}/rerun",
+    params(JobPath),
+    description = "Queues a new job with the same project snapshot and setup.",
+    responses(
+        (status = CREATED, body = Job, description = "The new job"),
+        (status = NOT_FOUND, body = String, description = "Job not found"),
+        (status = NOT_IMPLEMENTED, body = String, description = "No solver of the setup's kind is available"),
+    ),
+)]
+async fn rerun_job(
+    State(state): State<RuntimeState>,
+    Path(JobPath { job_id }): Path<JobPath>,
+) -> JobResult<(StatusCode, Json<Job>)> {
+    let job = blocking(&state, move |jobs| jobs.rerun(job_id)).await?;
+    Ok((StatusCode::CREATED, Json(job)))
+}
+
+//--------------------------------------------------------------------------------------------------
+
+#[utoipa::path(
+    get,
+    path = "/{job_id}/results",
+    params(JobPath),
+    description = "The results index of a finished job: every output's data, with each array \
+        named by its dataset. Values are in SI units. Fetch arrays from \
+        `/jobs/{job_id}/results/{output_id}/{dataset}`.",
+    responses(
+        (status = OK, body = Results<ArrayRef>, description = "Results index"),
+        (status = NOT_FOUND, body = String, description = "Job not found, or it has no results"),
+    ),
+)]
+async fn results(
+    State(state): State<RuntimeState>,
+    Path(JobPath { job_id }): Path<JobPath>,
+) -> JobResult<Json<Results<ArrayRef>>> {
+    let results = blocking(&state, move |jobs| Ok(jobs.store().results(job_id)?)).await?;
+    Ok(Json(results))
+}
+
+//--------------------------------------------------------------------------------------------------
+
+#[utoipa::path(
+    get,
+    path = "/{job_id}/results/{output_id}/{dataset}",
+    params(DatasetPath),
+    description = "One array. JSON by default; with `Accept: application/x-npy`, the NumPy file \
+        as stored (`numpy.load` reads it).",
+    responses(
+        (status = OK, body = Array, description = "The array"),
+        (status = OK, body = Vec<u8>, content_type = "application/x-npy", description = "The array as a NumPy file"),
+        (status = NOT_FOUND, body = String, description = "Job, results or dataset not found"),
+    ),
+)]
+async fn dataset(
+    State(state): State<RuntimeState>,
+    Path(DatasetPath {
+        job_id,
+        output_id,
+        dataset,
+    }): Path<DatasetPath>,
+    headers: HeaderMap,
+) -> JobResult<Response> {
+    let npy = headers
+        .get(header::ACCEPT)
+        .and_then(|accept| accept.to_str().ok())
+        .is_some_and(|accept| accept.contains("application/x-npy"));
+    if npy {
+        let bytes = blocking(&state, move |jobs| {
+            Ok(jobs.store().dataset_file(job_id, output_id, &dataset)?)
+        })
+        .await?;
+        Ok(([(header::CONTENT_TYPE, "application/x-npy")], bytes).into_response())
+    } else {
+        let array = blocking(&state, move |jobs| {
+            Ok(jobs.store().dataset(job_id, output_id, &dataset)?)
+        })
+        .await?;
+        Ok(Json(array).into_response())
+    }
+}

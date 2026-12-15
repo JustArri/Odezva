@@ -20,7 +20,7 @@ use crate::{
         project::{FREQUENCY_END, FREQUENCY_START, ProjectDefinition},
         setup::{SetupId, SolverSetup},
         signal::{SignalId, SignalKind, Signals},
-        units::Interval,
+        units::{Interval, Units},
     },
     expressions::engine::{Engine, ExpressionErrorKind, ExpressionValue},
 };
@@ -32,6 +32,9 @@ use std::collections::BTreeSet;
 pub struct Model {
     /// Increases with every build of a project's model.
     pub revision: u64,
+    /// The project's units. Setup settings stay in them: only the solver
+    /// knows each setting's quantity.
+    pub units: Units,
     /// In Hz.
     pub frequency_range: Interval<ExpressionValue>,
     pub domain: ModelDomain,
@@ -49,12 +52,13 @@ pub struct Model {
     pub setups: Vec<ModelSetup>,
     /// Problems that make the model unusable for any solver run.
     pub issues: Vec<ModelIssue>,
-    /// Problems with each setup: its own fields, and what its solver does
-    /// not support. One entry per setup, in id order.
+    /// Problems with each setup's own fields. What its solver does not
+    /// support, the job service checks against the solver. One entry per
+    /// setup, in id order.
     pub setup_issues: Vec<SetupIssues>,
 }
 
-/// A setup with its fields in SI units.
+/// A setup with its settings in project units.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ModelSetup {
@@ -197,6 +201,8 @@ pub enum IssueCode {
     InvalidReference,
     /// Something the setup's solver does not support.
     Unsupported,
+    /// A setting the solver does not have, or a value of the wrong kind.
+    InvalidSetting,
 }
 
 impl Model {
@@ -212,6 +218,37 @@ impl Model {
                 .setup_issues
                 .iter()
                 .any(|report| report.setup == setup && report.issues.is_empty())
+    }
+
+    /// What `setup` uses that a solver with `capabilities` does not support;
+    /// `None` when there is no such setup. `solver` names it in the messages.
+    pub fn unsupported(
+        &self,
+        setup: SetupId,
+        solver: &str,
+        capabilities: &Capabilities,
+    ) -> Option<Vec<ModelIssue>> {
+        let setup = self.setups.iter().find(|entry| entry.id == setup)?;
+        let selected = setup.setup.excitations().unwrap_or_default();
+        let mut issues = Vec::new();
+        check_capabilities(
+            solver,
+            capabilities,
+            &Selection {
+                dimension: self.domain.dimension,
+                boundaries: self.domain.boundaries,
+                materials: &self.materials,
+                excitations: self
+                    .excitations
+                    .iter()
+                    .filter(|excitation| selected.contains(&excitation.id))
+                    .collect(),
+                signals: &self.signals,
+                outputs: &self.outputs,
+            },
+            &mut issues,
+        );
+        Some(issues)
     }
 
     pub(crate) fn build(revision: u64, definition: &ProjectDefinition) -> Self {
@@ -398,23 +435,6 @@ impl Model {
                     });
                 }
             }
-            let solver = values.kind();
-            check_capabilities(
-                solver.name(),
-                &solver.capabilities(),
-                &Selection {
-                    dimension: domain.dimension(),
-                    boundaries,
-                    materials: &model_materials,
-                    excitations: model_excitations
-                        .iter()
-                        .filter(|excitation| selected.contains(&excitation.id))
-                        .collect(),
-                    signals: &model_signals,
-                    outputs: &model_outputs,
-                },
-                &mut issues,
-            );
             *values.excitations_mut() = Some(selected);
             model_setups.push(ModelSetup {
                 id,
@@ -426,6 +446,7 @@ impl Model {
 
         Self {
             revision,
+            units: *units,
             frequency_range,
             domain: ModelDomain {
                 dimension: domain.dimension(),
@@ -495,7 +516,7 @@ fn build_excitations(
     si: impl Fn(Quantity) -> Real + Copy,
     issues: &mut Vec<ModelIssue>,
 ) -> Vec<ModelExcitation> {
-    let mut ports: Vec<(Face, &str)> = Vec::new();
+    let mut ports: Vec<(Face, crate::data::excitation::Polarization, &str)> = Vec::new();
     let mut model = Vec::new();
     for (id, excitation) in excitations.iter() {
         let target = IssueTarget::Excitation { id };
@@ -524,7 +545,10 @@ fn build_excitations(
                 });
             }
         }
-        if let ExcitationKind::Port { face, .. } = kind {
+        if let ExcitationKind::Port {
+            face, polarization, ..
+        } = kind
+        {
             let boundary = *boundaries.get(face);
             if boundary != Boundary::Open {
                 issues.push(ModelIssue {
@@ -539,19 +563,22 @@ fn build_excitations(
                     ),
                 });
             }
-            if let Some((_, other)) = ports.iter().find(|(used, _)| *used == face) {
+            if let Some((_, _, other)) = ports
+                .iter()
+                .find(|(used, polarized, _)| *used == face && *polarized == polarization)
+            {
                 issues.push(ModelIssue {
                     target,
                     field: Some("face".into()),
                     code: IssueCode::PortConflict,
                     message: format!(
-                        "port '{}' is on {} like port '{other}'",
+                        "port '{}' is on {} with the same polarization as port '{other}'",
                         excitation.name(),
                         face.name()
                     ),
                 });
             }
-            ports.push((face, excitation.name()));
+            ports.push((face, polarization, excitation.name()));
         }
 
         model.push(ModelExcitation {

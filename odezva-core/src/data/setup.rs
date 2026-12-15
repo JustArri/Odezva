@@ -1,13 +1,15 @@
 //! Simulation setups: solver settings, kept apart from the project model.
 //!
 //! A project holds any number of setups, for example a coarse and a fine
-//! time-domain run, or time and frequency domain for comparison. Each setup
-//! names one solver kind; the model checks it against that solver's
-//! [`Capabilities`](crate::data::capability::Capabilities).
+//! run of one solver, or two solvers for comparison. A setup names its
+//! solver by id and keeps that solver's settings by name. Which settings
+//! exist, what they mean and what values they take is the solver's own
+//! business ([`SettingSpec`](crate::data::capability::SettingSpec)): the
+//! project only keeps them, as constant expressions in project units or as
+//! chosen options, and the job service checks them against its solver.
 
 use crate::{
     data::{
-        capability::SolverKind,
         collection::{Collection, Entity, entity_id},
         excitation::ExcitationId,
         field::{
@@ -22,220 +24,145 @@ use crate::{
     },
 };
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 entity_id!(SetupId);
 
-/// How finely to mesh the domain.
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Mesh<F> {
-    /// Cells per shortest wavelength in the frequency range, in each
-    /// material.
-    pub cells_per_wavelength: F,
-    /// No cell is smaller than this length.
-    pub min_cell_size: F,
-}
-
-/// When a time-domain run stops.
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum StopCriterion<F> {
-    /// When the energy in the domain has decayed by `level_db` (negative)
-    /// from its peak.
-    EnergyDecay { level_db: F },
-    /// After a fixed simulated time.
-    Duration { time: F },
-}
-
 /// One solver's settings. `F` is the field type: sources in requests,
-/// fields in saved projects, values in the model. `excitations` lists the
-/// excitations the run uses; absent or `null` means all of them.
+/// fields in saved projects, values in the model.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "solver", rename_all = "snake_case")]
-pub enum SolverSetup<F> {
-    /// S-parameters and probe spectra are given at `frequency_points`
-    /// frequencies spread evenly over the project frequency range; absent
-    /// means [`DEFAULT_FREQUENCY_POINTS`].
-    TimeDomain {
-        mesh: Mesh<F>,
-        stop: StopCriterion<F>,
-        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
-        frequency_points: Option<F>,
-        #[serde(default)]
-        excitations: Option<Vec<ExcitationId>>,
-    },
-    /// Solves at `points` frequencies spread evenly over the project
-    /// frequency range.
-    FrequencyDomain {
-        mesh: Mesh<F>,
-        points: F,
-        #[serde(default)]
-        excitations: Option<Vec<ExcitationId>>,
-    },
+#[serde(deny_unknown_fields)]
+pub struct SolverSetup<F> {
+    /// The solver's id, such as `fdtd_1d`.
+    pub solver: String,
+
+    /// Settings by key. A setting the solver has but the setup leaves out
+    /// takes the solver's default.
+    #[serde(default = "BTreeMap::new")]
+    pub settings: BTreeMap<String, SettingValue<F>>,
+
+    /// The excitations the run uses; absent or `null` means all of them.
+    #[serde(default)]
+    pub excitations: Option<Vec<ExcitationId>>,
 }
 
-pub static CELLS_PER_WAVELENGTH: FieldSpec =
-    FieldSpec::constant("cells_per_wavelength", Quantity::Dimensionless).positive();
-pub static MIN_CELL_SIZE: FieldSpec =
-    FieldSpec::constant("min_cell_size", Quantity::Length).positive();
-pub static LEVEL_DB: FieldSpec =
-    FieldSpec::constant("level_db", Quantity::Dimensionless).negative();
-pub static TIME: FieldSpec = FieldSpec::constant("time", Quantity::Time).positive();
-pub static POINTS: FieldSpec = FieldSpec::constant("points", Quantity::Dimensionless).count();
-pub static FREQUENCY_POINTS: FieldSpec =
-    FieldSpec::constant("frequency_points", Quantity::Dimensionless).count();
-
-/// Frequency points of a time-domain setup that does not give them.
-pub const DEFAULT_FREQUENCY_POINTS: usize = 1001;
-
-impl<F> Mesh<F> {
-    fn fields(&self) -> Vec<(String, &'static FieldSpec, &F)> {
-        vec![
-            (
-                "mesh.cells_per_wavelength".to_owned(),
-                &CELLS_PER_WAVELENGTH,
-                &self.cells_per_wavelength,
-            ),
-            (
-                "mesh.min_cell_size".to_owned(),
-                &MIN_CELL_SIZE,
-                &self.min_cell_size,
-            ),
-        ]
-    }
-
-    fn map<G>(self, f: &mut impl FnMut(&'static FieldSpec, F) -> G) -> Mesh<G> {
-        Mesh {
-            cells_per_wavelength: f(&CELLS_PER_WAVELENGTH, self.cells_per_wavelength),
-            min_cell_size: f(&MIN_CELL_SIZE, self.min_cell_size),
-        }
-    }
+/// A setting's value: a constant expression in project units, or one of
+/// the setting's options.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum SettingValue<F> {
+    Choice { choice: String },
+    Expression(F),
 }
+
+/// Every numeric setting. The project does not know a setting's quantity,
+/// so values stay in project units; the job service converts them with the
+/// quantity its solver declares.
+pub static SETTING: FieldSpec = FieldSpec::constant("setting", Quantity::Dimensionless);
 
 impl<F> FieldSet<F> for SolverSetup<F> {
     type With<G> = SolverSetup<G>;
 
     fn fields(&self) -> Vec<(String, &'static FieldSpec, &F)> {
-        match self {
-            SolverSetup::TimeDomain {
-                mesh,
-                stop,
-                frequency_points,
-                ..
-            } => {
-                let mut fields = mesh.fields();
-                fields.push(match stop {
-                    StopCriterion::EnergyDecay { level_db } => {
-                        ("stop.level_db".to_owned(), &LEVEL_DB, level_db)
-                    }
-                    StopCriterion::Duration { time } => ("stop.time".to_owned(), &TIME, time),
-                });
-                if let Some(points) = frequency_points {
-                    fields.push(("frequency_points".to_owned(), &FREQUENCY_POINTS, points));
+        self.settings
+            .iter()
+            .filter_map(|(key, value)| match value {
+                SettingValue::Expression(field) => {
+                    Some((format!("settings.{key}"), &SETTING, field))
                 }
-                fields
-            }
-            SolverSetup::FrequencyDomain { mesh, points, .. } => {
-                let mut fields = mesh.fields();
-                fields.push(("points".to_owned(), &POINTS, points));
-                fields
-            }
-        }
+                SettingValue::Choice { .. } => None,
+            })
+            .collect()
     }
 
     fn map<G>(self, f: &mut impl FnMut(&'static FieldSpec, F) -> G) -> SolverSetup<G> {
-        match self {
-            SolverSetup::TimeDomain {
-                mesh,
-                stop,
-                frequency_points,
-                excitations,
-            } => SolverSetup::TimeDomain {
-                mesh: mesh.map(f),
-                stop: match stop {
-                    StopCriterion::EnergyDecay { level_db } => StopCriterion::EnergyDecay {
-                        level_db: f(&LEVEL_DB, level_db),
-                    },
-                    StopCriterion::Duration { time } => StopCriterion::Duration {
-                        time: f(&TIME, time),
-                    },
-                },
-                frequency_points: frequency_points.map(|points| f(&FREQUENCY_POINTS, points)),
-                excitations,
-            },
-            SolverSetup::FrequencyDomain {
-                mesh,
-                points,
-                excitations,
-            } => SolverSetup::FrequencyDomain {
-                mesh: mesh.map(f),
-                points: f(&POINTS, points),
-                excitations,
-            },
+        SolverSetup {
+            solver: self.solver,
+            settings: self
+                .settings
+                .into_iter()
+                .map(|(key, value)| {
+                    let value = match value {
+                        SettingValue::Expression(field) => {
+                            SettingValue::Expression(f(&SETTING, field))
+                        }
+                        SettingValue::Choice { choice } => SettingValue::Choice { choice },
+                    };
+                    (key, value)
+                })
+                .collect(),
+            excitations: self.excitations,
         }
     }
 }
 
 impl<F> SolverSetup<F> {
-    pub fn kind(&self) -> SolverKind {
-        match self {
-            SolverSetup::TimeDomain { .. } => SolverKind::TimeDomain,
-            SolverSetup::FrequencyDomain { .. } => SolverKind::FrequencyDomain,
-        }
-    }
-
     /// The excitations the setup lists, or `None` for all of them.
     pub fn excitations(&self) -> Option<&[ExcitationId]> {
-        match self {
-            SolverSetup::TimeDomain { excitations, .. }
-            | SolverSetup::FrequencyDomain { excitations, .. } => excitations.as_deref(),
-        }
-    }
-
-    /// How many frequencies results over the frequency range have; a
-    /// value without a number counts as one.
-    pub fn frequency_points(&self) -> usize
-    where
-        F: AsConstant,
-    {
-        let points = match self {
-            SolverSetup::TimeDomain {
-                frequency_points, ..
-            } => frequency_points.as_ref(),
-            SolverSetup::FrequencyDomain { points, .. } => Some(points),
-        };
-        match points {
-            Some(points) => points
-                .as_constant()
-                .map_or(1, |value| value.max(1.0) as usize),
-            None => DEFAULT_FREQUENCY_POINTS,
-        }
+        self.excitations.as_deref()
     }
 
     pub(crate) fn excitations_mut(&mut self) -> &mut Option<Vec<ExcitationId>> {
-        match self {
-            SolverSetup::TimeDomain { excitations, .. }
-            | SolverSetup::FrequencyDomain { excitations, .. } => excitations,
+        &mut self.excitations
+    }
+
+    /// Checks what a project can check without knowing the solver: a solver
+    /// id and setting keys that are identifiers.
+    pub fn check_names(&self) -> Result<(), ProjectError> {
+        if !is_key(&self.solver) {
+            return Err(ProjectError::InvalidSetup(format!(
+                "'{}' is not a solver id: use lowercase letters, digits and underscores",
+                self.solver
+            )));
+        }
+        match self.settings.keys().find(|key| !is_key(key)) {
+            Some(key) => Err(ProjectError::InvalidSetup(format!(
+                "'{key}' is not a setting key: use lowercase letters, digits and underscores"
+            ))),
+            None => Ok(()),
         }
     }
 }
 
-/// `None`, without the `Default` bound `#[serde(default)]` puts on `F`.
-fn none<T>() -> Option<T> {
-    None
-}
-
-/// A value that may be a known number.
-pub trait AsConstant {
-    fn as_constant(&self) -> Option<f64>;
-}
-
-impl AsConstant for crate::expressions::engine::ExpressionValue {
-    fn as_constant(&self) -> Option<f64> {
-        self.constant()
+impl SolverSetup<String> {
+    /// A setup for `solver` with every setting at its default and all
+    /// excitations.
+    pub fn new(solver: &str) -> Self {
+        Self {
+            solver: solver.to_owned(),
+            settings: BTreeMap::new(),
+            excitations: None,
+        }
     }
+
+    /// The same setup with the expression `source` for setting `key`.
+    pub fn with(mut self, key: &str, source: &str) -> Self {
+        self.settings
+            .insert(key.to_owned(), SettingValue::Expression(source.to_owned()));
+        self
+    }
+
+    /// The same setup with option `choice` for setting `key`.
+    pub fn with_choice(mut self, key: &str, choice: &str) -> Self {
+        self.settings.insert(
+            key.to_owned(),
+            SettingValue::Choice {
+                choice: choice.to_owned(),
+            },
+        );
+        self
+    }
+}
+
+fn is_key(text: &str) -> bool {
+    text.chars()
+        .next()
+        .is_some_and(|first| first.is_ascii_lowercase())
+        && text
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
 /// A new setup.
@@ -341,6 +268,7 @@ impl Setups {
         engine: &mut Engine,
     ) -> Result<(SetupId, ChangeSet), ProjectError> {
         let name = self.items.check_name(&input.name, None)?;
+        input.setup.check_names()?;
         let (setup, changes) = create_fields(input.setup, engine)?;
         let id = self.items.push(Setup { name, setup });
         Ok((id, changes))
@@ -361,6 +289,7 @@ impl Setups {
             .map(|name| self.items.check_name(&name, Some(id)))
             .transpose()?;
         if let Some(setup) = &patch.setup {
+            setup.check_names()?;
             check_fields(setup)?;
         }
 
@@ -389,6 +318,13 @@ impl Setups {
     /// Checks loaded setups: valid unique names. Excitation references are
     /// checked by the project.
     pub(crate) fn validate(&self) -> Result<(), String> {
-        self.items.validate_names()
+        self.items.validate_names()?;
+        for (_, setup) in self.iter() {
+            setup
+                .setup
+                .check_names()
+                .map_err(|error| error.to_string())?;
+        }
+        Ok(())
     }
 }

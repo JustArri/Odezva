@@ -1,0 +1,260 @@
+/**
+ * Every edit the GUI makes to a project, each recorded with how to undo it.
+ * An update remembers the entity as it was; a delete recreates it on undo,
+ * under a new id that later steps follow.
+ */
+
+import * as api from '$lib/generated/editor/api';
+import { ok } from '$lib/api/fetch';
+import type {
+    CreateParameter,
+    DomainPatch,
+    ExcitationInput,
+    ExcitationKindString,
+    ExcitationPatch,
+    IntervalString,
+    MaterialInput,
+    MaterialKindString,
+    MaterialPatch,
+    ObjectInput,
+    ObjectPatch,
+    OutputInput,
+    OutputKindString,
+    OutputPatch,
+    ParameterUpdate,
+    ProjectDetails,
+    SetupInput,
+    SetupPatch,
+    ShapeString,
+    SignalInput,
+    SignalKindString,
+    SignalPatch,
+    SolverSetupString,
+    Units
+} from '$lib/generated/editor/models';
+import { record, rebind, resolve } from '$lib/state/history.svelte';
+import { toSource } from '$lib/source';
+
+/** What an edit needs of an open project. */
+export type Target = { id: string; details: ProjectDetails | null };
+
+type Entity = { id: number; name: string };
+
+type Ops<I extends Entity, Input, Patch> = {
+    noun: string;
+    list: (details: ProjectDetails) => I[];
+
+    /** The entity as an input, to recreate it or to patch it back. */
+    state: (info: I) => Input & Patch;
+
+    create: (project: string, input: Input) => Promise<number>;
+    update: (project: string, id: number, patch: Patch) => Promise<unknown>;
+    remove: (project: string, id: number) => Promise<unknown>;
+};
+
+function collection<I extends Entity, Input, Patch>(kind: string, ops: Ops<I, Input, Patch>) {
+    const find = (target: Target, id: number) =>
+        target.details ? ops.list(target.details).find((entry) => entry.id === id) : undefined;
+
+    return {
+        async create(target: Target, input: Input): Promise<number> {
+            const project = target.id;
+            const id = await ops.create(project, input);
+            record(project, {
+                label: `add ${ops.noun}`,
+                undo: () => ops.remove(project, resolve(project, kind, id)),
+                redo: async () => rebind(project, kind, id, await ops.create(project, input))
+            });
+            return id;
+        },
+
+        async update(target: Target, id: number, patch: Patch) {
+            const project = target.id;
+            // Taken first: the change event may arrive before the answer.
+            const info = find(target, id);
+            const before = info && (ops.state(info) as Patch);
+            await ops.update(project, id, patch);
+            if (!info) return;
+            record(project, {
+                label: `edit ${ops.noun} ‘${info.name}’`,
+                undo: () => ops.update(project, resolve(project, kind, id), before!),
+                redo: () => ops.update(project, resolve(project, kind, id), patch)
+            });
+        },
+
+        async remove(target: Target, id: number) {
+            const project = target.id;
+            const info = find(target, id);
+            const input = info && (ops.state(info) as Input);
+            await ops.remove(project, id);
+            if (!info) return;
+            record(project, {
+                label: `delete ${ops.noun} ‘${info.name}’`,
+                undo: async () => rebind(project, kind, id, await ops.create(project, input!)),
+                redo: () => ops.remove(project, resolve(project, kind, id))
+            });
+        }
+    };
+}
+
+export const objects = collection<ProjectDetails['objects'][number], ObjectInput, ObjectPatch>(
+    'objects',
+    {
+        noun: 'object',
+        list: (details) => details.objects,
+        state: (info) => ({
+            name: info.name,
+            material: info.material,
+            shape: toSource(info.shape) as ShapeString
+        }),
+        create: async (project, input) => ok(await api.createObject(project, input)).data.id,
+        update: (project, id, patch) => api.updateObject(project, id, patch),
+        remove: (project, id) => api.deleteObject(project, id)
+    }
+);
+
+export const materials = collection<
+    ProjectDetails['materials'][number],
+    MaterialInput,
+    MaterialPatch
+>('materials', {
+    noun: 'material',
+    list: (details) => details.materials,
+    // Built-in materials take only a name and a colour.
+    state: (info) =>
+        info.builtin
+            ? ({ name: info.name, color: info.color } as MaterialInput)
+            : {
+                  name: info.name,
+                  color: info.color,
+                  kind: toSource(info.kind) as MaterialKindString
+              },
+    create: async (project, input) => ok(await api.createMaterial(project, input)).data.id,
+    update: (project, id, patch) => api.updateMaterial(project, id, patch),
+    remove: (project, id) => api.deleteMaterial(project, id)
+});
+
+export const signals = collection<ProjectDetails['signals'][number], SignalInput, SignalPatch>(
+    'signals',
+    {
+        noun: 'signal',
+        list: (details) => details.signals,
+        state: (info) => ({ name: info.name, kind: toSource(info.kind) as SignalKindString }),
+        create: async (project, input) => ok(await api.createSignal(project, input)).data.id,
+        update: (project, id, patch) => api.updateSignal(project, id, patch),
+        remove: (project, id) => api.deleteSignal(project, id)
+    }
+);
+
+export const excitations = collection<
+    ProjectDetails['excitations'][number],
+    ExcitationInput,
+    ExcitationPatch
+>('excitations', {
+    noun: 'excitation',
+    list: (details) => details.excitations,
+    state: (info) => ({
+        name: info.name,
+        signal: info.signal,
+        kind: toSource(info.kind) as ExcitationKindString
+    }),
+    create: async (project, input) => ok(await api.createExcitation(project, input)).data.id,
+    update: (project, id, patch) => api.updateExcitation(project, id, patch),
+    remove: (project, id) => api.deleteExcitation(project, id)
+});
+
+export const outputs = collection<ProjectDetails['outputs'][number], OutputInput, OutputPatch>(
+    'outputs',
+    {
+        noun: 'output',
+        list: (details) => details.outputs,
+        state: (info) => ({ name: info.name, kind: toSource(info.kind) as OutputKindString }),
+        create: async (project, input) => ok(await api.createOutput(project, input)).data.id,
+        update: (project, id, patch) => api.updateOutput(project, id, patch),
+        remove: (project, id) => api.deleteOutput(project, id)
+    }
+);
+
+export const setups = collection<ProjectDetails['setups'][number], SetupInput, SetupPatch>(
+    'setups',
+    {
+        noun: 'setup',
+        list: (details) => details.setups,
+        state: (info) => ({ name: info.name, setup: toSource(info.setup) as SolverSetupString }),
+        create: async (project, input) => ok(await api.createSetup(project, input)).data.id,
+        update: (project, id, patch) => api.updateSetup(project, id, patch),
+        remove: (project, id) => api.deleteSetup(project, id)
+    }
+);
+
+export const parameters = collection<
+    ProjectDetails['parameters'][number],
+    CreateParameter,
+    ParameterUpdate
+>('parameters', {
+    noun: 'parameter',
+    list: (details) => details.parameters,
+    state: (info) => ({
+        name: info.name,
+        expression: info.expression,
+        description: info.description
+    }),
+    create: async (project, input) =>
+        ok(await api.createParameter(project, input)).data.parameter.id,
+    update: (project, id, patch) => api.updateParameter(project, id, patch),
+    remove: (project, id) => api.deleteParameter(project, id)
+});
+
+/** Records a change of a project-wide setting, given what to send to set it. */
+async function setting<T>(
+    target: Target,
+    label: string,
+    current: T | undefined,
+    next: T,
+    send: (project: string, value: T) => Promise<unknown>
+) {
+    const project = target.id;
+    // `current` is a copy taken by the caller before sending.
+    await send(project, next);
+    if (current === undefined) return;
+    record(project, {
+        label,
+        undo: () => send(project, current),
+        redo: () => send(project, next)
+    });
+}
+
+export const updateDomain = (target: Target, patch: DomainPatch) => {
+    const domain = target.details?.domain;
+    const before: DomainPatch | undefined = domain && {
+        background: domain.background,
+        boundaries: domain.boundaries,
+        padding: toSource(domain.padding)
+    };
+    return setting(target, 'edit the domain', before, patch, (project, value) =>
+        api.updateDomain(project, value)
+    );
+};
+
+export const setName = (target: Target, name: string) =>
+    setting(target, 'rename the project', target.details?.name, name, (project, value) =>
+        api.setName(project, value)
+    );
+
+export const setUnits = (target: Target, units: Units) =>
+    setting(
+        target,
+        'change the units',
+        target.details ? { ...target.details.units } : undefined,
+        units,
+        (project, value) => api.setUnits(project, value)
+    );
+
+export const setFrequencyRange = (target: Target, range: IntervalString) =>
+    setting(
+        target,
+        'change the frequency range',
+        target.details ? toSource(target.details.frequency_range) : undefined,
+        range,
+        (project, value) => api.setFrequencyRange(project, value)
+    );

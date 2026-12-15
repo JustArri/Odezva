@@ -1,7 +1,7 @@
 <script lang="ts">
-    import * as api from '$lib/generated/api';
+    import * as edits from '$lib/edits';
     import { errorMessage } from '$lib/api/fetch';
-    import type { Units } from '$lib/generated/models';
+    import type { Units } from '$lib/generated/editor/models';
     import { frequencyUnits, lengthUnits, timeUnits } from '$lib/units';
     import type { ProjectStore } from '$lib/state/project.svelte';
     import ExprInput from './ExprInput.svelte';
@@ -16,7 +16,7 @@
     async function setUnit<K extends keyof Units>(key: K, value: Units[K]) {
         error = null;
         try {
-            await api.setUnits(store.id, { ...details.units, [key]: value });
+            await edits.setUnits(store, { ...details.units, [key]: value });
         } catch (failure) {
             error = errorMessage(failure);
         }
@@ -65,13 +65,13 @@
                 {unit}
                 info={range.start}
                 commit={(start) =>
-                    api.setFrequencyRange(store.id, { start, end: range.end.expression })} />
+                    edits.setFrequencyRange(store, { start, end: range.end.expression })} />
             <ExprInput
                 label="To"
                 {unit}
                 info={range.end}
                 commit={(end) =>
-                    api.setFrequencyRange(store.id, { start: range.start.expression, end })} />
+                    edits.setFrequencyRange(store, { start: range.start.expression, end })} />
         </div>
     </section>
 </div>

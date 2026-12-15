@@ -1,0 +1,324 @@
+use super::{
+    Job, JobSpec, JobState, Phase, SubmitError,
+    results::{ArrayData, Complex, Dtype, OutputData},
+    solver::{JobError, RunContext, run_job},
+    store::{JobStore, StoreError},
+    test_solver::{TestKind, TestSolver},
+};
+use crate::data::{
+    domain::{Dimension, Face},
+    excitation::{ExcitationInput, ExcitationKind},
+    material::MaterialId,
+    model::IssueCode,
+    object::{ObjectInput, Shape},
+    output::{Component, MonitorField, OutputInput, OutputKind, ProbeField, Sampling},
+    project::Project,
+    setup::{SetupId, SetupInput, SetupPatch, SolverSetup},
+    units::{Interval, Units},
+};
+use std::{
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+/// A slab between two ports, with a probe, a time monitor and S-parameters,
+/// and a time-domain setup (id 0) and a frequency-domain one (id 1).
+fn project() -> Project {
+    let mut project = Project::new(
+        "jobs".into(),
+        Dimension::One,
+        Units::default(),
+        Interval::new("1".into(), "10".into()),
+    )
+    .unwrap();
+    project
+        .create_object(ObjectInput::new(
+            "slab",
+            MaterialId(0),
+            Shape::interval("0", "5"),
+        ))
+        .unwrap();
+    for (name, face) in [("p1", Face::ZMin), ("p2", Face::ZMax)] {
+        project
+            .create_excitation(ExcitationInput {
+                name: name.into(),
+                signal: None,
+                kind: ExcitationKind::port(face),
+            })
+            .unwrap();
+    }
+    for (name, kind) in [
+        (
+            "probe",
+            OutputKind::FieldProbe {
+                field: ProbeField::E,
+                component: Component::X,
+                position: "2".into(),
+            },
+        ),
+        (
+            "movie",
+            OutputKind::FieldMonitor {
+                field: MonitorField::E,
+                at: Sampling::Times {
+                    start: "0".into(),
+                    end: "1".into(),
+                    step: "0.25".into(),
+                },
+            },
+        ),
+        ("S", OutputKind::SParameters { ports: None }),
+    ] {
+        project
+            .create_output(OutputInput {
+                name: name.into(),
+                kind,
+            })
+            .unwrap();
+    }
+    project
+        .create_setup(SetupInput {
+            name: "td".into(),
+            setup: SolverSetup::new("test_time_domain"),
+        })
+        .unwrap();
+    project
+        .create_setup(SetupInput {
+            name: "fd".into(),
+            setup: SolverSetup::new("test_frequency_domain").with("points", "11"),
+        })
+        .unwrap();
+    project
+}
+
+const TD: SetupId = SetupId(0);
+const FD: SetupId = SetupId(1);
+
+#[test]
+fn submitting_checks_the_setup_and_copies_the_project() {
+    let mut project = project();
+    assert!(matches!(
+        JobSpec::new(&project, SetupId(7), None),
+        Err(SubmitError::SetupNotFound(_))
+    ));
+    // The editor knows no solvers; the job service finds that the
+    // frequency-domain solver cannot record a time monitor.
+    let spec = JobSpec::new(&project, FD, None).unwrap();
+    let error = run_job(
+        &spec,
+        &TestSolver::new(TestKind::FrequencyDomain),
+        &mut RunContext::detached(),
+    )
+    .unwrap_err();
+    let JobError::Submit(SubmitError::NotRunnable { issues }) = error else {
+        panic!("the frequency-domain setup should not run: {error}");
+    };
+    assert_eq!(issues.len(), 1);
+    assert_eq!(issues[0].code, IssueCode::Unsupported);
+
+    let spec = JobSpec::new(&project, TD, None).unwrap();
+    let job = Job::queued(&spec).unwrap();
+    assert_eq!(
+        (job.setup_name.as_str(), job.solver.as_str(), &job.state),
+        ("td", "test_time_domain", &JobState::Queued)
+    );
+
+    // The snapshot is the project, survives JSON and does not follow later
+    // edits.
+    assert_eq!(spec.project.fingerprint(), job.fingerprint);
+    let spec: JobSpec = serde_json::from_str(&serde_json::to_string(&spec).unwrap()).unwrap();
+    assert_eq!(spec.project.fingerprint(), job.fingerprint);
+    project.set_name("renamed".into()).unwrap();
+    assert_eq!(spec.project.name(), "jobs");
+    assert_ne!(project.fingerprint(), job.fingerprint);
+}
+
+#[test]
+fn the_test_solver_produces_results_per_excitation() {
+    let spec = JobSpec::new(&project(), TD, None).unwrap();
+    let phases = Mutex::new(Vec::new());
+    let mut context = RunContext::new(Arc::default(), |progress| {
+        phases.lock().unwrap().push(progress.phase);
+    });
+    let results = run_job(&spec, &TestSolver::new(TestKind::TimeDomain), &mut context).unwrap();
+    drop(context);
+
+    let summary: Vec<_> = results
+        .outputs
+        .iter()
+        .map(|result| (result.name.as_str(), result.excitation.map(|id| id.0)))
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            ("probe", Some(0)),
+            ("movie", Some(0)),
+            ("probe", Some(1)),
+            ("movie", Some(1)),
+            ("S", None),
+        ]
+    );
+    let OutputData::FieldSeries(movie) = &results.outputs[1].data else {
+        panic!("field series expected");
+    };
+    // 0, 0.25, …, 1 ns.
+    assert_eq!(movie.x.shape, [5, 51]);
+    assert_eq!(movie.times.unit, "s");
+    let OutputData::SMatrix(s) = &results.outputs[4].data else {
+        panic!("S-matrix expected");
+    };
+    assert_eq!(s.values.shape, [1001, 2, 2]);
+    // Ports without a reference impedance use their own line's.
+    assert_eq!(s.reference_impedances, [376.730_313_668; 2]);
+
+    let phases = phases.into_inner().unwrap();
+    assert_eq!(phases.first(), Some(&Phase::Preparing));
+    assert_eq!(phases.last(), Some(&Phase::PostProcessing));
+
+    let error = run_job(
+        &spec,
+        &TestSolver::new(TestKind::FrequencyDomain),
+        &mut RunContext::detached(),
+    )
+    .unwrap_err();
+    assert!(matches!(error, JobError::WrongSolver { .. }), "{error}");
+}
+
+#[test]
+fn settings_the_solver_does_not_take_fail_the_job() {
+    let mut project = project();
+    project
+        .update_setup(
+            TD,
+            SetupPatch {
+                setup: Some(
+                    SolverSetup::new("test_time_domain")
+                        .with("frequency_points", "2.5")
+                        .with_choice("cells_per_wavelength", "many")
+                        .with("colour", "1"),
+                ),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let spec = JobSpec::new(&project, TD, None).unwrap();
+    let error = run_job(
+        &spec,
+        &TestSolver::new(TestKind::TimeDomain),
+        &mut RunContext::detached(),
+    )
+    .unwrap_err();
+    let JobError::Submit(SubmitError::NotRunnable { issues }) = error else {
+        panic!("the setup should not run: {error}");
+    };
+    let fields: Vec<_> = issues
+        .iter()
+        .map(|issue| (issue.field.as_deref().unwrap(), issue.code))
+        .collect();
+    assert_eq!(
+        fields,
+        [
+            ("settings.colour", IssueCode::InvalidSetting),
+            ("settings.cells_per_wavelength", IssueCode::InvalidSetting),
+            ("settings.frequency_points", IssueCode::OutOfRange),
+        ]
+    );
+}
+
+#[test]
+fn a_cancelled_job_stops_without_results() {
+    let spec = JobSpec::new(&project(), TD, None).unwrap();
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let flag = cancelled.clone();
+    let mut steps = 0;
+    let mut context = RunContext::new(cancelled, move |progress| {
+        if progress.phase == Phase::Solving {
+            steps += 1;
+            if steps == 3 {
+                flag.store(true, Ordering::Relaxed);
+            }
+        }
+    });
+    let solver = TestSolver::new(TestKind::TimeDomain).with_step_delay(Duration::ZERO);
+    let error = run_job(&spec, &solver, &mut context).unwrap_err();
+    assert!(error.is_cancelled());
+}
+
+#[test]
+fn the_store_keeps_jobs_and_results() {
+    let root = std::env::temp_dir().join(format!("odezva-jobs-{}", uuid::Uuid::new_v4()));
+    let store = JobStore::open(&root).unwrap();
+    let project = project();
+    let spec = JobSpec::new(&project, TD, None).unwrap();
+    let mut job = Job::queued(&spec).unwrap();
+    store.create(&job, &spec).unwrap();
+    assert!(matches!(
+        store.results(job.id),
+        Err(StoreError::NoResults(_))
+    ));
+
+    let results = run_job(
+        &spec,
+        &TestSolver::new(TestKind::TimeDomain),
+        &mut RunContext::detached(),
+    )
+    .unwrap();
+    let index = store.save_results(job.id, results.clone()).unwrap();
+    assert_eq!(store.results(job.id).unwrap(), index);
+
+    // Every dataset reads back as it was written.
+    for (stored, original) in index.outputs.iter().zip(&results.outputs) {
+        for ((_, reference), (_, array)) in
+            stored.data.arrays().into_iter().zip(original.data.arrays())
+        {
+            let read = store
+                .dataset(job.id, stored.output, &reference.dataset)
+                .unwrap();
+            assert_eq!(&read, array, "{}", reference.dataset);
+        }
+    }
+    let probe = &index.outputs[2];
+    let OutputData::TimeSignal(signal) = &probe.data else {
+        panic!("time signal expected");
+    };
+    assert_eq!(
+        (signal.values.dataset.as_str(), signal.values.dtype),
+        ("e1.values", Dtype::Real)
+    );
+    let s = &index.outputs[4];
+    let read = store.dataset(job.id, s.output, "values").unwrap();
+    assert_eq!(read.data, ArrayData::Complex(vec![Complex::ZERO; 1001 * 4]));
+    assert!(matches!(
+        store.dataset(job.id, s.output, "../job"),
+        Err(StoreError::DatasetNotFound { .. })
+    ));
+
+    // A job left running is failed on recovery; finished ones stay.
+    job.state = JobState::Running {
+        started_at: chrono::Utc::now(),
+        progress: super::Progress::new(Phase::Solving),
+    };
+    store.save(&job).unwrap();
+    let spec = JobSpec::new(&project, TD, None).unwrap();
+    let mut finished = Job::queued(&spec).unwrap();
+    finished.state = JobState::Cancelled {
+        finished_at: chrono::Utc::now(),
+    };
+    store.create(&finished, &spec).unwrap();
+    let recovered = store.recover_interrupted().unwrap();
+    assert_eq!(recovered.len(), 1);
+    assert!(matches!(
+        store.job(job.id).unwrap().state,
+        JobState::Failed { .. }
+    ));
+    assert_eq!(store.jobs().unwrap().len(), 2);
+    assert_eq!(store.spec(job.id).unwrap().setup, TD);
+
+    store.delete(job.id).unwrap();
+    assert!(matches!(store.job(job.id), Err(StoreError::JobNotFound(_))));
+    assert_eq!(store.jobs().unwrap().len(), 1);
+    std::fs::remove_dir_all(root).unwrap();
+}

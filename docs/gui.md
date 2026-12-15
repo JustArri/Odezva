@@ -10,16 +10,23 @@ same way, and the GUI shows changes that scripts make while it is open.
 
 The same as aaw, which works and which the API already follows:
 
-- **Backend:** the existing `odezva-app` (Rust, Axum 0.8, utoipa). It
-  serves the built front end from the binary (`rust-embed`, with an
-  `index.html` fallback for client routes), next to `/api`.
+- **Backend:** two services, `odezva-editor` and `odezva-runtime` (Rust,
+  Axum 0.8, utoipa), and `odezva-app`, which serves the built front end from
+  the binary (`rust-embed`, with an `index.html` fallback for client routes)
+  and `/config.json` with the services' addresses. See "Services" in
+  `project-model.md`.
 - **Front end:** SvelteKit 2 with Svelte 5 runes, `adapter-static` (a
   single-page app, no server rendering), TypeScript, Tailwind CSS 4, bun.
 - **API client:** generated from the OpenAPI document by orval (`fetch`
-  client): `generate-api` writes `openapi.json`, orval writes
-  `src/lib/generated`. A schema change breaks `svelte-check`, not the user.
-- **Live updates:** the `/api/events` SSE stream (project changes, job
-  states, job progress), as in aaw.
+  client), one per service: `--openapi` writes `openapi-editor.json` and
+  `openapi-runtime.json`, orval writes `src/lib/generated/editor` and
+  `src/lib/generated/runtime`. A schema change breaks `svelte-check`, not
+  the user.
+- **Live updates:** each service's `/api/events` SSE stream (the editor's
+  project changes; the runtime's job states and progress), as in aaw. The
+  top bar shows one dot: green when both services are connected, orange
+  while one is unreachable (or connecting), red when neither is; hovering
+  names each service with its address.
 
 Additions to the aaw stack, for what a field solver needs:
 
@@ -74,6 +81,14 @@ can wrap the same build later if a desktop app is wanted.
 - **Selection is shared:** selecting an object, port or probe in the
   geometry view selects it in its editor and back.
 
+## Solvers
+
+The top bar's chip icon opens `/solvers`: the solvers the job service
+hosts, each with its name, version, id and description, and a table of what
+each supports, built from the generated enums so new values appear as rows.
+The list is fetched whenever the job service (re)connects
+(`state/solvers.svelte.ts`).
+
 ## Results
 
 - **Jobs:** per project, with live state and progress (SSE), cancel, rerun,
@@ -94,6 +109,19 @@ can wrap the same build later if a desktop app is wanted.
 - Edits call the API and wait for its event, so the GUI and scripts edit
   the same way and see each other's changes.
 - Jobs and their progress come from `Job` and `JobProgress` events.
+- Undo and redo live only in the GUI (`state/history.svelte.ts`), one
+  history per open project, lost on reload or close. The editor keeps no
+  history: the project holds only what it is, not how it got there. Every
+  edit goes through `lib/edits.ts`, which sends it and records how to undo
+  it with ordinary API calls: an update sends the previous fields back, a
+  delete recreates the entity (steps follow its new id). Edits made
+  together (a drag, a split) are one step. Ctrl+Z, Ctrl+Shift+Z and Ctrl+Y
+  work outside text fields; the buttons sit in the project bar. A step
+  whose target was changed meanwhile by a script may fail; it is then
+  dropped and its error shown.
+- Leaving or reloading the page while an open project is unsaved asks
+  first (the browser's own prompt). The edits would stay in the editor,
+  but the undo history would not.
 
 ## Layout of the code
 
@@ -102,7 +130,7 @@ odezva-app/
 ├── frontend/            SvelteKit app (bun)
 │   ├── src/lib/generated  orval output (not edited by hand)
 │   ├── src/lib/api        events stream, npy reader, request helpers
-│   ├── src/lib/state      open projects, jobs
+│   ├── src/lib/state      open projects, jobs, undo history
 │   ├── src/lib/components shared inputs, charts, geometry view
 │   └── src/routes         start page, /projects/[id]/[section]
 └── src/frontend.rs      embedded assets
@@ -114,9 +142,15 @@ builds embed `frontend/build`; debug builds read it from disk at run time,
 so a rebuilt front end shows on reload. Without a build, every page says
 how to make one, and the Rust build still succeeds.
 
-Development: run the app (`cargo run -p odezva-app`, port 8080) and
-`bun run dev` in `odezva-app/frontend` (port 5173, proxying `/api`), or
-`bun run build` and use the app's own port. `bun run check` and
+Development: `scripts/dev.sh` runs the editor, the job service and
+`bun run dev` together, with prefixed output; Ctrl+C stops all three, and
+when one exits the others stop too (`--test-solver` for the runtime's test
+solver; `EDITOR_BIND`, `RUNTIME_BIND` and `GUI_PORT` for other addresses).
+Separately: run the services (`cargo run -p odezva-editor`, port 8081;
+`cargo run -p odezva-runtime`, port 8082) and `bun run dev` in
+`odezva-app/frontend` (port 5173), or `bun run build` and run the app
+(`cargo run -p odezva-app`, port 8080; `--editor` and `--runtime` take
+other addresses). `bun run check` and
 `bun run lint` check the front end.
 
 ### Decisions in step 1
@@ -182,19 +216,29 @@ Development: run the app (`cargo run -p odezva-app`, port 8080) and
   objects in their material colours (translucent, so overlaps show), each
   face's boundary and a z axis; clicking an object selects it, clicking the
   background opens the domain.
-- **Editing in the 1D view:** dragging an edge moves every object end there
-  (touching objects stay touching). Dragging an object moves it alone: the
-  neighbour it moves into gives way, the one it leaves stays, so a gap
-  opens; with Ctrl both neighbours follow. Drags snap to the other ends
-  within 6 px, else to a 1-2-5 grid of about 8 px (Shift turns snapping
-  off), and stop where an object would turn inside out or cross an end that
-  stays; Escape cancels. Each changed object gets both bounds in one edit.
+- **Editing in the 1D view:** drags are free by default: they do not snap,
+  and an object slides over others (it is drawn on top while moving), so
+  it can be put between two others; overlaps are then a model issue to fix.
+  Dragging an edge moves one object's end: dragging right moves the
+  starts there, left the ends. With Ctrl, drags align instead: they snap to
+  the other ends within 6 px, else to a 1-2-5 grid of about 8 px; an edge
+  moves every object end there (touching objects stay touching); an object
+  pushes the neighbour it moves into and leaves the other behind; and drags
+  stop where an object would cross another's end. A drag never turns an
+  object inside out, and Escape cancels. Ctrl is read on every move, so it
+  can be pressed mid-drag: it then snaps and stops from where the drag is
+  now, without pushing neighbours, rather than jumping back to the ends
+  near the starting place. Each changed object gets both bounds in one edit,
+  written to a pixel's precision, or exactly when snapped to another end.
   Only plain numbers move: an end such as `30 + d` refuses, and says so.
   Double-clicking an object splits it there (the new part keeps its
   material and end expression and takes the next number of its name); the
   + in the strip's margin adds an object after the last, and the bin (or
   Delete on a clicked object) deletes the selected one after asking. Alt is
   not used: desktops such as KDE take Alt-drag to move windows.
+  Field probes drag the same way, alone and within the domain, snapping to
+  object ends or the grid with Ctrl; a position such as `d + 15` refuses.
+  Double-clicking splits at the pointer, or on the grid with Ctrl.
 - **Range shown:** the ruler in the strip's margin opens a row with *Fit
   the domain* (the default) and a fixed From/To in the length unit, per
   project and remembered in the browser (`odezva-layout`), so objects can
@@ -219,14 +263,23 @@ Development: run the app (`cargo run -p odezva-app`, port 8080) and
 - **Edits send whole kinds** built by `toSource` (`lib/source.ts`), which
   turns any `…ExprInfo` into its request form; `withValue` replaces one
   field. Changing a type sends that type's defaults.
-- **Optional fields** (a port's reference impedance, a setup's frequency
-  points) show their default in words, with *Set a value* / *Use default*.
+- **Optional fields** (a port's reference impedance, a solver setting left
+  at its default) show their default in words, with *Set a value* / *Use
+  default*.
 - **Lists of ports or excitations** (S-parameters, setups) are a checkbox
   *every …* (absent in the API) or an explicit list.
 - **The geometry view** also draws excitations at the faces they enter
   through (ports and plane waves, stacked) and probes at their positions;
   each selects its entity. Issue links select their entity too.
-- A setup shows its issues from the last model in its form.
+- **The setup form is built from the solver's settings** (`lib/settings.ts`):
+  groups, labels, units (the project's for the setting's quantity), defaults
+  and conditions (`when`). Range checks show under the input at once; the
+  job service's `POST /api/jobs/check` runs 300 ms after each change and
+  its issues (what the solver does not support) join the model's setup
+  issues. Switching solver keeps the settings the new one also takes
+  (`carryOver`); settings it does not take are listed with *Remove*.
+- The Solvers page lists each solver's settings (key, kind, range, SI
+  default) beside the capability table.
 
 ### Decisions in step 6
 

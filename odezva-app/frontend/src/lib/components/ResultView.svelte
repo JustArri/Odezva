@@ -3,7 +3,7 @@
     import playIcon from '@iconify-icons/lucide/play';
     import pauseIcon from '@iconify-icons/lucide/pause';
     import type { NpyArray } from '$lib/api/npy';
-    import type { ArrayRef, JobView, OutputResultArrayRef } from '$lib/generated/models';
+    import type { ArrayRef, Job, OutputResultArrayRef } from '$lib/generated/runtime/models';
     import { errorMessage } from '$lib/api/fetch';
     import { constant, objectSpans } from '$lib/geometry';
     import { cssColor } from '$lib/materials';
@@ -22,11 +22,8 @@
     import Plot, { type PlotBand, type PlotSeries } from './Plot.svelte';
     import SpectrumChart from './SpectrumChart.svelte';
 
-    let {
-        store,
-        job,
-        result
-    }: { store: ProjectStore; job: JobView; result: OutputResultArrayRef } = $props();
+    let { store, job, result }: { store: ProjectStore; job: Job; result: OutputResultArrayRef } =
+        $props();
 
     const details = $derived(store.details!);
     const units = $derived({

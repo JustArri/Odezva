@@ -1,10 +1,11 @@
 <script lang="ts">
+    import * as edits from '$lib/edits';
     import Icon from '@iconify/svelte';
     import save from '@iconify-icons/lucide/save';
     import x from '@iconify-icons/lucide/x';
     import refresh from '@iconify-icons/lucide/refresh-cw';
     import { goto } from '$app/navigation';
-    import * as api from '$lib/generated/api';
+    import * as api from '$lib/generated/editor/api';
     import { errorMessage } from '$lib/api/fetch';
     import { ask } from '$lib/state/dialog.svelte';
     import { ui } from '$lib/state/ui.svelte';
@@ -14,6 +15,9 @@
     import { showsGeometry } from '$lib/sections';
     import panelOpen from '@iconify-icons/lucide/panel-top-open';
     import panelClose from '@iconify-icons/lucide/panel-top-close';
+    import undoIcon from '@iconify-icons/lucide/undo-2';
+    import redoIcon from '@iconify-icons/lucide/redo-2';
+    import { projectHistory, redo, undo } from '$lib/state/history.svelte';
 
     let { store }: { store: ProjectStore } = $props();
 
@@ -47,7 +51,7 @@
             name = details.name;
             return;
         }
-        await run(null, () => api.setName(store.id, trimmed));
+        await run(null, () => edits.setName(store, trimmed));
     }
 
     function saveProject() {
@@ -90,8 +94,28 @@
         });
     }
 
+    const history = $derived(projectHistory(store.id));
+    const lastStep = $derived(history.past.at(-1));
+    const nextStep = $derived(history.future.at(-1));
+
+    const travel = (step: (project: string) => Promise<void>) => run(null, () => step(store.id));
+
+    /** Ctrl+Z, Ctrl+Shift+Z and Ctrl+Y, except where text is being typed. */
+    function onkeydown(event: KeyboardEvent) {
+        if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
+        const target = event.target as HTMLElement | null;
+        if (target?.closest('input, textarea, select, [contenteditable]')) return;
+        const key = event.key.toLowerCase();
+        if (key === 'z' && !event.shiftKey) void travel(undo);
+        else if ((key === 'z' && event.shiftKey) || key === 'y') void travel(redo);
+        else return;
+        event.preventDefault();
+    }
+
     const button = 'btn btn-ghost';
 </script>
+
+<svelte:window {onkeydown} />
 
 <div class="border-line bg-panel flex h-10 shrink-0 items-center gap-3 border-b px-3">
     <input
@@ -131,6 +155,24 @@
     {/if}
 
     <div class="ml-auto flex items-center gap-1">
+        <button
+            type="button"
+            class={[button, 'px-1.5']}
+            title={lastStep ? `Undo ${lastStep.label} (Ctrl+Z)` : 'Nothing to undo'}
+            aria-label="Undo"
+            disabled={!lastStep || history.busy}
+            onclick={() => travel(undo)}>
+            <Icon icon={undoIcon} class="size-4" />
+        </button>
+        <button
+            type="button"
+            class={[button, 'mr-2 px-1.5']}
+            title={nextStep ? `Redo ${nextStep.label} (Ctrl+Shift+Z)` : 'Nothing to redo'}
+            aria-label="Redo"
+            disabled={!nextStep || history.busy}
+            onclick={() => travel(redo)}>
+            <Icon icon={redoIcon} class="size-4" />
+        </button>
         <span
             class={[
                 'mr-2 hidden text-xs whitespace-nowrap lg:inline',

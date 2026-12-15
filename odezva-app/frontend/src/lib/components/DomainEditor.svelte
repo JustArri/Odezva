@@ -1,7 +1,7 @@
 <script lang="ts">
-    import * as api from '$lib/generated/api';
+    import * as edits from '$lib/edits';
     import { errorMessage } from '$lib/api/fetch';
-    import type { Boundary, DomainPatch, FacesBoundary } from '$lib/generated/models';
+    import type { Boundary, DomainPatch, FacesBoundary } from '$lib/generated/editor/models';
     import type { ProjectStore } from '$lib/state/project.svelte';
     import { domainExtent } from '$lib/geometry';
     import { lengthUnits, formatNumber } from '$lib/units';
@@ -20,7 +20,7 @@
     async function patch(fields: DomainPatch) {
         error = null;
         try {
-            await api.updateDomain(store.id, fields);
+            await edits.updateDomain(store, fields);
         } catch (failure) {
             error = errorMessage(failure);
         }
@@ -128,7 +128,7 @@
                         {unit}
                         info={domain.padding[face.key]}
                         commit={(expression) =>
-                            api.updateDomain(store.id, {
+                            edits.updateDomain(store, {
                                 padding: {
                                     z_min: domain.padding.z_min.expression,
                                     z_max: domain.padding.z_max.expression,

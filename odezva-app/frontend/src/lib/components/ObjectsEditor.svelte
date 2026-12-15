@@ -1,7 +1,7 @@
 <script lang="ts">
-    import * as api from '$lib/generated/api';
+    import * as edits from '$lib/edits';
     import { errorMessage } from '$lib/api/fetch';
-    import type { ObjectInfo, ObjectPatch } from '$lib/generated/models';
+    import type { ObjectInfo, ObjectPatch } from '$lib/generated/editor/models';
     import { appendObject, confirmDeleteObject } from '$lib/objects';
     import type { ProjectStore } from '$lib/state/project.svelte';
     import { select, selectedId } from '$lib/selection';
@@ -23,13 +23,13 @@
     async function add() {
         error = null;
         try {
-            await select(store.id, 'objects', await appendObject(store.id, details));
+            await select(store.id, 'objects', await appendObject(store, details));
         } catch (failure) {
             error = errorMessage(failure);
         }
     }
 
-    const patch = (id: number, fields: ObjectPatch) => api.updateObject(store.id, id, fields);
+    const patch = (id: number, fields: ObjectPatch) => edits.objects.update(store, id, fields);
 
     async function setMaterial(target: ObjectInfo, material: number) {
         error = null;
@@ -43,8 +43,7 @@
     async function remove(target: ObjectInfo) {
         error = null;
         try {
-            if (await confirmDeleteObject(store.id, target))
-                await select(store.id, 'objects', null);
+            if (await confirmDeleteObject(store, target)) await select(store.id, 'objects', null);
         } catch (failure) {
             error = errorMessage(failure);
         }

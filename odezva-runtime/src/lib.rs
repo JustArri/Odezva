@@ -1,0 +1,10 @@
+//! The job service: queues jobs, runs them with the solvers and keeps their
+//! results. See `docs/project-model.md`, "Services".
+
+pub mod api;
+pub mod events;
+pub mod jobs;
+pub mod pool;
+pub mod solvers;
+
+use odezva_core::{APP_ID, data, expressions, waveform};

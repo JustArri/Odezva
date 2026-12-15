@@ -1,7 +1,7 @@
-import * as api from '$lib/generated/api';
+import * as api from '$lib/generated/editor/api';
 import { ok } from '$lib/api/fetch';
-import type { ProjectId, ProjectSummary } from '$lib/generated/models';
-import { onNotification, onResync } from './connection.svelte';
+import type { ProjectId, ProjectSummary } from '$lib/generated/editor/models';
+import { editor } from './connection.svelte';
 
 /** The projects open on the server, in the order they were opened. */
 const open = $state<ProjectSummary[]>([]);
@@ -26,9 +26,9 @@ async function refresh() {
     status.loaded = true;
 }
 
-onResync(refresh);
+editor.onResync(refresh);
 
-onNotification((notification) => {
+editor.onNotification((notification) => {
     if (notification.type !== 'ProjectChange') return;
     const change = notification.data;
     const index = open.findIndex((project) => project.id === change.project_id);

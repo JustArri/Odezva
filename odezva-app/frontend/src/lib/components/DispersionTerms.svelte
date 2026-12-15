@@ -5,7 +5,7 @@
         DispersionTermExprInfo,
         DispersionTermString,
         Units
-    } from '$lib/generated/models';
+    } from '$lib/generated/editor/models';
     import { frequencyUnits, timeUnits } from '$lib/units';
     import { newTerm, termFields, termNames, termSource, type TermType } from '$lib/materials';
     import { errorMessage } from '$lib/api/fetch';

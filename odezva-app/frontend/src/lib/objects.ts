@@ -1,6 +1,6 @@
-import * as api from '$lib/generated/api';
-import { ok } from '$lib/api/fetch';
-import type { ObjectInfo, ProjectDetails } from '$lib/generated/models';
+import type { ObjectInfo, ProjectDetails } from '$lib/generated/editor/models';
+import { objects, type Target } from '$lib/edits';
+import { grouped } from '$lib/state/history.svelte';
 import { objectSpans } from '$lib/geometry';
 import { freshName } from '$lib/materials';
 import { ask } from '$lib/state/dialog.svelte';
@@ -15,7 +15,7 @@ export function defaultMaterial(details: ProjectDetails): number {
     return pick.id;
 }
 
-export async function appendObject(projectId: string, details: ProjectDetails): Promise<number> {
+export async function appendObject(target: Target, details: ProjectDetails): Promise<number> {
     const spans = objectSpans(details);
     const last = spans.reduce<(typeof spans)[number] | null>(
         (best, span) => (!best || span.end > best.end ? span : best),
@@ -23,41 +23,35 @@ export async function appendObject(projectId: string, details: ProjectDetails): 
     );
     const start = last ? last.end : 0;
     const width = last ? last.end - last.start : 10;
-    const created = ok(
-        await api.createObject(projectId, {
-            name: freshName('object', details.objects),
-            material: defaultMaterial(details),
-            shape: {
-                type: 'interval',
-                start: formatNumber(start),
-                end: formatNumber(start + width)
-            }
-        })
-    );
-    return created.data.id;
+    return objects.create(target, {
+        name: freshName('object', details.objects),
+        material: defaultMaterial(details),
+        shape: {
+            type: 'interval',
+            start: formatNumber(start),
+            end: formatNumber(start + width)
+        }
+    });
 }
 
 // The new part keeps the original end expression, so a parametric end stays parametric.
-export async function splitObject(
-    projectId: string,
+export function splitObject(
+    project: Target,
     details: ProjectDetails,
     target: ObjectInfo,
     at: string
 ): Promise<number> {
+    const start = target.shape.start.expression;
     const end = target.shape.end.expression;
-    ok(
-        await api.updateObject(projectId, target.id, {
-            shape: { type: 'interval', start: target.shape.start.expression, end: at }
-        })
-    );
-    const created = ok(
-        await api.createObject(projectId, {
-            name: nextName(target.name, details.objects),
+    const name = nextName(target.name, details.objects);
+    return grouped(project.id, `split ‘${target.name}’`, async () => {
+        await objects.update(project, target.id, { shape: { type: 'interval', start, end: at } });
+        return objects.create(project, {
+            name,
             material: target.material,
             shape: { type: 'interval', start: at, end }
-        })
-    );
-    return created.data.id;
+        });
+    });
 }
 
 function nextName(name: string, taken: { name: string }[]): string {
@@ -68,11 +62,11 @@ function nextName(name: string, taken: { name: string }[]): string {
     }
 }
 
-export async function confirmDeleteObject(projectId: string, target: ObjectInfo): Promise<boolean> {
-    const answer = await ask(`Delete object ‘${target.name}’?`, 'This cannot be undone.', [
+export async function confirmDeleteObject(project: Target, target: ObjectInfo): Promise<boolean> {
+    const answer = await ask(`Delete object ‘${target.name}’?`, 'Undo brings it back.', [
         { label: 'Delete', value: 'delete', tone: 'danger' }
     ]);
     if (answer !== 'delete') return false;
-    ok(await api.deleteObject(projectId, target.id));
+    await objects.remove(project, target.id);
     return true;
 }

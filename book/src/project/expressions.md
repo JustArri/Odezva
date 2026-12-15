@@ -1,0 +1,85 @@
+# Units and expressions
+
+## Units
+
+| Quantity | Units |
+|---|---|
+| Length | m, cm, mm, µm (`um`), nm |
+| Frequency | Hz, kHz, MHz, GHz, THz |
+| Time | s, ms, µs (`us`), ns, ps, fs |
+
+New projects use **mm, GHz and ns**. Every number you write is in these
+units: `w = 2` means 2 mm when the length unit is mm. Solvers and results
+use SI units only; the model converts.
+
+Changing a unit does not rescale stored numbers, it changes what they mean:
+a 2 mm object becomes 2 cm when you switch to cm.
+
+Some quantities have fixed units: relative permittivity and permeability
+have none, electric conductivity is in S/m, magnetic conductivity in Ω/m,
+impedances in Ω and plane-wave amplitudes in V/m.
+
+## Expressions
+
+Every numeric field is an expression, so any value can depend on
+[parameters](parameters.md). The API takes the source as a string and
+returns `{ "expression": "2*w", "value": … }`.
+
+| Syntax | Meaning |
+|---|---|
+| `1.5`, `2e-3` | numbers |
+| `+ - * /` | arithmetic |
+| `^` | power |
+| `( )` | grouping |
+| `w`, `slab_width` | a parameter |
+| `$t`, `$x`, `$y`, `$z` | application variables (see below) |
+| `sin(x)` | a function call |
+
+**Functions:** `abs`, `sqrt`, `cbrt`, `exp`, `exp2`, `ln`, `log2`, `log10`,
+`sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `sinh`, `cosh`, `tanh`,
+`asinh`, `acosh`, `atanh`, `floor`, `ceil`, `round`, `trunc`, `fract`,
+`signum`, and with two arguments `atan2`, `hypot`, `min`, `max`, `pow` and
+`log(x, base)`.
+
+**Constants** (SI values): `PI`, `TAU`, `E`, `C_0` (speed of light, m/s),
+`EPSILON_0` (F/m), `MU_0` (H/m) and `Z_0` (vacuum impedance, Ω).
+
+Constants are in SI units while your expressions are in project units, so
+mind the conversion: a wavelength in mm at 5 GHz is `C_0 / 5e9 * 1000`.
+
+## Values
+
+An evaluated field reports one of:
+
+- a **value**: a constant number,
+- **varying**: it depends on application variables (and which ones), so it
+  only has a value at a given place or time,
+- an **error**: a syntax error, an unknown parameter, a cycle between
+  parameters, a numerical error (such as a division by zero), or a variable
+  this field may not use.
+
+## Application variables
+
+`$x`, `$y`, `$z` (position, in the length unit) and `$t` (time, in the time
+unit) make a value vary. Fields are **constant by default**; only these may
+vary:
+
+| Field | Allowed variables |
+|---|---|
+| Material properties ε_r, μ_r, σ, σ_m | `$t`, `$x`, `$y`, `$z` |
+| Expression signal waveform | `$t` |
+| Everything else | none |
+
+So geometry, padding, frequencies, dispersion parameters, positions and
+setup settings are constant. A field can break the rule directly (`end = 2 +
+$t`, rejected when you enter it) or through a parameter (`end = w`, and
+later `w` becomes `1 + $x`). The second case is accepted as an edit, since
+the parameter is fine on its own, but the field then reports the error
+`variable_not_allowed` and the model lists it as an issue.
+
+## Value ranges
+
+Many fields have an allowed range, checked by the model on constant values:
+lengths of padding not negative, frequencies positive, ε_r and μ_r
+positive, conductivities not negative, and so on. A value outside its range
+is an `out_of_range` issue.

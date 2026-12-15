@@ -1,7 +1,7 @@
 <script lang="ts">
     import Icon from '@iconify/svelte';
     import download from '@iconify-icons/lucide/download';
-    import type { ArrayRef, JobId, OutputId } from '$lib/generated/models';
+    import type { ArrayRef, JobId, OutputId } from '$lib/generated/runtime/models';
     import { datasetUrl, downloadArray } from '$lib/results';
     import { errorMessage } from '$lib/api/fetch';
 

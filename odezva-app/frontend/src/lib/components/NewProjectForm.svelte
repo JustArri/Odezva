@@ -1,8 +1,8 @@
 <script lang="ts">
     import { goto } from '$app/navigation';
-    import * as api from '$lib/generated/api';
+    import * as api from '$lib/generated/editor/api';
     import { errorMessage, ok } from '$lib/api/fetch';
-    import type { FrequencyUnit, LengthUnit, TimeUnit } from '$lib/generated/models';
+    import type { FrequencyUnit, LengthUnit, TimeUnit } from '$lib/generated/editor/models';
     import { frequencyUnits, lengthUnits, timeUnits } from '$lib/units';
 
     let name = $state('');

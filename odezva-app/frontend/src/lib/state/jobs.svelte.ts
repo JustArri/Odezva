@@ -1,26 +1,19 @@
-import * as api from '$lib/generated/api';
+import * as editorApi from '$lib/generated/editor/api';
+import * as api from '$lib/generated/runtime/api';
 import { ApiError, errorMessage, ok } from '$lib/api/fetch';
-import type {
-    JobId,
-    JobView,
-    ModelIssue,
-    Phase,
-    Progress,
-    ProjectId,
-    RunRejected,
-    SetupId
-} from '$lib/generated/models';
-import { onNotification, onResync } from './connection.svelte';
+import type { ModelIssue, ProjectId, RunRejected, SetupId } from '$lib/generated/editor/models';
+import type { Job, JobId, JobSpec, Phase, Progress } from '$lib/generated/runtime/models';
+import { runtime } from './connection.svelte';
 import { openProject } from './projects.svelte';
 
-/** Every job the server keeps, newest first. */
-const jobs = $state<JobView[]>([]);
+/** Every job the job service keeps, newest first. */
+const jobs = $state<Job[]>([]);
 
-export function allJobs(): JobView[] {
+export function allJobs(): Job[] {
     return jobs;
 }
 
-export function projectJobs(project: ProjectId): JobView[] {
+export function projectJobs(project: ProjectId): Job[] {
     return jobs.filter((job) => job.project === project);
 }
 
@@ -32,20 +25,20 @@ export const phaseLabels: Record<Phase, string> = {
     post_processing: 'Post-processing'
 };
 
-export function isActive(job: JobView): boolean {
+export function isActive(job: Job): boolean {
     return job.state.type === 'queued' || job.state.type === 'running';
 }
 
-export function activeJobs(): JobView[] {
+export function activeJobs(): Job[] {
     return jobs.filter(isActive);
 }
 
 /**
  * Whether the project changed since the job was submitted; `null` when the
- * project is not open. Follows edits live through the project's fingerprint.
+ * project is not open in the editor. Follows edits live through the project's fingerprint.
  */
-export function isOutdated(job: JobView): boolean | null {
-    const project = openProject(job.project);
+export function isOutdated(job: Job): boolean | null {
+    const project = job.project ? openProject(job.project) : undefined;
     return project ? project.fingerprint !== job.fingerprint : null;
 }
 
@@ -54,14 +47,14 @@ async function refresh() {
     jobs.splice(0, jobs.length, ...data);
 }
 
-onResync(refresh);
+runtime.onResync(refresh);
 
 function setProgress(id: JobId, progress: Progress) {
     const job = jobs.find((job) => job.id === id);
     if (job?.state.type === 'running') job.state.progress = progress;
 }
 
-onNotification((notification) => {
+runtime.onNotification((notification) => {
     switch (notification.type) {
         case 'JobProgress':
             setProgress(notification.data.job_id, notification.data.progress);
@@ -92,10 +85,14 @@ export class RunRefused extends Error {
     }
 }
 
-/** Queues a run of a setup; throws `RunRefused` with the issues when it cannot run. */
-export async function runSetup(project: ProjectId, setup: SetupId): Promise<JobView> {
+/**
+ * Runs a setup: takes the project's spec from the editor and submits it to
+ * the job service. Throws `RunRefused` with the issues when it cannot run.
+ */
+export async function runSetup(project: ProjectId, setup: SetupId): Promise<Job> {
     try {
-        return ok(await api.runSetup(project, setup)).data;
+        const spec = ok(await editorApi.jobSpec(project, setup)).data as JobSpec;
+        return ok(await api.submitJob(spec)).data;
     } catch (error) {
         if (error instanceof ApiError && error.status === 409 && error.body) {
             const body = error.body as RunRejected;
@@ -105,11 +102,25 @@ export async function runSetup(project: ProjectId, setup: SetupId): Promise<JobV
     }
 }
 
+/**
+ * What the setup's solver would reject, without running it; `null` when the
+ * editor refuses the spec (its own issues say why) or no solver takes it.
+ */
+export async function checkSetup(project: ProjectId, setup: SetupId): Promise<ModelIssue[] | null> {
+    try {
+        const spec = ok(await editorApi.jobSpec(project, setup)).data as JobSpec;
+        return ok(await api.checkJob(spec)).data;
+    } catch (error) {
+        if (error instanceof ApiError && [409, 501].includes(error.status)) return null;
+        throw error;
+    }
+}
+
 export async function cancelJob(id: JobId) {
     await api.cancelJob(id);
 }
 
-export async function rerunJob(id: JobId): Promise<JobView> {
+export async function rerunJob(id: JobId): Promise<Job> {
     return ok(await api.rerunJob(id)).data;
 }
 

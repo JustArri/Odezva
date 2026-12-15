@@ -808,26 +808,15 @@ dependencies = [
 name = "odezva-app"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "axum",
- "chrono",
  "clap",
- "futures-util",
  "mime_guess",
- "odezva-core",
  "rust-embed",
  "serde",
- "serde_json",
- "thiserror",
  "tokio",
- "tokio-util",
  "tower-http",
  "tracing",
  "tracing-subscriber",
- "utoipa",
- "utoipa-axum",
- "utoipa-scalar",
- "uuid",
 ]
 
 [[package]]
@@ -847,6 +836,53 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "utoipa",
+ "uuid",
+]
+
+[[package]]
+name = "odezva-editor"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "clap",
+ "futures-util",
+ "odezva-core",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "tower-http",
+ "tracing",
+ "tracing-subscriber",
+ "utoipa",
+ "utoipa-axum",
+ "utoipa-scalar",
+ "uuid",
+]
+
+[[package]]
+name = "odezva-runtime"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "clap",
+ "directories",
+ "futures-util",
+ "odezva-core",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "tower-http",
+ "tracing",
+ "tracing-subscriber",
+ "utoipa",
+ "utoipa-axum",
+ "utoipa-scalar",
  "uuid",
 ]
 

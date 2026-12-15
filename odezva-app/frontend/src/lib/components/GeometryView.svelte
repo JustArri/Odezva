@@ -1,6 +1,6 @@
 <script lang="ts">
     import { page } from '$app/state';
-    import type { Boundary } from '$lib/generated/models';
+    import type { Boundary } from '$lib/generated/editor/models';
     import type { ProjectStore } from '$lib/state/project.svelte';
     import Icon from '@iconify/svelte';
     import plus from '@iconify-icons/lucide/plus';
@@ -8,11 +8,13 @@
     import ruler from '@iconify-icons/lucide/ruler-dimension-line';
     import { ui } from '$lib/state/ui.svelte';
     import { errorMessage } from '$lib/api/fetch';
-    import * as api from '$lib/generated/api';
+    import * as edits from '$lib/edits';
+    import { grouped } from '$lib/state/history.svelte';
     import {
         dragLimits,
         endpoints,
         formatAt,
+        isLiteral,
         niceStep,
         shiftedShapes,
         objectSpans,
@@ -50,17 +52,44 @@
     // An object pushes the neighbour it moves into and leaves the other behind,
     // so which ends move depends on the direction.
     type Drag = {
-        forward: Plan;
-        backward: Plan;
+        /** Without Ctrl: ends move alone, over other objects. */
+        free: { forward: Plan; backward: Plan };
+
+        /**
+         * With Ctrl: ends stop at others, from where they were when Ctrl
+         * went down (`base`). Touching ends move together only from the start.
+         */
+        aligned: { base: number; forward: Plan; backward: Plan } | null;
+        loose: Moves;
+        glued: Moves;
+
         moving: Endpoint[];
         x0: number;
         z0: number;
         frozenView: { start: number; end: number; span: number };
         offset: number;
+
+        /** Snapped to another end, so written exactly. */
+        exact: boolean;
+
         active: boolean;
         blocked: string | null;
     };
     let drag = $state<Drag | null>(null);
+
+    // A probe moves alone, to a snapped position inside the domain.
+    type ProbeDrag = {
+        id: number;
+        from: number;
+        x0: number;
+        z0: number;
+        frozenView: { start: number; end: number; span: number };
+        z: number;
+        exact: boolean;
+        active: boolean;
+        locked: string | null;
+    };
+    let probeDrag = $state<ProbeDrag | null>(null);
     let svg = $state<SVGSVGElement>();
     let error = $state<string | null>(null);
 
@@ -126,9 +155,16 @@
             rangeOpen = false;
         }
     }
-    const view = $derived(drag?.active ? drag.frozenView : liveView);
+    const view = $derived(
+        drag?.active ? drag.frozenView : probeDrag?.active ? probeDrag.frozenView : liveView
+    );
     const plotWidth = $derived(Math.max(1, width - margin.left - margin.right));
     const step = $derived(view ? niceStep(view.span / plotWidth) : 1);
+
+    // Positions are written to a pixel, so unsnapped drags and snaps to
+    // other ends keep their value; grid values still read as round numbers.
+    const precision = $derived(view ? niceStep(view.span / plotWidth, 1) : 1);
+    const EXACT = 1e-9;
 
     function zAt(clientX: number): number {
         const box = svg!.getBoundingClientRect();
@@ -150,8 +186,14 @@
         return `The ${fixed.side} of ‘${name}’ is ${fixed.expression}; change it in the Objects editor`;
     }
 
+    /**
+     * Drags are free by default. With Ctrl they snap, touching ends move
+     * together and objects stop at each other.
+     */
+    const aligned = (event: MouseEvent) => event.ctrlKey || event.metaKey;
+
     const objectHint =
-        'Drag to move (Ctrl: with both neighbours, Shift: no snapping), ' +
+        'Drag to move, over others too (Ctrl: snap and push neighbours), ' +
         'double-click to split, Delete to remove';
 
     function zoom(event: WheelEvent) {
@@ -182,32 +224,129 @@
 
     const key = (end: Endpoint) => `${end.id}/${end.side}`;
 
-    function plan(moving: Endpoint[]): Plan {
+    /**
+     * With `collide`, moving ends stop at the other objects' ends, as seen
+     * with the moving ends shifted by `base`.
+     */
+    function plan(moving: Endpoint[], collide: boolean, base = 0): Plan {
         const keys = new Set(moving.map(key));
+        const ids = new Set(moving.map((end) => end.id));
+        const obstacles = collide ? ends : ends.filter((end) => ids.has(end.id));
+        const shifted = moving.map((end) => ({ ...end, z: end.z + base }));
+        const limits = dragLimits(obstacles, shifted, step, (view?.span ?? 1) * 1e-9);
         return {
             moving,
-            limits: dragLimits(ends, moving, step, (view?.span ?? 1) * 1e-9),
+            limits: { min: limits.min + base, max: limits.max + base },
             targets: ends.filter((end) => !keys.has(key(end))).map((end) => end.z),
             locked: lockReason(moving)
         };
     }
 
-    function begin(event: PointerEvent, forward: Endpoint[], backward = forward) {
+    type Moves = { forward: Endpoint[]; backward: Endpoint[] };
+
+    function begin(event: PointerEvent, loose: Moves, glued: Moves) {
         if (event.button !== 0 || !view) return;
+        const forward = loose.forward;
         drag = {
-            forward: plan(forward),
-            backward: plan(backward),
+            free: { forward: plan(loose.forward, false), backward: plan(loose.backward, false) },
+            aligned: null,
+            loose,
+            glued,
             moving: forward,
             x0: event.clientX,
             z0: zAt(event.clientX),
             frozenView: view,
             offset: 0,
+            exact: false,
             active: false,
             blocked: null
         };
     }
 
+    function pressProbe(event: PointerEvent, id: number) {
+        const probe = probes.find((entry) => entry.id === id);
+        if (event.button !== 0 || !view || !probe) return;
+        event.stopPropagation();
+        probeDrag = {
+            id,
+            from: probe.z,
+            x0: event.clientX,
+            z0: zAt(event.clientX),
+            frozenView: view,
+            z: probe.z,
+            exact: false,
+            active: false,
+            locked: isLiteral(probe.expression)
+                ? null
+                : `The position of ‘${probe.name}’ is ${probe.expression}; change it in the Outputs editor`
+        };
+    }
+
+    function moveProbe(event: PointerEvent, active: ProbeDrag) {
+        if (!active.active) {
+            if (Math.abs(event.clientX - active.x0) < DRAG_PX) return;
+            active.active = true;
+            svg!.setPointerCapture(event.pointerId);
+        }
+        if (active.locked) return;
+        const raw = active.from + zAt(event.clientX) - active.z0;
+        let z = raw;
+        if (aligned(event)) {
+            const pxPerUnit = plotWidth / active.frozenView.span;
+            let best = SNAP_PX / pxPerUnit;
+            let snapped = false;
+            for (const target of ends.map((end) => end.z)) {
+                if (Math.abs(raw - target) < best) {
+                    best = Math.abs(raw - target);
+                    z = target;
+                    snapped = true;
+                }
+            }
+            if (!snapped) z = Math.round(raw / step) * step;
+            active.exact = snapped;
+        } else {
+            active.exact = false;
+        }
+        active.z = extent ? Math.min(extent.end, Math.max(extent.start, z)) : z;
+    }
+
+    async function endProbe(event: PointerEvent, finished: ProbeDrag) {
+        if (svg?.hasPointerCapture(event.pointerId)) svg.releasePointerCapture(event.pointerId);
+        if (!finished.active) return;
+        swallowClick = true;
+        setTimeout(() => (swallowClick = false));
+        if (finished.locked) {
+            error = finished.locked;
+            return;
+        }
+        const output = details.outputs.find((entry) => entry.id === finished.id);
+        if (finished.z === finished.from || output?.kind.type !== 'field_probe') return;
+        error = null;
+        const { field, component } = output.kind;
+        await act(async () => {
+            await edits.outputs.update(store, finished.id, {
+                kind: {
+                    type: 'field_probe',
+                    field,
+                    component,
+                    position: formatAt(finished.z, finished.exact ? EXACT : precision)
+                }
+            });
+        });
+    }
+
+    /** Plans for Ctrl, from the ends shifted by `base`; glued only where they started. */
+    function alignedPlans(current: Drag, base: number) {
+        const moves = base === 0 ? current.glued : current.loose;
+        return {
+            base,
+            forward: plan(moves.forward, true, base),
+            backward: plan(moves.backward, true, base)
+        };
+    }
+
     function move(event: PointerEvent) {
+        if (probeDrag) return moveProbe(event, probeDrag);
         if (!drag) return;
         if (!drag.active) {
             if (Math.abs(event.clientX - drag.x0) < DRAG_PX) return;
@@ -216,7 +355,16 @@
             svg!.setPointerCapture(event.pointerId);
         }
         const raw = zAt(event.clientX) - drag.z0;
-        const chosen = raw >= 0 ? drag.forward : drag.backward;
+        let plans: { forward: Plan; backward: Plan } = drag.free;
+        let base = 0;
+        if (aligned(event)) {
+            drag.aligned ??= alignedPlans(drag, drag.offset);
+            plans = drag.aligned;
+            base = drag.aligned.base;
+        } else {
+            drag.aligned = null;
+        }
+        const chosen = raw >= base ? plans.forward : plans.backward;
         drag.moving = chosen.moving;
         drag.blocked = chosen.locked;
         if (chosen.locked) {
@@ -225,7 +373,7 @@
         }
         const pxPerUnit = plotWidth / drag.frozenView.span;
         let offset = raw;
-        let best = event.shiftKey ? 0 : SNAP_PX / pxPerUnit;
+        let best = aligned(event) ? SNAP_PX / pxPerUnit : 0;
         let snapped = false;
         for (const end of chosen.moving) {
             for (const target of chosen.targets) {
@@ -237,14 +385,21 @@
                 }
             }
         }
-        if (!snapped && !event.shiftKey) {
+        if (!snapped && aligned(event)) {
             const first = chosen.moving[0].z;
             offset = Math.round((first + raw) / step) * step - first;
         }
-        drag.offset = Math.min(chosen.limits.max, Math.max(chosen.limits.min, offset));
+        const limited = Math.min(chosen.limits.max, Math.max(chosen.limits.min, offset));
+        drag.exact = snapped && limited === offset;
+        drag.offset = limited;
     }
 
     async function end(event: PointerEvent) {
+        if (probeDrag) {
+            const finished = probeDrag;
+            probeDrag = null;
+            return endProbe(event, finished);
+        }
         const finished = drag;
         drag = null;
         if (!finished) return;
@@ -257,11 +412,24 @@
         error = null;
         // Each object gets both its bounds in one edit, so it never turns
         // inside out halfway.
-        const shapes = shiftedShapes(details, finished.moving, finished.offset, step);
+        const shapes = shiftedShapes(
+            details,
+            finished.moving,
+            finished.offset,
+            finished.exact ? EXACT : precision
+        );
+        const names = [...shapes.keys()].map(
+            (id) => details.objects.find((entry) => entry.id === id)?.name
+        );
+        const label = names.length === 1 ? `move ‘${names[0]}’` : 'move objects';
         try {
-            for (const [id, shape] of shapes) {
-                await api.updateObject(store.id, id, { shape: { type: 'interval', ...shape } });
-            }
+            await grouped(store.id, label, async () => {
+                for (const [id, shape] of shapes) {
+                    await edits.objects.update(store, id, {
+                        shape: { type: 'interval', ...shape }
+                    });
+                }
+            });
         } catch (failure) {
             error = errorMessage(failure);
         }
@@ -269,11 +437,12 @@
 
     function cancel() {
         drag = null;
+        probeDrag = null;
     }
 
     function onKey(event: KeyboardEvent) {
         if (event.key === 'Escape' && rangeOpen) rangeOpen = false;
-        if (event.key === 'Escape' && drag) {
+        if (event.key === 'Escape' && (drag || probeDrag)) {
             cancel();
             swallowClick = true;
             setTimeout(() => (swallowClick = false));
@@ -286,8 +455,25 @@
         const finish = own.find((end) => end.side === 'end')!;
         const before = endsAt(start.z).filter((end) => end.id !== id && end.side === 'end');
         const after = endsAt(finish.z).filter((end) => end.id !== id && end.side === 'start');
-        if (event.ctrlKey || event.metaKey) begin(event, [...before, ...own, ...after]);
-        else begin(event, [...own, ...after], [...before, ...own]);
+        begin(
+            event,
+            { forward: own, backward: own },
+            { forward: [...own, ...after], backward: [...before, ...own] }
+        );
+    }
+
+    /** Dragging an edge apart moves the ends on the side it goes away from. */
+    function pressEdge(event: PointerEvent, moving: Endpoint[]) {
+        const starts = moving.filter((end) => end.side === 'start');
+        const finishes = moving.filter((end) => end.side === 'end');
+        begin(
+            event,
+            {
+                forward: starts.length ? starts : moving,
+                backward: finishes.length ? finishes : moving
+            },
+            { forward: moving, backward: moving }
+        );
     }
 
     const selectedObject = $derived(
@@ -305,13 +491,13 @@
 
     const addObject = () =>
         act(async () => {
-            await select(store.id, 'objects', await appendObject(store.id, details));
+            await select(store.id, 'objects', await appendObject(store, details));
         });
 
     const removeObject = (id: number) =>
         act(async () => {
             const target = details.objects.find((entry) => entry.id === id);
-            if (target && (await confirmDeleteObject(store.id, target))) {
+            if (target && (await confirmDeleteObject(store, target))) {
                 await select(store.id, 'objects', null);
             }
         });
@@ -321,10 +507,10 @@
         const target = details.objects.find((entry) => entry.id === id);
         if (!span || !target || !view) return;
         const raw = zAt(event.clientX);
-        const z = event.shiftKey ? raw : Math.round(raw / step) * step;
+        const z = aligned(event) ? Math.round(raw / step) * step : raw;
         if (!(z > span.start && z < span.end)) return;
         void act(async () => {
-            const created = await splitObject(store.id, details, target, formatAt(z, step));
+            const created = await splitObject(store, details, target, formatAt(z, precision));
             await select(store.id, 'objects', created);
         });
     }
@@ -349,13 +535,17 @@
         view ? ticks(view.start, view.end, Math.max(2, Math.floor(width / 110))) : []
     );
 
-    const objects = $derived(
-        spans.map((span) => {
-            const object = details.objects.find((entry) => entry.id === span.id)!;
-            const material = details.materials.find((entry) => entry.id === object.material);
-            return { ...span, name: object.name, material };
-        })
-    );
+    // Moving objects are drawn last, over the ones they slide across.
+    const objects = $derived.by(() => {
+        const moving = new Set(drag?.active ? drag.moving.map((end) => end.id) : []);
+        return spans
+            .map((span) => {
+                const object = details.objects.find((entry) => entry.id === span.id)!;
+                const material = details.materials.find((entry) => entry.id === object.material);
+                return { ...span, name: object.name, material };
+            })
+            .sort((a, b) => Number(moving.has(a.id)) - Number(moving.has(b.id)));
+    });
 
     const marks: Record<Boundary, { label: string; style: string }> = {
         open: { label: 'open', style: 'stroke-muted [stroke-dasharray:3_3]' },
@@ -392,8 +582,15 @@
                 return [];
             }
             const field = output.kind.field.toUpperCase() + output.kind.component;
+            const moving = probeDrag?.active && probeDrag.id === output.id;
             return [
-                { id: output.id, name: output.name, z: output.kind.position.value.value, field }
+                {
+                    id: output.id,
+                    name: output.name,
+                    z: moving ? probeDrag!.z : output.kind.position.value.value,
+                    expression: output.kind.position.expression,
+                    field
+                }
             ];
         })
     );
@@ -535,10 +732,10 @@
                                   ? 'cursor-not-allowed'
                                   : 'cursor-ew-resize'
                         ]}
-                        onpointerdown={(event) => begin(event, edge.moving)}>
+                        onpointerdown={(event) => pressEdge(event, edge.moving)}>
                         <title>
                             {edge.locked ??
-                                `${formatNumber(edge.z)} ${unit} · drag to move (Shift: no snapping)`}
+                                `${formatNumber(edge.z)} ${unit} · drag to move one side (Ctrl: snap, all ends here)`}
                         </title>
                     </rect>
                 {/each}
@@ -557,7 +754,7 @@
                             y={band.top - 4}
                             text-anchor="middle"
                             class="fill-accent pointer-events-none text-[10px] font-medium tabular-nums">
-                            {formatAt(z, step)}
+                            {formatAt(z, precision)}
                             {unit}
                         </text>
                     {/each}
@@ -569,13 +766,33 @@
                         role="button"
                         tabindex="-1"
                         aria-label="Probe {probe.name}"
-                        class="cursor-pointer"
-                        onclick={() => select(store.id, 'outputs', probe.id)}
+                        class={probeDrag?.active
+                            ? ''
+                            : isLiteral(probe.expression)
+                              ? 'cursor-ew-resize'
+                              : 'cursor-not-allowed'}
+                        onpointerdown={(event) => pressProbe(event, probe.id)}
+                        onclick={() => {
+                            if (!swallowClick) select(store.id, 'outputs', probe.id);
+                        }}
                         onkeydown={() => {}}>
                         <title>
                             {probe.name} · {probe.field} at z = {formatNumber(probe.z)}
                             {unit}
+                            &#10;{isLiteral(probe.expression)
+                                ? 'Drag to move (Ctrl: snap)'
+                                : `Position is ${probe.expression}; change it in the Outputs editor`}
                         </title>
+                        {#if probeDrag?.active && probeDrag.id === probe.id && !probeDrag.locked}
+                            <text
+                                x={px}
+                                y={band.top - 6}
+                                text-anchor="middle"
+                                class="fill-accent pointer-events-none text-[10px] font-medium tabular-nums">
+                                {formatAt(probe.z, precision)}
+                                {unit}
+                            </text>
+                        {/if}
                         <line
                             x1={px}
                             x2={px}

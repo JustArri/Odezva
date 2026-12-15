@@ -1,7 +1,8 @@
 <script lang="ts">
-    import * as api from '$lib/generated/api';
+    import * as edits from '$lib/edits';
+    import * as api from '$lib/generated/editor/api';
     import { errorMessage, ok } from '$lib/api/fetch';
-    import type { SignalInfo, SignalKindString, SignalPreview } from '$lib/generated/models';
+    import type { SignalInfo, SignalKindString, SignalPreview } from '$lib/generated/editor/models';
     import { ask } from '$lib/state/dialog.svelte';
     import type { ProjectStore } from '$lib/state/project.svelte';
     import { select, selectedId } from '$lib/selection';
@@ -75,27 +76,25 @@
 
     const add = () =>
         run(async () => {
-            const created = ok(
-                await api.createSignal(store.id, {
-                    name: freshName('signal', signals),
-                    kind: defaults('modulated_gaussian')
-                })
-            );
-            await select(store.id, 'signals', created.data.id);
+            const created = await edits.signals.create(store, {
+                name: freshName('signal', signals),
+                kind: defaults('modulated_gaussian')
+            });
+            await select(store.id, 'signals', created);
         });
 
     const patchKind = (target: SignalInfo, key: string, expression: string) =>
-        api.updateSignal(store.id, target.id, {
+        edits.signals.update(store, target.id, {
             kind: withValue(toSource(target.kind), [key], expression) as SignalKindString
         });
 
     async function remove(target: SignalInfo) {
-        const answer = await ask(`Delete signal ‘${target.name}’?`, 'This cannot be undone.', [
+        const answer = await ask(`Delete signal ‘${target.name}’?`, 'Undo brings it back.', [
             { label: 'Delete', value: 'delete', tone: 'danger' }
         ]);
         if (answer !== 'delete') return;
         await run(async () => {
-            await api.deleteSignal(store.id, target.id);
+            await edits.signals.remove(store, target.id);
             await select(store.id, 'signals', null);
         });
     }
@@ -170,7 +169,7 @@
                             label="Signal name"
                             value={target.name}
                             commit={(name) =>
-                                api.updateSignal(store.id, target.id, { name: name.trim() })} />
+                                edits.signals.update(store, target.id, { name: name.trim() })} />
                     </div>
                     <label class="flex flex-col gap-1">
                         <span class="label">Type</span>
@@ -180,7 +179,7 @@
                             value={kind.type}
                             onchange={(event) =>
                                 run(() =>
-                                    api.updateSignal(store.id, target.id, {
+                                    edits.signals.update(store, target.id, {
                                         kind: defaults(event.currentTarget.value as SignalType)
                                     })
                                 )}>

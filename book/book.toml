@@ -1,0 +1,14 @@
+[book]
+title = "Odezva"
+description = "Electromagnetic field simulation: projects, solvers, jobs and results."
+language = "en"
+src = "src"
+
+[build]
+build-dir = "build"
+create-missing = false
+
+[output.html]
+mathjax-support = true
+default-theme = "light"
+preferred-dark-theme = "navy"

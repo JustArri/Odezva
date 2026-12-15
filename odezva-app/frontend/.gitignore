@@ -8,7 +8,7 @@ node_modules
 .wrangler
 /.svelte-kit
 /build
-/openapi.json
+/openapi*.json
 
 # OS
 .DS_Store

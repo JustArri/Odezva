@@ -1,7 +1,7 @@
-import * as api from '$lib/generated/api';
+import * as api from '$lib/generated/editor/api';
 import { ok } from '$lib/api/fetch';
-import type { SavedProject } from '$lib/generated/models';
-import { onNotification, onResync } from './connection.svelte';
+import type { SavedProject } from '$lib/generated/editor/models';
+import { editor } from './connection.svelte';
 
 /** Projects saved on the server, by name. */
 const saved = $state<SavedProject[]>([]);
@@ -26,9 +26,9 @@ export async function refreshSaved() {
     status.loaded = true;
 }
 
-onResync(refreshSaved);
+editor.onResync(refreshSaved);
 
-onNotification((notification) => {
+editor.onNotification((notification) => {
     // A first save adds a file.
     if (notification.type === 'ProjectChange' && notification.data.type === 'Saved') {
         void refreshSaved();

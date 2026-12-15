@@ -1,0 +1,149 @@
+# 1D FDTD
+
+`fdtd_1d`, the time-domain solver. It solves Maxwell's equations by finite
+differences in time and space (FDTD) on a non-uniform Yee grid along z.
+
+It supports everything the project format has in 1D: all four boundaries,
+plane waves and ports, all signals and outputs, time- and space-varying
+materials and Debye, Lorentz and Drude dispersion, electric and magnetic.
+
+## Settings
+
+| Key | Group | Takes | Default |
+|---|---|---|---|
+| `cells_per_wavelength` | Mesh | a number above 0 | 20 |
+| `min_cell_size` | Mesh | a length above 0 | 10 µm |
+| `stop` | Stop | `energy_decay` or `duration` | `energy_decay` |
+| `level_db` | Stop | a number below 0, in dB, when `stop` is `energy_decay` | −40 |
+| `duration` | Stop | a time above 0, when `stop` is `duration` | 10 ns |
+| `frequency_points` | Results | a whole number from 1 to 1 000 000: frequencies of spectra and S-parameters over the project range | 1001 |
+
+## Fields
+
+An x-polarized run has Eₓ and Hᵧ, a y-polarized one Eᵧ and Hₓ. E sits on the
+grid's **nodes** at whole time steps, H on the **cells** between them half a
+step later (the Yee scheme).
+
+## Mesh
+
+1. **Breakpoints** at the extent's ends and at every object edge, so
+   material interfaces fall on nodes. Breakpoints closer than
+   `min_cell_size` merge.
+2. Each segment between breakpoints gets **uniform cells** no longer than
+   the shortest wavelength in its material divided by `cells_per_wavelength`.
+   The shortest wavelength is at the highest frequency (the project's, or a
+   used signal's band end if higher) and the material's largest refractive
+   index (with dispersion, over the band).
+3. A node on an interface uses the average ε and σ of the cells beside it.
+
+## Time step
+
+0.95 of the stability limit, found from the largest Gershgorin row sum of
+the update operator plus the squared natural frequencies of the dispersion
+terms. On a uniform grid in vacuum this is the familiar Courant limit h/c;
+on a non-uniform grid each region runs near its own limit.
+
+## Boundaries
+
+| Boundary | Implementation |
+|---|---|
+| `open` | 20 cells of graded (cubic) matched PML, backed by an electric wall. Reflects less than 10⁻⁴. |
+| `electric` | E = 0 at the face |
+| `magnetic` | H = 0 at the face |
+| `periodic` | The grid wraps around |
+
+An open face needs a **constant, non-dispersive material** at the face,
+because the PML and the source plane assume one. Otherwise the job fails and
+asks for padding of another material.
+
+## Materials
+
+- **Constant, non-dispersive** points use the classic update with fixed
+  coefficients.
+- **Varying or dispersive** points use the general update, which advances D
+  (B) and recovers E (H) from it. So when ε (μ) changes in time, the flux
+  stays continuous, as physics requires: a pulse in a medium whose ε_r jumps
+  from 1 to 4 splits into a forward wave of 0.375 and a backward one of
+  −0.125.
+- Conductivity is centred in time. Debye terms use the trapezoid rule,
+  Lorentz and Drude terms a central difference.
+- Varying properties are evaluated at each node (ε, σ) and cell centre
+  (μ, σ_m), every step if they depend on `$t`.
+- **PEC** holds E = 0 on its nodes.
+
+### Sampling before the run
+
+Before running, each material is sampled over the space it fills (33 points
+per region) and, if it varies in time, over the run (201 times). Values
+outside the allowed ranges (ε_r, μ_r positive; σ, σ_m not negative) fail the
+job with the material, place and time. The smallest ε and μ set the time
+step and the largest index the cell size. If during the run ε or μ falls
+below 0.95² of its sampled minimum, the job fails rather than go unstable.
+
+## Sources
+
+Each selected excitation is a separate run. Plane waves and ports enter
+through a **total-field/scattered-field** plane just inside their face,
+with the PML behind it. A port launches an x-polarized wave of 1 √(W/m²) at
+the signal's peak: E = √η · s(t).
+
+## Outputs
+
+- **Probes** record their field every step (H probes start half a step
+  later) and keep a running Fourier transform over the setup's frequency
+  points, divided by the signal's.
+- **Frequency monitors** run a Fourier transform of the field (and of the
+  signal) over the whole extent and divide. H is interpolated to the nodes.
+  Power flow is ½ E × H\*, current density σE (a time-varying σ counts).
+- **Time monitors** take a snapshot at the first step at or after each
+  sample time, with H half a step later.
+
+## S-parameters
+
+For each port run:
+
+1. Each port's outgoing wave is the total E at its face node, less, at the
+   excited port, the incident E (√η times the signal). A run carries the
+   excited port's polarization only, so a port of the other polarization
+   receives nothing.
+2. With power waves a = E_inc/√η and b = E_out/√η, column *j* is
+   S_ij = b_i / a_j from port *j*'s run, over the frequency points.
+3. This S is referred to the faces as reference planes and to each port's
+   wave impedance η. It is then renormalized to the reference impedances R:
+
+\\[ S' = C\,(S - \Gamma)(I - \Gamma S)^{-1} C^{-1}, \quad
+\Gamma_i = \frac{R_i - \eta_i}{R_i + \eta_i}, \quad
+C_i = \frac{\eta_i + R_i}{2\sqrt{\eta_i R_i}} \\]
+
+The result lists the reference impedances used.
+
+## Stopping
+
+- `stop: duration` runs for `duration`.
+- `stop: energy_decay` checks the energy in the extent every 16 steps and stops
+  once the signal has ended and the energy is `level_db` below its peak. It
+  gives up, with a warning in the log, at 100 × (signal length + one transit
+  of the domain). No run exceeds 20 million steps.
+
+## Progress
+
+The job reports the phase (preparing, meshing, solving, post-processing),
+the excitation being solved, the fraction done, and a message with the
+simulated time and the energy level.
+
+## Validation
+
+The solver's tests compare it with analytic solutions:
+
+- a pulse crosses vacuum unchanged in both directions and polarizations;
+- the PML reflects less than 10⁻⁴;
+- electric and magnetic walls reflect −1 and +1;
+- lossless, lossy, magnetic and doubly conductive slabs match the analytic
+  Fabry–Pérot field within 1 % at 3, 5 and 8 GHz, and so do Debye, Lorentz,
+  Drude and magnetic Lorentz slabs;
+- a slab whose ε_r rises linearly in z matches a transfer-matrix solution;
+- a time jump of ε_r splits a pulse as D and B continuity say;
+- power flow and port power match their definitions;
+- probe spectra in vacuum are e^{−jkz} over the whole band;
+- an empty line between ports and a slab between ports give the analytic
+  S-parameters within 1 % up to 8 GHz.

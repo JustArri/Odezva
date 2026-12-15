@@ -1,0 +1,21 @@
+# Test solver
+
+A solver without physics, for testing everything around solvers: the GUI,
+scripts, job handling and result storage. Start the job service with
+`--test-solver` (or `scripts/dev.sh --test-solver`) and it hosts two next
+to the real solvers: `test_time_domain` (probes give time signals) and
+`test_frequency_domain` (spectra, no time-varying materials, expression
+signals or time snapshots). A setup picks one by id.
+
+Both take `cells_per_wavelength` (ignored) and a frequency count:
+`frequency_points` (default 1001) or `points` (default 101).
+
+It writes results of the right shapes and units:
+
+- a Gaussian pulse at every probe, with its spectrum,
+- zero fields in monitors,
+- zero S-parameters.
+
+It reports progress like a real solver (10 steps per excitation), and
+`--test-solver-step-ms <ms>` slows each step down, to try cancelling or
+watch progress.

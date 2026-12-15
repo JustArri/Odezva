@@ -1,0 +1,79 @@
+# The GUI
+
+## Layout
+
+```
+┌──────────────────────────────────────────────────────────────────────┐
+│ Odezva   [Slab ×] [Filter ×] [+]           ● connected  Solvers  ⚙   │
+├──────────────┬───────────────────────────────────────────────────────┤
+│ Project      │ Slab   ↶ ↷   Edits not in the model  [Update model]    │
+│ Parameters   ├───────────────────────────────────────────────────────┤
+│ Materials    │  geometry view: the z axis with objects, padding,      │
+│ Domain       │  boundaries, ports, plane waves and probes             │
+│ Objects      ├───────────────────────────────────────────────────────┤
+│ Signals      │  editor of the selected section: a list of entities    │
+│ Excitations  │  and a form for the selected one                       │
+│ Outputs      │                                                        │
+│ Setups       │                                                        │
+│ Jobs         │                                                        │
+│ Results      │                                                        │
+├──────────────┴───────────────────────────────────────────────────────┤
+│ Issues (3) · Jobs                                                     │
+└──────────────────────────────────────────────────────────────────────┘
+```
+
+- **Projects** open as tabs. The start page lists open and saved projects
+  and creates new ones.
+- **Expression fields** show the expression you typed and, beside it, its
+  value in project units, or why it has none.
+- **Update model** evaluates the project and refreshes the Issues panel. An
+  issue links to the entity and field it is about.
+- **Selection is shared** between the geometry view and the editors.
+
+## Editing in the 1D view
+
+- **Drag an object** to move it. By default drags are free: the object slides
+  over others (overlaps are then an issue to fix).
+- **Drag an edge** to move one end of one object.
+- **Hold Ctrl** to align: positions snap to other objects' ends (within a
+  few pixels) or to a grid, touching objects stay together, and drags stop
+  at other objects. Ctrl can be pressed during a drag.
+- **Drag a probe** to move it.
+- **Double-click** an object to split it there, **Delete** removes the
+  selected object.
+- Only plain numbers move. An end written as `30 + d` cannot be dragged; edit
+  the expression instead.
+- Escape cancels a drag. The mouse wheel zooms, Shift+wheel pans.
+
+## Undo and redo
+
+The arrows in the project bar, or Ctrl+Z and Ctrl+Shift+Z (Ctrl+Y), undo
+and redo your edits, a whole drag or split as one step. The history belongs
+to the GUI, one per open project, and is lost when you reload the page or
+close the project. Edits made by scripts are not in it.
+
+## Saving
+
+Projects are kept open in the editor service until you close them. Save
+writes the project file. Leaving or reloading the page with an unsaved
+project asks first (the edits would stay in the editor, but the undo history
+would not).
+
+## Running
+
+**Run** in the project bar or in a setup submits the setup to the job
+service. The Jobs panel shows queued and running jobs with their progress;
+jobs whose project has changed since are marked *outdated*. The Results
+section plots probes, monitors and S-parameters and offers every dataset
+for download as `.npy` or JSON.
+
+## Solvers
+
+The chip icon in the top bar opens the list of solvers the job service
+hosts, with a table of what each supports. Each setup says which solver
+will run it, and warns when there is none.
+
+## Settings
+
+The gear icon opens settings: the theme and the accent colour, remembered in
+the browser.

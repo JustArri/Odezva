@@ -1,4 +1,4 @@
-import type { ExpressionValue, ProjectDetails } from '$lib/generated/models';
+import type { ExpressionValue, ProjectDetails } from '$lib/generated/editor/models';
 
 export const constant = (value: ExpressionValue): number | null =>
     value.kind === 'value' ? value.value : null;
@@ -115,7 +115,7 @@ export function shiftedShapes(
     details: ProjectDetails,
     moving: Endpoint[],
     offset: number,
-    step: number
+    precision: number
 ): Map<number, { start: string; end: string }> {
     const shapes = new Map<number, { start: string; end: string }>();
     for (const end of moving) {
@@ -124,7 +124,7 @@ export function shiftedShapes(
             start: object.shape.start.expression,
             end: object.shape.end.expression
         };
-        shape[end.side] = formatAt(end.z + offset, step);
+        shape[end.side] = formatAt(end.z + offset, precision);
         shapes.set(end.id, shape);
     }
     return shapes;

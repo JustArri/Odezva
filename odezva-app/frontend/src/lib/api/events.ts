@@ -1,15 +1,12 @@
-import type { Notification } from '$lib/generated/models';
-import { getEventsUrl } from '$lib/generated/api';
-
 /**
- * The server's events as an async stream. Yields `null` once the stream is
+ * A service's events, from `url`, as an async stream. Yields `null` once the stream is
  * open, so a client can refetch what it may have missed before; ends with an
  * error when the connection drops, and quietly when `signal` aborts.
  */
-export async function* events(signal: AbortSignal): AsyncGenerator<Notification | null> {
+export async function* events<N>(url: string, signal: AbortSignal): AsyncGenerator<N | null> {
     if (signal.aborted) return;
-    const source = new EventSource(getEventsUrl());
-    const queue: (Notification | null)[] = [];
+    const source = new EventSource(url);
+    const queue: (N | null)[] = [];
     let done = false;
     let failure: unknown;
     let wake: (() => void) | undefined;
@@ -27,7 +24,7 @@ export async function* events(signal: AbortSignal): AsyncGenerator<Notification 
     };
     source.onmessage = (event: MessageEvent<string>) => {
         try {
-            queue.push(JSON.parse(event.data) as Notification);
+            queue.push(JSON.parse(event.data) as N);
             wake?.();
         } catch (error) {
             finish(error);

@@ -1,6 +1,6 @@
 <script lang="ts">
     import { tick } from 'svelte';
-    import type { ExprInfo } from '$lib/generated/models';
+    import type { ExprInfo } from '$lib/generated/editor/models';
     import { errorMessage } from '$lib/api/fetch';
     import { formatNumber } from '$lib/units';
     import { complete, variableNames, type Completion } from '$lib/expressions';
