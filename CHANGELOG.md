@@ -6,6 +6,15 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 ### Added
+ - User guide
+ - Development script
+ - Unsaved changes warning
+ - Undo and redo
+ - Port polarization
+ - Job checks
+ - Solver capabilities
+ - Solver settings
+ - Separate project editor and job service
  - Appearance settings
  - Results charts
  - Geometry editor
@@ -24,6 +33,9 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
  - Project files
  - Expression fields
  - Project model
+
+### Changed
+ - Setups name their solver
 
 ### Removed
  - API test crate
