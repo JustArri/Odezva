@@ -6,6 +6,8 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 ### Added
+ - A roadmap of what is left to build
+ - Lumped elements: series or parallel RLC circuits at a point, sheets across the domain in 1D with values per square, optionally time-varying with $t; inductance and capacitance units; element rows and totals in energy balances; a lumped_elements solver capability; an Elements section and markers in the GUI
  - Complex views for result charts: magnitude in dB or linear, phase wrapped or unwrapped, real and imaginary parts, group delay, polar, and for S-parameters VSWR, impedance and a Smith chart; automatic or manual axis scaling
  - Conversion results for time-varying materials: absolute spectra over a band and conversion per order on probes, the conversion matrix of S-parameters, a modulation total in energy balances, a sidebands_overlap warning, and output_bands and conversion solver capabilities
  - Magnetic loss tangents on materials, tan δ of μ at one frequency, run as Debye terms like the electric ones
