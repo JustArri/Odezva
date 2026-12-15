@@ -75,7 +75,7 @@ impl TestKind {
                 conversion: false,
                 lumped_elements: false,
                 boundaries,
-                excitations: vec![PlaneWave, Port],
+                excitations: vec![PlaneWave, WaveguidePort],
                 signals: vec![
                     Gaussian,
                     ModulatedGaussian,
@@ -105,7 +105,7 @@ impl TestKind {
                 conversion: false,
                 lumped_elements: false,
                 boundaries,
-                excitations: vec![PlaneWave, Port],
+                excitations: vec![PlaneWave, WaveguidePort],
                 signals: vec![
                     Gaussian,
                     ModulatedGaussian,
@@ -371,7 +371,7 @@ impl TestMesh {
     fn new(input: &SolverInput, extent: (f64, f64)) -> Self {
         let mut exits = Vec::new();
         for excitation in &input.model.excitations {
-            if let ExcitationKind::Port {
+            if let ExcitationKind::WaveguidePort {
                 reference_impedance,
                 ..
             } = &excitation.kind

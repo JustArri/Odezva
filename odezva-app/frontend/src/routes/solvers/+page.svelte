@@ -55,7 +55,11 @@
             title: 'Excitations',
             rows: among(
                 ExcitationType,
-                { plane_wave: 'Plane wave', port: 'Port' },
+                {
+                    plane_wave: 'Plane wave',
+                    waveguide_port: 'Waveguide port',
+                    discrete_port: 'Discrete port'
+                },
                 (c) => c.excitations
             )
         },

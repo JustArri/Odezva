@@ -7,8 +7,9 @@
 //! half a step later.
 //!
 //! Each terminal (each port mode, each plane wave) is solved on its own.
-//! Plane waves and ports enter through a total-field/scattered-field plane
-//! at the face they come from.
+//! Plane waves and waveguide ports enter through a total-field/scattered-
+//! field plane at the face they come from; discrete ports drive their
+//! sheets, solved with the lumped elements.
 //!
 //! Outputs are recorded by [`crate::recording`], which samples the fields
 //! through [`sampling`].
@@ -31,7 +32,7 @@ use crate::{
     data::{
         capability::{Capabilities, ExcitationType, OutputType, SignalType, SolverInfo},
         domain::{Boundary, Dimension, Face},
-        excitation::{ExcitationKind, Mode, Terminal, plane_wave_vectors},
+        excitation::{ExcitationId, ExcitationKind, Mode, Terminal, plane_wave_vectors},
         field::Quantity,
         geometry::Axis,
         model::Model,
@@ -94,7 +95,7 @@ impl Solver for Fdtd1d {
                     Boundary::Open,
                     Boundary::Periodic,
                 ],
-                excitations: vec![PlaneWave, Port],
+                excitations: vec![PlaneWave, WaveguidePort, DiscretePort],
                 signals: vec![
                     Gaussian,
                     ModulatedGaussian,
@@ -435,24 +436,33 @@ impl<'a> Problem<'a> {
         );
         let mut ports = Vec::new();
         for excitation in &model.excitations {
-            let ExcitationKind::Port {
-                face,
-                modes,
-                reference_impedance,
-            } = &excitation.kind
-            else {
-                continue;
+            let (node, eta, reference_impedance) = match &excitation.kind {
+                ExcitationKind::WaveguidePort {
+                    face,
+                    reference_impedance,
+                    ..
+                } => {
+                    let (node, cell) = match face {
+                        Face::ZMin => (grid.first, grid.first),
+                        Face::ZMax => (grid.last, grid.last - 1),
+                    };
+                    let eta = grid.cells[cell].eta();
+                    let reference_impedance = match reference_impedance {
+                        Some(value) => constant(value, "a reference impedance")?,
+                        None => eta,
+                    };
+                    (node, eta, reference_impedance)
+                }
+                // Its waves are referred to its own resistance.
+                ExcitationKind::DiscretePort { .. } => {
+                    let (sheet, resistance) = elements
+                        .port(excitation.id)
+                        .ok_or("a discrete port without its sheet")?;
+                    (elements.list[sheet].node, resistance, resistance)
+                }
+                ExcitationKind::PlaneWave { .. } => continue,
             };
-            let (node, cell) = match face {
-                Face::ZMin => (grid.first, grid.first),
-                Face::ZMax => (grid.last, grid.last - 1),
-            };
-            let eta = grid.cells[cell].eta();
-            let reference_impedance = match reference_impedance {
-                Some(value) => constant(value, "a reference impedance")?,
-                None => eta,
-            };
-            for (index, Mode::Tem { polarization }) in modes.iter().enumerate() {
+            for (index, Mode::Tem { polarization }) in excitation.kind.modes().iter().enumerate() {
                 ports.push(Port {
                     terminal: Terminal::new(excitation.id, index),
                     node,
@@ -496,8 +506,8 @@ impl<'a> Problem<'a> {
             .iter()
             .find(|excitation| excitation.id == id)
             .ok_or_else(|| SolverError::Failed(format!("excitation {id} is not in the model")))?;
-        let source =
-            Source::new(grid, &excitation.kind, terminal.mode).map_err(SolverError::Failed)?;
+        let source = Source::new(grid, &self.elements, id, &excitation.kind, terminal.mode)
+            .map_err(SolverError::Failed)?;
         let mut waveform = Waveform::of_model(input.project, self.model, excitation.signal)
             .map_err(SolverError::Failed)?;
         // Progress is worded in the project's time unit.
@@ -619,7 +629,7 @@ impl<'a> Problem<'a> {
             let signal_half = source
                 .h_signal(&mut waveform, half)
                 .map_err(SolverError::Failed)?;
-            let scattered = h[source.cell];
+            let scattered = source.plane.as_ref().map(|plane| h[plane.cell]);
 
             // E to t + dt, from H at t + dt/2.
             let time = t + dt;
@@ -642,8 +652,18 @@ impl<'a> Problem<'a> {
             e[nodes - 1] =
                 grid.ca[nodes - 1] * e[nodes - 1] - grid.cb[nodes - 1] * (0.0 - h[cells - 1]);
             general.store_e(&mut e);
+            let signal_next = waveform.value(time).map_err(SolverError::Failed)?;
             if !self.elements.is_empty() {
-                lumped.step(grid, &mut e, &before, time).map_err(failed)?;
+                let drive = source.sheet.map(|sheet| {
+                    (
+                        sheet,
+                        lumped.source_voltage(sheet, signal_now),
+                        lumped.source_voltage(sheet, signal_next),
+                    )
+                });
+                lumped
+                    .step(grid, &mut e, &before, time, drive)
+                    .map_err(failed)?;
             }
             source.correct_e(grid, &mut e, signal_half);
             for (value, pec) in e.iter_mut().zip(&grid.node_pec) {
@@ -655,7 +675,7 @@ impl<'a> Problem<'a> {
                 e[nodes - 1] = e[0];
             }
 
-            signal_now = waveform.value(time).map_err(SolverError::Failed)?;
+            signal_now = signal_next;
             if materials.time_varying() {
                 update_sigma(&mut sigma, &general);
             }
@@ -664,13 +684,17 @@ impl<'a> Problem<'a> {
             }
             // The recording sees the total field, also in the scattered-
             // field cell next to the source, beside the extent's end.
-            h[source.cell] += source.incident_h(signal_half);
+            if let Some(plane) = &source.plane {
+                h[plane.cell] += source.incident_h(plane, signal_half);
+            }
             run.step(
                 &viewer.view(&e, &h, &sigma, &general, &lumped, signal_now),
                 Times { e: time, h: half },
                 signal_now,
             );
-            h[source.cell] = scattered;
+            if let (Some(plane), Some(scattered)) = (&source.plane, scattered) {
+                h[plane.cell] = scattered;
+            }
 
             if (decay.is_some() || energy_series.is_some()) && n % ENERGY_INTERVAL == 0 {
                 let energy = energy(grid, &general, &e, &h) + lumped.energy(&e);
@@ -769,31 +793,52 @@ fn energy(grid: &Grid, general: &General, e: &[f64], h: &[f64]) -> f64 {
     (electric + magnetic + nodes + cells) / 2.0
 }
 
-/// A one-sided total-field/scattered-field plane: the incident wave exists
-/// only on the total-field side.
+/// How a run's wave comes in: through a one-sided total-field/scattered-
+/// field plane, where the incident wave exists only on the total-field
+/// side, or from a discrete port's sheet.
 struct Source {
-    /// The first total-field node.
+    /// The node the wave enters at: the first total-field node, or the
+    /// port's sheet.
     node: usize,
-    /// The scattered-field cell next to it.
+    /// Peak E of the incident wave, V/m; for a port, V_s/2 = √R.
+    amplitude: f64,
+    /// The wave impedance it comes in with, Ω; a port's resistance.
+    eta: f64,
+    polarization: Polarization,
+    plane: Option<Plane>,
+    /// The driven port's sheet, among the elements.
+    sheet: Option<usize>,
+}
+
+/// A total-field/scattered-field plane at a face.
+struct Plane {
+    /// The scattered-field cell next to the first total-field node.
     cell: usize,
     /// +1 for a wave along +z, −1 along −z.
     direction: f64,
-    /// Peak E, V/m.
-    amplitude: f64,
-    eta: f64,
     /// How much earlier the wave reaches the scattered-field cell's center,
     /// half a cell upstream, than the node, s.
     lead: f64,
-    polarization: Polarization,
 }
 
 impl Source {
     /// The source of `mode` of an excitation (0 for a plane wave).
     fn new(
         grid: &Grid,
+        elements: &Elements,
+        id: ExcitationId,
         kind: &ExcitationKind<ExpressionValue>,
         mode: usize,
     ) -> Result<Self, String> {
+        let polarization_of = |modes: &[Mode<ExpressionValue>]| {
+            let Mode::Tem { polarization } = modes
+                .get(mode)
+                .ok_or_else(|| format!("the port has no mode {}", mode + 1))?;
+            Ok::<_, String>(Polarization::new(constant(
+                &polarization.angle,
+                "a mode's polarization",
+            )?))
+        };
         let (forward, polarization, amplitude) = match kind {
             ExcitationKind::PlaneWave {
                 direction,
@@ -811,15 +856,22 @@ impl Source {
                     Some(constant(amplitude, "the amplitude")?),
                 )
             }
-            ExcitationKind::Port { face, modes, .. } => {
-                let Mode::Tem { polarization } = modes
-                    .get(mode)
-                    .ok_or_else(|| format!("the port has no mode {}", mode + 1))?;
-                (
-                    *face == Face::ZMin,
-                    Polarization::new(constant(&polarization.angle, "a mode's polarization")?),
-                    None,
-                )
+            ExcitationKind::WaveguidePort { face, modes, .. } => {
+                (*face == Face::ZMin, polarization_of(modes)?, None)
+            }
+            ExcitationKind::DiscretePort { modes, .. } => {
+                let (sheet, resistance) = elements
+                    .port(id)
+                    .ok_or("a discrete port without its sheet")?;
+                return Ok(Self {
+                    node: elements.list[sheet].node,
+                    // V_s = 2√R at the signal's peak brings in a = 1.
+                    amplitude: resistance.sqrt(),
+                    eta: resistance,
+                    polarization: polarization_of(modes)?,
+                    plane: None,
+                    sheet: Some(sheet),
+                });
             }
         };
         // Enter at the face's node; the model makes sure the face is open,
@@ -835,33 +887,43 @@ impl Source {
         }
         Ok(Self {
             node,
-            cell,
-            direction: sign,
             // A port launches 1 √(W/m²) at the signal's peak: E = √η.
             amplitude: amplitude.unwrap_or_else(|| medium.eta().sqrt()),
             eta: medium.eta(),
-            lead: grid.h[cell] / (2.0 * medium.speed()),
             polarization,
+            plane: Some(Plane {
+                cell,
+                direction: sign,
+                lead: grid.h[cell] / (2.0 * medium.speed()),
+            }),
+            sheet: None,
         })
     }
 
     /// The signal at the scattered-field cell's center, where H is
-    /// corrected, at `time`.
+    /// corrected, at `time`; 0 without a plane.
     fn h_signal(&self, waveform: &mut Waveform, time: f64) -> Result<f64, String> {
-        waveform.value(time + self.lead)
+        match &self.plane {
+            Some(plane) => waveform.value(time + plane.lead),
+            None => Ok(0.0),
+        }
     }
 
     fn correct_h(&self, grid: &Grid, h: &mut [f64], signal: f64) {
-        h[self.cell] += self.direction * grid.db[self.cell] * self.amplitude * signal;
+        if let Some(plane) = &self.plane {
+            h[plane.cell] += plane.direction * grid.db[plane.cell] * self.amplitude * signal;
+        }
     }
 
     /// The incident H at the scattered-field cell, for `signal` there.
-    fn incident_h(&self, signal: f64) -> f64 {
-        self.direction * self.amplitude * signal / self.eta
+    fn incident_h(&self, plane: &Plane, signal: f64) -> f64 {
+        plane.direction * self.amplitude * signal / self.eta
     }
 
     fn correct_e(&self, grid: &Grid, e: &mut [f64], signal: f64) {
-        e[self.node] += self.direction * grid.cb[self.node] * self.incident_h(signal);
+        if let Some(plane) = &self.plane {
+            e[self.node] += plane.direction * grid.cb[self.node] * self.incident_h(plane, signal);
+        }
     }
 }
 

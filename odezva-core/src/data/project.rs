@@ -254,7 +254,7 @@ impl ProjectDefinition {
         self.geometry.validate(self.domain.dimension())?;
         self.elements.validate(self.domain.dimension())?;
         self.signals.validate()?;
-        self.excitations.validate()?;
+        self.excitations.validate(self.domain.dimension())?;
         self.outputs.validate(self.domain.dimension())?;
         self.setups.validate()?;
         for (_, setup) in self.setups.iter() {
@@ -861,6 +861,7 @@ impl Project {
             &input.name,
             signal,
             input.kind,
+            definition.domain.dimension(),
             &mut definition.expressions,
         )?;
         self.finish_entity_edit(&changes);
@@ -877,9 +878,12 @@ impl Project {
             self.check_signal(signal)?;
         }
         let definition = &mut self.definition;
-        let changes = definition
-            .excitations
-            .update(id, patch, &mut definition.expressions)?;
+        let changes = definition.excitations.update(
+            id,
+            patch,
+            definition.domain.dimension(),
+            &mut definition.expressions,
+        )?;
         self.finish_entity_edit(&changes);
         Ok(())
     }
@@ -2683,6 +2687,93 @@ mod tests {
     }
 
     #[test]
+    fn discrete_ports_are_checked_like_elements() {
+        use crate::data::excitation::{ExcitationInput, ExcitationKind, Mode, Polarization};
+        let mut project = project();
+        add(&mut project, "0", "10");
+        project
+            .create_element(element("screen", "5", Circuit::resistor("376.73")))
+            .unwrap();
+        let port = |z: &str| ExcitationInput {
+            name: format!("feed {z}"),
+            signal: None,
+            kind: ExcitationKind::discrete_port_z(z),
+        };
+        let inside = project.create_excitation(port("3")).unwrap();
+        let on_screen = project.create_excitation(port("5")).unwrap();
+        let outside = project.create_excitation(port("12")).unwrap();
+        let mut kind = ExcitationKind::discrete_port_z("8");
+        if let ExcitationKind::DiscretePort {
+            modes, impedance, ..
+        } = &mut kind
+        {
+            modes.push(Mode::Tem {
+                polarization: Polarization { angle: "45".into() },
+            });
+            *impedance = Some("-5".into());
+        }
+        let crooked = project
+            .create_excitation(ExcitationInput {
+                name: "crooked".into(),
+                signal: None,
+                kind,
+            })
+            .unwrap();
+        let model = project.update_model();
+        let issues: Vec<_> = model
+            .issues
+            .iter()
+            .map(|issue| (issue.target, issue.field.as_deref(), issue.code))
+            .collect();
+        let target = |id| IssueTarget::Excitation { id };
+        assert_eq!(
+            issues,
+            [
+                (target(crooked), Some("impedance"), IssueCode::OutOfRange),
+                (
+                    target(crooked),
+                    Some("modes[1].polarization.angle"),
+                    IssueCode::PortConflict
+                ),
+                (target(on_screen), Some("position"), IssueCode::Overlap),
+                (target(outside), Some("position"), IssueCode::OutsideDomain),
+            ],
+            "{:?}",
+            model.issues
+        );
+        let _ = inside;
+
+        // A position on an axis 1D does not have is refused.
+        let mut kind = ExcitationKind::discrete_port_z("4");
+        if let ExcitationKind::DiscretePort { position, .. } = &mut kind {
+            position.x = Some("1".into());
+        }
+        let error = project
+            .create_excitation(ExcitationInput {
+                name: "sideways".into(),
+                signal: None,
+                kind,
+            })
+            .unwrap_err();
+        assert!(
+            matches!(error, ProjectError::DimensionMismatch(_)),
+            "{error}"
+        );
+
+        // Waveguide ports keep reading their former name.
+        let old: ExcitationKind<String> = serde_json::from_value(serde_json::json!({
+            "type": "port", "face": "z_min",
+            "modes": [{ "type": "tem", "polarization": { "angle": "0" } }]
+        }))
+        .unwrap();
+        assert!(matches!(old, ExcitationKind::WaveguidePort { .. }));
+        assert_eq!(
+            serde_json::to_value(&old).unwrap()["type"],
+            "waveguide_port"
+        );
+    }
+
+    #[test]
     fn elements_are_checked_and_reach_the_model_in_si() {
         let mut project = project();
         add(&mut project, "0", "10");
@@ -2778,8 +2869,8 @@ mod tests {
         assert_eq!(
             issues,
             [
-                (screen, Some("position"), IssueCode::OutsideDomain),
                 (tank, Some("circuit.resistance"), IssueCode::OutOfRange),
+                (screen, Some("position"), IssueCode::OutsideDomain),
                 (tank, Some("position"), IssueCode::OutsideDomain),
                 (tank, Some("position"), IssueCode::Overlap),
             ]

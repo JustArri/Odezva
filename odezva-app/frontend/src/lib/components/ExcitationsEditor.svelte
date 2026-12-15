@@ -8,6 +8,8 @@
         ModeString
     } from '$lib/generated/editor/models';
     import { angleText, faces, fieldText, waveFace, waveField } from '$lib/excitations';
+    import { domainExtent } from '$lib/geometry';
+    import { formatNumber, lengthUnits } from '$lib/units';
     import { ask } from '$lib/state/dialog.svelte';
     import type { ProjectStore } from '$lib/state/project.svelte';
     import { select, selectedId } from '$lib/selection';
@@ -23,18 +25,30 @@
     const details = $derived(store.details!);
     const excitations = $derived(details.excitations);
     const excitation = $derived(excitations.find((entry) => entry.id === selectedId()) ?? null);
+    const unit = $derived(lengthUnits[details.units.length]);
     let error = $state<string | null>(null);
+
+    const typeLabels: Record<ExcitationKindString['type'], string> = {
+        waveguide_port: 'Waveguide port',
+        discrete_port: 'Discrete port',
+        plane_wave: 'Plane wave'
+    };
 
     const tem = (angle: string): ModeString => ({ type: 'tem', polarization: { angle } });
 
     function defaults(type: ExcitationKindString['type']): ExcitationKindString {
-        if (type === 'port') {
+        if (type === 'waveguide_port') {
             // The first face no port uses yet.
             const used = new Set(
-                excitations.flatMap((e) => (e.kind.type === 'port' ? [e.kind.face] : []))
+                excitations.flatMap((e) => (e.kind.type === 'waveguide_port' ? [e.kind.face] : []))
             );
             const face = (['z_min', 'z_max'] as Face[]).find((face) => !used.has(face)) ?? 'z_min';
             return { type, face, modes: [tem('0')] };
+        }
+        if (type === 'discrete_port') {
+            const extent = domainExtent(details);
+            const z = extent ? formatNumber((extent.box.start + extent.box.end) / 2) : '0';
+            return { type, position: { z }, modes: [tem('0')] };
         }
         return {
             type,
@@ -47,9 +61,14 @@
     function summary(entry: ExcitationInfo): string {
         const kind = entry.kind;
         const signal = details.signals.find((s) => s.id === entry.signal)?.name ?? '?';
-        if (kind.type === 'port') {
+        if (kind.type === 'waveguide_port') {
             const modes = kind.modes.map((mode) => angleText(mode.polarization.angle));
-            return `Port at ${faces[kind.face]}, ${modes.join(' and ')} · ${signal}`;
+            return `Waveguide port at ${faces[kind.face]}, ${modes.join(' and ')} · ${signal}`;
+        }
+        if (kind.type === 'discrete_port') {
+            const modes = kind.modes.map((mode) => angleText(mode.polarization.angle));
+            const ohms = kind.impedance?.expression ?? '50';
+            return `Discrete port at z = ${kind.position.z?.expression} ${unit}, ${ohms} Ω, ${modes.join(' and ')} · ${signal}`;
         }
         const field = waveField(kind);
         const along = waveFace(kind) === 'z_min' ? '+z' : '−z';
@@ -58,20 +77,20 @@
 
     /** A new mode perpendicular to the port's first, or 90° when it has no value. */
     function nextMode(target: ExcitationInfo): ModeString {
-        if (target.kind.type !== 'port') return tem('90');
+        if (target.kind.type === 'plane_wave') return tem('90');
         const first = target.kind.modes[0]?.polarization.angle.value;
         const angle = first?.kind === 'value' ? first.value + 90 : 90;
         return tem(String(Number(angle.toFixed(9))));
     }
 
     function addMode(target: ExcitationInfo) {
-        if (target.kind.type !== 'port') return;
+        if (target.kind.type === 'plane_wave') return;
         const modes = toSource(target.kind).modes;
         return run(() => patchKind(target, ['modes'], [...modes, nextMode(target)]));
     }
 
     function removeMode(target: ExcitationInfo, index: number) {
-        if (target.kind.type !== 'port') return;
+        if (target.kind.type === 'plane_wave') return;
         const modes = toSource(target.kind).modes.filter((_, i) => i !== index);
         return run(() => patchKind(target, ['modes'], modes));
     }
@@ -89,7 +108,7 @@
         run(async () => {
             const builtin = details.signals.find((s) => s.builtin) ?? details.signals[0];
             const created = await edits.excitations.create(store, {
-                name: freshName(type === 'port' ? 'port' : 'plane wave', excitations),
+                name: freshName(type === 'plane_wave' ? 'plane wave' : 'port', excitations),
                 signal: builtin.id,
                 kind: defaults(type)
             });
@@ -130,18 +149,20 @@
             <div class="text-muted truncate text-xs">{summary(entry)}</div>
         {/snippet}
         {#snippet footer()}
-            <button
-                type="button"
-                class="btn btn-secondary btn-sm flex-1"
-                onclick={() => add('port')}>
-                + Port
-            </button>
-            <button
-                type="button"
-                class="btn btn-secondary btn-sm flex-1"
-                onclick={() => add('plane_wave')}>
-                + Plane wave
-            </button>
+            <select
+                class="control flex-1"
+                aria-label="Add an excitation"
+                value=""
+                onchange={(event) => {
+                    const type = event.currentTarget.value as ExcitationKindString['type'];
+                    event.currentTarget.value = '';
+                    if (type) void add(type);
+                }}>
+                <option value="" disabled>+ Add…</option>
+                {#each Object.entries(typeLabels) as [value, label] (value)}
+                    <option {value}>{label}</option>
+                {/each}
+            </select>
         {/snippet}
     </EntityList>
 
@@ -176,8 +197,9 @@
                                         )
                                     })
                                 )}>
-                            <option value="port">Port</option>
-                            <option value="plane_wave">Plane wave</option>
+                            {#each Object.entries(typeLabels) as [value, label] (value)}
+                                <option {value}>{label}</option>
+                            {/each}
                         </select>
                     </label>
                     <button type="button" class="btn btn-danger" onclick={() => remove(target)}>
@@ -205,37 +227,63 @@
                     </select>
                 </label>
 
-                {#if kind.type === 'port'}
-                    <p class="text-muted">
-                        A port at a domain face launches a wave into the domain and records the wave
-                        that comes back, for S-parameters. Each mode is driven in a run of its own
-                        and has its own row and column in the S-matrix; in 1D a mode is a TEM wave
-                        whose E points at the polarization angle from x towards y. Modes on one face
-                        must be perpendicular.
-                    </p>
-                    <div class="grid grid-cols-2 gap-3">
-                        <label class="flex flex-col gap-1">
-                            <span class="label">Face</span>
-                            <select
-                                class={select_}
-                                value={kind.face}
-                                onchange={(event) =>
-                                    run(() =>
-                                        patchKind(target, ['face'], event.currentTarget.value)
-                                    )}>
-                                {#each Object.entries(faces) as [value, label] (value)}
-                                    <option {value}>{label}</option>
-                                {/each}
-                            </select>
-                        </label>
-                        <OptionalExpr
-                            label="Reference impedance"
-                            unit="Ω"
-                            info={kind.reference_impedance}
-                            fallback="The port medium's wave impedance"
-                            initial="50"
-                            commit={(value) => patchKind(target, ['reference_impedance'], value)} />
-                    </div>
+                {#if kind.type !== 'plane_wave'}
+                    {#if kind.type === 'waveguide_port'}
+                        <p class="text-muted">
+                            A waveguide port at a domain face launches the modes of the line beyond
+                            it and records the waves that come back, for S-parameters. Each mode is
+                            driven in a run of its own and has its own row and column in the
+                            S-matrix; in 1D a mode is a TEM wave whose E points at the polarization
+                            angle from x towards y. Modes on one face must be perpendicular.
+                        </p>
+                        <div class="grid grid-cols-2 gap-3">
+                            <label class="flex flex-col gap-1">
+                                <span class="label">Face</span>
+                                <select
+                                    class={select_}
+                                    value={kind.face}
+                                    onchange={(event) =>
+                                        run(() =>
+                                            patchKind(target, ['face'], event.currentTarget.value)
+                                        )}>
+                                    {#each Object.entries(faces) as [value, label] (value)}
+                                        <option {value}>{label}</option>
+                                    {/each}
+                                </select>
+                            </label>
+                            <OptionalExpr
+                                label="Reference impedance"
+                                unit="Ω"
+                                info={kind.reference_impedance}
+                                fallback="The port medium's wave impedance"
+                                initial="50"
+                                commit={(value) =>
+                                    patchKind(target, ['reference_impedance'], value)} />
+                        </div>
+                    {:else}
+                        <p class="text-muted">
+                            A discrete port is a source in series with its impedance inside the
+                            domain. It drives the structure and receives from it, and its
+                            S-parameters are referred to its impedance. In 1D it is a sheet across
+                            the domain at z, the same for every polarization; each mode drives E at
+                            its polarization angle. A port in an empty line sees the two halves in
+                            parallel, η₀/2 ≈ 188 Ω.
+                        </p>
+                        <div class="grid grid-cols-2 gap-3">
+                            <ExprInput
+                                label="z"
+                                {unit}
+                                info={kind.position.z!}
+                                commit={(value) => patchKind(target, ['position', 'z'], value)} />
+                            <OptionalExpr
+                                label="Impedance"
+                                unit="Ω"
+                                info={kind.impedance}
+                                fallback="50 Ω"
+                                initial="50"
+                                commit={(value) => patchKind(target, ['impedance'], value)} />
+                        </div>
+                    {/if}
                     <section class="grid gap-2">
                         <div class="flex items-center justify-between">
                             <h3 class="font-semibold">Modes</h3>

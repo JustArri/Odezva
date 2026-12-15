@@ -48,4 +48,5 @@
 - [Loss tangent](design/loss-tangent.md)
 - [Conversion results](design/conversion.md)
 - [Lumped elements](design/lumped-elements.md)
+- [Discrete ports](design/discrete-ports.md)
 - [Roadmap](design/roadmap.md)

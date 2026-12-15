@@ -7,8 +7,9 @@ by its [signal](signals.md).
 Excitation { name, signal, kind }
 
 kind
-├── plane_wave { direction: { theta, phi }, polarization: { angle }, amplitude }
-└── port       { face, modes: [mode], reference_impedance? }
+├── plane_wave     { direction: { theta, phi }, polarization: { angle }, amplitude }
+├── waveguide_port { face, modes: [mode], reference_impedance? }
+└── discrete_port  { position, modes: [mode], impedance? }
 
 mode
 └── tem { polarization: { angle } }
@@ -17,7 +18,7 @@ mode
 Angles are constant expressions in **degrees**.
 
 Each **terminal** a setup selects is **solved on its own**: a plane wave is
-one terminal, a port has one per mode. A setup with two ports of two modes
+one terminal, a port (of either kind) has one per mode. A setup with two ports of two modes
 each makes four runs, and every result is kept per terminal,
 `{ excitation, mode }`. That is what S-parameters need (column *j* of the
 S-matrix comes from exciting terminal *j* alone), and it matches what CST
@@ -67,10 +68,12 @@ came from.
 A plane wave makes no S-parameters. Use probes and monitors to see what it
 does.
 
-## Port
+## Waveguide port
 
-A port is where a transmission line meets the domain. It both launches a
-wave and measures what comes out, and it defines S-parameters.
+A waveguide port is where a transmission line meets the domain at one of
+its faces. It both launches a wave and measures what comes out, and it
+defines S-parameters. It was called `port` before discrete ports came;
+`"type": "port"` is still read, and written back as `waveguide_port`.
 
 | Field | Values | Meaning |
 |---|---|---|
@@ -80,7 +83,7 @@ wave and measures what comes out, and it defines S-parameters.
 
 ```json
 { "name": "port 1", "signal": 0,
-  "kind": { "type": "port", "face": "z_min",
+  "kind": { "type": "waveguide_port", "face": "z_min",
             "modes": [ { "type": "tem", "polarization": { "angle": "0" } },
                        { "type": "tem", "polarization": { "angle": "90" } } ] } }
 ```
@@ -103,10 +106,48 @@ wave and measures what comes out, and it defines S-parameters.
   so its incident power density is known.
 - The face must be `open` (`boundary_mismatch` otherwise).
 
-Every project with ports can request [S-parameters](outputs.md#s-parameters).
+## Discrete port
+
+A discrete port is a source in series with an internal impedance, at a
+point inside the domain: a [lumped element](elements.md) that drives. It
+launches and receives, and defines S-parameters referred to its impedance.
+
+| Field | Values | Meaning |
+|---|---|---|
+| `position` | a point of constant lengths, `{ "z": … }` in 1D | Where it is, strictly inside the domain |
+| `modes` | at least one | The polarizations it drives, each a terminal |
+| `impedance` | optional, Ω, positive, 50 by default | Its internal impedance, which S-parameters are referred to |
+
+```json
+{ "name": "feed", "signal": 0,
+  "kind": { "type": "discrete_port", "position": { "z": "40" },
+            "modes": [ { "type": "tem", "polarization": { "angle": "0" } } ],
+            "impedance": "50" } }
+```
+
+- In 1D a discrete port is a **sheet across the domain** at z: a sheet of
+  resistance R per square in series with a source. A wave of any
+  polarization sees R; each mode drives E along its polarization angle.
+  Modes of one port must be perpendicular (`port_conflict`).
+- A sheet in a line sees the two halves in parallel: in an empty line of
+  vacuum η₀/2 ≈ 188 Ω, so a 50 Ω port there reflects S₁₁ ≈ 0.58 and a
+  188 Ω port is matched.
+- Like a waveguide port, it brings in 1 √(W/m²) at the signal's peak: its
+  source is V_s = 2√R · s(t), and its incident and outgoing power waves are
+  a = V_s/(2√R) and b = (E − V_s/2)/√R.
+- Its position must lie strictly inside the domain (`outside_domain`), not
+  where another discrete port or a lumped element is (`overlap`).
+- Its resistance belongs to the port: in an [energy
+  balance](outputs.md#energy-balance) what it takes is the port's row, not
+  an absorbed element.
+
+Every project with ports of either kind can request
+[S-parameters](outputs.md#s-parameters); waveguide and discrete ports mix in
+one S-matrix, each referred to its own impedance.
 
 ## Later
 
-Discrete (lumped) ports, current sources and imported fields. In 2D and 3D,
-plane waves at any angle, ports on a region of a face (`region`), and modes
-found by a mode solver.
+Voltage and current sources without S-parameters, a DC offset for biasing,
+and imported fields. In 2D and 3D, plane waves at any angle, waveguide ports
+on a region of a face (`region`), modes found by a mode solver, and discrete
+ports on an edge between two points.

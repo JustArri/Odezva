@@ -13,7 +13,7 @@ Project
 ├── geometry                      objects: shapes made of materials
 ├── elements                      lumped elements: RLC circuits
 ├── signals                       waveforms
-├── excitations                   plane waves and ports, each with a signal
+├── excitations                   plane waves, waveguide and discrete ports, each with a signal
 ├── outputs                       probes, field monitors, S-parameters
 └── setups                        a solver id with its settings, each
 ```

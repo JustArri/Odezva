@@ -39,7 +39,7 @@ A dielectric slab between two ports, the classic test of any field solver:
 3. **Materials:** add a material "glass" with ε_r = `eps`.
 4. **Geometry:** add three objects: air from 0 to 30, the slab from 30 to
    `30 + d` made of glass, and air again from `30 + d` to 70.
-5. **Excitations:** add a port on z-min and a port on z-max.
+5. **Excitations:** add a waveguide port on z-min and one on z-max.
 6. **Outputs:** add S-parameters, and a field probe at z = 20.
 7. **Setups:** add a setup; it runs with the 1D FDTD solver. Its defaults
    work: 20 cells per wavelength, stopping when the energy has decayed by

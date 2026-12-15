@@ -62,7 +62,7 @@ New projects have open boundaries on both faces.
 
 - Periodic boundaries come in pairs: one periodic face whose opposite face is
   not periodic is a `boundary_mismatch` issue.
-- Ports and incoming plane waves need an `open` face (see
+- Waveguide ports and incoming plane waves need an `open` face (see
   [Excitations](excitations.md)).
 - A symmetry boundary will come with 2D and 3D; in 1D it would be the same
   as an electric or magnetic wall.

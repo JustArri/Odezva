@@ -9,11 +9,16 @@
 //! Time-varying values work in charge and flux (q = C V, Φ = L I), so the
 //! energy the modulation gives is what the element's books do not hold:
 //! dissipated + stored − delivered.
+//!
+//! A discrete port is a sheet too: a resistor R in series with a source
+//! V_s, so J = (E − V_s)/R. Its resistance belongs to the port, so it is
+//! left out of the elements' books and energy balance rows.
 
 use super::{grid::Grid, medium::Property};
 use crate::{
     data::{
         element::{Circuit, ElementId, Topology},
+        excitation::{ExcitationId, ExcitationKind},
         field::Quantity,
         model::Model,
     },
@@ -25,9 +30,16 @@ use crate::{
     jobs::solver::SolverInput,
 };
 
-/// An element as the solver sees it.
+/// What a sheet is in the project.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Owner {
+    Element(ElementId),
+    Port(ExcitationId),
+}
+
+/// An element or a discrete port as the solver sees it.
 pub(super) struct Lumped {
-    pub id: ElementId,
+    pub owner: Owner,
     pub name: String,
     /// Its position, m.
     pub z: f64,
@@ -38,6 +50,23 @@ pub(super) struct Lumped {
     inductance: Option<Property>,
     capacitance: Option<Property>,
 }
+
+impl Lumped {
+    /// "element 'tank'" or "discrete port 'feed'", for messages.
+    fn what(&self) -> String {
+        match self.owner {
+            Owner::Element(_) => format!("element '{}'", self.name),
+            Owner::Port(_) => format!("discrete port '{}'", self.name),
+        }
+    }
+
+    pub fn is_port(&self) -> bool {
+        matches!(self.owner, Owner::Port(_))
+    }
+}
+
+/// A discrete port's impedance when the project gives none, Ω.
+const DEFAULT_IMPEDANCE: f64 = 50.0;
 
 /// Resistance (Ω), inductance (H) and capacitance (F) at one time; absent
 /// parts are `None`.
@@ -138,7 +167,7 @@ impl Elements {
                 .and_then(ExpressionValue::constant)
                 .ok_or_else(|| format!("element '{}' has no constant z", element.name))?;
             list.push(Lumped {
-                id: element.id,
+                owner: Owner::Element(element.id),
                 name: element.name.clone(),
                 z,
                 node: 0,
@@ -146,6 +175,36 @@ impl Elements {
                 resistance,
                 inductance,
                 capacitance,
+            });
+        }
+        for excitation in &model.excitations {
+            let ExcitationKind::DiscretePort {
+                position,
+                impedance,
+                ..
+            } = &excitation.kind
+            else {
+                continue;
+            };
+            let constant = |value: &ExpressionValue, what: &str| {
+                value.constant().ok_or_else(|| {
+                    format!("discrete port '{}' has no constant {what}", excitation.name)
+                })
+            };
+            let z = constant(position.z.as_ref().ok_or("a discrete port needs z")?, "z")?;
+            let resistance = match impedance {
+                Some(value) => constant(value, "impedance")?,
+                None => DEFAULT_IMPEDANCE,
+            };
+            list.push(Lumped {
+                owner: Owner::Port(excitation.id),
+                name: excitation.name.clone(),
+                z,
+                node: 0,
+                topology: Topology::Parallel,
+                resistance: Some(Property::Constant(resistance)),
+                inductance: None,
+                capacitance: None,
             });
         }
         Ok(Self {
@@ -157,6 +216,18 @@ impl Elements {
 
     pub fn is_empty(&self) -> bool {
         self.list.is_empty()
+    }
+
+    /// The sheet of the discrete port `id`, and its resistance, Ω.
+    pub fn port(&self, id: ExcitationId) -> Option<(usize, f64)> {
+        self.list.iter().enumerate().find_map(|(index, sheet)| {
+            match (sheet.owner, &sheet.resistance) {
+                (Owner::Port(owner), Some(Property::Constant(r))) if owner == id => {
+                    Some((index, *r))
+                }
+                _ => None,
+            }
+        })
     }
 
     /// Where the elements are, m, for the mesh.
@@ -179,28 +250,25 @@ impl Elements {
                 .ok_or("the grid has no nodes")?;
             if node == grid.first || node == grid.last {
                 return Err(format!(
-                    "element '{}' lands on the domain's face; move it inside",
-                    element.name
+                    "{} lands on the domain's face; move it inside",
+                    element.what()
                 ));
             }
             if grid.node_pec[node] {
-                return Err(format!(
-                    "element '{}' sits on a perfect conductor",
-                    element.name
-                ));
+                return Err(format!("{} sits on a perfect conductor", element.what()));
             }
             if general(node) {
                 return Err(format!(
-                    "element '{}' sits on a node of a time-varying, space-varying or dispersive \
-                     material, which 1D FDTD elements cannot share; move it to a constant \
+                    "{} sits on a node of a time-varying, space-varying or dispersive \
+                     material, which 1D FDTD sheets cannot share; move it to a constant \
                      material",
-                    element.name
+                    element.what()
                 ));
             }
             if used.contains(&node) {
                 return Err(format!(
-                    "element '{}' lands on the same node as another element; move them apart",
-                    element.name
+                    "{} lands on the same node as another element or port; move them apart",
+                    element.what()
                 ));
             }
             used.push(node);
@@ -307,24 +375,33 @@ impl Run<'_> {
     }
 
     /// Advances every element to `time` with E: `before` the update, and
-    /// in `e` as the update left it without the elements.
+    /// in `e` as the update left it without the elements. `drive` is the
+    /// driven discrete port's sheet and its source voltage before and
+    /// after the step, V/m.
     pub fn step(
         &mut self,
         grid: &Grid,
         e: &mut [f64],
         before: &[f64],
         time: f64,
+        drive: Option<(usize, f64, f64)>,
     ) -> Result<(), String> {
         let next = self.evaluate(time)?;
         let dt = grid.dt;
-        for (((element, state), (old, new)), &e0) in self
+        for (index, (((element, state), (old, new)), &e0)) in self
             .elements
             .list
             .iter()
             .zip(&mut self.states)
             .zip(self.values.iter().zip(&next))
             .zip(before)
+            .enumerate()
         {
+            // A driven port's source, as the current −V̄_s/R.
+            let source = match drive {
+                Some((sheet, v0, v1)) if sheet == index => -(v0 + v1) / 2.0 * new.parallel().0,
+                _ => 0.0,
+            };
             let i = element.node;
             let cb = grid.cb[i];
             let free = e[i];
@@ -337,7 +414,8 @@ impl Run<'_> {
                     let alpha = g1 / 2.0 + c1 / dt + gamma1 * dt / 4.0;
                     let beta = g0 * e0 / 2.0 - c0 * e0 / dt
                         + gamma1 * (state.flux + dt * e0 / 2.0) / 2.0
-                        + gamma0 * state.flux / 2.0;
+                        + gamma0 * state.flux / 2.0
+                        + source;
                     let e1 = (free - cb * beta) / (1.0 + cb * alpha);
                     let current = alpha * e1 + beta;
                     let mean = (e1 + e0) / 2.0;
@@ -401,6 +479,13 @@ impl Run<'_> {
         (0..self.states.len()).map(|k| self.stored(k, e)).sum()
     }
 
+    /// The source voltage of the discrete port with sheet `index` for a
+    /// signal of `signal`: V_s = 2√R per unit signal, so that it brings in
+    /// a = 1 √(W/m²).
+    pub fn source_voltage(&self, index: usize, signal: f64) -> f64 {
+        2.0 * self.values[index].resistance.unwrap_or(0.0).sqrt() * signal
+    }
+
     /// An element's E and current one step back, for the energy balance.
     pub fn loss(&self, index: usize) -> (f64, f64) {
         self.states[index].lagged
@@ -411,6 +496,9 @@ impl Run<'_> {
     pub fn totals(&self, e: &[f64]) -> Totals {
         let mut totals = Totals::default();
         for (k, state) in self.states.iter().enumerate() {
+            if self.elements.list[k].is_port() {
+                continue;
+            }
             let stored = self.stored(k, e);
             totals.dissipated += state.dissipated;
             totals.stored += stored;

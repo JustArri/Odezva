@@ -4,7 +4,7 @@
 differences in time and space (FDTD) on a non-uniform Yee grid along z.
 
 It supports everything the project format has in 1D: all four boundaries,
-plane waves and ports, all signals and outputs, time- and space-varying
+plane waves, waveguide and discrete ports, all signals and outputs, time- and space-varying
 materials and Debye, Lorentz and Drude dispersion, electric and magnetic,
 and electric and magnetic loss tangents as their Debye terms.
 
@@ -105,10 +105,16 @@ below 0.95² of its sampled minimum, the job fails rather than go unstable.
 
 ## Sources
 
-Each selected terminal (each plane wave, each port mode) is a separate run. Plane waves and ports enter
-through a **total-field/scattered-field** plane just inside their face,
-with the PML behind it. A port mode launches a wave polarized at its angle, of 1 √(W/m²) at
-the signal's peak: E = √η · s(t).
+Each selected terminal (each plane wave, each port mode) is a separate run.
+Plane waves and waveguide ports enter through a
+**total-field/scattered-field** plane just inside their face, with the PML
+behind it. A waveguide port mode launches a wave polarized at its angle, of
+1 √(W/m²) at the signal's peak: E = √η · s(t).
+
+A **discrete port** is a sheet solved with its node like a resistor
+element of its impedance R, with its source V_s = 2√R · s(t) entering as
+the current −V̄_s/R averaged over the step. Its node follows the
+[lumped elements'](#lumped-elements) rules.
 
 ## Outputs
 
@@ -132,14 +138,21 @@ the signal's peak: E = √η · s(t).
 
 For each port run:
 
-1. Each port mode's outgoing wave is the total E at its face node projected
-   on its polarization, less, at the excited mode, the incident E (√η times
-   the signal). Modes on a face are perpendicular, so a mode receives
-   nothing from a run of the other.
-2. With power waves a = E_inc/√η and b = E_out/√η, column *j* is
-   S_ij = b_i / a_j from port *j*'s run, over the frequency points.
-3. This S is referred to the faces as reference planes and to each port's
-   wave impedance η. It is then renormalized to the reference impedances R:
+1. Each waveguide port mode's outgoing wave is the total E at its face node
+   projected on its polarization, less, at the excited mode, the incident E
+   (√η times the signal). Modes on a face are perpendicular, so a mode
+   receives nothing from a run of the other.
+2. A discrete port's outgoing wave is b = (E − V_s/2)/√R from E at its
+   sheet projected on the mode's polarization, with V_s only in its own
+   run: the power wave of its voltage E and the current it drives, referred
+   to R.
+3. With power waves a = E_inc/√η and b = E_out/√η (a = V_s/(2√R) for a
+   discrete port), column *j* is S_ij = b_i / a_j from port *j*'s run, over
+   the frequency points.
+4. This S is referred to the faces as reference planes and to each
+   waveguide port's wave impedance η, and to each discrete port's R. It is
+   then renormalized to the reference impedances R (a discrete port's own,
+   so nothing changes for it):
 
 \\[ S' = C\,(S - \Gamma)(I - \Gamma S)^{-1} C^{-1}, \quad
 \Gamma_i = \frac{R_i - \eta_i}{R_i + \eta_i}, \quad

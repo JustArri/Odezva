@@ -677,10 +677,10 @@ impl Model {
             _ => None,
         };
 
-        let model_elements = build_elements(elements, extent, engine, si, &mut issues);
-
         let boundaries = domain.boundaries();
         let model_excitations = build_excitations(excitations, boundaries, engine, si, &mut issues);
+        let model_elements = build_elements(elements, engine, si, &mut issues);
+        check_sheets(&model_elements, &model_excitations, extent, &mut issues);
         let model_outputs =
             build_outputs(outputs, &model_excitations, extent, engine, si, &mut issues);
         let model_signals =
@@ -863,8 +863,9 @@ fn build_excitations(
     si: impl Fn(Quantity) -> Real + Copy,
     issues: &mut Vec<ModelIssue>,
 ) -> Vec<ModelExcitation> {
-    // Every port mode so far, by face: its angle, port and mode index.
-    let mut modes: Vec<(Face, Real, &str, usize)> = Vec::new();
+    // Every port mode so far, by where it is (a face, or a discrete port
+    // itself): its angle, port and mode index.
+    let mut modes: Vec<(Place, Real, &str, usize)> = Vec::new();
     let mut model = Vec::new();
     for (id, excitation) in excitations.iter() {
         let target = IssueTarget::Excitation { id };
@@ -916,35 +917,36 @@ fn build_excitations(
                 }
             }
         }
-        if let ExcitationKind::Port {
-            face,
-            modes: port_modes,
-            ..
-        } = &kind
-        {
-            let face = *face;
-            let boundary = *boundaries.get(face);
-            if boundary != Boundary::Open {
-                issue(
-                    "face",
-                    IssueCode::BoundaryMismatch,
-                    format!(
-                        "port '{}' needs an open boundary at {}, not {}",
-                        excitation.name(),
-                        face.name(),
-                        boundary.name()
-                    ),
-                );
+        let place = match &kind {
+            ExcitationKind::WaveguidePort { face, .. } => {
+                let boundary = *boundaries.get(*face);
+                if boundary != Boundary::Open {
+                    issue(
+                        "face",
+                        IssueCode::BoundaryMismatch,
+                        format!(
+                            "port '{}' needs an open boundary at {}, not {}",
+                            excitation.name(),
+                            face.name(),
+                            boundary.name()
+                        ),
+                    );
+                }
+                Some(Place::Face(*face))
             }
-            // Modes sharing a face must be perpendicular, so each receives
+            ExcitationKind::DiscretePort { .. } => Some(Place::Port(id)),
+            ExcitationKind::PlaneWave { .. } => None,
+        };
+        if let Some(place) = place {
+            // Modes in one place must be perpendicular, so each receives
             // only its own wave.
-            for (index, Mode::Tem { polarization }) in port_modes.iter().enumerate() {
+            for (index, Mode::Tem { polarization }) in kind.modes().iter().enumerate() {
                 let Some(angle) = polarization.angle.constant() else {
                     continue;
                 };
-                let clash = modes.iter().find(|&&(other_face, other, _, _)| {
+                let clash = modes.iter().find(|&&(other_place, other, _, _)| {
                     let apart = (angle - other).rem_euclid(PI);
-                    other_face == face && (apart - FRAC_PI_2).abs() > ANGLE_TOLERANCE
+                    other_place == place && (apart - FRAC_PI_2).abs() > ANGLE_TOLERANCE
                 });
                 if let Some(&(_, other, port, mode)) = clash {
                     issue(
@@ -952,17 +954,20 @@ fn build_excitations(
                         IssueCode::PortConflict,
                         format!(
                             "mode {} of port '{}' ({}°) is not perpendicular to mode {} of \
-                             port '{port}' ({}°) on {}",
+                             port '{port}' ({}°){}",
                             index + 1,
                             excitation.name(),
                             degrees(angle),
                             mode + 1,
                             degrees(other),
-                            face.name()
+                            match place {
+                                Place::Face(face) => format!(" on {}", face.name()),
+                                Place::Port(_) => String::new(),
+                            }
                         ),
                     );
                 }
-                modes.push((face, angle, excitation.name(), index));
+                modes.push((place, angle, excitation.name(), index));
             }
         }
 
@@ -974,6 +979,13 @@ fn build_excitations(
         });
     }
     model
+}
+
+/// Where port modes are: on a face, or at a discrete port.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Place {
+    Face(Face),
+    Port(ExcitationId),
 }
 
 /// The signals the excitations use, with their bands.
@@ -1193,8 +1205,7 @@ fn build_outputs(
     si: impl Fn(Quantity) -> Real + Copy,
     issues: &mut Vec<ModelIssue>,
 ) -> Vec<ModelOutput> {
-    let is_port =
-        |excitation: &ModelExcitation| matches!(excitation.kind, ExcitationKind::Port { .. });
+    let is_port = |excitation: &ModelExcitation| excitation.kind.is_port();
     let mut model = Vec::new();
     for (id, output) in outputs.iter() {
         let target = IssueTarget::Output { id };
@@ -1546,7 +1557,6 @@ fn check_capabilities(
 /// inside the extent, and no other element at the same place.
 fn build_elements(
     elements: &Elements,
-    extent: Option<Bounds>,
     engine: &Engine,
     si: impl Fn(Quantity) -> Real + Copy,
     issues: &mut Vec<ModelIssue>,
@@ -1560,12 +1570,42 @@ fn build_elements(
             circuit: field_values(element.circuit(), engine, si),
         })
         .collect();
-    let mut placed: Vec<(&ModelElement, Point<Real>)> = Vec::new();
     for element in &model {
         let target = IssueTarget::Element { id: element.id };
         check_fields(target, "position.", &element.position, issues);
         check_fields(target, "circuit.", &element.circuit, issues);
-        let Some(point) = constant_point(&element.position) else {
+    }
+    model
+}
+
+/// Checks the places of lumped elements and discrete ports: strictly
+/// inside the extent, and no two at one place.
+fn check_sheets(
+    elements: &[ModelElement],
+    excitations: &[ModelExcitation],
+    extent: Option<Bounds>,
+    issues: &mut Vec<ModelIssue>,
+) {
+    let elements = elements.iter().map(|element| {
+        (
+            IssueTarget::Element { id: element.id },
+            format!("element '{}'", element.name),
+            &element.position,
+        )
+    });
+    let ports = excitations
+        .iter()
+        .filter_map(|excitation| match &excitation.kind {
+            ExcitationKind::DiscretePort { position, .. } => Some((
+                IssueTarget::Excitation { id: excitation.id },
+                format!("discrete port '{}'", excitation.name),
+                position,
+            )),
+            _ => None,
+        });
+    let mut placed: Vec<(String, Point<Real>)> = Vec::new();
+    for (target, what, position) in elements.chain(ports) {
+        let Some(point) = constant_point(position) else {
             continue;
         };
         if let Some(extent) = extent
@@ -1576,8 +1616,7 @@ fn build_elements(
                 field: Some("position".into()),
                 code: IssueCode::OutsideDomain,
                 message: format!(
-                    "element '{}' at {} must lie inside the domain, {} to {}, not on its faces",
-                    element.name,
+                    "{what} at {} must lie inside the domain, {} to {}, not on its faces",
                     describe_point(&point),
                     describe_point(&extent.min),
                     describe_point(&extent.max)
@@ -1589,15 +1628,11 @@ fn build_elements(
                 target,
                 field: Some("position".into()),
                 code: IssueCode::Overlap,
-                message: format!(
-                    "element '{}' is at the same place as element '{}'",
-                    element.name, other.name
-                ),
+                message: format!("{what} is at the same place as {other}"),
             });
         }
-        placed.push((element, point));
+        placed.push((what, point));
     }
-    model
 }
 
 /// A box's constant corners in meters, or `None` when a coordinate has no

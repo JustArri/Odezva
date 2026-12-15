@@ -22,8 +22,9 @@ are the base for the same features in 2D and 3D.
 2. **Discrete ports.** A lumped element with a source: a current sheet in
    1D, a gap source in 3D, with an internal impedance (50 Ω by default)
    that S-parameters are referred to. In 1D it sits inside the domain and
-   launches waves both ways. A DC offset in its signal biases nonlinear
-   elements.
+   launches waves both ways. Design: [Discrete ports](discrete-ports.md).
+   Done in 1D (2026-12-15), with face ports renamed waveguide ports. Left:
+   a DC offset in signals to bias nonlinear elements.
 3. **Diode element.** A fixed device model, as in MWS and SPICE, not
    values that depend on the element's voltage: a `diode` circuit beside
    `rlc` with the SPICE level-1 parameters (IS, N, RS, CJO, VJ, M, FC, TT,
@@ -112,6 +113,9 @@ Left from the [conversion results](conversion.md):
 - **Sparser Fourier transforms**: sampling every few steps, as an option.
 - **Meshers** described like solvers, with settings, capabilities and a
   mesh a client can ask a job for.
+- **Capabilities per solver** in the GUI: each solver's own card lists
+  what it supports, instead of one table with a column per solver, since
+  solvers will be separate programs reporting their own.
 - **Remote workers**: an `odezva-worker` binary reading a job spec.
 - A **frequency-domain** solver; **2D and 3D** time-domain solvers.
 

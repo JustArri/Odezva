@@ -277,6 +277,9 @@ impl Mesh for FdtdMesh<'_> {
         }
         // A sheet: per unit area, its voltage E and its current.
         for (k, element) in self.elements.list.iter().enumerate() {
+            let elements::Owner::Element(id) = element.owner else {
+                continue;
+            };
             self.lossy.push(LossPoint::Element(k));
             lossy.push(Lossy {
                 magnetic: false,
@@ -284,7 +287,7 @@ impl Mesh for FdtdMesh<'_> {
                 shares: Vec::new(),
                 conduction: true,
                 dispersive: false,
-                element: Some(element.id),
+                element: Some(id),
             });
         }
         lossy

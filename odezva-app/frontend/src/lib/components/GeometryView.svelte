@@ -637,14 +637,15 @@
     const sources = $derived.by(() => {
         if (!extent) return [];
         const counts = { z_min: 0, z_max: 0 };
-        return details.excitations.map((excitation) => {
+        return details.excitations.flatMap((excitation) => {
             const kind = excitation.kind;
-            const face = kind.type === 'port' ? kind.face : waveFace(kind);
+            if (kind.type === 'discrete_port') return [];
+            const face = kind.type === 'waveguide_port' ? kind.face : waveFace(kind);
             const slot = counts[face]++;
             return {
                 id: excitation.id,
                 name: excitation.name,
-                port: kind.type === 'port',
+                port: kind.type === 'waveguide_port',
                 face,
                 z: face === 'z_min' ? extent.start : extent.end,
                 // Arrows point into the domain.
@@ -670,6 +671,17 @@
                     field
                 }
             ];
+        })
+    );
+
+    /** Discrete ports, as sheets with a source at their z. */
+    const feeds = $derived(
+        details.excitations.flatMap((excitation) => {
+            const kind = excitation.kind;
+            if (kind.type !== 'discrete_port') return [];
+            const position = kind.position.z;
+            if (position?.value.kind !== 'value') return [];
+            return [{ id: excitation.id, name: excitation.name, z: position.value.value }];
         })
     );
 
@@ -862,6 +874,51 @@
                         </text>
                     {/each}
                 {/if}
+
+                {#each feeds as feed (feed.id)}
+                    {@const px = x(feed.z)}
+                    {@const chosen = feed.id === selectedExcitation}
+                    {@const cy = (band.top + band.bottom) / 2}
+                    <g
+                        role="button"
+                        tabindex="-1"
+                        aria-label="Discrete port {feed.name}"
+                        class="cursor-pointer"
+                        onclick={() => {
+                            if (!swallowClick) select(store.id, 'excitations', feed.id);
+                        }}
+                        onkeydown={() => {}}>
+                        <title>
+                            {feed.name} · discrete port at z = {formatNumber(feed.z)}
+                            {unit}
+                        </title>
+                        <line
+                            x1={px}
+                            x2={px}
+                            y1={band.top}
+                            y2={band.bottom}
+                            class="stroke-transparent"
+                            stroke-width="8" />
+                        <line
+                            x1={px}
+                            x2={px}
+                            y1={band.top}
+                            y2={band.bottom}
+                            class="stroke-warn"
+                            stroke-width={chosen ? 3 : 2} />
+                        <circle
+                            cx={px}
+                            {cy}
+                            r="7"
+                            class={chosen ? 'fill-warn stroke-warn' : 'fill-panel stroke-warn'}
+                            stroke-width="1.5" />
+                        <path
+                            d="M {px - 4} {cy} q 2 -4 4 0 t 4 0"
+                            fill="none"
+                            class={chosen ? 'stroke-panel' : 'stroke-warn'}
+                            stroke-width="1.5" />
+                    </g>
+                {/each}
 
                 {#each sheets as sheet (sheet.id)}
                     {@const px = x(sheet.z)}
