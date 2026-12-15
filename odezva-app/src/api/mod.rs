@@ -183,7 +183,17 @@ async fn events(
         }
     });
 
-    Sse::new(stream.take_until(state.stop.cancelled_owned())).keep_alive(KeepAlive::default())
+    // A first comment makes proxies that hold headers until the body starts
+    // (Vite's dev proxy does) open the stream at once, not at the first
+    // keep-alive.
+    let opened = stream::once(async { Ok(Event::default().comment("connected")) });
+
+    Sse::new(
+        opened
+            .chain(stream)
+            .take_until(state.stop.cancelled_owned()),
+    )
+    .keep_alive(KeepAlive::default())
 }
 
 #[cfg(test)]

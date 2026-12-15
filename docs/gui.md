@@ -1,6 +1,6 @@
 # Odezva GUI
 
-Status: accepted (2026-12-14); steps 1–3 done.
+Status: accepted (2026-12-14); steps 1–4 done.
 
 The GUI is one more client of the HTTP API that agents and scripts use. It
 adds no endpoints of its own: anything the GUI can do, a script can do the
@@ -171,6 +171,25 @@ Development: run the app (`cargo run -p odezva-app`, port 8080) and
 - A rejected value stays in its field with the server's message; after
   Enter the focus returns, so Escape reverts it.
 
+### Decisions in step 4
+
+- **Entity editors** (materials, objects) are a list and a form for the
+  selected entry. The selection is the section URL's `?id=`, so it survives
+  reloads and links; the geometry view selects the same way.
+- **The geometry view draws the definition**, not the last model: object
+  bounds and padding as they evaluate now, so edits show at once. Issues
+  still come from the model. It draws the background (padding hatched),
+  objects in their material colours (translucent, so overlaps show), each
+  face's boundary and a z axis; clicking an object selects it, clicking the
+  background opens the domain.
+- **Materials** send their whole kind on every edit (the API replaces
+  `kind`); dispersion terms are added, edited and removed in the form.
+  Built-in materials offer only name and colour. Delete is disabled while
+  the domain or an object uses the material.
+- **Periodic faces** are set in pairs by the domain editor.
+- The event stream starts with a comment, so proxies that hold headers
+  until the body starts (Vite's dev proxy) open it at once.
+
 ## Steps
 
 1. (Done.) **Scaffold:** SvelteKit, Tailwind, orval from `generate-api`, embedded
@@ -179,7 +198,7 @@ Development: run the app (`cargo run -p odezva-app`, port 8080) and
 2. (Done.) **Projects:** start page, create, open, save, close, rename, units,
    frequency range, dirty state and Update model, issues panel.
 3. (Done.) **Expression input and parameters.**
-4. **Materials** (with dispersion terms), **domain** (extent, padding,
+4. (Done.) **Materials** (with dispersion terms), **domain** (extent, padding,
    background, boundaries), **objects**, and the 1D geometry view with
    selection.
 5. **Signals** (with a waveform preview), **excitations**, **outputs**,

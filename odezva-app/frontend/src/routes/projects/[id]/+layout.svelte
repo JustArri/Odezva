@@ -6,6 +6,7 @@
     import BottomPanel from '$lib/components/BottomPanel.svelte';
     import ProjectBar from '$lib/components/ProjectBar.svelte';
     import { provideProject } from '$lib/state/context';
+    import GeometryView from '$lib/components/GeometryView.svelte';
 
     let { children } = $props();
 
@@ -25,10 +26,7 @@
         <SectionNav projectId={id} />
         <div class="flex min-w-0 flex-1 flex-col">
             <ProjectBar {store} />
-            <div
-                class="border-line bg-inset text-faint flex h-28 shrink-0 items-center justify-center border-b text-xs">
-                Geometry view
-            </div>
+            <GeometryView {store} />
             <div class="min-h-0 flex-1 overflow-auto">
                 {@render children()}
             </div>

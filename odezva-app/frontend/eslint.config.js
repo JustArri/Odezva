@@ -20,7 +20,10 @@ export default ts.config(
                 ...globals.browser,
                 ...globals.node
             }
-        }
+        },
+        // TypeScript checks names; this rule misreads type parameters such
+        // as a component's `generics`.
+        rules: { 'no-undef': 'off' }
     },
     {
         files: ['**/*.svelte'],

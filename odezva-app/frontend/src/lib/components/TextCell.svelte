@@ -7,12 +7,15 @@
         label,
         placeholder = '',
         mono = false,
+        boxed = false,
         commit
     }: {
         value: string;
         label: string;
         placeholder?: string;
         mono?: boolean;
+        /** A bordered form field rather than an in-place table cell. */
+        boxed?: boolean;
         /** Sends the new text; throws with the server's message. */
         commit: (value: string) => Promise<unknown>;
     } = $props();
@@ -53,7 +56,7 @@
         bind:this={input}
         class={[
             'hover:border-line focus:border-accent focus:bg-raised w-full min-w-0 rounded border bg-transparent px-2 py-1 outline-none',
-            rejected ? 'border-danger' : 'border-transparent',
+            rejected ? 'border-danger' : boxed ? 'border-line bg-raised' : 'border-transparent',
             mono && 'font-mono text-[13px]'
         ]}
         aria-label={label}
