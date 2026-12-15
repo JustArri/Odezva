@@ -6,6 +6,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 ### Added
+ - Time monitors can record until the run stops
  - Output parameters shown in Results
  - Solver diagnostics
  - Monitor regions
@@ -51,5 +52,8 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ### Removed
  - API test crate
+
+### Fixed
+ - Time monitors with a region are checked for ending before they start
 
 [Unreleased]: https://github.com/SuperiorArri/Odezva/compare/main...dev

@@ -2091,7 +2091,7 @@ mod tests {
                     field: MonitorField::E,
                     at: Sampling::Times {
                         start: "0".into(),
-                        end: "2".into(),
+                        end: Some("2".into()),
                         step: "0.1".into(),
                     },
                     region: None,
@@ -2160,6 +2160,53 @@ mod tests {
         saved["outputs"][s.0.to_string()]["kind"]["ports"] = serde_json::json!([42]);
         let error = serde_json::from_value::<Project>(saved).unwrap_err();
         assert!(error.to_string().contains("lists missing excitation 42"));
+    }
+
+    #[test]
+    fn time_monitors_may_run_until_the_run_stops() {
+        let mut project = project();
+        add(&mut project, "0", "10");
+        let movie = |name: &str, start: &str, end: Option<&str>| OutputInput {
+            name: name.into(),
+            kind: OutputKind::FieldMonitor {
+                field: MonitorField::E,
+                at: Sampling::Times {
+                    start: start.into(),
+                    end: end.map(Into::into),
+                    step: "0.1".into(),
+                },
+                region: Some(Region::z("2", "4")),
+            },
+        };
+        let open = project
+            .create_output(movie("until the end", "1", None))
+            .unwrap();
+        let reversed = project
+            .create_output(movie("reversed", "2", Some("1")))
+            .unwrap();
+
+        // No end is no field: it saves and reads back without one.
+        let saved = serde_json::to_value(project.outputs()[0].kind.clone()).unwrap();
+        assert_eq!(saved["at"].get("end"), None, "{saved}");
+        let model = project.update_model();
+        let issues: Vec<_> = model
+            .issues
+            .iter()
+            .map(|issue| (issue.target, issue.code))
+            .collect();
+        assert_eq!(
+            issues,
+            [(
+                IssueTarget::Output { id: reversed },
+                IssueCode::InvalidInterval
+            )]
+        );
+        assert!(
+            !model
+                .issues
+                .iter()
+                .any(|issue| issue.target == IssueTarget::Output { id: open })
+        );
     }
 
     #[test]

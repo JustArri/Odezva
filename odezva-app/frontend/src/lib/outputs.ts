@@ -38,8 +38,11 @@ export function outputParameters(
             const sampling =
                 at.type === 'frequency'
                     ? `at ${at.frequency.expression} ${frequencyUnits[units.frequency]}`
-                    : `${at.start.expression} to ${at.end.expression} ${timeUnits[units.time]}, ` +
-                      `every ${at.step.expression} ${timeUnits[units.time]}`;
+                    : `${at.start.expression} ${timeUnits[units.time]} to ` +
+                      (at.end
+                          ? `${at.end.expression} ${timeUnits[units.time]}`
+                          : 'the end of the run') +
+                      `, every ${at.step.expression} ${timeUnits[units.time]}`;
             const region = kind.region
                 ? `z = ${kind.region.min.z?.expression} to ${kind.region.max.z?.expression} ${length}`
                 : 'the whole domain';

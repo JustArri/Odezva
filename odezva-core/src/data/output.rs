@@ -84,8 +84,14 @@ impl MonitorField {
 pub enum Sampling<F> {
     /// The field's phasor at one frequency.
     Frequency { frequency: F },
-    /// Snapshots at `start`, `start + step`, … up to `end`.
-    Times { start: F, end: F, step: F },
+    /// Snapshots at `start`, `start + step`, … up to `end`, or until the
+    /// run stops when `end` is absent or `null`.
+    Times {
+        start: F,
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        end: Option<F>,
+        step: F,
+    },
 }
 
 /// What an output records. `F` is the field type: sources in requests,
@@ -127,7 +133,10 @@ impl<F> FieldSet<F> for Sampling<F> {
         let fields: Vec<(&'static FieldSpec, &F)> = match self {
             Sampling::Frequency { frequency } => vec![(&FREQUENCY, frequency)],
             Sampling::Times { start, end, step } => {
-                vec![(&START, start), (&END, end), (&STEP, step)]
+                let mut fields = vec![(&START, start)];
+                fields.extend(end.iter().map(|end| (&END, end)));
+                fields.push((&STEP, step));
+                fields
             }
         };
         fields
@@ -143,7 +152,7 @@ impl<F> FieldSet<F> for Sampling<F> {
             },
             Sampling::Times { start, end, step } => Sampling::Times {
                 start: f(&START, start),
-                end: f(&END, end),
+                end: end.map(|end| f(&END, end)),
                 step: f(&STEP, step),
             },
         }

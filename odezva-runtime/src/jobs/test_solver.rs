@@ -37,6 +37,8 @@ const VACUUM_IMPEDANCE: f64 = 376.730_313_668;
 const SAMPLES: usize = 200;
 /// At most this many monitor snapshots.
 const MAX_TIMES: usize = 1000;
+/// Snapshot steps of a time monitor without an end.
+const OPEN_STEPS: usize = 10;
 
 /// Whether the test solver acts as a time-domain solver (probes give time
 /// signals) or a frequency-domain one (probes give spectra).
@@ -364,11 +366,16 @@ impl TestSolver {
                 at: Sampling::Times { start, end, step },
                 region,
             } => {
-                let (start, end, step) = (
+                let (start, step) = (
                     start.constant().unwrap_or_default(),
-                    end.constant().unwrap_or_default(),
                     step.constant().unwrap_or(1.0),
                 );
+                // Without an end, as if the run stopped after ten steps.
+                let end = end
+                    .as_ref()
+                    .map_or(start + OPEN_STEPS as f64 * step, |end| {
+                        end.constant().unwrap_or_default()
+                    });
                 let times: Vec<f64> = (0..MAX_TIMES)
                     .map(|n| start + n as f64 * step)
                     .take_while(|&time| time <= end * (1.0 + 1e-12))

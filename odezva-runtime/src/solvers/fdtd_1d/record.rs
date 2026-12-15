@@ -56,7 +56,12 @@ pub(super) enum Recorder {
         field: MonitorField,
         polarization: Polarization,
         nodes: RangeInclusive<usize>,
-        targets: Vec<f64>,
+        start: f64,
+        step: f64,
+        /// `None` until the run stops.
+        end: Option<f64>,
+        /// The most snapshots it takes.
+        limit: usize,
         times: Vec<f64>,
         rows: [Vec<f64>; 3],
     },
@@ -136,19 +141,15 @@ impl Recorder {
                 at: Sampling::Times { start, end, step },
                 region,
             } => {
-                let (start, end, step) = (value(start), value(end), value(step));
                 let nodes = monitor_nodes(grid, region.as_ref());
-                let limit = MAX_SERIES_VALUES / nodes.clone().count();
-                let targets = (0..)
-                    .map(|n| start + n as f64 * step)
-                    .take_while(|&time| time <= end * (1.0 + 1e-12))
-                    .take(limit)
-                    .collect();
                 Recorder::Times {
                     field: *field,
                     polarization,
+                    limit: MAX_SERIES_VALUES / nodes.clone().count(),
                     nodes,
-                    targets,
+                    start: value(start),
+                    step: value(step),
+                    end: end.as_ref().map(value),
                     times: Vec::new(),
                     rows: Default::default(),
                 }
@@ -237,26 +238,34 @@ impl Recorder {
                 field,
                 polarization,
                 nodes,
-                targets,
+                start,
+                step,
+                end,
+                limit,
                 times,
                 rows,
-            } => {
-                while times.len() < targets.len() && time >= targets[times.len()] - grid.dt / 2.0 {
-                    times.push(time);
-                    for i in nodes.clone() {
-                        let values = components(
-                            *field,
-                            *polarization,
-                            e[i],
-                            node_h(grid, h, i, 0.0),
-                            sigma[i],
-                        );
-                        for (row, value) in rows.iter_mut().zip(values) {
-                            row.push(value);
-                        }
+            } => loop {
+                let target = *start + times.len() as f64 * *step;
+                let due = times.len() < *limit
+                    && end.is_none_or(|end| target <= end * (1.0 + 1e-12))
+                    && time >= target - grid.dt / 2.0;
+                if !due {
+                    break;
+                }
+                times.push(time);
+                for i in nodes.clone() {
+                    let values = components(
+                        *field,
+                        *polarization,
+                        e[i],
+                        node_h(grid, h, i, 0.0),
+                        sigma[i],
+                    );
+                    for (row, value) in rows.iter_mut().zip(values) {
+                        row.push(value);
                     }
                 }
-            }
+            },
             _ => {}
         }
     }

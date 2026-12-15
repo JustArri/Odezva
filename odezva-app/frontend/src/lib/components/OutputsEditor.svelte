@@ -77,7 +77,7 @@
 
     function samplingDefaults(type: SamplingString['type']): SamplingString {
         if (type === 'frequency') return (defaults('field_monitor') as { at: SamplingString }).at;
-        return { type, start: '0', end: '1', step: '0.01' };
+        return { type, start: '0', step: '0.01' };
     }
 
     function summary(entry: OutputInfo): string {
@@ -305,14 +305,45 @@
                     {:else}
                         {@const at = kind.at}
                         <div class="grid grid-cols-3 gap-3">
-                            {#each ['start', 'end', 'step'] as const as key (key)}
+                            <ExprInput
+                                label="Start"
+                                unit={units.time}
+                                info={at.start}
+                                commit={(value) => patchKind(target, ['at', 'start'], value)} />
+                            {#if at.end}
                                 <ExprInput
-                                    label={key[0].toUpperCase() + key.slice(1)}
+                                    label="End"
                                     unit={units.time}
-                                    info={at[key]}
-                                    commit={(value) => patchKind(target, ['at', key], value)} />
-                            {/each}
+                                    info={at.end}
+                                    commit={(value) => patchKind(target, ['at', 'end'], value)} />
+                            {:else}
+                                <div class="flex flex-col gap-1">
+                                    <span class="label">End</span>
+                                    <span class="text-muted py-1.5 text-sm">
+                                        when the run stops
+                                    </span>
+                                </div>
+                            {/if}
+                            <ExprInput
+                                label="Step"
+                                unit={units.time}
+                                info={at.step}
+                                commit={(value) => patchKind(target, ['at', 'step'], value)} />
                         </div>
+                        <label class="flex items-center gap-2">
+                            <input
+                                type="checkbox"
+                                checked={at.end == null}
+                                onchange={(event) =>
+                                    run(() =>
+                                        patchKind(
+                                            target,
+                                            ['at', 'end'],
+                                            event.currentTarget.checked ? undefined : '1'
+                                        )
+                                    )} />
+                            Until the run stops
+                        </label>
                     {/if}
                     <label class="flex items-center gap-2">
                         <input

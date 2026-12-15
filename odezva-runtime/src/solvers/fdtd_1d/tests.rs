@@ -1399,3 +1399,48 @@ fn diagnostics_tell_what_a_run_did() {
         assert!(error < 1e-9, "S21 at {f} Hz off by {error}");
     }
 }
+
+#[test]
+fn a_time_monitor_without_an_end_records_until_the_run_stops() {
+    let mut project = project("100");
+    plane_wave(&mut project, Direction::PlusZ, Polarization::X);
+    for (name, end) in [
+        ("open", None),
+        ("to 1.5 ns", Some("1.5")),
+        ("to 0.5 ns", Some("0.5")),
+    ] {
+        project
+            .create_output(OutputInput {
+                name: name.into(),
+                kind: OutputKind::FieldMonitor {
+                    field: MonitorField::E,
+                    at: Sampling::Times {
+                        start: "0.2".into(),
+                        end: end.map(Into::into),
+                        step: "0.1".into(),
+                    },
+                    region: None,
+                },
+            })
+            .unwrap();
+    }
+    let results = run_with(&mut project, StopCriterion::Duration { time: "1.5".into() }).unwrap();
+    let series = |index: usize| {
+        let OutputData::FieldSeries(series) = &results.outputs[index].data else {
+            panic!("a field series expected");
+        };
+        (
+            real(&series.times.data).to_vec(),
+            real(&series.x.data).to_vec(),
+        )
+    };
+    let (open, open_x) = series(0);
+    let (to_end, to_end_x) = series(1);
+    let (short, _) = series(2);
+
+    // 0.2, 0.3, …, 1.5 ns: up to the stop, the same as ending there.
+    assert_eq!(open.len(), 14, "{open:?}");
+    assert!((open[13] - 1.5e-9).abs() < 2e-12, "last at {}", open[13]);
+    assert_eq!((open, open_x), (to_end, to_end_x));
+    assert_eq!(short.len(), 4);
+}

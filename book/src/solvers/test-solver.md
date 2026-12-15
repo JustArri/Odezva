@@ -14,7 +14,8 @@ It writes results of the right shapes and units:
 
 - a Gaussian pulse at every probe, with its spectrum,
 - zero fields in monitors, on 51 points across their region or the
-  domain,
+  domain (a time monitor without an end as if the run stopped 10 steps
+  after its start),
 - zero S-parameters.
 
 It offers one diagnostic, `steps` (per run): the step count, and
