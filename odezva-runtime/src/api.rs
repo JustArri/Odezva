@@ -235,7 +235,7 @@ struct JobPath {
 struct DatasetPath {
     job_id: JobId,
     output_id: OutputId,
-    /// From the results index: `values`, `e0.values`, …
+    /// From the results index: `values`, `e0m0.values`, …
     dataset: String,
 }
 

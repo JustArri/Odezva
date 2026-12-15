@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { terminalLabel } from '$lib/excitations';
     import Icon from '@iconify/svelte';
     import playIcon from '@iconify-icons/lucide/play';
     import pauseIcon from '@iconify-icons/lucide/pause';
@@ -37,9 +38,6 @@
         },
         time: { scale: timeScale[details.units.time], name: timeUnits[details.units.time] }
     });
-
-    const excitationName = (id: number) =>
-        details.excitations.find((e) => e.id === id)?.name ?? `excitation ${id}`;
 
     /** Every array of the result, by the name it is downloaded under. */
     const refs = $derived.by((): { name: string; ref: ArrayRef }[] => {
@@ -108,7 +106,7 @@
     });
 
     const fileName = $derived(
-        [result.name, result.excitation != null ? excitationName(result.excitation) : null]
+        [result.name, terminalLabel(details, result.terminal)]
             .filter(Boolean)
             .join('-')
             .replace(/[^\w.-]+/g, '_')
@@ -273,7 +271,7 @@
         </div>
     {:else if result.data.type === 's_matrix'}
         {@const data = result.data}
-        {@const ports = data.ports}
+        {@const ports = data.terminals}
         {@const count = ports.length}
         {@const all = ports.flatMap((_, i) => ports.map((_, j) => `${i},${j}`))}
         {@const chosen = entries ?? ports.map((_, i) => `${i},0`)}
@@ -334,9 +332,9 @@
                     ? [{ ...frequencyBand, color: 'rgb(127 127 127 / 0.12)' }]
                     : []} />
             <p class="text-muted text-xs">
-                {#each ports as port, index (port)}
+                {#each ports as port, index (index)}
                     <span class="mr-4">
-                        {index + 1} = {excitationName(port)}
+                        {index + 1} = {terminalLabel(details, port)}
                         <span class="text-faint">
                             ({formatNumber(data.reference_impedances[index])} Ω)
                         </span>

@@ -191,13 +191,13 @@ impl Solver for TestSolver {
 
         context.report(Progress::new(Phase::Meshing));
         let mut results = Results::default();
-        for &excitation in excitations {
+        for terminal in model.terminals(excitations) {
             for step in 0..self.steps {
                 context.check()?;
                 context.report(Progress {
                     phase: Phase::Solving,
                     fraction: Some(step as f64 / self.steps as f64),
-                    excitation: Some(excitation),
+                    terminal: Some(terminal),
                     message: format!("step {step} of {}", self.steps),
                 });
                 std::thread::sleep(self.step_delay);
@@ -207,7 +207,7 @@ impl Solver for TestSolver {
                     results.outputs.push(OutputResult {
                         output: output.id,
                         name: output.name.clone(),
-                        excitation: Some(excitation),
+                        terminal: Some(terminal),
                         data,
                     });
                 }
@@ -219,14 +219,14 @@ impl Solver for TestSolver {
             let OutputKind::SParameters { ports } = &output.kind else {
                 continue;
             };
-            let ports = ports.clone().unwrap_or_default();
-            let reference_impedances = ports
+            let terminals = model.terminals(ports.as_deref().unwrap_or_default());
+            let reference_impedances = terminals
                 .iter()
-                .map(|&port| {
+                .map(|terminal| {
                     model
                         .excitations
                         .iter()
-                        .find(|excitation| excitation.id == port)
+                        .find(|excitation| excitation.id == terminal.excitation)
                         .and_then(|excitation| match &excitation.kind {
                             ExcitationKind::Port {
                                 reference_impedance,
@@ -241,19 +241,20 @@ impl Solver for TestSolver {
                 })
                 .collect();
             let frequencies = self.frequencies(input.settings, band);
-            let count = frequencies.len() * ports.len() * ports.len();
+            let n = terminals.len();
+            let count = frequencies.len() * n * n;
             results.outputs.push(OutputResult {
                 output: output.id,
                 name: output.name.clone(),
-                excitation: None,
+                terminal: None,
                 data: OutputData::SMatrix(SMatrix {
                     values: Array::new(
-                        vec![frequencies.len(), ports.len(), ports.len()],
+                        vec![frequencies.len(), n, n],
                         "",
                         ArrayData::Complex(vec![Complex::ZERO; count]),
                     ),
                     frequencies: Array::real("Hz", frequencies),
-                    ports,
+                    terminals,
                     reference_impedances,
                 }),
             });

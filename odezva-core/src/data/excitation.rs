@@ -1,8 +1,9 @@
 //! Excitations: where and how a signal drives the fields.
 //!
 //! An excitation refers to a signal and says how it enters the domain: as a
-//! plane wave or through a port. In 1D a port sits on the z-min or z-max face
-//! and carries the single TEM mode. Ports define S-parameters.
+//! plane wave given by angles, or through a port with its modes. In 1D a
+//! port sits on the z-min or z-max face and its modes are TEM, each with a
+//! polarization angle. Each port mode is a terminal of the S-matrix.
 
 use crate::{
     data::{
@@ -24,49 +25,56 @@ use serde::{Deserialize, Serialize};
 
 entity_id!(ExcitationId);
 
-/// Direction a 1D plane wave travels in.
+/// The direction a plane wave travels in, as spherical angles in degrees:
+/// `theta` from +z, `phi` from +x towards +y.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Direction {
-    PlusZ,
-    MinusZ,
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Direction<F> {
+    pub theta: F,
+    pub phi: F,
 }
 
-/// Direction of the electric field of a 1D plane wave or port mode.
+/// The direction of the electric field: `angle` in degrees. For a plane
+/// wave it turns E from θ̂ towards φ̂ of its direction; for a 1D TEM mode
+/// from +x towards +y.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Polarization {
-    #[default]
-    X,
-    Y,
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Polarization<F> {
+    pub angle: F,
+}
+
+/// A mode of a port. Each mode is a terminal: it is excited in a run of its
+/// own and has its own row and column in the S-matrix.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Mode<F> {
+    /// A TEM mode with a known field direction, as a 1D line carries.
+    Tem { polarization: Polarization<F> },
 }
 
 /// How an excitation drives the fields. `F` is the field type: sources in
 /// requests, fields in saved projects, values in the model.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ExcitationKind<F> {
     /// A plane wave entering the domain; `amplitude` is its peak electric
     /// field in V/m.
     PlaneWave {
-        direction: Direction,
-        polarization: Polarization,
+        direction: Direction<F>,
+        polarization: Polarization<F>,
         amplitude: F,
     },
-    /// A port on a domain face, driving its TEM mode of `polarization`
-    /// (x when absent) with the signal. A port receives only waves of its
-    /// own polarization, so two ports on one face with different
-    /// polarizations make a dual-polarized port. S-parameters are referred
-    /// to `reference_impedance` (Ω); absent means the port's own line
-    /// impedance, which in 1D is the wave impedance of the medium at the
-    /// face.
+    /// A port on a domain face with its modes, at least one. S-parameters
+    /// are referred to `reference_impedance` (Ω); absent means the port's
+    /// own line impedance, which in 1D is the wave impedance of the medium
+    /// at the face.
     Port {
         face: Face,
-        #[serde(default)]
-        polarization: Polarization,
+        modes: Vec<Mode<F>>,
         #[serde(default = "none", skip_serializing_if = "Option::is_none")]
         reference_impedance: Option<F>,
     },
@@ -80,28 +88,50 @@ fn none<T>() -> Option<T> {
 pub static AMPLITUDE: FieldSpec = FieldSpec::constant("amplitude", Quantity::ElectricField);
 pub static REFERENCE_IMPEDANCE: FieldSpec =
     FieldSpec::constant("reference_impedance", Quantity::Impedance).positive();
+pub static THETA: FieldSpec = FieldSpec::constant("theta", Quantity::Angle);
+pub static PHI: FieldSpec = FieldSpec::constant("phi", Quantity::Angle);
+pub static ANGLE: FieldSpec = FieldSpec::constant("angle", Quantity::Angle);
 
 impl<F> FieldSet<F> for ExcitationKind<F> {
     type With<G> = ExcitationKind<G>;
 
     fn fields(&self) -> Vec<(String, &'static FieldSpec, &F)> {
         match self {
-            ExcitationKind::PlaneWave { amplitude, .. } => {
-                vec![("amplitude".to_owned(), &AMPLITUDE, amplitude)]
-            }
+            ExcitationKind::PlaneWave {
+                direction,
+                polarization,
+                amplitude,
+            } => vec![
+                ("direction.theta".to_owned(), &THETA, &direction.theta),
+                ("direction.phi".to_owned(), &PHI, &direction.phi),
+                ("polarization.angle".to_owned(), &ANGLE, &polarization.angle),
+                ("amplitude".to_owned(), &AMPLITUDE, amplitude),
+            ],
             ExcitationKind::Port {
+                modes,
                 reference_impedance,
                 ..
-            } => reference_impedance
-                .iter()
-                .map(|value| {
+            } => {
+                let mut fields: Vec<_> = modes
+                    .iter()
+                    .enumerate()
+                    .map(|(index, Mode::Tem { polarization })| {
+                        (
+                            format!("modes[{index}].polarization.angle"),
+                            &ANGLE,
+                            &polarization.angle,
+                        )
+                    })
+                    .collect();
+                fields.extend(reference_impedance.iter().map(|value| {
                     (
                         "reference_impedance".to_owned(),
                         &REFERENCE_IMPEDANCE,
                         value,
                     )
-                })
-                .collect(),
+                }));
+                fields
+            }
         }
     }
 
@@ -112,17 +142,29 @@ impl<F> FieldSet<F> for ExcitationKind<F> {
                 polarization,
                 amplitude,
             } => ExcitationKind::PlaneWave {
-                direction,
-                polarization,
+                direction: Direction {
+                    theta: f(&THETA, direction.theta),
+                    phi: f(&PHI, direction.phi),
+                },
+                polarization: Polarization {
+                    angle: f(&ANGLE, polarization.angle),
+                },
                 amplitude: f(&AMPLITUDE, amplitude),
             },
             ExcitationKind::Port {
                 face,
-                polarization,
+                modes,
                 reference_impedance,
             } => ExcitationKind::Port {
                 face,
-                polarization,
+                modes: modes
+                    .into_iter()
+                    .map(|Mode::Tem { polarization }| Mode::Tem {
+                        polarization: Polarization {
+                            angle: f(&ANGLE, polarization.angle),
+                        },
+                    })
+                    .collect(),
                 reference_impedance: reference_impedance
                     .map(|value| f(&REFERENCE_IMPEDANCE, value)),
             },
@@ -130,15 +172,100 @@ impl<F> FieldSet<F> for ExcitationKind<F> {
     }
 }
 
+impl<F> ExcitationKind<F> {
+    /// How many terminals, and so runs, the excitation has: one per port
+    /// mode, one for a plane wave.
+    pub fn terminal_count(&self) -> usize {
+        match self {
+            ExcitationKind::PlaneWave { .. } => 1,
+            ExcitationKind::Port { modes, .. } => modes.len(),
+        }
+    }
+
+    /// Checks what fields cannot: a port has at least one mode.
+    pub fn check_shape(&self) -> Result<(), ProjectError> {
+        match self {
+            ExcitationKind::Port { modes, .. } if modes.is_empty() => Err(
+                ProjectError::InvalidExcitation("a port needs at least one mode".into()),
+            ),
+            _ => Ok(()),
+        }
+    }
+}
+
 impl ExcitationKind<String> {
-    /// An x-polarized port on `face`, referred to its own line impedance.
+    /// A port on `face` with one TEM mode polarized along x, referred to
+    /// its own line impedance.
     pub fn port(face: Face) -> Self {
+        Self::port_with_angles(face, &["0"])
+    }
+
+    /// A port on `face` with a TEM mode for each polarization angle.
+    pub fn port_with_angles(face: Face, angles: &[&str]) -> Self {
         ExcitationKind::Port {
             face,
-            polarization: Polarization::X,
+            modes: angles
+                .iter()
+                .map(|angle| Mode::Tem {
+                    polarization: Polarization {
+                        angle: (*angle).to_owned(),
+                    },
+                })
+                .collect(),
             reference_impedance: None,
         }
     }
+
+    /// A plane wave along z: forward (θ = 0) or backward (θ = 180), with
+    /// polarization angle `psi`.
+    pub fn plane_wave_z(forward: bool, psi: &str, amplitude: &str) -> Self {
+        ExcitationKind::PlaneWave {
+            direction: Direction {
+                theta: if forward { "0" } else { "180" }.to_owned(),
+                phi: "0".to_owned(),
+            },
+            polarization: Polarization {
+                angle: psi.to_owned(),
+            },
+            amplitude: amplitude.to_owned(),
+        }
+    }
+}
+
+/// One run of an excitation: a mode of a port, or a plane wave (mode 0).
+/// Results and S-matrices are given per terminal.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct Terminal {
+    pub excitation: ExcitationId,
+    pub mode: usize,
+}
+
+impl Terminal {
+    pub fn new(excitation: ExcitationId, mode: usize) -> Self {
+        Self { excitation, mode }
+    }
+}
+
+impl std::fmt::Display for Terminal {
+    /// `e0m1`: the prefix of the terminal's datasets.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "e{}m{}", self.excitation, self.mode)
+    }
+}
+
+/// The unit vectors of a plane wave from its angles in radians: the
+/// direction of travel k̂ and of the electric field
+/// ê = cos ψ θ̂ + sin ψ φ̂, as `[x, y, z]`.
+pub fn plane_wave_vectors(theta: f64, phi: f64, psi: f64) -> ([f64; 3], [f64; 3]) {
+    let (st, ct) = theta.sin_cos();
+    let (sp, cp) = phi.sin_cos();
+    let (ss, cs) = psi.sin_cos();
+    let k = [st * cp, st * sp, ct];
+    let theta_hat = [ct * cp, ct * sp, -st];
+    let phi_hat = [-sp, cp, 0.0];
+    let e = std::array::from_fn(|i| cs * theta_hat[i] + ss * phi_hat[i]);
+    (k, e)
 }
 
 /// A new excitation.
@@ -253,6 +380,7 @@ impl Excitations {
         engine: &mut Engine,
     ) -> Result<(ExcitationId, ChangeSet), ProjectError> {
         let name = self.items.check_name(name, None)?;
+        kind.check_shape()?;
         let (kind, changes) = create_fields(kind, engine)?;
         let id = self.items.push(Excitation { name, signal, kind });
         Ok((id, changes))
@@ -273,6 +401,7 @@ impl Excitations {
             .map(|name| self.items.check_name(&name, Some(id)))
             .transpose()?;
         if let Some(kind) = &patch.kind {
+            kind.check_shape()?;
             check_fields(kind)?;
         }
 
@@ -309,6 +438,13 @@ impl Excitations {
     /// Checks loaded excitations: valid unique names. Signal references are
     /// checked by the project.
     pub(crate) fn validate(&self) -> Result<(), String> {
-        self.items.validate_names()
+        self.items.validate_names()?;
+        for (_, excitation) in self.iter() {
+            excitation
+                .kind
+                .check_shape()
+                .map_err(|error| format!("excitation '{}': {error}", excitation.name))?;
+        }
+        Ok(())
     }
 }

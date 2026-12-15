@@ -12,7 +12,7 @@ use crate::{
     data::{
         capability::Capabilities,
         domain::{Boundary, Dimension, Face, Faces},
-        excitation::{Direction, ExcitationId, ExcitationKind, Excitations},
+        excitation::{ExcitationId, ExcitationKind, Excitations, Mode, Terminal},
         field::{FieldSet, FieldSpec, Quantity, field_values},
         geometry::{Axis, Bounds, Point},
         material::{MaterialId, MaterialKind},
@@ -26,7 +26,10 @@ use crate::{
     expressions::engine::{Engine, ExpressionErrorKind, ExpressionValue},
 };
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::{
+    collections::BTreeSet,
+    f64::consts::{FRAC_PI_2, PI},
+};
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -207,6 +210,22 @@ pub enum IssueCode {
 }
 
 impl Model {
+    /// The terminals of `excitations`, in order: each port mode, each plane
+    /// wave. Each is one run.
+    pub fn terminals(&self, excitations: &[ExcitationId]) -> Vec<Terminal> {
+        excitations
+            .iter()
+            .filter_map(|&id| {
+                self.excitations
+                    .iter()
+                    .find(|excitation| excitation.id == id)
+            })
+            .flat_map(|excitation| {
+                (0..excitation.kind.terminal_count()).map(|mode| Terminal::new(excitation.id, mode))
+            })
+            .collect()
+    }
+
     /// Whether the project has no general issues. Setups have their own.
     pub fn is_valid(&self) -> bool {
         self.issues.is_empty()
@@ -586,69 +605,107 @@ fn build_excitations(
     si: impl Fn(Quantity) -> Real + Copy,
     issues: &mut Vec<ModelIssue>,
 ) -> Vec<ModelExcitation> {
-    let mut ports: Vec<(Face, crate::data::excitation::Polarization, &str)> = Vec::new();
+    // Every port mode so far, by face: its angle, port and mode index.
+    let mut modes: Vec<(Face, Real, &str, usize)> = Vec::new();
     let mut model = Vec::new();
     for (id, excitation) in excitations.iter() {
         let target = IssueTarget::Excitation { id };
         let kind = field_values(excitation.kind(), engine, si);
         check_fields(target, "", &kind, issues);
+        let mut issue = |field: &str, code, message: String| {
+            issues.push(ModelIssue {
+                target,
+                field: Some(field.into()),
+                code,
+                message,
+            });
+        };
 
-        if let ExcitationKind::PlaneWave { direction, .. } = kind {
+        if let ExcitationKind::PlaneWave { direction, .. } = &kind
+            && let Some(theta) = direction.theta.constant()
+        {
+            // 1D fields only travel along z.
+            let face = if theta.abs() < ANGLE_TOLERANCE {
+                Some(Face::ZMin)
+            } else if (theta - PI).abs() < ANGLE_TOLERANCE {
+                Some(Face::ZMax)
+            } else {
+                issue(
+                    "direction.theta",
+                    IssueCode::DimensionMismatch,
+                    format!(
+                        "1D plane waves travel along z: theta must be 0° or 180°, not {}°",
+                        degrees(theta)
+                    ),
+                );
+                None
+            };
             // A plane wave comes from outside the domain, through the face
             // it travels away from.
-            let face = match direction {
-                Direction::PlusZ => Face::ZMin,
-                Direction::MinusZ => Face::ZMax,
-            };
-            let boundary = *boundaries.get(face);
-            if boundary != Boundary::Open {
-                issues.push(ModelIssue {
-                    target,
-                    field: Some("direction".into()),
-                    code: IssueCode::BoundaryMismatch,
-                    message: format!(
-                        "plane wave '{}' enters through {}, which must be open, not {}",
-                        excitation.name(),
-                        face.name(),
-                        boundary.name()
-                    ),
-                });
+            if let Some(face) = face {
+                let boundary = *boundaries.get(face);
+                if boundary != Boundary::Open {
+                    issue(
+                        "direction.theta",
+                        IssueCode::BoundaryMismatch,
+                        format!(
+                            "plane wave '{}' enters through {}, which must be open, not {}",
+                            excitation.name(),
+                            face.name(),
+                            boundary.name()
+                        ),
+                    );
+                }
             }
         }
         if let ExcitationKind::Port {
-            face, polarization, ..
-        } = kind
+            face,
+            modes: port_modes,
+            ..
+        } = &kind
         {
+            let face = *face;
             let boundary = *boundaries.get(face);
             if boundary != Boundary::Open {
-                issues.push(ModelIssue {
-                    target,
-                    field: Some("face".into()),
-                    code: IssueCode::BoundaryMismatch,
-                    message: format!(
+                issue(
+                    "face",
+                    IssueCode::BoundaryMismatch,
+                    format!(
                         "port '{}' needs an open boundary at {}, not {}",
                         excitation.name(),
                         face.name(),
                         boundary.name()
                     ),
-                });
+                );
             }
-            if let Some((_, _, other)) = ports
-                .iter()
-                .find(|(used, polarized, _)| *used == face && *polarized == polarization)
-            {
-                issues.push(ModelIssue {
-                    target,
-                    field: Some("face".into()),
-                    code: IssueCode::PortConflict,
-                    message: format!(
-                        "port '{}' is on {} with the same polarization as port '{other}'",
-                        excitation.name(),
-                        face.name()
-                    ),
+            // Modes sharing a face must be perpendicular, so each receives
+            // only its own wave.
+            for (index, Mode::Tem { polarization }) in port_modes.iter().enumerate() {
+                let Some(angle) = polarization.angle.constant() else {
+                    continue;
+                };
+                let clash = modes.iter().find(|&&(other_face, other, _, _)| {
+                    let apart = (angle - other).rem_euclid(PI);
+                    other_face == face && (apart - FRAC_PI_2).abs() > ANGLE_TOLERANCE
                 });
+                if let Some(&(_, other, port, mode)) = clash {
+                    issue(
+                        &format!("modes[{index}].polarization.angle"),
+                        IssueCode::PortConflict,
+                        format!(
+                            "mode {} of port '{}' ({}°) is not perpendicular to mode {} of \
+                             port '{port}' ({}°) on {}",
+                            index + 1,
+                            excitation.name(),
+                            degrees(angle),
+                            mode + 1,
+                            degrees(other),
+                            face.name()
+                        ),
+                    );
+                }
+                modes.push((face, angle, excitation.name(), index));
             }
-            ports.push((face, polarization, excitation.name()));
         }
 
         model.push(ModelExcitation {
@@ -999,6 +1056,16 @@ fn constant_bounds(min: &Point<ExpressionValue>, max: &Point<ExpressionValue>) -
         min: constant_point(min)?,
         max: constant_point(max)?,
     })
+}
+
+/// Angles closer than this, in radians, are equal.
+const ANGLE_TOLERANCE: Real = 1e-9;
+
+/// An angle for messages, in degrees.
+fn degrees(radians: Real) -> String {
+    let value = radians.to_degrees();
+    let rounded = (value * 1e6).round() / 1e6;
+    format!("{}", if rounded == 0.0 { 0.0 } else { rounded })
 }
 
 fn constant_point(point: &Point<ExpressionValue>) -> Option<Point<Real>> {

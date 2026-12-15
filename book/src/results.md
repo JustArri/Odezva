@@ -5,19 +5,19 @@ units, whichever solver made them.
 
 ```
 Results { job, outputs: [OutputResult] }
-OutputResult { output, name, excitation, data }
+OutputResult { output, name, terminal, data }
 
 data (tagged by `type`)
 ├── time_signal      a probe in a time-domain run, with its spectrum
 ├── spectrum         a probe in a frequency-domain run
 ├── field_snapshot   a frequency monitor
 ├── field_series     a time monitor
-└── s_matrix         S-parameters: ports, reference_impedances, frequencies, values
+└── s_matrix         S-parameters: terminals, reference_impedances, frequencies, values
 ```
 
-Probes and monitors have one result per excitation, with `excitation` set
-to the excitation solved; S-parameters have one result for the whole run
-(`excitation` is null).
+Probes and monitors have one result per terminal, with `terminal` set to the
+one solved, `{ excitation, mode }` (mode 0 for a plane wave); S-parameters
+have one result for the whole run (`terminal` is null).
 
 | Type | Contents |
 |---|---|
@@ -25,7 +25,7 @@ to the excitation solved; S-parameters have one result for the whole run
 | `Spectrum` | `frequencies`, `values` (complex) |
 | `FieldSnapshot` | `frequency`, `positions`, components `x`, `y`, `z` (complex phasors) |
 | `FieldSeries` | `times`, `positions`, components `x`, `y`, `z` (real, `[times, points]`) |
-| `SMatrix` | `ports`, `reference_impedances` (Ω), `frequencies`, `values` (complex, `[frequency, i, j]`: S_ij with port j excited) |
+| `SMatrix` | `terminals`, `reference_impedances` (Ω), `frequencies`, `values` (complex, `[frequency, i, j]`: S_ij with terminal j excited) |
 
 - Spectra, monitor phasors and S-parameters are **divided by the
   excitation signal's spectrum**, so they describe the structure, not the
@@ -38,9 +38,9 @@ to the excitation solved; S-parameters have one result for the whole run
 ## Datasets
 
 Every array is a **dataset** with a shape, an SI unit and a type (`real` or
-`complex`). Results per excitation are prefixed with the excitation's id:
-`e0.values`, `e0.frequencies`, `e0.spectrum` for a probe in the run of
-excitation 0; S-parameters have plain `frequencies` and `values`. In the
+`complex`). Results per terminal are prefixed with the excitation's id and the mode:
+`e0m0.values`, `e0m0.frequencies`, `e0m0.spectrum` for a probe in the run
+of excitation 0's first mode; S-parameters have plain `frequencies` and `values`. In the
 index, the arrays sit inside each result's `data`, each with its `dataset`
 name, `shape`, `unit` and `dtype`.
 

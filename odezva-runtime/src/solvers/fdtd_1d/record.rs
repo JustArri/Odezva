@@ -7,14 +7,12 @@
 //! or after each sample time; H is half a step later than E.
 
 use super::{
+    Polarization,
     grid::{End, Grid},
     spectral::Dft,
 };
 use crate::{
-    data::{
-        excitation::Polarization,
-        output::{Component, MonitorField, OutputKind, ProbeField, Sampling},
-    },
+    data::output::{Component, MonitorField, OutputKind, ProbeField, Sampling},
     expressions::engine::ExpressionValue,
     jobs::results::{
         Array, ArrayData, Complex, FieldSeries, FieldSnapshot, OutputData, Spectrum, TimeSignal,
@@ -32,8 +30,7 @@ pub(super) enum Recorder {
     Probe {
         electric: bool,
         unit: &'static str,
-        /// The field's sign in the requested component (0 when the run's
-        /// polarization has none).
+        /// The share of the run's field in the requested component.
         factor: f64,
         /// The sample index and the weight of the next one.
         at: (usize, f64),
@@ -81,11 +78,10 @@ impl Recorder {
                     ProbeField::E => (
                         true,
                         "V/m",
-                        match (component, polarization) {
-                            (Component::X, Polarization::X) | (Component::Y, Polarization::Y) => {
-                                1.0
-                            }
-                            _ => 0.0,
+                        match component {
+                            Component::X => polarization.cos,
+                            Component::Y => polarization.sin,
+                            Component::Z => 0.0,
                         },
                         locate(&grid.x, z),
                     ),
@@ -94,10 +90,10 @@ impl Recorder {
                         (
                             false,
                             "A/m",
-                            match (component, polarization) {
-                                (Component::Y, Polarization::X) => 1.0,
-                                (Component::X, Polarization::Y) => -1.0,
-                                _ => 0.0,
+                            match component {
+                                Component::X => -polarization.sin,
+                                Component::Y => polarization.cos,
+                                Component::Z => 0.0,
                             },
                             locate(&centers, z),
                         )
@@ -379,8 +375,8 @@ fn node_h<T: Copy + Add<Output = T> + Mul<f64, Output = T>>(
     }
 }
 
-/// x, y, z of a monitored quantity from the run's E and H (H = Hᵧ for an
-/// x-polarized run, −Hₓ for a y-polarized one).
+/// x, y, z of a monitored quantity from the run's E and H, which point
+/// along the polarization and k̂ × it.
 fn components(
     field: MonitorField,
     polarization: Polarization,
@@ -388,10 +384,8 @@ fn components(
     h: f64,
     sigma: f64,
 ) -> [f64; 3] {
-    let (ex, ey, hx, hy) = match polarization {
-        Polarization::X => (e, 0.0, 0.0, h),
-        Polarization::Y => (0.0, e, -h, 0.0),
-    };
+    let Polarization { cos, sin } = polarization;
+    let (ex, ey, hx, hy) = (e * cos, e * sin, -h * sin, h * cos);
     match field {
         MonitorField::E => [ex, ey, 0.0],
         MonitorField::H => [hx, hy, 0.0],
@@ -410,10 +404,8 @@ fn phasor_components(
     sigma: f64,
 ) -> [Complex; 3] {
     let zero = Complex::ZERO;
-    let (ex, ey, hx, hy) = match polarization {
-        Polarization::X => (e, zero, zero, h),
-        Polarization::Y => (zero, e, h * -1.0, zero),
-    };
+    let Polarization { cos, sin } = polarization;
+    let (ex, ey, hx, hy) = (e * cos, e * sin, h * -sin, h * cos);
     match field {
         MonitorField::E => [ex, ey, zero],
         MonitorField::H => [hx, hy, zero],

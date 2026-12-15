@@ -1,0 +1,75 @@
+import type {
+    ExcitationKindExprInfo,
+    ExpressionValue,
+    Face,
+    ProjectDetails
+} from '$lib/generated/editor/models';
+import type { Terminal } from '$lib/generated/runtime/models';
+
+export const faces: Record<Face, string> = { z_min: 'z min', z_max: 'z max' };
+
+/** An angle field's value: editor fields are in project units, degrees for angles. */
+const degrees = (value: ExpressionValue): number | null =>
+    value.kind === 'value' ? value.value : null;
+
+const rounded = (value: number) => Number(value.toFixed(6)).toString();
+
+/** An angle field for summaries: `90°`, or its expression when it has no value. */
+export function angleText(info: { expression: string; value: ExpressionValue }): string {
+    const value = degrees(info.value);
+    return value == null ? info.expression : `${rounded(value)}°`;
+}
+
+/** The face a plane wave enters through: z min for θ = 0, z max for θ = 180°. */
+export function waveFace(kind: ExcitationKindExprInfo & { type: 'plane_wave' }): Face {
+    const theta = degrees(kind.direction.theta.value);
+    return theta != null && Math.abs(theta - 180) < 1e-6 ? 'z_max' : 'z_min';
+}
+
+/**
+ * The unit E of a plane wave, (x, y, z): cos ψ θ̂ + sin ψ φ̂. `null` while an
+ * angle has no value.
+ */
+export function waveField(
+    kind: ExcitationKindExprInfo & { type: 'plane_wave' }
+): [number, number, number] | null {
+    const [theta, phi, psi] = [
+        kind.direction.theta.value,
+        kind.direction.phi.value,
+        kind.polarization.angle.value
+    ].map((value) => {
+        const angle = degrees(value);
+        return angle == null ? null : (angle * Math.PI) / 180;
+    });
+    if (theta == null || phi == null || psi == null) return null;
+    const thetaHat = [
+        Math.cos(theta) * Math.cos(phi),
+        Math.cos(theta) * Math.sin(phi),
+        -Math.sin(theta)
+    ];
+    const phiHat = [-Math.sin(phi), Math.cos(phi), 0];
+    const e = thetaHat.map((value, i) => Math.cos(psi) * value + Math.sin(psi) * phiHat[i]);
+    return e.map((value) => (Math.abs(value) < 1e-12 ? 0 : value)) as [number, number, number];
+}
+
+/** A short text for a unit vector: `Ex`, `−Ey`, or `(0.87, 0.5) E`. */
+export function fieldText([x, y]: [number, number, number]): string {
+    if (y === 0) return x > 0 ? 'Ex' : '−Ex';
+    if (x === 0) return y > 0 ? 'Ey' : '−Ey';
+    return `E along (${rounded(Number(x.toFixed(3)))}, ${rounded(Number(y.toFixed(3)))})`;
+}
+
+/**
+ * A run's name: the excitation's, with the mode when its port has several:
+ * `port 1`, `port 1, mode 2`. `null` terminals are whole-run results.
+ */
+export function terminalLabel(
+    details: ProjectDetails | null | undefined,
+    terminal: Terminal | null | undefined
+): string {
+    if (!terminal) return '';
+    const excitation = details?.excitations.find((entry) => entry.id === terminal.excitation);
+    const name = excitation?.name ?? `excitation ${terminal.excitation}`;
+    const modes = excitation?.kind.type === 'port' ? excitation.kind.modes.length : 1;
+    return modes > 1 ? `${name}, mode ${terminal.mode + 1}` : name;
+}

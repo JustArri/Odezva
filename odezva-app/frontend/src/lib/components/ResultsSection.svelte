@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { terminalLabel } from '$lib/excitations';
     import { goto } from '$app/navigation';
     import { page } from '$app/state';
     import * as api from '$lib/generated/runtime/api';
@@ -61,8 +62,6 @@
     });
 
     const result = $derived(results?.outputs[resultIndex] ?? results?.outputs[0] ?? null);
-    const excitationName = (id: number) =>
-        store.details?.excitations.find((e) => e.id === id)?.name ?? `excitation ${id}`;
     const kinds = {
         time_signal: 'time signal',
         spectrum: 'spectrum',
@@ -133,8 +132,8 @@
                             onclick={() => show(job, index)}>
                             <div class="truncate">{entry.name}</div>
                             <div class="text-faint truncate text-xs">
-                                {entry.excitation != null
-                                    ? `${excitationName(entry.excitation)} · `
+                                {entry.terminal != null
+                                    ? `${terminalLabel(store.details, entry.terminal)} · `
                                     : ''}{kinds[entry.data.type]}
                             </div>
                         </button>

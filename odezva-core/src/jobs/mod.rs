@@ -6,7 +6,7 @@ pub mod npy;
 pub mod results;
 
 use crate::data::{
-    excitation::ExcitationId,
+    excitation::Terminal,
     model::{Model, ModelIssue},
     project::{Project, ProjectId},
     setup::SetupId,
@@ -211,8 +211,8 @@ pub struct Progress {
     pub phase: Phase,
     /// 0 to 1, when the solver can estimate it.
     pub fraction: Option<f64>,
-    /// The excitation being solved.
-    pub excitation: Option<ExcitationId>,
+    /// The terminal being solved.
+    pub terminal: Option<Terminal>,
     /// "t = 1.2 ns, energy −23 dB", …
     pub message: String,
 }
@@ -222,7 +222,7 @@ impl Progress {
         Self {
             phase,
             fraction: None,
-            excitation: None,
+            terminal: None,
             message: String::new(),
         }
     }

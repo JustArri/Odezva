@@ -7,7 +7,7 @@ Solvers live in the job service. Each describes itself:
   "id": "fdtd_1d",
   "name": "1D FDTD",
   "version": "0.0.0",
-  "description": "Finite differences in the time domain on a non-uniform grid along z, one excitation at a time.",
+  "description": "Finite differences in the time domain on a non-uniform grid along z, one terminal at a time.",
   "capabilities": { … },
   "settings": [ … ]
 }

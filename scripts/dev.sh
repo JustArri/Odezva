@@ -3,8 +3,10 @@
 # each line prefixed with its name. Ctrl+C stops all of them; a second Ctrl+C
 # kills what is still running. When one exits, the others are stopped too.
 #
-#   scripts/dev.sh                 # editor :8081, runtime :8082, GUI :5173
-#   scripts/dev.sh --test-solver   # the runtime with the test solver
+#   scripts/dev.sh                    # editor :8081, runtime :8082, GUI :5173
+#   scripts/dev.sh --no-test-solver   # the runtime without the test solvers
+#
+# The runtime hosts the test solvers next to the real ones by default.
 #
 # Other addresses: EDITOR_BIND, RUNTIME_BIND and GUI_PORT. The dev GUI expects
 # the services on its host's ports 8081 and 8082.
@@ -15,13 +17,14 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 editor_bind="${EDITOR_BIND:-0.0.0.0:8081}"
 runtime_bind="${RUNTIME_BIND:-0.0.0.0:8082}"
 gui_port="${GUI_PORT:-5173}"
-runtime_args=()
+test_solver=1
 
 for arg in "$@"; do
     case "$arg" in
-        --test-solver) runtime_args+=(--test-solver --test-solver-step-ms 50) ;;
+        --test-solver) test_solver=1 ;;
+        --no-test-solver) test_solver=0 ;;
         -h | --help)
-            sed -n '2,11p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+            sed -n '2,13p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
         *)
@@ -30,6 +33,11 @@ for arg in "$@"; do
             ;;
     esac
 done
+
+runtime_args=()
+if ((test_solver)); then
+    runtime_args+=(--test-solver --test-solver-step-ms 50)
+fi
 
 cd "$root" || exit 1
 echo "building the services…"

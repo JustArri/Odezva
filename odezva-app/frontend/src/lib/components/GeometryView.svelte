@@ -24,6 +24,7 @@
     } from '$lib/geometry';
     import { appendObject, confirmDeleteObject, splitObject } from '$lib/objects';
     import { cssColor } from '$lib/materials';
+    import { waveFace } from '$lib/excitations';
     import { formatNumber, lengthUnits } from '$lib/units';
     import { select, selectedId } from '$lib/selection';
 
@@ -561,8 +562,7 @@
         const counts = { z_min: 0, z_max: 0 };
         return details.excitations.map((excitation) => {
             const kind = excitation.kind;
-            const face =
-                kind.type === 'port' ? kind.face : kind.direction === 'plus_z' ? 'z_min' : 'z_max';
+            const face = kind.type === 'port' ? kind.face : waveFace(kind);
             const slot = counts[face]++;
             return {
                 id: excitation.id,

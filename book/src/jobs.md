@@ -47,7 +47,7 @@ queued ──▶ running ──▶ finished
 
 - **Running** carries progress: the phase (`preparing`, `meshing`,
   `solving`, `post_processing`), the fraction done when known, the
-  excitation being solved and a message.
+  terminal being solved (`{ excitation, mode }`) and a message.
 - **Failed** carries the error, such as a material leaving its allowed range
   during the run.
 - **Cancelled** jobs have no results.
