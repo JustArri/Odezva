@@ -51,8 +51,13 @@ pub struct JobProgress {
 pub struct ProjectChange {
     pub project_id: ProjectId,
     pub revision: u64,
+
     /// Whether the project has edits not yet reflected in its model.
     pub dirty: bool,
+
+    /// Whether the project differs from its saved file, or has none yet.
+    pub unsaved: bool,
+
     /// The project's fingerprint after the change, to tell which jobs it
     /// made outdated.
     pub fingerprint: String,

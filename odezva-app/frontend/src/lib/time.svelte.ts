@@ -16,7 +16,7 @@ export function formatAgo(iso: string, now: number): string {
     if (seconds < 60) return `${Math.round(seconds)} s ago`;
     if (seconds < 3600) return `${Math.round(seconds / 60)} min ago`;
     if (seconds < 86400) return `${Math.round(seconds / 3600)} h ago`;
-    return new Date(time).toLocaleString();
+    return formatDateTime(iso);
 }
 
 const clock = $state({ now: Date.now() });
@@ -25,4 +25,13 @@ setInterval(() => (clock.now = Date.now()), 1000);
 /** The current time, updated every second, for live durations. */
 export function now(): number {
     return clock.now;
+}
+
+export function formatDateTime(iso: string): string {
+    const d = new Date(iso);
+    const two = (n: number) => String(n).padStart(2, '0');
+    return (
+        `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ` +
+        `${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`
+    );
 }

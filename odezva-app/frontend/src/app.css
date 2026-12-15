@@ -46,6 +46,36 @@
     color-scheme: dark;
 }
 
+@layer base {
+    button,
+    select,
+    summary,
+    label,
+    [role='button'],
+    [role='tab'],
+    [role='radio'],
+    nav a {
+        user-select: none;
+    }
+    input,
+    textarea,
+    [contenteditable='true'] {
+        user-select: text;
+    }
+}
+
+/* 72 % matches LIGHT_ACCENT_SHARE in theme.svelte.ts. */
+:root.custom-accent {
+    --c-accent: color-mix(in srgb, rgb(var(--accent-rgb)) 72%, black);
+    --c-accent-soft: rgb(var(--accent-rgb) / 0.14);
+    --c-on-accent: var(--on-accent);
+}
+
+:root.custom-accent.dark {
+    --c-accent: rgb(var(--accent-rgb));
+    --c-accent-soft: rgb(var(--accent-rgb) / 0.12);
+}
+
 @theme inline {
     --color-canvas: var(--c-canvas);
     --color-panel: var(--c-panel);
@@ -64,6 +94,7 @@
     --color-warn: var(--c-warn);
     --color-danger: var(--c-danger);
     --color-danger-soft: var(--c-danger-soft);
+    --color-ok-soft: color-mix(in srgb, var(--c-ok) 12%, transparent);
     --font-sans: 'Inter Variable', 'Inter', ui-sans-serif, system-ui, sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, 'SFMono-Regular', Menlo, monospace;
 }

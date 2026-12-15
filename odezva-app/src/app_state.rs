@@ -55,6 +55,7 @@ impl AppState {
             project_id,
             revision: project.revision(),
             dirty: project.is_dirty(),
+            unsaved: project.is_unsaved(),
             fingerprint: project.fingerprint(),
             kind,
         };

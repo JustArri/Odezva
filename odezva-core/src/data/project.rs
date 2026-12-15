@@ -156,6 +156,7 @@ pub struct Project {
     revision: u64,
     dirty: bool,
     model: Option<Model>,
+    saved_fingerprint: Option<String>,
 }
 
 /// What a project file stores. Saved files carry a `version` field; loading an
@@ -302,7 +303,9 @@ impl<'de> Deserialize<'de> for Project {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let definition = ProjectDefinition::deserialize(deserializer)?;
         definition.validate().map_err(D::Error::custom)?;
-        Ok(Self::from_definition(definition))
+        let mut project = Self::from_definition(definition);
+        project.mark_saved();
+        Ok(project)
     }
 }
 
@@ -348,6 +351,7 @@ impl Project {
             revision: 0,
             dirty: true,
             model: None,
+            saved_fingerprint: None,
         }
     }
 
@@ -390,6 +394,14 @@ impl Project {
 
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    pub fn is_unsaved(&self) -> bool {
+        self.saved_fingerprint.as_deref() != Some(self.fingerprint().as_str())
+    }
+
+    pub fn mark_saved(&mut self) {
+        self.saved_fingerprint = Some(self.fingerprint());
     }
 
     /// Whether edits since the last [`Project::update_model`] affect the model.
@@ -1205,6 +1217,21 @@ mod tests {
             .unwrap()
             .push(serde_json::json!({ "id": 50, "source": "1", "parameter": null }));
         assert!(load(orphan).contains("expression 50 belongs to nothing"));
+    }
+
+    #[test]
+    fn unsaved_follows_the_last_save() {
+        let mut project = project();
+        assert!(project.is_unsaved(), "a new project has no file");
+        project.mark_saved();
+        assert!(!project.is_unsaved());
+
+        add(&mut project, "0", "1");
+        assert!(project.is_unsaved());
+
+        let json = serde_json::to_string(&project).unwrap();
+        let loaded: Project = serde_json::from_str(&json).unwrap();
+        assert!(!loaded.is_unsaved(), "a loaded project matches its file");
     }
 
     #[test]

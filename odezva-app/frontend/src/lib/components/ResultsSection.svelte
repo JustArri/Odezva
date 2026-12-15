@@ -4,7 +4,7 @@
     import * as api from '$lib/generated/api';
     import { errorMessage, ok } from '$lib/api/fetch';
     import type { JobView, ResultsArrayRef } from '$lib/generated/models';
-    import { isOutdated, projectJobs } from '$lib/state/jobs.svelte';
+    import { isOutdated, projectJobs, shortId } from '$lib/state/jobs.svelte';
     import type { ProjectStore } from '$lib/state/project.svelte';
     import { formatAgo, now } from '$lib/time.svelte';
     import ResultView from './ResultView.svelte';
@@ -85,7 +85,10 @@
                         show(finished.find((j) => j.id === event.currentTarget.value) ?? null)}>
                     {#each finished as option (option.id)}
                         <option value={option.id}>
-                            {option.setup_name} · {formatAgo(option.submitted_at, now())}
+                            {option.setup_name} · {shortId(option.id)} · {formatAgo(
+                                option.submitted_at,
+                                now()
+                            )}
                         </option>
                     {/each}
                 </select>

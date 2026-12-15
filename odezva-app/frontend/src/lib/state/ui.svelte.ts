@@ -1,7 +1,7 @@
 /**
  * Layout choices shared across the app and remembered between visits: the
- * bottom panel's tab, whether it is open and its height, and whether the
- * geometry strip is shown.
+ * bottom panel's tab, whether it is open and its height, whether the
+ * geometry strip is shown, and the z range it shows per project.
  */
 type BottomTab = 'issues' | 'jobs';
 
@@ -10,20 +10,28 @@ interface Layout {
     bottomOpen: boolean;
     bottomHeight: number;
     geometryOpen: boolean;
+    geometryRanges: Record<string, ViewRange>;
 }
+
+export type ViewRange = { start: number; end: number };
 
 const KEY = 'odezva-layout';
 const defaults: Layout = {
     bottomTab: 'jobs',
     bottomOpen: true,
     bottomHeight: 176,
-    geometryOpen: true
+    geometryOpen: true,
+    geometryRanges: {}
 };
 
 function stored(): Layout {
     try {
         const value = JSON.parse(localStorage.getItem(KEY) ?? '{}');
-        return { ...defaults, ...(value && typeof value === 'object' ? value : {}) };
+        const layout = { ...defaults, ...(value && typeof value === 'object' ? value : {}) };
+        if (!layout.geometryRanges || typeof layout.geometryRanges !== 'object') {
+            layout.geometryRanges = {};
+        }
+        return layout;
     } catch {
         return { ...defaults };
     }
@@ -70,6 +78,14 @@ export const ui = {
     },
     set geometryOpen(open: boolean) {
         state.geometryOpen = open;
+        remember();
+    },
+    geometryRange(projectId: string): ViewRange | null {
+        return state.geometryRanges[projectId] ?? null;
+    },
+    setGeometryRange(projectId: string, range: ViewRange | null) {
+        if (range && range.end > range.start) state.geometryRanges[projectId] = { ...range };
+        else delete state.geometryRanges[projectId];
         remember();
     }
 };

@@ -13,9 +13,9 @@
             'rounded px-1.5 py-px text-xs',
             state.type === 'queued' && 'bg-inset text-muted',
             state.type === 'running' && 'bg-accent-soft text-accent',
-            state.type === 'finished' && 'text-ok',
+            state.type === 'finished' && 'bg-ok-soft text-ok',
             state.type === 'failed' && 'bg-danger-soft text-danger',
-            state.type === 'cancelled' && 'text-faint'
+            state.type === 'cancelled' && 'bg-inset text-faint'
         ]}>
         {state.type}
     </span>

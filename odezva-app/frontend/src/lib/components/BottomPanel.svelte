@@ -1,7 +1,8 @@
 <script lang="ts">
+    import { formatDateTime } from '$lib/time.svelte';
     import Icon from '@iconify/svelte';
     import alert from '@iconify-icons/lucide/circle-alert';
-    import { allJobs, isOutdated } from '$lib/state/jobs.svelte';
+    import { allJobs, isOutdated, shortId } from '$lib/state/jobs.svelte';
     import { ui } from '$lib/state/ui.svelte';
     import chevronDown from '@iconify-icons/lucide/chevron-down';
     import chevronUp from '@iconify-icons/lucide/chevron-up';
@@ -164,6 +165,9 @@
                                         class="hover:underline">
                                         {job.setup_name}
                                     </a>
+                                    <span class="text-faint ml-1 font-mono text-xs" title={job.id}>
+                                        {shortId(job.id)}
+                                    </span>
                                     {#if isOutdated(job)}
                                         <span
                                             class="text-warn ml-1 text-[10px] tracking-wide uppercase"
@@ -173,8 +177,9 @@
                                     {/if}
                                 </td>
                                 <td class="py-1 pr-4"><JobState state={job.state} /></td>
-                                <td class="text-faint py-1 text-right text-xs whitespace-nowrap">
-                                    {new Date(job.submitted_at).toLocaleString()}
+                                <td
+                                    class="text-faint py-1 text-right font-mono text-xs whitespace-nowrap">
+                                    {formatDateTime(job.submitted_at)}
                                 </td>
                             </tr>
                         {/each}

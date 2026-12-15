@@ -1,12 +1,11 @@
 <script lang="ts">
     import * as api from '$lib/generated/api';
-    import { errorMessage, ok } from '$lib/api/fetch';
+    import { errorMessage } from '$lib/api/fetch';
     import type { ObjectInfo, ObjectPatch } from '$lib/generated/models';
-    import { ask } from '$lib/state/dialog.svelte';
+    import { appendObject, confirmDeleteObject } from '$lib/objects';
     import type { ProjectStore } from '$lib/state/project.svelte';
     import { select, selectedId } from '$lib/selection';
-    import { cssColor, freshName } from '$lib/materials';
-    import { objectSpans } from '$lib/geometry';
+    import { cssColor } from '$lib/materials';
     import { formatNumber, lengthUnits } from '$lib/units';
     import EntityList from './EntityList.svelte';
     import ExprInput from './ExprInput.svelte';
@@ -21,39 +20,10 @@
     const materialOf = (id: number) => details.materials.find((material) => material.id === id);
     let error = $state<string | null>(null);
 
-    /** A material for a new object: the last non-built-in one, else PEC. */
-    function defaultMaterial(): number {
-        const own = details.materials.filter((material) => !material.builtin);
-        const pick =
-            own.at(-1) ??
-            details.materials.find((material) => material.builtin === 'pec') ??
-            details.materials[0];
-        return pick.id;
-    }
-
     async function add() {
         error = null;
-        // After the last object, as wide as it, or 10 units from 0.
-        const spans = objectSpans(details);
-        const last = spans.reduce<(typeof spans)[number] | null>(
-            (best, span) => (!best || span.end > best.end ? span : best),
-            null
-        );
-        const start = last ? last.end : 0;
-        const width = last ? last.end - last.start : 10;
         try {
-            const created = ok(
-                await api.createObject(store.id, {
-                    name: freshName('object', objects),
-                    material: defaultMaterial(),
-                    shape: {
-                        type: 'interval',
-                        start: formatNumber(start),
-                        end: formatNumber(start + width)
-                    }
-                })
-            );
-            await select(store.id, 'objects', created.data.id);
+            await select(store.id, 'objects', await appendObject(store.id, details));
         } catch (failure) {
             error = errorMessage(failure);
         }
@@ -71,14 +41,10 @@
     }
 
     async function remove(target: ObjectInfo) {
-        const answer = await ask(`Delete object ‘${target.name}’?`, 'This cannot be undone.', [
-            { label: 'Delete', value: 'delete', tone: 'danger' }
-        ]);
-        if (answer !== 'delete') return;
         error = null;
         try {
-            await api.deleteObject(store.id, target.id);
-            await select(store.id, 'objects', null);
+            if (await confirmDeleteObject(store.id, target))
+                await select(store.id, 'objects', null);
         } catch (failure) {
             error = errorMessage(failure);
         }
@@ -119,8 +85,8 @@
         {#if object}
             {@const target = object}
             <div class="grid max-w-2xl gap-5 p-5">
-                <div class="flex items-end gap-3">
-                    <div class="flex flex-1 flex-col gap-1">
+                <div class="flex flex-wrap items-end gap-3">
+                    <div class="flex min-w-48 flex-1 flex-col gap-1">
                         <span class="label">Name</span>
                         <TextCell
                             boxed

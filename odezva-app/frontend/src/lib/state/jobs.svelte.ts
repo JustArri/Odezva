@@ -118,3 +118,7 @@ export async function deleteJob(id: JobId) {
 }
 
 export { errorMessage };
+
+export function shortId(id: string): string {
+    return id.slice(0, 8);
+}

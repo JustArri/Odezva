@@ -18,11 +18,12 @@
         projectJobs,
         rerunJob,
         RunRefused,
-        runSetup
+        runSetup,
+        shortId
     } from '$lib/state/jobs.svelte';
     import { ask } from '$lib/state/dialog.svelte';
     import type { ProjectStore } from '$lib/state/project.svelte';
-    import { formatAgo, formatDuration, now } from '$lib/time.svelte';
+    import { formatAgo, formatDateTime, formatDuration, now } from '$lib/time.svelte';
     import JobState from './JobState.svelte';
 
     let { store }: { store: ProjectStore } = $props();
@@ -82,7 +83,7 @@
     async function remove(job: JobView) {
         const answer = await ask(
             'Delete job?',
-            `The ${job.setup_name} run of ${new Date(job.submitted_at).toLocaleString()} and its results will be deleted. This cannot be undone.`,
+            `Job ${shortId(job.id)} (${job.setup_name}, queued ${formatDateTime(job.submitted_at)}) and its results will be deleted. This cannot be undone.`,
             [{ label: 'Delete', value: 'delete', tone: 'danger' }]
         );
         if (answer !== 'delete') return;
@@ -173,6 +174,9 @@
                         <td class="px-2 py-1.5">
                             <div class="flex items-center gap-2">
                                 <span>{job.setup_name}</span>
+                                <span class="text-faint font-mono text-xs" title={job.id}>
+                                    {shortId(job.id)}
+                                </span>
                                 {#if outdated}
                                     <span
                                         class="border-warn/50 text-warn rounded border px-1 text-[10px] tracking-wide uppercase"
@@ -260,17 +264,18 @@
             {/if}
             <dl class="grid grid-cols-[8rem_1fr] gap-y-1 text-xs">
                 <dt class="text-muted">Queued</dt>
-                <dd>{new Date(job.submitted_at).toLocaleString()}</dd>
+                <dd class="font-mono text-xs">{formatDateTime(job.submitted_at)}</dd>
                 {#if 'started_at' in state}
                     <dt class="text-muted">Started</dt>
-                    <dd>{new Date(state.started_at).toLocaleString()}</dd>
+                    <dd class="font-mono text-xs">{formatDateTime(state.started_at)}</dd>
                 {/if}
                 {#if 'finished_at' in state}
                     <dt class="text-muted">Ended</dt>
                     <dd>
-                        {new Date(state.finished_at).toLocaleString()}{duration(job) !== '—'
-                            ? ` (${duration(job)})`
-                            : ''}
+                        <span class="font-mono text-xs">{formatDateTime(state.finished_at)}</span>
+                        {#if duration(job) !== '—'}
+                            <span class="text-muted">({duration(job)})</span>
+                        {/if}
                     </dd>
                 {/if}
                 <dt class="text-muted">Snapshot</dt>

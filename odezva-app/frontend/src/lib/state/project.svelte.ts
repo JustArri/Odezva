@@ -86,6 +86,7 @@ export class ProjectStore {
         }
         details.revision = change.revision;
         details.dirty = change.dirty;
+        details.unsaved = change.unsaved;
         this.dirty = change.dirty;
         switch (change.type) {
             case 'Name':

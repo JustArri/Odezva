@@ -46,8 +46,9 @@ coefficients or a time step belong to a solver, not to the project.
 Implemented in `odezva-core` and `odezva-app`:
 
 - Project: name, units (default mm, GHz, ns), frequency range as constant
-  expressions, revision, dirty flag; saved files are versioned and migrated
-  on load.
+  expressions, revision, dirty flag, unsaved flag (the fingerprint differs
+  from the one last saved or loaded; a new project is unsaved); saved files
+  are versioned and migrated on load.
 - Parameters: the expression `Engine`, with per-expression status and
   variable dependencies.
 - Expression fields (`ExprField`) with allowed variables and value ranges,

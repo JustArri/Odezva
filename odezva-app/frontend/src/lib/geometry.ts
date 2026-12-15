@@ -44,3 +44,88 @@ export function ticks(start: number, end: number, count = 6): number[] {
     }
     return result;
 }
+
+export type Side = 'start' | 'end';
+
+export type Endpoint = {
+    id: number;
+    side: Side;
+    z: number;
+    expression: string;
+    literal: boolean;
+};
+
+const LITERAL = /^\s*[-+]?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?\s*$/i;
+export const isLiteral = (expression: string) => LITERAL.test(expression);
+
+export function endpoints(details: ProjectDetails): Endpoint[] {
+    return objectSpans(details).flatMap((span) => {
+        const shape = details.objects.find((object) => object.id === span.id)!.shape;
+        return (['start', 'end'] as const).map((side) => ({
+            id: span.id,
+            side,
+            z: span[side],
+            expression: shape[side].expression,
+            literal: isLiteral(shape[side].expression)
+        }));
+    });
+}
+
+export function niceStep(unitsPerPixel: number, pixels = 8): number {
+    const raw = unitsPerPixel * pixels;
+    if (!(raw > 0)) return 1;
+    const power = 10 ** Math.floor(Math.log10(raw));
+    return [1, 2, 5, 10].map((f) => f * power).find((s) => s >= raw) ?? raw;
+}
+
+export function formatAt(value: number, step: number): string {
+    const digits = Math.max(0, Math.min(12, Math.ceil(-Math.log10(step) + 1e-9)));
+    const text = String(Number(value.toFixed(digits)));
+    return text === '-0' ? '0' : text;
+}
+
+/**
+ * Ends at the same place count by side: an object ending where a moving
+ * start is lies left of it.
+ */
+export function dragLimits(
+    all: Endpoint[],
+    moving: Endpoint[],
+    minWidth: number,
+    eps = 1e-9
+): { min: number; max: number } {
+    let min = -Infinity;
+    let max = Infinity;
+    const movingSet = new Set(moving.map((e) => `${e.id}/${e.side}`));
+    for (const m of moving) {
+        for (const o of all) {
+            if (movingSet.has(`${o.id}/${o.side}`)) continue;
+            const gap = o.id === m.id ? minWidth : 0;
+            const same = Math.abs(o.z - m.z) <= eps;
+            const left = o.z < m.z - eps || (same && o.side === 'end' && m.side === 'start');
+            const right = o.z > m.z + eps || (same && o.side === 'start' && m.side === 'end');
+            if (left) min = Math.max(min, o.z - m.z + gap);
+            if (right) max = Math.min(max, o.z - m.z - gap);
+        }
+    }
+    return { min, max };
+}
+
+export function shiftedShapes(
+    details: ProjectDetails,
+    moving: Endpoint[],
+    offset: number,
+    step: number
+): Map<number, { start: string; end: string }> {
+    const shapes = new Map<number, { start: string; end: string }>();
+    for (const end of moving) {
+        const object = details.objects.find((entry) => entry.id === end.id)!;
+        const shape = shapes.get(end.id) ?? {
+            start: object.shape.start.expression,
+            end: object.shape.end.expression
+        };
+        shape[end.side] = formatAt(end.z + offset, step);
+        shapes.set(end.id, shape);
+    }
+    return shapes;
+}

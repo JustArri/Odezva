@@ -1,17 +1,24 @@
 <script lang="ts">
     import Icon from '@iconify/svelte';
     import plus from '@iconify-icons/lucide/plus';
+    import gear from '@iconify-icons/lucide/settings';
     import { page } from '$app/state';
     import { openProjects } from '$lib/state/projects.svelte';
     import ConnectionIndicator from './ConnectionIndicator.svelte';
-    import ThemeToggle from './ThemeToggle.svelte';
 
     const current = $derived(page.params.id);
 </script>
 
 <header class="border-line bg-panel flex h-10 shrink-0 items-stretch gap-3 border-b pr-2 pl-3">
     <a href="/" class="flex items-center gap-2 font-semibold tracking-tight">
-        <img src="/favicon.svg" alt="" class="size-5" />
+        <svg viewBox="0 0 32 32" class="text-fg size-5" aria-hidden="true">
+            <path
+                d="M4 16c3 0 3-8 6-8s3 16 6 16 3-12 6-12 3 6 6 6"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2.5"
+                stroke-linecap="round" />
+        </svg>
         Odezva
     </a>
 
@@ -27,7 +34,7 @@
                 <span class="truncate">{project.name}</span>
                 {#if project.dirty}
                     <span
-                        class="bg-warn size-1.5 shrink-0 rounded-full"
+                        class="bg-accent size-1.5 shrink-0 rounded-full"
                         title="Edits not in the model yet">
                     </span>
                 {/if}
@@ -43,6 +50,15 @@
 
     <div class="flex items-center gap-2">
         <ConnectionIndicator />
-        <ThemeToggle />
+        <a
+            href="/settings"
+            class={[
+                'hover:bg-hover hover:text-fg rounded p-1.5',
+                page.url.pathname === '/settings' ? 'text-accent' : 'text-muted'
+            ]}
+            title="Settings"
+            aria-label="Settings">
+            <Icon icon={gear} class="size-4" />
+        </a>
     </div>
 </header>

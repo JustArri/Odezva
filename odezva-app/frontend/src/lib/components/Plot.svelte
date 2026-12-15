@@ -52,15 +52,23 @@
         const observer = new MutationObserver(() => themeVersion++);
         observer.observe(document.documentElement, {
             attributes: true,
-            attributeFilter: ['class']
+            // The theme toggles a class; the accent sets style properties.
+            attributeFilter: ['class', 'style']
         });
         return () => observer.disconnect();
     });
 
     function colors() {
-        const style = getComputedStyle(document.documentElement);
-        const get = (name: string) => style.getPropertyValue(name).trim();
-        return {
+        // Resolved through an element, so `color-mix(…)` and `var(…)` arrive
+        // as plain colours the canvas understands.
+        const probe = document.createElement('span');
+        probe.style.display = 'none';
+        document.body.append(probe);
+        const get = (name: string) => {
+            probe.style.color = `var(${name})`;
+            return getComputedStyle(probe).color;
+        };
+        const resolved = {
             fg: get('--c-muted'),
             grid: get('--c-line'),
             palette: [
@@ -72,6 +80,8 @@
                 '#d77bb0'
             ]
         };
+        probe.remove();
+        return resolved;
     }
 
     const data = $derived([x, ...series.map((s) => s.values)] as uPlot.AlignedData);

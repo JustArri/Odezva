@@ -182,6 +182,25 @@ Development: run the app (`cargo run -p odezva-app`, port 8080) and
   objects in their material colours (translucent, so overlaps show), each
   face's boundary and a z axis; clicking an object selects it, clicking the
   background opens the domain.
+- **Editing in the 1D view:** dragging an edge moves every object end there
+  (touching objects stay touching). Dragging an object moves it alone: the
+  neighbour it moves into gives way, the one it leaves stays, so a gap
+  opens; with Ctrl both neighbours follow. Drags snap to the other ends
+  within 6 px, else to a 1-2-5 grid of about 8 px (Shift turns snapping
+  off), and stop where an object would turn inside out or cross an end that
+  stays; Escape cancels. Each changed object gets both bounds in one edit.
+  Only plain numbers move: an end such as `30 + d` refuses, and says so.
+  Double-clicking an object splits it there (the new part keeps its
+  material and end expression and takes the next number of its name); the
+  + in the strip's margin adds an object after the last, and the bin (or
+  Delete on a clicked object) deletes the selected one after asking. Alt is
+  not used: desktops such as KDE take Alt-drag to move windows.
+- **Range shown:** the ruler in the strip's margin opens a row with *Fit
+  the domain* (the default) and a fixed From/To in the length unit, per
+  project and remembered in the browser (`odezva-layout`), so objects can
+  be dragged into empty space and gaps left between them. The mouse wheel
+  zooms around the pointer and a sideways scroll (or Shift with the wheel)
+  pans; either fixes the range. Drawing is cut at the plot's ends.
 - **Materials** send their whole kind on every edit (the API replaces
   `kind`); dispersion terms are added, edited and removed in the form.
   Built-in materials offer only name and colour. Delete is disabled while
@@ -262,11 +281,22 @@ Development: run the app (`cargo run -p odezva-app`, port 8080) and
   selects), `.btn` with `-primary`/`-secondary`/`-ghost`/`-danger`/`-sm`,
   `.label` and `.eyebrow`; every editor uses them, so they share one height,
   focus ring and radius. Inter is bundled (`@fontsource-variable/inter`).
+- **Save** is greyed out while the project matches its file (the API's
+  `unsaved` flag); closing such a project does not ask.
 - **Wording:** solver progress is in the project's time unit with four
   significant digits, and its fraction is unknown (a busy bar, not 0 %)
   while the signal still feeds energy in; durations under a second read
   "< 1 s"; unreadable saved files say why. British spelling with -ize, as in
   the docs.
+- **Settings page** (`/settings`, the gear in the top bar): theme and accent
+  colour, as in aaw, remembered in `localStorage` (`odezva-theme`,
+  `odezva-accent`). The default accent is each theme's own blue; a chosen one
+  sets `--accent-rgb` and the `custom-accent` class, and the light theme
+  darkens it (72 %) so text in it stays readable. Text on the accent turns
+  black or white by luminance. Charts re-read their colours when it changes.
+- **Narrow windows:** the model status text hides below 1024 px (the Update
+  model button's colour and tooltip still say it); editor headers wrap
+  instead of squeezing the name field.
 
 ## Steps
 

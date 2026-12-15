@@ -59,6 +59,13 @@
     }
 
     async function close() {
+        if (!details.unsaved) {
+            await run('close', async () => {
+                await api.closeProject(store.id);
+                await goto('/');
+            });
+            return;
+        }
         const answer = await ask(
             `Close ‘${details.name}’?`,
             'Edits since the last save are lost unless you save first.',
@@ -124,7 +131,11 @@
     {/if}
 
     <div class="ml-auto flex items-center gap-1">
-        <span class={['mr-2 text-xs', store.dirty ? 'text-warn' : 'text-muted']}>
+        <span
+            class={[
+                'mr-2 hidden text-xs whitespace-nowrap lg:inline',
+                store.dirty ? 'text-warn' : 'text-muted'
+            ]}>
             {#if store.model == null}
                 No model yet
             {:else if store.dirty}
@@ -136,13 +147,23 @@
         <button
             type="button"
             class={['btn', store.dirty || store.model == null ? 'btn-primary' : 'btn-secondary']}
+            title={store.model == null
+                ? 'No model yet'
+                : store.dirty
+                  ? 'Edits not in the model'
+                  : 'Model up to date'}
             disabled={busy !== null}
             onclick={updateModel}>
             <Icon icon={refresh} class={['size-3.5', busy === 'update' && 'animate-spin']} />
             Update model
         </button>
         <RunButton {store} />
-        <button type="button" class={button} disabled={busy !== null} onclick={saveProject}>
+        <button
+            type="button"
+            class={button}
+            title={details.unsaved ? 'Save to the project file' : 'Nothing to save'}
+            disabled={busy !== null || !details.unsaved}
+            onclick={saveProject}>
             <Icon icon={save} class="size-3.5" />
             {saved ? 'Saved' : 'Save'}
         </button>

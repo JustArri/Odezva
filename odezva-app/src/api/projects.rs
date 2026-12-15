@@ -46,12 +46,19 @@ pub fn saved_router() -> OpenApiRouter<AppState> {
 pub struct ProjectSummary {
     pub id: ProjectId,
     pub name: String,
+
     /// Increases with every edit.
     pub revision: u64,
+
     /// Whether edits are not yet reflected in the model.
     pub dirty: bool,
+
+    /// Whether the project differs from its saved file, or has none yet.
+    pub unsaved: bool,
+
     /// Revision of the last built model, if any.
     pub model_revision: Option<u64>,
+
     /// A hash of the definition; a job is outdated while it differs from
     /// the job's `fingerprint`.
     pub fingerprint: String,
@@ -64,6 +71,7 @@ impl ProjectSummary {
             name: project.name().to_owned(),
             revision: project.revision(),
             dirty: project.is_dirty(),
+            unsaved: project.is_unsaved(),
             model_revision: project.model().map(|model| model.revision),
             fingerprint: project.fingerprint(),
         }
@@ -241,10 +249,11 @@ async fn save_project(
     Path(ProjectPath { project_id }): Path<ProjectPath>,
 ) -> ApiResult<StatusCode> {
     let project = get_project(&state, project_id).await?;
-    let project = project.read().await;
+    let mut project = project.write().await;
     project_files::save(project_id, &project)
         .await
         .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+    project.mark_saved();
     state.publish(project_id, &project, ProjectChangeKind::Saved);
     Ok(StatusCode::NO_CONTENT)
 }

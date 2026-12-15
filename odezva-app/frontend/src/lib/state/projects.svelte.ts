@@ -48,6 +48,7 @@ onNotification((notification) => {
     const project = open[index];
     project.revision = change.revision;
     project.dirty = change.dirty;
+    project.unsaved = change.unsaved;
     project.fingerprint = change.fingerprint;
     if (change.type === 'Name') project.name = change.data.name;
     if (change.type === 'Model') project.model_revision = change.data.model.revision;

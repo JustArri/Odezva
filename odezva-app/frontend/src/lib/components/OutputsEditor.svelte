@@ -176,8 +176,8 @@
             {@const target = output}
             {@const kind = target.kind}
             <div class="grid max-w-2xl gap-5 p-5">
-                <div class="flex items-end gap-3">
-                    <div class="flex flex-1 flex-col gap-1">
+                <div class="flex flex-wrap items-end gap-3">
+                    <div class="flex min-w-48 flex-1 flex-col gap-1">
                         <span class="label">Name</span>
                         <TextCell
                             boxed

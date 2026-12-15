@@ -138,7 +138,7 @@
         {#if material}
             {@const target = material}
             <div class="grid max-w-3xl gap-5 p-5">
-                <div class="flex items-end gap-3">
+                <div class="flex flex-wrap items-end gap-3">
                     <label class="flex flex-col gap-1">
                         <span class="label">Colour</span>
                         <input
@@ -147,7 +147,7 @@
                             value={hexColor(target.color)}
                             onchange={(event) => setColor(target, event.currentTarget.value)} />
                     </label>
-                    <div class="flex flex-1 flex-col gap-1">
+                    <div class="flex min-w-48 flex-1 flex-col gap-1">
                         <span class="label">Name</span>
                         <TextCell
                             boxed
