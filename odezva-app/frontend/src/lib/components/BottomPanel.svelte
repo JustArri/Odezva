@@ -10,6 +10,7 @@
     import type { Issue, ProjectStore } from '$lib/state/project.svelte';
     import { describeTarget, sectionOf } from '$lib/issues';
     import JobState from './JobState.svelte';
+    import ParametersEditor from './ParametersEditor.svelte';
 
     let { store }: { store: ProjectStore } = $props();
 
@@ -27,6 +28,10 @@
     }
     const setupName = (id: number) =>
         store.details?.setups.find((setup) => setup.id === id)?.name ?? `setup ${id}`;
+    const badParameters = $derived(
+        (store.details?.parameters ?? []).filter((parameter) => parameter.value.kind === 'error')
+            .length
+    );
     const active = $derived(
         jobs.filter((job) => job.state.type === 'queued' || job.state.type === 'running').length
     );
@@ -38,7 +43,8 @@
             count: errors || issues.length,
             tone: errors ? 'danger' : 'warn'
         },
-        { id: 'jobs' as const, label: 'Jobs', count: active, tone: 'accent' }
+        { id: 'jobs' as const, label: 'Jobs', count: active, tone: 'accent' },
+        { id: 'parameters' as const, label: 'Parameters', count: badParameters, tone: 'danger' }
     ]);
 
     // Resizing by dragging the top edge, at most 70 % of the window.
@@ -164,6 +170,8 @@
                         {/each}
                     </ul>
                 {/if}
+            {:else if ui.bottomTab === 'parameters'}
+                <ParametersEditor {store} />
             {:else if jobs.length === 0}
                 <p class="text-muted">No jobs for this project yet.</p>
             {:else}
