@@ -6,6 +6,8 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 ### Added
+ - Dimension-ready geometry
+ - Disabled objects
  - User guide
  - Development script
  - Unsaved changes warning
@@ -35,6 +37,8 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
  - Project model
 
 ### Changed
+ - Design docs moved into the book
+ - Shapes are boxes and positions are points
  - Setups name their solver
 
 ### Removed
