@@ -41,7 +41,7 @@ fields cannot vary along it.
 ## Extent
 
 The computational domain is the enabled objects' bounding box plus the
-padding on each face. The model reports it as `extent`, a box in metres
+padding on each face. The model reports it as `extent`, a box in meters
 (`{ "min": { "z": 0 }, "max": { "z": 0.07 } }` in 1D), once every object and
 padding has a value. A project without enabled objects has no extent: an
 `empty_domain` issue.

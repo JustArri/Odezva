@@ -43,7 +43,7 @@ impl Stencil {
         }
     }
 
-    /// H at node `i`, between the adjacent cell centres; zero on a magnetic
+    /// H at node `i`, between the adjacent cell centers; zero on a magnetic
     /// wall.
     fn node_h(grid: &Grid, i: usize) -> Self {
         let cells = grid.h.len();

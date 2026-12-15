@@ -524,7 +524,7 @@ mod tests {
                 ("cells", number(0.0)),
                 ("stop", choice("never")),
                 ("points", number(2.5)),
-                ("colour", choice("red")),
+                ("color", choice("red")),
                 ("level", choice("high")),
             ]),
             &Units::default(),
@@ -544,9 +544,9 @@ mod tests {
             messages,
             [
                 (
-                    "settings.colour",
+                    "settings.color",
                     IssueCode::InvalidSetting,
-                    "fdtd has no setting 'colour'"
+                    "fdtd has no setting 'color'"
                 ),
                 (
                     "settings.stop",

@@ -2,7 +2,7 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
-/* Colours by role; `.dark` swaps them. Components use the Tailwind names
+/* Colors by role; `.dark` swaps them. Components use the Tailwind names
    from `@theme` below (bg-panel, text-muted, border-line, …). */
 :root {
     --c-canvas: #eef1f4;
@@ -64,7 +64,7 @@
     }
 
     /* Checkboxes: a rounded box that fills with the accent, the tick drawn
-       in its contrast colour so it suits a custom accent too. */
+       in its contrast color so it suits a custom accent too. */
     input[type='checkbox'] {
         appearance: none;
         display: inline-grid;
@@ -163,7 +163,7 @@ body {
     @apply bg-canvas text-fg font-sans text-sm antialiased;
 }
 
-/* Scrollbars: a thin rounded thumb over no track, in the line colours.
+/* Scrollbars: a thin rounded thumb over no track, in the line colors.
    Firefox has only the standard properties; WebKit takes the pseudo-elements,
    which allow the rounded, inset thumb. */
 @supports not selector(::-webkit-scrollbar) {

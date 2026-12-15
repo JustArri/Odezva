@@ -10,7 +10,7 @@ signals or time snapshots). A setup picks one by id.
 Both take `cells_per_wavelength` (ignored) and a frequency count:
 `frequency_points` (default 1001) or `points` (default 101).
 
-Its field is each excitation's signal travelling along +z at c from the
+Its field is each excitation's signal traveling along +z at c from the
 domain's start, 1 V/m at the signal's peak, unchanged by materials and
 boundaries. It records it through the same recording as real solvers:
 

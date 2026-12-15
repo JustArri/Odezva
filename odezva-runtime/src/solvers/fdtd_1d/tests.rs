@@ -291,7 +291,7 @@ fn the_pml_absorbs_what_reaches_it() {
 }
 
 #[test]
-fn a_y_polarized_wave_travelling_down_has_its_own_fields() {
+fn a_y_polarized_wave_traveling_down_has_its_own_fields() {
     let mut project = project("100");
     plane_wave(&mut project, Direction::MinusZ, Polarization::Y);
     probe(&mut project, ProbeField::E, Component::Y, "30");
@@ -362,7 +362,7 @@ fn slabs_reflect_and_transmit_as_the_analytic_solution_says() {
         let slab = project
             .create_material(MaterialInput {
                 name: "slab".into(),
-                color: None,
+                preview_color: None,
                 kind: MaterialKind::Normal(NormalMaterial {
                     epsilon_r: epsilon_r.to_string(),
                     mu_r: mu_r.to_string(),
@@ -486,7 +486,7 @@ fn power_flow_is_the_incident_power() {
 }
 
 #[test]
-fn a_port_launches_one_watt_per_square_metre() {
+fn a_port_launches_one_watt_per_square_meter() {
     let mut project = project("100");
     project
         .create_excitation(ExcitationInput {
@@ -567,7 +567,7 @@ fn material(project: &mut Project, name: &str, kind: NormalMaterial<String>) -> 
     project
         .create_material(MaterialInput {
             name: name.into(),
-            color: None,
+            preview_color: None,
             kind: MaterialKind::Normal(kind),
         })
         .unwrap()

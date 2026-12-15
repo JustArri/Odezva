@@ -6,6 +6,7 @@
     import plus from '@iconify-icons/lucide/plus';
     import trash from '@iconify-icons/lucide/trash-2';
     import ruler from '@iconify-icons/lucide/ruler-dimension-line';
+    import palette from '@iconify-icons/lucide/palette';
     import { ui } from '$lib/state/ui.svelte';
     import { errorMessage } from '$lib/api/fetch';
     import * as edits from '$lib/edits';
@@ -53,7 +54,7 @@
         locked: string | null;
     };
 
-    // An object pushes the neighbour it moves into and leaves the other behind,
+    // An object pushes the neighbor it moves into and leaves the other behind,
     // so which ends move depends on the direction.
     type Drag = {
         /** Without Ctrl: ends move alone, over other objects. */
@@ -125,10 +126,16 @@
 
     const timeUnit = $derived(timeScale[details.units.time]);
     const showMap = $derived(
-        !!map && !store.dirty && map.revision === store.model?.revision && !drag?.active
+        ui.sampledColors &&
+            !!map &&
+            !store.dirty &&
+            map.revision === store.model?.revision &&
+            !drag?.active
     );
     const mapTimes = $derived(showMap ? (map?.times ?? null) : null);
-    const mapImage = $derived(map ? map.frames[Math.min(frame, map.frames.length - 1)] : null);
+    const mapImage = $derived(
+        map ? map.frames[Math.min(frame, map.frames.length - 1)].toDataURL() : null
+    );
 
     function setSpan(side: 'start' | 'end', text: string) {
         const value = Number(text);
@@ -235,7 +242,7 @@
     const aligned = (event: MouseEvent) => event.ctrlKey || event.metaKey;
 
     const objectHint =
-        'Drag to move, over others too (Ctrl: snap and push neighbours), ' +
+        'Drag to move, over others too (Ctrl: snap and push neighbors), ' +
         'double-click to split, Delete to remove';
 
     function zoom(event: WheelEvent) {
@@ -696,7 +703,7 @@
                     onclick={() => select(store.id, 'domain', null)}
                     onkeydown={() => {}} />
                 {#if showMap && mapImage}
-                    <!-- What the solver sees, coloured, from the model. -->
+                    <!-- What the solver sees, colored, from the model. -->
                     <image
                         href={mapImage}
                         x={x(extent.start)}
@@ -1018,6 +1025,17 @@
                 <span class="text-muted">{unit}</span>
             </div>
         {/if}
+        <button
+            type="button"
+            class={['btn btn-ghost btn-sm size-6 px-0', ui.sampledColors && 'text-accent']}
+            title={ui.sampledColors
+                ? 'Drawing parametrized preview colors as the model samples them; click for one color per material'
+                : 'Drawing one color per material; click to draw parametrized preview colors as sampled'}
+            aria-label="Sampled preview colors"
+            aria-pressed={ui.sampledColors}
+            onclick={() => (ui.sampledColors = !ui.sampledColors)}>
+            <Icon icon={palette} class="size-3.5" />
+        </button>
         <button
             type="button"
             class="btn btn-ghost btn-sm size-6 px-0"

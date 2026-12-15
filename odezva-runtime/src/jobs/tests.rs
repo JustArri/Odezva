@@ -219,7 +219,7 @@ fn settings_the_solver_does_not_take_fail_the_job() {
                         .with_diagnostic("mesh")
                         .with("frequency_points", "2.5")
                         .with_choice("cells_per_wavelength", "many")
-                        .with("colour", "1"),
+                        .with("color", "1"),
                 ),
                 ..Default::default()
             },
@@ -243,7 +243,7 @@ fn settings_the_solver_does_not_take_fail_the_job() {
         fields,
         [
             ("diagnostics", IssueCode::InvalidSetting),
-            ("settings.colour", IssueCode::InvalidSetting),
+            ("settings.color", IssueCode::InvalidSetting),
             ("settings.cells_per_wavelength", IssueCode::InvalidSetting),
             ("settings.frequency_points", IssueCode::OutOfRange),
         ]

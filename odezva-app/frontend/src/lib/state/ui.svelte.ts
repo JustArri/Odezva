@@ -13,6 +13,7 @@ interface Layout {
     geometryOpen: boolean;
     geometryRanges: Record<string, ViewRange>;
     playbackFps: number;
+    sampledColors: boolean;
 }
 
 export type ViewRange = { start: number; end: number };
@@ -24,7 +25,8 @@ const defaults: Layout = {
     bottomHeight: 176,
     geometryOpen: true,
     geometryRanges: {},
-    playbackFps: 15
+    playbackFps: 15,
+    sampledColors: true
 };
 
 function stored(): Layout {
@@ -98,6 +100,17 @@ export const ui = {
     },
     set playbackFps(fps: number) {
         state.playbackFps = fps;
+        remember();
+    },
+    /**
+     * Whether views draw parametrized preview colors as sampled, varying
+     * along z and in time, or each material in one color.
+     */
+    get sampledColors() {
+        return state.sampledColors !== false;
+    },
+    set sampledColors(on: boolean) {
+        state.sampledColors = on;
         remember();
     }
 };

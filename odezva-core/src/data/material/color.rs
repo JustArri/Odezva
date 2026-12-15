@@ -1,6 +1,6 @@
-//! Material colours, for clients only. Every channel is an expression field
-//! that may use `$t $x $y $z`, so a colour can show how a material behaves;
-//! no solver reads them. A colour is written in one of several models and
+//! Material colors, for clients only. Every channel is an expression field
+//! that may use `$t $x $y $z`, so a color can show how a material behaves;
+//! no solver reads them. A color is written in one of several models and
 //! drawn as RGBA, converted here so that every client draws the same.
 
 use crate::{
@@ -10,7 +10,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 
-/// A material's colour. Channels run from 0 to 1 and are clamped, except
+/// A material's color. Channels run from 0 to 1 and are clamped, except
 /// hue, an angle in degrees that wraps. `F` is the field type, as for
 /// [`super::MaterialKind`].
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -37,7 +37,7 @@ pub enum MaterialColor<F> {
         l: F,
         a: F,
     },
-    /// One value from 0 to 1 along a colour scale, to show a quantity.
+    /// One value from 0 to 1 along a color scale, to show a quantity.
     Scale {
         value: F,
         scale: ColorScale,
@@ -45,7 +45,7 @@ pub enum MaterialColor<F> {
     },
 }
 
-/// A colour scale for [`MaterialColor::Scale`], from 0 to 1.
+/// A color scale for [`MaterialColor::Scale`], from 0 to 1.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -54,12 +54,80 @@ pub enum ColorScale {
     Viridis,
     /// Black through purple and orange to pale yellow; perceptually uniform.
     Magma,
-    /// Blue through grey to red, for values on either side of a middle.
+    /// Blue through gray to red, for values on either side of a middle.
     CoolWarm,
-    Grey,
+    Gray,
 }
 
-/// A colour in a request: as [`MaterialColor`], with the opacity `a`
+/// A material's preview color: how views draw the material, never read by
+/// solvers. Unless `parametrized`, it is one constant color, its channels at
+/// their preview values, and the variables they use are ignored.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PreviewColor<F> {
+    pub parametrized: bool,
+    #[serde(flatten)]
+    pub color: MaterialColor<F>,
+}
+
+/// A preview color in a request, not parametrized unless it says so.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PreviewColorInput {
+    #[serde(default)]
+    pub parametrized: bool,
+    #[serde(flatten)]
+    pub color: ColorInput,
+}
+
+impl From<ColorInput> for PreviewColorInput {
+    fn from(color: ColorInput) -> Self {
+        Self {
+            parametrized: false,
+            color,
+        }
+    }
+}
+
+impl From<PreviewColorInput> for PreviewColor<String> {
+    fn from(input: PreviewColorInput) -> Self {
+        Self {
+            parametrized: input.parametrized,
+            color: input.color.into(),
+        }
+    }
+}
+
+impl<F> FieldSet<F> for PreviewColor<F> {
+    type With<G> = PreviewColor<G>;
+
+    fn fields(&self) -> Vec<(String, &'static FieldSpec, &F)> {
+        self.color.fields()
+    }
+
+    fn map<G>(self, f: &mut impl FnMut(&'static FieldSpec, F) -> G) -> PreviewColor<G> {
+        PreviewColor {
+            parametrized: self.parametrized,
+            color: self.color.map(f),
+        }
+    }
+}
+
+impl PreviewColor<ExpressionValue> {
+    /// The color views draw: varying channels become constants at their
+    /// preview values unless the color is parametrized.
+    pub fn resolved(self) -> MaterialColor<ExpressionValue> {
+        if self.parametrized {
+            return self.color;
+        }
+        self.color.map(&mut |_, value| match value {
+            ExpressionValue::Varying { preview, .. } => ExpressionValue::Value { value: preview },
+            other => other,
+        })
+    }
+}
+
+/// A color in a request: as [`MaterialColor`], with the opacity `a`
 /// defaulting to 1.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -99,7 +167,7 @@ fn opaque() -> String {
 }
 
 impl ColorInput {
-    /// A constant RGB colour from bytes.
+    /// A constant RGB color from bytes.
     pub fn rgba(r: u8, g: u8, b: u8, a: u8) -> Self {
         let channel = |value: u8| {
             let text = format!("{:.3}", f64::from(value) / 255.0);
@@ -117,7 +185,7 @@ impl ColorInput {
         Self::rgba(r, g, b, 255)
     }
 
-    /// A default colour for the `index`-th new material.
+    /// A default color for the `index`-th new material.
     pub(super) fn for_new(index: usize) -> Self {
         const PALETTE: [(u8, u8, u8); 8] = [
             (0x4e, 0x79, 0xa7),
@@ -215,7 +283,7 @@ impl<F> FieldSet<F> for MaterialColor<F> {
     }
 }
 
-/// A colour as drawn: bytes, alpha not premultiplied.
+/// A color as drawn: bytes, alpha not premultiplied.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rgba {
@@ -226,7 +294,7 @@ pub struct Rgba {
 }
 
 impl MaterialColor<Real> {
-    /// The colour as drawn, from channel values in SI (hue in radians).
+    /// The color as drawn, from channel values in SI (hue in radians).
     pub fn rgba(&self) -> Rgba {
         let unit = |value: Real| match value.is_nan() {
             true => 0.0,
@@ -264,7 +332,7 @@ impl MaterialColor<Real> {
 }
 
 impl MaterialColor<ExpressionValue> {
-    /// The colour drawn before the colour is sampled: varying channels at
+    /// The color drawn before the color is sampled: varying channels at
     /// their preview values, and channels without a value at 0 (opacity 1).
     pub fn preview(&self) -> Rgba {
         let value = |spec: &FieldSpec, value: ExpressionValue| match value {
@@ -315,11 +383,11 @@ impl ColorScale {
                 0x3b4cc0, 0x6282ea, 0x8db0fe, 0xb8d0f9, 0xdddcdc, 0xf5c4ad, 0xf49a7b, 0xdc5d4a,
                 0xb40426,
             ],
-            ColorScale::Grey => &[0x000000, 0xffffff],
+            ColorScale::Gray => &[0x000000, 0xffffff],
         }
     }
 
-    /// The colour at `value`, 0 to 1.
+    /// The color at `value`, 0 to 1.
     pub fn at(self, value: Real) -> (Real, Real, Real) {
         let stops = self.stops();
         let position = value.clamp(0.0, 1.0) * (stops.len() - 1) as Real;
@@ -382,7 +450,7 @@ mod tests {
             rgba(scale(1.5, ColorScale::Viridis)),
             [0xfd, 0xe7, 0x25, 255]
         );
-        assert_eq!(rgba(scale(0.5, ColorScale::Grey)), [128, 128, 128, 255]);
+        assert_eq!(rgba(scale(0.5, ColorScale::Gray)), [128, 128, 128, 255]);
         assert_eq!(rgba(scale(Real::NAN, ColorScale::Magma)), [0, 0, 4, 255]);
     }
 }

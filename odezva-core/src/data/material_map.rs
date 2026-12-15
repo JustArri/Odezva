@@ -1,7 +1,7 @@
-//! The material map: what the solver will see, coloured. For each point of a
-//! uniform grid over the domain, the material there and its colour, at each
-//! preview time when a colour depends on `$t`. Views draw it behind the
-//! geometry, so a varying colour shows how its material varies.
+//! The material map: what the solver will see, colored. For each point of a
+//! uniform grid over the domain, the material there and its color, at each
+//! preview time when a color depends on `$t`. Views draw it behind the
+//! geometry, so a varying color shows how its material varies.
 
 use crate::{
     Real,
@@ -24,8 +24,10 @@ use serde::{Deserialize, Serialize};
 
 /// Sample points along z in 1D.
 pub const POINTS_1D: usize = 512;
-/// Frames when a colour depends on `$t`.
+/// Frames when a color depends on `$t`, unless asked for others.
 pub const FRAMES: usize = 100;
+/// The most frames a map may have.
+pub const MAX_FRAMES: usize = 1000;
 
 const C_0: Real = 299_792_458.0;
 
@@ -35,16 +37,16 @@ const C_0: Real = 299_792_458.0;
 pub struct MaterialMap {
     /// The model revision it was sampled from.
     pub revision: u64,
-    /// The sample points: cell centres of a uniform grid over the domain's
+    /// The sample points: cell centers of a uniform grid over the domain's
     /// extent, padding included, m.
     pub grid: Grid<Array>,
     /// The material at each point, in the grid's shape.
     pub materials: Vec<MaterialId>,
-    /// The frames' times, s; absent when no colour depends on `$t`.
+    /// The frames' times, s; absent when no color depends on `$t`.
     pub times: Option<Vec<Real>>,
     /// RGBA bytes, base64: `[times?, …the grid's shape, 4]`.
     pub colors: String,
-    /// Colour channels that left 0 to 1 somewhere, drawn clamped.
+    /// Color channels that left 0 to 1 somewhere, drawn clamped.
     pub warnings: Vec<ModelIssue>,
 }
 
@@ -58,6 +60,52 @@ pub enum MapError {
     Dimension,
     #[error("the preview span must be finite with its start below its end")]
     Span,
+    #[error("a map has 2 to {MAX_FRAMES} frames")]
+    Frames,
+}
+
+impl MapError {
+    /// The HTTP status a service answers with.
+    pub fn status(&self) -> u16 {
+        match self {
+            MapError::NoModel | MapError::NoExtent => 409,
+            MapError::Dimension => 422,
+            MapError::Span | MapError::Frames => 400,
+        }
+    }
+}
+
+/// What a client asks of a map, as a query.
+#[cfg_attr(feature = "openapi", derive(utoipa::IntoParams))]
+#[cfg_attr(feature = "openapi", into_params(parameter_in = Query))]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct MapQuery {
+    /// Start of the preview span, in the project's time unit; 0 by default.
+    pub start: Option<Real>,
+    /// End of the preview span, in the project's time unit; by default when
+    /// the longest signal ends plus one transit of the domain at c.
+    pub end: Option<Real>,
+    /// Frames over the span, 2 to 1000; 100 by default.
+    pub frames: Option<usize>,
+}
+
+/// Samples the project's model as `query` asks, in the project's units.
+pub fn query_map(project: &Project, query: &MapQuery) -> Result<MaterialMap, MapError> {
+    let span = match (query.start, query.end) {
+        (None, None) => None,
+        (start, end) => {
+            let scale = project.units().si_factor(Quantity::Time);
+            let default = project
+                .model()
+                .map(|model| default_span(project, model))
+                .unwrap_or((0.0, 0.0));
+            Some((
+                start.map_or(default.0, |start| start * scale),
+                end.map_or(default.1, |end| end * scale),
+            ))
+        }
+    };
+    material_map(project, span, query.frames)
 }
 
 /// The default preview span, s: from 0 until the longest signal ends plus
@@ -81,11 +129,17 @@ pub fn default_span(project: &Project, model: &Model) -> (Real, Real) {
 }
 
 /// Samples the project's model. `span` is the preview span in SI, by default
-/// [`default_span`]; it matters only when a colour depends on `$t`.
+/// [`default_span`], and `frames` how many times it is sampled at, by
+/// default [`FRAMES`]; both matter only when a color depends on `$t`.
 pub fn material_map(
     project: &Project,
     span: Option<(Real, Real)>,
+    frames: Option<usize>,
 ) -> Result<MaterialMap, MapError> {
+    let frames = frames.unwrap_or(FRAMES);
+    if !(2..=MAX_FRAMES).contains(&frames) {
+        return Err(MapError::Frames);
+    }
     let model = project.model().ok_or(MapError::NoModel)?;
     if model.domain.dimension != Dimension::One {
         return Err(MapError::Dimension);
@@ -107,8 +161,8 @@ pub fn material_map(
 
     let colors = Colors::new(project, model, &materials, &z);
     let times = colors.timed.then(|| {
-        (0..FRAMES)
-            .map(|frame| from + (to - from) * frame as Real / (FRAMES - 1) as Real)
+        (0..frames)
+            .map(|frame| from + (to - from) * frame as Real / (frames - 1) as Real)
             .collect::<Vec<_>>()
     });
     let mut sampler = colors;
@@ -148,7 +202,7 @@ fn material_at(model: &Model, z: Real) -> MaterialId {
         .map_or(model.domain.background, |object| object.material)
 }
 
-/// One material's colour channels: constant SI values, or the runtime
+/// One material's color channels: constant SI values, or the runtime
 /// output that gives them per point.
 enum Channel {
     Constant(Real),
@@ -194,9 +248,9 @@ impl Colors {
             let Some(stored) = definition.materials().get(material.id) else {
                 continue;
             };
-            let stored = stored.color().fields();
+            let stored = stored.preview_color().fields();
             let channels = material
-                .color
+                .preview_color
                 .fields()
                 .into_iter()
                 .zip(stored)
@@ -218,7 +272,7 @@ impl Colors {
             materials.push(MaterialColors {
                 id: material.id,
                 name: material.name.clone(),
-                color: material.color.clone(),
+                color: material.preview_color.clone(),
                 channels,
             });
         }
@@ -308,10 +362,10 @@ impl Colors {
                 let (path, _, _) = &material.color.fields()[stray.channel];
                 ModelIssue {
                     target: IssueTarget::Material { id: material.id },
-                    field: Some(format!("color.{path}")),
+                    field: Some(format!("preview_color.{path}")),
                     code: IssueCode::ColorOutOfRange,
                     message: format!(
-                        "colour channel {path} of '{}' ranges from {:.3} to {:.3}, outside 0 to 1, \
+                        "color channel {path} of '{}' ranges from {:.3} to {:.3}, outside 0 to 1, \
                          and is drawn clamped",
                         material.name, stray.min, stray.max
                     ),
@@ -342,12 +396,14 @@ fn base64(bytes: &[u8]) -> String {
 mod tests {
     use super::*;
     use crate::data::{
-        material::{ColorInput, ColorScale, MaterialInput, MaterialKind, NormalMaterial},
+        material::{
+            ColorInput, ColorScale, MaterialInput, MaterialKind, NormalMaterial, PreviewColorInput,
+        },
         object::ObjectInput,
         units::{Interval, Units},
     };
 
-    /// Vacuum from 0 to 10 mm and a slab from 10 to 20 mm coloured `color`.
+    /// Vacuum from 0 to 10 mm and a slab from 10 to 20 mm colored `color`.
     fn project(color: ColorInput) -> Project {
         let mut project = Project::new(
             "map".into(),
@@ -359,7 +415,10 @@ mod tests {
         let slab = project
             .create_material(MaterialInput {
                 name: "slab".into(),
-                color: Some(color),
+                preview_color: Some(PreviewColorInput {
+                    parametrized: true,
+                    color,
+                }),
                 kind: MaterialKind::Normal(NormalMaterial {
                     epsilon_r: "2".into(),
                     mu_r: "1".into(),
@@ -406,13 +465,13 @@ mod tests {
     }
 
     #[test]
-    fn a_graded_colour_varies_along_z_inside_its_material_only() {
+    fn a_graded_color_varies_along_z_inside_its_material_only() {
         let project = project(ColorInput::Scale {
             value: "($z - 10) / 10".into(),
-            scale: ColorScale::Grey,
+            scale: ColorScale::Gray,
             a: "1".into(),
         });
-        let map = material_map(&project, None).unwrap();
+        let map = material_map(&project, None, None).unwrap();
         assert!(map.times.is_none());
         assert!(map.warnings.is_empty(), "{:?}", map.warnings);
         let Grid::Rectilinear { z: Some(z), .. } = &map.grid else {
@@ -422,9 +481,9 @@ mod tests {
         let colors = decode(&map.colors);
         assert_eq!(colors.len(), POINTS_1D * 4);
 
-        // The first point is vacuum, with its constant colour; the slab's
-        // grey rises from black at 10 mm to white at 20 mm.
-        let vacuum = project.material(MaterialId(0)).unwrap().preview;
+        // The first point is vacuum, with its constant color; the slab's
+        // gray rises from black at 10 mm to white at 20 mm.
+        let vacuum = project.material(MaterialId(0)).unwrap().rgba;
         assert_eq!(colors[..4], [vacuum.r, vacuum.g, vacuum.b, vacuum.a]);
         let slab: Vec<u8> = (0..POINTS_1D)
             .filter(|&i| map.materials[i] != MaterialId(0))
@@ -436,7 +495,7 @@ mod tests {
     }
 
     #[test]
-    fn a_timed_colour_has_frames_and_strays_are_warned() {
+    fn a_timed_color_has_frames_and_strays_are_warned() {
         let project = project(ColorInput::Hsv {
             h: "120 * $t".into(),
             s: "1".into(),
@@ -444,7 +503,7 @@ mod tests {
             a: "1".into(),
         });
         // Hue turns 120° per ns: red at 0, green at 1 ns, blue at 2 ns.
-        let map = material_map(&project, Some((0.0, 2e-9))).unwrap();
+        let map = material_map(&project, Some((0.0, 2e-9)), None).unwrap();
         let times = map.times.as_ref().unwrap();
         assert_eq!(times.len(), FRAMES);
         assert_eq!((times[0], times[FRAMES - 1]), (0.0, 2e-9));
@@ -461,8 +520,11 @@ mod tests {
 
         // Value climbs past 1 after t = 0; hue wraps and is never warned.
         let fields: Vec<_> = map.warnings.iter().map(|w| w.field.as_deref()).collect();
-        assert_eq!(fields, [Some("color.v")]);
-        assert!(material_map(&project, Some((1.0, 1.0))).is_err());
+        assert_eq!(fields, [Some("preview_color.v")]);
+        assert!(material_map(&project, Some((1.0, 1.0)), None).is_err());
+        let map = material_map(&project, Some((0.0, 2e-9)), Some(3)).unwrap();
+        assert_eq!(map.times, Some(vec![0.0, 1e-9, 2e-9]));
+        assert!(material_map(&project, None, Some(1)).is_err());
     }
 
     #[test]

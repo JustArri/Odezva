@@ -161,7 +161,7 @@ impl Waveform {
                     (value(center, "center")?, value(bandwidth, "bandwidth")?);
                 Waveform::gaussian(center - bandwidth / 2.0, center + bandwidth / 2.0)
             }
-            // A Gaussian centred on 0 Hz: its band edges are ± the maximum.
+            // A Gaussian centered on 0 Hz: its band edges are ± the maximum.
             SignalKind::GaussianPulse { max_frequency } => {
                 let max = value(max_frequency, "maximum frequency")?;
                 Waveform::gaussian(-max, max)
@@ -399,7 +399,7 @@ mod tests {
         units::{Interval, Units},
     };
 
-    /// Millimetres, GHz and nanoseconds; a 1–10 GHz band.
+    /// Millimeters, GHz and nanoseconds; a 1–10 GHz band.
     fn project() -> Project {
         Project::new(
             "preview".into(),
@@ -434,7 +434,7 @@ mod tests {
         assert!((preview.times[399] - 2.0 * delay * 1e9).abs() < 1e-9);
         // The pulse peaks mid-way at 1.
         assert!((preview.values.iter().copied().fold(f64::MIN, f64::max) - 1.0).abs() < 1e-3);
-        // GHz: 0 dB in the centre, −20 dB at the edges.
+        // GHz: 0 dB in the center, −20 dB at the edges.
         assert!(level_at(&preview, 5.5).abs() < 0.2);
         assert!((level_at(&preview, 1.0) + 20.0).abs() < 1.0);
         assert!((level_at(&preview, 10.0) + 20.0).abs() < 1.0);

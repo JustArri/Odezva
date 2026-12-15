@@ -52,9 +52,9 @@
         >
     > = {
         modulated_gaussian: {
-            about: 'A Gaussian-modulated cosine covering centre ± bandwidth/2, falling to −20 dB at its edges.',
+            about: 'A Gaussian-modulated cosine covering center ± bandwidth/2, falling to −20 dB at its edges.',
             fields: [
-                { key: 'center', label: 'Centre', unit: 'f' },
+                { key: 'center', label: 'Center', unit: 'f' },
                 { key: 'bandwidth', label: 'Bandwidth', unit: 'f' }
             ]
         },

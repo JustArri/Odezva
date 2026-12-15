@@ -39,7 +39,7 @@ use std::collections::HashMap;
 pub use waves::{EXCITATION, PORT_SIGNALS};
 use waves::{FrequencyWaves, TimeWaves};
 
-/// Where an output asks for values, in metres.
+/// Where an output asks for values, in meters.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Placement {
     /// A probe's position.

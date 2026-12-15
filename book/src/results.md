@@ -38,7 +38,7 @@ have one result for the whole run (`terminal` is null).
 
 ## Field grids
 
-Field snapshots and series give every component on one grid, in metres:
+Field snapshots and series give every component on one grid, in meters:
 
 ```
 grid

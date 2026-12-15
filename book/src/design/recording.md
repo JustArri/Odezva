@@ -65,7 +65,7 @@ trait Mesh {
 ```
 
 - The layer never sees the mesh. In the 1D FDTD a tap is a list of
-  stencils (a node, or two neighbours with weights; H interpolated from the
+  stencils (a node, or two neighbors with weights; H interpolated from the
   cells beside a node); on a GPU it would be an index buffer gathered in one
   kernel.
 

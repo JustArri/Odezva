@@ -200,7 +200,7 @@ impl Region<String> {
     }
 }
 
-/// An axis-aligned box in metres: the domain's extent.
+/// An axis-aligned box in meters: the domain's extent.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Bounds {

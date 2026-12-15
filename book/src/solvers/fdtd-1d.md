@@ -69,9 +69,9 @@ asks for padding of another material.
   stays continuous, as physics requires: a pulse in a medium whose ε_r jumps
   from 1 to 4 splits into a forward wave of 0.375 and a backward one of
   −0.125.
-- Conductivity is centred in time. Debye terms use the trapezoid rule,
+- Conductivity is centered in time. Debye terms use the trapezoid rule,
   Lorentz and Drude terms a central difference.
-- Varying properties are evaluated at each node (ε, σ) and cell centre
+- Varying properties are evaluated at each node (ε, σ) and cell center
   (μ, σ_m), every step if they depend on `$t`.
 - **PEC** holds E = 0 on its nodes.
 
@@ -160,7 +160,7 @@ node behind it; `extent_start` and `extent_end` mark the domain.
 
 | Id | Per | Values | Arrays (against) |
 |---|---|---|---|
-| `mesh` | job | `dt`, `courant`, `nodes`, `cells`, `extent_start`, `extent_end`, `fewest_cells_per_wavelength` (in the extent, at `max_frequency`), `max_frequency` | `z` (nodes), `cell_z` (cell centres), `cell_size` and `cells_per_wavelength` (`cell_z`) |
+| `mesh` | job | `dt`, `courant`, `nodes`, `cells`, `extent_start`, `extent_end`, `fewest_cells_per_wavelength` (in the extent, at `max_frequency`), `max_frequency` | `z` (nodes), `cell_z` (cell centers), `cell_size` and `cells_per_wavelength` (`cell_z`) |
 | `materials` | job | | `eps_r`, `sigma` (S/m) and `pec` (1 at PEC nodes) against `z`; `mu_r` and `sigma_m` (Ω/m) against `cell_z`; at t = 0 |
 | `materials_over_time` | job | `step` | `time`; `eps_r` and `sigma` against (`time`, `z`), `mu_r` and `sigma_m` against (`time`, `cell_z`) |
 | `energy` | run | `stop` (why the run ended), `steps`, `peak` (J/m²), `final_level` (dB) | `time`; `energy` (J/m²) and `level` (dB below the peak) against `time` |

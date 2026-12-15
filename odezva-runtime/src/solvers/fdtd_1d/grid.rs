@@ -256,7 +256,7 @@ impl Grid {
         }
     }
 
-    /// The centre of cell `j`.
+    /// The center of cell `j`.
     pub fn center(&self, j: usize) -> f64 {
         (self.x[j] + self.x[j + 1]) / 2.0
     }

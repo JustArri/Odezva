@@ -2,12 +2,12 @@
     import * as edits from '$lib/edits';
     import { errorMessage } from '$lib/api/fetch';
     import type {
-        ColorInput,
         ColorScale,
         MaterialColorExprInfo,
         MaterialInfo,
         MaterialKindString,
-        MaterialPatch
+        MaterialPatch,
+        PreviewColorInput
     } from '$lib/generated/editor/models';
     import { ask } from '$lib/state/dialog.svelte';
     import type { ProjectStore } from '$lib/state/project.svelte';
@@ -54,7 +54,7 @@
         try {
             const created = await edits.materials.create(store, {
                 name: freshName('material', materials),
-                color: paletteColor(materials.length),
+                preview_color: paletteColor(materials.length),
                 kind: { type: 'normal', epsilon_r: '1', mu_r: '1', sigma: '0', sigma_m: '0' }
             });
             await select(store.id, 'materials', created);
@@ -90,13 +90,28 @@
         }
     }
 
-    async function setColor(target: MaterialInfo, hex: string) {
+    /** Sends the preview color, all of it, with `change` applied. */
+    async function setPreviewColor(target: MaterialInfo, change: Partial<PreviewColorInput>) {
         error = null;
         try {
-            await patch(target.id, { color: parseHex(hex, target.color.a.expression) });
+            await patch(target.id, {
+                preview_color: {
+                    ...(toSource(target.preview_color) as PreviewColorInput),
+                    ...change
+                } as PreviewColorInput
+            });
         } catch (failure) {
             error = errorMessage(failure);
         }
+    }
+
+    /** Picks one constant RGB color; a parametrized color stays parametrized. */
+    function pick(target: MaterialInfo, hex: string) {
+        const color = target.preview_color;
+        return setPreviewColor(target, {
+            ...parseHex(hex, color.a.expression),
+            parametrized: color.parametrized
+        });
     }
 
     async function remove(target: MaterialInfo) {
@@ -115,20 +130,20 @@
 
     function patchColor(target: MaterialInfo, change: Partial<Record<string, string>>) {
         return patch(target.id, {
-            color: { ...toSource(target.color), ...change } as ColorInput
+            preview_color: {
+                ...toSource(target.preview_color),
+                ...change
+            } as PreviewColorInput
         });
     }
 
-    /** Switches the colour's model, starting from a constant that looks the same. */
-    async function setColorType(target: MaterialInfo, type: MaterialColorExprInfo['type']) {
-        error = null;
-        try {
-            await patch(target.id, {
-                color: convertColor(type, target.preview, target.color.a.expression)
-            });
-        } catch (failure) {
-            error = errorMessage(failure);
-        }
+    /** Switches the color's model, starting from a constant that looks the same. */
+    function setColorType(target: MaterialInfo, type: MaterialColorExprInfo['type']) {
+        const color = target.preview_color;
+        return setPreviewColor(target, {
+            ...convertColor(type, target.rgba, color.a.expression),
+            parametrized: true
+        } as PreviewColorInput);
     }
 
     const properties = [
@@ -169,17 +184,6 @@
             {@const target = material}
             <div class="grid max-w-3xl gap-5 p-5">
                 <div class="flex flex-wrap items-end gap-3">
-                    <label class="flex flex-col gap-1">
-                        <span class="label">Colour</span>
-                        <input
-                            type="color"
-                            class="border-line bg-raised h-8 w-10 cursor-pointer rounded-md border"
-                            title={colorVaries(target.color)
-                                ? 'The colour varies; picking one makes it constant'
-                                : undefined}
-                            value={hexColor(target)}
-                            onchange={(event) => setColor(target, event.currentTarget.value)} />
-                    </label>
                     <div class="flex min-w-48 flex-1 flex-col gap-1">
                         <span class="label">Name</span>
                         <TextCell
@@ -221,7 +225,7 @@
 
                 {#if target.builtin}
                     <p class="text-muted">
-                        A built-in material: only its name and colour can change.
+                        A built-in material: only its name and color can change.
                     </p>
                 {/if}
 
@@ -271,59 +275,90 @@
                 {/if}
 
                 <section class="grid gap-3">
-                    <h3 class="eyebrow">Colour</h3>
+                    <h3 class="eyebrow">Preview color</h3>
                     <p class="text-muted">
-                        Channels from 0 to 1, clamped; hue in degrees, wrapping. They may vary with
+                        How views draw the material. Solvers never read it. A parametrized color is
+                        written in a color model as expressions, which may vary with
                         <code class="font-mono">$t</code>
                         and
                         <code class="font-mono">$z</code>
-                        like the properties, to show how the material behaves. The geometry view draws
-                        them as sampled by the last model update; swatches show the preview value, with
-                        the variables at 0.
+                        like the properties, to show how the material behaves: channels from 0 to 1,
+                        clamped, hue in degrees, wrapping. The geometry view and results draw it as sampled
+                        by the last model update.
                     </p>
                     <div class="flex flex-wrap items-end gap-3">
                         <label class="flex flex-col gap-1">
-                            <span class="label">Model</span>
-                            <select
-                                class="control"
-                                value={target.color.type}
-                                onchange={(event) =>
-                                    setColorType(
-                                        target,
-                                        event.currentTarget.value as MaterialColorExprInfo['type']
-                                    )}>
-                                {#each Object.entries(colorTypeNames) as [type, name] (type)}
-                                    <option value={type}>{name}</option>
-                                {/each}
-                            </select>
+                            <span class="label">Color</span>
+                            <input
+                                type="color"
+                                class="border-line bg-raised h-8 w-10 cursor-pointer rounded-md border"
+                                title={target.preview_color.parametrized &&
+                                colorVaries(target.preview_color)
+                                    ? 'Picking a color makes every channel constant'
+                                    : undefined}
+                                value={hexColor(target)}
+                                onchange={(event) => pick(target, event.currentTarget.value)} />
                         </label>
-                        {#if target.color.type === 'scale'}
+                        <label class="flex h-8 items-center gap-1.5">
+                            <input
+                                type="checkbox"
+                                class="accent-(--c-accent)"
+                                checked={target.preview_color.parametrized}
+                                onchange={(event) =>
+                                    setPreviewColor(target, {
+                                        parametrized: event.currentTarget.checked
+                                    })} />
+                            Parametrized
+                        </label>
+                        {#if target.preview_color.parametrized}
+                            {@const color = target.preview_color}
                             <label class="flex flex-col gap-1">
-                                <span class="label">Scale</span>
+                                <span class="label">Model</span>
                                 <select
                                     class="control"
-                                    value={target.color.scale}
+                                    value={color.type}
                                     onchange={(event) =>
-                                        patchColor(target, {
-                                            scale: event.currentTarget.value as ColorScale
-                                        })}>
-                                    {#each Object.entries(colorScaleNames) as [scale, name] (scale)}
-                                        <option value={scale}>{name}</option>
+                                        setColorType(
+                                            target,
+                                            event.currentTarget
+                                                .value as MaterialColorExprInfo['type']
+                                        )}>
+                                    {#each Object.entries(colorTypeNames) as [type, name] (type)}
+                                        <option value={type}>{name}</option>
                                     {/each}
                                 </select>
                             </label>
+                            {#if color.type === 'scale'}
+                                <label class="flex flex-col gap-1">
+                                    <span class="label">Scale</span>
+                                    <select
+                                        class="control"
+                                        value={color.scale}
+                                        onchange={(event) =>
+                                            patchColor(target, {
+                                                scale: event.currentTarget.value as ColorScale
+                                            })}>
+                                        {#each Object.entries(colorScaleNames) as [scale, name] (scale)}
+                                            <option value={scale}>{name}</option>
+                                        {/each}
+                                    </select>
+                                </label>
+                            {/if}
                         {/if}
                     </div>
-                    <div class="grid grid-cols-2 gap-3">
-                        {#each colorChannels[target.color.type] as channel (channel.key)}
-                            <ExprInput
-                                label={channel.label}
-                                unit={channel.unit}
-                                info={colorChannel(target.color, channel.key)}
-                                commit={(expression) =>
-                                    patchColor(target, { [channel.key]: expression })} />
-                        {/each}
-                    </div>
+                    {#if target.preview_color.parametrized}
+                        {@const color = target.preview_color}
+                        <div class="grid grid-cols-2 gap-3">
+                            {#each colorChannels[color.type] as channel (channel.key)}
+                                <ExprInput
+                                    label={channel.label}
+                                    unit={channel.unit}
+                                    info={colorChannel(color, channel.key)}
+                                    commit={(expression) =>
+                                        patchColor(target, { [channel.key]: expression })} />
+                            {/each}
+                        </div>
+                    {/if}
                 </section>
 
                 {#if users.length}

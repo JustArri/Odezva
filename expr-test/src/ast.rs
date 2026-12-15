@@ -248,9 +248,9 @@ pub enum BuiltinConst {
     Tau,
     /// Euler's number (`E`).
     E,
-    /// Speed of light in vacuum (`C_0`), in metres per second.
+    /// Speed of light in vacuum (`C_0`), in meters per second.
     SpeedOfLight,
-    /// Vacuum electric permittivity (`EPSILON_0`), in farads per metre.
+    /// Vacuum electric permittivity (`EPSILON_0`), in farads per meter.
     VacuumPermittivity,
     /// Vacuum magnetic permeability (`MU_0`), in newtons per ampere squared.
     VacuumPermeability,

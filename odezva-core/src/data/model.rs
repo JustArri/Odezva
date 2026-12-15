@@ -1,10 +1,10 @@
 //! The model computed from a project definition on request.
 //!
 //! Edits to a project only mark its model dirty; [`Model::build`] runs when the
-//! user (or a script) asks for an update. Colouring and the mesh will join
+//! user (or a script) asks for an update. Coloring and the mesh will join
 //! here.
 //!
-//! All model values are SI: metres, hertz, seconds. Project expressions are
+//! All model values are SI: meters, hertz, seconds. Project expressions are
 //! written in the project's units and converted here.
 
 use crate::{
@@ -83,7 +83,7 @@ pub struct SetupIssues {
     pub issues: Vec<ModelIssue>,
 }
 
-/// The computational domain, in metres.
+/// The computational domain, in meters.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ModelDomain {
@@ -105,11 +105,12 @@ pub struct ModelMaterial {
     pub id: MaterialId,
     pub name: String,
     pub kind: MaterialKind<ExpressionValue>,
-    /// Channels from 0 to 1, constant or with preview values.
-    pub color: MaterialColor<ExpressionValue>,
+    /// The preview color views draw: channels from 0 to 1, constant or,
+    /// when the color is parametrized, varying with preview values.
+    pub preview_color: MaterialColor<ExpressionValue>,
 }
 
-/// An object with its shape in metres.
+/// An object with its shape in meters.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ModelObject {
@@ -128,7 +129,7 @@ pub struct ModelSignal {
     pub kind: SignalKind<ExpressionValue>,
     /// The frequency band the signal covers, in Hz, for solvers that work
     /// per frequency. `None` for waveform expressions, whose spectrum is not
-    /// analysed, or when the band cannot be computed.
+    /// analyzed, or when the band cannot be computed.
     pub band: Option<Interval<Real>>,
 }
 
@@ -213,7 +214,7 @@ pub enum IssueCode {
     Unsupported,
     /// A setting the solver does not have, or a value of the wrong kind.
     InvalidSetting,
-    /// A warning: a constant colour channel outside 0 to 1, drawn clamped.
+    /// A warning: a constant color channel outside 0 to 1, drawn clamped.
     ColorOutOfRange,
     /// A warning: a signal whose band does not cover the frequencies of
     /// interest,
@@ -336,12 +337,12 @@ impl Model {
                     id,
                     name: material.name().to_owned(),
                     kind: field_values(material.kind(), engine, si),
-                    color: field_values(material.color(), engine, si),
+                    preview_color: field_values(material.preview_color(), engine, si).resolved(),
                 })
             })
             .collect();
 
-        // A colour is for clients only: its problems are warnings.
+        // A color is for clients only: its problems are warnings.
         let mut color_warnings = Vec::new();
         for material in &model_materials {
             let target = IssueTarget::Material { id: material.id };
@@ -355,18 +356,24 @@ impl Model {
                 &mut issues,
             );
 
-            let values = check_fields(target, "color.", &material.color, &mut color_warnings);
-            for ((path, spec, _), value) in material.color.fields().into_iter().zip(values) {
+            let values = check_fields(
+                target,
+                "preview_color.",
+                &material.preview_color,
+                &mut color_warnings,
+            );
+            for ((path, spec, _), value) in material.preview_color.fields().into_iter().zip(values)
+            {
                 if wraps(spec) {
                     continue;
                 }
                 if let Some(value) = value.filter(|value| !(0.0..=1.0).contains(value)) {
                     color_warnings.push(ModelIssue {
                         target,
-                        field: Some(format!("color.{path}")),
+                        field: Some(format!("preview_color.{path}")),
                         code: IssueCode::ColorOutOfRange,
                         message: format!(
-                            "colour channel {path} is {value}, outside 0 to 1, and is drawn \
+                            "preview color channel {path} is {value}, outside 0 to 1, and is drawn \
                              clamped"
                         ),
                     });
@@ -374,9 +381,9 @@ impl Model {
             }
             check_axes(
                 target,
-                "color.",
+                "preview_color.",
                 &material.name,
-                &material.color,
+                &material.preview_color,
                 dimension,
                 &mut color_warnings,
             );
@@ -821,7 +828,7 @@ fn build_signals(
                             "bandwidth",
                             format!(
                                 "bandwidth {bandwidth} Hz reaches below 0 Hz: it must be at most \
-                                 twice the centre frequency {center} Hz"
+                                 twice the center frequency {center} Hz"
                             ),
                         );
                         false
@@ -1242,7 +1249,7 @@ fn check_capabilities(
     }
 }
 
-/// A box's constant corners in metres, or `None` when a coordinate has no
+/// A box's constant corners in meters, or `None` when a coordinate has no
 /// constant value (its field has an issue).
 fn constant_bounds(min: &Point<ExpressionValue>, max: &Point<ExpressionValue>) -> Option<Bounds> {
     Some(Bounds {

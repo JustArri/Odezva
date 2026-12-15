@@ -31,7 +31,7 @@ p = f"{EDITOR}/projects/{project['id']}"
 post(f"{p}/parameters", {"name": "d", "expression": "10"})
 glass = post(f"{p}/materials", {
     "name": "glass",
-    "color": {"type": "rgb", "r": "0.306", "g": "0.475", "b": "0.655"},
+    "preview_color": {"type": "rgb", "r": "0.306", "g": "0.475", "b": "0.655"},
     "kind": {"type": "normal", "epsilon_r": "4", "mu_r": "1", "sigma": "0", "sigma_m": "0"},
 })["id"]
 

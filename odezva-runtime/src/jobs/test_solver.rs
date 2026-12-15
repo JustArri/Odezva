@@ -1,6 +1,6 @@
 //! A solver without physics, for testing everything around solvers.
 //!
-//! Its field is the excitation's signal travelling along +z at c from the
+//! Its field is the excitation's signal traveling along +z at c from the
 //! domain's start, unchanged by materials and boundaries; ports receive
 //! nothing. It records through [`crate::recording`] like real solvers, so
 //! results have the right shapes and units. It reports progress and can be
@@ -418,7 +418,7 @@ impl Mesh for TestMesh {
     }
 }
 
-/// The travelling signal at one step.
+/// The traveling signal at one step.
 struct TimeView<'a> {
     mesh: &'a TestMesh,
     waveform: RefCell<Waveform>,
@@ -451,7 +451,7 @@ impl Fields<f64> for TimeView<'_> {
     fn losses(&self, _: &mut [Loss<f64>]) {}
 }
 
-/// The travelling wave's phasors at one frequency.
+/// The traveling wave's phasors at one frequency.
 struct PhasorView<'a> {
     mesh: &'a TestMesh,
     start: f64,

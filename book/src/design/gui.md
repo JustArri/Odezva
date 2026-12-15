@@ -53,7 +53,7 @@ can wrap the same build later if a desktop app is wanted.
 │ Odezva   [Slab ×] [Filter ×] [+]            dirty ● [Update model]   │  project tabs
 ├──────────────┬───────────────────────────────────────────────────────┤
 │ Parameters   │  geometry view: z strip with objects (material         │
-│ Materials    │  colours), padding, boundaries, ports, plane waves,    │
+│ Materials    │  colors), padding, boundaries, ports, plane waves,    │
 │ Domain       │  probes                                                │
 │ Geometry     ├───────────────────────────────────────────────────────┤
 │ Signals      │  editor of the selected section: a table of the        │
@@ -163,7 +163,7 @@ other addresses). `bun run check` and
   stream; state modules register `onNotification` handlers and `onResync`
   refetches, which run whenever the stream (re)opens. A dropped stream
   shows *Server unreachable* and retries every 3 s.
-- **Colours** are CSS variables by role (`canvas`, `panel`, `raised`,
+- **Colors** are CSS variables by role (`canvas`, `panel`, `raised`,
   `line`, `fg`, `muted`, `accent`, `ok`, `warn`, `danger`), swapped by the
   `.dark` class; the theme (auto, light, dark) is kept in local storage.
 - The OpenAPI document is titled *Odezva API* and carries the app version.
@@ -213,7 +213,7 @@ other addresses). `bun run check` and
 - **The geometry view draws the definition**, not the last model: object
   bounds and padding as they evaluate now, so edits show at once. Issues
   still come from the model. It draws the background (padding hatched),
-  objects in their material colours (translucent, so overlaps show), each
+  objects in their material colors (translucent, so overlaps show), each
   face's boundary and a z axis; clicking an object selects it, clicking the
   background opens the domain.
 - **Editing in the 1D view:** drags are free by default: they do not snap,
@@ -223,11 +223,11 @@ other addresses). `bun run check` and
   starts there, left the ends. With Ctrl, drags align instead: they snap to
   the other ends within 6 px, else to a 1-2-5 grid of about 8 px; an edge
   moves every object end there (touching objects stay touching); an object
-  pushes the neighbour it moves into and leaves the other behind; and drags
+  pushes the neighbor it moves into and leaves the other behind; and drags
   stop where an object would cross another's end. A drag never turns an
   object inside out, and Escape cancels. Ctrl is read on every move, so it
   can be pressed mid-drag: it then snaps and stops from where the drag is
-  now, without pushing neighbours, rather than jumping back to the ends
+  now, without pushing neighbors, rather than jumping back to the ends
   near the starting place. Each changed object gets both bounds in one edit,
   written to a pixel's precision, or exactly when snapped to another end.
   Only plain numbers move: an end such as `30 + d` refuses, and says so.
@@ -247,7 +247,7 @@ other addresses). `bun run check` and
   pans; either fixes the range. Drawing is cut at the plot's ends.
 - **Materials** send their whole kind on every edit (the API replaces
   `kind`); dispersion terms are added, edited and removed in the form.
-  Built-in materials offer only name and colour. Delete is disabled while
+  Built-in materials offer only name and color. Delete is disabled while
   the domain or an object uses the material.
 - **Periodic faces** are set in pairs by the domain editor.
 - The event stream starts with a comment, so proxies that hold headers
@@ -304,7 +304,7 @@ other addresses). `bun run check` and
   `lib/results.ts` fetches them with `Accept: application/x-npy` and keeps
   the last 24 for the session, since results never change.
 - **One uPlot wrapper** (`Plot.svelte`) for every result chart: it reads the
-  theme's colours and redraws when the theme changes, follows its width,
+  theme's colors and redraws when the theme changes, follows its width,
   shades x ranges behind the curves and takes new data without rebuilding,
   so a field series plays smoothly. Drag zooms, double-click resets. Signal
   previews keep their small SVG chart.
@@ -314,7 +314,7 @@ other addresses). `bun run check` and
     frequencies of interest shaded;
   - monitors: a snapshot's |·|, Re and Im, and a series with a time slider
     and play, its y range fixed to the series' peak; both over the objects
-    in their material colours, one component at a time (those with data);
+    in their material colors, one component at a time (those with data);
   - S-parameters: chosen entries (default: port 1 excited) in dB or phase,
     with each port's reference impedance.
 - Values are shown in the project's display units; the drawn geometry and
@@ -334,7 +334,7 @@ other addresses). `bun run check` and
   selects), `.btn` with `-primary`/`-secondary`/`-ghost`/`-danger`/`-sm`,
   `.label` and `.eyebrow`; every editor uses them, so they share one height,
   focus ring and radius. Inter is bundled (`@fontsource-variable/inter`).
-- **Save** is greyed out while the project matches its file (the API's
+- **Save** is grayed out while the project matches its file (the API's
   `unsaved` flag); closing such a project does not ask.
 - **Parameters:** the row for a new parameter is the table's last row, in
   its columns (Enter adds it); Escape clears the filter.
@@ -348,13 +348,13 @@ other addresses). `bun run check` and
   "< 1 s"; unreadable saved files say why. British spelling with -ize, as in
   the docs.
 - **Settings page** (`/settings`, the gear in the top bar): theme and accent
-  colour, as in aaw, remembered in `localStorage` (`odezva-theme`,
+  color, as in aaw, remembered in `localStorage` (`odezva-theme`,
   `odezva-accent`). The default accent is each theme's own blue; a chosen one
   sets `--accent-rgb` and the `custom-accent` class, and the light theme
   darkens it (72 %) so text in it stays readable. Text on the accent turns
-  black or white by luminance. Charts re-read their colours when it changes.
+  black or white by luminance. Charts re-read their colors when it changes.
 - **Narrow windows:** the model status text hides below 1024 px (the Update
-  model button's colour and tooltip still say it); editor headers wrap
+  model button's color and tooltip still say it); editor headers wrap
   instead of squeezing the name field.
 
 ## Steps

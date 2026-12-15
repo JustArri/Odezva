@@ -63,7 +63,7 @@ export const termNames: Record<TermType, string> = {
 
 type ColorType = MaterialColorExprInfo['type'];
 
-/** Each colour model's channels, in order, with labels and units. */
+/** Each color model's channels, in order, with labels and units. */
 export const colorChannels: Record<ColorType, { key: string; label: string; unit: string }[]> = {
     rgb: [
         { key: 'r', label: 'Red', unit: '' },
@@ -93,17 +93,17 @@ export const colorTypeNames: Record<ColorType, string> = {
     rgb: 'RGB',
     hsv: 'HSV',
     hsl: 'HSL',
-    scale: 'Colour scale'
+    scale: 'Color scale'
 };
 
 export const colorScaleNames: Record<ColorScale, string> = {
     viridis: 'Viridis',
     magma: 'Magma',
     cool_warm: 'Cool–warm',
-    grey: 'Grey'
+    gray: 'Gray'
 };
 
-/** A colour channel of any model, by key. */
+/** A color channel of any model, by key. */
 export function colorChannel(color: MaterialColorExprInfo, key: string): ExprInfo {
     return (color as unknown as Record<string, ExprInfo>)[key];
 }
@@ -115,15 +115,15 @@ export function colorVaries(color: MaterialColorExprInfo): boolean {
     );
 }
 
-/** The material's fill: its preview colour, varying channels at their preview values. */
-export function cssColor(material: { preview: Rgba } | undefined, alpha = 1): string {
+/** The material's fill: its preview color, varying channels at their preview values. */
+export function cssColor(material: { rgba: Rgba } | undefined, alpha = 1): string {
     if (!material) return 'transparent';
-    const { r, g, b, a } = material.preview;
+    const { r, g, b, a } = material.rgba;
     return `rgb(${r} ${g} ${b} / ${(a / 255) * alpha})`;
 }
 
-export function hexColor(material: { preview: Rgba }): string {
-    const { r, g, b } = material.preview;
+export function hexColor(material: { rgba: Rgba }): string {
+    const { r, g, b } = material.rgba;
     return '#' + [r, g, b].map((c) => c.toString(16).padStart(2, '0')).join('');
 }
 
@@ -132,7 +132,7 @@ function channelSource(byte: number): string {
     return String(Number((byte / 255).toFixed(3)));
 }
 
-/** A constant RGB colour from `#rrggbb`, with `alpha` as its opacity source. */
+/** A constant RGB color from `#rrggbb`, with `alpha` as its opacity source. */
 export function parseHex(hex: string, alpha = '1'): ColorInput {
     const value = parseInt(hex.slice(1), 16);
     return {
@@ -145,11 +145,11 @@ export function parseHex(hex: string, alpha = '1'): ColorInput {
 }
 
 /**
- * A constant colour of another model that looks like `preview`, to start
+ * A constant color of another model that looks like `preview`, to start
  * from when switching models; the opacity keeps its source.
  */
-export function convertColor(type: ColorType, preview: Rgba, alpha: string): ColorInput {
-    const [r, g, b] = [preview.r, preview.g, preview.b].map((c) => c / 255);
+export function convertColor(type: ColorType, rgba: Rgba, alpha: string): ColorInput {
+    const [r, g, b] = [rgba.r, rgba.g, rgba.b].map((c) => c / 255);
     const max = Math.max(r, g, b);
     const min = Math.min(r, g, b);
     const chroma = max - min;
@@ -163,7 +163,7 @@ export function convertColor(type: ColorType, preview: Rgba, alpha: string): Col
     const h = round((hue * 60 + 360) % 360, 1);
     switch (type) {
         case 'rgb':
-            return { ...parseHex(hexColor({ preview })), a: alpha };
+            return { ...parseHex(hexColor({ rgba })), a: alpha };
         case 'hsv':
             return { type, h, s: round(max ? chroma / max : 0), v: round(max), a: alpha };
         case 'hsl': {
@@ -187,7 +187,7 @@ const palette = [
     '#9c755f'
 ];
 
-/** A colour for the `index`-th new material. */
+/** A color for the `index`-th new material. */
 export function paletteColor(index: number): ColorInput {
     return parseHex(palette[index % palette.length]);
 }
