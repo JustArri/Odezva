@@ -20,7 +20,8 @@ a 2 mm object becomes 2 cm when you switch to cm.
 
 Some quantities have fixed units: relative permittivity and permeability
 have none, electric conductivity is in S/m, magnetic conductivity in Ω/m,
-impedances in Ω and plane-wave amplitudes in V/m.
+impedances in Ω, voltages in V, currents in A and plane-wave amplitudes in
+V/m.
 
 ## Expressions
 

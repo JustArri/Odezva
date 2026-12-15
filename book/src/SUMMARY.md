@@ -50,4 +50,5 @@
 - [Lumped elements](design/lumped-elements.md)
 - [Discrete ports](design/discrete-ports.md)
 - [Efficiencies](design/efficiencies.md)
+- [Diodes](design/diodes.md)
 - [Roadmap](design/roadmap.md)

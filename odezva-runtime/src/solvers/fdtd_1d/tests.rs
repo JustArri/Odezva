@@ -5,7 +5,7 @@ use crate::{
     data::{
         capability::Capabilities,
         domain::{Boundary, DomainPatch, Face, Faces},
-        element::{Circuit, ElementInput, Topology},
+        element::{Circuit, Diode, ElementInput, Topology},
         excitation::{ExcitationInput, ExcitationKind, ExcitationPatch},
         geometry::{Point, Region},
         material::{MaterialId, MaterialInput, MaterialKind, NormalMaterial},
@@ -2362,6 +2362,7 @@ fn elements_need_their_own_capability_and_a_constant_node() {
     let model = project.update_model().clone();
     let without = Capabilities {
         lumped_elements: false,
+        diodes: false,
         ..Fdtd1d.info().capabilities
     };
     let issues = model.unsupported(setup, "fdtd_1d", &without).unwrap();
@@ -2373,6 +2374,25 @@ fn elements_need_their_own_capability_and_a_constant_node() {
             .unwrap()
             .is_empty()
     );
+
+    // A diode needs a solver that takes diodes too.
+    element(&mut project, "detector", "30", diode("0", "1", &[]));
+    let model = project.update_model().clone();
+    let rlc_only = Capabilities {
+        diodes: false,
+        ..Fdtd1d.info().capabilities
+    };
+    let issues = model.unsupported(setup, "fdtd_1d", &rlc_only).unwrap();
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    assert!(issues[0].message.contains("diodes ('detector')"));
+    let detector = project
+        .definition()
+        .elements()
+        .iter()
+        .find(|(_, element)| element.name() == "detector")
+        .map(|(id, _)| id)
+        .unwrap();
+    project.delete_element(detector).unwrap();
 
     // On the edge of a time-varying slab, the run fails and says why.
     let varying = material(&mut project, "varying", normal("2 + 0.1 * sin($t)"));
@@ -2673,4 +2693,240 @@ fn a_run_between_two_waveguide_ports_radiates_nothing() {
     let balance = balance_data(&results);
     assert!(balance.radiation_efficiency.is_none());
     assert!(balance.totals.as_ref().unwrap().total_efficiency.is_none());
+}
+
+/// A diode sheet along `angle` degrees with a pitch of `pitch` mm and the
+/// given SPICE parameters, in A, Ω, pF, V and ns.
+fn diode(angle: &str, pitch: &str, parameters: &[(&str, &str)]) -> Circuit<String> {
+    let value = |name: &str| {
+        parameters
+            .iter()
+            .find(|(key, _)| *key == name)
+            .map(|(_, value)| (*value).to_owned())
+    };
+    Circuit::Diode(Box::new(Diode {
+        angle: angle.into(),
+        pitch: pitch.into(),
+        saturation_current: value("IS"),
+        emission_coefficient: value("N"),
+        series_resistance: value("RS"),
+        junction_capacitance: value("CJO"),
+        junction_potential: value("VJ"),
+        grading_coefficient: value("M"),
+        depletion_coefficient: value("FC"),
+        transit_time: value("TT"),
+        breakdown_voltage: value("BV"),
+        breakdown_current: value("IBV"),
+    }))
+}
+
+#[test]
+fn a_diode_sheet_at_rest_is_its_small_signal_circuit() {
+    // A tiny pitch keeps the voltage far below nVt, so the sheet is RS in
+    // series with g₀ = IS/(N·Vt) in parallel with CJO + TT·g₀, per square.
+    let eta_0 = super::medium::MU_0 * C_0;
+    let vt = 1.380_649e-23 * 300.15 / 1.602_176_634e-19;
+    let (is, n, rs, cjo, tt) = (5e-5, 1.2, 40.0, 0.04e-12, 5e-12);
+    let mut project = project("100");
+    element(
+        &mut project,
+        "detector",
+        "50",
+        diode(
+            "0",
+            "1e-6",
+            &[
+                ("IS", "5e-5"),
+                ("N", "1.2"),
+                ("RS", "40"),
+                ("CJO", "0.04"),
+                ("TT", "0.005"),
+            ],
+        ),
+    );
+    port(&mut project, "p1", Face::ZMin, None);
+    port(&mut project, "p2", Face::ZMax, None);
+    s_parameters(&mut project);
+    let results = run(&mut project);
+    let (frequencies, matrices) = s_matrix(&results);
+    let g0 = is / (n * vt);
+    let mut worst: f64 = 0.0;
+    for (&f, s) in frequencies.iter().zip(&matrices) {
+        let w = 2.0 * PI * f;
+        let one = Complex::new(1.0, 0.0);
+        let junction = one / Complex::new(g0, w * (cjo + tt * g0));
+        let y = one / (junction + Complex::new(rs, 0.0)) * eta_0;
+        let two = Complex::new(2.0, 0.0);
+        let p = Complex::cis(-2.0 * PI * f * 0.05 / C_0);
+        let s11 = Complex::ZERO - y / (two + y) * p * p;
+        let s21 = two / (two + y) * p * p;
+        worst = worst.max((s[0][0] - s11).abs()).max((s[1][0] - s21).abs());
+    }
+    assert!(worst < 0.01, "off by {worst}");
+}
+
+/// E along +x at `z` mm over time from a plane wave of `amplitude` V/m
+/// through a sheet at 50 mm.
+fn transmitted(circuit: Circuit<String>, amplitude: &str, z: &str) -> (f64, Vec<f64>) {
+    let mut project = project("100");
+    element(&mut project, "sheet", "50", circuit);
+    project
+        .create_excitation(ExcitationInput {
+            name: "wave".into(),
+            signal: None,
+            kind: wave_kind(Direction::PlusZ, Polarization::X, amplitude),
+        })
+        .unwrap();
+    probe(&mut project, ProbeField::E, Component::X, z);
+    let results = run(&mut project);
+    let (_, step, values) = signal(&results, 0);
+    (step, values)
+}
+
+#[test]
+fn a_driven_diode_sheet_follows_its_circuit_equation() {
+    // A sheet in a line sees the incident wave as a source p·E_inc behind
+    // η₀/2: with the incident field taken where the transmitted one is
+    // probed, V_th = p·E_inc(t) drives the diode through η₀/2, and the
+    // probe sees E_inc − η₀ I/(2p). The diode's own model is integrated
+    // here with small RK4 steps.
+    let eta_0 = super::medium::MU_0 * C_0;
+    let pitch = 1e-3;
+    let parameters = [
+        ("IS", "1e-9"),
+        ("N", "1.05"),
+        ("RS", "10"),
+        ("CJO", "0.05"),
+        ("VJ", "0.7"),
+        ("M", "0.4"),
+        ("TT", "0.01"),
+        ("BV", "3"),
+        ("IBV", "1e-4"),
+    ];
+    let model = super::diode::Diode {
+        saturation_current: 1e-9,
+        emission_coefficient: 1.05,
+        series_resistance: 10.0,
+        junction_capacitance: 0.05e-12,
+        junction_potential: 0.7,
+        grading_coefficient: 0.4,
+        transit_time: 10e-12,
+        breakdown_voltage: Some(3.0),
+        breakdown_current: 1e-4,
+        ..super::diode::Diode::default()
+    };
+    // The incident field alone, on the same mesh: a sheet of 1 TΩ.
+    let (dt, incident) = transmitted(
+        rlc(Topology::Parallel, Some("1e12"), None, None),
+        "8000",
+        "70",
+    );
+    let (_, through) = transmitted(diode("0", "1", &parameters), "8000", "70");
+    let r_total = eta_0 / 2.0 + model.series_resistance;
+    let derivative = |v: f64, source: f64| {
+        let (id, _) = model.current(v);
+        let (_, c) = model.charge(v);
+        ((source - v) / r_total - id) / c
+    };
+    let substeps = 20;
+    let h = dt / substeps as f64;
+    let mut v = 0.0;
+    let mut worst: f64 = 0.0;
+    let peak = incident.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+    let mut reverse = false;
+    let mut forward = false;
+    let (mut low, mut high) = (0.0_f64, 0.0_f64);
+    for n in 0..incident.len().min(through.len()) - 1 {
+        let (a, b) = (pitch * incident[n], pitch * incident[n + 1]);
+        let at = |k: f64| a + (b - a) * k / substeps as f64;
+        // The probe's E at step n from the junction voltage there.
+        let current = (pitch * incident[n] - v) / r_total;
+        let expected = incident[n] - eta_0 * current / (2.0 * pitch);
+        worst = worst.max((through[n] - expected).abs() / peak);
+        reverse |= v < -2.5;
+        forward |= v > 0.3;
+        low = low.min(v);
+        high = high.max(v);
+        for k in 0..substeps {
+            let k = k as f64;
+            let k1 = derivative(v, at(k));
+            let k2 = derivative(v + h * k1 / 2.0, at(k + 0.5));
+            let k3 = derivative(v + h * k2 / 2.0, at(k + 0.5));
+            let k4 = derivative(v + h * k3, at(k + 1.0));
+            v += h * (k1 + 2.0 * k2 + 2.0 * k3 + k4) / 6.0;
+        }
+    }
+    assert!(
+        reverse && forward,
+        "the drive should reach breakdown and forward bias: {low} to {high} V, off by {worst}"
+    );
+    assert!(worst < 0.02, "off by {worst} of the peak");
+}
+
+#[test]
+fn a_diode_sheet_closes_its_energy_books() {
+    let mut project = project("100");
+    element(
+        &mut project,
+        "rectifier",
+        "50",
+        diode(
+            "180",
+            "1",
+            &[
+                ("IS", "1e-9"),
+                ("RS", "5"),
+                ("CJO", "0.05"),
+                ("BV", "3"),
+                ("TT", "0.01"),
+            ],
+        ),
+    );
+    project
+        .create_excitation(ExcitationInput {
+            name: "wave".into(),
+            signal: None,
+            kind: wave_kind(Direction::PlusZ, Polarization::X, "4000"),
+        })
+        .unwrap();
+    energy_balance(&mut project);
+    let results = run(&mut project);
+    let OutputData::EnergyBalance(balance) = &results.outputs[0].data else {
+        panic!("an energy balance expected");
+    };
+    let totals = balance.totals.as_ref().unwrap();
+    assert!(totals.absorbed > 0.01 * totals.injected, "{totals:?}");
+    assert!(
+        totals.modulation.abs() < 1e-3 * totals.injected,
+        "a diode gives no energy: {totals:?}"
+    );
+    assert!(totals.residual.abs() < 1e-3 * totals.injected, "{totals:?}");
+}
+
+#[test]
+fn a_diode_across_the_field_is_not_there_and_one_at_an_angle_is_refused() {
+    let across = diode("90", "1", &[("IS", "1e-6"), ("CJO", "0.1")]);
+    let (_, through) = transmitted(across, "4000", "70");
+    let (_, empty) = transmitted(
+        rlc(Topology::Parallel, Some("1e12"), None, None),
+        "4000",
+        "70",
+    );
+    let worst = through
+        .iter()
+        .zip(&empty)
+        .fold(0.0_f64, |m, (a, b)| m.max((a - b).abs()));
+    assert!(worst < 1e-6, "{worst}");
+
+    let mut project = project("100");
+    element(&mut project, "tilted", "50", diode("30", "1", &[]));
+    plane_wave(&mut project, Direction::PlusZ, Polarization::X);
+    let error = run_with(
+        &mut project,
+        StopCriterion::EnergyDecay {
+            level_db: "-60".into(),
+        },
+    )
+    .unwrap_err();
+    assert!(format!("{error:?}").contains("30.0°"), "{error:?}");
 }

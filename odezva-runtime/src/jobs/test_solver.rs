@@ -74,6 +74,7 @@ impl TestKind {
                 output_bands: false,
                 conversion: false,
                 lumped_elements: false,
+                diodes: false,
                 boundaries,
                 excitations: vec![PlaneWave, WaveguidePort],
                 signals: vec![
@@ -104,6 +105,7 @@ impl TestKind {
                 output_bands: false,
                 conversion: false,
                 lumped_elements: false,
+                diodes: false,
                 boundaries,
                 excitations: vec![PlaneWave, WaveguidePort],
                 signals: vec![

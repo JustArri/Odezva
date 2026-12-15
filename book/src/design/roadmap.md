@@ -38,6 +38,8 @@ are the base for the same features in 2D and 3D.
    carries J·pitch. Needs discrete ports for bias, and absolute port
    spectra and harmonics as results, since S-parameters do not hold for
    nonlinear runs. The same model is a device of the circuit solver below.
+   Design: [Diodes](diodes.md). Done in 1D (2026-12-15); left: a DC offset
+   in signals for bias, absolute port spectra.
 4. **Efficiencies.** Radiation efficiency (radiated / accepted) and total
    efficiency (radiated / incident) per frequency, from the energy balance.
    They mean something once a discrete port radiates through open faces.

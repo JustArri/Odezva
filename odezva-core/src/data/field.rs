@@ -40,6 +40,10 @@ pub enum Quantity {
     Capacitance,
     /// Angle, written in degrees; radians in the model.
     Angle,
+    /// Voltage, V.
+    Voltage,
+    /// Current, A.
+    Current,
 }
 
 /// The values a field may take, checked by the model on constant values.
@@ -51,6 +55,8 @@ pub enum ValueRange {
     Negative,
     /// A whole number of at least 1.
     Count,
+    /// At least 0 and below 1.
+    Fraction,
 }
 
 impl ValueRange {
@@ -61,6 +67,7 @@ impl ValueRange {
             ValueRange::Positive => value > 0.0,
             ValueRange::Negative => value < 0.0,
             ValueRange::Count => value >= 1.0 && value.fract() == 0.0,
+            ValueRange::Fraction => (0.0..1.0).contains(&value),
         }
     }
 
@@ -72,6 +79,7 @@ impl ValueRange {
             ValueRange::Positive => "must be positive",
             ValueRange::Negative => "must be negative",
             ValueRange::Count => "must be a whole number of at least 1",
+            ValueRange::Fraction => "must be at least 0 and below 1",
         }
     }
 }
@@ -116,6 +124,14 @@ impl FieldSpec {
     pub const fn count(self) -> Self {
         Self {
             range: ValueRange::Count,
+            ..self
+        }
+    }
+
+    /// The same field, restricted to values from 0 up to, not including, 1.
+    pub const fn fraction(self) -> Self {
+        Self {
+            range: ValueRange::Fraction,
             ..self
         }
     }
