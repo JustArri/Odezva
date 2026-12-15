@@ -722,7 +722,7 @@ struct Source {
     /// Peak E, V/m.
     amplitude: f64,
     eta: f64,
-    /// How much earlier the wave reaches the scattered-field cell's centre,
+    /// How much earlier the wave reaches the scattered-field cell's center,
     /// half a cell upstream, than the node, s.
     lead: f64,
     polarization: Polarization,
@@ -786,7 +786,7 @@ impl Source {
         })
     }
 
-    /// The signal at the scattered-field cell's centre, where H is
+    /// The signal at the scattered-field cell's center, where H is
     /// corrected, at `time`.
     fn h_signal(&self, waveform: &mut Waveform, time: f64) -> Result<f64, String> {
         waveform.value(time + self.lead)

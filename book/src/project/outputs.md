@@ -76,7 +76,7 @@ advance. A monitor whose end is before its start is `invalid_interval`.
 Frequency-domain solvers cannot give time snapshots.
 
 The result gives its values on a [grid](../results.md#field-grids): the
-solver's own sample points (cell centres or nodes) in metres. Results never
+solver's own sample points (cell centers or nodes) in meters. Results never
 expose the mesh otherwise.
 
 ## S-parameters

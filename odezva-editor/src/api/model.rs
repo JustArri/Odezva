@@ -2,9 +2,13 @@ use super::{ApiResult, ProjectPath, get_project};
 use crate::{app_state::AppState, events::ProjectChangeKind};
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, Query, State},
+    http::StatusCode,
 };
-use odezva_core::data::model::Model;
+use odezva_core::data::{
+    material_map::{MapQuery, MaterialMap, query_map},
+    model::Model,
+};
 use serde::Serialize;
 use utoipa::ToSchema;
 use utoipa_axum::{router::OpenApiRouter, routes};
@@ -13,6 +17,7 @@ pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(model))
         .routes(routes!(update_model))
+        .routes(routes!(map))
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -74,4 +79,34 @@ async fn update_model(
         },
     );
     Ok(Json(model))
+}
+
+//--------------------------------------------------------------------------------------------------
+
+#[utoipa::path(
+    get,
+    path = "/{project_id}/model/map",
+    params(ProjectPath, MapQuery),
+    description = "Samples the last built model on a uniform grid over the domain: the material \
+        at each point and its color, at times over the preview span when a color depends on \
+        `$t`. Views draw it behind the geometry. 1D only for now.",
+    responses(
+        (status = OK, body = MaterialMap, description = "The sampled map"),
+        (status = BAD_REQUEST, body = String, description = "The span is empty or not finite, or the frames out of range"),
+        (status = NOT_FOUND, body = String, description = "Project is not open"),
+        (status = CONFLICT, body = String, description = "The model was never built or its domain has no extent"),
+        (status = UNPROCESSABLE_ENTITY, body = String, description = "The project is not 1D"),
+    ),
+)]
+async fn map(
+    State(state): State<AppState>,
+    Path(ProjectPath { project_id }): Path<ProjectPath>,
+    Query(query): Query<MapQuery>,
+) -> ApiResult<Json<MaterialMap>> {
+    let project = get_project(&state, project_id).await?;
+    let project = project.read().await;
+    query_map(&project, &query).map(Json).map_err(|error| {
+        let status = StatusCode::from_u16(error.status()).expect("a valid status");
+        (status, error.to_string())
+    })
 }

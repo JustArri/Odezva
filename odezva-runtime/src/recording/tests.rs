@@ -1,5 +1,5 @@
 //! The recording through the test solver, whose field is known exactly: the
-//! signal travelling along +z at c from the domain's start. Its time-domain
+//! signal traveling along +z at c from the domain's start. Its time-domain
 //! and frequency-domain runs must give the same results.
 
 use crate::{
@@ -154,7 +154,7 @@ fn probe_spectra(results: &Results<Array>) -> (Vec<f64>, Vec<Complex>, Vec<Compl
 }
 
 #[test]
-fn probe_spectra_are_the_travelling_waves_phasors_in_both_domains() {
+fn probe_spectra_are_the_traveling_waves_phasors_in_both_domains() {
     for kind in TestKind::ALL {
         let (frequencies, e, h) = probe_spectra(&run(kind));
         assert_eq!(frequencies.len(), 10);

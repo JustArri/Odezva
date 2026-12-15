@@ -1,10 +1,10 @@
 //! The model computed from a project definition on request.
 //!
 //! Edits to a project only mark its model dirty; [`Model::build`] runs when the
-//! user (or a script) asks for an update. Colouring and the mesh will join
+//! user (or a script) asks for an update. Coloring and the mesh will join
 //! here.
 //!
-//! All model values are SI: metres, hertz, seconds. Project expressions are
+//! All model values are SI: meters, hertz, seconds. Project expressions are
 //! written in the project's units and converted here.
 
 use crate::{
@@ -15,7 +15,7 @@ use crate::{
         excitation::{ExcitationId, ExcitationKind, Excitations, Mode, Terminal},
         field::{FieldSet, FieldSpec, Quantity, field_values},
         geometry::{Axis, Bounds, Point},
-        material::{MaterialId, MaterialKind},
+        material::{MaterialColor, MaterialId, MaterialKind, wraps},
         object::{ObjectId, Shape},
         output::{Component, OutputId, OutputKind, Outputs, Sampling},
         project::{FREQUENCY_END, FREQUENCY_START, ProjectDefinition},
@@ -83,7 +83,7 @@ pub struct SetupIssues {
     pub issues: Vec<ModelIssue>,
 }
 
-/// The computational domain, in metres.
+/// The computational domain, in meters.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ModelDomain {
@@ -105,9 +105,12 @@ pub struct ModelMaterial {
     pub id: MaterialId,
     pub name: String,
     pub kind: MaterialKind<ExpressionValue>,
+    /// The preview color views draw: channels from 0 to 1, constant or,
+    /// when the color is parametrized, varying with preview values.
+    pub preview_color: MaterialColor<ExpressionValue>,
 }
 
-/// An object with its shape in metres.
+/// An object with its shape in meters.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ModelObject {
@@ -126,7 +129,7 @@ pub struct ModelSignal {
     pub kind: SignalKind<ExpressionValue>,
     /// The frequency band the signal covers, in Hz, for solvers that work
     /// per frequency. `None` for waveform expressions, whose spectrum is not
-    /// analysed, or when the band cannot be computed.
+    /// analyzed, or when the band cannot be computed.
     pub band: Option<Interval<Real>>,
 }
 
@@ -211,6 +214,8 @@ pub enum IssueCode {
     Unsupported,
     /// A setting the solver does not have, or a value of the wrong kind.
     InvalidSetting,
+    /// A warning: a constant color channel outside 0 to 1, drawn clamped.
+    ColorOutOfRange,
     /// A warning: a signal whose band does not cover the frequencies of
     /// interest,
     /// so results divided by its spectrum are noisy where it is weak.
@@ -332,40 +337,56 @@ impl Model {
                     id,
                     name: material.name().to_owned(),
                     kind: field_values(material.kind(), engine, si),
+                    preview_color: field_values(material.preview_color(), engine, si).resolved(),
                 })
             })
             .collect();
 
+        // A color is for clients only: its problems are warnings.
+        let mut color_warnings = Vec::new();
         for material in &model_materials {
             let target = IssueTarget::Material { id: material.id };
             check_fields(target, "", &material.kind, &mut issues);
-            for (path, _, value) in material.kind.fields() {
-                let ExpressionValue::Varying { variables, .. } = value else {
+            check_axes(
+                target,
+                "",
+                &material.name,
+                &material.kind,
+                dimension,
+                &mut issues,
+            );
+
+            let values = check_fields(
+                target,
+                "preview_color.",
+                &material.preview_color,
+                &mut color_warnings,
+            );
+            for ((path, spec, _), value) in material.preview_color.fields().into_iter().zip(values)
+            {
+                if wraps(spec) {
                     continue;
-                };
-                let used = [
-                    (Axis::X, variables.x),
-                    (Axis::Y, variables.y),
-                    (Axis::Z, variables.z),
-                ];
-                for (axis, _) in used
-                    .into_iter()
-                    .filter(|&(axis, uses)| uses && !dimension.has(axis))
-                {
-                    issues.push(ModelIssue {
+                }
+                if let Some(value) = value.filter(|value| !(0.0..=1.0).contains(value)) {
+                    color_warnings.push(ModelIssue {
                         target,
-                        field: Some(path.clone()),
-                        code: IssueCode::DimensionMismatch,
+                        field: Some(format!("preview_color.{path}")),
+                        code: IssueCode::ColorOutOfRange,
                         message: format!(
-                            "{} projects do not vary along {}, so '{}' {path} cannot use {}",
-                            dimension.label(),
-                            axis.name(),
-                            material.name,
-                            axis.variable()
+                            "preview color channel {path} is {value}, outside 0 to 1, and is drawn \
+                             clamped"
                         ),
                     });
                 }
             }
+            check_axes(
+                target,
+                "preview_color.",
+                &material.name,
+                &material.preview_color,
+                dimension,
+                &mut color_warnings,
+            );
         }
 
         let padding = field_values(domain.padding(), engine, si);
@@ -488,7 +509,8 @@ impl Model {
             build_outputs(outputs, &model_excitations, extent, engine, si, &mut issues);
         let model_signals =
             build_signals(signals, &model_excitations, band, engine, si, &mut issues);
-        let warnings = check_coverage(&model_signals, band, units.frequency);
+        let mut warnings = check_coverage(&model_signals, band, units.frequency);
+        warnings.extend(color_warnings);
 
         let mut model_setups = Vec::new();
         let mut setup_issues = Vec::new();
@@ -582,6 +604,44 @@ fn check_fields<T: FieldSet<ExpressionValue>>(
             check_value(target, &format!("{prefix}{path}"), spec, value, issues)
         })
         .collect()
+}
+
+/// Reports each field of a group that uses the variable of an axis the
+/// project does not have: fields do not vary along it.
+fn check_axes<T: FieldSet<ExpressionValue>>(
+    target: IssueTarget,
+    prefix: &str,
+    name: &str,
+    group: &T,
+    dimension: Dimension,
+    issues: &mut Vec<ModelIssue>,
+) {
+    for (path, _, value) in group.fields() {
+        let ExpressionValue::Varying { variables, .. } = value else {
+            continue;
+        };
+        let used = [
+            (Axis::X, variables.x),
+            (Axis::Y, variables.y),
+            (Axis::Z, variables.z),
+        ];
+        for (axis, _) in used
+            .into_iter()
+            .filter(|&(axis, uses)| uses && !dimension.has(axis))
+        {
+            issues.push(ModelIssue {
+                target,
+                field: Some(format!("{prefix}{path}")),
+                code: IssueCode::DimensionMismatch,
+                message: format!(
+                    "{} projects do not vary along {}, so '{name}' {prefix}{path} cannot use {}",
+                    dimension.label(),
+                    axis.name(),
+                    axis.variable()
+                ),
+            });
+        }
+    }
 }
 
 /// Checks the frequencies of interest and returns them when usable.
@@ -768,7 +828,7 @@ fn build_signals(
                             "bandwidth",
                             format!(
                                 "bandwidth {bandwidth} Hz reaches below 0 Hz: it must be at most \
-                                 twice the centre frequency {center} Hz"
+                                 twice the center frequency {center} Hz"
                             ),
                         );
                         false
@@ -1189,7 +1249,7 @@ fn check_capabilities(
     }
 }
 
-/// A box's constant corners in metres, or `None` when a coordinate has no
+/// A box's constant corners in meters, or `None` when a coordinate has no
 /// constant value (its field has an issue).
 fn constant_bounds(min: &Point<ExpressionValue>, max: &Point<ExpressionValue>) -> Option<Bounds> {
     Some(Bounds {

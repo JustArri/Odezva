@@ -2,7 +2,7 @@
     export interface PlotSeries {
         label: string;
         values: ArrayLike<number>;
-        /** A CSS colour; by default the next of the palette. */
+        /** A CSS color; by default the next of the palette. */
         color?: string;
         dash?: boolean;
     }
@@ -10,9 +10,17 @@
     export interface PlotBand {
         start: number;
         end: number;
-        /** A CSS colour, usually translucent. */
+        /** A CSS color, usually translucent. */
         color: string;
         label?: string;
+    }
+
+    /** An image stretched over an x range behind everything: a material map. */
+    export interface PlotBackdrop {
+        image: CanvasImageSource;
+        start: number;
+        end: number;
+        opacity: number;
     }
 </script>
 
@@ -29,6 +37,7 @@
         yLabel,
         yRange,
         bands = [],
+        backdrop = null,
         height = 240
     }: {
         x: ArrayLike<number>;
@@ -39,13 +48,14 @@
         yRange?: [number, number] | null;
         /** X ranges shaded behind the curves: objects, the frequency band. */
         bands?: PlotBand[];
+        backdrop?: PlotBackdrop | null;
         height?: number;
     } = $props();
 
     let container: HTMLDivElement;
     let plot: uPlot | null = null;
 
-    // Charts are canvas, so they read the theme's colours and redraw when it
+    // Charts are canvas, so they read the theme's colors and redraw when it
     // changes.
     let themeVersion = $state(0);
     $effect(() => {
@@ -60,7 +70,7 @@
 
     function colors() {
         // Resolved through an element, so `color-mix(…)` and `var(…)` arrive
-        // as plain colours the canvas understands.
+        // as plain colors the canvas understands.
         const probe = document.createElement('span');
         probe.style.display = 'none';
         document.body.append(probe);
@@ -150,13 +160,20 @@
     }
 
     function drawBands(u: uPlot) {
-        if (!bands.length) return;
+        if (!bands.length && !backdrop) return;
         const { ctx } = u;
         const { top, height: plotHeight, left, width } = u.bbox;
         ctx.save();
         ctx.beginPath();
         ctx.rect(left, top, width, plotHeight);
         ctx.clip();
+        if (backdrop) {
+            const start = u.valToPos(backdrop.start, 'x', true);
+            const end = u.valToPos(backdrop.end, 'x', true);
+            ctx.globalAlpha = backdrop.opacity;
+            ctx.drawImage(backdrop.image, start, top, end - start, plotHeight);
+            ctx.globalAlpha = 1;
+        }
         for (const band of bands) {
             const start = u.valToPos(band.start, 'x', true);
             const end = u.valToPos(band.end, 'x', true);
@@ -172,6 +189,7 @@
         const next = data;
         void yRange;
         void bands;
+        void backdrop;
         untrack(() => plot?.setData(next, true));
     });
 

@@ -114,7 +114,7 @@ impl Default for Units {
 }
 
 impl Units {
-    /// SI units: metre, hertz, second.
+    /// SI units: meter, hertz, second.
     pub const SI: Self = Self {
         length: LengthUnit::Meter,
         frequency: FrequencyUnit::Hertz,

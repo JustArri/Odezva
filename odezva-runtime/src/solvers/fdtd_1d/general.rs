@@ -273,7 +273,7 @@ impl General {
     }
 
     /// Before the E update to `time` = t + dt: ε_r of nodes and σ_m of
-    /// cells (for the next H update, centred on it).
+    /// cells (for the next H update, centered on it).
     pub fn whole_step(&mut self, materials: &Materials, time: f64) -> Result<(), String> {
         if self.time_varying {
             self.evaluate(materials, time, false)?;

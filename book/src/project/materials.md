@@ -6,6 +6,8 @@ materials by id.
 ```
 Material { name, color, kind }
 
+color                         rgb, hsv, hsl or scale; see Color
+
 kind
 ├── pec                       perfect electric conductor
 └── normal                    isotropic and linear
@@ -20,7 +22,7 @@ kind
 ## Built-in materials
 
 Every project has **Vacuum** (id 0, the default background) and **PEC**
-(id 1). You can rename and recolour them, nothing else, and they cannot be
+(id 1). You can rename and recolor them, nothing else, and they cannot be
 deleted.
 
 ## Normal materials
@@ -30,7 +32,7 @@ deleted.
 ```json
 {
   "name": "lossy glass",
-  "color": { "r": 78, "g": 121, "b": 167 },
+  "preview_color": { "type": "rgb", "r": "0.306", "g": "0.475", "b": "0.655" },
   "kind": { "type": "normal", "epsilon_r": "4", "mu_r": "1", "sigma": "0.01", "sigma_m": "0" }
 }
 ```
@@ -53,6 +55,75 @@ place and time, if it leaves its range (see [1D FDTD](../solvers/fdtd-1d.md)).
 
 A solver that does not handle varying materials reports an `unsupported`
 issue for setups that use one.
+
+## Preview color
+
+`preview_color` is how views draw the material; no solver reads it. It is
+one constant color unless it is **parametrized**: then it is written in
+one of four models, each channel an expression that may vary.
+
+```
+preview_color (tagged by `type`)
+├── rgb    { r, g, b, a? }             red, green, blue
+├── hsv    { h, s, v, a? }             hue, saturation, value
+├── hsl    { h, s, l, a? }             hue, saturation, lightness
+└── scale  { value, scale, a? }        a value along a color scale
++ parametrized?                        false when left out
+```
+
+- Channels run from 0 to 1 and are drawn clamped. Hue `h` is an angle in
+  degrees and wraps (480 is 120, green).
+- `a` is the opacity, 1 when left out.
+- `scale` is `viridis` or `magma` (perceptually uniform), `cool_warm`
+  (blue through gray to red, for values either side of a middle) or `gray`;
+  `value` 0 is its first color, 1 its last.
+- A new material without a preview color gets an RGB one from a palette,
+  as constants, not parametrized.
+
+A **parametrized** color's channels may use `$t`, `$x`, `$y` and `$z`, like
+the bulk properties, so the color can show how the material behaves. A
+shared parameter keeps it in step with the property it shows:
+
+```json
+{ "name": "u", "expression": "($z - 30) / 10" }
+{ "epsilon_r": "1 + 3 * u", … }
+{ "preview_color": { "parametrized": true, "type": "scale", "value": "u", "scale": "viridis" } }
+```
+
+A color that is **not parametrized** keeps its channels' expressions, but
+is drawn as one color, each channel at its value with the variables at 0,
+and the variables they use are not checked. Switching `parametrized` back
+on brings the variation back.
+
+A color's problems are [warnings](model.md#warnings), never issues: a
+broken color does not stop a run. A material's `rgba` gives the color
+drawn where it is not sampled, as bytes `{ r, g, b, a }`, with varying
+channels at their preview values (the variables at 0).
+
+### The material map
+
+`GET /api/projects/{id}/model/map` samples the last built model: 512
+points over the domain (padding included), the material at each and its
+color. When a parametrized color depends on `$t`, the map has frames over
+a preview span, by default 100 from 0 until the longest signal ends plus
+one transit of the domain at c; `start` and `end` (in the project's time
+unit) and `frames` (2 to 1000) choose others.
+
+```
+{ revision, grid: { z }, materials: [id, …], times?: [s, …],
+  colors: base64 of RGBA bytes [times?, points, 4], warnings }
+```
+
+`warnings` lists varying channels that left 0 to 1 somewhere. The map is
+409 until the model has been built with a domain, and 1D only for now.
+
+The job service samples the project snapshot a job ran the same way, at
+`GET /api/jobs/{job_id}/map`, with the span in the snapshot's time unit.
+
+The GUI draws the map behind the geometry while the model is up to date,
+with a time slider and the span when it has frames, and the job's map
+behind field results, at the field's time. Its palette toggle (or
+"Sampled colors" in results) draws one color per material instead.
 
 ## Dispersion
 

@@ -19,6 +19,7 @@ use odezva_core::{
     data::{
         capability::SolverInfo,
         excitation::ExcitationInfo,
+        material_map::{MapQuery, MaterialMap, query_map},
         model::ModelIssue,
         output::{OutputId, OutputInfo},
         project::ProjectId,
@@ -72,6 +73,7 @@ pub fn api_router() -> OpenApiRouter<RuntimeState> {
         .routes(routes!(cancel_job))
         .routes(routes!(rerun_job))
         .routes(routes!(snapshot))
+        .routes(routes!(material_map))
         .routes(routes!(results))
         .routes(routes!(dataset))
         .routes(routes!(diagnostic_dataset));
@@ -441,6 +443,42 @@ async fn snapshot(
         outputs: spec.project.outputs(),
         excitations: spec.project.excitations(),
     }))
+}
+
+//--------------------------------------------------------------------------------------------------
+
+#[utoipa::path(
+    get,
+    path = "/{job_id}/map",
+    params(JobPath, MapQuery),
+    description = "The material map of the project snapshot a job ran, as the editor samples a \
+        project's model: what results draw behind fields. The span is in the snapshot's time \
+        unit.",
+    responses(
+        (status = OK, body = MaterialMap, description = "The sampled map"),
+        (status = BAD_REQUEST, body = String, description = "The span is empty or not finite, or the frames out of range"),
+        (status = NOT_FOUND, body = String, description = "Job not found"),
+        (status = CONFLICT, body = String, description = "The snapshot's domain has no extent"),
+        (status = UNPROCESSABLE_ENTITY, body = String, description = "The snapshot is not 1D"),
+    ),
+)]
+async fn material_map(
+    State(state): State<RuntimeState>,
+    Path(JobPath { job_id }): Path<JobPath>,
+    Query(query): Query<MapQuery>,
+) -> JobResult<Json<MaterialMap>> {
+    let spec = blocking(&state, move |jobs| Ok(jobs.store().spec(job_id)?)).await?;
+    let map = tokio::task::spawn_blocking(move || {
+        let mut project = spec.project;
+        project.update_model();
+        query_map(&project, &query)
+    })
+    .await
+    .map_err(|error| JobApiError::Other(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+    map.map(Json).map_err(|error| {
+        let status = StatusCode::from_u16(error.status()).expect("a valid status");
+        JobApiError::Other(status, error.to_string())
+    })
 }
 
 //--------------------------------------------------------------------------------------------------

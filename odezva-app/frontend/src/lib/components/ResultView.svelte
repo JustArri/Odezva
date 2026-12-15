@@ -5,8 +5,11 @@
         ArrayRef,
         GridArrayRef,
         Job,
-        OutputResultArrayRef
+        OutputResultArrayRef,
+        Units
     } from '$lib/generated/runtime/models';
+    import { frameAt, loadJobMap, type MapFrames, type MapQuery } from '$lib/materialMap';
+    import { ui } from '$lib/state/ui.svelte';
     import { errorMessage } from '$lib/api/fetch';
     import { constant, objectSpans } from '$lib/geometry';
     import { cssColor } from '$lib/materials';
@@ -24,20 +27,23 @@
     } from '$lib/units';
     import DatasetDownloads from './DatasetDownloads.svelte';
     import Playback from './Playback.svelte';
-    import Plot, { type PlotBand, type PlotSeries } from './Plot.svelte';
+    import Plot, { type PlotBackdrop, type PlotBand, type PlotSeries } from './Plot.svelte';
     import SpectrumChart from './SpectrumChart.svelte';
 
     let {
         store,
         job,
         result,
-        parameters = []
+        parameters = [],
+        snapshotUnits = null
     }: {
         store: ProjectStore;
         job: Job;
         result: OutputResultArrayRef;
         /** The output's parameters in the job's snapshot. */
         parameters?: Parameter[];
+        /** The units of the job's snapshot, which map queries are in. */
+        snapshotUnits?: Units | null;
     } = $props();
 
     const details = $derived(store.details!);
@@ -155,9 +161,52 @@
         objectSpans(details).map((span) => {
             const object = details.geometry.find((o) => o.id === span.id);
             const material = details.materials.find((m) => m.id === object?.material);
-            return { start: span.start, end: span.end, color: cssColor(material?.color, 0.14) };
+            return { start: span.start, end: span.end, color: cssColor(material, 0.14) };
         })
     );
+
+    // The material map of the job's snapshot, drawn behind fields; for a
+    // series, sampled at its times.
+    let map = $state.raw<MapFrames | null>(null);
+    $effect(() => {
+        const data = result.data;
+        const loaded = arrays;
+        map = null;
+        if (!ui.sampledColors || !loaded) return;
+        let query: MapQuery = {};
+        if (data.type === 'field_series') {
+            if (!snapshotUnits) return;
+            const times = loaded.times.data;
+            const scale = timeScale[snapshotUnits.time];
+            if (times.length >= 2) {
+                query = {
+                    start: times[0] / scale,
+                    end: times[times.length - 1] / scale,
+                    frames: Math.min(times.length, 1000)
+                };
+            }
+        } else if (data.type !== 'field_snapshot') return;
+        let current = true;
+        loadJobMap(job.id, query)
+            .then((loaded) => {
+                if (current) map = loaded;
+            })
+            .catch(() => {});
+        return () => {
+            current = false;
+        };
+    });
+
+    /** The map at `time` (s), or its first frame, stretched over its extent. */
+    function backdrop(time?: number): PlotBackdrop | null {
+        if (!map) return null;
+        return {
+            image: time == null ? map.frames[0] : frameAt(map, time),
+            start: map.start / units.length.scale,
+            end: map.end / units.length.scale,
+            opacity: 0.35
+        };
+    }
 
     // Field components that carry data; 1D fields have x and y, and z only
     // for the power flow.
@@ -261,7 +310,8 @@
                 ] satisfies PlotSeries[]}
                 xLabel="z ({units.length.name})"
                 yLabel={fieldLabel || '1'}
-                bands={geometry} />
+                bands={map ? [] : geometry}
+                backdrop={backdrop()} />
         </div>
     {:else if result.data.type === 'field_series'}
         {@const times = arrays.times}
@@ -285,7 +335,8 @@
                 xLabel="z ({units.length.name})"
                 yLabel={fieldLabel || '1'}
                 yRange={[-top, top]}
-                bands={geometry} />
+                bands={map ? [] : geometry}
+                backdrop={backdrop(times.data[index])} />
             <Playback
                 times={scaled(times, units.time.scale)}
                 unit={units.time.name}
@@ -463,7 +514,17 @@
 </div>
 
 {#snippet componentPicker()}
-    <div class="ml-auto flex gap-1 text-xs" role="group" aria-label="Field component">
+    <label
+        class="text-muted ml-auto flex items-center gap-1.5 text-xs"
+        title="Draw parametrized preview colors as the job's model samples them, or one color per material">
+        <input
+            type="checkbox"
+            class="accent-(--c-accent)"
+            checked={ui.sampledColors}
+            onchange={(event) => (ui.sampledColors = event.currentTarget.checked)} />
+        Sampled colors
+    </label>
+    <div class="flex gap-1 text-xs" role="group" aria-label="Field component">
         {#each components as c (c)}
             <button
                 type="button"

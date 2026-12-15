@@ -216,7 +216,12 @@
                     {/key}
                 {:else if job && result}
                     {#key `${job.id}/${results.outputs.indexOf(result)}`}
-                        <ResultView {store} {job} {result} {parameters} />
+                        <ResultView
+                            {store}
+                            {job}
+                            {result}
+                            {parameters}
+                            snapshotUnits={snapshot?.units} />
                     {/key}
                 {/if}
             </div>

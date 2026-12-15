@@ -3,15 +3,16 @@
 //! Material properties are expression fields. The bulk properties may use
 //! `$t`, `$x`, `$y` and `$z`, which is how time- and space-varying materials
 //! are defined; dispersion terms must be constant. Every project has two
-//! built-in materials, Vacuum and PEC, that can be renamed and recoloured but
-//! not deleted or otherwise changed.
+//! built-in materials, Vacuum and PEC, that can be renamed and recolored but
+//! not deleted or otherwise changed. Colors are expression fields too, for
+//! clients only: they may vary like the properties, and never affect a run.
 
 use crate::{
     data::{
         collection::{Collection, Entity, entity_id},
         field::{
             ExprField, ExprInfo, FieldSet, FieldSpec, Quantity, check_fields, create_fields,
-            delete_fields, field_ids, field_infos, replace_fields,
+            delete_fields, field_ids, field_infos, field_values, replace_fields,
         },
         project::ProjectError,
     },
@@ -22,47 +23,12 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 
+mod color;
+
+pub(crate) use color::wraps;
+pub use color::{ColorInput, ColorScale, MaterialColor, PreviewColor, PreviewColorInput, Rgba};
+
 entity_id!(MaterialId);
-
-/// Display colour, for clients only.
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
-pub struct MaterialColor {
-    pub r: u8,
-    pub g: u8,
-    pub b: u8,
-    #[serde(default = "opaque")]
-    pub a: u8,
-}
-
-fn opaque() -> u8 {
-    255
-}
-
-impl MaterialColor {
-    pub const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Self {
-        Self { r, g, b, a }
-    }
-
-    pub const fn rgb(r: u8, g: u8, b: u8) -> Self {
-        Self::rgba(r, g, b, 255)
-    }
-
-    /// A default colour for a new material, picked by its id.
-    fn for_new(id: usize) -> Self {
-        const PALETTE: [MaterialColor; 8] = [
-            MaterialColor::rgb(0x4e, 0x79, 0xa7),
-            MaterialColor::rgb(0xf2, 0x8e, 0x2b),
-            MaterialColor::rgb(0x59, 0xa1, 0x4f),
-            MaterialColor::rgb(0xe1, 0x57, 0x59),
-            MaterialColor::rgb(0x76, 0xb7, 0xb2),
-            MaterialColor::rgb(0xed, 0xc9, 0x48),
-            MaterialColor::rgb(0xb0, 0x7a, 0xa1),
-            MaterialColor::rgb(0x9c, 0x75, 0x5f),
-        ];
-        PALETTE[id % PALETTE.len()]
-    }
-}
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -276,17 +242,17 @@ pub struct MaterialInput {
     pub name: String,
     /// Picked from a palette when absent.
     #[serde(default)]
-    pub color: Option<MaterialColor>,
+    pub preview_color: Option<PreviewColorInput>,
     pub kind: MaterialKind<String>,
 }
 
 /// Changes to a material; absent fields are kept. Built-in materials accept
-/// only `name` and `color`.
+/// only `name` and `preview_color`.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct MaterialPatch {
     pub name: Option<String>,
-    pub color: Option<MaterialColor>,
+    pub preview_color: Option<PreviewColorInput>,
     pub kind: Option<MaterialKind<String>>,
 }
 
@@ -296,7 +262,10 @@ pub struct MaterialPatch {
 pub struct MaterialInfo {
     pub id: MaterialId,
     pub name: String,
-    pub color: MaterialColor,
+    pub preview_color: PreviewColor<ExprInfo>,
+    /// The preview color as drawn where it is not sampled: varying channels
+    /// at their preview values.
+    pub rgba: Rgba,
     /// Set for Vacuum and PEC, which cannot be deleted or changed in kind.
     pub builtin: Option<BuiltinMaterial>,
     pub kind: MaterialKind<ExprInfo>,
@@ -305,7 +274,7 @@ pub struct MaterialInfo {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Material {
     name: String,
-    color: MaterialColor,
+    preview_color: PreviewColor<ExprField>,
     builtin: Option<BuiltinMaterial>,
     kind: MaterialKind<ExprField>,
 }
@@ -331,14 +300,28 @@ impl Material {
         &self.kind
     }
 
+    pub fn preview_color(&self) -> &PreviewColor<ExprField> {
+        &self.preview_color
+    }
+
     fn info(&self, id: MaterialId, engine: &Engine) -> MaterialInfo {
         MaterialInfo {
             id,
             name: self.name.clone(),
-            color: self.color,
+            preview_color: field_infos(&self.preview_color, engine),
+            rgba: field_values(&self.preview_color.color, engine, angle_si).preview(),
             builtin: self.builtin,
             kind: field_infos(&self.kind, engine),
         }
+    }
+}
+
+/// SI factors for color channels, which are dimensionless but for hue, an
+/// angle; no other unit of the project matters to them.
+fn angle_si(quantity: Quantity) -> crate::Real {
+    match quantity {
+        Quantity::Angle => std::f64::consts::PI / 180.0,
+        _ => 1.0,
     }
 }
 
@@ -365,22 +348,26 @@ impl Materials {
         for (name, color, builtin, kind) in [
             (
                 "Vacuum",
-                MaterialColor::rgba(0xd0, 0xe4, 0xf7, 0x40),
+                ColorInput::rgba(0xd0, 0xe4, 0xf7, 0x40),
                 BuiltinMaterial::Vacuum,
                 vacuum,
             ),
             (
                 "PEC",
-                MaterialColor::rgb(0xa0, 0xa0, 0xa8),
+                ColorInput::rgb(0xa0, 0xa0, 0xa8),
                 BuiltinMaterial::Pec,
                 MaterialKind::Pec,
             ),
         ] {
             let (kind, created) = create_fields(kind, engine).expect("constant built-ins");
             changes.merge(created);
+            let input = PreviewColorInput::from(color);
+            let (preview_color, created) =
+                create_fields(PreviewColor::from(input), engine).expect("constant colors");
+            changes.merge(created);
             materials.items.push(Material {
                 name: name.to_owned(),
-                color,
+                preview_color,
                 builtin: Some(builtin),
                 kind,
             });
@@ -424,15 +411,21 @@ impl Materials {
         engine: &mut Engine,
     ) -> Result<(MaterialId, ChangeSet), ProjectError> {
         let name = self.items.check_name(&input.name, None)?;
-        let (kind, changes) = create_fields(input.kind, engine)?;
+        let color = PreviewColor::from(
+            input
+                .preview_color
+                .unwrap_or_else(|| ColorInput::for_new(self.items.iter().count()).into()),
+        );
+        check_fields(&color)?;
+        let (kind, mut changes) = create_fields(input.kind, engine)?;
+        let (preview_color, created) = create_fields(color, engine)?;
+        changes.merge(created);
         let id = self.items.push(Material {
             name,
-            color: MaterialColor::rgb(0, 0, 0),
+            preview_color,
             builtin: None,
             kind,
         });
-        self.items.get_mut(id).expect("just pushed").color =
-            input.color.unwrap_or_else(|| MaterialColor::for_new(id.0));
         Ok((id, changes))
     }
 
@@ -457,18 +450,23 @@ impl Materials {
         if let Some(kind) = &patch.kind {
             check_fields(kind)?;
         }
+        let color = patch.preview_color.map(PreviewColor::from);
+        if let Some(color) = &color {
+            check_fields(color)?;
+        }
 
         let material = self.items.get_mut(id).expect("checked");
         if let Some(name) = name {
             material.name = name;
         }
-        if let Some(color) = patch.color {
-            material.color = color;
+        let mut changes = ChangeSet::default();
+        if let Some(color) = color {
+            changes.merge(replace_fields(&mut material.preview_color, color, engine)?);
         }
-        Ok(match patch.kind {
-            Some(kind) => replace_fields(&mut material.kind, kind, engine)?,
-            None => ChangeSet::default(),
-        })
+        if let Some(kind) = patch.kind {
+            changes.merge(replace_fields(&mut material.kind, kind, engine)?);
+        }
+        Ok(changes)
     }
 
     /// Deletes a material. The caller checks that nothing uses it.
@@ -485,12 +483,17 @@ impl Materials {
             });
         }
         let material = self.items.remove(id).expect("checked");
-        Ok(delete_fields(&material.kind, engine))
+        let mut changes = delete_fields(&material.kind, engine);
+        changes.merge(delete_fields(&material.preview_color, engine));
+        Ok(changes)
     }
 
     pub(crate) fn expression_ids(&self) -> impl Iterator<Item = ExpressionId> + '_ {
-        self.iter()
-            .flat_map(|(_, material)| field_ids(&material.kind))
+        self.iter().flat_map(|(_, material)| {
+            field_ids(&material.kind)
+                .into_iter()
+                .chain(field_ids(&material.preview_color))
+        })
     }
 
     /// Checks a loaded library: valid unique names and both built-ins, once,

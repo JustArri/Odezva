@@ -207,7 +207,7 @@ pub(super) struct Materials {
     pub ids: HashMap<MaterialId, usize>,
     /// The varying property expressions, in runtime output order.
     pub expressions: Vec<ExpressionId>,
-    /// Project length units per metre, for `$z`.
+    /// Project length units per meter, for `$z`.
     pub length_scale: f64,
     /// Project time units per second, for `$t`.
     pub time_scale: f64,

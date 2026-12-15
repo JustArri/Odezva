@@ -33,7 +33,7 @@ pub enum SignalKind<F> {
     /// A Gaussian pulse whose spectrum covers the project's frequencies of
     /// interest.
     Gaussian,
-    /// A Gaussian-modulated sine with the given centre frequency and
+    /// A Gaussian-modulated sine with the given center frequency and
     /// bandwidth.
     ModulatedGaussian { center: F, bandwidth: F },
     /// A Gaussian pulse without a carrier, from 0 Hz to `max_frequency`.

@@ -43,6 +43,15 @@
   selected object.
 - Only plain numbers move. An end written as `30 + d` cannot be dragged; edit
   the expression instead.
+- **Colors:** while the model is up to date, the view draws the
+  [material map](project/materials.md#the-material-map): each material in
+  its color as the model samples it, so a color that varies along z shows
+  as a gradient. When a color depends on `$t`, a slider below plays it
+  over the preview span, which you can change beside it. After an edit,
+  objects take their preview colors until the next update.
+  The palette button draws one color per material instead. Field results
+  draw the map of the job's own snapshot behind the field, at the field's
+  time, unless "Sampled colors" is off.
 - Escape cancels a drag. The mouse wheel zooms, Shift+wheel pans.
 - A **disabled** object (the Enabled box in its form) is not drawn; the
   object list marks it "disabled".
@@ -80,5 +89,5 @@ will run it, and warns when there is none.
 
 ## Settings
 
-The gear icon opens settings: the theme and the accent colour, remembered in
+The gear icon opens settings: the theme and the accent color, remembered in
 the browser.

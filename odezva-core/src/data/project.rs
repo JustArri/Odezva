@@ -586,7 +586,7 @@ impl Project {
     }
 
     /// Applies a patch, all of it or nothing. Built-in materials accept only
-    /// a new name and colour.
+    /// a new name and color.
     pub fn update_material(
         &mut self,
         id: MaterialId,
@@ -1043,7 +1043,10 @@ mod tests {
             domain::{Boundary, Face, Faces},
             excitation::ExcitationKind,
             geometry::{Axis, Point, Region},
-            material::{BuiltinMaterial, DispersionTerm, MaterialKind, NormalMaterial},
+            material::{
+                BuiltinMaterial, ColorInput, DispersionTerm, MaterialColor, MaterialKind,
+                NormalMaterial, PreviewColorInput, Rgba,
+            },
             model::{IssueCode, IssueTarget, ModelIssue, ModelObject},
             object::Shape,
             output::{Component, MonitorField, ProbeField, Sampling},
@@ -1084,7 +1087,7 @@ mod tests {
     fn material_input(name: &str, kind: NormalMaterial<String>) -> MaterialInput {
         MaterialInput {
             name: name.into(),
-            color: None,
+            preview_color: None,
             kind: MaterialKind::Normal(kind),
         }
     }
@@ -1113,7 +1116,7 @@ mod tests {
         let model = project.update_model();
         assert_eq!(model.revision, 1);
         assert!(model.is_valid());
-        // 0.5 mm, in metres.
+        // 0.5 mm, in meters.
         assert_eq!(end(&model.geometry[0]), Some(0.5e-3));
         assert!(!project.is_dirty());
 
@@ -1311,6 +1314,190 @@ mod tests {
             issue.message,
             "1D projects do not vary along x, so 'graded' epsilon_r cannot use $x"
         );
+    }
+
+    #[test]
+    fn colors_are_fields_that_may_vary_and_only_warn() {
+        let mut project = project();
+        let baseline = project.expressions().expressions().count();
+        let mut input = material_input("graded", normal("1 + 3 * $z / 10"));
+        input.preview_color = Some(PreviewColorInput {
+            parametrized: true,
+            color: ColorInput::Rgb {
+                r: "$z / 10".into(),
+                g: "0.5 + 0.5 * tanh($t - 2)".into(),
+                b: "2".into(),
+                a: "1".into(),
+            },
+        });
+        let id = project.create_material(input).unwrap();
+        let slab = project
+            .create_object(ObjectInput::new("slab", id, Shape::interval("0", "10")))
+            .unwrap();
+
+        let info = project.material(id).unwrap();
+        let MaterialColor::Rgb { r, .. } = &info.preview_color.color else {
+            panic!("an RGB color expected");
+        };
+        assert_eq!(r.expression, "$z / 10");
+        assert!(matches!(r.value, ExpressionValue::Varying { .. }));
+        // At $z = 0 and $t = 0: r 0, g 0.5 + 0.5 tanh(-2), b clamped to 1.
+        assert_eq!(
+            info.rgba,
+            Rgba {
+                r: 0,
+                g: 5,
+                b: 255,
+                a: 255
+            }
+        );
+
+        let model = project.update_model().clone();
+        assert!(model.is_valid(), "{:?}", model.issues);
+        let color = &model
+            .materials
+            .iter()
+            .find(|m| m.id == id)
+            .unwrap()
+            .preview_color;
+        let MaterialColor::Rgb {
+            g: ExpressionValue::Varying { variables, .. },
+            ..
+        } = color
+        else {
+            panic!("a varying green channel expected");
+        };
+        assert!(variables.time && !variables.z);
+        let codes: Vec<_> = model
+            .warnings
+            .iter()
+            .map(|warning| (warning.code, warning.field.as_deref()))
+            .collect();
+        assert_eq!(
+            codes,
+            [(IssueCode::ColorOutOfRange, Some("preview_color.b"))]
+        );
+
+        // A color along a missing axis, or one that does not evaluate,
+        // still leaves the model runnable.
+        project
+            .update_material(
+                id,
+                MaterialPatch {
+                    preview_color: Some(PreviewColorInput {
+                        parametrized: true,
+                        color: missing_axis(),
+                    }),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let model = project.update_model();
+        assert!(model.is_valid(), "{:?}", model.issues);
+        let codes: Vec<_> = model
+            .warnings
+            .iter()
+            .map(|warning| (warning.code, warning.field.as_deref()))
+            .collect();
+        assert_eq!(
+            codes,
+            [
+                (IssueCode::Unevaluable, Some("preview_color.g")),
+                (IssueCode::DimensionMismatch, Some("preview_color.r")),
+            ]
+        );
+
+        // Not parametrized, the color is drawn at its preview values: the
+        // axis it names no longer matters.
+        project
+            .update_material(
+                id,
+                MaterialPatch {
+                    preview_color: Some(missing_axis().into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let model = project.update_model();
+        let codes: Vec<_> = model
+            .warnings
+            .iter()
+            .map(|warning| (warning.code, warning.field.as_deref()))
+            .collect();
+        assert_eq!(codes, [(IssueCode::Unevaluable, Some("preview_color.g"))]);
+        let color = &model
+            .materials
+            .iter()
+            .find(|m| m.id == id)
+            .unwrap()
+            .preview_color;
+        assert!(matches!(
+            color,
+            MaterialColor::Rgb {
+                r: ExpressionValue::Value { .. },
+                ..
+            }
+        ));
+
+        // Hue is an angle in degrees and wraps, so 480 is no warning; the
+        // switch to another model replaces the channels.
+        project
+            .update_material(
+                id,
+                MaterialPatch {
+                    preview_color: Some(
+                        ColorInput::Hsv {
+                            h: "480".into(),
+                            s: "1".into(),
+                            v: "1".into(),
+                            a: "1".into(),
+                        }
+                        .into(),
+                    ),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let model = project.update_model();
+        assert!(model.warnings.is_empty(), "{:?}", model.warnings);
+        let preview = project.material(id).unwrap().rgba;
+        assert_eq!(
+            preview,
+            Rgba {
+                r: 0,
+                g: 255,
+                b: 0,
+                a: 255
+            }
+        );
+
+        project.delete_object(slab).unwrap();
+        project.delete_material(id).unwrap();
+        assert_eq!(project.expressions().expressions().count(), baseline);
+    }
+
+    fn missing_axis() -> ColorInput {
+        ColorInput::Rgb {
+            r: "$x".into(),
+            g: "missing".into(),
+            b: "0".into(),
+            a: "1".into(),
+        }
+    }
+
+    #[test]
+    fn new_materials_get_constant_palette_colors() {
+        let mut project = project();
+        let id = project
+            .create_material(material_input("glass", normal("4")))
+            .unwrap();
+        let info = project.material(id).unwrap();
+        assert!(!info.preview_color.parametrized);
+        let MaterialColor::Rgb { r, g, b, a } = info.preview_color.color else {
+            panic!("an RGB color expected");
+        };
+        let sources = [r, g, b, a].map(|channel| channel.expression);
+        assert_eq!(sources, ["0.349", "0.631", "0.31", "1"]);
     }
 
     #[test]

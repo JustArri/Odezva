@@ -69,7 +69,7 @@
             </div>
 
             <div class="grid gap-3">
-                <span class="label">Accent colour</span>
+                <span class="label">Accent color</span>
                 <div class="flex flex-wrap items-center gap-2" aria-label="Accent presets">
                     {#each accentPresets as preset (preset.label)}
                         {@const selected = same(accent(), preset.value)}
@@ -94,12 +94,12 @@
                         <input
                             type="color"
                             class="h-6 w-8 cursor-pointer border-0 bg-transparent p-0"
-                            aria-label="Pick the accent colour"
+                            aria-label="Pick the accent color"
                             value={accentHex(shown)}
                             oninput={(event) => setAccentHex(event.currentTarget.value)} />
                         <input
                             class="w-20 bg-transparent font-mono text-[13px] uppercase outline-none"
-                            aria-label="Accent colour as hex"
+                            aria-label="Accent color as hex"
                             spellcheck="false"
                             value={hexDraft ?? accentHex(shown)}
                             oninput={(event) => (hexDraft = event.currentTarget.value)}

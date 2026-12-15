@@ -183,6 +183,7 @@ only where the physics needs it, and only the variables listed:
 | Field | Allowed variables |
 |---|---|
 | Material properties (ε_r, μ_r, σ, σ_m) | `$t`, `$x`, `$y`, `$z` |
+| Material colors (see [Material colors](material-colors.md)) | `$t`, `$x`, `$y`, `$z` |
 | Signal waveform | `$t` |
 | Everything else | none |
 
@@ -253,7 +254,7 @@ DispersionTerm
   space-varying materials are defined. Dispersion terms must be constant (see
   "Constant fields").
 - Every project starts with two built-in materials: **Vacuum** (id 0, the
-  default background) and **PEC** (id 1). They can be renamed and recoloured
+  default background) and **PEC** (id 1). They can be renamed and recolored
   but not deleted or otherwise changed.
 - Value ranges, checked by the model on constant values: `epsilon_r` and
   `mu_r` positive, `sigma` and `sigma_m` not negative; relaxation times and
@@ -303,7 +304,7 @@ Implemented so far:
   magnetic wall.
 - New projects get the Vacuum background, zero padding and open boundaries.
 - Padding is constant and not negative. The model computes the domain's
-  `extent` (in metres) when every object and padding value is known.
+  `extent` (in meters) when every object and padding value is known.
 - Model issues: `empty_domain` when there are no objects, and
   `boundary_mismatch` when only one of two opposite faces is periodic.
 - The background material counts as used: it is in the model's materials,
@@ -359,14 +360,14 @@ Implemented:
   in kind.
 - `modulated_gaussian { center, bandwidth }`: constant, positive
   frequencies; the band is `center ± bandwidth / 2`, so the model reports a
-  bandwidth over twice the centre as `out_of_range`.
+  bandwidth over twice the center as `out_of_range`.
 - `gaussian_pulse`, `ricker`, `tone_burst` and `sine`: constant, positive
   parameters. Their bands (−20 dB of the spectrum; a sine's is
   `frequency ± 1/ramp`) come from one function shared by the model and the
   waveforms. A sine whose two ramps are longer than its duration is
   `out_of_range` on `ramp`.
 - `expression { waveform, duration }`: the waveform may use `$t` only; the
-  duration is a constant, positive time. Its band is not analysed (`None`).
+  duration is a constant, positive time. Its band is not analyzed (`None`).
 - Signals are unit-free; excitations scale them.
 - The model includes and checks only the signals excitations use, with their
   band in Hz.
@@ -529,7 +530,7 @@ model has no `issues` and its entry is empty, and its solver accepts it.
 `model/update` evaluates the whole project and returns:
 
 - units, domain extent and boundaries in SI,
-- every object with evaluated shape, material and colour,
+- every object with evaluated shape, material and color,
 - every material with evaluated constant properties, or which variables it
   varies with,
 - excitations, signals and outputs with evaluated values,
@@ -706,8 +707,8 @@ FieldSeries   { times, grid, x, y, z }               real, [times, …grid]
   range (a solver setting, such as `frequency_points`); a time-domain solver
   gets them from DFTs of the port signals. They are referred to each
   port's `reference_impedance` with power waves.
-- Positions are the solver's sample points (cell centres in FDTD), in
-  metres. Results never expose the mesh otherwise.
+- Positions are the solver's sample points (cell centers in FDTD), in
+  meters. Results never expose the mesh otherwise.
 - The result types are generic over the array: `Results<Array>` holds the
   data (shape, SI unit, `real` or `complex` values); `Results<ArrayRef>` is
   the stored index, naming each array's dataset with its shape, unit and
@@ -804,9 +805,9 @@ non-uniform Yee grid along z. Settings: `cells_per_wavelength`,
   Points in constant, non-dispersive materials use the classic update with
   fixed coefficients; the others use the general update, which advances D
   (B) and recovers E (H) from it, so the flux stays continuous when ε (μ)
-  changes in time. Conductivity is centred in time; Debye terms use the
+  changes in time. Conductivity is centered in time; Debye terms use the
   trapezoid rule, Lorentz and Drude ones a central difference. Varying
-  properties are evaluated at each node (ε, σ) and cell centre (μ, σ_m),
+  properties are evaluated at each node (ε, σ) and cell center (μ, σ_m),
   every step if they depend on `$t`: ε and σ_m at whole steps, μ and σ at
   half steps. An interface node averages its two cells.
 - **Sampling before the run:** each material is sampled over the space it
@@ -979,7 +980,7 @@ Shape
 - `Faces<T>` holds the six faces and serializes only the active ones:
   padding and boundaries keep their shape in 1D (`{ "z_min": …,
   "z_max": … }`) and grow in 2D and 3D.
-- The model's `extent` becomes a `Box` in metres.
+- The model's `extent` becomes a `Box` in meters.
 - Periodic faces pair per axis; `symmetry` arrives with 2D.
 
 ### Plane waves
@@ -1100,7 +1101,7 @@ mesh and time step, how the energy decayed, the waves at the ports before
 any Fourier transform, the signal it actually injected. CST computes most
 of this and shows little of it. **Diagnostics** expose it: data a solver
 offers about its own run, which a setup can ask for and a script can
-analyse.
+analyze.
 
 ### Principles
 
@@ -1246,8 +1247,10 @@ Running projects:
 13. (Done.) One shared recording layer for every solver's outputs, and an
     energy balance output built on it (see [Recording outputs](recording.md)).
 
-Next: make the format ready for 2D and 3D while running 1D only (see
-"Dimensions: one format for 1D, 2D and 3D").
+Next: colors as expressions and the material map (see
+[Material colors](material-colors.md)), then make the format ready for 2D
+and 3D while running 1D only (see "Dimensions: one format for 1D, 2D and
+3D").
 
 Later: remote workers (an `odezva-worker` binary reading a `JobSpec`), a
 frequency-domain solver, 2D and 3D.

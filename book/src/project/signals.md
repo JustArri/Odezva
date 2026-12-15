@@ -35,7 +35,7 @@ peaks at about 1.
 pulse: a Gaussian over 1–1.1 GHz lasts about 70 ns, some 20 m of free
 space, so in a small domain it fills everything at once and looks like a
 standing wave. To see a pulse travel, use one whose band is wide compared
-with its centre, such as a `gaussian_pulse`; spectral results are divided
+with its center, such as a `gaussian_pulse`; spectral results are divided
 by the signal's spectrum, so they are the same whatever pulse covers the
 range.
 
@@ -54,14 +54,14 @@ In a time-domain solver it is a cosine-modulated Gaussian pulse,
 
 \\[ s(t) = e^{-\left((t - t_0)/\tau\right)^2} \cos\left(2\pi f_c (t - t_0)\right), \\]
 
-centred on the band (f_c), with a width τ chosen so that its spectrum has
+centered on the band (f_c), with a width τ chosen so that its spectrum has
 fallen to −20 dB (amplitude) at the band edges, and a delay t₀ so that it
 starts at −120 dB.
 
 ## Modulated Gaussian
 
 The same pulse over a band of its own: `center ± bandwidth / 2`. Both are
-constant, positive frequencies; a bandwidth over twice the centre (a band
+constant, positive frequencies; a bandwidth over twice the center (a band
 reaching below zero) is `out_of_range`.
 
 ## Gaussian pulse
@@ -104,7 +104,7 @@ signal is zero.
   "waveform": "sin(2 * PI * 3 * $t) * exp(-(($t - 2) / 0.5)^2)", "duration": "4" } }
 ```
 
-Its band is not analysed, so a solver cannot size its mesh by it; the mesh
+Its band is not analyzed, so a solver cannot size its mesh by it; the mesh
 then follows the project's frequencies of interest.
 
 ## How solvers use signals

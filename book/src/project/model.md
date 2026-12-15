@@ -7,7 +7,7 @@ stop a run. `GET /api/projects/{id}/model` returns the last one.
 The model contains:
 
 - the frequencies of interest in Hz,
-- the domain with its boundaries and extent in metres,
+- the domain with its boundaries and extent in meters,
 - the materials something uses, with their evaluated properties, or which
   variables they vary with,
 - every object with its evaluated shape,
@@ -60,7 +60,15 @@ Warnings have the same shape as issues.
 
 | Code | Meaning |
 |---|---|
-| `band_not_covered` | A signal whose [band](signals.md) does not cover the frequencies of interest: outside it, spectral results are divided by a spectrum more than 20 dB below its peak and may be noisy. Signals whose band is not analysed (expressions) are not checked |
+| `band_not_covered` | A signal whose [band](signals.md) does not cover the frequencies of interest: outside it, spectral results are divided by a spectrum more than 20 dB below its peak and may be noisy. Signals whose band is not analyzed (expressions) are not checked |
+| `color_out_of_range` | A constant [preview color](materials.md#preview-color) channel outside 0 to 1: it is drawn clamped. Hue wraps instead, so it is never out of range |
+
+Problems with a material's preview color are always warnings, since colors never
+affect a run: a channel that does not evaluate (`unevaluable`) or uses an axis
+the project does not have (`dimension_mismatch`) is reported here, with
+`field` set to `preview_color.r`, `preview_color.h`,
+`preview_color.value`, … . A color that is not parametrized is drawn as a
+constant, so the axes its channels use are not checked.
 
 Only what is used is checked: a material no object uses, or a signal no
 excitation uses, cannot block a run.
