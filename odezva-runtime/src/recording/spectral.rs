@@ -1,4 +1,4 @@
-//! Spectra of recorded signals, and S-matrices.
+//! Running Fourier transforms, and renormalizing S-matrices.
 //!
 //! Every spectrum is divided by the excitation signal's, sampled at the
 //! same steps: the result is the steady-state response to the signal
@@ -12,7 +12,7 @@ use std::f64::consts::PI;
 const RENORMALIZE_INTERVAL: usize = 1024;
 
 /// `count` frequencies spread evenly from `start` to `end`, Hz.
-pub(super) fn linspace(start: f64, end: f64, count: usize) -> Vec<f64> {
+pub fn linspace(start: f64, end: f64, count: usize) -> Vec<f64> {
     match count {
         0 => Vec::new(),
         1 => vec![start],
@@ -26,7 +26,7 @@ pub(super) fn linspace(start: f64, end: f64, count: usize) -> Vec<f64> {
 /// frequencies: `Σ x(t) e^{-jωt}`. The phasors advance by one rotation per
 /// sample.
 #[derive(Debug, Clone)]
-pub(super) struct Dft {
+pub struct Dft {
     sums: Vec<Complex>,
     phases: Vec<Complex>,
     steps: Vec<Complex>,
@@ -78,11 +78,57 @@ impl Dft {
     }
 }
 
+/// Running DFTs of many signals sampled together, sharing their phasors.
+/// Sums are frequency-major: `sums[k * series + s]`.
+#[derive(Debug, Clone)]
+pub struct DftBank {
+    series: usize,
+    sums: Vec<Complex>,
+    phases: Vec<Complex>,
+    steps: Vec<Complex>,
+    samples: usize,
+}
+
+impl DftBank {
+    pub fn new(frequencies: &[f64], series: usize, start: f64, dt: f64) -> Self {
+        let Dft { phases, steps, .. } = Dft::new(frequencies, start, dt);
+        Self {
+            series,
+            sums: vec![Complex::ZERO; frequencies.len() * series],
+            phases,
+            steps,
+            samples: 0,
+        }
+    }
+
+    /// One sample of every series.
+    pub fn add(&mut self, values: &[f64]) {
+        for (k, (phase, step)) in self.phases.iter_mut().zip(&self.steps).enumerate() {
+            let sums = &mut self.sums[k * self.series..(k + 1) * self.series];
+            for (sum, &value) in sums.iter_mut().zip(values) {
+                *sum += *phase * value;
+            }
+            *phase = *phase * *step;
+        }
+        self.samples += 1;
+        if self.samples.is_multiple_of(RENORMALIZE_INTERVAL) {
+            for phase in &mut self.phases {
+                *phase = *phase / Complex::new(phase.abs(), 0.0);
+            }
+        }
+    }
+
+    /// Series `s`'s sum at frequency `k`.
+    pub fn sum(&self, k: usize, s: usize) -> Complex {
+        self.sums[k * self.series + s]
+    }
+}
+
 /// Renormalizes an S-matrix from each port's own impedance `eta` to its
 /// reference impedance `reference` (real, Ω), with power waves:
 /// `S' = C (S − Γ)(I − Γ S)⁻¹ C⁻¹`, `Γᵢ = (Rᵢ − ηᵢ)/(Rᵢ + ηᵢ)`,
 /// `Cᵢ = (ηᵢ + Rᵢ)/(2√(ηᵢRᵢ))`. `s` is row-major, `n × n`.
-pub(super) fn renormalize(s: &[Complex], eta: &[f64], reference: &[f64]) -> Vec<Complex> {
+pub fn renormalize(s: &[Complex], eta: &[f64], reference: &[f64]) -> Vec<Complex> {
     let n = eta.len();
     let gamma: Vec<f64> = eta
         .iter()

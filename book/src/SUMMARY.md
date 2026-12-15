@@ -42,3 +42,4 @@
 
 - [Project model](design/project-model.md)
 - [GUI](design/gui.md)
+- [Recording outputs](design/recording.md)

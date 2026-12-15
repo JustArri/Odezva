@@ -4,7 +4,7 @@
 //! Result types are generic over the array type `A`: [`Array`] holds the
 //! data, [`ArrayRef`] names a stored dataset (see the job service's store).
 
-use crate::data::{excitation::Terminal, output::OutputId};
+use crate::data::{domain::Face, excitation::Terminal, material::MaterialId, output::OutputId};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -322,6 +322,65 @@ pub struct SMatrix<A> {
     pub values: A,
 }
 
+/// Where one run's power goes, per frequency: the steady state for the
+/// signal replaced by `cos(2πft)`, as spectra are. Powers are per unit area
+/// in 1D, W/m².
+///
+/// `incident = Σ ports + Σ faces + Σ materials + residual`.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EnergyBalance<A> {
+    /// `[frequencies]`, Hz.
+    pub frequencies: A,
+    /// `[frequencies]`: the power the run's excitation brings in.
+    pub incident: A,
+    /// The port modes, in the order of `ports`' rows.
+    pub port_terminals: Vec<Terminal>,
+    /// `[ports, frequencies]`: the power each port mode takes away.
+    pub ports: A,
+    /// The open faces without a port, in the order of `faces`' rows.
+    pub face_names: Vec<Face>,
+    /// `[faces, frequencies]`: the power radiated out through each.
+    pub faces: A,
+    /// The lossy materials, in the order of `materials`' rows.
+    pub material_ids: Vec<BalanceMaterial>,
+    /// `[materials, frequencies]`: the power each absorbs. Negative where a
+    /// time-varying material gives energy to the field.
+    pub materials: A,
+    /// `[frequencies]`: what the other terms do not account for; small in
+    /// a converged run of time-invariant materials.
+    pub residual: A,
+    /// The energies of a time-domain run, summed over the whole run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub totals: Option<EnergyTotals>,
+}
+
+/// A material of an energy balance.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BalanceMaterial {
+    pub id: MaterialId,
+    pub name: String,
+}
+
+/// The energies of a time-domain run, J/m² in 1D:
+/// `injected = ports + radiated + absorbed + stored + residual`. Unlike the
+/// spectra, they hold for time-varying materials too, whose work on the
+/// field shows in `residual`.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EnergyTotals {
+    /// The SI unit of every total.
+    pub unit: String,
+    pub injected: f64,
+    pub ports: f64,
+    pub radiated: f64,
+    pub absorbed: f64,
+    /// Still in the domain when the run stopped.
+    pub stored: f64,
+    pub residual: f64,
+}
+
 /// The data of one output.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -332,6 +391,7 @@ pub enum OutputData<A> {
     FieldSnapshot(FieldSnapshot<A>),
     FieldSeries(FieldSeries<A>),
     SMatrix(SMatrix<A>),
+    EnergyBalance(EnergyBalance<A>),
 }
 
 impl<A> OutputData<A> {
@@ -363,6 +423,14 @@ impl<A> OutputData<A> {
             OutputData::SMatrix(data) => {
                 vec![("frequencies", &data.frequencies), ("values", &data.values)]
             }
+            OutputData::EnergyBalance(data) => vec![
+                ("frequencies", &data.frequencies),
+                ("incident", &data.incident),
+                ("ports", &data.ports),
+                ("faces", &data.faces),
+                ("materials", &data.materials),
+                ("residual", &data.residual),
+            ],
         }
     }
 
@@ -408,6 +476,18 @@ impl<A> OutputData<A> {
                 reference_impedances: data.reference_impedances,
                 frequencies: f("frequencies", data.frequencies)?,
                 values: f("values", data.values)?,
+            }),
+            OutputData::EnergyBalance(data) => OutputData::EnergyBalance(EnergyBalance {
+                frequencies: f("frequencies", data.frequencies)?,
+                incident: f("incident", data.incident)?,
+                port_terminals: data.port_terminals,
+                ports: f("ports", data.ports)?,
+                face_names: data.face_names,
+                faces: f("faces", data.faces)?,
+                material_ids: data.material_ids,
+                materials: f("materials", data.materials)?,
+                residual: f("residual", data.residual)?,
+                totals: data.totals,
             }),
         })
     }

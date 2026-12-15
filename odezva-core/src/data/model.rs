@@ -977,7 +977,7 @@ fn build_outputs(
                     );
                 }
             }
-            OutputKind::FieldMonitor { .. } => {}
+            OutputKind::FieldMonitor { .. } | OutputKind::EnergyBalance {} => {}
             OutputKind::SParameters { ports } => {
                 for &excitation in ports.iter().flatten() {
                     let found = excitations.iter().find(|e| e.id == excitation);

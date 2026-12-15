@@ -1,0 +1,491 @@
+//! Recording outputs, shared by every solver: see
+//! `book/src/design/recording.md`.
+//!
+//! A solver says where it can be sampled ([`Mesh`]) and what its fields are
+//! now ([`Fields`]); the recording decides what to ask for and when, and
+//! makes results of the answers: probe signals and spectra, field monitors,
+//! S-matrices and energy balances.
+//!
+//! Every spectrum is divided by the excitation signal's, so results are the
+//! steady state for the signal replaced by `cos(2πft)`, amplitude kept, with
+//! `x(t) = Re(X e^{jωt})`. A frequency-domain solver drives each frequency
+//! that way and needs no division.
+
+mod balance;
+mod outputs;
+pub mod spectral;
+#[cfg(test)]
+mod tests;
+mod waves;
+
+use crate::{
+    data::{
+        capability::DiagnosticSpec,
+        domain::{Dimension, Face},
+        excitation::{ExcitationId, Terminal},
+        geometry::{Point, Region},
+        material::MaterialId,
+        output::{OutputKind, Sampling},
+    },
+    expressions::engine::ExpressionValue,
+    jobs::{
+        results::{Array, Complex, DiagnosticResult, Grid, OutputResult},
+        solver::SolverInput,
+    },
+};
+use balance::{FrequencyBalance, TimeBalance};
+use outputs::{FrequencyOutput, TimeOutput};
+use std::collections::HashMap;
+pub use waves::{EXCITATION, PORT_SIGNALS};
+use waves::{FrequencyWaves, TimeWaves};
+
+/// Where an output asks for values, in metres.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Placement {
+    /// A probe's position.
+    Point(Point<f64>),
+    /// A monitor's region; `None` is the whole domain.
+    Region(Option<Region<f64>>),
+}
+
+/// Where a power wave leaves the domain.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ExitKind {
+    /// A port mode, with the impedance its S-parameters are referred to, Ω.
+    Port {
+        terminal: Terminal,
+        reference_impedance: f64,
+    },
+    /// An open face without a port, where power radiates away.
+    Face(Face),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Exit {
+    pub kind: ExitKind,
+    /// The wave impedance where the wave is taken, Ω.
+    pub eta: f64,
+}
+
+/// A scalar where a material takes energy from the field: one component of
+/// E at a point (electric) or of H (magnetic), standing for `volume` of the
+/// domain (m in 1D, m² in 2D, m³ in 3D).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Lossy {
+    pub magnetic: bool,
+    pub volume: f64,
+    /// The materials its loss belongs to, with their shares, summing to 1.
+    pub shares: Vec<(MaterialId, f64)>,
+    /// Whether it carries a conduction current (σE or σ_m H).
+    pub conduction: bool,
+    /// Whether it has a dispersive polarization.
+    pub dispersive: bool,
+}
+
+/// What a solver's mesh offers the recording. Asked once per job, after
+/// meshing.
+pub trait Mesh {
+    /// Plans sampling at `placement` and says where the values will be: one
+    /// point for a probe; for a region the solver's points inside it, or
+    /// the one nearest it. Taps are numbered in the order they are planned,
+    /// from 0.
+    fn tap(&mut self, placement: &Placement) -> Result<Grid<Array>, String>;
+
+    /// Every port mode, and every open face without a port.
+    fn exits(&self) -> Vec<Exit>;
+
+    /// Where materials can take energy from the field; asked only for an
+    /// energy balance.
+    fn lossy(&mut self) -> Vec<Lossy>;
+}
+
+/// E and H, Cartesian in SI units, and the conductivity, at a tap's points.
+#[derive(Debug, Clone, Default)]
+pub struct Frame<T> {
+    pub e: Vec<[T; 3]>,
+    pub h: Vec<[T; 3]>,
+    /// S/m.
+    pub sigma: Vec<f64>,
+}
+
+impl<T: Copy + Default> Frame<T> {
+    fn new(points: usize) -> Self {
+        Self {
+            e: vec![[T::default(); 3]; points],
+            h: vec![[T::default(); 3]; points],
+            sigma: vec![0.0; points],
+        }
+    }
+}
+
+/// At a [`Lossy`] scalar: the field (E or H), its conduction current density
+/// (σE or σ_m H) and its polarization (P or the magnetic one, μ₀M), all at
+/// the field's time.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Loss<T> {
+    pub field: T,
+    pub current: T,
+    pub polarization: T,
+}
+
+/// What a solver's fields are now: real values at a time step in the time
+/// domain, phasors at a frequency in the frequency domain.
+pub trait Fields<T> {
+    /// Fills `frame` at every point of tap `tap`.
+    fn sample(&self, tap: usize, frame: &mut Frame<T>);
+
+    /// The outgoing power wave at each exit, in the order of
+    /// [`Mesh::exits`]: √W/m² in 1D, √W in 3D. The excited port's own
+    /// incident wave is not part of it.
+    fn waves(&self, outgoing: &mut [T]);
+
+    /// At each lossy scalar, in the order of [`Mesh::lossy`].
+    fn losses(&self, losses: &mut [Loss<T>]);
+}
+
+/// The wave a run brings in.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Incident {
+    /// The peak incident E for the signal's peak, V/m.
+    pub amplitude: f64,
+    /// The wave impedance where it enters, Ω.
+    pub eta: f64,
+}
+
+/// The diagnostics the recording gives a time-domain solver.
+pub fn diagnostics() -> Vec<DiagnosticSpec> {
+    waves::specs()
+}
+
+/// The units of power and energy in `dimension`: per unit area in 1D.
+fn units(dimension: Dimension) -> (&'static str, &'static str) {
+    match dimension {
+        Dimension::One => ("W/m²", "J/m²"),
+    }
+}
+
+/// What a whole job records: its taps, exits and frequencies. Build it once
+/// after meshing, then open a run per terminal.
+pub struct Plan<'a> {
+    input: &'a SolverInput<'a>,
+    /// Of spectra, S-parameters and energy balances, Hz.
+    frequencies: Vec<f64>,
+    /// Per model output, its tap if it has one.
+    taps: Vec<Option<(usize, Grid<Array>)>>,
+    exits: Vec<Exit>,
+    lossy: Vec<Lossy>,
+}
+
+/// One S-matrix column: each port mode's outgoing wave over the
+/// frequencies, for the excited one's unit incident wave.
+pub type Column = HashMap<Terminal, Vec<Complex>>;
+
+/// What one run gives.
+pub struct Run {
+    pub outputs: Vec<OutputResult<Array>>,
+    pub diagnostics: Vec<DiagnosticResult<Array>>,
+    /// The S-matrix column, if the run excites a port mode.
+    pub column: Option<(Terminal, Column)>,
+}
+
+impl<'a> Plan<'a> {
+    /// `frequencies` are those of spectra, S-parameters and energy
+    /// balances, Hz.
+    pub fn new(
+        input: &'a SolverInput<'a>,
+        mesh: &mut impl Mesh,
+        frequencies: Vec<f64>,
+    ) -> Result<Self, String> {
+        let constant = |value: &ExpressionValue| value.constant().unwrap_or_default();
+        let point = |point: &Point<ExpressionValue>| Point {
+            x: point.x.as_ref().map(constant),
+            y: point.y.as_ref().map(constant),
+            z: point.z.as_ref().map(constant),
+        };
+        let mut taps = Vec::new();
+        let mut count = 0;
+        let mut balance = false;
+        for output in &input.model.outputs {
+            let placement = match &output.kind {
+                OutputKind::FieldProbe { position, .. } => Placement::Point(point(position)),
+                OutputKind::FieldMonitor { region, .. } => {
+                    Placement::Region(region.as_ref().map(|region| Region {
+                        min: point(&region.min),
+                        max: point(&region.max),
+                    }))
+                }
+                OutputKind::EnergyBalance {} => {
+                    balance = true;
+                    taps.push(None);
+                    continue;
+                }
+                OutputKind::SParameters { .. } => {
+                    taps.push(None);
+                    continue;
+                }
+            };
+            let grid = mesh.tap(&placement)?;
+            taps.push(Some((count, grid)));
+            count += 1;
+        }
+        Ok(Self {
+            input,
+            frequencies,
+            taps,
+            exits: mesh.exits(),
+            lossy: if balance { mesh.lossy() } else { Vec::new() },
+        })
+    }
+
+    pub fn frequencies(&self) -> &[f64] {
+        &self.frequencies
+    }
+
+    /// Every frequency a frequency-domain solver must solve at: the sweep's
+    /// and each frequency monitor's, ascending.
+    pub fn solve_frequencies(&self) -> Vec<f64> {
+        let mut all = self.frequencies.clone();
+        for output in &self.input.model.outputs {
+            if let OutputKind::FieldMonitor {
+                at: Sampling::Frequency { frequency },
+                ..
+            } = &output.kind
+            {
+                all.push(frequency.constant().unwrap_or_default());
+            }
+        }
+        all.sort_by(f64::total_cmp);
+        all.dedup();
+        all
+    }
+
+    /// The scalars `Fields::losses` fills.
+    pub fn lossy(&self) -> usize {
+        self.lossy.len()
+    }
+
+    /// The exits `Fields::waves` fills.
+    pub fn exits(&self) -> usize {
+        self.exits.len()
+    }
+
+    /// Starts recording a time-domain run of `terminal`, stepping by `dt`.
+    pub fn time_run(&self, terminal: Terminal, incident: Incident, dt: f64) -> TimeRun<'_> {
+        let outputs = self
+            .input
+            .model
+            .outputs
+            .iter()
+            .zip(&self.taps)
+            .map(|(output, tap)| TimeOutput::new(&output.kind, tap.as_ref(), &self.frequencies, dt))
+            .collect();
+        TimeRun {
+            plan: self,
+            terminal,
+            outputs,
+            waves: TimeWaves::new(self, terminal, incident, dt),
+            balance: self
+                .wants_balance()
+                .then(|| TimeBalance::new(&self.lossy, &self.frequencies, dt)),
+            dt,
+        }
+    }
+
+    /// Starts recording a frequency-domain run of `terminal`.
+    pub fn frequency_run(&self, terminal: Terminal, incident: Incident) -> FrequencyRun<'_> {
+        let outputs = self
+            .input
+            .model
+            .outputs
+            .iter()
+            .zip(&self.taps)
+            .map(|(output, tap)| {
+                FrequencyOutput::new(&output.kind, tap.as_ref(), &self.frequencies)
+            })
+            .collect();
+        FrequencyRun {
+            plan: self,
+            terminal,
+            outputs,
+            waves: FrequencyWaves::new(self, terminal, incident),
+            balance: self
+                .wants_balance()
+                .then(|| FrequencyBalance::new(self.lossy.len(), self.frequencies.len())),
+        }
+    }
+
+    fn wants_balance(&self) -> bool {
+        self.input
+            .model
+            .outputs
+            .iter()
+            .any(|output| matches!(output.kind, OutputKind::EnergyBalance {}))
+    }
+
+    /// The S-matrices from the columns of every run, as outputs of the
+    /// whole job.
+    pub fn finish(
+        &self,
+        columns: &HashMap<Terminal, Column>,
+    ) -> Result<Vec<OutputResult<Array>>, String> {
+        let mut results = Vec::new();
+        for output in &self.input.model.outputs {
+            if let OutputKind::SParameters { ports: Some(ports) } = &output.kind {
+                results.push(OutputResult {
+                    output: output.id,
+                    name: output.name.clone(),
+                    terminal: None,
+                    data: waves::s_matrix(self, ports, columns)?,
+                });
+            }
+        }
+        Ok(results)
+    }
+
+    fn port_exits(&self) -> impl Iterator<Item = (usize, Terminal, &Exit)> {
+        self.exits
+            .iter()
+            .enumerate()
+            .filter_map(|(index, exit)| match exit.kind {
+                ExitKind::Port { terminal, .. } => Some((index, terminal, exit)),
+                ExitKind::Face(_) => None,
+            })
+    }
+
+    /// The port modes of the ports `ids`, in that order.
+    fn ports_of(&self, ids: &[ExcitationId]) -> Result<Vec<(usize, Terminal, &Exit)>, String> {
+        let mut ports = Vec::new();
+        for id in ids {
+            let modes: Vec<_> = self
+                .port_exits()
+                .filter(|(_, terminal, _)| terminal.excitation == *id)
+                .collect();
+            if modes.is_empty() {
+                return Err(format!("excitation {id} is not a port"));
+            }
+            ports.extend(modes);
+        }
+        Ok(ports)
+    }
+}
+
+/// When a time step's fields are known: E's time, and H's, half a step
+/// earlier in a leapfrog scheme.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Times {
+    pub e: f64,
+    pub h: f64,
+}
+
+/// The recording of one time-domain run.
+pub struct TimeRun<'a> {
+    plan: &'a Plan<'a>,
+    terminal: Terminal,
+    outputs: Vec<TimeOutput>,
+    waves: TimeWaves,
+    balance: Option<TimeBalance>,
+    dt: f64,
+}
+
+impl TimeRun<'_> {
+    /// Records the fields after a step: E at `times.e`, H at `times.h`;
+    /// `signal` is the excitation signal at E's time. Call it once before
+    /// the first step too, with the initial fields.
+    pub fn step(&mut self, fields: &impl Fields<f64>, times: Times, signal: f64) {
+        for output in &mut self.outputs {
+            output.record(fields, times, signal, self.dt);
+        }
+        self.waves.record(self.plan, fields, signal);
+        if let Some(balance) = &mut self.balance {
+            balance.record(self.plan, fields, times);
+        }
+    }
+
+    /// The run's results; `stored` is the energy still in the domain, in
+    /// the energy unit of the dimension.
+    pub fn finish(self, stored: f64) -> Run {
+        let plan = self.plan;
+        let signal = self.waves.signal();
+        let dimension = plan.input.model.domain.dimension;
+        let mut outputs = Vec::new();
+        let mut balance = self
+            .balance
+            .map(|balance| balance.finish(plan, &self.waves, units(dimension), stored));
+        for (output, recorded) in plan.input.model.outputs.iter().zip(self.outputs) {
+            let data = match recorded {
+                TimeOutput::Balance => balance.take(),
+                recorded => recorded.finish(signal, &plan.frequencies),
+            };
+            if let Some(data) = data {
+                outputs.push(OutputResult {
+                    output: output.id,
+                    name: output.name.clone(),
+                    terminal: Some(self.terminal),
+                    data,
+                });
+            }
+        }
+        let (column, diagnostics) = self.waves.finish(plan, self.terminal);
+        Run {
+            outputs,
+            diagnostics,
+            column: column.map(|column| (self.terminal, column)),
+        }
+    }
+}
+
+/// The recording of one frequency-domain run.
+pub struct FrequencyRun<'a> {
+    plan: &'a Plan<'a>,
+    terminal: Terminal,
+    outputs: Vec<FrequencyOutput>,
+    waves: FrequencyWaves,
+    balance: Option<FrequencyBalance>,
+}
+
+impl FrequencyRun<'_> {
+    /// Records the phasors solved at `frequency`, one of
+    /// [`Plan::solve_frequencies`], for a drive of `cos(2πft)` times the
+    /// incident amplitude.
+    pub fn at(&mut self, frequency: f64, fields: &impl Fields<Complex>) {
+        let plan = self.plan;
+        let index = plan.frequencies.iter().position(|&f| f == frequency);
+        for output in &mut self.outputs {
+            output.record(fields, frequency, index);
+        }
+        if let Some(index) = index {
+            self.waves.record(fields, index);
+            if let Some(balance) = &mut self.balance {
+                balance.record(fields, index, frequency);
+            }
+        }
+    }
+
+    pub fn finish(self) -> Run {
+        let plan = self.plan;
+        let dimension = plan.input.model.domain.dimension;
+        let mut balance = self
+            .balance
+            .map(|balance| balance.finish(plan, &self.waves, units(dimension).0));
+        let mut outputs = Vec::new();
+        for (output, recorded) in plan.input.model.outputs.iter().zip(self.outputs) {
+            let data = match recorded {
+                FrequencyOutput::Balance => balance.take(),
+                recorded => recorded.finish(&plan.frequencies),
+            };
+            if let Some(data) = data {
+                outputs.push(OutputResult {
+                    output: output.id,
+                    name: output.name.clone(),
+                    terminal: Some(self.terminal),
+                    data,
+                });
+            }
+        }
+        Run {
+            outputs,
+            diagnostics: Vec::new(),
+            column: self.waves.column().map(|column| (self.terminal, column)),
+        }
+    }
+}

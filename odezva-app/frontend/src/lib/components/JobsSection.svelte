@@ -116,7 +116,8 @@
         spectrum: 'spectrum',
         field_snapshot: 'field at a frequency',
         field_series: 'field over time',
-        s_matrix: 'S-matrix'
+        s_matrix: 'S-matrix',
+        energy_balance: 'energy balance'
     };
 
     // Ticked jobs, for acting on several at once. Ids of jobs that are gone
