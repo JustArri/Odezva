@@ -156,6 +156,50 @@ impl<F> FieldSet<F> for Point<F> {
     }
 }
 
+/// An axis-aligned box from `min` to `max`, edges included, such as the part
+/// of the domain a monitor records. Flat along an axis (`min` equal to
+/// `max`), it is a plane, a line or a point.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Region<F> {
+    pub min: Point<F>,
+    pub max: Point<F>,
+}
+
+impl<F> Region<F> {
+    /// Checks that both corners give exactly the axes of `dimension`.
+    pub fn check_axes(&self, dimension: Dimension, what: &str) -> Result<(), String> {
+        self.min
+            .check_axes(dimension, &format!("{what}.min"))
+            .and_then(|()| self.max.check_axes(dimension, &format!("{what}.max")))
+    }
+
+    /// The region's fields, each path prefixed with `prefix` ("region.").
+    pub(crate) fn prefixed_fields(&self, prefix: &str) -> Vec<(String, &'static FieldSpec, &F)> {
+        let mut fields = self.min.prefixed_fields(&format!("{prefix}min."));
+        fields.extend(self.max.prefixed_fields(&format!("{prefix}max.")));
+        fields
+    }
+
+    pub(crate) fn map<G>(self, f: &mut impl FnMut(&'static FieldSpec, F) -> G) -> Region<G> {
+        Region {
+            min: self.min.map(f),
+            max: self.max.map(f),
+        }
+    }
+}
+
+impl Region<String> {
+    /// A region along z, as 1D projects use.
+    pub fn z(min: impl Into<String>, max: impl Into<String>) -> Self {
+        Region {
+            min: Point::z(min.into()),
+            max: Point::z(max.into()),
+        }
+    }
+}
+
 /// An axis-aligned box in metres: the domain's extent.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]

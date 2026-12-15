@@ -5,7 +5,7 @@ use crate::{
     data::{
         domain::{Boundary, DomainPatch, Face, Faces},
         excitation::{ExcitationInput, ExcitationKind},
-        geometry::Point,
+        geometry::{Point, Region},
         material::{MaterialId, MaterialInput, MaterialKind, NormalMaterial},
         object::{ObjectInput, Shape},
         output::{Component, MonitorField, OutputInput, OutputKind, ProbeField, Sampling},
@@ -16,7 +16,7 @@ use crate::{
     },
     jobs::{
         Job, JobSpec,
-        results::{ArrayData, Complex, OutputData, Results},
+        results::{ArrayData, Complex, Grid, OutputData, Results},
         solver::{JobError, RunContext, SolverError, run_job},
     },
     waveform::Waveform,
@@ -118,14 +118,24 @@ fn probe(project: &mut Project, field: ProbeField, component: Component, positio
 }
 
 fn monitor(project: &mut Project, field: MonitorField, frequency: &str) {
+    monitor_in(project, field, frequency, None);
+}
+
+fn monitor_in(
+    project: &mut Project,
+    field: MonitorField,
+    frequency: &str,
+    region: Option<Region<String>>,
+) {
     project
         .create_output(OutputInput {
-            name: format!("{field:?} at {frequency}"),
+            name: format!("{field:?} at {frequency} in {region:?}"),
             kind: OutputKind::FieldMonitor {
                 field,
                 at: Sampling::Frequency {
                     frequency: frequency.into(),
                 },
+                region,
             },
         })
         .unwrap();
@@ -215,8 +225,11 @@ fn snapshot(
     let OutputData::FieldSnapshot(snapshot) = &results.outputs[index].data else {
         panic!("field snapshot expected");
     };
+    let Grid::Rectilinear { z: Some(z), .. } = &snapshot.grid else {
+        panic!("a grid along z expected");
+    };
     (
-        real(&snapshot.positions.data).to_vec(),
+        real(&z.data).to_vec(),
         [&snapshot.x, &snapshot.y, &snapshot.z].map(|array| complex(&array.data).to_vec()),
     )
 }
@@ -1213,4 +1226,46 @@ fn progress_times_keep_four_significant_digits() {
     assert_eq!(significant(12.345_6, 4), "12.35");
     assert_eq!(significant(1234.5, 4), "1234");
     assert_eq!(significant(0.0, 4), "0");
+}
+
+#[test]
+fn a_monitor_region_keeps_the_nodes_inside_it() {
+    let mut project = project("100");
+    plane_wave(&mut project, Direction::PlusZ, Polarization::X);
+    monitor(&mut project, MonitorField::E, "5");
+    monitor_in(
+        &mut project,
+        MonitorField::E,
+        "5",
+        Some(Region::z("20", "50")),
+    );
+    monitor_in(
+        &mut project,
+        MonitorField::E,
+        "5",
+        Some(Region::z("33.3", "33.3")),
+    );
+    let results = run(&mut project);
+    let (all_z, [all_ex, ..]) = snapshot(&results, 0);
+    let (z, [ex, ..]) = snapshot(&results, 1);
+    assert!(z.iter().all(|z| (0.02 - 1e-12..=0.05 + 1e-12).contains(z)));
+    assert_eq!(
+        z.len(),
+        all_z.iter().filter(|z| (0.02..=0.05).contains(*z)).count()
+    );
+    let offset = all_z.iter().position(|other| *other == z[0]).unwrap();
+    assert_eq!(ex, all_ex[offset..offset + z.len()]);
+
+    // A flat region between two nodes gives the nearest one.
+    let (point, [value, ..]) = snapshot(&results, 2);
+    let nearest = all_z
+        .iter()
+        .enumerate()
+        .min_by(|a, b| (a.1 - 0.0333).abs().total_cmp(&(b.1 - 0.0333).abs()))
+        .unwrap()
+        .0;
+    assert_eq!(
+        (point, value),
+        (vec![all_z[nearest]], vec![all_ex[nearest]])
+    );
 }

@@ -1,6 +1,6 @@
 use super::{
     Job, JobSpec, JobState, Phase, SubmitError,
-    results::{ArrayData, Complex, Dtype, OutputData},
+    results::{ArrayData, Complex, Dtype, Grid, OutputData},
     solver::{JobError, RunContext, run_job},
     store::{JobStore, StoreError},
     test_solver::{TestKind, TestSolver},
@@ -69,6 +69,7 @@ fn project() -> Project {
                     end: "1".into(),
                     step: "0.25".into(),
                 },
+                region: None,
             },
         ),
         ("S", OutputKind::SParameters { ports: None }),
@@ -294,6 +295,18 @@ fn the_store_keeps_jobs_and_results() {
         (signal.values.dataset.as_str(), signal.values.dtype),
         ("e1m0.values", Dtype::Real)
     );
+    let OutputData::FieldSeries(movie) = &index.outputs[1].data else {
+        panic!("field series expected");
+    };
+    let Grid::Rectilinear {
+        x: None,
+        y: None,
+        z: Some(z),
+    } = &movie.grid
+    else {
+        panic!("a grid along z expected");
+    };
+    assert_eq!(z.dataset, "e0m0.grid.z");
     let s = &index.outputs[4];
     let read = store.dataset(job.id, s.output, "values").unwrap();
     assert_eq!(read.data, ArrayData::Complex(vec![Complex::ZERO; 1001 * 4]));

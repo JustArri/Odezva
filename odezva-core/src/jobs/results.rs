@@ -220,35 +220,89 @@ pub struct Spectrum<A> {
     pub values: A,
 }
 
-/// The phasor of a field along the domain at one frequency.
+/// Where a field result's values are: every component is given on it.
+/// Arrays index the axes in x, y, z order, skipping those the project does
+/// not have, so a 1D grid's shape is `[nz]` and a 3D one's `[nx, ny, nz]`.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Grid<A> {
+    /// Coordinates along each axis, m; the values are at every combination.
+    /// Datasets `grid.x`, `grid.y`, `grid.z`.
+    Rectilinear {
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        x: Option<A>,
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        y: Option<A>,
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        z: Option<A>,
+    },
+    /// Scattered points, for solvers without a structured mesh:
+    /// `[points, axes]`, m; shape `[points]`. Dataset `grid.positions`.
+    Points { positions: A },
+}
+
+impl<A> Grid<A> {
+    /// A grid along z, as 1D solvers give.
+    pub fn z(z: A) -> Self {
+        Grid::Rectilinear {
+            x: None,
+            y: None,
+            z: Some(z),
+        }
+    }
+
+    fn arrays(&self) -> Vec<(&'static str, &A)> {
+        match self {
+            Grid::Rectilinear { x, y, z } => [("grid.x", x), ("grid.y", y), ("grid.z", z)]
+                .into_iter()
+                .filter_map(|(name, array)| Some((name, array.as_ref()?)))
+                .collect(),
+            Grid::Points { positions } => vec![("grid.positions", positions)],
+        }
+    }
+
+    fn map<B, E>(self, f: &mut impl FnMut(&'static str, A) -> Result<B, E>) -> Result<Grid<B>, E> {
+        Ok(match self {
+            Grid::Rectilinear { x, y, z } => Grid::Rectilinear {
+                x: x.map(|array| f("grid.x", array)).transpose()?,
+                y: y.map(|array| f("grid.y", array)).transpose()?,
+                z: z.map(|array| f("grid.z", array)).transpose()?,
+            },
+            Grid::Points { positions } => Grid::Points {
+                positions: f("grid.positions", positions)?,
+            },
+        })
+    }
+}
+
+/// The phasor of a field at one frequency.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FieldSnapshot<A> {
     /// Hz.
     pub frequency: f64,
-    /// `[points]`, m: the solver's sample points.
-    pub positions: A,
-    /// `[points]`, complex.
+    pub grid: Grid<A>,
+    /// The grid's shape, complex.
     pub x: A,
-    /// `[points]`, complex.
+    /// The grid's shape, complex.
     pub y: A,
-    /// `[points]`, complex. In 1D only the power flow has one.
+    /// The grid's shape, complex. In 1D only the power flow has one.
     pub z: A,
 }
 
-/// A field along the domain at sampled times.
+/// A field at sampled times.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FieldSeries<A> {
     /// `[times]`, s.
     pub times: A,
-    /// `[points]`, m.
-    pub positions: A,
-    /// `[times, points]`, real.
+    pub grid: Grid<A>,
+    /// `[times, …the grid's shape]`, real.
     pub x: A,
-    /// `[times, points]`, real.
+    /// `[times, …the grid's shape]`, real.
     pub y: A,
-    /// `[times, points]`, real.
+    /// `[times, …the grid's shape]`, real.
     pub z: A,
 }
 
@@ -294,19 +348,17 @@ impl<A> OutputData<A> {
             OutputData::Spectrum(data) => {
                 vec![("frequencies", &data.frequencies), ("values", &data.values)]
             }
-            OutputData::FieldSnapshot(data) => vec![
-                ("positions", &data.positions),
-                ("x", &data.x),
-                ("y", &data.y),
-                ("z", &data.z),
-            ],
-            OutputData::FieldSeries(data) => vec![
-                ("times", &data.times),
-                ("positions", &data.positions),
-                ("x", &data.x),
-                ("y", &data.y),
-                ("z", &data.z),
-            ],
+            OutputData::FieldSnapshot(data) => {
+                let mut arrays = data.grid.arrays();
+                arrays.extend([("x", &data.x), ("y", &data.y), ("z", &data.z)]);
+                arrays
+            }
+            OutputData::FieldSeries(data) => {
+                let mut arrays = vec![("times", &data.times)];
+                arrays.extend(data.grid.arrays());
+                arrays.extend([("x", &data.x), ("y", &data.y), ("z", &data.z)]);
+                arrays
+            }
             OutputData::SMatrix(data) => {
                 vec![("frequencies", &data.frequencies), ("values", &data.values)]
             }
@@ -338,14 +390,14 @@ impl<A> OutputData<A> {
             }),
             OutputData::FieldSnapshot(data) => OutputData::FieldSnapshot(FieldSnapshot {
                 frequency: data.frequency,
-                positions: f("positions", data.positions)?,
+                grid: data.grid.map(&mut f)?,
                 x: f("x", data.x)?,
                 y: f("y", data.y)?,
                 z: f("z", data.z)?,
             }),
             OutputData::FieldSeries(data) => OutputData::FieldSeries(FieldSeries {
                 times: f("times", data.times)?,
-                positions: f("positions", data.positions)?,
+                grid: data.grid.map(&mut f)?,
                 x: f("x", data.x)?,
                 y: f("y", data.y)?,
                 z: f("z", data.z)?,

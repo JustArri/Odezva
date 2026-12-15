@@ -4,7 +4,12 @@
     import playIcon from '@iconify-icons/lucide/play';
     import pauseIcon from '@iconify-icons/lucide/pause';
     import type { NpyArray } from '$lib/api/npy';
-    import type { ArrayRef, Job, OutputResultArrayRef } from '$lib/generated/runtime/models';
+    import type {
+        ArrayRef,
+        GridArrayRef,
+        Job,
+        OutputResultArrayRef
+    } from '$lib/generated/runtime/models';
     import { errorMessage } from '$lib/api/fetch';
     import { constant, objectSpans } from '$lib/geometry';
     import { cssColor } from '$lib/materials';
@@ -39,6 +44,15 @@
         time: { scale: timeScale[details.units.time], name: timeUnits[details.units.time] }
     });
 
+    /** A field result's grid arrays, named like their datasets. */
+    function gridRefs(grid: GridArrayRef): { name: string; ref: ArrayRef }[] {
+        if (grid.type === 'points') return [{ name: 'grid.positions', ref: grid.positions }];
+        return (['x', 'y', 'z'] as const).flatMap((axis) => {
+            const ref = grid[axis];
+            return ref ? [{ name: `grid.${axis}`, ref }] : [];
+        });
+    }
+
     /** Every array of the result, by the name it is downloaded under. */
     const refs = $derived.by((): { name: string; ref: ArrayRef }[] => {
         const data = result.data;
@@ -60,7 +74,7 @@
                 ];
             case 'field_snapshot':
                 return [
-                    { name: 'positions', ref: data.positions },
+                    ...gridRefs(data.grid),
                     { name: 'x', ref: data.x },
                     { name: 'y', ref: data.y },
                     { name: 'z', ref: data.z }
@@ -68,7 +82,7 @@
             case 'field_series':
                 return [
                     { name: 'times', ref: data.times },
-                    { name: 'positions', ref: data.positions },
+                    ...gridRefs(data.grid),
                     { name: 'x', ref: data.x },
                     { name: 'y', ref: data.y },
                     { name: 'z', ref: data.z }
@@ -210,7 +224,7 @@
                 {@render componentPicker()}
             </div>
             <Plot
-                x={scaled(arrays.positions, units.length.scale)}
+                x={scaled(arrays['grid.z'], units.length.scale)}
                 series={[
                     { label: `|${shown}|`, values: complexPart(field, 'abs') },
                     { label: `Re ${shown}`, values: complexPart(field, 're'), dash: true },
@@ -223,7 +237,7 @@
     {:else if result.data.type === 'field_series'}
         {@const times = arrays.times}
         {@const field = arrays[shown]}
-        {@const points = arrays.positions.data.length}
+        {@const points = arrays['grid.z'].data.length}
         {@const index = Math.min(frame, times.data.length - 1)}
         {@const top = peak(field) * 1.05 || 1}
         <div class="grid gap-1">
@@ -232,7 +246,7 @@
                 {@render componentPicker()}
             </div>
             <Plot
-                x={scaled(arrays.positions, units.length.scale)}
+                x={scaled(arrays['grid.z'], units.length.scale)}
                 series={[
                     {
                         label: shown,

@@ -423,8 +423,8 @@ OutputKind
 
 - A probe records a field at one point; a time-domain solver gives a time
   signal, a frequency-domain solver values at its frequencies.
-- A monitor records a field over the whole domain at given frequencies or
-  times.
+- A monitor records a field over the domain, or a region of it, at given
+  frequencies or times.
 - Later: far field, energy, voltage and current integrals.
 
 Implemented:
@@ -436,6 +436,9 @@ Implemented:
 - `field_monitor { field: e | h | power_flow | current_density, at }` with
   `at` either `frequency { frequency }` or `times { start, end, step }`;
   all constant. A monitor ending before it starts is `invalid_interval`.
+  `region { min, max }` is optional (absent: the whole domain); a region
+  ending before it starts along an axis is `invalid_interval`, one not
+  inside the extent `outside_domain`.
 - `s_parameters { ports }`: a list of excitation ids, or absent for every
   port. Listed excitations must exist (400) and cannot be deleted while
   listed (409). In the model, `ports` is always the resolved list; a listed
@@ -677,8 +680,8 @@ OutputData
 TimeSignal    { start, step, values,                 real, sampled evenly
                 spectrum?: Spectrum }
 Spectrum      { frequencies, values }                 complex
-FieldSnapshot { frequency, positions, x, y, z }      complex phasors
-FieldSeries   { times, positions, x, y, z }          real, [times, points]
+FieldSnapshot { frequency, grid, x, y, z }           complex phasors
+FieldSeries   { times, grid, x, y, z }               real, [times, …grid]
 ```
 
 - A time-domain solver gives probes a `TimeSignal` with its spectrum
@@ -1050,7 +1053,7 @@ book together, and stays 1D in what runs:
 
 1. (Done.) Axes, points, `Box`, `enabled` objects, `$x`/`$y` checks.
 2. (Done.) Plane-wave angles; ports with modes; terminals in S-matrices.
-3. Monitor regions and the results grid.
+3. (Done.) Monitor regions and the results grid.
 4. JSON errors and the project schema.
 
 Agreed on 2026-12-15:
@@ -1068,6 +1071,10 @@ grow with 2D. The extent's padding applies to z only until then.
 Done: slice 2. Ports have no `region` yet: in 1D a face is a point, so it
 would always be absent; it arrives with 2D as an optional field. `Terminal`
 is in `excitation.rs`; `Model::terminals` lists a setup's runs.
+
+Done: slice 3. `Region` is in `geometry.rs` and `Grid` in
+`jobs/results.rs`. In 1D a flat region is a point: the FDTD gives the node
+nearest it. Only `rectilinear` grids are produced so far.
 
 ## Implementation order
 

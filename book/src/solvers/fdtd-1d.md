@@ -95,8 +95,11 @@ the signal's peak: E = √η · s(t).
 - **Probes** record their field every step (H probes start half a step
   later) and keep a running Fourier transform over the setup's frequency
   points, divided by the signal's.
+- **Monitors** record the nodes inside their region, or all of the
+  extent's; a region narrower than a cell takes the nearest node. Their
+  grid is those nodes, with H interpolated to them.
 - **Frequency monitors** run a Fourier transform of the field (and of the
-  signal) over the whole extent and divide. H is interpolated to the nodes.
+  signal) and divide.
   Power flow is ½ E × H\*, current density σE (a time-varying σ counts).
 - **Time monitors** take a snapshot at the first step at or after each
   sample time, with H half a step later.

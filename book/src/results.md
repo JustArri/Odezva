@@ -23,8 +23,8 @@ have one result for the whole run (`terminal` is null).
 |---|---|
 | `TimeSignal` | `start`, `step`, `values` (real, evenly sampled), and a `spectrum` |
 | `Spectrum` | `frequencies`, `values` (complex) |
-| `FieldSnapshot` | `frequency`, `positions`, components `x`, `y`, `z` (complex phasors) |
-| `FieldSeries` | `times`, `positions`, components `x`, `y`, `z` (real, `[times, points]`) |
+| `FieldSnapshot` | `frequency`, a `grid`, components `x`, `y`, `z` (complex phasors, the grid's shape) |
+| `FieldSeries` | `times`, a `grid`, components `x`, `y`, `z` (real, `[times, …the grid's shape]`) |
 | `SMatrix` | `terminals`, `reference_impedances` (Ω), `frequencies`, `values` (complex, `[frequency, i, j]`: S_ij with terminal j excited) |
 
 - Spectra, monitor phasors and S-parameters are **divided by the
@@ -33,7 +33,25 @@ have one result for the whole run (`terminal` is null).
 - Phasors follow x(t) = Re(X e^{jωt}).
 - S-parameters are over the project's frequency range, sampled by the
   setup's frequency points.
-- Positions are the solver's sample points in metres.
+
+## Field grids
+
+Field snapshots and series give every component on one grid, in metres:
+
+```
+grid
+├── rectilinear { x?, y?, z? }   coordinates along each axis the project has
+└── points { positions }         [points, axes], for solvers without a structured mesh
+```
+
+- On a **rectilinear** grid the values sit at every combination of the
+  coordinates. Arrays index the axes in x, y, z order, skipping those the
+  project does not have: a 1D snapshot is `[nz]`, a 3D one would be
+  `[nx, ny, nz]`.
+- A solver whose components sit at different places (FDTD staggers E and
+  H) interpolates them to the one grid.
+- Grids are datasets too: `grid.z` (prefixed like the rest, `e0m0.grid.z`)
+  or `grid.positions`.
 
 ## Datasets
 

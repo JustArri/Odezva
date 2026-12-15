@@ -1024,7 +1024,7 @@ mod tests {
         data::{
             domain::{Boundary, Face, Faces},
             excitation::ExcitationKind,
-            geometry::{Axis, Point},
+            geometry::{Axis, Point, Region},
             material::{BuiltinMaterial, DispersionTerm, MaterialKind, NormalMaterial},
             model::{IssueCode, IssueTarget, ModelIssue, ModelObject},
             object::Shape,
@@ -2094,6 +2094,7 @@ mod tests {
                         end: "2".into(),
                         step: "0.1".into(),
                     },
+                    region: None,
                 },
             })
             .unwrap();
@@ -2159,6 +2160,70 @@ mod tests {
         saved["outputs"][s.0.to_string()]["kind"]["ports"] = serde_json::json!([42]);
         let error = serde_json::from_value::<Project>(saved).unwrap_err();
         assert!(error.to_string().contains("lists missing excitation 42"));
+    }
+
+    #[test]
+    fn monitor_regions_lie_in_the_domain() {
+        let mut project = project();
+        add(&mut project, "0", "10");
+        let monitor = |name: &str, region: Region<String>| OutputInput {
+            name: name.into(),
+            kind: OutputKind::FieldMonitor {
+                field: MonitorField::E,
+                at: Sampling::Frequency {
+                    frequency: "5".into(),
+                },
+                region: Some(region),
+            },
+        };
+        project
+            .create_output(monitor("inside", Region::z("2", "4")))
+            .unwrap();
+        project
+            .create_output(monitor("plane", Region::z("3", "3")))
+            .unwrap();
+        let reversed = project
+            .create_output(monitor("reversed", Region::z("4", "2")))
+            .unwrap();
+        let outside = project
+            .create_output(monitor("outside", Region::z("5", "12")))
+            .unwrap();
+        let mut in_x = monitor("in x", Region::z("2", "4"));
+        let OutputKind::FieldMonitor {
+            region: Some(region),
+            ..
+        } = &mut in_x.kind
+        else {
+            unreachable!()
+        };
+        region.min.x = Some("0".into());
+        assert_eq!(
+            project.create_output(in_x).unwrap_err().to_string(),
+            "region.min gives x, which 1D projects do not have"
+        );
+
+        let model = project.update_model();
+        let issues: Vec<_> = model
+            .issues
+            .iter()
+            .map(|issue| (issue.target, issue.field.as_deref(), issue.code))
+            .collect();
+        let output = |id| IssueTarget::Output { id };
+        assert_eq!(
+            issues,
+            [
+                (
+                    output(reversed),
+                    Some("region.max.z"),
+                    IssueCode::InvalidInterval
+                ),
+                (output(outside), Some("region"), IssueCode::OutsideDomain),
+            ]
+        );
+        assert_eq!(
+            model.issues[1].message,
+            "the region, z = 0.005 m to z = 0.012 m, is not inside the domain, z = 0 m to z = 0.01 m"
+        );
     }
 
     fn setup(
