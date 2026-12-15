@@ -43,6 +43,7 @@
         resistance: unitOf(details.units, 'resistance').symbol,
         voltage: unitOf(details.units, 'voltage').symbol,
         current: unitOf(details.units, 'current').symbol,
+        conductance: unitOf(details.units, 'conductance').symbol,
         time: timeUnits[details.units.time]
     });
     const scale = (key: UnitKey) => unitOf(details.units, key).scale;
@@ -142,6 +143,23 @@
             units.current,
             '1e-3 A',
             formatNumber(1e-3 / scale('current'))
+        ],
+        ['temperature', 'Temperature', ['T', ''], 'K', '300.15 K (27 °C)', '300.15'],
+        [
+            'shunt_conductance',
+            'Shunt conductance',
+            ['G', 'S'],
+            units.conductance,
+            '0 S',
+            formatNumber(1e-6 / scale('conductance'))
+        ],
+        [
+            'parallel_capacitance',
+            'Parallel capacitance',
+            ['C', 'P'],
+            units.capacitance,
+            `0 ${units.capacitance}`,
+            '0.1'
         ]
     ]);
 
@@ -324,7 +342,7 @@
                         </p>
                     </section>
                     <section class="grid gap-2">
-                        <h3 class="font-semibold">SPICE parameters</h3>
+                        <h3 class="font-semibold">Model parameters</h3>
                         <div class="grid grid-cols-2 gap-3">
                             {#each diodeParameters as [key, label, symbol, unit, fallback, initial] (key)}
                                 <OptionalExpr
@@ -341,8 +359,18 @@
                             {/each}
                         </div>
                         <p class="text-muted text-xs">
-                            The SPICE level-1 junction diode at 27 °C; a parameter without a value
-                            takes SPICE's default. Parameters may vary in time with $t; M and <UnitSymbol
+                            The SPICE level-1 junction diode; a parameter without a value takes
+                            SPICE's default. T sets the thermal voltage kT/q, <UnitSymbol
+                                base="G"
+                                sub="S" /> lies across the junction and <UnitSymbol
+                                base="C"
+                                sub="P" /> across the whole diode. With N = 1 and <UnitSymbol
+                                base="C"
+                                sub="J0" /> = 0 this is CST's diode: I0 is <UnitSymbol
+                                base="I"
+                                sub="S" />, R is <UnitSymbol base="R" sub="S" />, C is <UnitSymbol
+                                base="C"
+                                sub="P" />. Parameters may vary in time with $t; M and <UnitSymbol
                                 base="F"
                                 sub="C" /> stay at least 0 and below 1.
                         </p>

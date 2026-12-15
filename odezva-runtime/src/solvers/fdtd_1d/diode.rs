@@ -1,5 +1,7 @@
-//! The SPICE level-1 junction diode at 27 °C: its current, junction charge
-//! and the energy that charge stores, for one diode.
+//! The SPICE level-1 junction diode at a temperature, with a shunt
+//! conductance across the junction: its current, junction charge and the
+//! energy that charge stores, for one diode. A capacitance across the whole
+//! diode is the element's: the sheet steps it with the node.
 //!
 //! The exponentials continue as straight lines beyond e⁸⁰, so no voltage a
 //! Newton iteration tries overflows. The breakdown current is added
@@ -8,8 +10,8 @@
 
 use crate::data::element::DiodeBias;
 
-/// kT/q at 27 °C, V.
-const THERMAL_VOLTAGE: f64 = 1.380_649e-23 * 300.15 / 1.602_176_634e-19;
+/// k/q, V/K.
+const BOLTZMANN_PER_CHARGE: f64 = 1.380_649e-23 / 1.602_176_634e-19;
 
 /// Where the exponentials turn linear.
 const LIMIT: f64 = 80.0;
@@ -27,6 +29,10 @@ pub(super) struct Diode {
     pub transit_time: f64,
     pub breakdown_voltage: Option<f64>,
     pub breakdown_current: f64,
+    /// K.
+    pub temperature: f64,
+    pub shunt_conductance: f64,
+    pub parallel_capacitance: f64,
 }
 
 impl Default for Diode {
@@ -43,6 +49,9 @@ impl Default for Diode {
             transit_time: 0.0,
             breakdown_voltage: None,
             breakdown_current: 1e-3,
+            temperature: 300.15,
+            shunt_conductance: 0.0,
+            parallel_capacitance: 0.0,
         }
     }
 }
@@ -74,7 +83,7 @@ fn exp_integral(x: f64) -> f64 {
 impl Diode {
     /// n·kT/q, V.
     fn thermal(&self) -> f64 {
-        self.emission_coefficient * THERMAL_VOLTAGE
+        self.emission_coefficient * BOLTZMANN_PER_CHARGE * self.temperature
     }
 
     /// The forward current IS (e^(V/nVt) − 1) and its derivative.
@@ -88,9 +97,11 @@ impl Diode {
     }
 
     /// The junction's current, A, and conductance, S, at junction voltage
-    /// `v`.
+    /// `v`, its shunt conductance included.
     pub fn current(&self, v: f64) -> (f64, f64) {
         let (mut current, mut conductance) = self.forward(v);
+        current += self.shunt_conductance * v;
+        conductance += self.shunt_conductance;
         if let Some(bv) = self.breakdown_voltage {
             let vt = self.thermal();
             let x = -(v + bv) / vt;
@@ -215,7 +226,7 @@ impl Diode {
                 return Err(match bias {
                     DiodeBias::Current(current) => format!(
                         "no junction voltage carries a bias current of {current} A; without \
-                         breakdown a diode carries no less than −IS"
+                         breakdown or a shunt conductance a diode carries no less than −IS"
                     ),
                     DiodeBias::Voltage(voltage) => {
                         format!("no junction voltage gives a bias voltage of {voltage} V")
@@ -340,6 +351,30 @@ mod tests {
     }
 
     #[test]
+    fn temperature_sets_the_thermal_voltage_and_the_shunt_adds_its_current() {
+        let warm = Diode {
+            saturation_current: 1e-9,
+            temperature: 400.0,
+            shunt_conductance: 1e-3,
+            ..Diode::default()
+        };
+        let vt = BOLTZMANN_PER_CHARGE * 400.0;
+        for v in [-5.0, -0.3, 0.0, 0.2, 0.5] {
+            let (current, conductance) = warm.current(v);
+            let expected = 1e-9 * (v / vt).exp_m1() + 1e-3 * v;
+            assert!(
+                (current - expected).abs() <= 1e-12 * expected.abs() + 1e-24,
+                "{v}"
+            );
+            let slope = 1e-9 * (v / vt).exp() / vt + 1e-3;
+            assert!((conductance - slope).abs() <= 1e-12 * slope, "{v}");
+        }
+        // A shunt lets a bias draw any reverse current.
+        let v = warm.operating_point(DiodeBias::Current(-1e-3)).unwrap();
+        assert!((warm.current(v).0 + 1e-3).abs() < 1e-12, "{v}");
+    }
+
+    #[test]
     fn operating_points_hold_their_bias() {
         let diode = Diode {
             series_resistance: 10.0,
@@ -369,7 +404,7 @@ mod tests {
         assert_eq!(diode.charge(0.0).0, 0.0);
         assert_eq!(diode.energy(0.0), 0.0);
         // Zero-bias capacitance: CJO plus TT times the conductance.
-        let g0 = 2e-9 / (1.05 * THERMAL_VOLTAGE);
+        let g0 = 2e-9 / (1.05 * BOLTZMANN_PER_CHARGE * 300.15);
         assert!((diode.charge(0.0).1 - (1.2e-12 + 3e-9 * g0)).abs() < 1e-24);
         // At −BV the breakdown gives IBV, less what IS leaks.
         let (current, _) = diode.current(-15.0);

@@ -93,7 +93,8 @@ asks for padding of another material.
   that always has one root; a Newton iteration bracketed by bisection
   finds it to 10⁻¹³ relative. The energy books close to the order of the
   scheme. A biased diode runs around its operating point, found before
-  the run from the bias.
+  the run from the bias. A parallel capacitance folds into the node's
+  update, so the junction's equation keeps one unknown.
 - An element may not sit on a node of a time-varying, space-varying or
   dispersive material, on a perfect conductor, on the domain's faces, or
   on another element's node: the run fails and says which element.

@@ -20,7 +20,9 @@ const siUnits: Record<Quantity, string> = {
     inductance: 'H',
     capacitance: 'F',
     voltage: 'V',
-    current: 'A'
+    current: 'A',
+    conductance: 'S',
+    temperature: 'K'
 };
 
 /** How a quantity is written in the project: its unit symbol and how many SI units one is. */
@@ -40,6 +42,7 @@ export function projectUnit(quantity: Quantity, units: Units): { symbol: string;
         case 'conductivity':
         case 'magnetic_conductivity':
         case 'electric_field':
+        case 'conductance':
             return unitOf(units, quantity);
         default:
             return { symbol: siUnits[quantity], scale: 1 };

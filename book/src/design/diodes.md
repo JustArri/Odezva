@@ -15,7 +15,8 @@ circuit
 └── diode { angle, pitch, saturation_current?, emission_coefficient?,
             series_resistance?, junction_capacitance?, junction_potential?,
             grading_coefficient?, depletion_coefficient?, transit_time?,
-            breakdown_voltage?, breakdown_current?,
+            breakdown_voltage?, breakdown_current?, temperature?,
+            shunt_conductance?, parallel_capacitance?,
             bias?: { current } | { voltage } }
 ```
 
@@ -30,8 +31,37 @@ circuit
   from 0 up to, not including, 1.
 - A capability `diodes` beside `lumped_elements`, so a solver can take RLC
   elements and refuse diodes.
-- The temperature is fixed at 27 °C (SPICE's TNOM). A temperature field
-  can come later.
+- Beyond SPICE, what CST's diode needs (see [CST's diode](#csts-diode)):
+  a temperature T (K, 27 °C by default), a shunt conductance G<sub>S</sub>
+  and a parallel capacitance C<sub>P</sub>. New quantities: temperature
+  (K, fixed) and conductance, with a project unit.
+
+## CST's diode
+
+Status: implemented in the 1D FDTD (2026-12-15).
+
+CST's lumped diode has five parameters: R in series with an ideal diode,
+C across both, and the diode's characteristic I = I0 (e^(eU/kT) − 1) for
+U ≥ 0 and I = Gs·U below, at temperature T. SPICE's model covers I0 (as
+I<sub>S</sub>, with N = 1) and R (as R<sub>S</sub>); three fields add the
+rest:
+
+- **`temperature`** T sets the thermal voltage V<sub>t</sub> = kT/q. As
+  in CST, I<sub>S</sub> and the other parameters are taken as given at
+  T: no SPICE temperature scaling (XTI, EG). Kelvin only, since a °C unit
+  would need an offset.
+- **`shunt_conductance`** G<sub>S</sub> lies across the junction, inside
+  R<sub>S</sub>, as CST's Gs acts on the diode's own voltage. Ours is
+  linear at every voltage, so the current is smooth: it differs from
+  CST's by I<sub>S</sub> in reverse and by G<sub>S</sub>·V forward, both
+  negligible beside the exponential in practice.
+- **`parallel_capacitance`** C<sub>P</sub> lies across the whole diode,
+  R<sub>S</sub> included, as CST's C (and a package capacitance) does.
+
+CST's diode is then: I<sub>S</sub> = I0, N = 1, R<sub>S</sub> = R,
+G<sub>S</sub> = Gs, C<sub>P</sub> = C, T = T, with C<sub>J0</sub> and
+τ<sub>T</sub> at 0. SPICE diodes keep their own parameters and may add
+C<sub>P</sub> for a package.
 
 ## The model
 
@@ -40,6 +70,7 @@ For one diode, with V<sub>t</sub> = kT/q:
 - Current: I<sub>d</sub> = I<sub>S</sub> (e^(V/N·V<sub>t</sub>) − 1) − I<sub>BR</sub> (e^(−(V+V<sub>BR</sub>)/N·V<sub>t</sub>) − e^(−V<sub>BR</sub>/N·V<sub>t</sub>)),
   the second term only with V<sub>BR</sub>. SPICE's breakdown is piecewise; this sum is
   smooth, 0 at rest, and gives I<sub>BR</sub> at −V<sub>BR</sub>.
+- With G<sub>S</sub>, the junction current adds G<sub>S</sub>·V.
 - Charge: SPICE's depletion charge, C<sub>J0</sub>·V<sub>J</sub>/(1−M)·(1 − (1 − V/V<sub>J</sub>)^(1−M))
   below F<sub>C</sub>·V<sub>J</sub> and its linear-capacitance continuation above, plus τ<sub>T</sub> times
   the forward current (not the breakdown current).
@@ -74,6 +105,14 @@ g is strictly decreasing, so it has one root: the step widens a bracket
 from the last V<sub>j</sub>, then iterates Newton, falling back to bisection when a
 step leaves the bracket. That replaces SPICE's voltage limiting and always
 converges.
+
+C<sub>P</sub> sees the sheet's E·p and carries its J·p, so per square it
+is a capacitance C<sub>P</sub> across the node, stepped in charge:
+J̄<sub>P</sub> = (C<sub>P</sub>⁺E⁺ − C<sub>P</sub>E)/Δt. Folded into the
+node's update, E⁺ = E′<sub>free</sub> − cb′·s·Ī/p with
+m = 1 + cb·C<sub>P</sub>⁺/Δt, E′<sub>free</sub> = (E<sub>free</sub> +
+cb·C<sub>P</sub>·E/Δt)/m and cb′ = cb/m, so the diode's equation keeps its
+one unknown. C<sub>P</sub> stores ½C<sub>P</sub>E² per square.
 
 The books, per step and per square: delivered Δt·Ē·J̄; dissipated
 Δt·(V̄<sub>j</sub>·Ī<sub>d</sub> + R̄<sub>S</sub>·Ī²)/p²; stored U(V<sub>j</sub>)/p². What is left is the modulation
@@ -144,13 +183,22 @@ on the roadmap for modeling a bias network in the field.
   parameter fails the run.
 - The operating point holds its current or voltage.
 - The model's current, charge and energy are consistent derivatives.
+- CST's diode (R, G<sub>S</sub>, C<sub>P</sub>, 350 K, no junction
+  charge) driven into blocking and conduction: the transmitted field
+  against its circuit equation, integrated apart with RK4, within 2 % of
+  the peak.
+- At rest with T, G<sub>S</sub> and C<sub>P</sub>: S-parameters of
+  C<sub>P</sub> ∥ (R<sub>S</sub> + junction) within 0.01.
+- The books close with T, G<sub>S</sub> and C<sub>P</sub>; a modulated
+  C<sub>P</sub> gives energy and they still close.
+- The temperature sets the thermal voltage, and a shunt lets a bias draw
+  any reverse current.
 
 ## Later
 
 - An ideal choke for voltage biases, if rectified DC must be clamped.
 - Absolute spectra of port waves, since S-parameters of a nonlinear run
   depend on the drive.
-- Temperature, a shunt conductance and a capacitance across the whole
-  diode, which together reproduce CST's diode (R, C, Gs, I0, T); SPICE
-  level-3 parameters (IKF, …) if users ask.
+- SPICE's temperature scaling (XTI, EG, TNOM) and level-3 parameters
+  (IKF, …) if users ask.
 - The same model as a device of the circuit solver.

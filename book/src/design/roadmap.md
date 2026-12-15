@@ -40,8 +40,8 @@ are the base for the same features in 2D and 3D.
    nonlinear runs. The same model is a device of the circuit solver below.
    Design: [Diodes](diodes.md). Done in 1D (2026-12-15), with a bias on
    the diode (a current or a voltage) that runs solve around (2026-12-15).
-   Left: absolute port spectra; temperature, a shunt conductance and a
-   capacitance across the diode for CST's diode.
+   With a temperature, a shunt conductance and a parallel capacitance it
+   reproduces CST's diode (2026-12-15). Left: absolute port spectra.
 4. **Efficiencies.** Radiation efficiency (radiated / accepted) and total
    efficiency (radiated / incident) per frequency, from the energy balance.
    They mean something once a discrete port radiates through open faces.

@@ -44,6 +44,10 @@ pub enum Quantity {
     Voltage,
     /// Current, A.
     Current,
+    /// Conductance, in the project's conductance unit; S in the model.
+    Conductance,
+    /// Temperature, K.
+    Temperature,
 }
 
 /// The values a field may take, checked by the model on constant values.

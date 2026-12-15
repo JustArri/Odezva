@@ -12,6 +12,7 @@
 | Resistance (and impedance) | MΩ (`MOhm`), kΩ (`kOhm`), Ω (`Ohm`), mΩ (`mOhm`) |
 | Voltage | kV, V, mV, µV (`uV`) |
 | Current | A, mA, µA (`uA`), nA, pA, fA |
+| Conductance | kS, S, mS, µS (`uS`), nS, pS |
 | Conductivity | MS/m, kS/m, S/m, mS/m, µS/m (`uS/m`) |
 | Magnetic conductivity | MΩ/m (`MOhm/m`), kΩ/m, Ω/m (`Ohm/m`), mΩ/m |
 | Electric field | MV/m, kV/m, V/m, mV/m, µV/m (`uV/m`) |
@@ -20,10 +21,11 @@
 "units": { "length": "mm", "frequency": "GHz", "time": "ns",
            "inductance": "nH", "capacitance": "pF", "resistance": "Ohm",
            "voltage": "V", "current": "A", "conductivity": "S/m",
-           "magnetic_conductivity": "Ohm/m", "electric_field": "V/m" }
+           "magnetic_conductivity": "Ohm/m", "electric_field": "V/m",
+           "conductance": "S" }
 ```
 
-New projects use **mm, GHz, ns, nH, pF, Ω, V, A, S/m, Ω/m and V/m**;
+New projects use **mm, GHz, ns, nH, pF, Ω, V, A, S, S/m, Ω/m and V/m**;
 files without any of the units after time load with these. Every number you write is in these
 units: `w = 2` means 2 mm when the length unit is mm. Solvers and results
 use SI units only; the model converts.
@@ -32,7 +34,7 @@ Changing a unit does not rescale stored numbers, it changes what they mean:
 a 2 mm object becomes 2 cm when you switch to cm.
 
 Relative permittivity and permeability and the other dimensionless
-values have no unit, and angles are in degrees. The resistance unit holds
+values have no unit, angles are in degrees and temperatures in kelvins. The resistance unit holds
 for every resistance and impedance: RLC resistances, a diode's R<sub>S</sub>
 and port impedances. The electric field unit holds for plane-wave
 amplitudes.
