@@ -271,6 +271,8 @@ impl TimeBalance {
             stored: books.stored,
             modulation: books.modulation,
             residual: 0.0,
+            radiation_efficiency: None,
+            total_efficiency: None,
         };
         for (exit, energy) in plan.exits.iter().zip(energies) {
             match exit.kind {
@@ -283,9 +285,14 @@ impl TimeBalance {
             - totals.radiated
             - totals.absorbed
             - totals.stored;
+        if let Some(excited) = waves.excited() {
+            let accepted = injected - energies[excited] + totals.modulation;
+            totals.radiation_efficiency = Some(efficiency(totals.radiated, accepted, injected));
+            totals.total_efficiency = Some(efficiency(totals.radiated, injected, injected));
+        }
         balance(
             plan,
-            waves.incident(),
+            (waves.incident(), waves.excited()),
             &waves.spectra(),
             owners,
             absorbed,
@@ -330,7 +337,7 @@ impl FrequencyBalance {
         }
         balance(
             plan,
-            waves.incident(),
+            (waves.incident(), waves.excited()),
             waves.spectra(),
             owners,
             absorbed,
@@ -341,10 +348,11 @@ impl FrequencyBalance {
 }
 
 /// The balance from each exit's outgoing wave spectrum and each material's
-/// and element's absorption.
+/// and element's absorption, with the efficiencies of the excited port
+/// mode's exit, if a port drives the run.
 fn balance(
     plan: &Plan,
-    incident: Incident,
+    (incident, excited): (Incident, Option<usize>),
     spectra: &[Vec<Complex>],
     owners: Owners,
     (absorbed, elements): (Vec<Vec<f64>>, Vec<Vec<f64>>),
@@ -357,10 +365,20 @@ fn balance(
     let mut port_terminals = Vec::new();
     let mut face_names = Vec::new();
     let (mut ports, mut faces) = (Vec::new(), Vec::new());
-    for (exit, spectrum) in plan.exits.iter().zip(spectra) {
+    let mut radiated = vec![0.0; count];
+    let mut reflected = vec![0.0; count];
+    for (index, (exit, spectrum)) in plan.exits.iter().zip(spectra).enumerate() {
         let powers: Vec<f64> = spectrum.iter().map(|b| 0.5 * b.abs().powi(2)).collect();
         for (residual, power) in residual.iter_mut().zip(&powers) {
             *residual -= power;
+        }
+        if matches!(exit.kind, ExitKind::Face(_)) {
+            for (sum, power) in radiated.iter_mut().zip(&powers) {
+                *sum += power;
+            }
+        }
+        if excited == Some(index) {
+            reflected.clone_from(&powers);
         }
         match exit.kind {
             ExitKind::Port { terminal, .. } => {
@@ -394,6 +412,31 @@ fn balance(
             .then(|| table(owners.elements.len(), elements.concat())),
         element_ids: owners.elements,
         residual: Array::real(power, residual),
+        radiation_efficiency: excited.map(|_| {
+            let values = radiated
+                .iter()
+                .zip(&reflected)
+                .map(|(&out, &back)| efficiency(out, incoming - back, incoming))
+                .collect();
+            Array::real("", values)
+        }),
+        total_efficiency: excited.map(|_| {
+            let values = radiated
+                .iter()
+                .map(|&out| efficiency(out, incoming, incoming))
+                .collect();
+            Array::real("", values)
+        }),
         totals,
     })
+}
+
+/// `radiated / base`, or 0 when `base` is below 10⁻¹² of `incident`, where
+/// the ratio would be noise.
+fn efficiency(radiated: f64, base: f64, incident: f64) -> f64 {
+    if base > 1e-12 * incident.abs() {
+        radiated / base
+    } else {
+        0.0
+    }
 }

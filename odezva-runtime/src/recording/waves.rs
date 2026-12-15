@@ -159,6 +159,11 @@ impl TimeWaves {
         self.incident
     }
 
+    /// The exit of the port mode the run drives, if a port drives it.
+    pub fn excited(&self) -> Option<usize> {
+        self.excited
+    }
+
     pub fn finish(
         self,
         plan: &Plan,
@@ -285,6 +290,11 @@ impl FrequencyWaves {
 
     pub fn incident(&self) -> Incident {
         self.incident
+    }
+
+    /// The exit of the port mode the run drives, if a port drives it.
+    pub fn excited(&self) -> Option<usize> {
+        self.excited
     }
 
     pub fn column(&self) -> Option<Column> {

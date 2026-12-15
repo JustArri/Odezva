@@ -42,6 +42,7 @@ are the base for the same features in 2D and 3D.
    efficiency (radiated / incident) per frequency, from the energy balance.
    They mean something once a discrete port radiates through open faces.
    In a time-varying run, the modulation counts in the accepted power.
+   Design: [Efficiencies](efficiencies.md). Done (2026-12-15).
 5. **Reference planes for waveguide ports.** The face ports are waveguide
    ports with TEM modes, all 1D has. A distance to the reference plane
    de-embeds a length of line from the S-parameters.
