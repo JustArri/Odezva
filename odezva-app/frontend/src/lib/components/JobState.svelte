@@ -2,12 +2,17 @@
     import type { JobState } from '$lib/generated/runtime/models';
     import { phaseLabels } from '$lib/state/jobs.svelte';
 
-    let { state }: { state: JobState } = $props();
+    /** `compact`: the badge with a progress bar under it, for table rows. */
+    let { state, compact = false }: { state: JobState; compact?: boolean } = $props();
 
     const fraction = $derived(state.type === 'running' ? state.progress.fraction : null);
 </script>
 
-<span class="inline-flex items-center gap-2">
+<span
+    class={[
+        'inline-flex max-w-full min-w-0 gap-2',
+        compact ? 'flex-col items-start gap-1' : 'items-center'
+    ]}>
     <span
         class={[
             'rounded px-1.5 py-px text-xs',
@@ -20,14 +25,18 @@
         {state.type}
     </span>
     {#if state.type === 'running'}
-        <span class="bg-inset h-1 w-20 overflow-hidden rounded" aria-hidden="true">
+        <span
+            class={['bg-inset block h-1 overflow-hidden rounded', compact ? 'w-full' : 'w-20']}
+            aria-hidden="true">
             <span
                 class={['bg-accent block h-full', fraction == null && 'w-1/3 animate-pulse']}
                 style:width={fraction != null ? `${Math.round(fraction * 100)}%` : undefined}>
             </span>
         </span>
-        <span class="text-muted truncate text-xs">
-            {state.progress.message || phaseLabels[state.progress.phase]}
-        </span>
+        {#if !compact}
+            <span class="text-muted min-w-0 truncate text-xs">
+                {state.progress.message || phaseLabels[state.progress.phase]}
+            </span>
+        {/if}
     {/if}
 </span>

@@ -148,7 +148,15 @@
         {#if jobs.length === 0}
             <p class="text-muted">No jobs yet. Run a setup to start one.</p>
         {:else}
-            <table class="w-full border-collapse text-left">
+            <!-- Fixed columns, so rows don't reflow as jobs start and finish. -->
+            <table class="w-full table-fixed border-collapse text-left">
+                <colgroup>
+                    <col />
+                    <col class="w-24" />
+                    <col class="w-26" />
+                    <col class="w-20" />
+                    <col class="w-[4.5rem]" />
+                </colgroup>
                 <thead>
                     <tr class="border-line text-muted border-b text-xs">
                         <th class="px-2 py-1.5 font-medium">Setup</th>
@@ -168,23 +176,31 @@
                             ]}
                             onclick={() => open(job)}>
                             <td class="px-2 py-1.5">
-                                <div class="flex items-center gap-2">
-                                    <span class="whitespace-nowrap">{job.setup_name}</span>
-                                    <span class="text-faint font-mono text-xs" title={job.id}>
+                                <div class="flex min-w-0 items-center gap-2">
+                                    <span class="truncate" title={job.setup_name}>
+                                        {job.setup_name}
+                                    </span>
+                                    <span
+                                        class="text-faint shrink-0 font-mono text-xs"
+                                        title={job.id}>
                                         {shortId(job.id)}
                                     </span>
                                     {#if outdated}
                                         <span
-                                            class="border-warn/50 text-warn rounded border px-1 text-[10px] tracking-wide uppercase"
+                                            class="border-warn/50 text-warn shrink-0 rounded border px-1 text-[10px] tracking-wide uppercase"
                                             title="The project changed since this job was queued">
                                             outdated
                                         </span>
                                     {/if}
                                 </div>
-                                <div class="text-faint text-xs">{solverName(job.solver)}</div>
+                                <div class="text-faint truncate text-xs">
+                                    {solverName(job.solver)}
+                                </div>
                             </td>
-                            <td class="px-2 py-1.5"><JobState state={job.state} /></td>
-                            <td class="text-muted px-2 py-1.5 text-xs whitespace-nowrap">
+                            <td class="px-2 py-1.5"><JobState state={job.state} compact /></td>
+                            <td
+                                class="text-muted truncate px-2 py-1.5 text-xs whitespace-nowrap"
+                                title={formatDateTime(job.submitted_at)}>
                                 {formatAgo(job.submitted_at, now())}
                             </td>
                             <td
