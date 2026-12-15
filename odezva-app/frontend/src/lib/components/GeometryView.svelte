@@ -5,9 +5,9 @@
     import Icon from '@iconify/svelte';
     import plus from '@iconify-icons/lucide/plus';
     import trash from '@iconify-icons/lucide/trash-2';
-    import ruler from '@iconify-icons/lucide/ruler-dimension-line';
+    import scan from '@iconify-icons/lucide/scan';
     import palette from '@iconify-icons/lucide/palette';
-    import { ui } from '$lib/state/ui.svelte';
+    import { ui, type ViewRange } from '$lib/state/ui.svelte';
     import { errorMessage } from '$lib/api/fetch';
     import * as edits from '$lib/edits';
     import { grouped } from '$lib/state/history.svelte';
@@ -178,32 +178,17 @@
         return { start: range.start, end: range.end, span };
     });
 
-    let rangeOpen = $state(false);
-    let rangePanel = $state<HTMLElement>();
-
-    function setAuto(auto: boolean) {
-        if (auto) ui.setGeometryRange(store.id, null);
-        else if (liveView) {
-            const round = niceStep(liveView.span / plotWidth, 20);
-            ui.setGeometryRange(store.id, {
-                start: Math.floor(liveView.start / round) * round,
-                end: Math.ceil(liveView.end / round) * round
-            });
-        }
+    /** Frames the domain, padding included. */
+    function resetView() {
+        if (extent) ui.setGeometryRange(store.id, { start: extent.start, end: extent.end });
     }
 
-    function setBound(side: 'start' | 'end', raw: string) {
-        const value = Number(raw);
-        if (!liveView || !Number.isFinite(value)) return;
-        const next = { start: liveView.start, end: liveView.end, [side]: value };
-        if (next.end > next.start) ui.setGeometryRange(store.id, next);
-    }
+    // The view is free: it starts framing the domain and then stays where
+    // it is put, through edits too, until it is reset.
+    $effect(() => {
+        if (!fixedRange && extent) resetView();
+    });
 
-    function closeRangeOutside(event: PointerEvent) {
-        if (rangeOpen && rangePanel && !rangePanel.contains(event.target as Node)) {
-            rangeOpen = false;
-        }
-    }
     const view = $derived(
         drag?.active ? drag.frozenView : probeDrag?.active ? probeDrag.frozenView : liveView
     );
@@ -292,6 +277,39 @@
     }
 
     type Moves = { forward: Endpoint[]; backward: Endpoint[] };
+
+    /** A view being dragged along z, from where it was pressed. */
+    let pan = $state<{ x0: number; from: ViewRange; active: boolean } | null>(null);
+
+    /**
+     * Pans with the middle button anywhere, or the left one where no
+     * object, edge or probe took the press: the axis and empty space.
+     */
+    function pressView(event: PointerEvent) {
+        if (drag || probeDrag || !liveView) return;
+        if (event.button !== 0 && event.button !== 1) return;
+        // No autoscroll from the middle button.
+        if (event.button === 1) event.preventDefault();
+        pan = {
+            x0: event.clientX,
+            from: { start: liveView.start, end: liveView.end },
+            active: false
+        };
+    }
+
+    function movePan(event: PointerEvent, active: NonNullable<typeof pan>) {
+        const dx = event.clientX - active.x0;
+        if (!active.active) {
+            if (Math.abs(dx) < DRAG_PX) return;
+            active.active = true;
+            svg!.setPointerCapture(event.pointerId);
+        }
+        const shift = (dx / plotWidth) * (active.from.end - active.from.start);
+        ui.setGeometryRange(store.id, {
+            start: active.from.start - shift,
+            end: active.from.end - shift
+        });
+    }
 
     function begin(event: PointerEvent, loose: Moves, glued: Moves) {
         if (event.button !== 0 || !view) return;
@@ -395,6 +413,7 @@
     }
 
     function move(event: PointerEvent) {
+        if (pan) return movePan(event, pan);
         if (probeDrag) return moveProbe(event, probeDrag);
         if (!drag) return;
         if (!drag.active) {
@@ -444,6 +463,16 @@
     }
 
     async function end(event: PointerEvent) {
+        if (pan) {
+            const finished = pan;
+            pan = null;
+            if (svg?.hasPointerCapture(event.pointerId)) svg.releasePointerCapture(event.pointerId);
+            if (finished.active) {
+                swallowClick = true;
+                setTimeout(() => (swallowClick = false));
+            }
+            return;
+        }
         if (probeDrag) {
             const finished = probeDrag;
             probeDrag = null;
@@ -485,13 +514,13 @@
     }
 
     function cancel() {
+        pan = null;
         drag = null;
         probeDrag = null;
     }
 
     function onKey(event: KeyboardEvent) {
-        if (event.key === 'Escape' && rangeOpen) rangeOpen = false;
-        if (event.key === 'Escape' && (drag || probeDrag)) {
+        if (event.key === 'Escape' && (drag || probeDrag || pan)) {
             cancel();
             swallowClick = true;
             setTimeout(() => (swallowClick = false));
@@ -653,7 +682,7 @@
     );
 </script>
 
-<svelte:window onkeydown={onKey} onpointerdown={closeRangeOutside} />
+<svelte:window onkeydown={onKey} />
 
 <div
     class={['border-line bg-inset relative shrink-0 border-b select-none', !mapTimes && 'h-28']}
@@ -667,9 +696,11 @@
             bind:this={svg}
             {width}
             {height}
-            class={['block', drag?.active && 'cursor-grabbing']}
+            class={['block', (drag?.active || pan?.active) && 'cursor-grabbing']}
             role="img"
             aria-label="Geometry along z"
+            onpointerdown={pressView}
+            onauxclick={(event) => event.preventDefault()}
             onpointermove={move}
             onpointerup={end}
             onpointercancel={cancel}>
@@ -700,7 +731,9 @@
                     width={x(extent.end) - x(extent.start)}
                     height={band.bottom - band.top}
                     fill={showMap ? 'transparent' : cssColor(background, 0.25)}
-                    onclick={() => select(store.id, 'domain', null)}
+                    onclick={() => {
+                        if (!swallowClick) select(store.id, 'domain', null);
+                    }}
                     onkeydown={() => {}} />
                 {#if showMap && mapImage}
                     <!-- What the solver sees, colored, from the model. -->
@@ -885,7 +918,9 @@
                         tabindex="-1"
                         aria-label="{source.port ? 'Port' : 'Plane wave'} {source.name}"
                         class="cursor-pointer"
-                        onclick={() => select(store.id, 'excitations', source.id)}
+                        onclick={() => {
+                            if (!swallowClick) select(store.id, 'excitations', source.id);
+                        }}
                         onkeydown={() => {}}>
                         <title>{source.port ? 'Port' : 'Plane wave'} {source.name}</title>
                         <path
@@ -978,53 +1013,16 @@
         </div>
     {/if}
 
-    <div class="absolute top-1 right-1.5 flex flex-col gap-1" bind:this={rangePanel}>
+    <div class="absolute top-1 right-1.5 flex flex-col gap-1">
         <button
             type="button"
-            class={['btn btn-ghost btn-sm size-6 px-0', (rangeOpen || fixedRange) && 'text-accent']}
-            title={fixedRange
-                ? `Showing ${formatNumber(fixedRange.start)} … ${formatNumber(fixedRange.end)} ${unit}`
-                : 'Showing the whole domain'}
-            aria-label="Range shown"
-            aria-expanded={rangeOpen}
-            onclick={() => (rangeOpen = !rangeOpen)}>
-            <Icon icon={ruler} class="size-3.5" />
+            class="btn btn-ghost btn-sm size-6 px-0"
+            title="Reset the view to the whole domain (scroll to zoom; Shift+scroll, middle-drag or drag the axis to pan)"
+            aria-label="Reset view"
+            disabled={!extent}
+            onclick={resetView}>
+            <Icon icon={scan} class="size-3.5" />
         </button>
-        {#if rangeOpen}
-            <div
-                class="bg-panel border-line absolute top-0 right-8 z-20 flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs whitespace-nowrap shadow-lg"
-                role="group"
-                aria-label="Range shown">
-                <label class="flex items-center gap-1.5">
-                    <input
-                        type="checkbox"
-                        class="accent-(--c-accent)"
-                        checked={!fixedRange}
-                        onchange={(event) => setAuto(event.currentTarget.checked)} />
-                    Fit the domain
-                </label>
-                <span class="bg-line mx-0.5 h-4 w-px"></span>
-                <label class="flex items-center gap-1">
-                    <span class="text-muted">From</span>
-                    <input
-                        class="control h-7 w-20 tabular-nums"
-                        type="number"
-                        disabled={!fixedRange}
-                        value={formatNumber(liveView?.start ?? 0)}
-                        onchange={(event) => setBound('start', event.currentTarget.value)} />
-                </label>
-                <label class="flex items-center gap-1">
-                    <span class="text-muted">to</span>
-                    <input
-                        class="control h-7 w-20 tabular-nums"
-                        type="number"
-                        disabled={!fixedRange}
-                        value={formatNumber(liveView?.end ?? 0)}
-                        onchange={(event) => setBound('end', event.currentTarget.value)} />
-                </label>
-                <span class="text-muted">{unit}</span>
-            </div>
-        {/if}
         <button
             type="button"
             class={['btn btn-ghost btn-sm size-6 px-0', ui.sampledColors && 'text-accent']}

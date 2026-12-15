@@ -239,12 +239,15 @@ other addresses). `bun run check` and
   Field probes drag the same way, alone and within the domain, snapping to
   object ends or the grid with Ctrl; a position such as `d + 15` refuses.
   Double-clicking splits at the pointer, or on the grid with Ctrl.
-- **Range shown:** the ruler in the strip's margin opens a row with *Fit
-  the domain* (the default) and a fixed From/To in the length unit, per
-  project and remembered in the browser (`odezva-layout`), so objects can
-  be dragged into empty space and gaps left between them. The mouse wheel
-  zooms around the pointer and a sideways scroll (or Shift with the wheel)
-  pans; either fixes the range. Drawing is cut at the plot's ends.
+- **View:** free, per project and remembered in the browser
+  (`odezva-layout`). It starts framing the domain, padding included, then
+  stays where it is put, through edits too, so objects can be dragged into
+  empty space and gaps left between them. The mouse wheel zooms around the
+  pointer; a sideways scroll (or Shift with the wheel) pans, and so does
+  dragging with the middle button anywhere or with the left one on the
+  axis and empty space. *Reset view* in the strip's margin frames the
+  domain again. Drawing is cut at
+  the plot's ends.
 - **Materials** send their whole kind on every edit (the API replaces
   `kind`); dispersion terms are added, edited and removed in the form.
   Built-in materials offer only name and color. Delete is disabled while
