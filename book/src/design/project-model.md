@@ -183,6 +183,7 @@ only where the physics needs it, and only the variables listed:
 | Field | Allowed variables |
 |---|---|
 | Material properties (ε_r, μ_r, σ, σ_m) | `$t`, `$x`, `$y`, `$z` |
+| Material colours (see [Material colours](material-colors.md)) | `$t`, `$x`, `$y`, `$z` |
 | Signal waveform | `$t` |
 | Everything else | none |
 
@@ -1246,8 +1247,10 @@ Running projects:
 13. (Done.) One shared recording layer for every solver's outputs, and an
     energy balance output built on it (see [Recording outputs](recording.md)).
 
-Next: make the format ready for 2D and 3D while running 1D only (see
-"Dimensions: one format for 1D, 2D and 3D").
+Next: colours as expressions and the material map (see
+[Material colours](material-colors.md)), then make the format ready for 2D
+and 3D while running 1D only (see "Dimensions: one format for 1D, 2D and
+3D").
 
 Later: remote workers (an `odezva-worker` binary reading a `JobSpec`), a
 frequency-domain solver, 2D and 3D.

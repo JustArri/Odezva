@@ -71,7 +71,7 @@
             <div class="flex items-center gap-2">
                 <span
                     class="border-line-strong size-3 shrink-0 rounded-sm border"
-                    style:background={cssColor(material?.color)}>
+                    style:background={cssColor(material)}>
                 </span>
                 <span class="truncate" class:text-muted={!entry.enabled}>{entry.name}</span>
                 {#if !entry.enabled}

@@ -155,7 +155,7 @@
         objectSpans(details).map((span) => {
             const object = details.geometry.find((o) => o.id === span.id);
             const material = details.materials.find((m) => m.id === object?.material);
-            return { start: span.start, end: span.end, color: cssColor(material?.color, 0.14) };
+            return { start: span.start, end: span.end, color: cssColor(material, 0.14) };
         })
     );
 

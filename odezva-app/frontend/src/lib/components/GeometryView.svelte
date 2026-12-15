@@ -652,7 +652,7 @@
                     y={band.top}
                     width={x(extent.end) - x(extent.start)}
                     height={band.bottom - band.top}
-                    fill={cssColor(background?.color, 0.25)}
+                    fill={cssColor(background, 0.25)}
                     onclick={() => select(store.id, 'domain', null)}
                     onkeydown={() => {}} />
                 {#each [[extent.start, extent.box.start], [extent.box.end, extent.end]] as [from, to], index (index)}
@@ -699,7 +699,7 @@
                             width={w}
                             height={band.bottom - band.top - 8}
                             rx="2"
-                            fill={cssColor(object.material?.color, 0.8)}
+                            fill={cssColor(object.material, 0.8)}
                             class={object.id === selected ? 'stroke-accent' : 'stroke-line-strong'}
                             stroke-width={object.id === selected ? 2.5 : 1} />
                         {#if w > object.name.length * 6.5 + 8}

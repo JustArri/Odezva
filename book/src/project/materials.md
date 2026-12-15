@@ -6,6 +6,8 @@ materials by id.
 ```
 Material { name, color, kind }
 
+color                         rgb, hsv, hsl or scale; see Colour
+
 kind
 ├── pec                       perfect electric conductor
 └── normal                    isotropic and linear
@@ -30,7 +32,7 @@ deleted.
 ```json
 {
   "name": "lossy glass",
-  "color": { "r": 78, "g": 121, "b": 167 },
+  "color": { "type": "rgb", "r": "0.306", "g": "0.475", "b": "0.655" },
   "kind": { "type": "normal", "epsilon_r": "4", "mu_r": "1", "sigma": "0.01", "sigma_m": "0" }
 }
 ```
@@ -53,6 +55,44 @@ place and time, if it leaves its range (see [1D FDTD](../solvers/fdtd-1d.md)).
 
 A solver that does not handle varying materials reports an `unsupported`
 issue for setups that use one.
+
+## Colour
+
+A material's colour is for drawing only; no solver reads it. It is written
+in one of four models, each channel an expression:
+
+```
+color (tagged by `type`)
+├── rgb    { r, g, b, a? }             red, green, blue
+├── hsv    { h, s, v, a? }             hue, saturation, value
+├── hsl    { h, s, l, a? }             hue, saturation, lightness
+└── scale  { value, scale, a? }        a value along a colour scale
+```
+
+- Channels run from 0 to 1 and are drawn clamped. Hue `h` is an angle in
+  degrees and wraps (480 is 120, green).
+- `a` is the opacity, 1 when left out.
+- `scale` is `viridis` or `magma` (perceptually uniform), `cool_warm`
+  (blue through grey to red, for values either side of a middle) or `grey`;
+  `value` 0 is its first colour, 1 its last.
+- A new material without a colour gets an RGB one from a palette, as
+  constants.
+
+Like the bulk properties, channels may use `$t`, `$x`, `$y` and `$z`, so a
+colour can show how the material behaves. A shared parameter keeps the
+colour in step with the property it shows:
+
+```json
+{ "name": "u", "expression": "($z - 30) / 10" }
+{ "epsilon_r": "1 + 3 * u", … }
+{ "color": { "type": "scale", "value": "u", "scale": "viridis" } }
+```
+
+A colour's problems are [warnings](model.md#warnings), never issues: a
+broken colour does not stop a run. A material's `preview` gives the colour
+drawn, as bytes `{ r, g, b, a }`, with varying channels at their preview
+values (the variables at 0); see [Material colours](../design/material-colors.md)
+for the map that samples them.
 
 ## Dispersion
 

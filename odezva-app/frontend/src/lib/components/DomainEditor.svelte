@@ -89,7 +89,7 @@
         <label class="flex items-center gap-2">
             <span
                 class="border-line-strong size-4 rounded-sm border"
-                style:background={cssColor(background?.color)}>
+                style:background={cssColor(background)}>
             </span>
             <select
                 class={select}

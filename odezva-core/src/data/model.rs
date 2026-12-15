@@ -15,7 +15,7 @@ use crate::{
         excitation::{ExcitationId, ExcitationKind, Excitations, Mode, Terminal},
         field::{FieldSet, FieldSpec, Quantity, field_values},
         geometry::{Axis, Bounds, Point},
-        material::{MaterialId, MaterialKind},
+        material::{MaterialColor, MaterialId, MaterialKind, wraps},
         object::{ObjectId, Shape},
         output::{Component, OutputId, OutputKind, Outputs, Sampling},
         project::{FREQUENCY_END, FREQUENCY_START, ProjectDefinition},
@@ -105,6 +105,8 @@ pub struct ModelMaterial {
     pub id: MaterialId,
     pub name: String,
     pub kind: MaterialKind<ExpressionValue>,
+    /// Channels from 0 to 1, constant or with preview values.
+    pub color: MaterialColor<ExpressionValue>,
 }
 
 /// An object with its shape in metres.
@@ -211,6 +213,8 @@ pub enum IssueCode {
     Unsupported,
     /// A setting the solver does not have, or a value of the wrong kind.
     InvalidSetting,
+    /// A warning: a constant colour channel outside 0 to 1, drawn clamped.
+    ColorOutOfRange,
     /// A warning: a signal whose band does not cover the frequencies of
     /// interest,
     /// so results divided by its spectrum are noisy where it is weak.
@@ -332,40 +336,50 @@ impl Model {
                     id,
                     name: material.name().to_owned(),
                     kind: field_values(material.kind(), engine, si),
+                    color: field_values(material.color(), engine, si),
                 })
             })
             .collect();
 
+        // A colour is for clients only: its problems are warnings.
+        let mut color_warnings = Vec::new();
         for material in &model_materials {
             let target = IssueTarget::Material { id: material.id };
             check_fields(target, "", &material.kind, &mut issues);
-            for (path, _, value) in material.kind.fields() {
-                let ExpressionValue::Varying { variables, .. } = value else {
+            check_axes(
+                target,
+                "",
+                &material.name,
+                &material.kind,
+                dimension,
+                &mut issues,
+            );
+
+            let values = check_fields(target, "color.", &material.color, &mut color_warnings);
+            for ((path, spec, _), value) in material.color.fields().into_iter().zip(values) {
+                if wraps(spec) {
                     continue;
-                };
-                let used = [
-                    (Axis::X, variables.x),
-                    (Axis::Y, variables.y),
-                    (Axis::Z, variables.z),
-                ];
-                for (axis, _) in used
-                    .into_iter()
-                    .filter(|&(axis, uses)| uses && !dimension.has(axis))
-                {
-                    issues.push(ModelIssue {
+                }
+                if let Some(value) = value.filter(|value| !(0.0..=1.0).contains(value)) {
+                    color_warnings.push(ModelIssue {
                         target,
-                        field: Some(path.clone()),
-                        code: IssueCode::DimensionMismatch,
+                        field: Some(format!("color.{path}")),
+                        code: IssueCode::ColorOutOfRange,
                         message: format!(
-                            "{} projects do not vary along {}, so '{}' {path} cannot use {}",
-                            dimension.label(),
-                            axis.name(),
-                            material.name,
-                            axis.variable()
+                            "colour channel {path} is {value}, outside 0 to 1, and is drawn \
+                             clamped"
                         ),
                     });
                 }
             }
+            check_axes(
+                target,
+                "color.",
+                &material.name,
+                &material.color,
+                dimension,
+                &mut color_warnings,
+            );
         }
 
         let padding = field_values(domain.padding(), engine, si);
@@ -488,7 +502,8 @@ impl Model {
             build_outputs(outputs, &model_excitations, extent, engine, si, &mut issues);
         let model_signals =
             build_signals(signals, &model_excitations, band, engine, si, &mut issues);
-        let warnings = check_coverage(&model_signals, band, units.frequency);
+        let mut warnings = check_coverage(&model_signals, band, units.frequency);
+        warnings.extend(color_warnings);
 
         let mut model_setups = Vec::new();
         let mut setup_issues = Vec::new();
@@ -582,6 +597,44 @@ fn check_fields<T: FieldSet<ExpressionValue>>(
             check_value(target, &format!("{prefix}{path}"), spec, value, issues)
         })
         .collect()
+}
+
+/// Reports each field of a group that uses the variable of an axis the
+/// project does not have: fields do not vary along it.
+fn check_axes<T: FieldSet<ExpressionValue>>(
+    target: IssueTarget,
+    prefix: &str,
+    name: &str,
+    group: &T,
+    dimension: Dimension,
+    issues: &mut Vec<ModelIssue>,
+) {
+    for (path, _, value) in group.fields() {
+        let ExpressionValue::Varying { variables, .. } = value else {
+            continue;
+        };
+        let used = [
+            (Axis::X, variables.x),
+            (Axis::Y, variables.y),
+            (Axis::Z, variables.z),
+        ];
+        for (axis, _) in used
+            .into_iter()
+            .filter(|&(axis, uses)| uses && !dimension.has(axis))
+        {
+            issues.push(ModelIssue {
+                target,
+                field: Some(format!("{prefix}{path}")),
+                code: IssueCode::DimensionMismatch,
+                message: format!(
+                    "{} projects do not vary along {}, so '{name}' {prefix}{path} cannot use {}",
+                    dimension.label(),
+                    axis.name(),
+                    axis.variable()
+                ),
+            });
+        }
+    }
 }
 
 /// Checks the frequencies of interest and returns them when usable.

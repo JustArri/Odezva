@@ -2,6 +2,9 @@
     import * as edits from '$lib/edits';
     import { errorMessage } from '$lib/api/fetch';
     import type {
+        ColorInput,
+        ColorScale,
+        MaterialColorExprInfo,
         MaterialInfo,
         MaterialKindString,
         MaterialPatch
@@ -9,7 +12,14 @@
     import { ask } from '$lib/state/dialog.svelte';
     import type { ProjectStore } from '$lib/state/project.svelte';
     import { select, selectedId } from '$lib/selection';
+    import { toSource } from '$lib/source';
     import {
+        colorChannel,
+        colorChannels,
+        colorScaleNames,
+        colorTypeNames,
+        colorVaries,
+        convertColor,
         cssColor,
         freshName,
         hexColor,
@@ -83,7 +93,7 @@
     async function setColor(target: MaterialInfo, hex: string) {
         error = null;
         try {
-            await patch(target.id, { color: parseHex(hex, target.color.a ?? 255) });
+            await patch(target.id, { color: parseHex(hex, target.color.a.expression) });
         } catch (failure) {
             error = errorMessage(failure);
         }
@@ -98,6 +108,24 @@
         try {
             await edits.materials.remove(store, target.id);
             await select(store.id, 'materials', null);
+        } catch (failure) {
+            error = errorMessage(failure);
+        }
+    }
+
+    function patchColor(target: MaterialInfo, change: Partial<Record<string, string>>) {
+        return patch(target.id, {
+            color: { ...toSource(target.color), ...change } as ColorInput
+        });
+    }
+
+    /** Switches the colour's model, starting from a constant that looks the same. */
+    async function setColorType(target: MaterialInfo, type: MaterialColorExprInfo['type']) {
+        error = null;
+        try {
+            await patch(target.id, {
+                color: convertColor(type, target.preview, target.color.a.expression)
+            });
         } catch (failure) {
             error = errorMessage(failure);
         }
@@ -123,7 +151,7 @@
             <div class="flex items-center gap-2">
                 <span
                     class="border-line-strong size-3 shrink-0 rounded-sm border"
-                    style:background={cssColor(entry.color)}>
+                    style:background={cssColor(entry)}>
                 </span>
                 <span class="truncate">{entry.name}</span>
                 {#if entry.builtin}
@@ -146,7 +174,10 @@
                         <input
                             type="color"
                             class="border-line bg-raised h-8 w-10 cursor-pointer rounded-md border"
-                            value={hexColor(target.color)}
+                            title={colorVaries(target.color)
+                                ? 'The colour varies; picking one makes it constant'
+                                : undefined}
+                            value={hexColor(target)}
                             onchange={(event) => setColor(target, event.currentTarget.value)} />
                     </label>
                     <div class="flex min-w-48 flex-1 flex-col gap-1">
@@ -238,6 +269,61 @@
                                 source.magnetic_dispersion = terms;
                             })} />
                 {/if}
+
+                <section class="grid gap-3">
+                    <h3 class="eyebrow">Colour</h3>
+                    <p class="text-muted">
+                        Channels from 0 to 1, clamped; hue in degrees, wrapping. They may vary with
+                        <code class="font-mono">$t</code>
+                        and
+                        <code class="font-mono">$z</code>
+                        like the properties, to show how the material behaves. A varying colour is drawn
+                        at its preview value, with the variables at 0.
+                    </p>
+                    <div class="flex flex-wrap items-end gap-3">
+                        <label class="flex flex-col gap-1">
+                            <span class="label">Model</span>
+                            <select
+                                class="control"
+                                value={target.color.type}
+                                onchange={(event) =>
+                                    setColorType(
+                                        target,
+                                        event.currentTarget.value as MaterialColorExprInfo['type']
+                                    )}>
+                                {#each Object.entries(colorTypeNames) as [type, name] (type)}
+                                    <option value={type}>{name}</option>
+                                {/each}
+                            </select>
+                        </label>
+                        {#if target.color.type === 'scale'}
+                            <label class="flex flex-col gap-1">
+                                <span class="label">Scale</span>
+                                <select
+                                    class="control"
+                                    value={target.color.scale}
+                                    onchange={(event) =>
+                                        patchColor(target, {
+                                            scale: event.currentTarget.value as ColorScale
+                                        })}>
+                                    {#each Object.entries(colorScaleNames) as [scale, name] (scale)}
+                                        <option value={scale}>{name}</option>
+                                    {/each}
+                                </select>
+                            </label>
+                        {/if}
+                    </div>
+                    <div class="grid grid-cols-2 gap-3">
+                        {#each colorChannels[target.color.type] as channel (channel.key)}
+                            <ExprInput
+                                label={channel.label}
+                                unit={channel.unit}
+                                info={colorChannel(target.color, channel.key)}
+                                commit={(expression) =>
+                                    patchColor(target, { [channel.key]: expression })} />
+                        {/each}
+                    </div>
+                </section>
 
                 {#if users.length}
                     <p class="text-muted text-xs">Used by {users.join(', ')}.</p>

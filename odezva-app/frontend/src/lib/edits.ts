@@ -123,10 +123,10 @@ export const materials = collection<
     // Built-in materials take only a name and a colour.
     state: (info) =>
         info.builtin
-            ? ({ name: info.name, color: info.color } as MaterialInput)
+            ? ({ name: info.name, color: toSource(info.color) } as MaterialInput)
             : {
                   name: info.name,
-                  color: info.color,
+                  color: toSource(info.color),
                   kind: toSource(info.kind) as MaterialKindString
               },
     create: async (project, input) => ok(await api.createMaterial(project, input)).data.id,

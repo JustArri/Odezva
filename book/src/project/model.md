@@ -61,6 +61,12 @@ Warnings have the same shape as issues.
 | Code | Meaning |
 |---|---|
 | `band_not_covered` | A signal whose [band](signals.md) does not cover the frequencies of interest: outside it, spectral results are divided by a spectrum more than 20 dB below its peak and may be noisy. Signals whose band is not analysed (expressions) are not checked |
+| `color_out_of_range` | A constant [colour](materials.md#colour) channel outside 0 to 1: it is drawn clamped. Hue wraps instead, so it is never out of range |
+
+Problems with a material's colour are always warnings, since colours never
+affect a run: a channel that does not evaluate (`unevaluable`) or uses an axis
+the project does not have (`dimension_mismatch`) is reported here, with
+`field` set to `color.r`, `color.h`, `color.value`, … .
 
 Only what is used is checked: a material no object uses, or a signal no
 excitation uses, cannot block a run.
