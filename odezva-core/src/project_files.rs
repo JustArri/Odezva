@@ -107,3 +107,104 @@ pub async fn projects_dir() -> io::Result<PathBuf> {
     fs::create_dir_all(&path).await?;
     Ok(path)
 }
+
+/// The JSON Schema (draft 2020-12) of a project file, generated from the
+/// types it is read into, so that other tools can write projects and check
+/// them without the editor. Loading still checks more than the schema can:
+/// that every id refers to something and names are unique.
+#[cfg(feature = "openapi")]
+pub fn schema() -> serde_json::Value {
+    use crate::data::project::ProjectDefinition;
+    use serde_json::{Map, Value, json};
+    use utoipa::{PartialSchema, ToSchema};
+
+    fn local_refs(value: &mut Value) {
+        match value {
+            Value::String(text) => {
+                if let Some(name) = text.strip_prefix("#/components/schemas/") {
+                    *text = format!("#/$defs/{name}");
+                }
+            }
+            Value::Array(items) => items.iter_mut().for_each(local_refs),
+            Value::Object(fields) => fields.values_mut().for_each(local_refs),
+            _ => {}
+        }
+    }
+
+    let mut schemas = Vec::new();
+    ProjectDefinition::schemas(&mut schemas);
+    let mut defs = Map::new();
+    for (name, schema) in schemas {
+        defs.insert(
+            name,
+            serde_json::to_value(schema).expect("a schema serializes"),
+        );
+    }
+    let mut root = serde_json::to_value(ProjectDefinition::schema()).expect("a schema serializes");
+    let fields = root.as_object_mut().expect("the project is an object");
+    fields.insert(
+        "$schema".into(),
+        json!("https://json-schema.org/draft/2020-12/schema"),
+    );
+    fields.insert("title".into(), json!("Odezva project file"));
+    fields.insert("$defs".into(), Value::Object(defs));
+    local_refs(&mut root);
+    root
+}
+
+#[cfg(all(test, feature = "openapi"))]
+mod tests {
+    use super::*;
+    use crate::data::{
+        domain::Dimension,
+        units::{Interval, Units},
+    };
+
+    fn refs<'a>(value: &'a serde_json::Value, found: &mut Vec<&'a str>) {
+        match value {
+            serde_json::Value::Object(fields) => {
+                for (key, value) in fields {
+                    match (key.as_str(), value.as_str()) {
+                        ("$ref", Some(target)) => found.push(target),
+                        _ => refs(value, found),
+                    }
+                }
+            }
+            serde_json::Value::Array(items) => items.iter().for_each(|item| refs(item, found)),
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn the_schema_covers_a_project_file_and_every_ref_resolves() {
+        let schema = schema();
+        let mut found = Vec::new();
+        refs(&schema, &mut found);
+        assert!(!found.is_empty());
+        for target in found {
+            let name = target
+                .strip_prefix("#/$defs/")
+                .unwrap_or_else(|| panic!("{target}"));
+            assert!(schema["$defs"][name].is_object(), "{name} is not defined");
+        }
+
+        let project = Project::new(
+            "schema".into(),
+            Dimension::One,
+            Units::default(),
+            Interval::new("1".into(), "2".into()),
+        )
+        .unwrap();
+        let file = serde_json::to_value(&project).unwrap();
+        let mut keys: Vec<_> = file.as_object().unwrap().keys().cloned().collect();
+        let mut properties: Vec<_> = schema["properties"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect();
+        keys.sort();
+        properties.sort();
+        assert_eq!(keys, properties);
+    }
+}

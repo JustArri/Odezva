@@ -1,11 +1,18 @@
 use crate::{app_state::AppState, events::Notification};
 use axum::{
+    Json,
     extract::State,
-    http::StatusCode,
-    response::sse::{Event, KeepAlive, Sse},
+    http::{StatusCode, header},
+    response::{
+        IntoResponse, Response,
+        sse::{Event, KeepAlive, Sse},
+    },
 };
 use futures_util::{Stream, StreamExt, stream};
-use odezva_core::data::project::{Project, ProjectError, ProjectId};
+use odezva_core::{
+    api_error::{ErrorBody, ErrorCode},
+    data::project::{Project, ProjectError, ProjectId},
+};
 use serde::Deserialize;
 use std::{convert::Infallible, sync::Arc};
 use tokio::sync::{RwLock, broadcast::error::RecvError};
@@ -26,8 +33,55 @@ mod signals;
 
 const VERSION: &str = env!("APP_VERSION");
 
-pub type ApiError = (StatusCode, String);
+/// An error answer: its JSON body, with the status its code stands for.
+#[derive(Debug)]
+pub struct ApiError(pub ErrorBody);
+
+impl ApiError {
+    pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
+        Self(ErrorBody::new(code, message))
+    }
+
+    pub fn not_found(message: impl Into<String>) -> Self {
+        Self::new(ErrorCode::NotFound, message)
+    }
+
+    pub fn internal(error: impl std::fmt::Display) -> Self {
+        Self::new(ErrorCode::Internal, error.to_string())
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let status = StatusCode::from_u16(self.0.code.status()).expect("a valid status");
+        (status, Json(self.0)).into_response()
+    }
+}
+
 pub type ApiResult<T> = Result<T, ApiError>;
+
+/// Rewrites error answers that are not JSON, such as a body that does not
+/// parse or an unknown route, into an [`ErrorBody`] with its code's status.
+async fn json_errors(response: Response) -> Response {
+    let status = response.status();
+    let json = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.contains("json"));
+    if !(status.is_client_error() || status.is_server_error()) || json {
+        return response;
+    }
+    let text = axum::body::to_bytes(response.into_body(), 64 * 1024)
+        .await
+        .map(|bytes| String::from_utf8_lossy(&bytes).trim().to_owned())
+        .unwrap_or_default();
+    let message = match text.is_empty() {
+        true => status.canonical_reason().unwrap_or("error").to_lowercase(),
+        false => text,
+    };
+    ApiError::new(ErrorCode::of_status(status.as_u16()), message).into_response()
+}
 
 /// The API, its OpenAPI document at `/api/openapi.json` and interactive docs
 /// at `/api/docs`.
@@ -41,6 +95,7 @@ pub fn router() -> axum::Router<AppState> {
             axum::routing::get(move || async move { axum::Json(openapi_json) }),
         )
         .merge(Scalar::with_url("/api/docs", openapi))
+        .layer(axum::middleware::map_response(json_errors))
 }
 
 pub fn api_router() -> OpenApiRouter<AppState> {
@@ -55,6 +110,7 @@ pub fn api_router() -> OpenApiRouter<AppState> {
         .routes(routes!(health))
         .routes(routes!(version))
         .routes(routes!(events))
+        .routes(routes!(project_schema))
         .nest("/saved-projects", projects::saved_router())
         .nest(
             "/projects",
@@ -85,13 +141,13 @@ pub async fn get_project(state: &AppState, id: ProjectId) -> ApiResult<Arc<RwLoc
         .projects
         .get(id)
         .await
-        .ok_or_else(|| (StatusCode::NOT_FOUND, format!("project {id} is not open")))
+        .ok_or_else(|| ApiError::not_found(format!("project {id} is not open")))
 }
 
 pub fn project_error(error: ProjectError) -> ApiError {
     use odezva_core::expressions::engine::EngineError;
 
-    let status = match &error {
+    let code = match &error {
         ProjectError::ParameterNotFound(_)
         | ProjectError::MaterialNotFound(_)
         | ProjectError::ObjectNotFound(_)
@@ -101,11 +157,12 @@ pub fn project_error(error: ProjectError) -> ApiError {
         | ProjectError::SetupNotFound(_)
         | ProjectError::Engine(
             EngineError::InvalidParameterId | EngineError::InvalidExpressionId,
-        ) => StatusCode::NOT_FOUND,
-        ProjectError::InUse { .. } | ProjectError::Builtin { .. } => StatusCode::CONFLICT,
-        _ => StatusCode::BAD_REQUEST,
+        ) => ErrorCode::NotFound,
+        ProjectError::InUse { .. } => ErrorCode::InUse,
+        ProjectError::Builtin { .. } => ErrorCode::Builtin,
+        _ => ErrorCode::InvalidRequest,
     };
-    (status, error.to_string())
+    ApiError::new(code, error.to_string())
 }
 
 //--------------------------------------------------------------------------------------------------
@@ -128,6 +185,22 @@ async fn health() -> &'static str {
 )]
 async fn version() -> axum::Json<&'static str> {
     axum::Json(VERSION)
+}
+
+//--------------------------------------------------------------------------------------------------
+
+#[utoipa::path(
+    get,
+    path = "/project-schema",
+    description = "The JSON Schema (draft 2020-12) of a project file, as saved and as sent to the \
+        job service in a job spec. Other tools can check the projects they write against it; \
+        loading also checks that ids refer to something and names are unique.",
+    responses((status = OK, body = Object, description = "The schema")),
+)]
+async fn project_schema() -> Json<serde_json::Value> {
+    static SCHEMA: std::sync::LazyLock<serde_json::Value> =
+        std::sync::LazyLock::new(odezva_core::project_files::schema);
+    Json(SCHEMA.clone())
 }
 
 //--------------------------------------------------------------------------------------------------
@@ -180,6 +253,49 @@ async fn events(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::body::Body;
+    use tower::ServiceExt;
+
+    async fn answer(request: axum::http::Request<Body>) -> (StatusCode, serde_json::Value) {
+        let app = router().with_state(AppState::new(Default::default()));
+        let response = app.oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    #[tokio::test]
+    async fn every_error_is_json_with_a_code() {
+        let get = |uri: &str| axum::http::Request::get(uri).body(Body::empty()).unwrap();
+        let id = ProjectId::random();
+        let (status, body) = answer(get(&format!("/api/projects/{id}"))).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body["code"], "not_found");
+        assert_eq!(body["message"], format!("project {id} is not open"));
+
+        // Rejected before a handler runs: an unknown route, a body that
+        // does not parse, a path that is not an id.
+        let (status, body) = answer(get("/api/nothing")).await;
+        assert_eq!(
+            (status, &body["code"]),
+            (StatusCode::NOT_FOUND, &"not_found".into())
+        );
+        let request = axum::http::Request::post("/api/projects")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from("{ \"name\": 1 }"))
+            .unwrap();
+        let (status, body) = answer(request).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["code"], "invalid_request");
+        assert!(body["message"].as_str().unwrap().contains("name"), "{body}");
+        let (status, body) = answer(get("/api/projects/not-an-id")).await;
+        assert_eq!(
+            (status, &body["code"]),
+            (StatusCode::BAD_REQUEST, &"invalid_request".into())
+        );
+    }
 
     #[test]
     fn openapi_names_units_as_they_are_serialized() {
@@ -234,7 +350,7 @@ mod tests {
             "SetupInfo",
             "Model",
             "JobSpec",
-            "RunRejected",
+            "ErrorBody",
         ] {
             assert!(schemas[schema].is_object(), "missing schema {schema}");
         }

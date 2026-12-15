@@ -1,13 +1,16 @@
-use super::{ApiResult, ProjectPath, get_project, project_error};
+use super::{ApiError, ApiResult, ProjectPath, get_project, project_error};
 use crate::{app_state::AppState, events::ProjectChangeKind};
 use axum::{
     Json,
     extract::{Path, State},
     http::StatusCode,
 };
-use odezva_core::data::{
-    output::{OutputId, OutputInfo, OutputInput, OutputPatch},
-    project::{Project, ProjectId},
+use odezva_core::{
+    api_error::ErrorBody,
+    data::{
+        output::{OutputId, OutputInfo, OutputInput, OutputPatch},
+        project::{Project, ProjectId},
+    },
 };
 use serde::Deserialize;
 use utoipa::IntoParams;
@@ -47,7 +50,7 @@ fn publish(
     params(ProjectPath),
     responses(
         (status = OK, body = Vec<OutputInfo>, description = "Outputs in id order"),
-        (status = NOT_FOUND, body = String, description = "Project is not open"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open"),
     ),
 )]
 async fn list_outputs(
@@ -69,8 +72,8 @@ async fn list_outputs(
         must be constant.",
     responses(
         (status = CREATED, body = OutputInfo, description = "Output created"),
-        (status = BAD_REQUEST, body = String, description = "Empty or duplicate name, unknown excitation, or a field uses $t, $x, $y or $z"),
-        (status = NOT_FOUND, body = String, description = "Project is not open"),
+        (status = BAD_REQUEST, body = ErrorBody, description = "Empty or duplicate name, unknown excitation, or a field uses $t, $x, $y or $z"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open"),
     ),
 )]
 async fn create_output(
@@ -94,7 +97,7 @@ async fn create_output(
     params(OutputPath),
     responses(
         (status = OK, body = OutputInfo, description = "The output"),
-        (status = NOT_FOUND, body = String, description = "Project is not open or output not found"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open or output not found"),
     ),
 )]
 async fn output(
@@ -106,12 +109,8 @@ async fn output(
 ) -> ApiResult<Json<OutputInfo>> {
     let project = get_project(&state, project_id).await?;
     let info = project.read().await.output(output_id);
-    info.map(Json).ok_or_else(|| {
-        (
-            StatusCode::NOT_FOUND,
-            format!("output {output_id} not found"),
-        )
-    })
+    info.map(Json)
+        .ok_or_else(|| ApiError::not_found(format!("output {output_id} not found")))
 }
 
 //--------------------------------------------------------------------------------------------------
@@ -125,8 +124,8 @@ async fn output(
         changes.",
     responses(
         (status = OK, body = OutputInfo, description = "The updated output"),
-        (status = BAD_REQUEST, body = String, description = "Empty or duplicate name, unknown excitation, or a field uses $t, $x, $y or $z"),
-        (status = NOT_FOUND, body = String, description = "Project is not open or output not found"),
+        (status = BAD_REQUEST, body = ErrorBody, description = "Empty or duplicate name, unknown excitation, or a field uses $t, $x, $y or $z"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open or output not found"),
     ),
 )]
 async fn update_output(
@@ -155,7 +154,7 @@ async fn update_output(
     params(OutputPath),
     responses(
         (status = NO_CONTENT, description = "Output deleted"),
-        (status = NOT_FOUND, body = String, description = "Project is not open or output not found"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open or output not found"),
     ),
 )]
 async fn delete_output(

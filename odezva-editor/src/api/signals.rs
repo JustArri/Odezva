@@ -1,4 +1,4 @@
-use super::{ApiResult, ProjectPath, get_project, project_error};
+use super::{ApiError, ApiResult, ProjectPath, get_project, project_error};
 use crate::{app_state::AppState, events::ProjectChangeKind};
 use axum::{
     Json,
@@ -6,6 +6,7 @@ use axum::{
     http::StatusCode,
 };
 use odezva_core::{
+    api_error::{ErrorBody, ErrorCode},
     data::{
         project::{Project, ProjectId},
         signal::{SignalId, SignalInfo, SignalInput, SignalPatch},
@@ -57,7 +58,7 @@ fn publish(
     params(ProjectPath),
     responses(
         (status = OK, body = Vec<SignalInfo>, description = "Signals in id order"),
-        (status = NOT_FOUND, body = String, description = "Project is not open"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open"),
     ),
 )]
 async fn list_signals(
@@ -79,8 +80,8 @@ async fn list_signals(
         be constant.",
     responses(
         (status = CREATED, body = SignalInfo, description = "Signal created"),
-        (status = BAD_REQUEST, body = String, description = "Empty or duplicate name, or a field uses a variable it may not use"),
-        (status = NOT_FOUND, body = String, description = "Project is not open"),
+        (status = BAD_REQUEST, body = ErrorBody, description = "Empty or duplicate name, or a field uses a variable it may not use"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open"),
     ),
 )]
 async fn create_signal(
@@ -104,7 +105,7 @@ async fn create_signal(
     params(SignalPath),
     responses(
         (status = OK, body = SignalInfo, description = "The signal"),
-        (status = NOT_FOUND, body = String, description = "Project is not open or signal not found"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open or signal not found"),
     ),
 )]
 async fn signal(
@@ -116,12 +117,8 @@ async fn signal(
 ) -> ApiResult<Json<SignalInfo>> {
     let project = get_project(&state, project_id).await?;
     let info = project.read().await.signal(signal_id);
-    info.map(Json).ok_or_else(|| {
-        (
-            StatusCode::NOT_FOUND,
-            format!("signal {signal_id} not found"),
-        )
-    })
+    info.map(Json)
+        .ok_or_else(|| ApiError::not_found(format!("signal {signal_id} not found")))
 }
 
 //--------------------------------------------------------------------------------------------------
@@ -135,9 +132,9 @@ async fn signal(
         changes. The built-in signal accepts only `name`.",
     responses(
         (status = OK, body = SignalInfo, description = "The updated signal"),
-        (status = BAD_REQUEST, body = String, description = "Empty or duplicate name, or a field uses a variable it may not use"),
-        (status = NOT_FOUND, body = String, description = "Project is not open or signal not found"),
-        (status = CONFLICT, body = String, description = "The signal is built in and its kind cannot change"),
+        (status = BAD_REQUEST, body = ErrorBody, description = "Empty or duplicate name, or a field uses a variable it may not use"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open or signal not found"),
+        (status = CONFLICT, body = ErrorBody, description = "The signal is built in and its kind cannot change"),
     ),
 )]
 async fn update_signal(
@@ -166,8 +163,8 @@ async fn update_signal(
     params(SignalPath),
     responses(
         (status = NO_CONTENT, description = "Signal deleted"),
-        (status = NOT_FOUND, body = String, description = "Project is not open or signal not found"),
-        (status = CONFLICT, body = String, description = "The signal is built in or in use; the message lists its users"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open or signal not found"),
+        (status = CONFLICT, body = ErrorBody, description = "The signal is built in or in use; the message lists its users"),
     ),
 )]
 async fn delete_signal(
@@ -194,8 +191,8 @@ async fn delete_signal(
         need not be up to date): the waveform over its duration and the magnitude of its spectrum.",
     responses(
         (status = OK, body = SignalPreview, description = "The sampled signal"),
-        (status = NOT_FOUND, body = String, description = "Project is not open or signal not found"),
-        (status = UNPROCESSABLE_ENTITY, body = String, description = "The signal or the frequencies of interest have no value"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open or signal not found"),
+        (status = UNPROCESSABLE_ENTITY, body = ErrorBody, description = "The signal or the frequencies of interest have no value"),
     ),
 )]
 async fn signal_preview(
@@ -209,12 +206,9 @@ async fn signal_preview(
     let project = get_project(&state, project_id).await?;
     let project = project.read().await;
     if project.signal(signal_id).is_none() {
-        return Err((
-            StatusCode::NOT_FOUND,
-            format!("signal {signal_id} not found"),
-        ));
+        return Err(ApiError::not_found(format!("signal {signal_id} not found")));
     }
     SignalPreview::of_project(&project, signal_id, points.unwrap_or(500))
         .map(Json)
-        .map_err(|message| (StatusCode::UNPROCESSABLE_ENTITY, message))
+        .map_err(|message| ApiError::new(ErrorCode::NoValue, message))
 }

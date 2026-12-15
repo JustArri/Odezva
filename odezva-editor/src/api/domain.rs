@@ -4,7 +4,10 @@ use axum::{
     Json,
     extract::{Path, State},
 };
-use odezva_core::data::domain::{DomainInfo, DomainPatch};
+use odezva_core::{
+    api_error::ErrorBody,
+    data::domain::{DomainInfo, DomainPatch},
+};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 pub fn router() -> OpenApiRouter<AppState> {
@@ -19,7 +22,7 @@ pub fn router() -> OpenApiRouter<AppState> {
     params(ProjectPath),
     responses(
         (status = OK, body = DomainInfo, description = "The computational domain"),
-        (status = NOT_FOUND, body = String, description = "Project is not open"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open"),
     ),
 )]
 async fn domain(
@@ -41,8 +44,8 @@ async fn domain(
         if a field is rejected, nothing changes. The dimension is fixed at creation.",
     responses(
         (status = OK, body = DomainInfo, description = "The updated domain"),
-        (status = BAD_REQUEST, body = String, description = "Unknown material, or padding uses $t, $x, $y or $z"),
-        (status = NOT_FOUND, body = String, description = "Project is not open"),
+        (status = BAD_REQUEST, body = ErrorBody, description = "Unknown material, or padding uses $t, $x, $y or $z"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open"),
     ),
 )]
 async fn update_domain(

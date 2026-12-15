@@ -254,6 +254,7 @@ pub struct OutputInfo {
     pub kind: OutputKind<ExprInfo>,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Output {
     name: String,
@@ -292,6 +293,9 @@ impl Output {
 pub struct Outputs {
     items: Collection<OutputId, Output>,
 }
+
+#[cfg(feature = "openapi")]
+crate::data::collection::collection_schema!(Outputs, Output);
 
 impl Outputs {
     pub fn get(&self, id: OutputId) -> Option<&Output> {

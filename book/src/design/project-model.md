@@ -923,8 +923,7 @@ Each section follows the pattern parameters, materials and objects use:
 
 ## Dimensions: one format for 1D, 2D and 3D
 
-Status: agreed (2026-12-15). Slices 1–3 are done; slice 4 (JSON errors
-and the project schema) is not implemented. Only 1D runs, but
+Status: agreed and implemented (2026-12-15). Only 1D runs, but
 parts of the format assume it: bare numbers for positions, intervals, two
 faces, ±z plane waves, ports with a polarization, and results on a list of z
 positions. Formats stay at version 1 with no migrations until the first
@@ -1067,7 +1066,7 @@ book together, and stays 1D in what runs:
 1. (Done.) Axes, points, `Box`, `enabled` objects, `$x`/`$y` checks.
 2. (Done.) Plane-wave angles; ports with modes; terminals in S-matrices.
 3. (Done.) Monitor regions and the results grid.
-4. JSON errors and the project schema.
+4. (Done.) JSON errors and the project schema.
 
 Agreed on 2026-12-15:
 
@@ -1084,6 +1083,13 @@ grow with 2D. The extent's padding applies to z only until then.
 Done: slice 2. Ports have no `region` yet: in 1D a face is a point, so it
 would always be absent; it arrives with 2D as an optional field. `Terminal`
 is in `excitation.rs`; `Model::terminals` lists a setup's runs.
+
+Done: slice 4. `ErrorBody` and `ErrorCode` are in
+`odezva-core/src/api_error.rs`; each code fixes its status. A middleware in
+each service turns the errors axum raises itself (a body that does not
+parse, an unknown route) into the same JSON. The schema is
+`project_files::schema()`, served at `GET /api/project-schema`; it comes
+from the same utoipa schemas as OpenAPI, so it cannot drift from the types.
 
 Done: slice 3. `Region` is in `geometry.rs` and `Grid` in
 `jobs/results.rs`. In 1D a flat region is a point: the FDTD gives the node

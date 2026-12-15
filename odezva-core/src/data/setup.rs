@@ -207,6 +207,7 @@ pub struct SetupInfo {
     pub setup: SolverSetup<ExprInfo>,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Setup {
     name: String,
@@ -245,6 +246,9 @@ impl Setup {
 pub struct Setups {
     items: Collection<SetupId, Setup>,
 }
+
+#[cfg(feature = "openapi")]
+crate::data::collection::collection_schema!(Setups, Setup);
 
 impl Setups {
     pub fn get(&self, id: SetupId) -> Option<&Setup> {

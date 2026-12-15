@@ -1,13 +1,16 @@
-use super::{ApiResult, ProjectPath, get_project, project_error};
+use super::{ApiError, ApiResult, ProjectPath, get_project, project_error};
 use crate::{app_state::AppState, events::ProjectChangeKind};
 use axum::{
     Json,
     extract::{Path, State},
     http::StatusCode,
 };
-use odezva_core::data::{
-    excitation::{ExcitationId, ExcitationInfo, ExcitationInput, ExcitationPatch},
-    project::{Project, ProjectId},
+use odezva_core::{
+    api_error::ErrorBody,
+    data::{
+        excitation::{ExcitationId, ExcitationInfo, ExcitationInput, ExcitationPatch},
+        project::{Project, ProjectId},
+    },
 };
 use serde::Deserialize;
 use utoipa::IntoParams;
@@ -47,7 +50,7 @@ fn publish(
     params(ProjectPath),
     responses(
         (status = OK, body = Vec<ExcitationInfo>, description = "Excitations in id order"),
-        (status = NOT_FOUND, body = String, description = "Project is not open"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open"),
     ),
 )]
 async fn list_excitations(
@@ -69,8 +72,8 @@ async fn list_excitations(
         is given. Its fields must be constant.",
     responses(
         (status = CREATED, body = ExcitationInfo, description = "Excitation created"),
-        (status = BAD_REQUEST, body = String, description = "Empty or duplicate name, unknown signal, or a field uses $t, $x, $y or $z"),
-        (status = NOT_FOUND, body = String, description = "Project is not open"),
+        (status = BAD_REQUEST, body = ErrorBody, description = "Empty or duplicate name, unknown signal, or a field uses $t, $x, $y or $z"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open"),
     ),
 )]
 async fn create_excitation(
@@ -94,7 +97,7 @@ async fn create_excitation(
     params(ExcitationPath),
     responses(
         (status = OK, body = ExcitationInfo, description = "The excitation"),
-        (status = NOT_FOUND, body = String, description = "Project is not open or excitation not found"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open or excitation not found"),
     ),
 )]
 async fn excitation(
@@ -106,12 +109,8 @@ async fn excitation(
 ) -> ApiResult<Json<ExcitationInfo>> {
     let project = get_project(&state, project_id).await?;
     let info = project.read().await.excitation(excitation_id);
-    info.map(Json).ok_or_else(|| {
-        (
-            StatusCode::NOT_FOUND,
-            format!("excitation {excitation_id} not found"),
-        )
-    })
+    info.map(Json)
+        .ok_or_else(|| ApiError::not_found(format!("excitation {excitation_id} not found")))
 }
 
 //--------------------------------------------------------------------------------------------------
@@ -125,8 +124,8 @@ async fn excitation(
         changes.",
     responses(
         (status = OK, body = ExcitationInfo, description = "The updated excitation"),
-        (status = BAD_REQUEST, body = String, description = "Empty or duplicate name, unknown signal, or a field uses $t, $x, $y or $z"),
-        (status = NOT_FOUND, body = String, description = "Project is not open or excitation not found"),
+        (status = BAD_REQUEST, body = ErrorBody, description = "Empty or duplicate name, unknown signal, or a field uses $t, $x, $y or $z"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open or excitation not found"),
     ),
 )]
 async fn update_excitation(
@@ -158,8 +157,8 @@ async fn update_excitation(
     description = "Deletes an excitation. Rejected while an S-parameters output or a setup lists it.",
     responses(
         (status = NO_CONTENT, description = "Excitation deleted"),
-        (status = NOT_FOUND, body = String, description = "Project is not open or excitation not found"),
-        (status = CONFLICT, body = String, description = "An output or setup lists the excitation; the message names them"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open or excitation not found"),
+        (status = CONFLICT, body = ErrorBody, description = "An output or setup lists the excitation; the message names them"),
     ),
 )]
 async fn delete_excitation(

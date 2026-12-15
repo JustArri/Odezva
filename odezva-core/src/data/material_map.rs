@@ -5,6 +5,7 @@
 
 use crate::{
     Real,
+    api_error::ErrorCode,
     data::{
         domain::Dimension,
         field::{FieldSet, Quantity},
@@ -65,12 +66,11 @@ pub enum MapError {
 }
 
 impl MapError {
-    /// The HTTP status a service answers with.
-    pub fn status(&self) -> u16 {
+    pub fn code(&self) -> ErrorCode {
         match self {
-            MapError::NoModel | MapError::NoExtent => 409,
-            MapError::Dimension => 422,
-            MapError::Span | MapError::Frames => 400,
+            MapError::NoModel | MapError::NoExtent => ErrorCode::NoModel,
+            MapError::Dimension => ErrorCode::Unsupported,
+            MapError::Span | MapError::Frames => ErrorCode::InvalidRequest,
         }
     }
 }

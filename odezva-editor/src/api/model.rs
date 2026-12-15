@@ -1,13 +1,15 @@
-use super::{ApiResult, ProjectPath, get_project};
+use super::{ApiError, ApiResult, ProjectPath, get_project};
 use crate::{app_state::AppState, events::ProjectChangeKind};
 use axum::{
     Json,
     extract::{Path, Query, State},
-    http::StatusCode,
 };
-use odezva_core::data::{
-    material_map::{MapQuery, MaterialMap, query_map},
-    model::Model,
+use odezva_core::{
+    api_error::ErrorBody,
+    data::{
+        material_map::{MapQuery, MaterialMap, query_map},
+        model::Model,
+    },
 };
 use serde::Serialize;
 use utoipa::ToSchema;
@@ -36,7 +38,7 @@ struct ModelState {
     params(ProjectPath),
     responses(
         (status = OK, body = ModelState, description = "The last built model and whether it is outdated"),
-        (status = NOT_FOUND, body = String, description = "Project is not open"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open"),
     ),
 )]
 async fn model(
@@ -61,7 +63,7 @@ async fn model(
         Problems such as overlapping objects or unevaluable fields are reported in the model's `issues`.",
     responses(
         (status = OK, body = Model, description = "The rebuilt model"),
-        (status = NOT_FOUND, body = String, description = "Project is not open"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open"),
     ),
 )]
 async fn update_model(
@@ -92,10 +94,10 @@ async fn update_model(
         `$t`. Views draw it behind the geometry. 1D only for now.",
     responses(
         (status = OK, body = MaterialMap, description = "The sampled map"),
-        (status = BAD_REQUEST, body = String, description = "The span is empty or not finite, or the frames out of range"),
-        (status = NOT_FOUND, body = String, description = "Project is not open"),
-        (status = CONFLICT, body = String, description = "The model was never built or its domain has no extent"),
-        (status = UNPROCESSABLE_ENTITY, body = String, description = "The project is not 1D"),
+        (status = BAD_REQUEST, body = ErrorBody, description = "The span is empty or not finite, or the frames out of range"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open"),
+        (status = CONFLICT, body = ErrorBody, description = "The model was never built or its domain has no extent"),
+        (status = UNPROCESSABLE_ENTITY, body = ErrorBody, description = "The project is not 1D"),
     ),
 )]
 async fn map(
@@ -105,8 +107,7 @@ async fn map(
 ) -> ApiResult<Json<MaterialMap>> {
     let project = get_project(&state, project_id).await?;
     let project = project.read().await;
-    query_map(&project, &query).map(Json).map_err(|error| {
-        let status = StatusCode::from_u16(error.status()).expect("a valid status");
-        (status, error.to_string())
-    })
+    query_map(&project, &query)
+        .map(Json)
+        .map_err(|error| ApiError::new(error.code(), error.to_string()))
 }

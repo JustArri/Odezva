@@ -45,6 +45,7 @@ pub struct ParameterReference {
     pub target: Option<ParameterId>,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Variables {
     pub t: Real,

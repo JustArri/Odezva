@@ -1,7 +1,7 @@
 import * as editorApi from '$lib/generated/editor/api';
 import * as api from '$lib/generated/runtime/api';
 import { ApiError, errorMessage, ok } from '$lib/api/fetch';
-import type { ModelIssue, ProjectId, RunRejected, SetupId } from '$lib/generated/editor/models';
+import type { ErrorBody, ModelIssue, ProjectId, SetupId } from '$lib/generated/editor/models';
 import type { Job, JobId, JobSpec, Phase, Progress } from '$lib/generated/runtime/models';
 import { runtime } from './connection.svelte';
 import { openProject } from './projects.svelte';
@@ -94,8 +94,8 @@ export async function runSetup(project: ProjectId, setup: SetupId): Promise<Job>
         const spec = ok(await editorApi.jobSpec(project, setup)).data as JobSpec;
         return ok(await api.submitJob(spec)).data;
     } catch (error) {
-        if (error instanceof ApiError && error.status === 409 && error.body) {
-            const body = error.body as RunRejected;
+        if (error instanceof ApiError && error.code === 'not_runnable') {
+            const body = error.body as ErrorBody;
             throw new RunRefused(body.message, body.issues ?? []);
         }
         throw error;
@@ -111,7 +111,9 @@ export async function checkSetup(project: ProjectId, setup: SetupId): Promise<Mo
         const spec = ok(await editorApi.jobSpec(project, setup)).data as JobSpec;
         return ok(await api.checkJob(spec)).data;
     } catch (error) {
-        if (error instanceof ApiError && [409, 501].includes(error.status)) return null;
+        if (error instanceof ApiError && ['not_runnable', 'no_solver'].includes(error.code ?? '')) {
+            return null;
+        }
         throw error;
     }
 }

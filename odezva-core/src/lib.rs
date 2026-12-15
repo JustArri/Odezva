@@ -1,3 +1,4 @@
+pub mod api_error;
 pub mod data;
 pub mod expressions;
 pub mod jobs;

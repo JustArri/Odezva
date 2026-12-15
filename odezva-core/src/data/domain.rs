@@ -150,6 +150,7 @@ pub struct DomainInfo {
     pub boundaries: Faces<Boundary>,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Domain {
     dimension: Dimension,

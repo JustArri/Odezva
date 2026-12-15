@@ -423,6 +423,10 @@ pub struct Engine {
     pending: BTreeMap<ExpressionId, Option<Result<Real, EvaluationError>>>,
 }
 
+/// A project's expressions and parameters as saved. Fields refer to
+/// expressions by id.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "openapi", schema(as = Expressions))]
 #[derive(Serialize, Deserialize)]
 struct StoredEngine {
     next_expr_id: usize,
@@ -432,6 +436,7 @@ struct StoredEngine {
     variables: Variables,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Serialize, Deserialize)]
 struct StoredExpression {
     id: usize,
@@ -439,12 +444,36 @@ struct StoredExpression {
     parameter: Option<usize>,
 }
 
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Serialize, Deserialize)]
 struct StoredParameter {
     id: usize,
     name: String,
     description: String,
     expression_id: usize,
+}
+
+#[cfg(feature = "openapi")]
+impl utoipa::PartialSchema for Engine {
+    fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+        <StoredEngine as utoipa::PartialSchema>::schema()
+    }
+}
+
+#[cfg(feature = "openapi")]
+impl utoipa::ToSchema for Engine {
+    fn name() -> std::borrow::Cow<'static, str> {
+        <StoredEngine as utoipa::ToSchema>::name()
+    }
+
+    fn schemas(
+        schemas: &mut Vec<(
+            String,
+            utoipa::openapi::RefOr<utoipa::openapi::schema::Schema>,
+        )>,
+    ) {
+        <StoredEngine as utoipa::ToSchema>::schemas(schemas)
+    }
 }
 
 impl Serialize for Engine {
