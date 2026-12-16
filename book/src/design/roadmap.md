@@ -151,7 +151,9 @@ Left from the [conversion results](conversion.md):
 - **Capabilities per solver**: done; each solver's own card on the
   Solvers page lists what it supports, instead of one table with a column
   per solver, since solvers will be separate programs reporting their own.
-- **Remote workers**: an `odezva-worker` binary reading a job spec.
+- **Remote workers**: done; an `odezva-worker` binary runs a job spec from
+  stdin and writes JSON lines, and the job service hosts a worker
+  command's solvers with `--remote`, such as over SSH ([design](workers.md)).
 - A **frequency-domain** solver; **2D and 3D** time-domain solvers.
 
 ## 7. Later, with 2D and 3D

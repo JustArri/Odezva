@@ -55,9 +55,38 @@ unreachable and red when neither is.
 | `--bind <addr>` | all | Address and port to listen on |
 | `--openapi <file>` | editor, runtime | Write the OpenAPI document and exit |
 | `--workers <n>` | runtime | Jobs that run at once (default 1; solvers parallelise internally) |
-| `--test-solver` | runtime | Also host the two [test solvers](solvers/test-solver.md) |
-| `--test-solver-step-ms <ms>` | runtime | Slow the test solver down |
+| `--test-solver` | runtime, worker | Also host the two [test solvers](solvers/test-solver.md) |
+| `--test-solver-step-ms <ms>` | runtime, worker | Slow the test solver down |
+| `--remote <command>` | runtime | Host a [worker](#workers) command's solvers, each job in a process of its own; repeatable |
 | `--editor <url>`, `--runtime <url>` | app | Where the GUI finds the services |
+
+## Workers
+
+`odezva-worker` runs jobs in a process of its own, on this machine or
+another. The job service hosts its solvers with `--remote <command>`, where
+the command is any shell command line that starts one:
+
+```sh
+odezva-runtime --remote "ssh compute-1 odezva-worker"
+```
+
+Each job then starts `<command> run` and talks to it over stdin and stdout,
+one JSON value per line; nothing but the command has to reach the other
+machine, so SSH's own keys and tunnels are the whole setup. A solver the
+worker has replaces a built-in one with the same id, so jobs of that solver
+run there; the job service still queues, stores and serves them, and
+clients see no difference.
+
+| Command | Reads | Writes |
+|---|---|---|
+| `odezva-worker solvers` | – | the solvers' descriptions, as `GET /api/solvers` |
+| `odezva-worker meshers` | – | the meshers' descriptions, as `GET /api/meshers` |
+| `odezva-worker run` | a job spec line, then optionally `cancel` | events: `{"event":"progress","progress":…}`, then one of `finished` (with `results`), `failed` (with `error`) or `cancelled` |
+| `odezva-worker mesh` | a job spec line | `{"mesh":…}` or `{"failed":"…"}` |
+
+The end of a worker's input cancels its job as `cancel` does, so a job
+service that stops, or a dropped SSH connection, leaves no job running.
+Results cross the pipe as JSON with every number exact.
 
 ## Events
 
