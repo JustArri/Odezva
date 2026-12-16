@@ -24,8 +24,8 @@ use crate::{
         solver::{RunContext, Solver, SolverError, SolverInput},
     },
     recording::{
-        Drive, Exit, ExitKind, Fields, Frame, Incident, Loss, Lossy, Mesh, Placement, Plan, Times,
-        spectral::linspace,
+        Drive, Exit, ExitKind, Fields, Frame, Incident, Loss, Lossy, Mesh, Placement, Plan,
+        ReferencePlane, Times, spectral::linspace,
     },
     waveform::Waveform,
 };
@@ -408,13 +408,18 @@ impl TestMesh {
                                 .as_ref()
                                 .and_then(|value| value.constant())
                                 .unwrap_or(VACUUM_IMPEDANCE),
-                            reference_delay: reference_plane
-                                .as_ref()
-                                .and_then(|value| value.constant())
-                                .unwrap_or_default()
-                                / C_0,
+                            reference: ReferencePlane::Delay(
+                                reference_plane
+                                    .as_ref()
+                                    .and_then(|value| value.constant())
+                                    .unwrap_or_default()
+                                    / C_0,
+                            ),
                         },
                         eta: VACUUM_IMPEDANCE,
+                        basis: Vec::new(),
+                        scales: Vec::new(),
+                        cutoff: 0.0,
                     });
                 }
             }

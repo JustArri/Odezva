@@ -81,6 +81,7 @@ pub fn api_router() -> OpenApiRouter<RuntimeState> {
         .routes(routes!(list_jobs, submit_job))
         .routes(routes!(check_job))
         .routes(routes!(mesh_job))
+        .routes(routes!(port_modes))
         .routes(routes!(job, delete_job))
         .routes(routes!(cancel_job))
         .routes(routes!(rerun_job))
@@ -286,6 +287,8 @@ impl From<JobsError> for JobApiError {
             JobsError::NoSolver(_) => ErrorCode::NoSolver,
             JobsError::NoMesher(_) => ErrorCode::Unsupported,
             JobsError::Meshing(_) => ErrorCode::NotRunnable,
+            JobsError::NoPortModes(_) => ErrorCode::Unsupported,
+            JobsError::PortModes(_) => ErrorCode::NotRunnable,
             JobsError::NotEnded(_) => ErrorCode::JobNotEnded,
             JobsError::Ended(_) => ErrorCode::JobEnded,
             JobsError::NoResults(_) | JobsError::Combined(_) => ErrorCode::NotCombinable,
@@ -486,6 +489,30 @@ async fn mesh_job(
 ) -> JobResult<Json<DiagnosticResult<Array>>> {
     let mesh = blocking(&state, move |jobs| jobs.mesh(&spec)).await?;
     Ok(Json(mesh))
+}
+
+#[utoipa::path(
+    post,
+    path = "/port-modes",
+    request_body = JobSpec,
+    description = "Solves the modes of a spec's waveguide ports as its setup's solver would, \
+        without queueing it, to pick the modes a port lists: per port, its line's positions \
+        and, per system, its first modes' effective indexes and cutoffs at the mode frequency, \
+        with each propagating mode's E and H along the line for 1 W per meter. The spec is \
+        checked as a submitted one is, except for the modes its ports list.",
+    responses(
+        (status = OK, body = DiagnosticResult<Array>, description = "The port modes"),
+        (status = CONFLICT, body = ErrorBody, description = "The setup cannot run, or solving failed"),
+        (status = UNPROCESSABLE_ENTITY, body = ErrorBody, description = "The setup's solver solves no port modes, or the project has no such setup"),
+        (status = NOT_IMPLEMENTED, body = ErrorBody, description = "This service has no solver with the setup's solver id"),
+    ),
+)]
+async fn port_modes(
+    State(state): State<RuntimeState>,
+    Json(spec): Json<JobSpec>,
+) -> JobResult<Json<DiagnosticResult<Array>>> {
+    let modes = blocking(&state, move |jobs| jobs.port_modes(&spec)).await?;
+    Ok(Json(modes))
 }
 
 //--------------------------------------------------------------------------------------------------

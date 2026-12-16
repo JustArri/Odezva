@@ -136,6 +136,16 @@ pub trait Solver: Send + Sync {
     fn mesher(&self) -> Option<Arc<dyn Mesher>> {
         None
     }
+
+    /// The modes of the setup's waveguide ports, as a run would solve them,
+    /// without running: per port, its first modes with their effective
+    /// indexes, cutoffs and profiles. `None` if it solves no port modes.
+    fn port_modes(
+        &self,
+        _input: &SolverInput,
+    ) -> Option<Result<DiagnosticResult<Array>, SolverError>> {
+        None
+    }
 }
 
 /// What discretizes a structure for a solver: it meshes a setup as a run of
@@ -175,6 +185,35 @@ pub fn mesh_job(
         settings: &settings,
     };
     Ok(mesher.mesh(&input)?)
+}
+
+/// The port modes of a job's setup from `solver`, after the checks a run
+/// makes; `None` if the solver solves no port modes.
+pub fn port_modes_job(
+    spec: &JobSpec,
+    solver: &dyn Solver,
+) -> Result<Option<DiagnosticResult<Array>>, JobError> {
+    let info = solver.info();
+    let model = spec.model()?;
+    let setup = model
+        .setups
+        .iter()
+        .find(|setup| setup.id == spec.setup)
+        .ok_or(SubmitError::SetupNotFound(spec.setup))?;
+    if setup.setup.solver != info.id {
+        return Err(JobError::WrongSolver {
+            solver: info.name.clone(),
+            setup: setup.setup.solver.clone(),
+        });
+    }
+    let settings = check_supported(&model, spec.setup, &info)?;
+    let input = SolverInput {
+        project: &spec.project,
+        model: &model,
+        setup,
+        settings: &settings,
+    };
+    Ok(solver.port_modes(&input).transpose()?)
 }
 
 #[derive(Debug, thiserror::Error)]

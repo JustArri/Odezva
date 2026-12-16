@@ -13,7 +13,7 @@ use crate::{
         capability::Capabilities,
         domain::{Boundary, Dimension, Face, Faces},
         element::{Circuit, ElementId, Elements},
-        excitation::{ExcitationId, ExcitationKind, Excitations, Mode, Terminal},
+        excitation::{ExcitationId, ExcitationKind, Excitations, Mode, System, Terminal},
         field::{FieldSet, FieldSpec, Quantity, field_values},
         geometry::{Axis, Bounds, Point},
         group::GroupId,
@@ -975,6 +975,9 @@ impl Model {
         }
         check_sheets(&model_elements, &model_excitations, extent, &mut issues);
         check_current_densities(&model_excitations, extent, &mut issues);
+        if dimension == Dimension::Two {
+            check_ports_2d(&model_excitations, extent, &mut issues);
+        }
         let model_outputs = build_outputs(
             outputs,
             left_out,
@@ -1481,10 +1484,34 @@ fn build_excitations(
             | ExcitationKind::CurrentDensity { .. }
             | ExcitationKind::FieldSource { .. } => None,
         };
-        if let Some(place) = place {
+        if dimension == Dimension::Two {
+            // 2D ports are checked with the extent, in `check_ports_2d`.
+            for (index, mode) in kind.modes().iter().enumerate() {
+                if let (ExcitationKind::WaveguidePort { face, .. }, Mode::Tem { polarization }) =
+                    (&kind, mode)
+                    && let Some(angle) = polarization.angle.constant()
+                    && tem_system(*face, angle).is_none()
+                {
+                    issue(
+                        &format!("modes[{index}].polarization.angle"),
+                        IssueCode::DimensionMismatch,
+                        format!(
+                            "mode {} of port '{}' ({}°) mixes E along y and E in the plane: \
+                             in 2D a TEM mode is at 0° or 90°; list a mode of each instead",
+                            index + 1,
+                            excitation.name(),
+                            degrees(angle)
+                        ),
+                    );
+                }
+            }
+        } else if let Some(place) = place {
             // Modes in one place must be perpendicular, so each receives
             // only its own wave.
-            for (index, Mode::Tem { polarization }) in kind.modes().iter().enumerate() {
+            for (index, mode) in kind.modes().iter().enumerate() {
+                let Mode::Tem { polarization } = mode else {
+                    continue;
+                };
                 let Some(angle) = polarization.angle.constant() else {
                     continue;
                 };
@@ -1523,6 +1550,160 @@ fn build_excitations(
         });
     }
     model
+}
+
+/// The 2D system and number a TEM mode at `angle` (rad) on `face` is:
+/// eigenmode 1 of the system its E picks, as angles on faces turn from
+/// the face's first tangent axis towards its second (x → y → z → x).
+pub fn tem_system(face: Face, angle: f64) -> Option<System> {
+    let apart = angle.rem_euclid(PI);
+    let along_first = apart.min(PI - apart) < ANGLE_TOLERANCE;
+    let along_second = (apart - FRAC_PI_2).abs() < ANGLE_TOLERANCE;
+    // On z faces the first tangent is x (in the plane), on x faces y.
+    let first = match face.axis() {
+        Axis::Z => System::TmY,
+        _ => System::TeY,
+    };
+    let second = match first {
+        System::TmY => System::TeY,
+        System::TeY => System::TmY,
+    };
+    match (along_first, along_second) {
+        (true, _) => Some(first),
+        (_, true) => Some(second),
+        _ => None,
+    }
+}
+
+/// The system and number of a 2D port's mode.
+pub fn mode_key(face: Face, mode: &Mode<ExpressionValue>) -> Option<(System, u32)> {
+    match mode {
+        Mode::Tem { polarization } => polarization
+            .angle
+            .constant()
+            .and_then(|angle| tem_system(face, angle))
+            .map(|system| (system, 1)),
+        Mode::Eigenmode { system, number } => Some((*system, *number)),
+    }
+}
+
+/// The axis a 2D face runs along: x for z faces, z for x faces.
+pub fn face_tangent(face: Face) -> Axis {
+    match face.axis() {
+        Axis::Z => Axis::X,
+        _ => Axis::Z,
+    }
+}
+
+/// A stretch along a face, (start, end); `None` for all of it.
+type Stretch = Option<(Real, Real)>;
+
+/// In 2D: a port's region runs forward and lies inside the domain along
+/// its face; regions on one face do not overlap; and no mode is listed
+/// twice where ports share a stretch of a face.
+fn check_ports_2d(
+    excitations: &[ModelExcitation],
+    extent: Option<Bounds>,
+    issues: &mut Vec<ModelIssue>,
+) {
+    // Each port's face, stretch along it (absent: all of it) and name.
+    let mut seen: Vec<(Face, Stretch, &str)> = Vec::new();
+    for excitation in excitations {
+        let ExcitationKind::WaveguidePort {
+            face,
+            region,
+            modes,
+            ..
+        } = &excitation.kind
+        else {
+            continue;
+        };
+        let mut issue = |field: &str, code, message: String| {
+            issues.push(ModelIssue {
+                target: IssueTarget::Excitation { id: excitation.id },
+                field: Some(field.to_owned()),
+                code,
+                message,
+            });
+        };
+        let tangent = face_tangent(*face);
+        let stretch = match region {
+            None => None,
+            Some(region) => {
+                let (Some(start), Some(end)) = (region.start.constant(), region.end.constant())
+                else {
+                    continue;
+                };
+                if end <= start {
+                    issue(
+                        "region.end",
+                        IssueCode::InvalidInterval,
+                        format!(
+                            "port '{}' ends at {end} m along {}, not after its start {start} m",
+                            excitation.name,
+                            tangent.name()
+                        ),
+                    );
+                    continue;
+                }
+                if let Some(range) = extent.as_ref().and_then(|extent| extent.along(tangent))
+                    && (start < range.start - 1e-12 || end > range.end + 1e-12)
+                {
+                    issue(
+                        "region",
+                        IssueCode::OutsideDomain,
+                        format!(
+                            "port '{}' takes {start} m to {end} m along {}, outside the domain, \
+                             {} m to {} m",
+                            excitation.name,
+                            tangent.name(),
+                            range.start,
+                            range.end
+                        ),
+                    );
+                }
+                Some((start, end))
+            }
+        };
+        let keys: Vec<_> = modes.iter().map(|mode| mode_key(*face, mode)).collect();
+        for (index, key) in keys.iter().enumerate() {
+            let Some(key) = key else {
+                continue;
+            };
+            if keys[..index].contains(&Some(*key)) {
+                issue(
+                    &format!("modes[{index}]"),
+                    IssueCode::PortConflict,
+                    format!(
+                        "port '{}' lists mode {} of {} twice",
+                        excitation.name,
+                        key.1,
+                        key.0.name()
+                    ),
+                );
+            }
+        }
+        let overlaps = |other: Option<(Real, Real)>| match (stretch, other) {
+            (Some((a, b)), Some((c, d))) => a < d && c < b,
+            _ => true,
+        };
+        if let Some((_, _, other)) = seen
+            .iter()
+            .find(|(other_face, other, _)| other_face == face && overlaps(*other))
+        {
+            issue(
+                "region",
+                IssueCode::PortConflict,
+                format!(
+                    "port '{}' overlaps port '{other}' on {}: ports on one face take stretches \
+                     of it apart",
+                    excitation.name,
+                    face.name()
+                ),
+            );
+        }
+        seen.push((*face, stretch, &excitation.name));
+    }
 }
 
 /// Where port modes are: on a face, or at a discrete port.

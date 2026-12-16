@@ -309,8 +309,8 @@ impl TimeBalance {
         }
         balance(
             plan,
-            (waves.incoming(), waves.excited()),
-            &waves.spectra(),
+            (waves.incoming(plan), waves.excited()),
+            &waves.spectra(plan),
             owners,
             absorbed,
             power,

@@ -42,8 +42,7 @@ use balance::{Books, FrequencyBalance, TimeBalance};
 use outputs::{FrequencyOutput, TimeOutput};
 use std::collections::HashMap;
 pub use waves::{
-    Drive, EXCITATION, PORT_SIGNALS, PortWaves, energy_array, plane_shift, port_results, tdr_array,
-    wave_unit,
+    Drive, EXCITATION, PORT_SIGNALS, PortWaves, energy_array, port_results, tdr_array, wave_unit,
 };
 use waves::{FrequencyWaves, TimeWaves};
 
@@ -56,26 +55,75 @@ pub enum Placement {
     Region(Option<Region<f64>>),
 }
 
+/// Where a port's waves are referred to, as the phase a wave gains on its
+/// way there from the port: negative for a plane inside the domain.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ReferencePlane {
+    /// Along a line without dispersion: the time a wave takes, s.
+    Delay(f64),
+    /// Along a dispersive line: `(frequency, phase)` in Hz and rad, at
+    /// rising frequencies; linear between and beyond them.
+    Phases(Vec<(f64, f64)>),
+}
+
+impl ReferencePlane {
+    /// The phase at `frequency`, rad.
+    pub fn phase(&self, frequency: f64) -> f64 {
+        match self {
+            ReferencePlane::Delay(delay) => 2.0 * std::f64::consts::PI * frequency * delay,
+            ReferencePlane::Phases(table) => match table.as_slice() {
+                [] => 0.0,
+                [(_, phase)] => *phase,
+                _ => {
+                    let at = table
+                        .windows(2)
+                        .position(|pair| frequency <= pair[1].0)
+                        .unwrap_or(table.len() - 2);
+                    let ((f0, p0), (f1, p1)) = (table[at], table[at + 1]);
+                    p0 + (p1 - p0) * (frequency - f0) / (f1 - f0)
+                }
+            },
+        }
+    }
+
+    /// The factor that takes an outgoing wave from the port to the plane,
+    /// e^{−jφ}; its inverse takes an incident one.
+    pub fn shift(&self, frequency: f64) -> Complex {
+        Complex::cis(-self.phase(frequency))
+    }
+}
+
 /// Where a power wave leaves the domain.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ExitKind {
     /// A port mode, with the impedance its S-parameters are referred to, Ω,
-    /// and the time a wave takes from it to its reference plane, s:
-    /// negative for a plane inside the domain.
+    /// and its reference plane.
     Port {
         terminal: Terminal,
         reference_impedance: f64,
-        reference_delay: f64,
+        reference: ReferencePlane,
     },
     /// An open face without a port, where power radiates away.
     Face(Face),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Exit {
     pub kind: ExitKind,
     /// The wave impedance where the wave is taken, Ω.
     pub eta: f64,
+    /// For a port whose mode changes with frequency, the frequencies (Hz)
+    /// at which the solver measures its waves each step with the mode as
+    /// it is there ([`Fields::basis_waves`]); the waves at any frequency
+    /// interpolate them. Empty: [`Fields::waves`] alone, and the incident
+    /// wave as the drive sets it.
+    pub basis: Vec<f64>,
+    /// Per frequency of the plan, what the interpolated overlaps on E and
+    /// on H are multiplied by; empty for 1.
+    pub scales: Vec<(f64, f64)>,
+    /// Hz: below it the port's mode does not propagate and its
+    /// S-parameters are 0; 0 for none.
+    pub cutoff: f64,
 }
 
 /// A scalar where a material takes energy from the field: one component of
@@ -179,6 +227,13 @@ pub trait Fields<T> {
 
     /// At each lossy scalar, in the order of [`Mesh::lossy`].
     fn losses(&self, losses: &mut [Loss<T>]);
+
+    /// At each exit with basis frequencies, in exit order, at each of
+    /// them: E's overlap with the mode's H there (`electric`, at E's time)
+    /// and the mode's E's overlap with H (`magnetic`, at H's time), scaled
+    /// so that the incoming power wave is (electric + magnetic) / 2 and the
+    /// outgoing one (electric − magnetic) / 2.
+    fn basis_waves(&self, _electric: &mut [T], _magnetic: &mut [T]) {}
 
     /// The ideal source of the run's drive `drive`, if it is one: its
     /// voltage and the current it drives into the structure, per square in

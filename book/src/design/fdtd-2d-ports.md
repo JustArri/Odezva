@@ -1,6 +1,6 @@
 # 2D FDTD ports
 
-Status: proposed on 2026-12-16, for review.
+Status: agreed and built on 2026-12-16; see [As built](#as-built).
 
 Phase 4 of the [2D FDTD](fdtd-2d.md#phases): waveguide ports in 2D, with
 the S-parameters, reference planes, port signals, energy balance and
@@ -316,6 +316,33 @@ Added to `fdtd_2d`, group Ports:
 - Ports in dispersive, varying or nonlinear media at the face.
 - Mode profiles that change during the run (time-varying faces).
 - Ports at an angle to the grid, and on curved guides.
+
+## As built
+
+The decisions below were agreed as proposed. Differences from the plan
+above:
+
+- **Measuring by shape and per-frequency factors.** Profiles are
+  interpolated by their shape alone and normalized exactly at each
+  frequency; interpolating normalized overlaps was singular near cutoff.
+  It also made a single sample accurate to 1 % in the slab test.
+- **No energy balance, port signals or extrapolation in 2D yet**: 2D has
+  no energy balance output, and port signals wait for it. The S-matrix,
+  reference planes, joint runs and combinations work.
+- **Not built**: the launch-purity and interpolation-error diagnostics,
+  joint B·A⁻¹ S-matrices across modes, ports in lossy faces (refused).
+  `reference_impedance` is refused when a run starts, not as a model
+  check.
+- **Tests built**: the parallel-plate and slab mode solvers against
+  their closed forms, a Floquet pair, a straight slab guide in both
+  systems with 1 and 5 samples, a parallel-plate TE cutoff, and the
+  port-modes survey. The step, the reference-plane shift against a
+  shorter guide, the 1D comparison and the ring are still to come.
+- **Closed guides driven across their cutoff** ring for a long time,
+  as in CST: the run warns, and its S near cutoff is only as good as the
+  energy that has decayed.
+- **The port modes view** sits in the setup form's Ports group and plots
+  E along the face, without the structure behind it.
 
 ## For review
 

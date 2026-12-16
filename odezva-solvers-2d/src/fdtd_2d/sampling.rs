@@ -10,12 +10,16 @@
 use super::{
     fields::Fields,
     general::General,
-    source::{Box2, Incident, Tap},
+    port::{PortIncident, Ports},
+    source::{Box2, Incident, Source, Tap},
     space::{Component, Lattice, Space, position, span},
 };
 use crate::{
     jobs::results::{Array, Grid as ResultGrid},
-    recording::{Exit, Fields as RecordedFields, Frame, Loss, Lossy, Mesh, Placement},
+    recording::{
+        Exit, ExitKind, Fields as RecordedFields, Frame, Loss, Lossy, Mesh, Placement,
+        ReferencePlane,
+    },
 };
 
 /// One array value a sample takes, with its weight; `incident` when it
@@ -37,14 +41,16 @@ struct Point {
 pub(super) struct GridMesh<'a> {
     space: &'a Space,
     frame: Box2,
+    ports: &'a Ports,
     taps: Vec<Vec<Point>>,
 }
 
 impl<'a> GridMesh<'a> {
-    pub fn new(space: &'a Space, frame: Box2) -> Self {
+    pub fn new(space: &'a Space, frame: Box2, ports: &'a Ports) -> Self {
         Self {
             space,
             frame,
+            ports,
             taps: Vec::new(),
         }
     }
@@ -67,6 +73,8 @@ impl<'a> GridMesh<'a> {
                         component,
                         x: position(&space.x, lx, px),
                         z: position(&space.z, lz, pz),
+                        px,
+                        pz,
                     });
                     point.components[component.index()].push(Weight {
                         index: space.layout.at(px, pz),
@@ -177,7 +185,22 @@ impl Mesh for GridMesh<'_> {
     }
 
     fn exits(&self) -> Vec<Exit> {
-        Vec::new()
+        self.ports
+            .modes
+            .iter()
+            .map(|mode| Exit {
+                // Unit-power modes are their own reference.
+                kind: ExitKind::Port {
+                    terminal: mode.terminal,
+                    reference_impedance: mode.eta,
+                    reference: ReferencePlane::Phases(mode.phases.clone()),
+                },
+                eta: mode.eta,
+                basis: mode.basis_frequencies(),
+                scales: mode.scales.clone(),
+                cutoff: mode.cutoff,
+            })
+            .collect()
     }
 
     fn lossy(&mut self) -> Vec<Lossy> {
@@ -190,6 +213,8 @@ pub(super) struct View<'a> {
     pub mesh: &'a GridMesh<'a>,
     pub fields: &'a Fields,
     pub incident: &'a [Incident],
+    /// The port modes being launched.
+    pub launched: &'a [PortIncident],
     pub general: &'a General,
 }
 
@@ -206,7 +231,12 @@ impl View<'_> {
             (0.0, 0.0, 0.0),
             |(field, flux, polarization), weight| {
                 let incident = weight.incident.map_or(0.0, |tap| {
-                    self.incident.iter().map(|wave| wave.at(tap)).sum()
+                    self.incident.iter().map(|wave| wave.at(tap)).sum::<f64>()
+                        + self
+                            .launched
+                            .iter()
+                            .map(|port| port.scattered(tap))
+                            .sum::<f64>()
                 });
                 let value = weight.weight * (values[weight.index] + incident);
                 match self.general.at(component, weight.index) {
@@ -258,7 +288,24 @@ impl RecordedFields<f64> for View<'_> {
         }
     }
 
-    fn waves(&self, _outgoing: &mut [f64]) {}
+    fn waves(&self, outgoing: &mut [f64]) {
+        for (wave, mode) in outgoing.iter_mut().zip(&self.mesh.ports.modes) {
+            *wave = mode.outgoing(self.fields);
+        }
+    }
+
+    fn basis_waves(&self, electric: &mut [f64], magnetic: &mut [f64]) {
+        let mut at = 0;
+        for mode in &self.mesh.ports.modes {
+            let count = mode.basis.len();
+            mode.basis_overlaps(
+                self.fields,
+                &mut electric[at..at + count],
+                &mut magnetic[at..at + count],
+            );
+            at += count;
+        }
+    }
 
     fn losses(&self, _losses: &mut [Loss<f64>]) {}
 }

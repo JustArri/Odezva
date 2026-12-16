@@ -2,8 +2,9 @@
 //!
 //! An excitation refers to a signal and says how it enters the domain: as a
 //! plane wave given by angles, or through a port with its modes. A
-//! waveguide port sits on a domain face, the z-min or z-max one in 1D,
-//! where its modes are TEM, each with a polarization angle. A discrete port
+//! waveguide port sits on a domain face, or a stretch of one in 2D: in 1D
+//! its modes are TEM, each with a polarization angle; in 2D they are the
+//! eigenmodes of the face's cross-section, by system and number. A discrete port
 //! is a source with an internal impedance at a point inside the domain, a
 //! sheet across it in 1D. Each port mode is a terminal of the S-matrix.
 //! Voltage and current sources are ideal sources inside the domain: they
@@ -59,8 +60,43 @@ pub struct Polarization<F> {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Mode<F> {
-    /// A TEM mode with a known field direction, as a 1D line carries.
+    /// A TEM mode with a known field direction, as a 1D line carries. In
+    /// 2D, on a face of one material or a parallel-plate line, it is
+    /// eigenmode 1 of the system its angle picks.
     Tem { polarization: Polarization<F> },
+    /// In 2D, the `number`-th mode (from 1) of `system` on the port's
+    /// line, by falling effective index.
+    Eigenmode { system: System, number: u32 },
+}
+
+/// One of the two independent systems of 2D fields.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum System {
+    /// E along y: Eᵧ, Hₓ, H_z.
+    TeY,
+    /// E in the plane: Hᵧ, Eₓ, E_z.
+    TmY,
+}
+
+impl System {
+    pub fn name(self) -> &'static str {
+        match self {
+            System::TeY => "te_y",
+            System::TmY => "tm_y",
+        }
+    }
+}
+
+/// A stretch of a face along its own axis (x on z faces, z on x faces),
+/// constant lengths.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Span<F> {
+    pub start: F,
+    pub end: F,
 }
 
 /// How an excitation drives the fields. `F` is the field type: sources in
@@ -94,6 +130,10 @@ pub enum ExcitationKind<F> {
     #[serde(alias = "port")]
     WaveguidePort {
         face: Face,
+        /// The stretch of the face the port takes, in 2D; absent, all of
+        /// it.
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        region: Option<Span<F>>,
         modes: Vec<Mode<F>>,
         #[serde(default = "none", skip_serializing_if = "Option::is_none")]
         reference_impedance: Option<F>,
@@ -212,6 +252,8 @@ pub static REFERENCE_IMPEDANCE: FieldSpec =
     FieldSpec::constant("reference_impedance", Quantity::Impedance).positive();
 pub static IMPEDANCE: FieldSpec = FieldSpec::constant("impedance", Quantity::Impedance).positive();
 pub static REFERENCE_PLANE: FieldSpec = FieldSpec::constant("reference_plane", Quantity::Length);
+pub static SPAN_START: FieldSpec = FieldSpec::constant("start", Quantity::Length);
+pub static SPAN_END: FieldSpec = FieldSpec::constant("end", Quantity::Length);
 pub static THETA: FieldSpec = FieldSpec::constant("theta", Quantity::Angle);
 pub static PHI: FieldSpec = FieldSpec::constant("phi", Quantity::Angle);
 pub static ANGLE: FieldSpec = FieldSpec::constant("angle", Quantity::Angle);
@@ -256,12 +298,17 @@ impl<F> FieldSet<F> for ExcitationKind<F> {
                 fields
             }
             ExcitationKind::WaveguidePort {
+                region,
                 modes,
                 reference_impedance,
                 reference_plane,
                 ..
             } => {
                 let mut fields = mode_fields(modes);
+                if let Some(region) = region {
+                    fields.push(("region.start".to_owned(), &SPAN_START, &region.start));
+                    fields.push(("region.end".to_owned(), &SPAN_END, &region.end));
+                }
                 fields.extend(reference_impedance.iter().map(|value| {
                     (
                         "reference_impedance".to_owned(),
@@ -362,11 +409,16 @@ impl<F> FieldSet<F> for ExcitationKind<F> {
             },
             ExcitationKind::WaveguidePort {
                 face,
+                region,
                 modes,
                 reference_impedance,
                 reference_plane,
             } => ExcitationKind::WaveguidePort {
                 face,
+                region: region.map(|region| Span {
+                    start: f(&SPAN_START, region.start),
+                    end: f(&SPAN_END, region.end),
+                }),
                 modes: map_modes(modes, f),
                 reference_impedance: reference_impedance
                     .map(|value| f(&REFERENCE_IMPEDANCE, value)),
@@ -454,12 +506,13 @@ fn mode_fields<F>(modes: &[Mode<F>]) -> Vec<(String, &'static FieldSpec, &F)> {
     modes
         .iter()
         .enumerate()
-        .map(|(index, Mode::Tem { polarization })| {
-            (
+        .filter_map(|(index, mode)| match mode {
+            Mode::Tem { polarization } => Some((
                 format!("modes[{index}].polarization.angle"),
                 &ANGLE,
                 &polarization.angle,
-            )
+            )),
+            Mode::Eigenmode { .. } => None,
         })
         .collect()
 }
@@ -470,10 +523,13 @@ fn map_modes<F, G>(
 ) -> Vec<Mode<G>> {
     modes
         .into_iter()
-        .map(|Mode::Tem { polarization }| Mode::Tem {
-            polarization: Polarization {
-                angle: f(&ANGLE, polarization.angle),
+        .map(|mode| match mode {
+            Mode::Tem { polarization } => Mode::Tem {
+                polarization: Polarization {
+                    angle: f(&ANGLE, polarization.angle),
+                },
             },
+            Mode::Eigenmode { system, number } => Mode::Eigenmode { system, number },
         })
         .collect()
 }
@@ -532,14 +588,39 @@ impl<F> ExcitationKind<F> {
                 .check_axes(dimension, "position")
                 .map_err(ProjectError::DimensionMismatch)?;
         }
-        if let ExcitationKind::WaveguidePort { face, .. } = self
-            && !Face::of(dimension).contains(face)
-        {
-            return Err(ProjectError::DimensionMismatch(format!(
-                "{} projects have no face {}",
-                dimension.label(),
-                face.name()
-            )));
+        if let ExcitationKind::WaveguidePort { face, region, .. } = self {
+            if !Face::of(dimension).contains(face) {
+                return Err(ProjectError::DimensionMismatch(format!(
+                    "{} projects have no face {}",
+                    dimension.label(),
+                    face.name()
+                )));
+            }
+            if region.is_some() && dimension == Dimension::One {
+                return Err(ProjectError::DimensionMismatch(
+                    "a 1D face is a point: a port takes all of it, without a region".into(),
+                ));
+            }
+        }
+        for mode in self.modes() {
+            let Mode::Eigenmode { number, .. } = mode else {
+                continue;
+            };
+            if !matches!(self, ExcitationKind::WaveguidePort { .. }) {
+                return Err(ProjectError::InvalidExcitation(
+                    "a discrete port's modes are TEM".into(),
+                ));
+            }
+            if dimension == Dimension::One {
+                return Err(ProjectError::DimensionMismatch(
+                    "1D ports have TEM modes only".into(),
+                ));
+            }
+            if *number == 0 {
+                return Err(ProjectError::InvalidExcitation(
+                    "eigenmodes are numbered from 1".into(),
+                ));
+            }
         }
         if let ExcitationKind::CurrentDensity { region, .. } = self {
             region
@@ -574,6 +655,7 @@ impl ExcitationKind<String> {
                     },
                 })
                 .collect(),
+            region: None,
             reference_impedance: None,
             reference_plane: None,
         }

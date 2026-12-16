@@ -22,6 +22,15 @@ pub(super) struct Tap {
     pub component: Component,
     pub x: f64,
     pub z: f64,
+    /// Its array point.
+    pub px: usize,
+    pub pz: usize,
+}
+
+/// An incident field the grid is corrected by.
+pub(super) trait Source {
+    /// The incident `tap` now: E at E's time, H at H's.
+    fn at(&self, tap: Tap) -> f64;
 }
 
 /// One update across a box edge: `target` at `index` gains
@@ -158,7 +167,7 @@ impl Aux {
     }
 
     /// E (or H) at `distance` along the direction, linearly interpolated.
-    fn value(&self, distance: f64, electric: bool) -> f64 {
+    pub fn value(&self, distance: f64, electric: bool) -> f64 {
         let (values, offset) = if electric {
             (&self.e, 0.0)
         } else {
@@ -238,9 +247,8 @@ pub(super) struct Incident {
     pub scale: f64,
 }
 
-impl Incident {
-    /// The incident `component` at (x, z) now: E at E's time, H at H's.
-    pub fn at(&self, tap: Tap) -> f64 {
+impl Source for Incident {
+    fn at(&self, tap: Tap) -> f64 {
         let share = self.wave.share(tap.component);
         if share == 0.0 {
             return 0.0;
@@ -261,11 +269,27 @@ pub(super) struct Corrections {
 }
 
 impl Corrections {
+    /// Across the edges of the plane waves' box.
     pub fn new(space: &Space, fields: &Fields, frame: &Box2) -> Self {
-        let mut corrections = Corrections::default();
         if !frame.has_edges() {
-            return corrections;
+            return Corrections::default();
         }
+        Self::across(
+            space,
+            fields,
+            |component, px, pz| frame.total(component, px, pz),
+            |_, _, _| true,
+        )
+    }
+
+    /// Across where `total` changes, for targets `within`.
+    pub fn across(
+        space: &Space,
+        fields: &Fields,
+        total: impl Fn(Component, usize, usize) -> bool,
+        within: impl Fn(Component, usize, usize) -> bool,
+    ) -> Self {
+        let mut corrections = Corrections::default();
         let (nx, nz) = (space.x.len(), space.z.len());
         let (ixn, izn, ixc, izc) = (&space.ixn, &space.izn, &space.ixc, &space.izc);
         use Component::*;
@@ -278,7 +302,7 @@ impl Corrections {
             for pz in span(lz, nz) {
                 for px in span(lx, nx) {
                     let index = space.layout.at(px, pz);
-                    if b[index] == 0.0 {
+                    if b[index] == 0.0 || !within(target, px, pz) {
                         continue;
                     }
                     // The stencil: neighbor, its p, the curl's coefficient.
@@ -300,9 +324,9 @@ impl Corrections {
                             (Ez, px, pz, -ixc[px]),
                         ],
                     };
-                    let inside = frame.total(target, px, pz);
+                    let inside = total(target, px, pz);
                     for (source, qx, qz, coefficient) in stencil {
-                        if frame.total(source, qx, qz) == inside {
+                        if total(source, qx, qz) == inside {
                             continue;
                         }
                         let (sx, sz) = source.lattice();
@@ -314,6 +338,8 @@ impl Corrections {
                                 component: source,
                                 x: position(&space.x, sx, qx),
                                 z: position(&space.z, sz, qz),
+                                px: qx,
+                                pz: qz,
                             },
                         };
                         if target.electric() {
@@ -344,16 +370,16 @@ impl Corrections {
             .map(|correction| (correction.target, correction.index))
     }
 
-    pub fn apply_h(&self, fields: &mut Fields, incident: &[Incident]) {
+    pub fn apply_h(&self, fields: &mut Fields, incident: &[impl Source]) {
         apply(&self.h, fields, incident);
     }
 
-    pub fn apply_e(&self, fields: &mut Fields, incident: &[Incident]) {
+    pub fn apply_e(&self, fields: &mut Fields, incident: &[impl Source]) {
         apply(&self.e, fields, incident);
     }
 }
 
-fn apply(corrections: &[Correction], fields: &mut Fields, incident: &[Incident]) {
+fn apply(corrections: &[Correction], fields: &mut Fields, incident: &[impl Source]) {
     for correction in corrections {
         let value: f64 = incident.iter().map(|wave| wave.at(correction.source)).sum();
         if value != 0.0 {

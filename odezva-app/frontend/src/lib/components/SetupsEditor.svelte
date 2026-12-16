@@ -40,6 +40,7 @@
     import { timeUnits } from '$lib/units';
     import TextCell from './TextCell.svelte';
     import MeshPreview from './MeshPreview.svelte';
+    import PortModesView from './PortModesView.svelte';
     import LeaveOut from './LeaveOut.svelte';
     import { isLeftOut, leftOutSummary } from '$lib/leaveOut';
 
@@ -451,6 +452,12 @@
                                         {store}
                                         setup={target.id}
                                         {mesher}
+                                        changed={settings.settings} />
+                                {/if}
+                                {#if group.title === 'Ports'}
+                                    <PortModesView
+                                        {store}
+                                        setup={target.id}
                                         changed={settings.settings} />
                                 {/if}
                             </section>

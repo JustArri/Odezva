@@ -18,6 +18,8 @@ mod fields;
 mod general;
 mod grid;
 mod medium;
+mod modes;
+mod port;
 mod sampling;
 mod source;
 mod space;
@@ -53,6 +55,7 @@ use fields::Fields;
 use general::General;
 use grid::{End, Line, LineSettings, Target, mesh_lines};
 use medium::{C_0, EPS_0, MU_0, Materials};
+use port::{PortIncident, PortSettings, Ports};
 use sampling::{GridMesh, View};
 use source::{Aux, Box2, Corrections, Incident, Wave, matched_spacing};
 use space::{Component, Space, SpaceSettings};
@@ -120,7 +123,7 @@ impl Solver for Fdtd2d {
                     ShapeKind::Ellipse,
                     ShapeKind::Ring,
                 ],
-                excitations: vec![PlaneWave],
+                excitations: vec![PlaneWave, WaveguidePort],
                 signals: vec![
                     Gaussian,
                     ModulatedGaussian,
@@ -130,7 +133,13 @@ impl Solver for Fdtd2d {
                     Sine,
                     Expression,
                 ],
-                outputs: vec![FieldProbe, FieldMonitorFrequency, FieldMonitorTimes],
+                outputs: vec![
+                    FieldProbe,
+                    FieldMonitorFrequency,
+                    FieldMonitorTimes,
+                    SParameters,
+                    PortSignals,
+                ],
             },
             settings: settings(),
             diagnostics: [
@@ -149,13 +158,33 @@ impl Solver for Fdtd2d {
         Some(std::sync::Arc::new(Rectilinear2d))
     }
 
+    fn port_modes(
+        &self,
+        input: &SolverInput,
+    ) -> Option<Result<DiagnosticResult<Array>, SolverError>> {
+        let survey = || {
+            let problem = Problem::new(input, false)?;
+            port::survey(
+                problem.model,
+                &problem.space,
+                &PortSettings {
+                    mode_frequency: problem.mode_frequency,
+                    samples: 1,
+                    band: problem.band,
+                    frequencies: &[],
+                },
+            )
+        };
+        Some(survey().map_err(SolverError::Failed))
+    }
+
     fn run(
         &self,
         input: &SolverInput,
         context: &mut RunContext,
     ) -> Result<Results<Array>, SolverError> {
         context.report(Progress::new(Phase::Meshing));
-        let problem = Problem::new(input).map_err(SolverError::Failed)?;
+        let problem = Problem::new(input, true).map_err(SolverError::Failed)?;
         let mut results = Results::default();
         if input.wants(diagnose::MESH) {
             results.diagnostics.push(diagnose::mesh(
@@ -170,7 +199,13 @@ impl Solver for Fdtd2d {
                     .map_err(SolverError::Failed)?,
             );
         }
-        let mut mesh = GridMesh::new(&problem.space, problem.frame);
+        if input.wants(port::PORTS) && !problem.ports.modes.is_empty() {
+            results
+                .diagnostics
+                .push(problem.ports.diagnostic(&problem.frequencies));
+        }
+        results.warnings.extend(problem.ports.warnings.clone());
+        let mut mesh = GridMesh::new(&problem.space, problem.frame, &problem.ports);
         let plan = Plan::new(input, &mut mesh, problem.frequencies.clone())
             .map_err(SolverError::Failed)?;
         let every = fourier_every(
@@ -243,7 +278,7 @@ impl Mesher for Rectilinear2d {
     }
 
     fn mesh(&self, input: &SolverInput) -> Result<DiagnosticResult<Array>, SolverError> {
-        let problem = Problem::new(input).map_err(SolverError::Failed)?;
+        let problem = Problem::new(input, false).map_err(SolverError::Failed)?;
         Ok(diagnose::mesh(
             &problem.space,
             &problem.materials,
@@ -352,6 +387,27 @@ fn settings() -> Vec<SettingSpec> {
                 "Steps between samples. The run fails if the sampling cannot resolve the \
                  highest frequency it transforms at.",
             ),
+        SettingSpec::number(
+            "port_mode_frequency",
+            "Mode frequency",
+            Quantity::Frequency,
+            0.0,
+        )
+        .min(0.0, true)
+        .grouped("Ports")
+        .described(
+            "Where ports solve the modes they launch, and number them by falling effective \
+             index; 0 takes the middle of the frequencies of interest. It must lie within them.",
+        ),
+        SettingSpec::integer("port_mode_samples", "Mode samples", 5)
+            .min(1.0, true)
+            .max(16.0, true)
+            .grouped("Ports")
+            .described(
+                "Frequencies across the band at which ports measure each mode with its profile \
+                 there; the waves between interpolate them. 1 measures with the profile at the \
+                 mode frequency alone.",
+            ),
         SettingSpec::integer("threads", "Threads", 0)
             .min(0.0, true)
             .max(1024.0, true)
@@ -435,10 +491,17 @@ struct Problem<'a> {
     frequencies: Vec<f64>,
     /// The total-field box of plane waves.
     frame: Box2,
+    ports: Ports,
+    /// Where ports solve the modes they launch, Hz.
+    mode_frequency: f64,
+    /// The frequencies of interest, Hz.
+    band: (f64, f64),
 }
 
 impl<'a> Problem<'a> {
-    fn new(input: &SolverInput<'a>) -> Result<Self, String> {
+    /// The problem of a run; with `solve_ports` false, its ports' listed
+    /// modes are left unsolved.
+    fn new(input: &SolverInput<'a>, solve_ports: bool) -> Result<Self, String> {
         let model = input.model;
         let settings = input.settings;
         let stop = StopCriterion::from_settings(settings);
@@ -576,23 +639,50 @@ impl<'a> Problem<'a> {
         space.open_faces_plain(&materials)?;
         let open = |end: End| end == End::Open;
         let frame = Box2::new(&space, [space.x.ends.map(open), space.z.ends.map(open)]);
+        let center_frequency = if end > start {
+            (start + end) / 2.0
+        } else {
+            max_frequency / 2.0
+        };
+        let frequencies =
+            spectral::linspace(start, end, settings.integer("frequency_points") as usize);
+        let mode_frequency = match settings.number("port_mode_frequency") {
+            0.0 => center_frequency,
+            chosen if chosen < start || chosen > end.max(start) => {
+                return Err(format!(
+                    "the port mode frequency, {} GHz, lies outside the frequencies of interest",
+                    chosen / 1e9
+                ));
+            }
+            chosen => chosen,
+        };
+        let band = (start, end.max(start));
+        let ports = if solve_ports {
+            Ports::new(
+                model,
+                &space,
+                &PortSettings {
+                    mode_frequency,
+                    samples: settings.integer("port_mode_samples") as usize,
+                    band,
+                    frequencies: &frequencies,
+                },
+            )?
+        } else {
+            Ports::default()
+        };
         Ok(Self {
             model,
             materials,
             stop,
             max_frequency,
-            center_frequency: if end > start {
-                (start + end) / 2.0
-            } else {
-                max_frequency / 2.0
-            },
-            frequencies: spectral::linspace(
-                start,
-                end,
-                settings.integer("frequency_points") as usize,
-            ),
+            center_frequency,
+            frequencies,
             frame,
             space,
+            ports,
+            mode_frequency,
+            band,
         })
     }
 
@@ -653,9 +743,34 @@ impl<'a> Problem<'a> {
         }))
     }
 
-    /// A drive's plane wave, checked against the faces it enters through.
+    /// A drive's plane wave, checked against the faces it enters through,
+    /// or its port mode.
     fn driver(&self, input: &SolverInput, drive: &DriveSpec) -> Result<Driver, String> {
         let excitation = self.excitation(drive.terminal.excitation)?;
+        if let ExcitationKind::WaveguidePort { .. } = &excitation.kind {
+            let index = self
+                .ports
+                .modes
+                .iter()
+                .position(|mode| mode.terminal == drive.terminal)
+                .ok_or_else(|| {
+                    format!(
+                        "port '{}' has no mode {}",
+                        excitation.name,
+                        drive.terminal.mode + 1
+                    )
+                })?;
+            return Ok(Driver {
+                terminal: drive.terminal,
+                name: excitation.name.clone(),
+                launch: Launch::Port(index),
+                amplitude: 1.0,
+                factor: drive.amplitude,
+                delay: drive.delay,
+                waveform: Waveform::of_model(input.project, self.model, excitation.signal)?,
+                lead: 0.0,
+            });
+        }
         let ExcitationKind::PlaneWave {
             direction,
             polarization,
@@ -665,7 +780,8 @@ impl<'a> Problem<'a> {
         } = &excitation.kind
         else {
             return Err(format!(
-                "excitation '{}' is not a plane wave, which the 2D FDTD does not support yet",
+                "excitation '{}' is neither a plane wave nor a waveguide port, which the 2D FDTD \
+                 does not support yet",
                 excitation.name
             ));
         };
@@ -716,7 +832,7 @@ impl<'a> Problem<'a> {
         Ok(Driver {
             terminal: drive.terminal,
             name: excitation.name.clone(),
-            wave: Wave::new(k, e),
+            launch: Launch::Plane(Wave::new(k, e)),
             amplitude: constant(amplitude, "the amplitude")?,
             factor: drive.amplitude,
             delay: drive.delay,
@@ -796,11 +912,30 @@ impl<'a> Problem<'a> {
             .map(|drive| self.driver(input, drive))
             .collect::<Result<Vec<_>, String>>()
             .map_err(failed)?;
-        let waves: Vec<Wave> = drivers.iter().map(|driver| driver.wave).collect();
-        let (te, tm) = source::systems(&waves);
+        let waves: Vec<Wave> = drivers
+            .iter()
+            .filter_map(|driver| match driver.launch {
+                Launch::Plane(wave) => Some(wave),
+                Launch::Port(_) => None,
+            })
+            .collect();
+        let (mut te, mut tm) = source::systems(&waves);
+        for driver in &drivers {
+            if let Launch::Port(index) = driver.launch {
+                match self.ports.modes[index].system {
+                    crate::data::excitation::System::TeY => te = true,
+                    crate::data::excitation::System::TmY => tm = true,
+                }
+            }
+        }
         let mut fields = Fields::new(space, te, tm);
-        let corrections = Corrections::new(space, &fields, &self.frame);
-        let (eps, mu) = self.edge_medium(&corrections).map_err(failed)?;
+        let (corrections, (eps, mu)) = if waves.is_empty() {
+            (Corrections::default(), (EPS_0, MU_0))
+        } else {
+            let corrections = Corrections::new(space, &fields, &self.frame);
+            let medium = self.edge_medium(&corrections).map_err(failed)?;
+            (corrections, medium)
+        };
         let mut general = General::new(input, space, &self.materials, &fields).map_err(failed)?;
         if te && tm && general.nonlinear() {
             return Err(failed(
@@ -828,8 +963,8 @@ impl<'a> Problem<'a> {
                 let (material, _) = point.sides[0];
                 return Err(failed(format!(
                     "material '{}' reaches the box two cells inside the open faces that plane \
-                     waves enter through; varying, dispersive and nonlinear materials must stay \
-                     inside it",
+                     waves and ports enter through; varying, dispersive and nonlinear materials \
+                     must stay inside it",
                     self.materials.material(material).name
                 )));
             }
@@ -838,10 +973,29 @@ impl<'a> Problem<'a> {
         let eta = (mu / eps).sqrt();
         let cells = self.typical_cells();
         let mut incident = Vec::with_capacity(drivers.len());
+        let mut launched = Vec::new();
+        let mut launches = Vec::new();
+        let mut slots = Vec::with_capacity(drivers.len());
         for driver in &mut drivers {
-            let distances = corrections
-                .taps()
-                .map(|tap| driver.wave.distance(tap.x, tap.z));
+            let wave = match driver.launch {
+                Launch::Plane(wave) => wave,
+                Launch::Port(index) => {
+                    let (port, corrections) = PortIncident::new(
+                        space,
+                        &fields,
+                        &self.ports,
+                        &self.ports.modes[index],
+                        driver.amplitude,
+                    );
+                    // The signal is the wave's value at the face.
+                    driver.lead = port.aux.lead(0.0, port.speed);
+                    slots.push(Slot::Port(launched.len()));
+                    launched.push(port);
+                    launches.push(corrections);
+                    continue;
+                }
+            };
+            let distances = corrections.taps().map(|tap| wave.distance(tap.x, tap.z));
             let (start, end) = distances.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), d| {
                 (a.min(d), b.max(d))
             });
@@ -849,23 +1003,17 @@ impl<'a> Problem<'a> {
             let (x, z) = (&space.x, &space.z);
             let reference = [x.first, x.last]
                 .into_iter()
-                .flat_map(|i| {
-                    [z.first, z.last].map(|k| driver.wave.distance(x.nodes[i], z.nodes[k]))
-                })
+                .flat_map(|i| [z.first, z.last].map(|k| wave.distance(x.nodes[i], z.nodes[k])))
                 .fold(f64::INFINITY, f64::min);
-            let delta = matched_spacing(
-                driver.wave.direction,
-                cells,
-                dt,
-                speed,
-                self.center_frequency,
-            );
+            let delta = matched_spacing(wave.direction, cells, dt, speed, self.center_frequency);
             let aux = Aux::new(start.min(reference), end, delta, (eps, mu), dt);
             driver.lead = aux.lead(reference, speed);
+            slots.push(Slot::Plane(incident.len()));
+            // The signal carries the drive's factor.
             incident.push(Incident {
-                wave: driver.wave,
+                wave,
                 aux,
-                scale: driver.amplitude * driver.factor,
+                scale: driver.amplitude,
             });
         }
 
@@ -877,12 +1025,31 @@ impl<'a> Problem<'a> {
             .iter()
             .map(|driver| recording::Drive {
                 terminal: driver.terminal,
-                incident: recording::Incident::Wave {
-                    amplitude: driver.amplitude,
-                    eta,
+                incident: match driver.launch {
+                    Launch::Plane(_) => recording::Incident::Wave {
+                        amplitude: driver.amplitude,
+                        eta,
+                    },
+                    // A unit power wave for a unit signal.
+                    Launch::Port(index) => {
+                        let eta = self.ports.modes[index].eta;
+                        recording::Incident::Wave {
+                            amplitude: eta.sqrt(),
+                            eta,
+                        }
+                    }
                 },
             })
             .collect();
+        let step_aux =
+            |incident: &mut [Incident], launched: &mut [PortIncident], values: &[f64]| {
+                for (slot, value) in slots.iter().zip(values) {
+                    match *slot {
+                        Slot::Plane(k) => incident[k].aux.step_e(*value),
+                        Slot::Port(k) => launched[k].aux.step_e(*value),
+                    }
+                }
+            };
         let terminal = run_plan.terminal;
         let mut run = plan.time_run(terminal, &drives, dt);
         let run_name = match terminal {
@@ -930,15 +1097,14 @@ impl<'a> Problem<'a> {
         };
         // The 1D grids start with their sources' first values.
         let first = values(&mut drivers, 0.0, true).map_err(failed)?;
-        for (wave, value) in incident.iter_mut().zip(&first) {
-            wave.aux.step_e(*value);
-        }
+        step_aux(&mut incident, &mut launched, &first);
         let mut now = values(&mut drivers, 0.0, false).map_err(failed)?;
         run.step(
             &View {
                 mesh,
                 fields: &fields,
                 incident: &incident,
+                launched: &launched,
                 general: &general,
             },
             Times {
@@ -966,18 +1132,25 @@ impl<'a> Problem<'a> {
                 .map_err(failed)?;
             fields.step_h(space, &mut general).map_err(failed)?;
             corrections.apply_h(&mut fields, &incident);
+            for (corrections, port) in launches.iter().zip(&launched) {
+                corrections.apply_h(&mut fields, std::slice::from_ref(port));
+            }
             for wave in &mut incident {
                 wave.aux.step_h();
+            }
+            for port in &mut launched {
+                port.aux.step_h();
             }
             general
                 .whole_step(space, &self.materials, time)
                 .map_err(failed)?;
             fields.step_e(space, &mut general).map_err(failed)?;
             corrections.apply_e(&mut fields, &incident);
-            let next = values(&mut drivers, time, true).map_err(failed)?;
-            for (wave, value) in incident.iter_mut().zip(&next) {
-                wave.aux.step_e(*value);
+            for (corrections, port) in launches.iter().zip(&launched) {
+                corrections.apply_e(&mut fields, std::slice::from_ref(port));
             }
+            let next = values(&mut drivers, time, true).map_err(failed)?;
+            step_aux(&mut incident, &mut launched, &next);
 
             now = values(&mut drivers, time, false).map_err(failed)?;
             run.step(
@@ -985,6 +1158,7 @@ impl<'a> Problem<'a> {
                     mesh,
                     fields: &fields,
                     incident: &incident,
+                    launched: &launched,
                     general: &general,
                 },
                 Times { e: time, h: half },
@@ -1075,12 +1249,29 @@ struct DriveSpec {
     delay: f64,
 }
 
-/// A plane wave during a run, with its own signal, scaled and delayed.
+/// What a drive launches: a plane wave, or the port mode of
+/// [`Ports::modes`] at an index.
+#[derive(Debug, Clone, Copy)]
+enum Launch {
+    Plane(Wave),
+    Port(usize),
+}
+
+/// Where a drive's 1D grid is: among the plane waves or the port modes.
+#[derive(Debug, Clone, Copy)]
+enum Slot {
+    Plane(usize),
+    Port(usize),
+}
+
+/// A plane wave or port mode during a run, with its own signal, scaled and
+/// delayed.
 struct Driver {
     terminal: Terminal,
     name: String,
-    wave: Wave,
-    /// Peak E, V/m.
+    launch: Launch,
+    /// Peak E, V/m, of a plane wave; 1 for a port mode, whose unit is
+    /// √W/m.
     amplitude: f64,
     factor: f64,
     /// s.

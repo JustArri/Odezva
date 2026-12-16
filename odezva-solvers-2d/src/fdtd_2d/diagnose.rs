@@ -40,6 +40,14 @@ pub(super) fn specs() -> Vec<DiagnosticSpec> {
              update of varying, dispersive or nonlinear materials.",
         ),
         DiagnosticSpec::new(
+            super::port::PORTS,
+            "Ports",
+            false,
+            "small",
+            "Per port mode: its line, its fields along it at the mode frequency, its cutoff, \
+             wave impedance, and β and effective index over the frequencies.",
+        ),
+        DiagnosticSpec::new(
             ENERGY,
             "Energy",
             true,

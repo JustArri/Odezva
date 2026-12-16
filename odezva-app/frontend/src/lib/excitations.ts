@@ -2,7 +2,9 @@ import type {
     ExcitationKindExprInfo,
     ExpressionValue,
     Face,
-    ProjectDetails
+    ModeExprInfo,
+    ProjectDetails,
+    System
 } from '$lib/generated/editor/models';
 import type { Terminal } from '$lib/generated/runtime/models';
 
@@ -12,6 +14,19 @@ export const faces: Record<Face, string> = {
     z_min: 'z min',
     z_max: 'z max'
 };
+
+/** The two systems of 2D fields, as the GUI names them. */
+export const systems: Record<System, string> = {
+    te_y: 'E along y',
+    tm_y: 'E in the plane'
+};
+
+/** A port mode for summaries: `90°` for TEM, `E along y 2` for an eigenmode. */
+export function modeText(mode: ModeExprInfo): string {
+    return mode.type === 'tem'
+        ? angleText(mode.polarization.angle)
+        : `${systems[mode.system]} ${mode.number}`;
+}
 
 /** An angle field's value: editor fields are in project units, degrees for angles. */
 const degrees = (value: ExpressionValue): number | null =>

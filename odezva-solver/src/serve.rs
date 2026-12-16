@@ -40,6 +40,9 @@ enum Commands {
     },
     /// Mesh the job spec on stdin's first line, without solving.
     Mesh,
+    /// Solve the port modes of the job spec on stdin's first line, without
+    /// running.
+    PortModes,
 }
 
 /// No options beyond the protocol's.
@@ -96,6 +99,9 @@ pub fn main_with<E: Args>(
             data.as_deref(),
         ),
         Commands::Mesh => worker::serve_mesh(&solvers, std::io::stdin().lock(), &mut stdout),
+        Commands::PortModes => {
+            worker::serve_port_modes(&solvers, std::io::stdin().lock(), &mut stdout)
+        }
     };
     match written {
         Ok(()) => ExitCode::SUCCESS,

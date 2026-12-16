@@ -14,7 +14,7 @@ use super::{
 use crate::{
     data::{domain::Face, material::MaterialId},
     jobs::results::{Array, Grid as ResultGrid},
-    recording::{Exit, ExitKind, Fields, Frame, Loss, Lossy, Mesh, Placement},
+    recording::{Exit, ExitKind, Fields, Frame, Loss, Lossy, Mesh, Placement, ReferencePlane},
 };
 use std::ops::{Add, Mul};
 
@@ -252,7 +252,7 @@ impl Mesh for FdtdMesh<'_> {
                     Some(port) => ExitKind::Port {
                         terminal: port.terminal,
                         reference_impedance: port.reference_impedance,
-                        reference_delay: port.reference_delay,
+                        reference: ReferencePlane::Delay(port.reference_delay),
                     },
                     None => ExitKind::Face(
                         faces
@@ -262,6 +262,9 @@ impl Mesh for FdtdMesh<'_> {
                     ),
                 },
                 eta: exit.eta,
+                basis: Vec::new(),
+                scales: Vec::new(),
+                cutoff: 0.0,
             })
             .collect()
     }

@@ -194,6 +194,15 @@ export async function meshSetup(
     return ok(await api.meshJob(spec, on(target(spec)))).data;
 }
 
+/** The modes of the setup's waveguide ports, as its solver would solve them, without running. */
+export async function portModesSetup(
+    project: ProjectId,
+    setup: SetupId
+): Promise<DiagnosticResultArray> {
+    const spec = ok(await editorApi.jobSpec(project, setup)).data as JobSpec;
+    return ok(await api.portModes(spec, on(target(spec)))).data;
+}
+
 export async function cancelJob(id: JobId) {
     await api.cancelJob(id);
 }

@@ -3,8 +3,10 @@
 use super::Fdtd2d;
 use crate::{
     data::{
-        domain::{Boundary, Dimension, DomainPatch, Faces},
-        excitation::{Direction, ExcitationInput, ExcitationKind, Polarization},
+        domain::{Boundary, Dimension, DomainPatch, Face, Faces},
+        excitation::{
+            Direction, ExcitationInput, ExcitationKind, Mode, Polarization, Span, System,
+        },
         geometry::{Point, Region},
         material::{MaterialId, MaterialInput, MaterialKind, NormalMaterial},
         object::{ObjectInput, Shape},
@@ -28,11 +30,22 @@ const VACUUM: MaterialId = MaterialId(0);
 /// A project of vacuum from (0, 0) to (`width`, `length`) mm, 1–10 GHz,
 /// with no padding and the faces given.
 fn project(width: &str, length: &str, x: Boundary, z: Boundary) -> Project {
+    project_in(width, length, x, z, ("1", "10"))
+}
+
+/// As [`project`], over the band `(start, end)`, GHz.
+fn project_in(
+    width: &str,
+    length: &str,
+    x: Boundary,
+    z: Boundary,
+    (start, end): (&str, &str),
+) -> Project {
     let mut project = Project::new(
         "fdtd 2d".into(),
         Dimension::Two,
         Units::default(),
-        Interval::new("1".into(), "10".into()),
+        Interval::new(start.into(), end.into()),
     )
     .unwrap();
     project
@@ -1117,4 +1130,265 @@ fn the_materials_diagnostic_marks_general_points() {
     }
     // H sees no dispersion.
     assert!(array("general_hx").iter().all(|&general| general == 0.0));
+}
+
+/// A waveguide port on `face` with eigenmodes `modes`, over `region` if
+/// given.
+fn eigen_port(
+    project: &mut Project,
+    name: &str,
+    face: Face,
+    modes: &[(System, u32)],
+    region: Option<(&str, &str)>,
+) {
+    project
+        .create_excitation(ExcitationInput {
+            name: name.into(),
+            signal: None,
+            kind: ExcitationKind::WaveguidePort {
+                face,
+                region: region.map(|(start, end)| Span {
+                    start: start.into(),
+                    end: end.into(),
+                }),
+                modes: modes
+                    .iter()
+                    .map(|&(system, number)| Mode::Eigenmode { system, number })
+                    .collect(),
+                reference_impedance: None,
+                reference_plane: None,
+            },
+        })
+        .unwrap();
+}
+
+fn s_parameters(project: &mut Project) {
+    project
+        .create_output(OutputInput {
+            name: "S".into(),
+            kind: OutputKind::SParameters {
+                ports: None,
+                conversion: None,
+            },
+        })
+        .unwrap();
+}
+
+/// The run's S-matrix: (frequencies, terminals, S[f][i][j] flattened).
+fn s_matrix(results: &Results<Array>) -> (Vec<f64>, usize, Vec<Complex>) {
+    let OutputData::SMatrix(matrix) = &results
+        .outputs
+        .iter()
+        .find(|output| matches!(output.data, OutputData::SMatrix(_)))
+        .expect("an S-matrix")
+        .data
+    else {
+        unreachable!()
+    };
+    (
+        real(&matrix.frequencies.data).to_vec(),
+        matrix.terminals.len(),
+        complex(&matrix.values.data).to_vec(),
+    )
+}
+
+#[test]
+fn a_periodic_cell_of_vacuum_passes_its_floquet_order_unchanged() {
+    for system in [System::TeY, System::TmY] {
+        let mut project = project("10", "60", Boundary::Periodic, Boundary::Open);
+        eigen_port(&mut project, "in", Face::ZMin, &[(system, 1)], None);
+        eigen_port(&mut project, "out", Face::ZMax, &[(system, 1)], None);
+        s_parameters(&mut project);
+        let results = run(&mut project, "20");
+        let (frequencies, n, s) = s_matrix(&results);
+        assert_eq!(n, 2);
+        let mut worst: (f64, f64, f64) = (0.0, 0.0, 0.0);
+        for (k, &f) in frequencies.iter().enumerate() {
+            let at = |i: usize, j: usize| s[(k * n + i) * n + j];
+            let phase = (at(1, 0) * Complex::cis(2.0 * PI * f * 0.06 / C_0)).arg();
+            worst.0 = worst.0.max(at(0, 0).abs());
+            worst.1 = worst.1.max((at(1, 0).abs() - 1.0).abs());
+            worst.2 = worst.2.max(phase.abs());
+        }
+        assert!(worst.0 < 1e-3, "{system:?}: |S11| up to {}", worst.0);
+        assert!(worst.1 < 1e-3, "{system:?}: |S21| off by up to {}", worst.1);
+        // The grid's own dispersion at 20 cells per wavelength.
+        assert!(
+            worst.2 < 0.05,
+            "{system:?}: S21's phase off by up to {}",
+            worst.2
+        );
+    }
+}
+
+/// The ports diagnostic's β of terminal (excitation, mode), rad/m.
+fn port_beta(results: &Results<Array>, excitation: usize, mode: usize) -> Vec<f64> {
+    let diagnostic = results
+        .diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.id == "ports")
+        .expect("a ports diagnostic");
+    let array = &diagnostic.arrays[&format!("{excitation}.{mode}.beta")];
+    real(&array.array.data).to_vec()
+}
+
+#[test]
+fn a_straight_slab_guide_transmits_its_mode_with_the_solved_phase() {
+    // An 8 mm core of εr 10 across 40 mm of vacuum, 60 mm long, 7–10 GHz.
+    // One profile, the mode frequency's, measures well only near it.
+    for (system, samples) in [(System::TmY, "5"), (System::TeY, "5"), (System::TeY, "1")] {
+        let mut project = project_in("40", "60", Boundary::Open, Boundary::Open, ("7", "10"));
+        let core = material(&mut project, "10", "0");
+        project
+            .create_object(ObjectInput::new(
+                "core",
+                core,
+                Shape::rectangle(("16", "0"), ("24", "60")),
+            ))
+            .unwrap();
+        eigen_port(&mut project, "in", Face::ZMin, &[(system, 1)], None);
+        eigen_port(&mut project, "out", Face::ZMax, &[(system, 1)], None);
+        s_parameters(&mut project);
+        let results = run_setup(
+            &mut project,
+            SolverSetup::new("fdtd_2d")
+                .with("cells_per_wavelength", "20")
+                .with("min_cell_size", "0.01")
+                .with("port_mode_samples", samples)
+                .with_choice("stop", "energy_decay")
+                .with("level_db", "-60")
+                .with_diagnostic("ports"),
+        )
+        .unwrap();
+        let (frequencies, n, s) = s_matrix(&results);
+        let beta = port_beta(&results, 0, 0);
+        let (mut reflected, mut magnitude, mut phase): (f64, f64, f64) = (0.0, 0.0, 0.0);
+        for k in 0..frequencies.len() {
+            let at = |i: usize, j: usize| s[(k * n + i) * n + j];
+            reflected = reflected.max(at(0, 0).abs());
+            magnitude = magnitude.max((at(1, 0).abs() - 1.0).abs());
+            phase = phase.max((at(1, 0) * Complex::cis(beta[k] * 0.06)).arg().abs());
+        }
+        // Profiles across the band measure what one profile cannot.
+        let (limit, phase_limit) = if samples == "5" {
+            (2e-3, 3e-3)
+        } else {
+            (1e-2, 1e-2)
+        };
+        assert!(
+            reflected < limit,
+            "{system:?} {samples}: |S11| up to {reflected}"
+        );
+        assert!(
+            magnitude < limit,
+            "{system:?} {samples}: |S21| off by up to {magnitude}"
+        );
+        assert!(
+            phase < phase_limit,
+            "{system:?} {samples}: S21's phase off by {phase}"
+        );
+    }
+}
+
+#[test]
+fn a_parallel_plate_line_cuts_its_te_mode_off() {
+    // Electric walls 20 mm apart: TE_y 1 cuts off at c / 40 mm = 7.49 GHz,
+    // TM_y 1 is the TEM line. Across the cutoff the line rings there, which
+    // never decays: the run warns, and S is checked apart, above it.
+    let cutoff = C_0 / 0.04;
+    let both = [(System::TmY, 1), (System::TeY, 1)];
+    let line = |band: (&str, &str), mode_frequency: &str| {
+        let mut project = project_in("20", "60", Boundary::Electric, Boundary::Open, band);
+        eigen_port(&mut project, "in", Face::ZMin, &both, None);
+        eigen_port(&mut project, "out", Face::ZMax, &both, None);
+        s_parameters(&mut project);
+        let results = run_setup(
+            &mut project,
+            SolverSetup::new("fdtd_2d")
+                .with("cells_per_wavelength", "20")
+                .with("min_cell_size", "0.01")
+                .with("port_mode_frequency", mode_frequency)
+                .with_choice("stop", "energy_decay")
+                .with("level_db", "-60"),
+        )
+        .unwrap();
+        let OutputData::SMatrix(matrix) = &results.outputs[0].data else {
+            panic!("an S-matrix expected");
+        };
+        let cutoffs = matrix.cutoff_frequencies.clone();
+        let (frequencies, n, s) = s_matrix(&results);
+        (results.warnings, cutoffs, frequencies, n, s)
+    };
+
+    let (warnings, cutoffs, frequencies, n, s) = line(("1", "10"), "9");
+    // Terminals in model order: in TM, in TE, out TM, out TE.
+    assert_eq!(cutoffs.len(), 4);
+    assert_eq!(cutoffs[0], 0.0);
+    assert!((cutoffs[1] - cutoff).abs() < 5e-3 * cutoff, "{cutoffs:?}");
+    assert!(
+        warnings.iter().any(|warning| warning.contains("cuts off")),
+        "{warnings:?}"
+    );
+    for (k, &f) in frequencies.iter().enumerate() {
+        let at = |i: usize, j: usize| s[(k * n + i) * n + j];
+        assert!(
+            (at(2, 0).abs() - 1.0).abs() < 1e-3,
+            "TEM at {f}: {}",
+            at(2, 0).abs()
+        );
+        if f < cutoffs[1] {
+            assert_eq!(at(3, 1).abs(), 0.0);
+            assert_eq!(at(1, 1).abs(), 0.0);
+        }
+        // The systems do not couple.
+        assert!(at(3, 0).abs() < 1e-6 && at(2, 1).abs() < 1e-6);
+    }
+
+    let (_, _, frequencies, n, s) = line(("9", "11"), "0");
+    for (k, &f) in frequencies.iter().enumerate() {
+        let at = |i: usize, j: usize| s[(k * n + i) * n + j];
+        assert!(at(1, 1).abs() < 1e-3, "TE |S11| at {f}: {}", at(1, 1).abs());
+        assert!(
+            (at(3, 1).abs() - 1.0).abs() < 1e-3,
+            "TE |S21| at {f}: {}",
+            at(3, 1).abs()
+        );
+    }
+}
+
+#[test]
+fn port_modes_are_surveyed_without_running_whatever_the_port_lists() {
+    // An 8 mm core of εr 10 guides two TE modes at 8.5 GHz; the port lists
+    // a seventh, which does not exist.
+    let mut project = project_in("40", "60", Boundary::Open, Boundary::Open, ("7", "10"));
+    let core = material(&mut project, "10", "0");
+    project
+        .create_object(ObjectInput::new(
+            "core",
+            core,
+            Shape::rectangle(("16", "0"), ("24", "60")),
+        ))
+        .unwrap();
+    eigen_port(&mut project, "in", Face::ZMin, &[(System::TeY, 7)], None);
+    let setup = project
+        .create_setup(SetupInput {
+            name: "td".into(),
+            setup: SolverSetup::new("fdtd_2d").with("cells_per_wavelength", "20"),
+        })
+        .unwrap();
+    let spec = JobSpec::new(&project, setup, None).unwrap();
+    let survey = crate::jobs::solver::port_modes_job(&spec, &Fdtd2d)
+        .unwrap()
+        .expect("the 2D FDTD solves port modes");
+    let n_eff = real(&survey.arrays["0.te_y.n_eff"].array.data).to_vec();
+    assert_eq!(n_eff.len(), 7 + 4);
+    assert!(n_eff[0] > n_eff[1] && n_eff[1] > 1.0, "{n_eff:?}");
+    // Below the cladding's index the rest are the walls' own modes.
+    assert!(n_eff[2] < 1.0, "{n_eff:?}");
+    let e = &survey.arrays["0.te_y.e"].array;
+    let points = survey.arrays["0.te_y.position"].array.data.len();
+    assert_eq!(e.shape, vec![11, points]);
+
+    let error = run_job(&spec, &Fdtd2d, &mut RunContext::detached()).unwrap_err();
+    assert!(error.to_string().contains("has no TE_y mode 7"), "{error}");
 }
