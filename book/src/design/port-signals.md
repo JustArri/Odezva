@@ -62,6 +62,16 @@ the run, as a probe band's are. A tone of amplitude A lasting T gives
 its mean power density. A wave that dies out within the run gives its
 energy spectrum: ∫|b(t)|² dt = 2∫₀^∞ |B(f)|² df.
 
+The result carries that density too, as `incident_energy` and
+`outgoing_energy`, 2|A(f)|² and 2|B(f)|² in J/(m²·Hz) in 1D. They are the
+**energy spectra per frequency** of a time-varying or nonlinear run, whose
+power balance does not hold frequency by frequency: they say how much
+energy each port took away near each frequency, sidebands and harmonics
+included, and integrated over a band that covers the signal they give each
+wave's energy (Parseval). The GUI plots them under the absolute spectra, in dB under the largest by default so sidebands stand out,
+with each wave's energy within the band. A combination recomputes them from
+its combined spectra.
+
 ## Where we differ
 
 - One output holds every listed port, incident and outgoing, over time and

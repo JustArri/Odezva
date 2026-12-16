@@ -146,6 +146,12 @@
                     { name: 'frequencies', ref: data.frequencies },
                     { name: 'incident_spectrum', ref: data.incident_spectrum },
                     { name: 'outgoing_spectrum', ref: data.outgoing_spectrum },
+                    ...(data.incident_energy
+                        ? [{ name: 'incident_energy', ref: data.incident_energy }]
+                        : []),
+                    ...(data.outgoing_energy
+                        ? [{ name: 'outgoing_energy', ref: data.outgoing_energy }]
+                        : []),
                     ...(data.tdr_impedance
                         ? [{ name: 'tdr_impedance', ref: data.tdr_impedance }]
                         : [])
@@ -292,6 +298,8 @@
     // F-parameter waves shown, as `a` or `b` and the port; by default every
     // outgoing one.
     let fEntries = $state<string[] | null>(null);
+    /** Energy spectra in dB under the largest shown, where sidebands stand out. */
+    let energyDb = $state(true);
 
     // For S-parameters, the conversion's entry as "i,j".
     let conversionEntry = $state<string | null>(null);
@@ -793,6 +801,65 @@
                 timeScale={units.time.scale}
                 timeUnit={units.time.name}
                 band={frequencyBand} />
+            {#if arrays.incident_energy && arrays.outgoing_energy && data.outgoing_energy}
+                {@const frequencies = arrays.frequencies.data}
+                {@const densities = { a: arrays.incident_energy, b: arrays.outgoing_energy }}
+                {@const bins = frequencies.length}
+                {@const energyUnit =
+                    data.outgoing_energy.unit === 'J/(m²·Hz)'
+                        ? 'J/m²'
+                        : data.outgoing_energy.unit.replace('/Hz', '')}
+                {@const total = (values: Float64Array) => {
+                    let sum = 0;
+                    for (let k = 1; k < values.length; k++) {
+                        sum +=
+                            ((values[k] + values[k - 1]) / 2) *
+                            (frequencies[k] - frequencies[k - 1]);
+                    }
+                    return sum;
+                }}
+                {@const shown = shownWaves.map(({ wave, i }) => ({
+                    label: `${wave}${i + 1}`,
+                    values: column(densities[wave as 'a' | 'b'], i, count)
+                }))}
+                {@const peak = Math.max(
+                    0,
+                    ...shown.map(({ values }) => values.reduce((m, v) => Math.max(m, v), 0))
+                )}
+                <div class="grid gap-1">
+                    <div class="flex flex-wrap items-center gap-3">
+                        <h4 class="eyebrow">Energy spectra</h4>
+                        <label class="inline-flex items-center gap-1 text-xs">
+                            <input type="checkbox" bind:checked={energyDb} />
+                            dB under the largest
+                        </label>
+                    </div>
+                    <Plot
+                        x={Float64Array.from(frequencies, (f) => f / units.frequency.scale)}
+                        series={shown.map(({ label, values }) => ({
+                            label: energyDb
+                                ? `${label} (dB)`
+                                : `${label} (${data.outgoing_energy!.unit})`,
+                            values:
+                                energyDb && peak > 0
+                                    ? values.map((v) => Math.max(10 * Math.log10(v / peak), -150))
+                                    : values
+                        }))}
+                        xLabel="f ({units.frequency.name})"
+                        yLabel={energyDb ? 'dB' : data.outgoing_energy.unit} />
+                    <p class="text-muted text-xs">
+                        The energy each wave carries per hertz, 2|X(f)|²: where a time-varying or
+                        nonlinear structure put the energy, which the balance per frequency cannot
+                        say. Within the band:
+                        {#each shownWaves as { wave, i } (`${wave}${i}`)}
+                            {wave}{i + 1}
+                            {formatNumber(total(column(densities[wave as 'a' | 'b'], i, count)))}
+                            {energyUnit}{' '}
+                        {/each}
+                        ({bins} frequencies).
+                    </p>
+                </div>
+            {/if}
             <p class="text-muted text-xs">
                 Each port’s incident (a) and outgoing (b) power wave as it is, referred to its
                 reference impedance, and its Fourier transform, not divided by the excitation’s
