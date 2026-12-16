@@ -110,6 +110,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
  - Project model
 
 ### Changed
+ - 2D field views fit the results pane: the heading and controls share one row and the map sizes to the space left, player included
  - Where objects overlap, the later entry of the geometry list wins and is drawn in front, replacing the per-object priority; drag rows, Alt+Up/Down or the order buttons reorder the list.
  - solver and mesher cards on the Solvers page start collapsed
  - every solver is a program of its own, run per job over stdio, writing its arrays into the job directory

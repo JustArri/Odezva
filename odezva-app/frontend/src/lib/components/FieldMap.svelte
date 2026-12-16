@@ -15,7 +15,7 @@
         structure = [],
         structureOpacity = 0.25,
         range: fixed = null,
-        maxHeight = 480
+        maxHeight = 720
     }: {
         /** Ascending node coordinates, in display units. */
         x: ArrayLike<number>;
@@ -34,6 +34,7 @@
         structureOpacity?: number;
         /** The color scale's range; from the values when absent, so frames of a series can share one. */
         range?: [number, number] | null;
+        /** The tallest the map gets; it also shrinks to fit the pane with what follows it. */
         maxHeight?: number;
     } = $props();
 
@@ -41,8 +42,43 @@
     const zLabel = $derived(`z (${lengthUnit})`);
     const margin = { left: 56, right: 12, top: 8, bottom: 40 };
     const barWidth = 64;
+    const minHeight = 160;
 
     let containerWidth = $state(0);
+    let root = $state<HTMLDivElement>();
+    let fitHeight = $state(Infinity);
+
+    // The map's height that keeps it, its readout and the elements after it,
+    // such as a player, within the pane that scrolls it.
+    $effect(() => {
+        const element = root;
+        if (!element) return;
+        let pane = element.parentElement;
+        while (pane && !/(auto|scroll)/.test(getComputedStyle(pane).overflowY)) {
+            pane = pane.parentElement;
+        }
+        if (!pane) return;
+        const scroller = pane;
+        const measure = () => {
+            const box = scroller.getBoundingClientRect();
+            const own = element.getBoundingClientRect();
+            let last: Element = element;
+            while (last.nextElementSibling instanceof HTMLElement) last = last.nextElementSibling;
+            const below = last.getBoundingClientRect().bottom - own.bottom;
+            const top = own.top - box.top + scroller.scrollTop;
+            const bottom = parseFloat(getComputedStyle(scroller).paddingBottom) || 0;
+            const chrome = own.height - canvasHeight();
+            fitHeight = scroller.clientHeight - top - bottom - below - chrome;
+        };
+        const observer = new ResizeObserver(measure);
+        observer.observe(scroller);
+        if (element.parentElement) observer.observe(element.parentElement);
+        measure();
+        return () => observer.disconnect();
+    });
+
+    // The canvas's laid-out height, so the rest of the map's own height is known.
+    const canvasHeight = () => canvas?.getBoundingClientRect().height ?? 0;
     let canvas = $state<HTMLCanvasElement>();
 
     let dark = $state(false);
@@ -63,7 +99,7 @@
             xMax - xMin,
             zMax - zMin,
             Math.max(120, containerWidth - margin.left - margin.right - barWidth),
-            maxHeight
+            Math.max(minHeight, Math.min(maxHeight, fitHeight))
         )
     );
     const colormap = $derived(ui.fieldColormap(diverging ? 'diverging' : 'sequential'));
@@ -110,7 +146,7 @@
     }
 </script>
 
-<div class="grid gap-1 [contain:inline-size]" bind:clientWidth={containerWidth}>
+<div class="grid gap-1 [contain:inline-size]" bind:this={root} bind:clientWidth={containerWidth}>
     <div
         class="relative"
         style:height="{box.height + margin.top + margin.bottom}px"
