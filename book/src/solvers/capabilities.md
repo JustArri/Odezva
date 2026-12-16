@@ -34,6 +34,7 @@ comes per run or one per job, `cost` how large it is.
 | `lumped_elements` | [Lumped elements](../project/elements.md) |
 | `diodes` | [Diode elements](../project/elements.md#diodes), with `lumped_elements` |
 | `touchstone_blocks` | [Touchstone blocks](../project/elements.md#touchstone-blocks), one-port, with `lumped_elements`, by their fitted admittance |
+| `circuits` | [Circuits](../project/elements.md#circuits), netlists with one pin, with `lumped_elements` |
 | `simultaneous` | [Excitations solved together](../project/setups.md#solving-excitations-together) in one run |
 | `loss_tangent` | [Loss tangents](../project/materials.md#loss-tangent), electric and magnetic |
 | `anisotropic_materials` | [Per-axis properties](../project/materials.md#anisotropy) |

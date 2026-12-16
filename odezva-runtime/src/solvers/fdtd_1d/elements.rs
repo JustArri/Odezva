@@ -30,6 +30,13 @@
 //! circuit to split delivered energy into heat and storage, so they count
 //! what C does not hold as dissipated: exact once the block has let go.
 //!
+//! A circuit is a square array of a netlist of period p along a direction,
+//! as a diode sheet is: each copy sees V₁ − V₀ = ±E·p and carries ±J·p. Its
+//! modified nodal analysis ([`circuit`]) takes the node as a Thévenin
+//! source and solves for the pin's mean current, so the node's E⁺ follows.
+//! Its books count the deviation from its DC operating point, so a bias
+//! network's own steady heat is left out.
+//!
 //! A diode sheet is a square array of diodes of period p along a direction
 //! in the plane: each sees V = ±E·p and carries ±J·p, the sign by its
 //! direction against the run's polarization. Its junction voltage solves
@@ -38,6 +45,7 @@
 //! trapezoidal rule.
 
 use super::{
+    circuit::{self, Device, Entry},
     diode::{Biased, Diode},
     grid::Grid,
     medium::Property,
@@ -52,6 +60,7 @@ use crate::{
             lossy_metal::{self, Branch},
         },
         model::Model,
+        netlist::Component,
     },
     expressions::{
         ExpressionId,
@@ -94,6 +103,7 @@ enum Kind {
     Source(SourceSheet),
     Surface(Vec<Branch>),
     Block(Box<BlockSheet>),
+    Circuit(Box<circuit::Netlist>),
 }
 
 /// A Touchstone block's fitted admittance per square.
@@ -146,6 +156,7 @@ impl Lumped {
     fn what(&self) -> String {
         let noun = match (&self.owner, &self.kind) {
             (Owner::Element(_), Kind::Block(_)) => "Touchstone block",
+            (Owner::Element(_), Kind::Circuit(_)) => "circuit",
             (Owner::Element(_), _) => "element",
             (Owner::Surface(_), _) => "lossy metal",
             (Owner::Port(_), _) => "discrete port",
@@ -328,6 +339,83 @@ impl Elements {
                         parameters,
                         bias,
                     }))
+                }
+                (Circuit::Netlist(defined), Circuit::Netlist(netlist)) => {
+                    let constant = |value: &ExpressionValue, what: &str| {
+                        value.constant().ok_or_else(|| {
+                            format!("circuit '{}' has no constant {what}", element.name)
+                        })
+                    };
+                    let mut entries = Vec::new();
+                    let mut couplings = Vec::new();
+                    for (defined, component) in defined.components.iter().zip(&netlist.components) {
+                        let value = match (defined.value(), component.value()) {
+                            (Some((spec, field)), Some((_, value))) => {
+                                property(Some(value), Some(field), spec.quantity)?
+                            }
+                            _ => None,
+                        };
+                        let device = match component {
+                            Component::Resistor { .. } => Device::Resistor,
+                            Component::Inductor { .. } => Device::Inductor,
+                            Component::Capacitor { .. } => Device::Capacitor,
+                            Component::VoltageSource { .. } => Device::VoltageSource,
+                            Component::CurrentSource { .. } => Device::CurrentSource,
+                            Component::Vcvs { controls, .. } => Device::Vcvs(controls.clone()),
+                            Component::Vccs { controls, .. } => Device::Vccs(controls.clone()),
+                            Component::Cccs { control, .. } => Device::Cccs(control.clone()),
+                            Component::Ccvs { control, .. } => Device::Ccvs(control.clone()),
+                            Component::Coupling { inductors, .. } => {
+                                let k = value.ok_or_else(|| {
+                                    format!(
+                                        "circuit '{}' has a coupling without a value",
+                                        element.name
+                                    )
+                                })?;
+                                couplings.push((inductors.clone(), k));
+                                continue;
+                            }
+                            Component::Diode { parameters, .. } => {
+                                let Component::Diode {
+                                    parameters: fields, ..
+                                } = defined
+                                else {
+                                    return Err(format!(
+                                        "circuit '{}' changed since the model was built",
+                                        element.name
+                                    ));
+                                };
+                                Device::Diode(
+                                    DIODE_PARAMETERS
+                                        .iter()
+                                        .map(|spec| {
+                                            property(
+                                                parameters.get(spec.name),
+                                                fields.get(spec.name),
+                                                spec.quantity,
+                                            )
+                                        })
+                                        .collect::<Result<_, _>>()?,
+                                )
+                            }
+                        };
+                        let nodes = component.nodes().cloned().unwrap_or_default();
+                        entries.push(Entry {
+                            name: component.name().to_owned(),
+                            nodes,
+                            device,
+                            value,
+                        });
+                    }
+                    Kind::Circuit(Box::new(
+                        circuit::Netlist::new(
+                            constant(&netlist.angle, "angle")?,
+                            constant(&netlist.pitch, "pitch")?,
+                            entries,
+                            couplings,
+                        )
+                        .map_err(|error| format!("circuit '{}': {error}", element.name))?,
+                    ))
                 }
                 (Circuit::Touchstone(_), Circuit::Touchstone(_)) => {
                     let fit = element
@@ -607,6 +695,7 @@ impl Elements {
                     Kind::Rlc { .. } | Kind::Surface(_) | Kind::Block(_) => return Ok(1.0),
                     Kind::Diode(sheet) => (sheet.angle, "diode"),
                     Kind::Source(sheet) => (sheet.angle, "source"),
+                    Kind::Circuit(netlist) => (netlist.angle, "circuit"),
                 };
                 let (sin, cos) = angle.sin_cos();
                 let along = cos * polarization.0 + sin * polarization.1;
@@ -643,12 +732,23 @@ impl Elements {
                     _ => Vec::new(),
                 })
                 .collect(),
+            circuits: self.list.iter().map(|_| None).collect(),
             signs,
             operating: vec![0.0; self.list.len()],
             values: Vec::new(),
             states: vec![State::default(); self.list.len()],
         };
         run.values = run.evaluate(0.0)?;
+        for (index, element) in self.list.iter().enumerate() {
+            let Kind::Circuit(netlist) = &element.kind else {
+                continue;
+            };
+            let values = circuit_values(run.runtime.as_ref(), netlist, &element.what(), 0.0)?;
+            let state = netlist
+                .rest(&values)
+                .map_err(|error| format!("{} at rest: {error}", element.what()))?;
+            run.circuits[index] = Some(CircuitRun { state, values });
+        }
         for (index, element) in self.list.iter().enumerate() {
             let (Kind::Diode(sheet), Values::Diode(diode)) = (&element.kind, &run.values[index])
             else {
@@ -697,6 +797,13 @@ struct State {
     dissipated: f64,
 }
 
+/// A circuit during one run: its state and its values at the last whole
+/// step.
+struct CircuitRun {
+    state: circuit::State,
+    values: circuit::Values,
+}
+
 /// The elements during one run.
 pub(super) struct Run<'a> {
     elements: &'a Elements,
@@ -705,6 +812,8 @@ pub(super) struct Run<'a> {
     branches: Vec<Vec<f64>>,
     /// Per sheet: a block's pole currents, A/m.
     poles: Vec<Vec<Complex>>,
+    /// Per sheet: a circuit's state and values.
+    circuits: Vec<Option<CircuitRun>>,
     /// Per sheet: a diode's V over E·p, ±1 along the run's polarization, 0
     /// across it; 1 for the rest.
     signs: Vec<f64>,
@@ -747,7 +856,7 @@ impl Run<'_> {
                 };
                 let positive = |value: f64| value > 0.0;
                 match &element.kind {
-                    Kind::Source(_) | Kind::Surface(_) | Kind::Block(_) => {
+                    Kind::Source(_) | Kind::Surface(_) | Kind::Block(_) | Kind::Circuit(_) => {
                         Ok(Values::Rlc(RlcValues::default()))
                     }
                     Kind::Rlc {
@@ -765,48 +874,12 @@ impl Run<'_> {
                             "stay positive",
                         )?,
                     })),
-                    Kind::Diode(sheet) => {
-                        let mut values = [None; 13];
-                        for ((value, property), spec) in values
-                            .iter_mut()
-                            .zip(&sheet.parameters)
-                            .zip(DIODE_PARAMETERS)
-                        {
-                            let range = spec.range;
-                            *value = match property {
-                                None => None,
-                                Some(property) => {
-                                    let value = property.value(runtime, 0);
-                                    if !range.contains(value) {
-                                        return Err(format!(
-                                            "{} has {} {value} at t = {time} s; it {}",
-                                            element.what(),
-                                            spec.name,
-                                            range.requirement()
-                                        ));
-                                    }
-                                    Some(value)
-                                }
-                            };
-                        }
-                        let defaults = Diode::default();
-                        let [is, n, rs, cjo, vj, m, fc, tt, bv, ibv, t, gs, cp] = values;
-                        Ok(Values::Diode(Diode {
-                            saturation_current: is.unwrap_or(defaults.saturation_current),
-                            emission_coefficient: n.unwrap_or(defaults.emission_coefficient),
-                            series_resistance: rs.unwrap_or(defaults.series_resistance),
-                            junction_capacitance: cjo.unwrap_or(defaults.junction_capacitance),
-                            junction_potential: vj.unwrap_or(defaults.junction_potential),
-                            grading_coefficient: m.unwrap_or(defaults.grading_coefficient),
-                            depletion_coefficient: fc.unwrap_or(defaults.depletion_coefficient),
-                            transit_time: tt.unwrap_or(defaults.transit_time),
-                            breakdown_voltage: bv,
-                            breakdown_current: ibv.unwrap_or(defaults.breakdown_current),
-                            temperature: t.unwrap_or(defaults.temperature),
-                            shunt_conductance: gs.unwrap_or(defaults.shunt_conductance),
-                            parallel_capacitance: cp.unwrap_or(defaults.parallel_capacitance),
-                        }))
-                    }
+                    Kind::Diode(sheet) => Ok(Values::Diode(diode_at(
+                        &sheet.parameters,
+                        runtime,
+                        &element.what(),
+                        time,
+                    )?)),
                 }
             })
             .collect()
@@ -980,6 +1053,29 @@ impl Run<'_> {
                     }
                     (e1, alpha * e1 + beta)
                 }
+                (Kind::Circuit(netlist), _, _) => {
+                    let sign = self.signs[index];
+                    if sign == 0.0 {
+                        (free, 0.0)
+                    } else {
+                        let values =
+                            circuit_values(self.runtime.as_ref(), netlist, &element.what(), time)?;
+                        let run = self.circuits[index]
+                            .as_mut()
+                            .expect("a circuit has its state from the start");
+                        let mean = netlist
+                            .step(&mut run.state, &values, free, cb, sign, dt)
+                            .map_err(|error| {
+                                format!("{} at t = {time} s: {error}", element.what())
+                            })?;
+                        run.values = values;
+                        let area = netlist.pitch * netlist.pitch;
+                        let (dissipated, _) = netlist.books(&run.state, &run.values);
+                        state.dissipated = dissipated / area;
+                        let current = sign * mean / netlist.pitch;
+                        (free - cb * current, current)
+                    }
+                }
                 (Kind::Source(sheet), _, _) => {
                     let sign = self.signs[index];
                     let driven = drive
@@ -1050,6 +1146,9 @@ impl Run<'_> {
                     + diode.parallel_capacitance * v * v / 2.0
             }
             (Kind::Source(_), _) => 0.0,
+            (Kind::Circuit(netlist), _) => self.circuits[index].as_ref().map_or(0.0, |run| {
+                netlist.books(&run.state, &run.values).1 / (netlist.pitch * netlist.pitch)
+            }),
             (Kind::Block(sheet), _) => {
                 let v = e[element.node];
                 sheet.capacitance * v * v / 2.0
@@ -1120,6 +1219,70 @@ impl Run<'_> {
         }
         totals
     }
+}
+
+/// A circuit's values at `time`, the runtime already there.
+fn circuit_values(
+    runtime: Option<&ExpressionRuntime>,
+    netlist: &circuit::Netlist,
+    what: &str,
+    time: f64,
+) -> Result<circuit::Values, String> {
+    netlist
+        .values(runtime, &mut |parameters, name| {
+            diode_at(
+                parameters,
+                runtime,
+                &format!("{what}'s diode '{name}'"),
+                time,
+            )
+        })
+        .map_err(|error| format!("{what} at t = {time} s: {error}"))
+}
+
+/// A diode's model at `time` from its parameters in [`DIODE_PARAMETERS`]'
+/// order, absent ones SPICE's defaults; `what` names it in messages.
+fn diode_at(
+    parameters: &[Option<Property>],
+    runtime: Option<&ExpressionRuntime>,
+    what: &str,
+    time: f64,
+) -> Result<Diode, String> {
+    let mut values = [None; 13];
+    for ((value, property), spec) in values.iter_mut().zip(parameters).zip(DIODE_PARAMETERS) {
+        let range = spec.range;
+        *value = match property {
+            None => None,
+            Some(property) => {
+                let value = property.value(runtime, 0);
+                if !range.contains(value) {
+                    return Err(format!(
+                        "{what} has {} {value} at t = {time} s; it {}",
+                        spec.name,
+                        range.requirement()
+                    ));
+                }
+                Some(value)
+            }
+        };
+    }
+    let defaults = Diode::default();
+    let [is, n, rs, cjo, vj, m, fc, tt, bv, ibv, t, gs, cp] = values;
+    Ok(Diode {
+        saturation_current: is.unwrap_or(defaults.saturation_current),
+        emission_coefficient: n.unwrap_or(defaults.emission_coefficient),
+        series_resistance: rs.unwrap_or(defaults.series_resistance),
+        junction_capacitance: cjo.unwrap_or(defaults.junction_capacitance),
+        junction_potential: vj.unwrap_or(defaults.junction_potential),
+        grading_coefficient: m.unwrap_or(defaults.grading_coefficient),
+        depletion_coefficient: fc.unwrap_or(defaults.depletion_coefficient),
+        transit_time: tt.unwrap_or(defaults.transit_time),
+        breakdown_voltage: bv,
+        breakdown_current: ibv.unwrap_or(defaults.breakdown_current),
+        temperature: t.unwrap_or(defaults.temperature),
+        shunt_conductance: gs.unwrap_or(defaults.shunt_conductance),
+        parallel_capacitance: cp.unwrap_or(defaults.parallel_capacitance),
+    })
 }
 
 /// One diode over one step.

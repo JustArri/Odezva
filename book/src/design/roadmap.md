@@ -122,10 +122,10 @@ Left from the [conversion results](conversion.md):
 - **Touchstone blocks**: done for one-ports ([design](touchstone-blocks.md)),
   sharing the vector fitting of dispersion tables. Multiport blocks come
   with ports on element terminals and with 2D.
-- **Circuits**: a netlist of our own (R, L, C, coupled inductors,
-  sources, controlled sources, diodes) solved by modified nodal analysis
-  with the trapezoidal rule, its ports on element terminals. Each step
-  reduces it to the linear relation the field update takes.
+- **Circuits**: done for one pin ([design](circuits.md)): a netlist of
+  our own solved by modified nodal analysis inside the field's step, from
+  its DC operating point. Multipin circuits, with ports on element
+  terminals, come with 2D; a SPICE importer can map onto the netlist.
 - **Geometry**: polygons and circles in 2D; cylinders, spheres,
   extrusions, Booleans and imports in 3D.
 - **Units**: done, as a rescale action that rewrites every field to keep its

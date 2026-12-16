@@ -6155,3 +6155,205 @@ fn field_data_is_checked() {
         "{error}"
     );
 }
+
+/// A circuit along `angle` degrees with a pitch of `pitch` mm, its
+/// components as JSON.
+fn netlist(angle: &str, pitch: &str, components: serde_json::Value) -> Circuit<String> {
+    Circuit::Netlist(Box::new(
+        serde_json::from_value(serde_json::json!({
+            "angle": angle, "pitch": pitch, "components": components
+        }))
+        .unwrap(),
+    ))
+}
+
+#[test]
+fn circuits_act_as_the_networks_they_describe() {
+    let eta_0 = super::medium::MU_0 * C_0;
+    let j = |x: f64| Complex::new(0.0, x);
+    let w = |f: f64| 2.0 * PI * f;
+    type Admittance = Box<dyn Fn(f64) -> Complex>;
+    let cases: Vec<(&str, serde_json::Value, Admittance)> = vec![
+        (
+            "series RLC",
+            serde_json::json!([
+                { "type": "resistor", "name": "R", "nodes": ["1", "2"], "value": "50" },
+                { "type": "inductor", "name": "L", "nodes": ["2", "3"], "value": "10" },
+                { "type": "capacitor", "name": "C", "nodes": ["3", "0"], "value": "0.1" }
+            ]),
+            Box::new(|f| admittance(Topology::Series, Some(50.0), Some(10e-9), Some(0.1e-12), f)),
+        ),
+        (
+            "transformer",
+            serde_json::json!([
+                { "type": "inductor", "name": "L1", "nodes": ["1", "0"], "value": "10" },
+                { "type": "inductor", "name": "L2", "nodes": ["2", "0"], "value": "10" },
+                { "type": "coupling", "name": "K", "inductors": ["L1", "L2"], "value": "0.5" },
+                { "type": "resistor", "name": "R", "nodes": ["2", "0"], "value": "50" }
+            ]),
+            Box::new(move |f| {
+                let (l, m) = (10e-9, 5e-9);
+                let z = j(w(f) * l)
+                    + Complex::new((w(f) * m).powi(2), 0.0) / Complex::new(50.0, w(f) * l);
+                Complex::new(1.0, 0.0) / z
+            }),
+        ),
+        (
+            "VCCS",
+            serde_json::json!([
+                { "type": "vccs", "name": "G", "nodes": ["1", "0"], "controls": ["1", "0"],
+                  "value": "0.005" }
+            ]),
+            Box::new(|_| Complex::new(0.005, 0.0)),
+        ),
+        (
+            "CCCS",
+            serde_json::json!([
+                { "type": "voltage_source", "name": "V", "nodes": ["1", "3"], "value": "0" },
+                { "type": "resistor", "name": "R", "nodes": ["3", "0"], "value": "100" },
+                { "type": "cccs", "name": "F", "nodes": ["1", "0"], "control": "V", "value": "1" }
+            ]),
+            Box::new(|_| Complex::new(0.02, 0.0)),
+        ),
+        (
+            "VCVS",
+            serde_json::json!([
+                { "type": "resistor", "name": "R", "nodes": ["1", "2"], "value": "100" },
+                { "type": "vcvs", "name": "E", "nodes": ["2", "0"], "controls": ["1", "0"],
+                  "value": "0.5" }
+            ]),
+            Box::new(|_| Complex::new(0.005, 0.0)),
+        ),
+        (
+            "CCVS",
+            serde_json::json!([
+                { "type": "voltage_source", "name": "V", "nodes": ["1", "3"], "value": "0" },
+                { "type": "ccvs", "name": "H", "nodes": ["3", "0"], "control": "V", "value": "100" }
+            ]),
+            Box::new(|_| Complex::new(0.01, 0.0)),
+        ),
+    ];
+    for (what, components, y) in cases {
+        let mut project = project("100");
+        element(&mut project, "circuit", "50", netlist("0", "1", components));
+        port(&mut project, "p1", Face::ZMin, None);
+        port(&mut project, "p2", Face::ZMax, None);
+        s_parameters(&mut project);
+        energy_balance(&mut project);
+        let results = run(&mut project);
+        let (frequencies, matrices) = s_matrix(&results);
+        let worst = frequencies
+            .iter()
+            .zip(&matrices)
+            .map(|(&f, s)| {
+                let y = y(f) * eta_0;
+                let two = Complex::new(2.0, 0.0);
+                let p = Complex::cis(-2.0 * PI * f * 0.05 / C_0);
+                let s11 = Complex::ZERO - y / (two + y) * p * p;
+                let s21 = two / (two + y) * p * p;
+                [(s[0][0] - s11).abs(), (s[1][0] - s21).abs()]
+                    .into_iter()
+                    .fold(0.0, f64::max)
+            })
+            .fold(0.0, f64::max);
+        assert!(worst < 0.01, "{what}: off by {worst}");
+        for output in &results.outputs {
+            if let OutputData::EnergyBalance(balance) = &output.data {
+                let totals = balance.totals.as_ref().unwrap();
+                assert!(
+                    totals.residual.abs() < 5e-3 * totals.injected,
+                    "{what}: {totals:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_diode_in_a_circuit_is_the_diode_element() {
+    let parameters = [
+        ("IS", "saturation_current", "1e-9"),
+        ("N", "emission_coefficient", "1.05"),
+        ("RS", "series_resistance", "10"),
+        ("CJO", "junction_capacitance", "0.05"),
+        ("VJ", "junction_potential", "0.7"),
+        ("M", "grading_coefficient", "0.4"),
+        ("TT", "transit_time", "0.01"),
+        ("BV", "breakdown_voltage", "3"),
+        ("IBV", "breakdown_current", "1e-4"),
+        ("CP", "parallel_capacitance", "0.03"),
+    ];
+    let spice: Vec<(&str, &str)> = parameters
+        .iter()
+        .map(|&(key, _, value)| (key, value))
+        .collect();
+    let named: serde_json::Map<String, serde_json::Value> = parameters
+        .iter()
+        .map(|&(_, name, value)| (name.to_owned(), value.into()))
+        .collect();
+    let (_, element) = transmitted(diode("0", "1", &spice), "8000", "70");
+    let (_, circuit) = transmitted(
+        netlist(
+            "0",
+            "1",
+            serde_json::json!([
+                { "type": "diode", "name": "D", "nodes": ["1", "0"], "parameters": named }
+            ]),
+        ),
+        "8000",
+        "70",
+    );
+    let peak = element.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+    let worst = element
+        .iter()
+        .zip(&circuit)
+        .fold(0.0_f64, |m, (a, b)| m.max((a - b).abs()));
+    assert!(worst < 1e-6 * peak, "off by {worst} of {peak}");
+}
+
+#[test]
+fn a_biased_detector_rests_at_its_operating_point_and_closes_its_books() {
+    // 1 V through 1 kΩ and a 100 nH choke biases the diode; 10 pF blocks
+    // the DC from the pin, so the field sees no current at rest.
+    let detector = netlist(
+        "0",
+        "1",
+        serde_json::json!([
+            { "type": "voltage_source", "name": "V", "nodes": ["4", "0"], "value": "1" },
+            { "type": "resistor", "name": "R", "nodes": ["4", "5"], "value": "1000" },
+            { "type": "inductor", "name": "L", "nodes": ["5", "2"], "value": "100" },
+            { "type": "diode", "name": "D", "nodes": ["2", "0"],
+              "parameters": { "saturation_current": "1e-9", "junction_capacitance": "0.05" } },
+            { "type": "capacitor", "name": "C", "nodes": ["1", "2"], "value": "10" }
+        ]),
+    );
+    // At rest the sheet passes the field untouched: the run with no wave
+    // stays at zero.
+    let (_, quiet) = transmitted(detector.clone(), "0", "70");
+    // Up to what GMIN, there only at rest, leaves.
+    let loudest = quiet.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+    assert!(loudest < 1e-6, "{loudest} V/m");
+    let mut project = project("100");
+    element(&mut project, "detector", "50", detector);
+    project
+        .create_excitation(ExcitationInput {
+            name: "wave".into(),
+            signal: None,
+            kind: wave_kind(Direction::PlusZ, Polarization::X, "2000"),
+        })
+        .unwrap();
+    energy_balance(&mut project);
+    let results = run(&mut project);
+    let OutputData::EnergyBalance(balance) = &results.outputs[0].data else {
+        panic!("an energy balance expected");
+    };
+    let totals = balance.totals.as_ref().unwrap();
+    assert!(totals.absorbed > 0.01 * totals.injected, "{totals:?}");
+    // Its books count the deviation from rest, so the bias gives nothing
+    // but what the diode's curvature takes.
+    assert!(
+        totals.modulation.abs() < 1e-4 * totals.injected,
+        "{totals:?}"
+    );
+    assert!(totals.residual.abs() < 1e-3 * totals.injected, "{totals:?}");
+}

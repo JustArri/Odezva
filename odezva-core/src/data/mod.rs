@@ -12,6 +12,7 @@ pub mod material;
 pub mod material_map;
 pub mod material_response;
 pub mod model;
+pub mod netlist;
 pub mod object;
 pub mod output;
 pub mod project;
