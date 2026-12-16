@@ -109,6 +109,12 @@ each face's boundary, ports on their faces and plane waves as arrows.
   [Geometry](project/geometry.md#transforms)); its form shows the same
   values, and *Pivot to middle* moves the pivot without moving anything.
   A transform with expressions is edited in the form only.
+- **Mesh:** the grid-lines button draws the mesh a setup's mesher makes
+  of the updated model, as in 1D: its lines along x and z, thinned where
+  they would crowd, the PML shaded around the extent, and cells with fewer
+  than 20 cells per wavelength in amber, fewer than 10 in red. Above the
+  canvas it names the setup (a picker when there are several) and gives
+  the cells, cell sizes and the fewest cells per wavelength.
 - **The grid** has round values about 90 px apart, the same on both axes,
   and fainter minor lines between them. The grid button sets, per project:
   whether it shows; its spacing in the project's unit (empty: one that
@@ -175,6 +181,24 @@ as the job ran them, and offers every dataset for download as `.npy` or
 JSON. The diagnostics a setup asked for follow under **Solver data**: their
 values in a table, their arrays plotted against their axes (two-dimensional
 ones with a slider).
+
+Fields are plotted along z in 1D, with the objects behind them as bands.
+In 2D, monitors show as a **map** over x–z, z up and at equal scales,
+with a color bar and the value under the mouse below it:
+
+- Buttons name the components by their field (Eₓ, Eᵧ, H_z; S for the
+  power flow, J for the current density). With two or more components,
+  one more shows the magnitude of the whole vector, |E|.
+- A frequency monitor's phasors show as their real part, imaginary part
+  or modulus. Signed values take a blue–red scale about zero, moduli a
+  blue one from zero.
+- A time monitor plays its frames with the same player as in 1D, on one
+  color scale for the whole run, so frames compare.
+- Energy and loss densities show as maps too.
+- **Structure** draws the project's objects over the field in their
+  material colors, outlined; **Fill** sets how opaque their fill is, down
+  to outlines alone. Both are remembered in the browser. The objects are
+  the project's as it is now, not as the job ran it.
 
 Complex results (spectra, S-parameters, conversions) offer the same views,
 chosen per kind of chart and remembered:

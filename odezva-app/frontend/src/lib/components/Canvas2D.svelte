@@ -1296,7 +1296,7 @@
                 ? 'Add a setup to see the mesh its mesher makes'
                 : meshes.setting.show
                   ? 'Hide the mesh'
-                  : 'Show the mesh a setup’s mesher makes of the model: yellow cells are coarse, red ones poor'}
+                  : 'Show the mesh a setup’s mesher makes of the model: amber cells are coarse, red ones poor'}
             aria-label="Mesh"
             aria-pressed={meshes.setting.show}
             disabled={!details.setups.length}

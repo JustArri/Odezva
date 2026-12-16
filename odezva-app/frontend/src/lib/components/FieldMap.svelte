@@ -18,8 +18,8 @@
         /** Ascending node coordinates, in display units. */
         x: ArrayLike<number>;
         z: ArrayLike<number>;
-        /** `[nx, nz]` values, x outer. */
-        values: ArrayLike<number>;
+        /** `[nx, nz]` values, x outer; null while they load, which draws the axes and structure alone. */
+        values: ArrayLike<number> | null;
         /** Signed values, colored about zero. */
         diverging: boolean;
         lengthUnit: string;
@@ -64,7 +64,9 @@
             maxHeight
         )
     );
-    const range = $derived(fixed ?? mapRange(values, diverging));
+    const range = $derived<[number, number]>(
+        fixed ?? (values ? mapRange(values, diverging) : [0, 1])
+    );
 
     $effect(() => {
         if (!canvas) return;
@@ -73,13 +75,14 @@
         const height = Math.round(box.height * ratio);
         canvas.width = width;
         canvas.height = height;
+        if (!values) return;
         const pixels = rasterize(values, x, z, width, height, range, diverging, dark);
         canvas.getContext('2d')?.putImageData(new ImageData(pixels, width, height), 0, 0);
     });
 
     const xTicks = $derived(ticks(xMin, xMax, Math.max(2, Math.round(box.width / 90))));
     const zTicks = $derived(ticks(zMin, zMax, Math.max(2, Math.round(box.height / 60))));
-    const barTicks = $derived(ticks(range[0], range[1], 4));
+    const barTicks = $derived(values ? ticks(range[0], range[1], 4) : []);
     const px = (value: number) => ((value - xMin) / (xMax - xMin || 1)) * box.width;
     const pz = (value: number) => box.height - ((value - zMin) / (zMax - zMin || 1)) * box.height;
     const pBar = (value: number) =>
@@ -194,11 +197,13 @@
             style:top="{margin.top}px"
             style:width="12px"
             style:height="{box.height}px"
-            style:background={rampGradient(diverging, dark)}>
+            style:background={values ? rampGradient(diverging, dark) : 'none'}>
         </div>
     </div>
     <p class="text-muted h-4 text-xs tabular-nums" aria-live="polite">
-        {#if hover}
+        {#if !values}
+            Loading the field…
+        {:else if hover}
             x = {formatNumber(x[hover.i])}
             {lengthUnit}, z = {formatNumber(z[hover.k])}
             {lengthUnit}: {valueName} = {formatNumber(values[hover.i * z.length + hover.k])}

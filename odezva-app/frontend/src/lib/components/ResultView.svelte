@@ -26,7 +26,7 @@
         scaled
     } from '$lib/results';
     import type { TouchstoneFormat } from '$lib/generated/runtime/models';
-    import { fieldSymbols, type Parameter } from '$lib/outputs';
+    import { fieldSymbols, monitorFields, type Parameter } from '$lib/outputs';
     import type { MonitorField } from '$lib/generated/runtime/models';
     import type { ProjectStore } from '$lib/state/project.svelte';
     import {
@@ -88,6 +88,28 @@
         },
         time: { scale: timeScale[details.units.time], name: timeUnits[details.units.time] }
     });
+
+    /** Whether grid arrays span x and z, two points or more each: a 2D map's. */
+    function isGrid2d(grid: Record<string, NpyArray>): boolean {
+        return (grid['grid.x']?.data.length ?? 0) >= 2 && (grid['grid.z']?.data.length ?? 0) >= 2;
+    }
+
+    /** A 2D map's heading, which needs only the result's description. */
+    function mapHeading(): string {
+        const data = result.data;
+        const at = (frequency: number) =>
+            `${formatNumber(frequency / units.frequency.scale)} ${units.frequency.name}`;
+        switch (data.type) {
+            case 'field_snapshot':
+                return `Field at ${at(data.frequency)}`;
+            case 'scalar_snapshot':
+                return `Averaged at ${at(data.frequency)}`;
+            case 'field_series':
+                return 'Field over time';
+            default:
+                return 'Over time';
+        }
+    }
 
     /** A field result's grid arrays, named like their datasets. */
     function gridRefs(grid: GridArrayRef): { name: string; ref: ArrayRef }[] {
@@ -211,15 +233,27 @@
 
     // The arrays, fetched as .npy; raw state, since they can be large.
     let arrays = $state.raw<Record<string, NpyArray> | null>(null);
+    // The grid alone, which comes first: a 2D map draws its axes and the structure from it.
+    let grid = $state.raw<Record<string, NpyArray> | null>(null);
     let loadError = $state<string | null>(null);
     $effect(() => {
         const wanted = refs;
         const jobId = job.id;
         const output = result.output;
         arrays = null;
+        grid = null;
         loadError = null;
         let current = true;
-        Promise.all(wanted.map(({ ref }) => loadArray(jobId, output, ref)))
+        const loading = wanted.map(({ ref }) => loadArray(jobId, output, ref));
+        const gridAt = wanted.flatMap(({ name }, i) => (name.startsWith('grid.') ? [i] : []));
+        Promise.all(gridAt.map((i) => loading[i]))
+            .then((loaded) => {
+                if (current) {
+                    grid = Object.fromEntries(gridAt.map((i, k) => [wanted[i].name, loaded[k]]));
+                }
+            })
+            .catch(() => {});
+        Promise.all(loading)
             .then((loaded) => {
                 if (current) {
                     arrays = Object.fromEntries(wanted.map(({ name }, i) => [name, loaded[i]]));
@@ -337,6 +371,9 @@
             ? result.data.x.unit
             : ''
     );
+    // What a density map shows, for its readout.
+    const quantity = $derived(field ? monitorFields[field] : result.name);
+
     // Components are named by their field's letter: Ex, Ey, Ez.
     const symbol = $derived((field && fieldSymbols[field]) || fieldSymbol(fieldLabel));
     const componentName = (c: string) => `${symbol}${c}`;
@@ -491,6 +528,11 @@
     {/if}
     {#if loadError}
         <p class="text-danger">{loadError}</p>
+    {:else if !arrays && grid && isGrid2d(grid)}
+        <div class="grid gap-1">
+            <h4 class="eyebrow">{mapHeading()}</h4>
+            {@render map2d(grid, null, true, quantity, '', null)}
+        </div>
     {:else if !arrays}
         <p class="text-muted">Loading…</p>
     {:else if result.data.type === 'time_signal'}
@@ -687,7 +729,7 @@
                 Averaged at {formatNumber(data.frequency / units.frequency.scale)}
                 {units.frequency.name}
             </h4>
-            {@render map2d(arrays, values, signed(values), result.name, data.values.unit, null)}
+            {@render map2d(arrays, values, signed(values), quantity, data.values.unit, null)}
         </div>
     {:else if result.data.type === 'scalar_snapshot'}
         {@const data = result.data}
@@ -714,7 +756,7 @@
                 arrays,
                 frameOf(arrays.values, index).data,
                 (seriesRange?.[0] ?? 0) < 0,
-                result.name,
+                quantity,
                 data.values.unit,
                 seriesRange
             )}
@@ -1468,7 +1510,7 @@
 
 {#snippet map2d(
     grid: Record<string, NpyArray>,
-    values: ArrayLike<number>,
+    values: ArrayLike<number> | null,
     diverging: boolean,
     name: string,
     unit: string,
