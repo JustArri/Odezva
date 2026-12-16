@@ -149,9 +149,10 @@
     const ends = $derived(endpoints(details));
 
     const spans = $derived.by(() => {
-        if (!drag?.active) return saved;
-        const moved = new Map(drag.moving.map((end) => [`${end.id}/${end.side}`, true]));
-        const offset = drag.offset;
+        const moving = drag?.active ? drag : nudge;
+        if (!moving) return saved;
+        const moved = new Map(moving.moving.map((end) => [`${end.id}/${end.side}`, true]));
+        const offset = moving.offset;
         return saved.map((span) => ({
             ...span,
             start: span.start + (moved.has(`${span.id}/start`) ? offset : 0),
@@ -314,6 +315,8 @@
 
     function begin(event: PointerEvent, loose: Moves, glued: Moves) {
         if (event.button !== 0 || !view) return;
+        // Ends are where nudges not saved yet left them only once saved.
+        if (nudge) return void saveNudge();
         const forward = loose.forward;
         drag = {
             free: { forward: plan(loose.forward, false), backward: plan(loose.backward, false) },
@@ -487,16 +490,15 @@
         swallowClick = true;
         setTimeout(() => (swallowClick = false));
         if (finished.blocked) error = finished.blocked;
-        if (finished.offset === 0) return;
+        await save(finished.moving, finished.offset, finished.exact);
+    }
+
+    async function save(moving: Endpoint[], offset: number, exact: boolean) {
+        if (offset === 0) return;
         error = null;
         // Each object gets both its bounds in one edit, so it never turns
         // inside out halfway.
-        const shapes = shiftedShapes(
-            details,
-            finished.moving,
-            finished.offset,
-            finished.exact ? EXACT : precision
-        );
+        const shapes = shiftedShapes(details, moving, offset, exact ? EXACT : precision);
         const names = [...shapes.keys()].map(
             (id) => details.geometry.find((entry) => entry.id === id)?.name
         );
@@ -520,7 +522,59 @@
         probeDrag = null;
     }
 
+    // ---- Nudging: ←/→ move the selected object a grid step, saved once a burst ends.
+
+    const NUDGE_PAUSE = 400;
+
+    /** Nudges not saved yet: the selected object's ends, how far, and the timer that saves them. */
+    let nudge = $state<{ moving: Endpoint[]; offset: number; timer: number } | null>(null);
+
+    function nudgeBy(event: KeyboardEvent, direction: -1 | 1) {
+        if (drag || probeDrag || pan || selected == null) return;
+        event.preventDefault();
+        const own = ends.filter((end) => end.id === selected);
+        if (own.length !== 2) return;
+        const locked = lockReason(own);
+        if (locked) {
+            error = locked;
+            return;
+        }
+        const ongoing = nudge?.moving[0].id === selected ? nudge : null;
+        if (nudge && !ongoing) saveNudge();
+        if (ongoing) clearTimeout(ongoing.timer);
+        nudge = {
+            moving: own,
+            offset: (ongoing?.offset ?? 0) + direction * step * (event.shiftKey ? 10 : 1),
+            timer: window.setTimeout(saveNudge, NUDGE_PAUSE)
+        };
+    }
+
+    async function saveNudge() {
+        const done = nudge;
+        if (!done) return;
+        clearTimeout(done.timer);
+        await save(done.moving, done.offset, false);
+        // Unless more nudges came meanwhile.
+        if (nudge === done) nudge = null;
+    }
+
     function onKey(event: KeyboardEvent) {
+        const editing = (event.target as HTMLElement | null)?.closest('input, textarea, select');
+        const arrow = event.key === 'ArrowLeft' ? -1 : event.key === 'ArrowRight' ? 1 : 0;
+        if (
+            arrow &&
+            section === 'geometry' &&
+            !editing &&
+            !event.defaultPrevented &&
+            !event.ctrlKey &&
+            !event.altKey &&
+            !event.metaKey
+        )
+            nudgeBy(event, arrow);
+        if (event.key === 'Escape' && nudge) {
+            clearTimeout(nudge.timer);
+            nudge = null;
+        }
         if (event.key === 'Escape' && (drag || probeDrag || pan)) {
             cancel();
             swallowClick = true;
