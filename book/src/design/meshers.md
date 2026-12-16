@@ -73,6 +73,16 @@ shows the cell and node counts, the range of cell sizes, the fewest cells
 per wavelength at the highest frequency, and the time step. The preview
 clears when the setup or the model changes.
 
+The geometry view draws the mesh too, to tune it by eye: its mesh button
+meshes the updated model with a setup (the first, or one picked above the
+view) and draws a line at every node, shading the PMLs outside the extent.
+A strip under the objects colors each cell by its cells per wavelength at
+the highest frequency: 20 or more fine (green), 10 to 20 coarse (amber),
+fewer poor (red), the usual FDTD rule; a run of cells shows its sizes and
+resolution on hover. It meshes again when the model or the setup changes,
+and waits for an update after an edit. 2D will draw its mesh lines on the
+canvas the same way.
+
 ## Tests
 
 - The 1D FDTD names `rectilinear_1d`, lists every one of its settings, and
