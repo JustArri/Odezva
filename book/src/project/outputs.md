@@ -108,6 +108,9 @@ The scattering matrix between [ports](excitations.md#port).
 - They are **power-wave** S-parameters, referred to each port's reference
   impedance, with the domain faces as reference planes. See
   [1D FDTD](../solvers/fdtd-1d.md#s-parameters) for how they are computed.
+- After the run, the S-matrix can be had against other reference
+  impedances, and as Z and Y matrices: see
+  [Results](../results.md#z-and-y-matrices-and-renormalized-s).
 - With a [conversion](#conversion), the conversion matrix comes with them.
 
 ### Active S-parameters and F-parameters

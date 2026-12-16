@@ -60,8 +60,9 @@ What an RF user expects first; cheap once the ports exist.
 
 - **Port signals as an output**: done (2026-12-16), with their absolute
   spectra ([design](port-signals.md)).
-- **Z and Y matrices**, from S and the reference impedances.
-- **Renormalizing S** to other reference impedances after the run.
+- **Z and Y matrices** and **renormalizing S** after the run: done
+  (2026-12-16), as a request on a finished job
+  ([design](network-parameters.md)).
 - **Touchstone export** (`.sNp`) of S-matrices.
 - **TDR**: impedance along a line from the reflected step response.
 - **Q factor and resonance frequency**, from the energy decay or a fit.

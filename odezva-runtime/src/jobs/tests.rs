@@ -1,5 +1,6 @@
 use super::{
     Job, JobSpec, JobState, Phase, SubmitError,
+    network::NetworkParameters,
     results::{ArrayData, Complex, Dtype, Grid, OutputData},
     solver::{JobError, RunContext, run_job},
     store::{JobStore, Owner, StoreError},
@@ -338,6 +339,59 @@ fn the_store_keeps_jobs_and_results() {
     assert!(matches!(
         store.dataset(job.id, &Owner::Output(s.output), "../job"),
         Err(StoreError::DatasetNotFound { .. })
+    ));
+
+    // Its other forms: matched loads have Z = diag(R), and against R′ they
+    // reflect (R − R′)/(R + R′).
+    let OutputData::SMatrix(matrix) = &s.data else {
+        panic!("an S-matrix expected");
+    };
+    let reference = matrix.reference_impedances.clone();
+    let z = store
+        .network(job.id, s.output, NetworkParameters::Z, None)
+        .unwrap();
+    assert_eq!(
+        (z.shape.as_slice(), z.unit.as_str()),
+        ([1001, 2, 2].as_slice(), "Ω")
+    );
+    let ArrayData::Complex(z) = z.data else {
+        panic!("complex values expected");
+    };
+    for (index, value) in z[..4].iter().enumerate() {
+        let expected = if index % 3 == 0 {
+            reference[index / 2]
+        } else {
+            0.0
+        };
+        assert!(
+            (*value - Complex::new(expected, 0.0)).abs() < 1e-9,
+            "Z at {index}"
+        );
+    }
+    let to = [50.0, 75.0];
+    let renormalized = store
+        .network(job.id, s.output, NetworkParameters::S, Some(&to))
+        .unwrap();
+    let ArrayData::Complex(renormalized) = renormalized.data else {
+        panic!("complex values expected");
+    };
+    for i in 0..2 {
+        let expected = (reference[i] - to[i]) / (reference[i] + to[i]);
+        assert!((renormalized[3 * i] - Complex::new(expected, 0.0)).abs() < 1e-9);
+    }
+    for (parameters, impedances) in [
+        (NetworkParameters::S, &[50.0][..]),
+        (NetworkParameters::S, &[50.0, -1.0][..]),
+        (NetworkParameters::Z, &to[..]),
+    ] {
+        assert!(matches!(
+            store.network(job.id, s.output, parameters, Some(impedances)),
+            Err(StoreError::InvalidImpedances(_))
+        ));
+    }
+    assert!(matches!(
+        store.network(job.id, probe.output, NetworkParameters::Z, None),
+        Err(StoreError::NoSMatrix { .. })
     ));
 
     // Diagnostics are stored apart, their datasets prefixed by the run.

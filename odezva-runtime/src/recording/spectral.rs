@@ -1,4 +1,4 @@
-//! Running Fourier transforms, and renormalizing S-matrices.
+//! Running Fourier transforms.
 //!
 //! Every spectrum is divided by the excitation signal's, sampled at the
 //! same steps: the result is the steady-state response to the signal
@@ -124,93 +124,9 @@ impl DftBank {
     }
 }
 
-/// Renormalizes an S-matrix from each port's own impedance `eta` to its
-/// reference impedance `reference` (real, Ω), with power waves:
-/// `S' = C (S − Γ)(I − Γ S)⁻¹ C⁻¹`, `Γᵢ = (Rᵢ − ηᵢ)/(Rᵢ + ηᵢ)`,
-/// `Cᵢ = (ηᵢ + Rᵢ)/(2√(ηᵢRᵢ))`. `s` is row-major, `n × n`.
-pub fn renormalize(s: &[Complex], eta: &[f64], reference: &[f64]) -> Vec<Complex> {
-    let n = eta.len();
-    let gamma: Vec<f64> = eta
-        .iter()
-        .zip(reference)
-        .map(|(eta, r)| (r - eta) / (r + eta))
-        .collect();
-    let c: Vec<f64> = eta
-        .iter()
-        .zip(reference)
-        .map(|(eta, r)| (eta + r) / (2.0 * (eta * r).sqrt()))
-        .collect();
-    let one = Complex::new(1.0, 0.0);
-    let mut left = vec![Complex::ZERO; n * n];
-    let mut right = vec![Complex::ZERO; n * n];
-    for i in 0..n {
-        for j in 0..n {
-            let identity = if i == j { one } else { Complex::ZERO };
-            left[i * n + j] = s[i * n + j] - identity * gamma[i];
-            right[i * n + j] = identity - s[i * n + j] * gamma[i];
-        }
-    }
-    let product = multiply(&left, &inverse(&right, n), n);
-    (0..n * n)
-        .map(|index| {
-            let (i, j) = (index / n, index % n);
-            product[index] * (c[i] / c[j])
-        })
-        .collect()
-}
-
-fn multiply(a: &[Complex], b: &[Complex], n: usize) -> Vec<Complex> {
-    let mut product = vec![Complex::ZERO; n * n];
-    for i in 0..n {
-        for j in 0..n {
-            for k in 0..n {
-                product[i * n + j] += a[i * n + k] * b[k * n + j];
-            }
-        }
-    }
-    product
-}
-
-/// The inverse of a row-major `n × n` matrix, by Gauss–Jordan elimination
-/// with partial pivoting; a singular matrix gives NaN.
-fn inverse(matrix: &[Complex], n: usize) -> Vec<Complex> {
-    let mut a = matrix.to_vec();
-    let mut inverse = vec![Complex::ZERO; n * n];
-    for i in 0..n {
-        inverse[i * n + i] = Complex::new(1.0, 0.0);
-    }
-    for column in 0..n {
-        let pivot = (column..n)
-            .max_by(|&p, &q| a[p * n + column].abs().total_cmp(&a[q * n + column].abs()))
-            .unwrap_or(column);
-        for k in 0..n {
-            a.swap(column * n + k, pivot * n + k);
-            inverse.swap(column * n + k, pivot * n + k);
-        }
-        let scale = Complex::new(1.0, 0.0) / a[column * n + column];
-        for k in 0..n {
-            a[column * n + k] = a[column * n + k] * scale;
-            inverse[column * n + k] = inverse[column * n + k] * scale;
-        }
-        for row in (0..n).filter(|&row| row != column) {
-            let factor = a[row * n + column];
-            for k in 0..n {
-                let (pivot_a, pivot_inverse) = (a[column * n + k], inverse[column * n + k]);
-                a[row * n + k] = a[row * n + k] - factor * pivot_a;
-                inverse[row * n + k] = inverse[row * n + k] - factor * pivot_inverse;
-            }
-        }
-    }
-    inverse
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn close(a: Complex, b: Complex) -> bool {
-        (a - b).abs() < 1e-12
-    }
 
     #[test]
     fn the_dft_matches_the_direct_sum() {
@@ -230,34 +146,5 @@ mod tests {
                 });
             assert!((dft.sums()[k] - direct).abs() < 1e-9, "{f} Hz");
         }
-    }
-
-    #[test]
-    fn renormalizing_a_load_gives_its_reflection_against_the_new_impedance() {
-        // A 100 Ω load seen from a 377 Ω line, renormalized to 50 Ω.
-        let (eta, load, reference) = (377.0, 100.0, 50.0);
-        let s = Complex::new((load - eta) / (load + eta), 0.0);
-        let renormalized = renormalize(&[s], &[eta], &[reference]);
-        let expected = Complex::new((load - reference) / (load + reference), 0.0);
-        assert!(close(renormalized[0], expected));
-    }
-
-    #[test]
-    fn renormalizing_keeps_a_matched_thru_when_the_references_agree() {
-        let (zero, one) = (Complex::ZERO, Complex::new(1.0, 0.0));
-        let thru = [zero, one, one, zero];
-        let same = renormalize(&thru, &[377.0, 377.0], &[377.0, 377.0]);
-        assert!(same.iter().zip(&thru).all(|(a, b)| close(*a, *b)));
-        // A thru between 50 Ω references: the line is invisible, so the
-        // references meet directly.
-        let fifty = renormalize(&thru, &[377.0, 377.0], &[50.0, 50.0]);
-        assert!(fifty.iter().zip(&thru).all(|(a, b)| close(*a, *b)));
-        // Between 50 Ω and 100 Ω references: a 50 → 100 Ω step.
-        let step = renormalize(&thru, &[377.0, 377.0], &[50.0, 100.0]);
-        let gamma = (100.0 - 50.0) / 150.0;
-        assert!(close(step[0], Complex::new(gamma, 0.0)));
-        assert!(close(step[3], Complex::new(-gamma, 0.0)));
-        // |S11|² + |S21|² = 1: lossless.
-        assert!((step[0].abs().powi(2) + step[2].abs().powi(2) - 1.0).abs() < 1e-12);
     }
 }

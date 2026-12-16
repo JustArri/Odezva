@@ -15,7 +15,7 @@
     import { errorMessage } from '$lib/api/fetch';
     import { constant, objectSpans } from '$lib/geometry';
     import { cssColor } from '$lib/materials';
-    import { complexPart, loadArray, peak, scaled } from '$lib/results';
+    import { complexPart, loadArray, loadNetwork, peak, scaled } from '$lib/results';
     import type { Parameter } from '$lib/outputs';
     import type { ProjectStore } from '$lib/state/project.svelte';
     import {
@@ -304,6 +304,51 @@
         }));
     }
 
+    // The S-matrix's form shown, and for S the impedances it is renormalized to.
+    let network = $state<'s' | 'z' | 'y'>('s');
+    let renormalized = $state<number[] | null>(null);
+    const networkNames = { s: 'S', z: 'Z', y: 'Y' } as const;
+
+    /** The renormalization asked for, if it fits the shown S-matrix. */
+    const target = $derived.by(() => {
+        const data = result.data;
+        if (data.type !== 's_matrix' || network !== 's' || !renormalized) return null;
+        return renormalized.length === data.terminals.length &&
+            renormalized.some((r, i) => r !== data.reference_impedances[i])
+            ? renormalized
+            : null;
+    });
+
+    // The matrix in the shown form, when it is not the stored S-matrix.
+    let networkArray = $state.raw<NpyArray | null>(null);
+    let networkError = $state<string | null>(null);
+    $effect(() => {
+        const data = result.data;
+        const parameters = network;
+        const impedances = target;
+        networkArray = null;
+        networkError = null;
+        if (data.type !== 's_matrix' || (parameters === 's' && !impedances)) return;
+        let current = true;
+        loadNetwork(job.id, result.output, parameters, impedances ?? undefined)
+            .then((loaded) => {
+                if (current) networkArray = loaded;
+            })
+            .catch((error) => {
+                if (current) networkError = errorMessage(error);
+            });
+        return () => {
+            current = false;
+        };
+    });
+
+    function setImpedance(defaults: number[], index: number, text: string) {
+        const value = Number(text);
+        if (!(Number.isFinite(value) && value > 0)) return;
+        const current = renormalized?.length === defaults.length ? renormalized : defaults;
+        renormalized = current.map((r, i) => (i === index ? value : r));
+    }
+
     // Energy balances as shares of the incident power, or as powers.
     let balanceMode = $state<'share' | 'power'>('share');
 
@@ -460,60 +505,122 @@
         {@const all = ports.flatMap((_, i) => ports.map((_, j) => `${i},${j}`))}
         {@const chosen = entries ?? ports.map((_, i) => `${i},0`)}
         {@const frequencyCount = arrays.frequencies.data.length}
+        {@const name = networkNames[network]}
+        {@const references = target ?? data.reference_impedances}
+        {@const values = network === 's' && !target ? arrays.values : networkArray}
         <div class="grid gap-2">
-            <ComplexChart
-                title="S-parameters"
-                kind="s_parameters"
-                frequencies={arrays.frequencies}
-                curves={all
-                    .filter((key) => chosen.includes(key))
-                    .map((key) => {
-                        const [i, j] = key.split(',').map(Number);
-                        return {
-                            label: `S${i + 1}${j + 1}`,
-                            values: complexSeries(
-                                arrays!.values,
-                                i * count + j,
-                                frequencyCount,
-                                count * count
-                            ),
-                            reflection: i === j,
-                            reference: data.reference_impedances[i]
-                        };
-                    })}
-                unit=""
-                views={scatteringViews(true)}
-                frequencyScale={units.frequency.scale}
-                frequencyUnit={units.frequency.name}
-                timeScale={units.time.scale}
-                timeUnit={units.time.name}
-                band={frequencyBand}>
-                {#snippet controls()}
-                    {#each all as key (key)}
-                        {@const [i, j] = key.split(',').map(Number)}
-                        <label class="inline-flex items-center gap-1">
-                            <input
-                                type="checkbox"
-                                checked={chosen.includes(key)}
-                                onchange={(event) =>
-                                    (entries = event.currentTarget.checked
-                                        ? [...chosen, key]
-                                        : chosen.filter((entry) => entry !== key))} />
-                            S{i + 1}{j + 1}
-                        </label>
+            <div class="flex flex-wrap items-center gap-3 text-xs">
+                <span class="text-muted">Parameters</span>
+                <div class="flex gap-1" role="radiogroup" aria-label="Network parameters">
+                    {#each ['s', 'z', 'y'] as const as form (form)}
+                        <button
+                            type="button"
+                            role="radio"
+                            aria-checked={network === form}
+                            class="btn btn-sm {network === form ? 'btn-primary' : 'btn-secondary'}"
+                            onclick={() => (network = form)}>
+                            {networkNames[form]}
+                        </button>
                     {/each}
-                {/snippet}
-            </ComplexChart>
-            <p class="text-muted text-xs">
+                </div>
+                <span class="text-faint">
+                    {#if network === 's'}
+                        Scattering parameters, referred to the impedances below.
+                    {:else if network === 'z'}
+                        The impedance matrix, Ω: Vᵢ = Σⱼ Zᵢⱼ Iⱼ.
+                    {:else}
+                        The admittance matrix, S: Iᵢ = Σⱼ Yᵢⱼ Vⱼ.
+                    {/if}
+                </span>
+            </div>
+            {#if networkError}
+                <p class="text-danger">{networkError}</p>
+            {:else if !values}
+                <p class="text-muted">Loading…</p>
+            {:else}
+                <ComplexChart
+                    title="{name}-parameters"
+                    kind={network === 's' ? 's_parameters' : `${network}_parameters`}
+                    frequencies={arrays.frequencies}
+                    curves={all
+                        .filter((key) => chosen.includes(key))
+                        .map((key) => {
+                            const [i, j] = key.split(',').map(Number);
+                            return {
+                                label: `${name}${i + 1}${j + 1}`,
+                                values: complexSeries(
+                                    values,
+                                    i * count + j,
+                                    frequencyCount,
+                                    count * count
+                                ),
+                                reflection: network === 's' && i === j,
+                                reference: references[i]
+                            };
+                        })}
+                    unit={network === 's' ? '' : network === 'z' ? 'Ω' : 'S'}
+                    views={network === 's' ? scatteringViews(true) : generalViews}
+                    frequencyScale={units.frequency.scale}
+                    frequencyUnit={units.frequency.name}
+                    timeScale={units.time.scale}
+                    timeUnit={units.time.name}
+                    band={frequencyBand}>
+                    {#snippet controls()}
+                        {#each all as key (key)}
+                            {@const [i, j] = key.split(',').map(Number)}
+                            <label class="inline-flex items-center gap-1">
+                                <input
+                                    type="checkbox"
+                                    checked={chosen.includes(key)}
+                                    onchange={(event) =>
+                                        (entries = event.currentTarget.checked
+                                            ? [...chosen, key]
+                                            : chosen.filter((entry) => entry !== key))} />
+                                {name}{i + 1}{j + 1}
+                            </label>
+                        {/each}
+                    {/snippet}
+                </ComplexChart>
+            {/if}
+            <div class="text-muted flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
                 {#each ports as port, index (index)}
-                    <span class="mr-4">
+                    <span class="inline-flex items-center gap-1.5">
                         {index + 1} = {terminalLabel(details, port)}
-                        <span class="text-faint">
-                            ({formatNumber(data.reference_impedances[index])} Ω)
-                        </span>
+                        {#if network === 's'}
+                            <input
+                                class="control w-20 py-0.5 text-xs"
+                                inputmode="decimal"
+                                aria-label="Reference impedance of port {index + 1}"
+                                value={formatNumber(references[index])}
+                                onchange={(event) =>
+                                    setImpedance(
+                                        data.reference_impedances,
+                                        index,
+                                        event.currentTarget.value
+                                    )} />
+                            Ω
+                        {:else}
+                            <span class="text-faint">
+                                ({formatNumber(data.reference_impedances[index])} Ω)
+                            </span>
+                        {/if}
                     </span>
                 {/each}
-            </p>
+                {#if network === 's' && target}
+                    <button
+                        type="button"
+                        class="btn btn-secondary btn-sm"
+                        onclick={() => (renormalized = null)}>
+                        The ports’ own
+                    </button>
+                {/if}
+            </div>
+            {#if network === 's' && target}
+                <p class="text-muted text-xs">
+                    Renormalized after the run from the ports’ reference impedances; the stored
+                    result and its downloads stay as the run made them.
+                </p>
+            {/if}
         </div>
         {#if data.conversion && arrays.conversion}
             {@const frequencies = arrays.conversion_frequencies.data.length}

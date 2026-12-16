@@ -11,9 +11,12 @@ use crate::{
         excitation::{ExcitationId, Terminal},
         output::OutputKind,
     },
-    jobs::results::{
-        ActiveSParameters, Array, ArrayData, Complex, DiagnosticResult, OutputData, PortSignals,
-        SMatrix,
+    jobs::{
+        network::renormalize,
+        results::{
+            ActiveSParameters, Array, ArrayData, Complex, DiagnosticResult, OutputData,
+            PortSignals, SMatrix,
+        },
     },
 };
 use std::collections::HashMap;
@@ -813,7 +816,7 @@ pub(super) fn s_matrix(
                 s[i * n + j] = column.waves[port_i][k] * plane_shift(f, delays[i] + delays[j]);
             }
         }
-        values.extend(spectral::renormalize(&s, &eta, &reference));
+        values.extend(renormalize(&s, &eta, &reference));
     }
     let conversion = match conversion {
         Some(index) => {

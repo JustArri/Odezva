@@ -55,4 +55,5 @@
 - [Solving excitations together](design/simultaneous.md)
 - [Reference planes](design/reference-planes.md)
 - [Port signals](design/port-signals.md)
+- [Z and Y matrices, and renormalizing S](design/network-parameters.md)
 - [Roadmap](design/roadmap.md)

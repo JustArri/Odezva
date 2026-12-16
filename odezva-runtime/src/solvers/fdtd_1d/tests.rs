@@ -21,6 +21,7 @@ use crate::{
     },
     jobs::{
         Job, JobSpec,
+        network::{NetworkParameters, convert},
         results::{ArrayData, Complex, Grid, OutputData, Results},
         solver::{JobError, RunContext, Solver, SolverError, run_job},
     },
@@ -4109,6 +4110,54 @@ fn reference_planes_move_the_s_parameters_along_the_lines() {
         }
         assert!((s[1][0] - s[0][1]).abs() < 1e-3, "{f} Hz");
     }
+}
+
+#[test]
+fn a_resistive_sheet_between_reference_planes_has_its_resistance_as_z() {
+    // A 200 Ω sheet halfway along 100 mm, both reference planes moved onto
+    // it: the Z-matrix of a shunt resistance is R in every entry, and Y is
+    // singular.
+    let (p1, p2) = (ExcitationId(0), ExcitationId(1));
+    let mut project = project("100");
+    element(
+        &mut project,
+        "sheet",
+        "50",
+        rlc(Topology::Parallel, Some("200"), None, None),
+    );
+    port(&mut project, "p1", Face::ZMin, None);
+    port(&mut project, "p2", Face::ZMax, None);
+    reference_plane(&mut project, p1, Face::ZMin, "-50");
+    reference_plane(&mut project, p2, Face::ZMax, "-50");
+    s_parameters(&mut project);
+    let results = run_meshed(
+        &mut project,
+        "60",
+        StopCriterion::EnergyDecay {
+            level_db: "-80".into(),
+        },
+    )
+    .unwrap();
+    let OutputData::SMatrix(matrix) = &results
+        .outputs
+        .iter()
+        .find(|output| matches!(output.data, OutputData::SMatrix(_)))
+        .expect("an S-matrix")
+        .data
+    else {
+        unreachable!()
+    };
+    let z = convert(
+        complex(&matrix.values.data),
+        &matrix.reference_impedances,
+        NetworkParameters::Z,
+        None,
+    );
+    let worst = z
+        .iter()
+        .map(|z| (*z - Complex::new(200.0, 0.0)).abs() / 200.0)
+        .fold(0.0, f64::max);
+    assert!(worst < 2e-3, "Z off by {:.3} %", 100.0 * worst);
 }
 
 /// Port signals of every port over `band` (GHz), or the frequencies of
