@@ -93,7 +93,8 @@ checked at once:
 - `not_runnable` (409) with `issues`: a drive's amplitude or delay has an
   issue, a drive is not a terminal the job solved, the job solved its
   terminals together, or the structure is not linear and time-invariant
-  (a time-varying material or a diode).
+  (a time-varying material, a diode, or a circuit with a diode or a
+  source).
 
 The job then runs in the queue like any other, takes no solver time, and
 can be rerun. Its results have `terminal: null`; outputs it cannot form are

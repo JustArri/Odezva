@@ -45,6 +45,10 @@ pub struct Capabilities {
     /// Touchstone blocks, by their fitted admittance.
     #[serde(default)]
     pub touchstone_blocks: bool,
+    /// Circuit elements: netlists of R, L, C, couplings, sources,
+    /// controlled sources and diodes.
+    #[serde(default)]
+    pub circuits: bool,
     /// Absolute spectra over an output's own band.
     #[serde(default)]
     pub output_bands: bool,

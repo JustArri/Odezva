@@ -82,7 +82,7 @@ fn exp_integral(x: f64) -> f64 {
 
 impl Diode {
     /// n·kT/q, V.
-    fn thermal(&self) -> f64 {
+    pub fn thermal(&self) -> f64 {
         self.emission_coefficient * BOLTZMANN_PER_CHARGE * self.temperature
     }
 

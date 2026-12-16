@@ -1,10 +1,11 @@
 //! Lumped elements: circuits at one place in the domain.
 //!
 //! An element is a resistor, inductor and capacitor, in series or in
-//! parallel, a diode, or a one-port from a Touchstone file. In 1D it is a
-//! sheet across the domain at one z: RLC values or the one-port's
-//! admittance per square, or an array of diodes. RLC and diode values may
-//! vary in time, as switches and varactors do.
+//! parallel, a diode, a one-port from a Touchstone file, or a circuit of
+//! many components. In 1D it is a sheet across the domain at one z: RLC
+//! values or the one-port's admittance per square, or an array of diodes
+//! or circuits. RLC, diode and circuit values may vary in time, as switches
+//! and varactors do.
 
 use crate::{
     data::{
@@ -15,6 +16,7 @@ use crate::{
             delete_fields, field_ids, field_infos, field_specs, replace_fields,
         },
         geometry::Point,
+        netlist::Netlist,
         project::ProjectError,
         touchstone_block::TouchstoneBlock,
     },
@@ -62,6 +64,8 @@ pub enum Circuit<F> {
     /// A one-port given by its S, Y or Z at frequencies, as a Touchstone
     /// file holds them: data in SI, not expressions.
     Touchstone(Box<TouchstoneBlock>),
+    /// A netlist between pin `1` and ground `0`.
+    Netlist(Box<Netlist<F>>),
 }
 
 /// A diode's orientation, its SPICE level-1 parameters, and what CST's
@@ -326,6 +330,7 @@ impl<F> FieldSet<F> for Circuit<F> {
                 fields
             }
             Circuit::Touchstone(_) => Vec::new(),
+            Circuit::Netlist(netlist) => netlist.fields(),
         }
     }
 
@@ -383,6 +388,7 @@ impl<F> FieldSet<F> for Circuit<F> {
                 }))
             }
             Circuit::Touchstone(block) => Circuit::Touchstone(block),
+            Circuit::Netlist(netlist) => Circuit::Netlist(Box::new(netlist.map(f))),
         }
     }
 }
@@ -393,6 +399,9 @@ impl<F> Circuit<F> {
     pub fn check_shape(&self) -> Result<(), ProjectError> {
         if let Circuit::Touchstone(block) = self {
             block.check().map_err(ProjectError::InvalidElement)?;
+        }
+        if let Circuit::Netlist(netlist) = self {
+            netlist.check().map_err(ProjectError::InvalidElement)?;
         }
         if let Circuit::Rlc {
             resistance: None,
@@ -411,6 +420,22 @@ impl<F> Circuit<F> {
     /// Whether this is a diode, which needs a solver's `diodes` capability.
     pub fn is_diode(&self) -> bool {
         matches!(self, Circuit::Diode(_))
+    }
+
+    /// Whether this is a netlist, which needs a solver's `circuits`
+    /// capability.
+    pub fn is_netlist(&self) -> bool {
+        matches!(self, Circuit::Netlist(_))
+    }
+
+    /// Whether runs with it cannot be combined linearly: a diode, or a
+    /// circuit with a diode or a source.
+    pub fn is_nonlinear(&self) -> bool {
+        match self {
+            Circuit::Diode(_) => true,
+            Circuit::Netlist(netlist) => netlist.is_nonlinear(),
+            _ => false,
+        }
     }
 
     /// Whether this is a Touchstone block, which needs a solver's

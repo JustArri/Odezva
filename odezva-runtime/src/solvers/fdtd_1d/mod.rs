@@ -19,6 +19,7 @@
 //! ones the general update in [`general`]. Lumped elements are sheets at
 //! nodes, solved with them in [`elements`].
 
+mod circuit;
 mod currents;
 mod diagnose;
 mod diode;
@@ -113,6 +114,7 @@ impl Solver for Fdtd1d {
                 nonlinear_materials: true,
                 dispersion_tables: true,
                 touchstone_blocks: true,
+                circuits: true,
                 output_bands: true,
                 conversion: true,
                 lumped_elements: true,

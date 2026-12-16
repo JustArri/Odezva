@@ -6,6 +6,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 ### Added
+ - Circuit elements, netlists of R, L, C, couplings, sources, controlled sources and diodes solved with the field
  - Touchstone blocks, one-port S, Y or Z data fitted to a passive admittance sheet
  - dispersion tables, measured ε or μ fitted to passive poles by vector fitting
  - field sources that launch fields imported from another job or tool

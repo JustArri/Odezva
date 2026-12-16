@@ -543,13 +543,14 @@ impl Model {
             }
         }
         for element in &self.elements {
-            if element.circuit.is_diode() {
+            if element.circuit.is_nonlinear() {
                 issues.push(ModelIssue {
                     target: IssueTarget::Element { id: element.id },
                     field: None,
                     code: IssueCode::Unsupported,
                     message: format!(
-                        "'{}' is a diode, so runs cannot be combined linearly",
+                        "'{}' is a diode or a circuit with a diode or a source, so runs \
+                         cannot be combined linearly",
                         element.name
                     ),
                 });
@@ -1833,6 +1834,8 @@ fn check_capabilities(
             );
         } else if element.circuit.is_diode() && !capabilities.diodes {
             unsupported(target, None, format!("diodes ('{}')", element.name));
+        } else if element.circuit.is_netlist() && !capabilities.circuits {
+            unsupported(target, None, format!("circuits ('{}')", element.name));
         } else if element.circuit.is_touchstone() && !capabilities.touchstone_blocks {
             unsupported(
                 target,

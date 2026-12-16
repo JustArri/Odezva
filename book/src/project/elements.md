@@ -1,9 +1,9 @@
 # Lumped elements
 
 A lumped element is a circuit at one place in the domain: a resistor, an
-inductor and a capacitor, in series or in parallel, a diode, or a one-port
-from a Touchstone file (`elements` in projects and models). Elements hold
-no material and fill no volume.
+inductor and a capacitor, in series or in parallel, a diode, a one-port
+from a Touchstone file, or a netlist of many components (`elements` in
+projects and models). Elements hold no material and fill no volume.
 
 ```
 Element { name, position, circuit }
@@ -16,8 +16,9 @@ circuit
             series_resistance?, junction_capacitance?, junction_potential?,
             grading_coefficient?, depletion_coefficient?, transit_time?,
             breakdown_voltage?, breakdown_current? }
-└── touchstone { parameter, reference_impedance?, frequencies, values,
-                 max_order?, error_limit?, source? }
+├── touchstone { parameter, reference_impedance?, frequencies, values,
+│                max_order?, error_limit?, source? }
+└── netlist { angle, pitch, components }
 ```
 
 ```json
@@ -177,6 +178,57 @@ passive admittance Y = G + jωC + Σ r/(jω − p):
   **Touchstone block** kind loads a file, version 1 or 2.0, in MA, DB or
   RI. See [the design](../design/touchstone-blocks.md).
 
+## Circuits
+
+A `netlist` element is a circuit between its pin, node `1`, and its
+ground, node `0`, as CST's SPICE circuit element is:
+
+```json
+{ "name": "matched", "position": { "z": "50" },
+  "circuit": { "type": "netlist", "angle": "0", "pitch": "1", "components": [
+    { "type": "resistor", "name": "R1", "nodes": ["1", "2"], "value": "50" },
+    { "type": "inductor", "name": "L1", "nodes": ["2", "0"], "value": "10" },
+    { "type": "inductor", "name": "L2", "nodes": ["3", "0"], "value": "10" },
+    { "type": "coupling", "name": "K1", "inductors": ["L1", "L2"], "value": "0.5" },
+    { "type": "resistor", "name": "R2", "nodes": ["3", "0"], "value": "50" } ] } }
+```
+
+| `type` | Fields | `value` |
+| --- | --- | --- |
+| `resistor`, `inductor`, `capacitor` | `nodes` | in the project's units, positive |
+| `coupling` | `inductors`, two names | k, 0 to below 1 |
+| `voltage_source` | `nodes` | V(first) − V(second), V |
+| `current_source` | `nodes` | A through it, first node to second |
+| `vcvs` | `nodes`, `controls` | gain: V = gain · V(controls) |
+| `vccs` | `nodes`, `controls` | transconductance, S |
+| `cccs` | `nodes`, `control`, a voltage source | gain on its current |
+| `ccvs` | `nodes`, `control`, a voltage source | transresistance, Ω |
+| `diode` | `nodes` (anode, cathode), `parameters` | none |
+
+- **Nodes** are names. Currents flow through a component from its first
+  node to its second, as in SPICE; a voltage source's current flows
+  through it from + to −.
+- A **diode**'s `parameters` are the diode element's by name
+  (`saturation_current`, `series_resistance`, …, `parallel_capacitance`);
+  absent ones take SPICE's defaults. A given series resistance must stay
+  positive.
+- **Values** are expressions and may vary in time. `angle` and `pitch` are
+  constant: in 1D the element is a square array of the circuit of period
+  `pitch`, each copy seeing V₁ − V₀ = E·pitch along `angle` and carrying
+  J·pitch. A circuit across the run's polarization is idle.
+- Names must be unique, every component needs its nodes apart, a coupling
+  joins two inductors, a current-controlled source names a voltage
+  source, control nodes must join something, and a component must reach
+  node `1` (400). A circuit with no unique solution fails the run.
+- A run starts from the circuit's **DC operating point** with the pin
+  shorted, as the field is at rest, so a bias network holds its bias from
+  the start.
+- A circuit with a diode or a source makes runs nonlinear, so they cannot
+  be [combined](../jobs.md#combining-runs).
+- Solvers need the `circuits` capability. In the GUI the **Circuit** kind
+  edits the components; turning an RLC element into one keeps its parts.
+  See [the design](../design/circuits.md).
+
 ## Results
 
 The [energy balance](outputs.md#energy-balance) lists the elements beside
@@ -185,7 +237,10 @@ the energy their inductances and capacitances hold in `stored`, and what
 their time variation did in `modulation`. A diode's junction and series
 resistance count in `absorbed`, the energy its junction charge holds in
 `stored`. A Touchstone block counts what its C does not hold as
-`absorbed`, so its books close once it has let go.
+`absorbed`, so its books close once it has let go. A circuit counts the
+deviation from its operating point: what its resistors and junctions turn
+to heat in `absorbed`, the energy the deviation holds in `stored`, and
+what its sources and time variation give in `modulation`.
 
 ## Editing
 

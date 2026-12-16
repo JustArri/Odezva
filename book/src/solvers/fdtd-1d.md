@@ -7,8 +7,8 @@ It supports everything the project format has in 1D: all four boundaries,
 plane waves (elliptical too), waveguide and discrete ports, voltage and current sources, current densities, field sources, all signals and outputs, time- and space-varying
 materials and Debye, Lorentz and Drude dispersion, electric and magnetic,
 electric and magnetic loss tangents as their Debye terms, dispersion
-tables as their fitted poles, and one-port Touchstone blocks as sheets of
-their fitted admittance.
+tables as their fitted poles, one-port Touchstone blocks as sheets of
+their fitted admittance, and circuits as sheets of their netlist.
 
 ## Settings
 
@@ -116,6 +116,11 @@ fails and asks for padding of another material.
   scheme. A biased diode runs around its operating point, found before
   the run from the bias. A parallel capacitance folds into the node's
   update, so the junction's equation keeps one unknown.
+- A **circuit** sheet solves its netlist by modified nodal analysis inside
+  the node's step: the field at the pin is a Thévenin source, the
+  components follow the trapezoidal rule in charge and flux, and diodes
+  add Newton iterations with SPICE's junction limiting. It starts from
+  its DC operating point ([design](../design/circuits.md)).
 - An element may not sit on a node of a time-varying, space-varying or
   dispersive material, on a perfect conductor, on the domain's faces, or
   on another element's node: the run fails and says which element.

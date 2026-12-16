@@ -28,6 +28,7 @@
         unitOf,
         type UnitKey
     } from '$lib/units';
+    import CircuitEditor from './CircuitEditor.svelte';
     import EntityList from './EntityList.svelte';
     import ExprInput from './ExprInput.svelte';
     import OptionalExpr from './OptionalExpr.svelte';
@@ -195,7 +196,7 @@
         return circuit as CircuitString;
     }
 
-    type Kind = 'parallel' | 'series' | 'diode' | 'touchstone';
+    type Kind = 'parallel' | 'series' | 'diode' | 'touchstone' | 'netlist';
 
     /** An element waiting for its Touchstone file before it becomes a block. */
     let pending = $state<number | null>(null);
@@ -247,6 +248,31 @@
                 saturation_current: '1e-14'
             };
         }
+        if (kind === 'netlist') {
+            // The RLC circuit as components, so nothing is lost.
+            const rlc = target.circuit.type === 'rlc' ? target.circuit : null;
+            const values = parts.flatMap((part) => {
+                const field = rlc?.[part];
+                return field ? [[part, field.expression] as const] : [];
+            });
+            const type = {
+                resistance: 'resistor',
+                inductance: 'inductor',
+                capacitance: 'capacitor'
+            } as const;
+            const series = rlc?.topology === 'series';
+            const components = (values.length ? values : ([['resistance', '50']] as const)).map(
+                ([part, value], k, all) => ({
+                    type: type[part],
+                    name: `${symbols[part]}1`,
+                    nodes: series
+                        ? [k === 0 ? '1' : `${k + 1}`, k === all.length - 1 ? '0' : `${k + 2}`]
+                        : ['1', '0'],
+                    value
+                })
+            );
+            return { type: 'netlist', angle: '0', pitch: formatNumber(1), components };
+        }
         if (target.circuit.type === 'rlc') return circuitWith(target, { topology: kind });
         return { type: 'rlc', topology: kind, resistance: '50' };
     }
@@ -269,6 +295,10 @@
         if (target.circuit.type === 'touchstone') {
             const block = target.circuit;
             return `Touchstone ${block.source ?? block.parameter.toUpperCase()}, ${block.frequencies.length} points · ${z}`;
+        }
+        if (target.circuit.type === 'netlist') {
+            const count = target.circuit.components.length;
+            return `Circuit of ${count} ${count === 1 ? 'component' : 'components'} · ${z}`;
         }
         if (target.circuit.type === 'diode') {
             const circuit = target.circuit;
@@ -340,6 +370,7 @@
                             <option value="series">Series RLC</option>
                             <option value="diode">Diode</option>
                             <option value="touchstone">Touchstone block</option>
+                            <option value="netlist">Circuit</option>
                         </select>
                     </label>
                     <button type="button" class="btn btn-danger" onclick={() => remove(target)}>
@@ -361,7 +392,7 @@
                     <p class="text-muted text-xs">
                         Constant, and strictly inside the domain. In 1D an element is a sheet across
                         the domain at z: RLC values or a one-port's admittance per square, or an
-                        array of diodes.
+                        array of diodes or circuits.
                     </p>
                 </section>
                 {#if pending === target.id || target.circuit.type === 'touchstone'}
@@ -456,6 +487,20 @@
                             </p>
                         {/if}
                     </section>
+                {:else if target.circuit.type === 'netlist'}
+                    <CircuitEditor
+                        circuit={target.circuit}
+                        {units}
+                        diodeParameters={diodeParameters.map(([key, label, , unit, , initial]) => [
+                            key,
+                            label,
+                            unit,
+                            initial
+                        ])}
+                        commit={(circuit) =>
+                            attempt(() =>
+                                patch(target.id, { circuit: { type: 'netlist', ...circuit } })
+                            )} />
                 {:else if target.circuit.type === 'diode'}
                     {@const circuit = target.circuit}
                     {@const bias = circuit.bias}
