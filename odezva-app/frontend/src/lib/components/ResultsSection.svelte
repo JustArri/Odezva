@@ -164,6 +164,15 @@
         {/if}
     </div>
 
+    {#if results?.warnings?.length}
+        <ul
+            class="border-line text-warn max-h-32 shrink-0 overflow-auto border-b px-5 py-2 text-xs"
+            aria-label="Warnings">
+            {#each results.warnings as warning, index (index)}
+                <li>{warning}</li>
+            {/each}
+        </ul>
+    {/if}
     {#if !finished.length}
         <p class="text-muted p-5">No results yet: they appear here when a job finishes.</p>
     {:else if error}
