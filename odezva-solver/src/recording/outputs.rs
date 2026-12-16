@@ -2,8 +2,8 @@
 //!
 //! In the time domain probes keep every step, and a DFT for their spectrum;
 //! frequency monitors run a DFT of the field and of the signal and divide;
-//! time monitors take snapshots at the first step at or after each sample
-//! time.
+//! time monitors take a snapshot every whole number of steps, the nearest
+//! to their step.
 
 use super::{
     Fields, Frame, Shifted, Times,
@@ -24,7 +24,44 @@ use crate::{
 use std::f64::consts::PI;
 
 /// At most this many values (snapshots × points) per time monitor.
-const MAX_SERIES_VALUES: usize = 100_000_000;
+pub const MAX_SERIES_VALUES: usize = 100_000_000;
+
+/// Snapshots per period of the highest frequency of interest, for a time
+/// monitor without a step.
+const AUTOMATIC_SNAPSHOTS: f64 = 20.0;
+
+/// The snapshot step a time monitor asks for, s: its `step`, or a twentieth
+/// of the period of `top`, the highest frequency of interest. `None` when
+/// neither is known.
+pub fn requested_step(step: Option<f64>, top: f64) -> Option<f64> {
+    step.or_else(|| (top > 0.0).then(|| 1.0 / (AUTOMATIC_SNAPSHOTS * top)))
+}
+
+/// Every how many steps of `dt` a time monitor takes a snapshot: the whole
+/// number nearest its step, at least 1.
+pub fn snapshot_every(step: Option<f64>, top: f64, dt: f64) -> usize {
+    requested_step(step, top).map_or(1, |step| ((step / dt).round() as usize).max(1))
+}
+
+/// When a time monitor's quantity is: E's time or H's, half a step apart.
+/// One that needs both is taken at H's, with E averaged over the two steps
+/// around it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Timing {
+    Electric,
+    Magnetic,
+    Both,
+}
+
+fn timing(field: MonitorField) -> Timing {
+    match field {
+        MonitorField::E | MonitorField::CurrentDensity | MonitorField::ElectricEnergyDensity => {
+            Timing::Electric
+        }
+        MonitorField::H | MonitorField::MagneticEnergyDensity => Timing::Magnetic,
+        MonitorField::PowerFlow | MonitorField::PowerLossDensity => Timing::Both,
+    }
+}
 
 fn constant(value: &ExpressionValue) -> f64 {
     value.constant().unwrap_or_default()
@@ -255,9 +292,17 @@ pub(super) enum TimeOutput {
         grid: Grid<Array>,
         frame: Frame<f64>,
         start: f64,
-        step: f64,
         /// `None`: until the run stops.
         end: Option<f64>,
+        /// The step it asked for, which counts its snapshots up to `end`.
+        step: f64,
+        /// Every how many steps it takes a snapshot, the steps recorded so
+        /// far, and the one it took its first at.
+        every: usize,
+        steps: usize,
+        first: Option<usize>,
+        /// E one step before a snapshot, for a quantity that needs both.
+        before: Vec<[f64; 3]>,
         /// The most snapshots it takes.
         limit: usize,
         times: Vec<f64>,
@@ -458,8 +503,20 @@ impl TimeOutput {
                 grid: grid.clone(),
                 frame: Frame::new(points),
                 start: constant(start),
-                step: constant(step),
                 end: end.as_ref().map(constant),
+                step: requested_step(
+                    step.as_ref().map(constant),
+                    frequencies.iter().copied().fold(0.0, f64::max),
+                )
+                .unwrap_or(dt),
+                every: snapshot_every(
+                    step.as_ref().map(constant),
+                    frequencies.iter().copied().fold(0.0, f64::max),
+                    dt,
+                ),
+                steps: 0,
+                first: None,
+                before: Vec::new(),
                 limit: MAX_SERIES_VALUES / points.max(1),
                 times: Vec::new(),
                 rows: Default::default(),
@@ -605,27 +662,45 @@ impl TimeOutput {
                 tap,
                 frame,
                 start,
-                step,
                 end,
+                step: requested,
+                every,
+                steps,
+                first,
+                before,
                 limit,
                 times: taken,
                 rows,
                 ..
             } => {
-                let mut sampled = false;
-                loop {
-                    let target = *start + taken.len() as f64 * *step;
-                    let due = taken.len() < *limit
-                        && end.is_none_or(|end| target <= end * (1.0 + 1e-12))
-                        && times.e >= target - dt / 2.0;
-                    if !due {
-                        break;
+                let timing = timing(*field);
+                let time = match timing {
+                    Timing::Electric => times.e,
+                    Timing::Magnetic | Timing::Both => times.h,
+                };
+                let step = *steps;
+                *steps += 1;
+                // As many snapshots as its step asks for up to its end,
+                // whichever steps they fall on.
+                let open = |taken: usize| {
+                    taken < *limit
+                        && end.is_none_or(|end| {
+                            *start + taken as f64 * *requested <= end + 1e-9 * *requested
+                        })
+                };
+                let due = |step: usize, time: f64, first: Option<usize>| match first {
+                    None => time >= *start - dt / 2.0,
+                    Some(first) => (step - first).is_multiple_of(*every),
+                };
+                if open(taken.len()) && due(step, time, *first) {
+                    first.get_or_insert(step);
+                    fields.sample(*tap, frame);
+                    if timing == Timing::Both && before.len() == frame.e.len() {
+                        for (e, before) in frame.e.iter_mut().zip(before.iter()) {
+                            *e = std::array::from_fn(|k| 0.5 * (e[k] + before[k]));
+                        }
                     }
-                    if !sampled {
-                        fields.sample(*tap, frame);
-                        sampled = true;
-                    }
-                    taken.push(times.e);
+                    taken.push(time);
                     let rows = if field.is_scalar() {
                         &mut rows[..1]
                     } else {
@@ -637,6 +712,13 @@ impl TimeOutput {
                             row.push(value);
                         }
                     }
+                }
+                // E for the next step's snapshot, at H's time between them.
+                before.clear();
+                if timing == Timing::Both && open(taken.len()) && due(step + 1, time + dt, *first) {
+                    // A snapshot this step averaged its E: sample afresh.
+                    fields.sample(*tap, frame);
+                    before.extend_from_slice(&frame.e);
                 }
             }
             TimeOutput::Balance | TimeOutput::PortSignals | TimeOutput::Nothing => {}
@@ -964,6 +1046,6 @@ fn grid_shape(grid: &Grid<Array>) -> Vec<usize> {
     }
 }
 
-fn grid_points(grid: &Grid<Array>) -> usize {
+pub(super) fn grid_points(grid: &Grid<Array>) -> usize {
     grid_shape(grid).iter().product()
 }

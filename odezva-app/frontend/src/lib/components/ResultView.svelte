@@ -47,14 +47,15 @@
     import FieldMap from './FieldMap.svelte';
     import {
         fieldSymbol,
-        frameOf,
-        framesAt,
+        frameAtPosition,
+        framesAtPosition,
         isMap2d,
         phases,
         phaseValues,
         mapRange,
         signed,
         mapValues,
+        timeAtPosition,
         type MapComponent,
         type MapPart
     } from '$lib/fieldMap';
@@ -735,7 +736,7 @@
         {@const times = arrays.times}
         {@const index = Math.min(frame, times.data.length - 1)}
         {@const values = mapValues(
-            framesAt(arrays, index),
+            framesAtPosition(arrays, index),
             mapShown,
             mapShown === 'magnitude' ? 'abs' : 're'
         )}
@@ -756,12 +757,12 @@
             <Playback
                 times={scaled(times, units.time.scale)}
                 unit={units.time.name}
+                smoothing
                 bind:index={frame} />
         </div>
     {:else if result.data.type === 'field_series'}
         {@const times = arrays.times}
         {@const field = arrays[shown]}
-        {@const points = arrays['grid.z'].data.length}
         {@const index = Math.min(frame, times.data.length - 1)}
         {@const top = peak(field) * 1.05 || 1}
         <div class="grid gap-1">
@@ -774,17 +775,18 @@
                 series={[
                     {
                         label: componentName(shown),
-                        values: field.data.subarray(index * points, (index + 1) * points)
+                        values: frameAtPosition(field, index).data
                     }
                 ]}
                 xLabel="z ({units.length.name})"
                 yLabel={fieldLabel || '1'}
                 yRange={[-top, top]}
                 bands={map ? [] : geometry}
-                backdrop={backdrop(times.data[index])} />
+                backdrop={backdrop(timeAtPosition(times.data, index))} />
             <Playback
                 times={scaled(times, units.time.scale)}
                 unit={units.time.name}
+                smoothing
                 bind:index={frame} />
         </div>
     {:else if result.data.type === 'scalar_snapshot' && isMap2d(arrays)}
@@ -832,7 +834,7 @@
             {/snippet}
             {@render map2d(
                 arrays,
-                frameOf(arrays.values, index).data,
+                frameAtPosition(arrays.values, index).data,
                 (seriesRange?.[0] ?? 0) < 0,
                 quantity,
                 data.values.unit,
@@ -842,13 +844,13 @@
             <Playback
                 times={scaled(times, units.time.scale)}
                 unit={units.time.name}
+                smoothing
                 bind:index={frame} />
         </div>
     {:else if result.data.type === 'scalar_series'}
         {@const data = result.data}
         {@const times = arrays.times}
         {@const values = arrays.values}
-        {@const points = arrays['grid.z'].data.length}
         {@const index = Math.min(frame, times.data.length - 1)}
         {@const top = peak(values) * 1.05 || 1}
         <div class="grid gap-1">
@@ -858,17 +860,18 @@
                 series={[
                     {
                         label: data.values.unit,
-                        values: values.data.subarray(index * points, (index + 1) * points)
+                        values: frameAtPosition(values, index).data
                     }
                 ]}
                 xLabel="z ({units.length.name})"
                 yLabel={data.values.unit}
                 yRange={[0, top]}
                 bands={map ? [] : geometry}
-                backdrop={backdrop(times.data[index])} />
+                backdrop={backdrop(timeAtPosition(times.data, index))} />
             <Playback
                 times={scaled(times, units.time.scale)}
                 unit={units.time.name}
+                smoothing
                 bind:index={frame} />
         </div>
     {:else if result.data.type === 's_matrix'}

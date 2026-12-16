@@ -2,6 +2,8 @@ import { expect, test } from 'bun:test';
 import type { NpyArray } from '$lib/api/npy';
 import {
     fieldSymbol,
+    frameAtPosition,
+    timeAtPosition,
     fitAspect,
     frameOf,
     isMap2d,
@@ -193,4 +195,24 @@ test('a phase frame is Re{c·e^{jφ}}', () => {
 
 test('the phases of a period leave out 360°', () => {
     expect(Array.from(phases(4)).join()).toBe('0,90,180,270');
+});
+
+const series: NpyArray = {
+    shape: [3, 2],
+    complex: false,
+    data: Float64Array.from([0, 10, 2, 20, 4, 40])
+};
+
+test('frameAtPosition: a whole position is that frame', () => {
+    expect(Array.from(frameAtPosition(series, 1).data)).toEqual([2, 20]);
+});
+
+test('frameAtPosition: between frames it blends the two around it', () => {
+    expect(Array.from(frameAtPosition(series, 1.25).data)).toEqual([2.5, 25]);
+    expect(timeAtPosition([0, 1, 3], 1.5)).toBe(2);
+});
+
+test('frameAtPosition: past the last frame it holds the last', () => {
+    expect(Array.from(frameAtPosition(series, 2.7).data)).toEqual([4, 40]);
+    expect(timeAtPosition([0, 1, 3], 2.7)).toBe(3);
 });

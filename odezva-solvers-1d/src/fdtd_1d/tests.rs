@@ -652,7 +652,7 @@ fn densities_over_time_are_half_e_d_and_the_conduction_loss() {
                     at: Sampling::Times {
                         start: "0".into(),
                         end: Some("1".into()),
-                        step: "0.05".into(),
+                        step: Some("0.05".into()),
                     },
                     region: Some(Region::z("45", "55")),
                 },
@@ -673,13 +673,22 @@ fn densities_over_time_are_half_e_d_and_the_conduction_loss() {
     assert_eq!((e.len(), p.len()), (w.len(), w.len()));
     let eps = 4.0 * super::medium::EPS_0;
     assert!(w.iter().any(|&w| w > 0.0));
-    for ((e, w), p) in e.iter().zip(w).zip(p) {
+    for (e, w) in e.iter().zip(w) {
         assert!(
             (w - 0.5 * eps * e * e).abs() <= 1e-9 * eps,
             "{w} against {e}"
         );
-        assert!((p - 0.1 * e * e).abs() <= 1e-12, "{p} against {e}");
     }
+    // The loss is taken half a step earlier, at H's time, with E averaged
+    // over the steps around it: over the pulse it sums to σE².
+    let (lost, expected) = (
+        p.iter().sum::<f64>(),
+        e.iter().map(|e| 0.1 * e * e).sum::<f64>(),
+    );
+    assert!(
+        (lost - expected).abs() <= 0.01 * expected,
+        "{lost} against {expected}"
+    );
 }
 
 #[test]
@@ -1894,7 +1903,7 @@ fn a_time_monitor_without_an_end_records_until_the_run_stops() {
                     at: Sampling::Times {
                         start: "0.2".into(),
                         end: end.map(Into::into),
-                        step: "0.1".into(),
+                        step: Some("0.1".into()),
                     },
                     region: None,
                 },
@@ -1915,11 +1924,19 @@ fn a_time_monitor_without_an_end_records_until_the_run_stops() {
     let (to_end, to_end_x) = series(1);
     let (short, _) = series(2);
 
-    // 0.2, 0.3, …, 1.5 ns: up to the stop, the same as ending there.
-    assert_eq!(open.len(), 14, "{open:?}");
-    assert!((open[13] - 1.5e-9).abs() < 2e-12, "last at {}", open[13]);
+    // Every whole number of steps nearest 0.1 ns, evenly, up to the stop,
+    // the same as ending there.
+    let step = open[1] - open[0];
+    assert!((step - 0.1e-9).abs() < 0.005e-9, "step {step}");
+    assert!(
+        open.windows(2)
+            .all(|pair| (pair[1] - pair[0] - step).abs() < 1e-15),
+        "{open:?}"
+    );
+    assert!((open[0] - 0.2e-9).abs() < step / 2.0);
+    assert!(1.5e-9 - open.last().unwrap() < step, "{open:?}");
     assert_eq!((open, open_x), (to_end, to_end_x));
-    assert_eq!(short.len(), 4);
+    assert_eq!(short.len(), 4, "{short:?} every {step}");
 }
 
 fn energy_balance(project: &mut Project) {
@@ -6765,4 +6782,134 @@ fn runs_that_end_before_the_field_rings_down_warn_of_truncated_spectra() {
     )
     .unwrap();
     assert!(decayed.warnings.is_empty(), "{:?}", decayed.warnings);
+}
+
+#[test]
+fn time_monitors_snap_to_the_time_steps_and_take_power_at_one_time() {
+    let mut project = project("100");
+    plane_wave(&mut project, Direction::PlusZ, Polarization::X);
+    for (field, step) in [
+        (MonitorField::H, Some("0.03")),
+        (MonitorField::PowerFlow, Some("0.03")),
+        // Far below the time step.
+        (MonitorField::E, Some("0.0001")),
+        (MonitorField::E, None),
+    ] {
+        project
+            .create_output(OutputInput {
+                name: format!("{field:?} {step:?}"),
+                kind: OutputKind::FieldMonitor {
+                    field,
+                    at: Sampling::Times {
+                        start: "0".into(),
+                        end: Some("1".into()),
+                        step: step.map(Into::into),
+                    },
+                    region: Some(Region::z("50", "50")),
+                },
+            })
+            .unwrap();
+    }
+    let results = run_with(&mut project, StopCriterion::Duration { time: "1".into() }).unwrap();
+    let series = |index: usize| match &results.outputs[index].data {
+        OutputData::FieldSeries(series) => (
+            real(&series.times.data).to_vec(),
+            real(&series.x.data).to_vec(),
+            real(&series.y.data).to_vec(),
+            real(&series.z.data).to_vec(),
+        ),
+        _ => panic!("a field series expected"),
+    };
+
+    // A step below the time step takes one snapshot per step, and says so.
+    let (fine, ..) = series(2);
+    let dt = fine[1] - fine[0];
+    assert!(dt > 0.0001e-9, "{dt}");
+    assert!(
+        fine.windows(2)
+            .all(|pair| (pair[1] - pair[0] - dt).abs() < 1e-18),
+        "{fine:?}"
+    );
+    assert!(
+        results
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("'E Some(\"0.0001\")' takes a snapshot every 1")),
+        "{:?}",
+        results.warnings
+    );
+
+    // Without a step: a twentieth of the top frequency's period, 1/(20·10 GHz).
+    let (automatic, ..) = series(3);
+    let step = automatic[1] - automatic[0];
+    assert!((step - 5e-12).abs() <= dt / 2.0, "automatic step {step}");
+
+    // H and the power flow are at H's times, half a step before E's, and a
+    // wave travelling along +z carries S = η₀ H² there.
+    let (h_times, _, h, _) = series(0);
+    let (s_times, _, _, s) = series(1);
+    assert_eq!(h_times, s_times);
+    assert!(
+        h_times
+            .iter()
+            .all(|time| ((time + dt / 2.0) / dt - ((time + dt / 2.0) / dt).round()).abs() < 1e-6),
+        "{h_times:?}"
+    );
+    let largest = s.iter().copied().fold(0.0, f64::max);
+    assert!(largest > 0.0);
+    for (h, s) in h.iter().zip(&s) {
+        let expected = 376.730_313_412 * h * h;
+        assert!(
+            (s - expected).abs() <= 0.02 * largest,
+            "{s} against {expected}"
+        );
+    }
+}
+
+#[test]
+fn the_mesh_diagnostic_estimates_what_time_monitors_take() {
+    let mut project = project("100");
+    plane_wave(&mut project, Direction::PlusZ, Polarization::X);
+    for (name, end) in [("bounded", Some("1")), ("open", None)] {
+        project
+            .create_output(OutputInput {
+                name: name.into(),
+                kind: OutputKind::FieldMonitor {
+                    field: MonitorField::E,
+                    at: Sampling::Times {
+                        start: "0".into(),
+                        end: end.map(Into::into),
+                        step: Some("0.1".into()),
+                    },
+                    region: None,
+                },
+            })
+            .unwrap();
+    }
+    let results = run_setup(
+        &mut project,
+        SolverSetup::new("fdtd_1d")
+            .with("cells_per_wavelength", "20")
+            .with("min_cell_size", "0.01")
+            .with_choice("stop", "duration")
+            .with("duration", "1")
+            .with_diagnostic("mesh"),
+    )
+    .unwrap();
+    let text = |name: &str| match &results.diagnostics[0].values[&format!("monitor: {name}")] {
+        crate::jobs::results::DiagnosticValue::Text(text) => text.clone(),
+        other => panic!("{other:?}"),
+    };
+    let bounded = text("bounded");
+    assert!(
+        bounded.starts_with("every 21 time steps (0.09932 ns)"),
+        "{bounded}"
+    );
+    assert!(bounded.contains("11 snapshots"), "{bounded}");
+    let open = text("open");
+    assert!(open.contains("until the run stops, at most"), "{open}");
+    let OutputData::FieldSeries(series) = &results.outputs[0].data else {
+        panic!("a field series expected");
+    };
+    assert_eq!(series.times.data.len(), 11);
 }

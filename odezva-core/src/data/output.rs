@@ -113,12 +113,14 @@ pub enum Sampling<F> {
     /// The field's phasor at one frequency.
     Frequency { frequency: F },
     /// Snapshots at `start`, `start + step`, … up to `end`, or until the
-    /// run stops when `end` is absent or `null`.
+    /// run stops when `end` is absent or `null`. Without a `step` the
+    /// solver picks one from the frequencies of interest.
     Times {
         start: F,
         #[serde(default = "none", skip_serializing_if = "Option::is_none")]
         end: Option<F>,
-        step: F,
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        step: Option<F>,
     },
 }
 
@@ -269,7 +271,7 @@ impl<F> FieldSet<F> for Sampling<F> {
             Sampling::Times { start, end, step } => {
                 let mut fields = vec![(&START, start)];
                 fields.extend(end.iter().map(|end| (&END, end)));
-                fields.push((&STEP, step));
+                fields.extend(step.iter().map(|step| (&STEP, step)));
                 fields
             }
         };
@@ -287,7 +289,7 @@ impl<F> FieldSet<F> for Sampling<F> {
             Sampling::Times { start, end, step } => Sampling::Times {
                 start: f(&START, start),
                 end: end.map(|end| f(&END, end)),
-                step: f(&STEP, step),
+                step: step.map(|step| f(&STEP, step)),
             },
         }
     }

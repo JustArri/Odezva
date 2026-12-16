@@ -11,7 +11,7 @@ Output { name, kind }
 
 kind
 ├── field_probe   { field, component, position, band?, conversion? }
-├── field_monitor { field, at: frequency { frequency } | times { start, end?, step }, region? }
+├── field_monitor { field, at: frequency { frequency } | times { start, end?, step? }, region? }
 ├── s_parameters  { ports?, conversion? }
 ├── energy_balance {}
 └── port_signals  { ports?, band? }
@@ -50,7 +50,7 @@ A field over the domain, or over a region of it.
 |---|---|
 | `field` | `e`, `h`, `power_flow`, `current_density`, `electric_energy_density`, `magnetic_energy_density`, `power_loss_density` |
 | `at` | `frequency { frequency }`: the steady-state phasor at one frequency |
-|  | `times { start, end?, step }`: snapshots at those times; without `end`, until the run stops |
+|  | `times { start, end?, step? }`: snapshots at those times; without `end`, until the run stops; without `step`, 20 per period of the highest frequency of interest |
 | `region` | optional `{ min, max }`, two points of constant lengths: the box it records; absent, the whole domain |
 
 ```json
@@ -93,6 +93,15 @@ At **times**, the result is a series of snapshots (`start` to `end` by
 runs: an energy-decay run ends when it ends, not at a time you know in
 advance. A monitor whose end is before its start is `invalid_interval`.
 Frequency-domain solvers cannot give time snapshots.
+
+Leave `step` out for an automatic one, a twentieth of the period at the end
+of the frequencies of interest: enough to play that frequency smoothly. A
+time-domain solver takes its snapshots on its own time steps, a whole
+number of steps apart, the nearest to the step (at least one step), and
+as many as the step asks for up to `end`. The result's `times` are those
+it took. When that differs from the step by more than 1 %, the job notes
+it. A setup's [mesh preview](../solvers/capabilities.md) says how often each time monitor
+will take a snapshot and how much memory its snapshots need.
 
 The result gives its values on a [grid](../results.md#field-grids): the
 solver's own sample points (cell centers or nodes) in meters. Results never

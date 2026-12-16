@@ -575,6 +575,121 @@ impl<'a> Plan<'a> {
         self.exits.len()
     }
 
+    /// Notes on the time monitors whose step is not a whole number of
+    /// time steps `dt`: their snapshots are, the nearest to it.
+    pub fn snapshot_notes(&self, dt: f64) -> Vec<String> {
+        let unit = self.input.project.units().time;
+        let shown = |seconds: f64| {
+            format!(
+                "{} {}",
+                significant(seconds / unit.si_factor(), 4),
+                unit.symbol()
+            )
+        };
+        self.input
+            .model
+            .outputs
+            .iter()
+            .filter_map(|output| {
+                let OutputKind::FieldMonitor {
+                    at:
+                        Sampling::Times {
+                            step: Some(step), ..
+                        },
+                    ..
+                } = &output.kind
+                else {
+                    return None;
+                };
+                let step = step.constant()?;
+                let every = outputs::snapshot_every(Some(step), 0.0, dt);
+                let actual = every as f64 * dt;
+                ((actual - step).abs() > 0.01 * step).then(|| {
+                    format!(
+                        "'{}' takes a snapshot every {every} time steps, {} apart, the nearest \
+                         to its step of {}",
+                        output.name,
+                        shown(actual),
+                        shown(step)
+                    )
+                })
+            })
+            .collect()
+    }
+
+    /// For each time monitor, its name and what it will take at time step
+    /// `dt`: how often, how many points, and how much memory.
+    pub fn monitor_estimates(&self, dt: f64) -> Vec<(String, String)> {
+        let unit = self.input.project.units().time;
+        let shown = |seconds: f64| {
+            format!(
+                "{} {}",
+                significant(seconds / unit.si_factor(), 4),
+                unit.symbol()
+            )
+        };
+        let top = self.frequencies.iter().copied().fold(0.0, f64::max);
+        self.input
+            .model
+            .outputs
+            .iter()
+            .zip(&self.taps)
+            .filter_map(|(output, tap)| {
+                let OutputKind::FieldMonitor {
+                    field,
+                    at: Sampling::Times { start, end, step },
+                    ..
+                } = &output.kind
+                else {
+                    return None;
+                };
+                let (_, grid) = tap.as_ref()?;
+                let points = outputs::grid_points(grid);
+                let step = step.as_ref().and_then(ExpressionValue::constant);
+                let requested = outputs::requested_step(step, top).unwrap_or(dt);
+                let every = outputs::snapshot_every(step, top, dt);
+                let components = if field.is_scalar() { 1 } else { 3 };
+                let bytes = (points * components * 8) as f64;
+                let limit = outputs::MAX_SERIES_VALUES / points.max(1);
+                let how = format!(
+                    "every {every} time step{} ({}{}), {points} point{}, {} a snapshot",
+                    if every == 1 { "" } else { "s" },
+                    shown(every as f64 * dt),
+                    if step.is_none() { ", automatic" } else { "" },
+                    if points == 1 { "" } else { "s" },
+                    memory(bytes)
+                );
+                let span = match (
+                    start.constant(),
+                    end.as_ref().and_then(ExpressionValue::constant),
+                ) {
+                    (Some(start), Some(end)) => {
+                        let count = ((end - start) / requested + 1e-9).floor() as usize + 1;
+                        let count = count.min(limit);
+                        format!("{count} snapshots, {}", memory(count as f64 * bytes))
+                    }
+                    _ => format!(
+                        "until the run stops, at most {limit} snapshots ({}, {})",
+                        shown(limit as f64 * every as f64 * dt),
+                        memory(limit as f64 * bytes)
+                    ),
+                };
+                Some((output.name.clone(), format!("{how}; {span}")))
+            })
+            .collect()
+    }
+
+    /// Adds [`Self::monitor_estimates`] to a mesh diagnostic, each as the
+    /// text `monitor: <name>`.
+    pub fn describe_monitors(&self, dt: f64, mesh: &mut DiagnosticResult<Array>) {
+        for (name, text) in self.monitor_estimates(dt) {
+            mesh.values.insert(
+                format!("monitor: {name}"),
+                crate::jobs::results::DiagnosticValue::Text(text),
+            );
+        }
+    }
+
     /// Starts recording a time-domain run, stepping by `dt`: of `terminal`
     /// alone, or of `drives` together when `terminal` is `None`.
     pub fn time_run(&self, terminal: Option<Terminal>, drives: &[Drive], dt: f64) -> TimeRun<'_> {
@@ -1045,5 +1160,26 @@ impl FrequencyRun<'_> {
             column: self.waves.column().map(|column| (self.terminal, column)),
             warnings: Vec::new(),
         }
+    }
+}
+
+/// `value` with `digits` significant digits and no exponent: `0.004744`,
+/// `12.35`, `1235`.
+fn significant(value: f64, digits: i32) -> String {
+    if value == 0.0 || !value.is_finite() {
+        return format!("{value}");
+    }
+    let magnitude = value.abs().log10().floor() as i32;
+    let decimals = (digits - 1 - magnitude).max(0) as usize;
+    format!("{value:.decimals$}")
+}
+
+/// A size in bytes, in kB, MB or GB.
+fn memory(bytes: f64) -> String {
+    match bytes {
+        b if b < 1e3 => format!("{b:.0} B"),
+        b if b < 1e6 => format!("{} kB", significant(b / 1e3, 3)),
+        b if b < 1e9 => format!("{} MB", significant(b / 1e6, 3)),
+        b => format!("{} GB", significant(b / 1e9, 3)),
     }
 }

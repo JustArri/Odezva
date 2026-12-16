@@ -200,7 +200,10 @@ with a color bar and the value under the mouse below it:
   of the frame within it shows below. With the magnitude chosen, it
   plays the length of the vector at each instant.
 - A time monitor plays its frames with the same player as in 1D, on one
-  color scale for the whole run, so frames compare.
+  color scale for the whole run, so frames compare. **Smooth** (on by
+  default) plays between frames too, blending the two around each moment
+  linearly, so a coarse step still moves smoothly; off, it steps frame
+  by frame.
 - Energy and loss densities show as maps too.
 - **Structure** draws the project's objects over the field in their
   material colors, outlined; **Fill** sets how opaque their fill is, down

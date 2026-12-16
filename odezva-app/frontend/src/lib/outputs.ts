@@ -76,7 +76,9 @@ export function outputParameters(
                       (at.end
                           ? `${at.end.expression} ${timeUnits[units.time]}`
                           : 'the end of the run') +
-                      `, every ${at.step.expression} ${timeUnits[units.time]}`;
+                      (at.step
+                          ? `, every ${at.step.expression} ${timeUnits[units.time]}`
+                          : ', at an automatic step');
             const region = kind.region
                 ? regionText(kind.region.min, kind.region.max, length)
                 : 'the whole domain';

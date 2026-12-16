@@ -210,6 +210,16 @@ impl Solver for Fdtd1d {
         .map_err(SolverError::Failed)?;
         tracing::info!("Fourier transforms sample every {every} steps");
         let plan = plan.sampling_every(every);
+        results
+            .warnings
+            .extend(plan.snapshot_notes(problem.grid.dt));
+        if let Some(diagnostic) = results
+            .diagnostics
+            .iter_mut()
+            .find(|d| d.id == diagnose::MESH)
+        {
+            plan.describe_monitors(problem.grid.dt, diagnostic);
+        }
         if let Some(together) = problem.together(input).map_err(SolverError::Failed)? {
             let (run, diagnostics) =
                 problem.solve(input, &plan, &mesh, &together, true, context)?;
@@ -605,7 +615,25 @@ impl Mesher for Rectilinear1d {
 
     fn mesh(&self, input: &SolverInput) -> Result<DiagnosticResult<Array>, SolverError> {
         let problem = Problem::new(input).map_err(SolverError::Failed)?;
-        Ok(diagnose::mesh(&problem.grid, problem.max_frequency))
+        let mut diagnostic = diagnose::mesh(&problem.grid, problem.max_frequency);
+        let axes = problem.axes(input).map_err(SolverError::Failed)?;
+        let mut mesh = FdtdMesh::new(
+            &problem.grid,
+            [
+                &problem.materials,
+                problem
+                    .cross
+                    .as_ref()
+                    .map_or(&problem.materials, |(cross, _)| cross),
+            ],
+            &problem.ports,
+            &problem.elements,
+            axes,
+        );
+        Plan::new(input, &mut mesh, problem.frequencies.clone())
+            .map_err(SolverError::Failed)?
+            .describe_monitors(problem.grid.dt, &mut diagnostic);
+        Ok(diagnostic)
     }
 }
 
