@@ -441,6 +441,15 @@ pub struct PortSignals<A> {
     pub incident_spectrum: A,
     /// `[frequencies, terminals]`, complex: Bᵢ(f).
     pub outgoing_spectrum: A,
+    /// `[frequencies, terminals]`, real: the energy spectral density
+    /// 2|Aᵢ(f)|², J/(m²·Hz) in 1D, so ∫₀^∞ of it is ∫aᵢ(t)² dt, the energy
+    /// the wave carried. Over the band only; absent in results saved before
+    /// it existed.
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub incident_energy: Option<A>,
+    /// `[frequencies, terminals]`, real: 2|Bᵢ(f)|².
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub outgoing_energy: Option<A>,
     /// `[times, terminals]`, Ω (per square in 1D): the TDR impedance
     /// profile Zᵢ(t) = Rᵢ (Aᵢ + Bᵢ)/(Aᵢ − Bᵢ), Aᵢ(t) and Bᵢ(t) the running
     /// integrals of aᵢ and bᵢ; see [`tdr_impedance`]. Present when a listed
@@ -613,6 +622,16 @@ impl<A> OutputData<A> {
             ]
             .into_iter()
             .chain(
+                data.incident_energy
+                    .as_ref()
+                    .map(|values| ("incident_energy", values)),
+            )
+            .chain(
+                data.outgoing_energy
+                    .as_ref()
+                    .map(|values| ("outgoing_energy", values)),
+            )
+            .chain(
                 data.tdr_impedance
                     .as_ref()
                     .map(|values| ("tdr_impedance", values)),
@@ -724,6 +743,14 @@ impl<A> OutputData<A> {
                 frequencies: f("frequencies", data.frequencies)?,
                 incident_spectrum: f("incident_spectrum", data.incident_spectrum)?,
                 outgoing_spectrum: f("outgoing_spectrum", data.outgoing_spectrum)?,
+                incident_energy: data
+                    .incident_energy
+                    .map(|values| f("incident_energy", values))
+                    .transpose()?,
+                outgoing_energy: data
+                    .outgoing_energy
+                    .map(|values| f("outgoing_energy", values))
+                    .transpose()?,
                 tdr_impedance: data
                     .tdr_impedance
                     .map(|values| f("tdr_impedance", values))
@@ -937,4 +964,42 @@ pub struct DiagnosticArray<A> {
     /// The names of the arrays its dimensions run along, in order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub axes: Vec<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn port_signals_list_every_array_in_the_order_map_visits_them() {
+        let array = |name: &str| Array::real(name, vec![]);
+        let data = OutputData::PortSignals(PortSignals {
+            terminals: vec![],
+            reference_impedances: vec![],
+            start: 0.0,
+            step: 1.0,
+            incident: array("incident"),
+            outgoing: array("outgoing"),
+            frequencies: array("frequencies"),
+            incident_spectrum: array("incident_spectrum"),
+            outgoing_spectrum: array("outgoing_spectrum"),
+            incident_energy: Some(array("incident_energy")),
+            outgoing_energy: Some(array("outgoing_energy")),
+            tdr_impedance: Some(array("tdr_impedance")),
+        });
+        let listed: Vec<(&str, String)> = data
+            .arrays()
+            .into_iter()
+            .map(|(name, array)| (name, array.unit.clone()))
+            .collect();
+        let mut visited = Vec::new();
+        data.map(|name, array: Array| {
+            visited.push((name, array.unit));
+            Ok::<_, ()>(())
+        })
+        .unwrap();
+        assert_eq!(listed.len(), 8);
+        assert_eq!(listed, visited);
+        assert!(listed.iter().all(|(name, unit)| name == unit));
+    }
 }

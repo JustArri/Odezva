@@ -91,8 +91,8 @@ Left from the [conversion results](conversion.md):
   are referred to each port's own wave impedance today. It needs a sweep
   whose tones are commensurate with f_m (see [tone sweeps](tone-sweeps.md)),
   so it comes as a post-processing request later.
-- **Energy spectra per frequency**; the absolute spectra of the port waves
-  are done, as [port signals](port-signals.md).
+- **Energy spectra per frequency**: done (2026-12-16), as each port
+  wave's energy spectral density in [port signals](port-signals.md).
 - **Time-varying dispersion terms**: Debye and Lorentz terms whose
   parameters vary in time.
 

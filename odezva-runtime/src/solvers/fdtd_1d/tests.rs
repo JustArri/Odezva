@@ -4324,6 +4324,54 @@ fn port_signals_follow_a_wave_down_an_empty_line() {
 }
 
 #[test]
+fn the_energy_spectra_hold_each_wave_s_energy() {
+    use crate::data::excitation::Terminal;
+    let mut project = project("100");
+    let slab = material(&mut project, "slab", normal("4"));
+    layers(
+        &mut project,
+        &[("slab", slab, "40", "60"), ("after", VACUUM, "60", "100")],
+    );
+    port(&mut project, "p1", Face::ZMin, None);
+    port(&mut project, "p2", Face::ZMax, None);
+    // The 1–10 GHz pulse has nothing left above 20 GHz.
+    port_signals(&mut project, Some(("0", "20")));
+    let results = run_meshed(
+        &mut project,
+        "60",
+        StopCriterion::EnergyDecay {
+            level_db: "-80".into(),
+        },
+    )
+    .unwrap();
+    let data = port_data(&results, Some(Terminal::new(ExcitationId(0), 0)));
+    let frequencies = real(&data.frequencies.data);
+    let df = frequencies[1] - frequencies[0];
+    let densities = [
+        (&data.incident, data.incident_energy.as_ref().unwrap()),
+        (&data.outgoing, data.outgoing_energy.as_ref().unwrap()),
+    ];
+    for (waves, density) in densities {
+        assert_eq!(density.unit, "J/(m²·Hz)");
+        let density = real(&density.data);
+        for i in 0..2 {
+            let in_time: f64 = column(real(&waves.data), 2, i)
+                .iter()
+                .map(|x| x * x * data.step)
+                .sum();
+            let spectrum = column(density, 2, i);
+            // The trapezoid rule over the band.
+            let in_frequency = spectrum.iter().sum::<f64>() * df
+                - (spectrum[0] + spectrum[spectrum.len() - 1]) * df / 2.0;
+            assert!(
+                (in_frequency - in_time).abs() <= 0.01 * in_time,
+                "{in_frequency} against {in_time}"
+            );
+        }
+    }
+}
+
+#[test]
 fn port_signals_against_a_reference_impedance_give_the_port_voltage() {
     let mut project = project("100");
     let slab = material(&mut project, "slab", normal("4"));

@@ -232,10 +232,31 @@ impl PortRecording {
             incident,
             outgoing,
             frequencies: Array::real("Hz", self.frequencies.clone()),
+            incident_energy: energy_array(&spectra(&self.incident_dfts)),
+            outgoing_energy: energy_array(&spectra(&self.outgoing_dfts)),
             incident_spectrum: spectra(&self.incident_dfts),
             outgoing_spectrum: spectra(&self.outgoing_dfts),
         })
     }
+}
+
+/// The energy spectral density 2|X(f)|² of absolute spectra, one-sided:
+/// its integral over f ≥ 0 is the signal's ∫x(t)² dt.
+pub fn energy_array(spectrum: &Array) -> Option<Array> {
+    let ArrayData::Complex(values) = &spectrum.data else {
+        return None;
+    };
+    let unit = match spectrum.unit.as_str() {
+        "√(W/m²)·s" => "J/(m²·Hz)".to_owned(),
+        "√W·s" => "J/Hz".to_owned(),
+        unit => format!("2({unit})²·Hz"),
+    };
+    let density = values.iter().map(|x| 2.0 * x.abs().powi(2)).collect();
+    Some(Array::new(
+        spectrum.shape.clone(),
+        &unit,
+        ArrayData::Real(density),
+    ))
 }
 
 /// The TDR impedance profile of port waves `[times, terminals]`; see

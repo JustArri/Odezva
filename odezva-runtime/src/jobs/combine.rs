@@ -19,7 +19,9 @@ use crate::{
         signal::SignalId,
     },
     jobs::{Phase, Progress},
-    recording::{PortWaves, plane_shift, port_results, spectral, tdr_array, wave_unit},
+    recording::{
+        PortWaves, energy_array, plane_shift, port_results, spectral, tdr_array, wave_unit,
+    },
     waveform::Waveform,
 };
 use std::f64::consts::PI;
@@ -591,6 +593,8 @@ fn combine_port_signals(
     };
     let incident = combine(|run| &run.incident)?;
     let outgoing = combine(|run| &run.outgoing)?;
+    let incident_spectrum = spectrum(|run| &run.incident_spectrum)?;
+    let outgoing_spectrum = spectrum(|run| &run.outgoing_spectrum)?;
     Ok(PortSignals {
         terminals: first.terminals.clone(),
         reference_impedances: first.reference_impedances.clone(),
@@ -600,7 +604,9 @@ fn combine_port_signals(
         incident,
         outgoing,
         frequencies: Array::real("Hz", frequencies.clone()),
-        incident_spectrum: spectrum(|run| &run.incident_spectrum)?,
-        outgoing_spectrum: spectrum(|run| &run.outgoing_spectrum)?,
+        incident_energy: energy_array(&incident_spectrum),
+        outgoing_energy: energy_array(&outgoing_spectrum),
+        incident_spectrum,
+        outgoing_spectrum,
     })
 }
