@@ -597,6 +597,31 @@ fn a_conductor_reflects_everything_in_both_systems() {
 }
 
 #[test]
+fn the_mesh_of_a_conductor_gives_finite_values() {
+    let mut project = project("10", "100", Boundary::Periodic, Boundary::Open);
+    project
+        .create_object(ObjectInput::new(
+            "sheet",
+            MaterialId(1),
+            Shape::rectangle(("0", "50"), ("10", "60")),
+        ))
+        .unwrap();
+    plane_wave(&mut project, "0", "90");
+    let results = run_setup(
+        &mut project,
+        SolverSetup::new("fdtd_2d")
+            .with_choice("stop", "duration")
+            .with("duration", "0.01")
+            .with_diagnostic("mesh"),
+    )
+    .unwrap();
+    let mesh = &results.diagnostics[0];
+    let per = real(&mesh.arrays["cells_per_wavelength"].array.data);
+    // JSON has no infinity: one would fail the mesher's answer.
+    assert!(per.iter().all(|value| value.is_finite() && *value > 0.0));
+}
+
+#[test]
 fn a_plane_wave_cannot_enter_through_a_wall() {
     let mut project = project("100", "100", Boundary::Open, Boundary::Electric);
     plane_wave(&mut project, "30", "90");

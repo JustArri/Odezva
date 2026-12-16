@@ -61,22 +61,19 @@ pub(super) fn mesh(
     let (cx, cz) = (x.h.len(), z.h.len());
     let cell_x: Vec<f64> = (0..cx).map(|c| x.center(c)).collect();
     let cell_z: Vec<f64> = (0..cz).map(|c| z.center(c)).collect();
-    let mut per_wavelength = vec![f64::INFINITY; cx * cz];
+    let mut per_wavelength = vec![0.0; cx * cz];
     let mut fewest = f64::INFINITY;
     for i in 0..cx {
         for k in 0..cz {
             let medium = &materials.media[materials.at(x.clamp(cell_x[i]), z.clamp(cell_z[k]))];
-            if medium.pec {
-                continue;
-            }
-            let index = medium.max_index;
-            if index <= 0.0 {
-                continue;
-            }
+            // No wave runs inside a perfect conductor: it gets vacuum's
+            // value, which JSON can carry, and counts for no minimum.
+            let wave = !medium.pec && medium.max_index > 0.0;
+            let index = if wave { medium.max_index } else { 1.0 };
             let value = C_0 / (max_frequency * index) / x.h[i].max(z.h[k]);
             per_wavelength[i * cz + k] = value;
             let inside = (x.first..x.last).contains(&i) && (z.first..z.last).contains(&k);
-            if inside {
+            if wave && inside {
                 fewest = fewest.min(value);
             }
         }

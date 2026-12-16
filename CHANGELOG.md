@@ -135,6 +135,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
  - API test crate
 
 ### Fixed
+ - the 2D mesh preview of a project with a perfect conductor
  - expanding a solver card no longer shifts the page sideways
  - a second scrollbar on the Solvers page
  - Jobs no longer show as outdated after their project is saved and reopened unchanged.
