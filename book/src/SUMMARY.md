@@ -60,4 +60,5 @@
 - [TDR](design/tdr.md)
 - [Resonances](design/resonances.md)
 - [Extrapolating short runs](design/extrapolation.md)
+- [Plots of dispersive fits](design/dispersion-plots.md)
 - [Roadmap](design/roadmap.md)

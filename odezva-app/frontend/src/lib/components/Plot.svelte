@@ -6,6 +6,8 @@
         /** A CSS color; by default the next of the palette. */
         color?: string;
         dash?: boolean;
+        /** Markers only, no line: values given at a few x, `NaN` elsewhere. */
+        markers?: boolean;
     }
 
     export interface PlotBand {
@@ -40,7 +42,8 @@
         xRange,
         bands = [],
         backdrop = null,
-        height = 240
+        height = 240,
+        logX = false
     }: {
         x: ArrayLike<number>;
         series: PlotSeries[];
@@ -54,6 +57,8 @@
         bands?: PlotBand[];
         backdrop?: PlotBackdrop | null;
         height?: number;
+        /** A logarithmic x axis; every x must be above 0. */
+        logX?: boolean;
     } = $props();
 
     let container: HTMLDivElement;
@@ -111,7 +116,13 @@
     const data = $derived([x, ...series.map((s) => gapped(s.values))] as uPlot.AlignedData);
     // The chart is rebuilt only when what it shows changes shape.
     const structure = $derived(
-        JSON.stringify([series.map((s) => [s.label, s.color, s.dash]), xLabel, yLabel, height])
+        JSON.stringify([
+            series.map((s) => [s.label, s.color, s.dash, s.markers]),
+            xLabel,
+            yLabel,
+            height,
+            logX
+        ])
     );
 
     function axis(label: string, theme: ReturnType<typeof colors>): uPlot.Axis {
@@ -123,7 +134,9 @@
             font: '11px system-ui, sans-serif',
             labelFont: '11px system-ui, sans-serif',
             labelSize: 18,
-            values: (_u, splits) => splits.map((value) => formatNumber(value))
+            // A log axis leaves its minor ticks unlabeled as `null`.
+            values: (_u, splits) =>
+                splits.map((value) => (value == null ? '' : formatNumber(value)))
         };
     }
 
@@ -139,6 +152,7 @@
                 scales: {
                     x: {
                         time: false,
+                        distr: logX ? 3 : 1,
                         range: (_u, min, max) => (xRange ? [xRange[0], xRange[1]] : [min, max])
                     },
                     y: { range: (_u, min, max) => fixedOrPadded(min, max) }
@@ -154,7 +168,8 @@
                         stroke: s.color ?? theme.palette[index % theme.palette.length],
                         width: 1.5,
                         dash: s.dash ? [4, 4] : undefined,
-                        points: { show: false },
+                        paths: s.markers ? () => null : undefined,
+                        points: s.markers ? { show: true, size: 8 } : { show: false },
                         value: (_u: uPlot, value: number | null) =>
                             value == null ? '—' : formatNumber(value)
                     }))

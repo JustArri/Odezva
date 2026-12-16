@@ -2,13 +2,14 @@ use super::{ApiError, ApiResult, ProjectPath, get_project, project_error};
 use crate::{app_state::AppState, events::ProjectChangeKind};
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
 };
 use odezva_core::{
     api_error::ErrorBody,
     data::{
         material::{MaterialId, MaterialInfo, MaterialInput, MaterialPatch},
+        material_response::{MaterialResponse, ResponseQuery, material_response},
         project::{Project, ProjectId},
     },
 };
@@ -20,6 +21,7 @@ pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(list_materials, create_material))
         .routes(routes!(material, update_material, delete_material))
+        .routes(routes!(response))
 }
 
 #[derive(Deserialize, IntoParams)]
@@ -87,6 +89,39 @@ async fn create_material(
     let info = project.material(id).expect("created material exists");
     publish(&state, project_id, &project, vec![info.clone()], Vec::new());
     Ok((StatusCode::CREATED, Json(info)))
+}
+
+//--------------------------------------------------------------------------------------------------
+
+#[utoipa::path(
+    get,
+    path = "/{project_id}/materials/{material_id}/response",
+    operation_id = "material_response",
+    params(MaterialPath, ResponseQuery),
+    description = "The material's relative permittivity and permeability over frequency, as \
+        solvers run them (e^{jωt}, ε = ε′ − jε″, conductivities included), from the project's \
+        current definition. A loss tangent adds the model its Debye fit stands for and the \
+        values it was given. Frequencies are in Hz.",
+    responses(
+        (status = OK, body = MaterialResponse, description = "The response"),
+        (status = BAD_REQUEST, body = ErrorBody, description = "The range or the number of points is invalid"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open or material not found"),
+        (status = UNPROCESSABLE_ENTITY, body = ErrorBody, description = "The material is PEC"),
+    ),
+)]
+async fn response(
+    State(state): State<AppState>,
+    Path(MaterialPath {
+        project_id,
+        material_id,
+    }): Path<MaterialPath>,
+    Query(query): Query<ResponseQuery>,
+) -> ApiResult<Json<MaterialResponse>> {
+    let project = get_project(&state, project_id).await?;
+    let project = project.read().await;
+    material_response(&project, material_id, &query)
+        .map(Json)
+        .map_err(|error| ApiError::new(error.code(), error.to_string()))
 }
 
 //--------------------------------------------------------------------------------------------------

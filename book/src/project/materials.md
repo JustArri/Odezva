@@ -206,6 +206,28 @@ magnetic dispersion terms may be alongside, and its Debye terms are
 `magnetic_loss_tangent_fit`, with μ∞ as `infinite`. A material may have
 both loss tangents. Issues name `mu_r` and `magnetic_loss_tangent`.
 
+## Response
+
+`GET /api/projects/{id}/materials/{material_id}/response` gives a
+material's ε_r and μ_r over frequency as solvers run them: in Hz, complex
+with ε = ε′ − jε″, dispersion terms or the loss tangent's Debye fit, and
+conductivity included. With a loss tangent it adds `epsilon_r_model` (or
+`mu_r_model`), the Djordjevic–Sarkar curve the fit stands for, and
+`targets`, the values given at its frequency. It reads the project as it
+is now, edits not yet in the model included.
+
+```text
+GET /api/projects/{id}/materials/2/response?start=0.01&end=100&points=301
+```
+
+`start` and `end` are in the project's frequency unit, by default the
+frequencies of interest; `points` is 2 to 2000 (201); `spacing` is `log`
+or `linear`, `log` by default over a decade or more. A side whose
+properties vary in space or time has no curve, and `warnings` says why.
+PEC is refused. The GUI draws it as the material's **Response**: real
+parts and loss (tan δ or the imaginary part), the fit solid, the model
+dashed, the given values as markers. See [the design](../design/dispersion-plots.md).
+
 ## Rules
 
 - The model includes, and checks, only the materials something uses, so a
