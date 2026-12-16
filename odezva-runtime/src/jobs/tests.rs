@@ -3,7 +3,7 @@ use super::{
     network::NetworkParameters,
     results::{ArrayData, Complex, Dtype, Grid, OutputData},
     solver::{JobError, RunContext, run_job},
-    store::{JobStore, Owner, StoreError},
+    store::{JobStore, Owner, ResonanceRequest, StoreError},
     test_solver::{TestKind, TestSolver},
     touchstone::{TouchstoneFormat, TouchstoneOptions, TouchstoneVersion},
 };
@@ -434,6 +434,68 @@ fn the_store_keeps_jobs_and_results() {
     store.delete(job.id).unwrap();
     assert!(matches!(store.job(job.id), Err(StoreError::JobNotFound(_))));
     assert_eq!(store.jobs().unwrap().len(), 1);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn resonances_are_fitted_to_a_named_time_signal() {
+    let root = std::env::temp_dir().join(format!("odezva-jobs-{}", uuid::Uuid::new_v4()));
+    let store = JobStore::open(&root).unwrap();
+    let spec = JobSpec::new(&project(), TD, None).unwrap();
+    let job = Job::queued(&spec).unwrap();
+    store.create(&job, &spec).unwrap();
+    let results = run_job(
+        &spec,
+        &TestSolver::new(TestKind::TimeDomain),
+        &mut RunContext::detached(),
+    )
+    .unwrap();
+    let index = store.save_results(job.id, results).unwrap();
+    let probe = index
+        .outputs
+        .iter()
+        .find_map(|result| match &result.data {
+            OutputData::TimeSignal(signal) => Some((result.output, signal.values.dataset.clone())),
+            _ => None,
+        })
+        .unwrap();
+    let request = |dataset: Option<&str>, column: usize, band: Option<(f64, f64)>| {
+        store.resonances(
+            job.id,
+            probe.0,
+            &ResonanceRequest {
+                dataset: dataset.map(str::to_owned),
+                column,
+                band_start: band.map(|band| band.0),
+                band_end: band.map(|band| band.1),
+                window_start: None,
+            },
+        )
+    };
+
+    // Each run has a probe signal of its own.
+    let several = request(None, 0, None).unwrap_err();
+    assert!(
+        several.to_string().contains("several time signals"),
+        "{several}"
+    );
+    let found = request(Some(&probe.1), 0, None).unwrap();
+    assert_eq!(found.band.start, 1e9);
+    assert_eq!(found.band.end, 10e9);
+    // The window starts after the default signal.
+    assert!(found.window.unwrap().start > 0.0);
+    assert!(matches!(
+        request(Some(&probe.1), 1, None),
+        Err(StoreError::Invalid(_))
+    ));
+    assert!(matches!(
+        request(Some(&probe.1), 0, Some((5e9, 2e9))),
+        Err(StoreError::Invalid(_))
+    ));
+    assert!(matches!(
+        request(Some("nothing"), 0, None),
+        Err(StoreError::DatasetNotFound { .. })
+    ));
     std::fs::remove_dir_all(root).unwrap();
 }
 

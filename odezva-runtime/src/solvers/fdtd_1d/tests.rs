@@ -4471,6 +4471,59 @@ fn a_pulse_without_dc_has_no_tdr() {
 }
 
 #[test]
+fn a_fabry_perot_slab_rings_at_its_modes_with_their_q() {
+    // ε_r = 100 (n = 10), 10 mm thick: fₘ = m c / (2 n d) ≈ m · 1.5 GHz,
+    // and every mode decays as the round trip's r² = ((n − 1)/(n + 1))²:
+    // α = −c ln(r²) / (2 n d).
+    let (n, d): (f64, f64) = (10.0, 0.01);
+    let mut project = project("60");
+    let slab = material(&mut project, "slab", normal("100"));
+    layers(
+        &mut project,
+        &[("slab", slab, "25", "35"), ("behind", VACUUM, "35", "60")],
+    );
+    plane_wave(&mut project, Direction::PlusZ, Polarization::X);
+    probe(&mut project, ProbeField::E, Component::X, "27");
+    let results = run_meshed(
+        &mut project,
+        "60",
+        StopCriterion::EnergyDecay {
+            level_db: "-80".into(),
+        },
+    )
+    .unwrap();
+    let OutputData::TimeSignal(signal) = &results.outputs[0].data else {
+        panic!("a time signal");
+    };
+    let fit = crate::jobs::resonances::fit_time_signal(
+        real(&signal.values.data),
+        signal.start,
+        signal.step,
+        crate::jobs::resonances::Span {
+            start: 1e9,
+            end: 10e9,
+        },
+        2e-9,
+    )
+    .unwrap();
+    let r = (n - 1.0) / (n + 1.0);
+    let alpha = -C_0 * (r * r).ln() / (2.0 * n * d);
+    assert!(fit.residual.unwrap() < 1e-3, "residual {:?}", fit.residual);
+    // Six modes from 1 to 10 GHz, and nothing else.
+    assert_eq!(fit.resonances.len(), 6, "{:#?}", fit.resonances);
+    for (m, mode) in (1..).zip(&fit.resonances) {
+        let f = m as f64 * C_0 / (2.0 * n * d);
+        let q = PI * f / alpha;
+        // The mesh's dispersion lowers the higher modes a little.
+        assert!(
+            (mode.frequency / f - 1.0).abs() < 1e-4,
+            "{mode:?} not {f} Hz"
+        );
+        assert!((mode.q / q - 1.0).abs() < 1e-4, "{mode:?} not Q {q}");
+    }
+}
+
+#[test]
 fn a_diode_shows_harmonics_only_in_the_absolute_spectra() {
     let harmonics = |circuit: Circuit<String>| {
         let mut project = project("100");

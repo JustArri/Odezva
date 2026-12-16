@@ -19,6 +19,7 @@ use crate::{
         Job, JobId, JobSpec, JobState,
         network::{NetworkParameters, convert},
         npy,
+        resonances::{Resonances, Span, fit_time_signal},
         results::{
             Array, ArrayData, ArrayRef, Complex, OutputData, Results, SMatrix, dataset_name,
         },
@@ -27,6 +28,7 @@ use crate::{
 };
 use chrono::Utc;
 use directories::ProjectDirs;
+use odezva_core::waveform::Waveform;
 use std::{
     fmt::{self, Write as _},
     fs::{self, File},
@@ -514,6 +516,124 @@ impl JobStore {
         ))
     }
 
+    /// Resonances fitted to one of output `output`'s time signals: `dataset`
+    /// names it (absent: the output's single time signal), `column` picks a
+    /// column of a `[time, terminal]` array. The band defaults to the
+    /// frequencies of interest, the window's start to when the last drive
+    /// has ended.
+    pub fn resonances(
+        &self,
+        id: JobId,
+        output: OutputId,
+        request: &ResonanceRequest,
+    ) -> Result<Resonances, StoreError> {
+        let owner = Owner::Output(output);
+        let signals: Vec<(ArrayRef, f64, f64, usize)> = self
+            .results(id)?
+            .outputs
+            .into_iter()
+            .filter(|result| result.output == output)
+            .flat_map(|result| match result.data {
+                OutputData::TimeSignal(signal) => {
+                    vec![(signal.values, signal.start, signal.step, 1)]
+                }
+                OutputData::PortSignals(signals) => {
+                    let n = signals.terminals.len();
+                    vec![
+                        (signals.incident, signals.start, signals.step, n),
+                        (signals.outgoing, signals.start, signals.step, n),
+                    ]
+                }
+                _ => Vec::new(),
+            })
+            .collect();
+        let missing = |dataset: &str| StoreError::DatasetNotFound {
+            job: id,
+            owner: owner.clone(),
+            dataset: dataset.to_owned(),
+        };
+        let (array, start, step, columns) = match &request.dataset {
+            Some(name) => signals
+                .into_iter()
+                .find(|(array, ..)| &array.dataset == name)
+                .ok_or_else(|| missing(name))?,
+            None => {
+                let names: Vec<String> = signals
+                    .iter()
+                    .map(|(array, ..)| format!("'{}'", array.dataset))
+                    .collect();
+                match signals.as_slice() {
+                    [] => {
+                        return Err(StoreError::Invalid(format!(
+                            "output {output} has no time signal to fit"
+                        )));
+                    }
+                    [single] if single.3 == 1 => single.clone(),
+                    _ => {
+                        return Err(StoreError::Invalid(format!(
+                            "output {output} has several time signals: name one as `dataset`, \
+                             of {}",
+                            names.join(", ")
+                        )));
+                    }
+                }
+            }
+        };
+        if request.column >= columns {
+            return Err(StoreError::Invalid(format!(
+                "column {} is out of range: the dataset has {columns}",
+                request.column
+            )));
+        }
+        let ArrayData::Real(data) = self.dataset(id, &owner, &array.dataset)?.data else {
+            return Err(StoreError::Invalid(format!(
+                "'{}' is not a real time signal",
+                array.dataset
+            )));
+        };
+        let values: Vec<f64> = data
+            .iter()
+            .skip(request.column)
+            .step_by(columns)
+            .copied()
+            .collect();
+
+        let spec = self.spec(id)?;
+        let model = spec.build_model();
+        let interest = &model.frequencies_of_interest;
+        let band = Span {
+            start: request
+                .band_start
+                .or_else(|| interest.start.constant())
+                .unwrap_or(f64::NAN),
+            end: request
+                .band_end
+                .or_else(|| interest.end.constant())
+                .unwrap_or(f64::NAN),
+        };
+        let window_start = request.window_start.unwrap_or_else(|| {
+            let longest = model
+                .excitations
+                .iter()
+                .filter_map(|excitation| {
+                    Some(
+                        Waveform::of_model(&spec.project, &model, excitation.signal)
+                            .ok()?
+                            .end(),
+                    )
+                })
+                .fold(0.0, f64::max);
+            let delay = model
+                .setups
+                .iter()
+                .flat_map(|setup| setup.setup.drives())
+                .filter_map(|drive| drive.delay.as_ref()?.constant())
+                .fold(0.0, f64::max);
+            longest + delay
+        });
+        fit_time_signal(&values, start, step, band, window_start).map_err(StoreError::Invalid)
+    }
+
     /// The raw `.npy` file of a dataset, checked against the index.
     pub fn dataset_file(
         &self,
@@ -581,6 +701,19 @@ fn write_json(path: &Path, value: &impl serde::Serialize) -> Result<(), StoreErr
 
 fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, StoreError> {
     Ok(serde_json::from_reader(BufReader::new(File::open(path)?))?)
+}
+
+/// What to fit resonances to; see [`JobStore::resonances`].
+#[derive(Debug, Clone, Default)]
+pub struct ResonanceRequest {
+    pub dataset: Option<String>,
+    pub column: usize,
+    /// Hz.
+    pub band_start: Option<f64>,
+    /// Hz.
+    pub band_end: Option<f64>,
+    /// s.
+    pub window_start: Option<f64>,
 }
 
 struct StoredSMatrix {

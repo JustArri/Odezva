@@ -36,6 +36,7 @@
         timeUnits
     } from '$lib/units';
     import DatasetDownloads from './DatasetDownloads.svelte';
+    import ResonanceFinder from './ResonanceFinder.svelte';
     import Playback from './Playback.svelte';
     import Plot, { type PlotBackdrop, type PlotBand, type PlotSeries } from './Plot.svelte';
     import ComplexChart, { type ComplexCurve } from './ComplexChart.svelte';
@@ -463,6 +464,16 @@
                 false
             )}
         {/if}
+        <ResonanceFinder
+            job={job.id}
+            output={result.output}
+            dataset={data.values.dataset}
+            band={frequencyBand}
+            frequencyScale={units.frequency.scale}
+            frequencyUnit={units.frequency.name}
+            timeScale={units.time.scale}
+            timeUnit={units.time.name}
+            unit={data.values.unit} />
     {:else if result.data.type === 'spectrum'}
         <ComplexChart
             title="Spectrum"
@@ -819,6 +830,17 @@
                     Gaussian pulse from 0 Hz.
                 </p>
             {/if}
+            <ResonanceFinder
+                job={job.id}
+                output={result.output}
+                dataset={data.outgoing.dataset}
+                columns={ports.map((_, i) => `b${i + 1}`)}
+                band={frequencyBand}
+                frequencyScale={units.frequency.scale}
+                frequencyUnit={units.frequency.name}
+                timeScale={units.time.scale}
+                timeUnit={units.time.name}
+                unit={data.outgoing.unit} />
         </div>
     {:else if result.data.type === 'active_s_parameters'}
         {@const data = result.data}

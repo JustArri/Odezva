@@ -2,7 +2,7 @@
 
 use crate::{
     events::Notification,
-    jobs::store::{Owner, StoreError},
+    jobs::store::{Owner, ResonanceRequest, StoreError},
     pool::{JobManager, JobsError},
 };
 use axum::{
@@ -32,6 +32,7 @@ use odezva_core::{
         Combination, Job, JobId, JobSpec, SubmitError,
         network::NetworkParameters,
         npy,
+        resonances::Resonances,
         results::{Array, ArrayRef, Results},
         touchstone::{TouchstoneFormat, TouchstoneOptions, TouchstoneVersion},
     },
@@ -85,6 +86,7 @@ pub fn api_router() -> OpenApiRouter<RuntimeState> {
         .routes(routes!(results))
         .routes(routes!(network))
         .routes(routes!(touchstone))
+        .routes(routes!(resonances))
         .routes(routes!(dataset))
         .routes(routes!(diagnostic_dataset));
     let api = OpenApiRouter::new()
@@ -308,6 +310,23 @@ struct NetworkQuery {
     /// For `s` only: Ω, one per terminal in the S-matrix's order or one
     /// for all, comma-separated, such as `50,75`. Absent: the result's own.
     reference_impedances: Option<String>,
+}
+
+#[derive(Deserialize, IntoParams)]
+struct ResonanceQuery {
+    /// A real dataset of the output whose first axis is time: a probe's
+    /// values, or a port signals result's incident or outgoing waves.
+    /// Absent: the output's single time signal.
+    dataset: Option<String>,
+    /// The column of a `[time, terminal]` dataset; default 0.
+    #[serde(default)]
+    column: usize,
+    /// Hz; absent: the start of the frequencies of interest.
+    band_start: Option<f64>,
+    /// Hz; absent: the end of the frequencies of interest.
+    band_end: Option<f64>,
+    /// s, where the fit starts; absent: when the last drive has ended.
+    window_start: Option<f64>,
 }
 
 #[derive(Deserialize, IntoParams)]
@@ -750,6 +769,41 @@ async fn touchstone(
         text,
     )
         .into_response())
+}
+
+//--------------------------------------------------------------------------------------------------
+
+#[utoipa::path(
+    get,
+    path = "/{job_id}/results/{output_id}/resonances",
+    params(OutputPath, ResonanceQuery),
+    description = "Resonances fitted to one of the output's stored time signals after the \
+        drives end: each decaying mode within the band with its frequency, decay rate, Q, and \
+        amplitude and phase at the window's start, ordered by frequency. The residual is the \
+        fit's relative error over the window.",
+    responses(
+        (status = OK, body = Resonances, description = "The resonances"),
+        (status = BAD_REQUEST, body = ErrorBody, description = "An invalid band, column or window, or several time signals and no dataset named"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Job, output or dataset not found"),
+    ),
+)]
+async fn resonances(
+    State(state): State<RuntimeState>,
+    Path(OutputPath { job_id, output_id }): Path<OutputPath>,
+    Query(query): Query<ResonanceQuery>,
+) -> JobResult<Json<Resonances>> {
+    let request = ResonanceRequest {
+        dataset: query.dataset,
+        column: query.column,
+        band_start: query.band_start,
+        band_end: query.band_end,
+        window_start: query.window_start,
+    };
+    let resonances = blocking(&state, move |jobs| {
+        Ok(jobs.store().resonances(job_id, output_id, &request)?)
+    })
+    .await?;
+    Ok(Json(resonances))
 }
 
 //--------------------------------------------------------------------------------------------------

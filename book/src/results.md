@@ -140,6 +140,38 @@ Numbers have ten significant digits; a NaN entry is written `NaN`.
 
 See the [design](design/touchstone.md).
 
+## Resonances
+
+The frequencies, decay rates and Q factors of the modes that ring in a
+stored time signal after the drives end, fitted within a band:
+
+```
+GET /api/jobs/{id}/results/{output_id}/resonances?dataset=values
+GET /api/jobs/{id}/results/{output_id}/resonances?dataset=e0m0.outgoing&column=1&band_start=4e9&band_end=6e9
+```
+
+| Query | Values |
+|---|---|
+| `dataset` | a real dataset of the output whose first axis is time: a probe's `values`, a port signals result's `incident` or `outgoing`; absent: the output's single time signal |
+| `column` | the column of a `[time, terminal]` dataset (default 0) |
+| `band_start`, `band_end` | Hz; absent: the frequencies of interest |
+| `window_start` | s, where the fit starts; absent: when the last drive has ended |
+
+The answer is JSON: the `band`, the fitted `window` (s), the `residual`
+(the share of the signal in the band that the modes do not explain), and
+`resonances`, ordered by frequency, each with `frequency` (Hz),
+`decay_rate` (α, 1/s, the amplitude falling as e^(−αt)), `q` (π f / α),
+and `amplitude` and `phase` (rad) at the window's start. Only decaying
+modes within the band are listed. The Q is the loaded Q of what was
+solved: losses, radiation and ports together.
+
+- The window should hold a few periods of the band's width; a band
+  narrower than its signal's resolution is `invalid_request`.
+- A strong drive still on in the window spoils the fit: give
+  `window_start` past it when drives are delayed in a combination.
+- See the [design](design/resonances.md) for the method and how it
+  compares with Meep's Harminv and CST.
+
 ## Diagnostics
 
 The diagnostics a setup asked for (see
