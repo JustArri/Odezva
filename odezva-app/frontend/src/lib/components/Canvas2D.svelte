@@ -1,0 +1,892 @@
+<script lang="ts" module>
+    /** Each project's view, kept while sections change. */
+    const views = new Map<string, { cx: number; cz: number; scale: number }>();
+</script>
+
+<script lang="ts">
+    import { page } from '$app/state';
+    import { untrack } from 'svelte';
+    import Icon from '@iconify/svelte';
+    import plus from '@iconify-icons/lucide/plus';
+    import trash from '@iconify-icons/lucide/trash-2';
+    import scan from '@iconify-icons/lucide/scan';
+    import type {
+        Boundary,
+        Face,
+        GroupInfo,
+        ObjectInfo,
+        TransformExprInfo
+    } from '$lib/generated/editor/models';
+    import type { ProjectStore } from '$lib/state/project.svelte';
+    import * as edits from '$lib/edits';
+    import { errorMessage } from '$lib/api/fetch';
+    import { appendObject, confirmDeleteGroup, confirmDeleteObject } from '$lib/objects';
+    import { cssColor } from '$lib/materials';
+    import { constant, formatAt, niceStep, ticks } from '$lib/geometry';
+    import { drawOrder, extent2d, outline, outlinePath, type Bounds } from '$lib/shapes';
+    import {
+        affineOf,
+        ancestors,
+        apply,
+        applyLinear,
+        compose,
+        determinant,
+        IDENTITY,
+        inverse,
+        plainTransform,
+        svgMatrix,
+        transformSource,
+        transformValues,
+        type Affine,
+        type TransformValues,
+        type XZ
+    } from '$lib/transform';
+    import { groupContentBounds, isInside, middle, shapeBounds } from '$lib/tree';
+    import { formatNumber, lengthUnits } from '$lib/units';
+    import { select, selectGroup, selectedGroup, selectedId } from '$lib/selection';
+
+    let { store }: { store: ProjectStore } = $props();
+
+    const details = $derived(store.details!);
+    const unit = $derived(lengthUnits[details.units.length]);
+    const section = $derived(page.params.section);
+    const inGeometry = $derived(section === 'geometry');
+    const selectedObject = $derived(
+        inGeometry ? (details.geometry.find((o) => o.id === selectedId()) ?? null) : null
+    );
+    const selectedGroupInfo = $derived(
+        inGeometry ? ((details.groups ?? []).find((g) => g.id === selectedGroup()) ?? null) : null
+    );
+    const selectedExcitation = $derived(section === 'excitations' ? selectedId() : null);
+    const background = $derived(details.materials.find((m) => m.id === details.domain.background));
+    const extent = $derived(extent2d(details));
+
+    let width = $state(800);
+    let height = $state(500);
+    let error = $state<string | null>(null);
+    let cursor = $state<XZ | null>(null);
+
+    // ---- The view: a center in project units and pixels per unit, z up.
+
+    let view = $state(untrack(() => views.get(store.id)) ?? null);
+    /** Until the view is panned or zoomed, it follows the canvas size. */
+    let placed = $state(untrack(() => views.has(store.id)));
+    $effect(() => {
+        if (view && placed) views.set(store.id, view);
+    });
+
+    function fit() {
+        const outer = extent?.outer ?? { x: [0, 10], z: [0, 10] };
+        const [w, h] = [outer.x[1] - outer.x[0] || 10, outer.z[1] - outer.z[0] || 10];
+        const scale = Math.min((width - 60) / w, (height - 50) / h);
+        view = {
+            cx: (outer.x[0] + outer.x[1]) / 2,
+            cz: (outer.z[0] + outer.z[1]) / 2,
+            scale: scale > 0 ? scale : 1
+        };
+    }
+
+    $effect(() => {
+        if (width > 0 && height > 0 && (!view || !untrack(() => placed))) untrack(fit);
+    });
+
+    const v = $derived(view ?? { cx: 0, cz: 0, scale: 1 });
+    const px = (x: number) => width / 2 + (x - v.cx) * v.scale;
+    const pz = (z: number) => height / 2 - (z - v.cz) * v.scale;
+    const screen = ([x, z]: XZ): XZ => [px(x), pz(z)];
+    const toWorld = (sx: number, sy: number): XZ => [
+        v.cx + (sx - width / 2) / v.scale,
+        v.cz - (sy - height / 2) / v.scale
+    ];
+    const viewTransform = $derived(
+        `translate(${width / 2 - v.cx * v.scale} ${height / 2 + v.cz * v.scale}) scale(${v.scale})`
+    );
+
+    // ---- Transforms, with the one being dragged as it is drawn.
+
+    type Kind = 'object' | 'group';
+    type Draft = { kind: Kind; id: number; values: TransformValues };
+    let draft = $state<Draft | null>(null);
+
+    function valuesOf(kind: Kind, id: number, transform: TransformExprInfo | undefined) {
+        if (draft && draft.kind === kind && draft.id === id) return draft.values;
+        return transformValues(transform);
+    }
+
+    function groupWorld(group: number | null | undefined): Affine | null {
+        let world = IDENTITY;
+        for (const entry of ancestors(details, group)) {
+            const values = valuesOf('group', entry.id, entry.transform);
+            if (!values) return null;
+            world = compose(affineOf(values), world);
+        }
+        return world;
+    }
+
+    function objectWorld(object: ObjectInfo): Affine | null {
+        const outer = groupWorld(object.parent);
+        const values = valuesOf('object', object.id, object.transform);
+        return outer && values && compose(outer, affineOf(values));
+    }
+
+    const objects = $derived(
+        drawOrder(details).map((object) => {
+            const form = outline(object.shape);
+            const world = objectWorld(object);
+            return {
+                ...object,
+                path: form && world ? outlinePath(form) : null,
+                matrix: world ? svgMatrix(world) : '',
+                fill: details.materials.find((m) => m.id === object.material)
+            };
+        })
+    );
+
+    // ---- The gizmo of the selected object or group.
+
+    type Node = {
+        kind: Kind;
+        id: number;
+        name: string;
+        transform: TransformExprInfo | undefined;
+        /** What it holds, in the frame its transform moves. */
+        bounds: Bounds;
+        /** Its frame and its parent's, to where things are. */
+        world: Affine;
+        parent: Affine;
+    };
+
+    const node = $derived.by((): Node | null => {
+        const target = selectedObject ?? selectedGroupInfo;
+        if (!target) return null;
+        const kind: Kind = selectedObject ? 'object' : 'group';
+        const bounds =
+            kind === 'object'
+                ? shapeBounds(target as ObjectInfo)
+                : groupContentBounds(details, target.id);
+        const parent = groupWorld(target.parent);
+        const world = kind === 'object' ? objectWorld(target as ObjectInfo) : groupWorld(target.id);
+        if (!bounds || !parent || !world) return null;
+        return {
+            kind,
+            id: target.id,
+            name: target.name,
+            transform: target.transform,
+            bounds,
+            world,
+            parent
+        };
+    });
+
+    type Handle = { key: string; at: XZ; sx: number; sz: number };
+
+    const gizmo = $derived.by(() => {
+        if (!node) return null;
+        const { bounds: b, world } = node;
+        const corner = (x: number, z: number) => screen(apply(world, [x, z]));
+        const [x0, x1] = b.x;
+        const [z0, z1] = b.z;
+        const [xm, zm] = middle(b);
+        const handles: Handle[] = [
+            { key: 'sw', at: [x0, z0], sx: -1, sz: -1 },
+            { key: 's', at: [xm, z0], sx: 0, sz: -1 },
+            { key: 'se', at: [x1, z0], sx: 1, sz: -1 },
+            { key: 'e', at: [x1, zm], sx: 1, sz: 0 },
+            { key: 'ne', at: [x1, z1], sx: 1, sz: 1 },
+            { key: 'n', at: [xm, z1], sx: 0, sz: 1 },
+            { key: 'nw', at: [x0, z1], sx: -1, sz: 1 },
+            { key: 'w', at: [x0, zm], sx: -1, sz: 0 }
+        ];
+        const center = corner(xm, zm);
+        const top = corner(xm, z1);
+        let [dx, dy] = [top[0] - center[0], top[1] - center[1]];
+        const length = Math.hypot(dx, dy);
+        [dx, dy] = length > 1e-6 ? [dx / length, dy / length] : [0, -1];
+        const values = valuesOf(node.kind, node.id, node.transform);
+        const pivot = values
+            ? screen(
+                  apply(node.parent, [
+                      values.translate[0] + values.origin[0],
+                      values.translate[1] + values.origin[1]
+                  ])
+              )
+            : center;
+        return {
+            frame: [corner(x0, z0), corner(x1, z0), corner(x1, z1), corner(x0, z1)]
+                .map(([x, y]) => `${x},${y}`)
+                .join(' '),
+            handles: handles.map((handle) => ({ ...handle, screen: corner(...handle.at) })),
+            top,
+            knob: [top[0] + dx * 26, top[1] + dy * 26] as XZ,
+            pivot
+        };
+    });
+
+    // ---- Dragging: the view, or the selected node's transform.
+
+    type Drag =
+        | { mode: 'pan'; start: XZ; from: { cx: number; cz: number } }
+        | {
+              mode: 'move' | 'rotate' | 'scale';
+              node: Node;
+              start: XZ;
+              screenStart: XZ;
+              values: TransformValues;
+              handle?: Handle;
+              moved: boolean;
+          };
+    let drag = $state<Drag | null>(null);
+    let svg = $state<SVGSVGElement>();
+
+    function pointer(event: PointerEvent): XZ {
+        const rect = svg!.getBoundingClientRect();
+        return [event.clientX - rect.left, event.clientY - rect.top];
+    }
+
+    function startPan(event: PointerEvent) {
+        if (!view) return;
+        placed = true;
+        drag = { mode: 'pan', start: pointer(event), from: { cx: view.cx, cz: view.cz } };
+        svg!.setPointerCapture(event.pointerId);
+    }
+
+    /**
+     * Starts editing a node's transform. Plain numbers only: an expression
+     * is edited in the form. Rotation and scale put an unset pivot in the
+     * middle first, without moving anything.
+     */
+    function startEdit(
+        event: PointerEvent,
+        mode: 'move' | 'rotate' | 'scale',
+        target: Node,
+        handle?: Handle
+    ) {
+        error = null;
+        if (!plainTransform(target.transform)) {
+            error = `‘${target.name}’ has a transform with expressions: edit it in the form`;
+            return;
+        }
+        let values = transformValues(target.transform);
+        if (!values) return;
+        if (mode !== 'move' && !target.transform?.origin) {
+            const center = middle(target.bounds);
+            const linear = affineOf({ ...values, translate: [0, 0], origin: [0, 0] });
+            const shift: XZ = [-center[0], -center[1]];
+            const turned = applyLinear(linear, shift);
+            values = {
+                ...values,
+                origin: center,
+                translate: [
+                    values.translate[0] + shift[0] - turned[0],
+                    values.translate[1] + shift[1] - turned[1]
+                ]
+            };
+        }
+        const at = pointer(event);
+        drag = {
+            mode,
+            node: target,
+            start: toWorld(...at),
+            screenStart: at,
+            values,
+            handle,
+            moved: false
+        };
+        svg!.setPointerCapture(event.pointerId);
+        event.stopPropagation();
+    }
+
+    const degrees = (radians: number) => (radians * 180) / Math.PI;
+
+    function moveDrag(event: PointerEvent) {
+        const at = pointer(event);
+        cursor = toWorld(...at);
+        if (!drag) return;
+        if (drag.mode === 'pan') {
+            view = {
+                ...v,
+                cx: drag.from.cx - (at[0] - drag.start[0]) / v.scale,
+                cz: drag.from.cz + (at[1] - drag.start[1]) / v.scale
+            };
+            return;
+        }
+        if (!drag.moved && Math.hypot(at[0] - drag.screenStart[0], at[1] - drag.screenStart[1]) < 3)
+            return;
+        drag.moved = true;
+        const m = toWorld(...at);
+        const start = drag.values;
+        const back = inverse(drag.node.parent);
+        if (!back) return;
+        const grid = niceStep(1 / v.scale, 16);
+        let values: TransformValues = start;
+        if (drag.mode === 'move') {
+            const shift = applyLinear(back, [m[0] - drag.start[0], m[1] - drag.start[1]]);
+            let translate: XZ = [start.translate[0] + shift[0], start.translate[1] + shift[1]];
+            if (event.ctrlKey || event.metaKey)
+                translate = translate.map((t) => Math.round(t / grid) * grid) as XZ;
+            values = { ...start, translate };
+        } else if (drag.mode === 'rotate') {
+            const q = apply(drag.node.parent, [
+                start.translate[0] + start.origin[0],
+                start.translate[1] + start.origin[1]
+            ]);
+            const angle = (p: XZ) => Math.atan2(p[1] - q[1], p[0] - q[0]);
+            const sign = determinant(drag.node.parent) < 0 ? -1 : 1;
+            let rotate = start.rotate + sign * degrees(angle(m) - angle(drag.start));
+            if (event.shiftKey) rotate = Math.round(rotate / 15) * 15;
+            rotate = ((((rotate + 180) % 360) + 360) % 360) - 180;
+            values = { ...start, rotate };
+        } else if (drag.handle) {
+            // The pointer in the frame scale acts in: unturned, about the pivot.
+            const local = apply(back, m);
+            const [s, c] = [
+                Math.sin((start.rotate * Math.PI) / 180),
+                Math.cos((start.rotate * Math.PI) / 180)
+            ];
+            const [dx, dz] = [
+                local[0] - start.translate[0] - start.origin[0],
+                local[1] - start.translate[1] - start.origin[1]
+            ];
+            const u: XZ = [c * dx + s * dz, -s * dx + c * dz];
+            const h: XZ = [
+                drag.handle.at[0] - start.origin[0],
+                drag.handle.at[1] - start.origin[1]
+            ];
+            let scale: XZ = [...start.scale];
+            if (event.shiftKey) {
+                const scaled: XZ = [h[0] * start.scale[0], h[1] * start.scale[1]];
+                const norm = scaled[0] ** 2 + scaled[1] ** 2;
+                if (norm > 1e-12) {
+                    const k = (u[0] * scaled[0] + u[1] * scaled[1]) / norm;
+                    scale = [start.scale[0] * k, start.scale[1] * k];
+                }
+            } else {
+                if (drag.handle.sx && Math.abs(h[0]) > 1e-12) scale[0] = u[0] / h[0];
+                if (drag.handle.sz && Math.abs(h[1]) > 1e-12) scale[1] = u[1] / h[1];
+            }
+            if (event.ctrlKey || event.metaKey)
+                scale = scale.map((f) => Math.round(f * 20) / 20) as XZ;
+            scale = scale.map((f) => (Math.abs(f) < 1e-3 ? (f < 0 ? -1e-3 : 1e-3) : f)) as XZ;
+            values = { ...start, scale };
+        }
+        draft = { kind: drag.node.kind, id: drag.node.id, values };
+    }
+
+    /** Rounds values to what the view can show, so a drag does not leave long decimals. */
+    function rounded(values: TransformValues): TransformValues {
+        const step = niceStep(1 / v.scale, 1);
+        const length = (value: number) => Number(formatAt(value, step));
+        return {
+            translate: values.translate.map(length) as XZ,
+            origin: values.origin.map(length) as XZ,
+            rotate: Number(values.rotate.toFixed(2)),
+            scale: values.scale.map((f) => Number(f.toFixed(4))) as XZ
+        };
+    }
+
+    async function endDrag(event: PointerEvent) {
+        const finished = drag;
+        const changed = draft;
+        drag = null;
+        if (finished?.mode === 'pan') {
+            // A click on empty space clears the selection.
+            const at = pointer(event);
+            const still = Math.hypot(at[0] - finished.start[0], at[1] - finished.start[1]) < 3;
+            if (still && inGeometry && (selectedObject || selectedGroupInfo))
+                await select(store.id, 'geometry', null);
+            return;
+        }
+        if (!finished || !finished.moved || !changed) {
+            draft = null;
+            return;
+        }
+        const transform = transformSource(rounded(changed.values), true);
+        try {
+            if (changed.kind === 'object')
+                await edits.objects.update(store, changed.id, { transform });
+            else await edits.groups.update(store, changed.id, { transform });
+        } catch (failure) {
+            error = errorMessage(failure);
+        } finally {
+            draft = null;
+        }
+    }
+
+    function cancelDrag(event: KeyboardEvent) {
+        if (event.key === 'Escape' && drag) {
+            drag = null;
+            draft = null;
+        }
+    }
+
+    function zoom(event: WheelEvent) {
+        event.preventDefault();
+        const at = pointer(event as unknown as PointerEvent);
+        const before = toWorld(...at);
+        const scale = v.scale * Math.exp(-event.deltaY * 0.0015);
+        placed = true;
+        view = {
+            scale,
+            cx: before[0] - (at[0] - width / 2) / scale,
+            cz: before[1] + (at[1] - height / 2) / scale
+        };
+    }
+
+    $effect(() => {
+        const target = svg;
+        if (!target) return;
+        target.addEventListener('wheel', zoom, { passive: false });
+        return () => target.removeEventListener('wheel', zoom);
+    });
+
+    /** A press on an object: the selected group it is in moves, else the object. */
+    async function pressObject(event: PointerEvent, object: ObjectInfo) {
+        if (event.button !== 0) return;
+        if (selectedGroupInfo && node && isInside(details, object.parent, selectedGroupInfo.id)) {
+            startEdit(event, 'move', node);
+            return;
+        }
+        event.stopPropagation();
+        if (selectedObject?.id !== object.id) await select(store.id, 'geometry', object.id);
+        if (node && node.kind === 'object' && node.id === object.id) startEdit(event, 'move', node);
+    }
+
+    // ---- Faces, ports and plane waves.
+
+    const faceStyles: Record<Boundary, { label: string; style: string }> = {
+        open: { label: 'open', style: 'stroke-muted [stroke-dasharray:3_3]' },
+        electric: { label: 'PEC', style: 'stroke-fg [stroke-width:3]' },
+        magnetic: { label: 'PMC', style: 'stroke-accent [stroke-width:3]' },
+        periodic: { label: 'periodic', style: 'stroke-ok [stroke-dasharray:6_2]' }
+    };
+    const faceKeys: Face[] = ['x_min', 'x_max', 'z_min', 'z_max'];
+
+    function faceLine(face: Face, outer: Bounds) {
+        const [x0, x1] = outer.x.map(px);
+        const [z0, z1] = outer.z.map(pz);
+        return {
+            x_min: { x1: x0, y1: z0, x2: x0, y2: z1 },
+            x_max: { x1: x1, y1: z0, x2: x1, y2: z1 },
+            z_min: { x1: x0, y1: z0, x2: x1, y2: z0 },
+            z_max: { x1: x0, y1: z1, x2: x1, y2: z1 }
+        }[face];
+    }
+
+    type Source =
+        | { id: number; name: string; port: true; x: number; y: number }
+        | { id: number; name: string; port: false; x1: number; y1: number; x2: number; y2: number };
+
+    const sources = $derived.by((): Source[] => {
+        if (!extent) return [];
+        const { x, z } = extent.outer;
+        const center = [(x[0] + x[1]) / 2, (z[0] + z[1]) / 2];
+        return details.excitations.flatMap((excitation, index): Source[] => {
+            const kind = excitation.kind;
+            if (kind.type === 'waveguide_port') {
+                const line = faceLine(kind.face, extent.outer);
+                return [
+                    {
+                        id: excitation.id,
+                        name: excitation.name,
+                        port: true,
+                        x: (line.x1 + line.x2) / 2,
+                        y: (line.y1 + line.y2) / 2
+                    }
+                ];
+            }
+            if (kind.type !== 'plane_wave') return [];
+            const theta = constant(kind.direction.theta.value);
+            const phi = constant(kind.direction.phi.value);
+            if (theta == null || phi == null) return [];
+            const [t, p] = [(theta * Math.PI) / 180, (phi * Math.PI) / 180];
+            const [kx, kz] = [Math.sin(t) * Math.cos(p), Math.cos(t)];
+            const length = 40;
+            const [cx, cz] = [px(center[0]), pz(center[1])];
+            const shift = index * 10;
+            return [
+                {
+                    id: excitation.id,
+                    name: excitation.name,
+                    port: false,
+                    x1: cx - kx * length + shift,
+                    y1: cz + kz * length,
+                    x2: cx + kx * length * 0.2 + shift,
+                    y2: cz - kz * length * 0.2
+                }
+            ];
+        });
+    });
+
+    // ---- The grid: lines at round values across what is in view.
+
+    const grid = $derived.by(() => {
+        const [x0, z1] = toWorld(0, 0);
+        const [x1, z0] = toWorld(width, height);
+        return {
+            x: ticks(x0, x1, Math.max(2, Math.round(width / 110))),
+            z: ticks(z0, z1, Math.max(2, Math.round(height / 90)))
+        };
+    });
+
+    async function addObject() {
+        error = null;
+        try {
+            const parent = selectedGroupInfo?.id ?? selectedObject?.parent ?? null;
+            await select(store.id, 'geometry', await appendObject(store, details, parent));
+        } catch (failure) {
+            error = errorMessage(failure);
+        }
+    }
+
+    async function removeSelected() {
+        error = null;
+        try {
+            const done = selectedObject
+                ? await confirmDeleteObject(store, selectedObject)
+                : selectedGroupInfo
+                  ? await confirmDeleteGroup(store, selectedGroupInfo as GroupInfo)
+                  : false;
+            if (done) await select(store.id, 'geometry', null);
+        } catch (failure) {
+            error = errorMessage(failure);
+        }
+    }
+
+    function keydown(event: KeyboardEvent) {
+        cancelDrag(event);
+        const editing = (event.target as HTMLElement | null)?.closest('input, textarea, select');
+        if (editing || !inGeometry) return;
+        if (
+            (event.key === 'Delete' || event.key === 'Backspace') &&
+            (selectedObject || selectedGroupInfo)
+        ) {
+            event.preventDefault();
+            removeSelected();
+        }
+    }
+
+    const cursorClass: Record<string, string> = {
+        n: 'cursor-ns-resize',
+        s: 'cursor-ns-resize',
+        e: 'cursor-ew-resize',
+        w: 'cursor-ew-resize',
+        ne: 'cursor-nesw-resize',
+        sw: 'cursor-nesw-resize',
+        nw: 'cursor-nwse-resize',
+        se: 'cursor-nwse-resize'
+    };
+</script>
+
+<svelte:window onkeydown={keydown} />
+
+<div
+    class="bg-inset relative min-h-0 flex-1 overflow-hidden select-none"
+    bind:clientWidth={width}
+    bind:clientHeight={height}>
+    <svg
+        bind:this={svg}
+        {width}
+        {height}
+        class={['block touch-none', drag?.mode === 'pan' && 'cursor-grabbing']}
+        role="application"
+        aria-label="Geometry in the x–z plane"
+        onpointerdown={(event) => {
+            if (event.button === 1 || event.button === 0) startPan(event);
+        }}
+        onpointermove={moveDrag}
+        onpointerup={endDrag}
+        onpointercancel={endDrag}
+        onpointerleave={() => (cursor = null)}>
+        <defs>
+            <marker
+                id="wave-arrow"
+                viewBox="0 0 8 8"
+                refX="7"
+                refY="4"
+                markerWidth="7"
+                markerHeight="7"
+                orient="auto-start-reverse">
+                <path d="M0 0 L8 4 L0 8 Z" class="fill-accent" />
+            </marker>
+        </defs>
+
+        {#each grid.x as tick (tick)}
+            <line
+                x1={px(tick)}
+                x2={px(tick)}
+                y1="0"
+                y2={height}
+                class="stroke-line"
+                stroke-width="0.5" />
+        {/each}
+        {#each grid.z as tick (tick)}
+            <line
+                x1="0"
+                x2={width}
+                y1={pz(tick)}
+                y2={pz(tick)}
+                class="stroke-line"
+                stroke-width="0.5" />
+        {/each}
+
+        {#if extent}
+            <!-- The domain, filled with the background. -->
+            <rect
+                role="button"
+                tabindex="-1"
+                aria-label="Domain"
+                class="outline-none"
+                x={px(extent.outer.x[0])}
+                y={pz(extent.outer.z[1])}
+                width={(extent.outer.x[1] - extent.outer.x[0]) * v.scale}
+                height={(extent.outer.z[1] - extent.outer.z[0]) * v.scale}
+                fill={cssColor(background, 0.25)}
+                ondblclick={() => select(store.id, 'domain', null)} />
+            <rect
+                x={px(extent.box.x[0])}
+                y={pz(extent.box.z[1])}
+                width={(extent.box.x[1] - extent.box.x[0]) * v.scale}
+                height={(extent.box.z[1] - extent.box.z[0]) * v.scale}
+                fill="none"
+                class="stroke-line-strong [stroke-dasharray:2_3]"
+                pointer-events="none" />
+        {/if}
+
+        <!-- Later objects win, so they are drawn on top. -->
+        <g transform={viewTransform}>
+            {#each objects as object (object.id)}
+                {#if object.path}
+                    <path
+                        role="button"
+                        tabindex="-1"
+                        aria-label="Object {object.name}"
+                        d={object.path}
+                        transform={object.matrix}
+                        fill-rule="evenodd"
+                        fill={cssColor(object.fill, 0.8)}
+                        vector-effect="non-scaling-stroke"
+                        class={[
+                            'outline-none',
+                            inGeometry ? 'cursor-move' : 'cursor-pointer',
+                            object.id === selectedObject?.id
+                                ? 'stroke-accent'
+                                : 'stroke-line-strong'
+                        ]}
+                        stroke-width={object.id === selectedObject?.id ? 2 : 1}
+                        onpointerdown={(event) => {
+                            if (inGeometry) pressObject(event, object);
+                            else if (event.button === 0) {
+                                event.stopPropagation();
+                                select(store.id, 'geometry', object.id);
+                            }
+                        }}>
+                        <title>
+                            {`${object.name} · ${object.fill?.name ?? '?'}${object.priority ? ` · priority ${object.priority}` : ''}`}
+                        </title>
+                    </path>
+                {/if}
+            {/each}
+        </g>
+
+        {#if extent}
+            {#each faceKeys as face (face)}
+                {@const boundary = details.domain.boundaries[face] ?? 'open'}
+                <line
+                    {...faceLine(face, extent.outer)}
+                    class={faceStyles[boundary].style}
+                    pointer-events="none">
+                    <title>{face.replace('_', ' ')}: {faceStyles[boundary].label}</title>
+                </line>
+            {/each}
+        {/if}
+
+        {#each sources as source (source.id)}
+            <g
+                role="button"
+                tabindex="-1"
+                aria-label="Excitation {source.name}"
+                class="cursor-pointer outline-none"
+                onpointerdown={(event) => {
+                    if (event.button !== 0) return;
+                    event.stopPropagation();
+                    select(store.id, 'excitations', source.id);
+                }}>
+                {#if source.port}
+                    <circle
+                        cx={source.x}
+                        cy={source.y}
+                        r="5"
+                        class={source.id === selectedExcitation
+                            ? 'fill-accent stroke-accent'
+                            : 'fill-panel stroke-accent'}
+                        stroke-width="1.5" />
+                    <text x={source.x + 8} y={source.y - 6} class="fill-accent text-[11px]">
+                        {source.name}
+                    </text>
+                {:else}
+                    <line
+                        x1={source.x1}
+                        y1={source.y1}
+                        x2={source.x2}
+                        y2={source.y2}
+                        class="stroke-accent"
+                        stroke-width={source.id === selectedExcitation ? 3 : 2}
+                        marker-end="url(#wave-arrow)" />
+                    <text x={source.x1 + 4} y={source.y1 - 4} class="fill-accent text-[11px]">
+                        {source.name}
+                    </text>
+                {/if}
+                <title>{source.name}</title>
+            </g>
+        {/each}
+
+        {#if gizmo && node}
+            {@const target = node}
+            <g aria-label="Transform {target.name}">
+                <polygon
+                    role="button"
+                    tabindex="-1"
+                    aria-label="Move {target.name}"
+                    points={gizmo.frame}
+                    fill="transparent"
+                    class="stroke-accent cursor-move outline-none [stroke-dasharray:4_3]"
+                    stroke-width="1"
+                    onpointerdown={(event) => {
+                        if (event.button === 0) startEdit(event, 'move', target);
+                    }} />
+                <line
+                    x1={gizmo.top[0]}
+                    y1={gizmo.top[1]}
+                    x2={gizmo.knob[0]}
+                    y2={gizmo.knob[1]}
+                    class="stroke-accent"
+                    pointer-events="none" />
+                <circle
+                    role="button"
+                    tabindex="-1"
+                    aria-label="Rotate {target.name}"
+                    cx={gizmo.knob[0]}
+                    cy={gizmo.knob[1]}
+                    r="5"
+                    class="fill-panel stroke-accent cursor-grab outline-none"
+                    stroke-width="1.5"
+                    onpointerdown={(event) => {
+                        if (event.button === 0) startEdit(event, 'rotate', target);
+                    }}>
+                    <title>Rotate about the pivot; Shift: 15° steps</title>
+                </circle>
+                {#each gizmo.handles as handle (handle.key)}
+                    <rect
+                        role="button"
+                        tabindex="-1"
+                        aria-label="Scale {target.name}"
+                        x={handle.screen[0] - 4}
+                        y={handle.screen[1] - 4}
+                        width="8"
+                        height="8"
+                        class={['fill-panel stroke-accent outline-none', cursorClass[handle.key]]}
+                        stroke-width="1.5"
+                        onpointerdown={(event) => {
+                            if (event.button === 0) startEdit(event, 'scale', target, handle);
+                        }}>
+                        <title>Scale about the pivot; Shift: keep proportions</title>
+                    </rect>
+                {/each}
+                <g class="stroke-accent" pointer-events="none" stroke-width="1.5">
+                    <circle cx={gizmo.pivot[0]} cy={gizmo.pivot[1]} r="3" fill="none" />
+                    <line
+                        x1={gizmo.pivot[0] - 7}
+                        x2={gizmo.pivot[0] + 7}
+                        y1={gizmo.pivot[1]}
+                        y2={gizmo.pivot[1]} />
+                    <line
+                        x1={gizmo.pivot[0]}
+                        x2={gizmo.pivot[0]}
+                        y1={gizmo.pivot[1] - 7}
+                        y2={gizmo.pivot[1] + 7} />
+                </g>
+            </g>
+        {/if}
+
+        <!-- Grid values along the bottom and the left. -->
+        {#each grid.x as tick (tick)}
+            <text
+                x={px(tick) + 3}
+                y={height - 6}
+                class="fill-muted text-[10px] tabular-nums"
+                pointer-events="none">
+                {formatNumber(tick)}
+            </text>
+        {/each}
+        {#each grid.z as tick (tick)}
+            <text
+                x="4"
+                y={pz(tick) - 3}
+                class="fill-muted text-[10px] tabular-nums"
+                pointer-events="none">
+                {formatNumber(tick)}
+            </text>
+        {/each}
+    </svg>
+
+    <div class="text-faint pointer-events-none absolute bottom-5 left-2 text-[10px] tabular-nums">
+        {#if cursor}
+            x {formatAt(cursor[0], niceStep(1 / v.scale, 1))} · z {formatAt(
+                cursor[1],
+                niceStep(1 / v.scale, 1)
+            )}
+            {unit}
+        {:else}
+            x → · z ↑ · {unit}
+        {/if}
+    </div>
+
+    <div class="absolute top-1.5 right-1.5 flex flex-col gap-1">
+        <button
+            type="button"
+            class="btn btn-ghost btn-sm bg-panel/80 size-7 px-0"
+            title="Add an object"
+            aria-label="Add an object"
+            onclick={addObject}>
+            <Icon icon={plus} class="size-3.5" />
+        </button>
+        <button
+            type="button"
+            class="btn btn-ghost btn-sm bg-panel/80 size-7 px-0"
+            title="Fit the domain in the view"
+            aria-label="Fit the view"
+            onclick={() => {
+                placed = false;
+                fit();
+            }}>
+            <Icon icon={scan} class="size-3.5" />
+        </button>
+        {#if selectedObject || selectedGroupInfo}
+            <button
+                type="button"
+                class="btn btn-ghost btn-sm bg-panel/80 text-danger size-7 px-0"
+                title="Delete ‘{(selectedObject ?? selectedGroupInfo)!.name}’"
+                aria-label="Delete the selection"
+                onclick={removeSelected}>
+                <Icon icon={trash} class="size-3.5" />
+            </button>
+        {/if}
+    </div>
+
+    {#if inGeometry && (selectedObject || selectedGroupInfo) && width > 640}
+        <div class="text-faint pointer-events-none absolute top-2 left-2 text-[11px]">
+            Drag to move · handles scale (Shift: in proportion) · the knob rotates (Shift: 15°) ·
+            Ctrl snaps · Esc cancels
+        </div>
+    {/if}
+
+    {#if error}
+        <button
+            type="button"
+            class="bg-panel border-line text-danger absolute bottom-2 left-1/2 -translate-x-1/2 rounded-md border px-2 py-0.5 text-xs shadow"
+            title="Dismiss"
+            onclick={() => (error = null)}>
+            {error}
+        </button>
+    {/if}
+</div>

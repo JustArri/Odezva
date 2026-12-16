@@ -44,8 +44,9 @@ use crate::{
         geometry::Axis,
         material::{MaterialId, MaterialKind},
         model::{Model, ModelExcitation},
-        object::{Shape, ShapeKind},
+        object::ShapeKind,
         setting::{SettingSpec, Settings},
+        shapes::Outline,
         signal::SignalId,
     },
     expressions::engine::ExpressionValue,
@@ -919,16 +920,9 @@ impl<'a> Problem<'a> {
         regions[materials.index(model.domain.background)?].push((extent.start, extent.end));
         let mut objects = Vec::new();
         for object in &model.geometry {
-            let Shape::Box { min, max, .. } = &object.shape else {
-                return Err("1D objects are boxes".into());
+            let Some(Outline::Interval { start, end }) = object.outline(Dimension::One) else {
+                return Err(format!("object '{}' has no constant interval", object.name));
             };
-            let (Some(start), Some(end)) = (&min.z, &max.z) else {
-                return Err("an object has no z coordinates".into());
-            };
-            let (start, end) = (
-                constant(start, "an object start")?,
-                constant(end, "an object end")?,
-            );
             let material = materials.index(object.material)?;
             regions[material].push((start, end));
             objects.push((start, end, material));

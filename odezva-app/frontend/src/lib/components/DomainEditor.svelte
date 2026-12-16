@@ -1,4 +1,6 @@
 <script lang="ts">
+    import WorkspaceCanvas from './WorkspaceCanvas.svelte';
+    import { formPane, workspaceCanvas } from '$lib/state/workspace';
     import * as edits from '$lib/edits';
     import { errorMessage } from '$lib/api/fetch';
     import type { Boundary, DomainPatch, FacesBoundary } from '$lib/generated/editor/models';
@@ -10,6 +12,8 @@
     import ExprInput from './ExprInput.svelte';
 
     let { store }: { store: ProjectStore } = $props();
+
+    const canvas = workspaceCanvas();
 
     const details = $derived(store.details!);
     const domain = $derived(details.domain);
@@ -73,94 +77,104 @@
     const select = 'control';
 </script>
 
-<div class="grid max-w-3xl gap-8 p-6">
-    <section>
-        <h2 class="text-base font-semibold">Domain</h2>
-        <p class="text-muted mt-1">
-            {flat ? '2D in the x–z plane, uniform along y.' : '1D along z.'} The domain spans the objects
-            plus the padding on each side; the background fills everything the objects leave.
-        </p>
-        <p class="mt-3">
-            {#if plane}
-                Extent <span class="font-mono tabular-nums">
-                    x {span(plane.outer.x)}, z {span(plane.outer.z)}
-                    {unit}
-                </span>
-                <span class="text-muted">
-                    ({formatNumber(plane.outer.x[1] - plane.outer.x[0])} × {formatNumber(
-                        plane.outer.z[1] - plane.outer.z[0]
-                    )}
-                    {unit})
-                </span>
-            {:else if extent}
-                Extent <span class="font-mono tabular-nums">
-                    {formatNumber(extent.start)} … {formatNumber(extent.end)}
-                    {unit}
-                </span>
-                <span class="text-muted">
-                    ({formatNumber(extent.end - extent.start)}
-                    {unit}; objects {formatNumber(extent.box.start)} … {formatNumber(
-                        extent.box.end
-                    )}
-                    {unit})
-                </span>
-            {:else}
-                <span class="text-warn">
-                    No extent yet: add an object to give the domain a size.
-                </span>
-            {/if}
-        </p>
-        {#if error}
-            <p class="text-danger mt-2 text-xs">{error}</p>
-        {/if}
-    </section>
+<div class="flex h-full min-h-0">
+    <WorkspaceCanvas />
+    <div class={formPane(canvas())}>
+        <div class="grid max-w-3xl gap-8 p-6">
+            <section>
+                <h2 class="text-base font-semibold">Domain</h2>
+                <p class="text-muted mt-1">
+                    {flat ? '2D in the x–z plane, uniform along y.' : '1D along z.'} The domain spans
+                    the objects plus the padding on each side; the background fills everything the objects
+                    leave.
+                </p>
+                <p class="mt-3">
+                    {#if plane}
+                        Extent <span class="font-mono tabular-nums">
+                            x {span(plane.outer.x)}, z {span(plane.outer.z)}
+                            {unit}
+                        </span>
+                        <span class="text-muted">
+                            ({formatNumber(plane.outer.x[1] - plane.outer.x[0])} × {formatNumber(
+                                plane.outer.z[1] - plane.outer.z[0]
+                            )}
+                            {unit})
+                        </span>
+                    {:else if extent}
+                        Extent <span class="font-mono tabular-nums">
+                            {formatNumber(extent.start)} … {formatNumber(extent.end)}
+                            {unit}
+                        </span>
+                        <span class="text-muted">
+                            ({formatNumber(extent.end - extent.start)}
+                            {unit}; objects {formatNumber(extent.box.start)} … {formatNumber(
+                                extent.box.end
+                            )}
+                            {unit})
+                        </span>
+                    {:else}
+                        <span class="text-warn">
+                            No extent yet: add an object to give the domain a size.
+                        </span>
+                    {/if}
+                </p>
+                {#if error}
+                    <p class="text-danger mt-2 text-xs">{error}</p>
+                {/if}
+            </section>
 
-    <section class="grid gap-3">
-        <h3 class="font-semibold">Background</h3>
-        <label class="flex items-center gap-2">
-            <span
-                class="border-line-strong size-4 rounded-sm border"
-                style:background={cssColor(background)}>
-            </span>
-            <select
-                class={select}
-                aria-label="Background material"
-                value={domain.background}
-                onchange={(event) => patch({ background: Number(event.currentTarget.value) })}>
-                {#each details.materials as material (material.id)}
-                    <option value={material.id}>{material.name}</option>
-                {/each}
-            </select>
-        </label>
-    </section>
-
-    <section class="grid gap-3">
-        <h3 class="font-semibold">Faces</h3>
-        <div class="grid grid-cols-2 gap-x-6 gap-y-3">
-            {#each faces as face (face.key)}
-                <div class="border-line grid gap-3 rounded-lg border p-3">
-                    <span class="eyebrow">
-                        {face.label}
+            <section class="grid gap-3">
+                <h3 class="font-semibold">Background</h3>
+                <label class="flex items-center gap-2">
+                    <span
+                        class="border-line-strong size-4 rounded-sm border"
+                        style:background={cssColor(background)}>
                     </span>
-                    <label class="flex flex-col gap-1">
-                        <span class="label">Boundary</span>
-                        <select
-                            class={select}
-                            value={domain.boundaries[face.key]}
-                            onchange={(event) =>
-                                setBoundary(face.key, event.currentTarget.value as Boundary)}>
-                            {#each Object.entries(boundaries) as [value, label] (value)}
-                                <option {value}>{label}</option>
-                            {/each}
-                        </select>
-                    </label>
-                    <ExprInput
-                        label="Padding"
-                        {unit}
-                        info={domain.padding[face.key]!}
-                        commit={(expression) => setPadding(face.key, expression)} />
+                    <select
+                        class={select}
+                        aria-label="Background material"
+                        value={domain.background}
+                        onchange={(event) =>
+                            patch({ background: Number(event.currentTarget.value) })}>
+                        {#each details.materials as material (material.id)}
+                            <option value={material.id}>{material.name}</option>
+                        {/each}
+                    </select>
+                </label>
+            </section>
+
+            <section class="grid gap-3">
+                <h3 class="font-semibold">Faces</h3>
+                <div class="grid grid-cols-2 gap-x-6 gap-y-3">
+                    {#each faces as face (face.key)}
+                        <div class="border-line grid gap-3 rounded-lg border p-3">
+                            <span class="eyebrow">
+                                {face.label}
+                            </span>
+                            <label class="flex flex-col gap-1">
+                                <span class="label">Boundary</span>
+                                <select
+                                    class={select}
+                                    value={domain.boundaries[face.key]}
+                                    onchange={(event) =>
+                                        setBoundary(
+                                            face.key,
+                                            event.currentTarget.value as Boundary
+                                        )}>
+                                    {#each Object.entries(boundaries) as [value, label] (value)}
+                                        <option {value}>{label}</option>
+                                    {/each}
+                                </select>
+                            </label>
+                            <ExprInput
+                                label="Padding"
+                                {unit}
+                                info={domain.padding[face.key]!}
+                                commit={(expression) => setPadding(face.key, expression)} />
+                        </div>
+                    {/each}
                 </div>
-            {/each}
+            </section>
         </div>
-    </section>
+    </div>
 </div>

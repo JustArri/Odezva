@@ -8,6 +8,7 @@ pub mod error;
 pub mod excitation;
 pub mod field;
 pub mod geometry;
+pub mod group;
 pub mod material;
 pub mod material_map;
 pub mod material_response;
@@ -23,6 +24,7 @@ pub mod shapes;
 pub mod signal;
 pub mod siv;
 pub mod touchstone_block;
+pub mod transform;
 pub mod units;
 
 pub use crate::Real;

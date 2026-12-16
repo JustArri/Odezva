@@ -11,6 +11,7 @@ use crate::{
         element::{ElementId, ElementInfo, ElementInput, ElementPatch, Elements},
         excitation::{ExcitationId, ExcitationInfo, ExcitationInput, ExcitationPatch, Excitations},
         field::{ExprField, ExprInfo, FieldError, FieldSpec, Quantity},
+        group::{GroupId, GroupInfo, GroupInput, GroupPatch, Groups},
         material::{MaterialId, MaterialInfo, MaterialInput, MaterialPatch, Materials},
         model::Model,
         object::{ObjectId, ObjectInfo, ObjectInput, ObjectPatch, Objects},
@@ -68,6 +69,16 @@ pub enum ProjectError {
 
     #[error("object {0} not found")]
     ObjectNotFound(ObjectId),
+
+    #[error("group {0} not found")]
+    GroupNotFound(GroupId),
+
+    /// A request refers to a group that does not exist.
+    #[error("there is no group {0}")]
+    UnknownGroup(GroupId),
+
+    #[error("{0}")]
+    InvalidGroup(String),
 
     #[error("signal {0} not found")]
     SignalNotFound(SignalId),
@@ -201,6 +212,9 @@ pub struct ProjectDefinition {
     pub(crate) materials: Materials,
     pub(crate) domain: Domain,
     pub(crate) geometry: Objects,
+    /// The geometry tree's groups.
+    #[serde(default, skip_serializing_if = "Groups::is_empty")]
+    pub(crate) groups: Groups,
     /// Lumped elements.
     #[serde(default)]
     pub(crate) elements: Elements,
@@ -241,6 +255,7 @@ impl ProjectDefinition {
                     .map(|id| (id, "domain")),
             )
             .chain(self.geometry.expression_ids().map(|id| (id, "geometry")))
+            .chain(self.groups.expression_ids().map(|id| (id, "geometry")))
             .chain(self.elements.expression_ids().map(|id| (id, "elements")))
             .chain(self.signals.expression_ids().map(|id| (id, "signals")))
             .chain(
@@ -260,6 +275,7 @@ impl ProjectDefinition {
         self.materials.validate()?;
         self.domain.validate()?;
         self.geometry.validate(self.domain.dimension())?;
+        self.groups.validate(self.domain.dimension())?;
         self.elements.validate(self.domain.dimension())?;
         self.signals.validate()?;
         self.excitations.validate(self.domain.dimension())?;
@@ -323,6 +339,14 @@ impl ProjectDefinition {
                     "object '{}' uses missing material {}",
                     object.name(),
                     object.material()
+                ));
+            }
+            if let Some(parent) = object.parent()
+                && !self.groups.contains(parent)
+            {
+                return Err(format!(
+                    "object '{}' is in missing group {parent}",
+                    object.name()
                 ));
             }
         }
@@ -399,6 +423,7 @@ impl Project {
             materials,
             domain,
             geometry: Objects::default(),
+            groups: Groups::default(),
             elements: Elements::default(),
             signals: Signals::with_builtin(),
             excitations: Excitations::default(),
@@ -522,6 +547,7 @@ impl Project {
         .chain(definition.materials.field_specs())
         .chain(definition.domain.field_specs())
         .chain(definition.geometry.field_specs())
+        .chain(definition.groups.field_specs())
         .chain(definition.elements.field_specs())
         .chain(definition.signals.field_specs())
         .chain(definition.excitations.field_specs())
@@ -761,6 +787,7 @@ impl Project {
 
     pub fn create_object(&mut self, input: ObjectInput) -> Result<ObjectId, ProjectError> {
         self.check_material(input.material)?;
+        self.definition.groups.check_parent(None, input.parent)?;
         let definition = &mut self.definition;
         let (id, changes) = definition.geometry.create(
             input,
@@ -775,6 +802,9 @@ impl Project {
     pub fn update_object(&mut self, id: ObjectId, patch: ObjectPatch) -> Result<(), ProjectError> {
         if let Some(material) = patch.material {
             self.check_material(material)?;
+        }
+        if let Some(parent) = patch.parent {
+            self.definition.groups.check_parent(None, parent)?;
         }
         let definition = &mut self.definition;
         let changes = definition.geometry.update(
@@ -792,6 +822,60 @@ impl Project {
         let changes = definition
             .geometry
             .delete(id, &mut definition.expressions)?;
+        self.finish_entity_edit(&changes);
+        Ok(())
+    }
+
+    pub fn groups(&self) -> Vec<GroupInfo> {
+        self.definition.groups.infos(&self.definition.expressions)
+    }
+
+    pub fn group(&self, id: GroupId) -> Option<GroupInfo> {
+        self.definition
+            .groups
+            .info(id, &self.definition.expressions)
+    }
+
+    pub fn create_group(&mut self, input: GroupInput) -> Result<GroupId, ProjectError> {
+        let definition = &mut self.definition;
+        let (id, changes) = definition.groups.create(
+            input,
+            definition.domain.dimension(),
+            &mut definition.expressions,
+        )?;
+        self.finish_entity_edit(&changes);
+        Ok(id)
+    }
+
+    /// Applies a patch, all of it or nothing.
+    pub fn update_group(&mut self, id: GroupId, patch: GroupPatch) -> Result<(), ProjectError> {
+        let definition = &mut self.definition;
+        let changes = definition.groups.update(
+            id,
+            patch,
+            definition.domain.dimension(),
+            &mut definition.expressions,
+        )?;
+        self.finish_entity_edit(&changes);
+        Ok(())
+    }
+
+    /// Deletes an empty group.
+    pub fn delete_group(&mut self, id: GroupId) -> Result<(), ProjectError> {
+        let definition = &mut self.definition;
+        let group = definition
+            .groups
+            .get(id)
+            .ok_or(ProjectError::GroupNotFound(id))?;
+        let mut users = definition.groups.children(id);
+        users.extend(definition.geometry.in_group(id));
+        if !users.is_empty() {
+            return Err(ProjectError::InUse {
+                entity: format!("group '{}'", group.name()),
+                users,
+            });
+        }
+        let changes = definition.groups.delete(id, &mut definition.expressions)?;
         self.finish_entity_edit(&changes);
         Ok(())
     }
@@ -848,6 +932,7 @@ impl Project {
     pub fn replace_geometry(&mut self, inputs: Vec<ObjectInput>) -> Result<(), ProjectError> {
         for input in &inputs {
             self.check_material(input.material)?;
+            self.definition.groups.check_parent(None, input.parent)?;
         }
         let definition = &mut self.definition;
         let changes = definition.geometry.replace(
@@ -1217,6 +1302,7 @@ mod tests {
             output::{Band, Component, Conversion, MonitorField, Orders, ProbeField, Sampling},
             setup::SettingValue,
             signal::SignalKind,
+            transform::{Scale, Transform},
             units::{FrequencyUnit, LengthUnit},
         },
         expressions::engine::ExpressionValue,
@@ -1486,7 +1572,6 @@ mod tests {
     fn shapes_and_positions_take_the_axes_of_the_dimension() {
         let mut project = project();
         let flat = Shape::Box {
-            rotation: None,
             min: Point {
                 x: Some("0".into()),
                 ..Point::z("0".into())
@@ -1506,7 +1591,6 @@ mod tests {
                 id,
                 ObjectPatch {
                     shape: Some(Shape::Box {
-                        rotation: None,
                         min: Point::z("0".into()),
                         max: Point {
                             x: None,
@@ -4128,27 +4212,27 @@ mod tests {
                 .to_string(),
             "circle shapes need a 2D project; 1D has boxes only"
         );
-        let Shape::Box { min, max, .. } = Shape::interval("0", "1") else {
-            unreachable!()
+        let turned = ObjectInput {
+            transform: Transform {
+                rotate: Some("10".into()),
+                ..Default::default()
+            },
+            ..ObjectInput::new("t", VACUUM, Shape::interval("0", "1"))
         };
-        let turned = Shape::Box {
-            min,
-            max,
-            rotation: Some("10".into()),
-        };
-        assert!(matches!(
-            project.create_object(ObjectInput::new("t", VACUUM, turned)),
-            Err(ProjectError::DimensionMismatch(_))
-        ));
+        assert_eq!(
+            project.create_object(turned).unwrap_err().to_string(),
+            "transform rotates, which 1D projects cannot"
+        );
         assert!(matches!(
             project.create_excitation(port("side", Face::XMin)),
             Err(ProjectError::DimensionMismatch(_))
         ));
         // The JSON of a 1D project does not change: no x faces, no
-        // rotation, no priority.
+        // transform, no groups, no priority.
         add(&mut project, "0", "1");
         let json = serde_json::to_value(&project).unwrap().to_string();
-        assert!(!json.contains("x_min") && !json.contains("rotation"));
+        assert!(!json.contains("x_min") && !json.contains("transform"));
+        assert!(!json.contains("groups") && !json.contains("parent"));
         assert!(!json.contains("priority"));
     }
 
@@ -4163,7 +4247,6 @@ mod tests {
                     points: [("0", "0"), ("2", "2"), ("2", "0"), ("0", "1")]
                         .map(|(x, z)| Point::xz(x.into(), z.into()))
                         .to_vec(),
-                    rotation: None,
                 },
             ))
             .unwrap();
@@ -4200,7 +4283,6 @@ mod tests {
         // Requests that fields cannot check are refused at once.
         let two_points = Shape::Polygon {
             points: vec![Point::xz("0".into(), "0".into()); 2],
-            rotation: None,
         };
         assert!(matches!(
             project.create_object(ObjectInput::new("line", VACUUM, two_points)),
@@ -4247,6 +4329,117 @@ mod tests {
             .unwrap();
         assert_eq!(order(&mut project), [hole, top, base]);
         assert_eq!(project.object(base).unwrap().priority, 2);
+    }
+
+    #[test]
+    fn groups_compose_their_transforms_and_disable_their_contents() {
+        let mut project = project_2d();
+        let turn = |angle: &str| Transform {
+            rotate: Some(angle.into()),
+            ..Default::default()
+        };
+        let outer = project
+            .create_group(GroupInput {
+                transform: Transform {
+                    translate: Some(Point::xz("10".into(), "0".into())),
+                    ..Default::default()
+                },
+                ..GroupInput::new("outer")
+            })
+            .unwrap();
+        let inner = project
+            .create_group(GroupInput {
+                transform: turn("90"),
+                parent: Some(outer),
+                ..GroupInput::new("inner")
+            })
+            .unwrap();
+        // A 2 × 1 bar, stretched to 4 × 1, turned upright, then moved right.
+        let bar = project
+            .create_object(ObjectInput {
+                transform: Transform {
+                    scale: Some(Scale {
+                        x: Some("2".into()),
+                        y: None,
+                        z: None,
+                    }),
+                    ..Default::default()
+                },
+                parent: Some(inner),
+                ..ObjectInput::new("bar", VACUUM, Shape::rectangle(("0", "0"), ("2", "1")))
+            })
+            .unwrap();
+        let model = project.update_model();
+        assert!(model.is_valid(), "{:?}", model.issues);
+        let outline = model.geometry[0].outline(Dimension::Two).unwrap();
+        let bounds = outline.bounds();
+        let mm = |value: Option<Real>| (value.unwrap() * 1e3 * 1e6).round() / 1e6;
+        assert_eq!((mm(bounds.min.x), mm(bounds.max.x)), (9.0, 10.0));
+        assert_eq!((mm(bounds.min.z), mm(bounds.max.z)), (0.0, 4.0));
+
+        // Disabling a group takes what is in it out of the model.
+        project
+            .update_group(
+                outer,
+                GroupPatch {
+                    enabled: Some(false),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(project.update_model().geometry.is_empty());
+
+        // No group goes inside itself; only empty groups are deleted.
+        let into_inner = GroupPatch {
+            parent: Some(Some(inner)),
+            ..Default::default()
+        };
+        assert!(matches!(
+            project.update_group(outer, into_inner),
+            Err(ProjectError::InvalidGroup(_))
+        ));
+        assert!(matches!(
+            project.delete_group(inner),
+            Err(ProjectError::InUse { .. })
+        ));
+        let to_top: ObjectPatch = serde_json::from_str(r#"{"parent": null}"#).unwrap();
+        assert_eq!(to_top.parent, Some(None));
+        project.update_object(bar, to_top).unwrap();
+        project.delete_group(inner).unwrap();
+        assert_eq!(project.object(bar).unwrap().parent, None);
+        assert!(matches!(
+            project.create_object(ObjectInput {
+                parent: Some(inner),
+                ..ObjectInput::new("lost", VACUUM, Shape::rectangle(("0", "0"), ("1", "1")))
+            }),
+            Err(ProjectError::UnknownGroup(_))
+        ));
+
+        // Groups survive saving.
+        let json = serde_json::to_string(&project).unwrap();
+        let loaded: Project = serde_json::from_str(&json).unwrap();
+        assert_eq!(loaded.groups(), project.groups());
+    }
+
+    #[test]
+    fn transforms_refuse_variables_and_report_unknown_names() {
+        let mut project = project_2d();
+        let turned = |angle: &str| ObjectInput {
+            transform: Transform {
+                rotate: Some(angle.into()),
+                ..Default::default()
+            },
+            ..ObjectInput::new(angle, VACUUM, Shape::rectangle(("0", "0"), ("1", "1")))
+        };
+        assert_eq!(
+            project.create_object(turned("$t")).unwrap_err().to_string(),
+            "rotate may not use $t"
+        );
+        let object = project.create_object(turned("tilt")).unwrap();
+        assert_eq!(
+            issue_codes(&mut project),
+            [(IssueTarget::Object { id: object }, IssueCode::Unevaluable)]
+        );
     }
 
     #[test]

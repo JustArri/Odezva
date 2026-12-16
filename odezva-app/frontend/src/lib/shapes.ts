@@ -8,6 +8,7 @@ import type {
     ShapeString
 } from '$lib/generated/editor/models';
 import { constant } from '$lib/geometry';
+import { apply, groupEnabled, objectWorld, type Affine, type XZ } from '$lib/transform';
 
 export type ShapeType = ShapeString['type'];
 
@@ -27,7 +28,7 @@ const point = (p: PointExprInfo): PointString => ({
     ...(p.z ? { z: p.z.expression } : {})
 });
 
-const optional = (info: Info | undefined) => (info ? info.expression : undefined);
+const optional = (info: Info | undefined | null) => (info ? info.expression : undefined);
 
 /** The shape as a request gives it: its expressions. */
 export function shapeSource(shape: ShapeExprInfo): ShapeString {
@@ -36,14 +37,12 @@ export function shapeSource(shape: ShapeExprInfo): ShapeString {
             return {
                 type: 'box',
                 min: point(shape.min),
-                max: point(shape.max),
-                rotation: optional(shape.rotation)
+                max: point(shape.max)
             };
         case 'polygon':
             return {
                 type: 'polygon',
-                points: shape.points.map(point),
-                rotation: optional(shape.rotation)
+                points: shape.points.map(point)
             };
         case 'circle':
             return {
@@ -55,8 +54,7 @@ export function shapeSource(shape: ShapeExprInfo): ShapeString {
             return {
                 type: 'ellipse',
                 center: point(shape.center),
-                radii: { x: shape.radii.x.expression, z: shape.radii.z.expression },
-                rotation: optional(shape.rotation)
+                radii: { x: shape.radii.x.expression, z: shape.radii.z.expression }
             };
         case 'ring':
             return {
@@ -72,7 +70,7 @@ export function shapeSource(shape: ShapeExprInfo): ShapeString {
 
 /**
  * The source with the field at `path` (as issues name it: `center.x`,
- * `points[2].z`, `rotation`) set to `expression`; an empty expression
+ * `points[2].z`, `start_angle`) set to `expression`; an empty expression
  * removes an optional field.
  */
 export function withField(shape: ShapeString, path: string, expression: string): ShapeString {
@@ -86,7 +84,7 @@ export function withField(shape: ShapeString, path: string, expression: string):
     return copy as ShapeString;
 }
 
-const OPTIONAL = new Set(['rotation', 'start_angle', 'end_angle']);
+const OPTIONAL = new Set(['start_angle', 'end_angle']);
 
 const fmt = (value: number) => String(Number(value.toPrecision(6)));
 
@@ -124,15 +122,25 @@ export function shapeIn(
     }
 }
 
-type XZ = [number, number];
+type Matrix = Affine['m'];
 
-/** A shape's outline in project units, angles in radians. */
+const IDENTITY_AXES: Matrix = [
+    [1, 0],
+    [0, 1]
+];
+
+/**
+ * A shape's outline in project units, angles in radians. Ellipses are
+ * `center + axes·(cos t, sin t)`, rings the same for radii between theirs,
+ * so a transform keeps them exact.
+ */
 export type Outline =
     | { kind: 'polygon'; points: XZ[] }
-    | { kind: 'ellipse'; center: XZ; radii: XZ; angle: number }
+    | { kind: 'ellipse'; center: XZ; axes: Matrix }
     | {
           kind: 'ring';
           center: XZ;
+          axes: Matrix;
           inner: number;
           outer: number;
           sector: { start: number; sweep: number } | null;
@@ -142,7 +150,7 @@ export type Bounds = { x: [number, number]; z: [number, number] };
 
 const TAU = 2 * Math.PI;
 const radians = (degrees: number) => (degrees * Math.PI) / 180;
-const value = (info: ExprInfo | undefined) => (info ? constant(info.value) : 0);
+const value = (info: ExprInfo | undefined | null) => (info ? constant(info.value) : 0);
 
 function xz(p: PointExprInfo): XZ | null {
     const x = value(p.x);
@@ -150,55 +158,52 @@ function xz(p: PointExprInfo): XZ | null {
     return x == null || z == null ? null : [x, z];
 }
 
-function rotate([x, z]: XZ, [px, pz]: XZ, angle: number): XZ {
-    const [s, c] = [Math.sin(angle), Math.cos(angle)];
-    const [dx, dz] = [x - px, z - pz];
-    return [px + dx * c - dz * s, pz + dx * s + dz * c];
-}
+const times = (m: Matrix, [x, z]: XZ): XZ => [m[0][0] * x + m[0][1] * z, m[1][0] * x + m[1][1] * z];
 
-function centroid(points: XZ[]): XZ {
-    let [twice, cx, cz] = [0, 0, 0];
-    points.forEach(([ax, az], i) => {
-        const [bx, bz] = points[(i + 1) % points.length];
-        const cross = ax * bz - bx * az;
-        twice += cross;
-        cx += (ax + bx) * cross;
-        cz += (az + bz) * cross;
-    });
-    return twice === 0 ? points[0] : [cx / (3 * twice), cz / (3 * twice)];
-}
+const product = (a: Matrix, b: Matrix): Matrix => [
+    [a[0][0] * b[0][0] + a[0][1] * b[1][0], a[0][0] * b[0][1] + a[0][1] * b[1][1]],
+    [a[1][0] * b[0][0] + a[1][1] * b[1][0], a[1][0] * b[0][1] + a[1][1] * b[1][1]]
+];
 
-/** The 2D outline of a shape whose fields all have values, else `null`. */
+/**
+ * The 2D outline of a shape whose fields all have values, else `null`; in
+ * the shape's own frame, before any transform.
+ */
 export function outline(shape: ShapeExprInfo): Outline | null {
-    const angle = 'rotation' in shape && shape.rotation ? value(shape.rotation) : 0;
-    if (angle == null) return null;
-    const turn = radians(angle);
     switch (shape.type) {
         case 'box': {
             const [min, max] = [xz(shape.min), xz(shape.max)];
             if (!min || !max) return null;
-            const middle: XZ = [(min[0] + max[0]) / 2, (min[1] + max[1]) / 2];
-            const corners: XZ[] = [min, [max[0], min[1]], max, [min[0], max[1]]];
-            return { kind: 'polygon', points: corners.map((c) => rotate(c, middle, turn)) };
+            return { kind: 'polygon', points: [min, [max[0], min[1]], max, [min[0], max[1]]] };
         }
         case 'polygon': {
             const points = shape.points.map(xz);
             if (points.some((p) => !p) || points.length < 3) return null;
-            const pivot = centroid(points as XZ[]);
-            return {
-                kind: 'polygon',
-                points: (points as XZ[]).map((p) => rotate(p, pivot, turn))
-            };
+            return { kind: 'polygon', points: points as XZ[] };
         }
         case 'circle': {
             const [center, r] = [xz(shape.center), value(shape.radius)];
             if (!center || r == null) return null;
-            return { kind: 'ellipse', center, radii: [r, r], angle: 0 };
+            return {
+                kind: 'ellipse',
+                center,
+                axes: [
+                    [r, 0],
+                    [0, r]
+                ]
+            };
         }
         case 'ellipse': {
             const [center, a, b] = [xz(shape.center), value(shape.radii.x), value(shape.radii.z)];
             if (!center || a == null || b == null) return null;
-            return { kind: 'ellipse', center, radii: [a, b], angle: turn };
+            return {
+                kind: 'ellipse',
+                center,
+                axes: [
+                    [a, 0],
+                    [0, b]
+                ]
+            };
         }
         case 'ring': {
             const center = xz(shape.center);
@@ -213,8 +218,19 @@ export function outline(shape: ShapeExprInfo): Outline | null {
                 const full = Math.abs(delta) >= TAU - 1e-12 || sweep <= 1e-12;
                 if (!full) sector = { start: ((radians(start) % TAU) + TAU) % TAU, sweep };
             }
-            return { kind: 'ring', center, inner, outer, sector };
+            return { kind: 'ring', center, axes: IDENTITY_AXES, inner, outer, sector };
         }
+    }
+}
+
+/** The outline moved by `map`. */
+export function placed(shape: Outline, map: Affine): Outline {
+    switch (shape.kind) {
+        case 'polygon':
+            return { kind: 'polygon', points: shape.points.map((p) => apply(map, p)) };
+        case 'ellipse':
+        case 'ring':
+            return { ...shape, center: apply(map, shape.center), axes: product(map.m, shape.axes) };
     }
 }
 
@@ -229,22 +245,19 @@ export function outlineBounds(shape: Outline): Bounds {
     switch (shape.kind) {
         case 'polygon':
             return boundsOf(shape.points);
-        case 'ellipse': {
-            const [a, b] = shape.radii;
-            const [s, c] = [Math.sin(shape.angle), Math.cos(shape.angle)];
-            const hx = Math.hypot(a * c, b * s);
-            const hz = Math.hypot(a * s, b * c);
-            const [x, z] = shape.center;
-            return { x: [x - hx, x + hx], z: [z - hz, z + hz] };
-        }
+        case 'ellipse':
         case 'ring': {
             const [x, z] = shape.center;
-            const { inner, outer, sector } = shape;
-            if (!sector) return { x: [x - outer, x + outer], z: [z - outer, z + outer] };
-            const at = (r: number, angle: number): XZ => [
-                x + r * Math.cos(angle),
-                z + r * Math.sin(angle)
-            ];
+            const r = shape.kind === 'ring' ? shape.outer : 1;
+            const hx = r * Math.hypot(shape.axes[0][0], shape.axes[0][1]);
+            const hz = r * Math.hypot(shape.axes[1][0], shape.axes[1][1]);
+            if (shape.kind === 'ellipse' || !shape.sector)
+                return { x: [x - hx, x + hx], z: [z - hz, z + hz] };
+            const { inner, outer, sector, axes } = shape;
+            const at = (radius: number, angle: number): XZ => {
+                const [dx, dz] = times(axes, [radius * Math.cos(angle), radius * Math.sin(angle)]);
+                return [x + dx, z + dz];
+            };
             const end = sector.start + sector.sweep;
             const points = [
                 at(inner, sector.start),
@@ -252,10 +265,13 @@ export function outlineBounds(shape: Outline): Bounds {
                 at(outer, sector.start),
                 at(outer, end)
             ];
-            for (let quarter = 0; quarter < 4; quarter++) {
-                const angle = (quarter * TAU) / 4;
-                if ((((angle - sector.start) % TAU) + TAU) % TAU <= sector.sweep)
-                    points.push(at(outer, angle));
+            // The outer arc's extremes along x and z, where the sector holds them.
+            for (const row of axes) {
+                const peak = Math.atan2(row[1], row[0]);
+                for (const angle of [peak, peak + Math.PI]) {
+                    if ((((angle - sector.start) % TAU) + TAU) % TAU <= sector.sweep)
+                        points.push(at(outer, angle));
+                }
             }
             return boundsOf(points);
         }
@@ -263,8 +279,9 @@ export function outlineBounds(shape: Outline): Bounds {
 }
 
 /**
- * SVG path data for an outline, in project units with z up: the caller
- * flips z. Rings use the even-odd rule.
+ * SVG path data for an outline in its own frame (`outline` gives it), in
+ * project units with z negated: the caller flips z and places it with
+ * `svgMatrix`. Rings use the even-odd rule.
  */
 export function outlinePath(shape: Outline): string {
     const f = (n: number) => Number(n.toPrecision(9));
@@ -273,14 +290,11 @@ export function outlinePath(shape: Outline): string {
         case 'polygon':
             return `M ${shape.points.map(pt).join(' L ')} Z`;
         case 'ellipse': {
-            // Two arcs; the rotation is the arcs' x-axis rotation, flipped with z.
-            const [a, b] = shape.radii;
+            const [a, b] = [shape.axes[0][0], shape.axes[1][1]];
             const [cx, cz] = shape.center;
-            const deg = (-shape.angle * 180) / Math.PI;
-            const [dx, dz] = [a * Math.cos(shape.angle), a * Math.sin(shape.angle)];
-            const p1 = pt([cx + dx, cz + dz]);
-            const p2 = pt([cx - dx, cz - dz]);
-            return `M ${p1} A ${f(a)} ${f(b)} ${f(deg)} 1 0 ${p2} A ${f(a)} ${f(b)} ${f(deg)} 1 0 ${p1} Z`;
+            const p1 = pt([cx + a, cz]);
+            const p2 = pt([cx - a, cz]);
+            return `M ${p1} A ${f(a)} ${f(b)} 0 1 0 ${p2} A ${f(a)} ${f(b)} 0 1 0 ${p1} Z`;
         }
         case 'ring': {
             const { center, inner, outer, sector } = shape;
@@ -304,10 +318,17 @@ export function outlinePath(shape: Outline): string {
     }
 }
 
+/** An object's outline where it is, after its and its groups' transforms. */
+export function worldOutline(details: ProjectDetails, object: ObjectInfo): Outline | null {
+    const form = outline(object.shape);
+    const map = objectWorld(details, object);
+    return form && map && placed(form, map);
+}
+
 /** Enabled objects in the model's order (priority, then id): later ones win. */
 export function drawOrder(details: ProjectDetails): ObjectInfo[] {
     return details.geometry
-        .filter((object) => object.enabled)
+        .filter((object) => object.enabled && groupEnabled(details, object.parent))
         .sort((a, b) => a.priority - b.priority || a.id - b.id);
 }
 
@@ -316,7 +337,7 @@ export function drawOrder(details: ProjectDetails): ObjectInfo[] {
  * the padding, in project units. `null` without objects or values.
  */
 export function extent2d(details: ProjectDetails): { box: Bounds; outer: Bounds } | null {
-    const all = drawOrder(details).map((object) => outline(object.shape));
+    const all = drawOrder(details).map((object) => worldOutline(details, object));
     if (!all.length || all.some((shape) => !shape)) return null;
     const boxes = (all as Outline[]).map(outlineBounds);
     const box: Bounds = {
@@ -334,11 +355,87 @@ export function extent2d(details: ProjectDetails): { box: Bounds; outer: Bounds 
     };
 }
 
-/** A short summary of a shape's size and place, for lists. */
-export function shapeSummary(shape: ShapeExprInfo, unit: string): string {
-    const form = outline(shape);
+/** A short summary of an object's shape and size where it is, for lists. */
+export function shapeSummary(details: ProjectDetails, object: ObjectInfo, unit: string): string {
+    const shape = object.shape;
+    const form = worldOutline(details, object);
     if (!form) return 'invalid bounds';
     const b = outlineBounds(form);
     const n = (v: number) => String(Number(v.toPrecision(4)));
     return `${shapeLabels[shape.type].toLowerCase()} · ${n(b.x[1] - b.x[0])} × ${n(b.z[1] - b.z[0])} ${unit}`;
+}
+
+/** A polygon's points as text: one `x, z` per line, as expressions. */
+export function formatPoints(points: PointString[]): string {
+    return points.map((point) => `${point.x ?? ''}, ${point.z ?? ''}`).join('\n');
+}
+
+/** Splits at commas outside parentheses, so `max(a, b), 2` is two values. */
+function splitCommas(line: string): string[] {
+    const parts: string[] = [];
+    let depth = 0;
+    let start = 0;
+    for (let i = 0; i < line.length; i++) {
+        const c = line[i];
+        if (c === '(' || c === '[') depth++;
+        else if (c === ')' || c === ']') depth--;
+        else if (c === ',' && depth === 0) {
+            parts.push(line.slice(start, i));
+            start = i + 1;
+        }
+    }
+    parts.push(line.slice(start));
+    return parts;
+}
+
+function pairOf(line: string): string[] {
+    if (line.includes('\t')) return line.split('\t');
+    if (line.includes(';')) return line.split(';');
+    const parts = splitCommas(line);
+    return parts.length > 1 ? parts : line.trim().split(/\s+/);
+}
+
+/**
+ * Points from pasted text: one point per line, `x` and `z` separated by a
+ * tab, a semicolon, a comma or spaces (values with spaces need one of the
+ * others); or a JSON array of `[x, z]` pairs or `{ "x", "z" }` objects.
+ * Empty lines, `#` comments and an `x, z` header are skipped. Throws with
+ * what is wrong.
+ */
+export function parsePoints(text: string): PointString[] {
+    const trimmed = text.trim();
+    let points: PointString[];
+    if (trimmed.startsWith('[')) {
+        let data: unknown;
+        try {
+            data = JSON.parse(trimmed);
+        } catch {
+            throw new Error('the text starts with [ but is not valid JSON');
+        }
+        if (!Array.isArray(data)) throw new Error('the JSON is not an array of points');
+        points = data.map((entry, index) => {
+            const [x, z] = Array.isArray(entry)
+                ? entry
+                : entry && typeof entry === 'object'
+                  ? [(entry as { x?: unknown }).x, (entry as { z?: unknown }).z]
+                  : [];
+            const ok = (v: unknown) => typeof v === 'number' || typeof v === 'string';
+            if (!ok(x) || !ok(z) || (Array.isArray(entry) && entry.length !== 2))
+                throw new Error(`point ${index} needs an x and a z`);
+            return { x: String(x), z: String(z) };
+        });
+    } else {
+        points = [];
+        trimmed.split(/\r?\n/).forEach((raw, index) => {
+            const line = raw.replace(/#.*$/, '').trim();
+            if (!line || /^x\s*[,;\t ]\s*z$/i.test(line)) return;
+            const values = pairOf(line).map((value) => value.trim());
+            if (values.length !== 2 || values.some((value) => !value))
+                throw new Error(`line ${index + 1} needs two values, x and z: '${raw.trim()}'`);
+            points.push({ x: values[0], z: values[1] });
+        });
+    }
+    if (points.length < 3)
+        throw new Error(`a polygon needs at least 3 points, not ${points.length}`);
+    return points;
 }

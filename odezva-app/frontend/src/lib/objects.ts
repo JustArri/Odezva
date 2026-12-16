@@ -1,9 +1,10 @@
-import type { ObjectInfo, ProjectDetails } from '$lib/generated/editor/models';
-import { objects, type Target } from '$lib/edits';
+import type { GroupInfo, ObjectInfo, ProjectDetails } from '$lib/generated/editor/models';
+import { groups, objects, type Target } from '$lib/edits';
 import { grouped } from '$lib/state/history.svelte';
 import { interval, objectSpans, zRange } from '$lib/geometry';
 import { freshName } from '$lib/materials';
-import { extent2d, shapeIn } from '$lib/shapes';
+import { shapeIn } from '$lib/shapes';
+import { descendants, groupContentBounds } from '$lib/tree';
 import { ask } from '$lib/state/dialog.svelte';
 import { formatNumber } from '$lib/units';
 
@@ -16,18 +17,32 @@ export function defaultMaterial(details: ProjectDetails): number {
     return pick.id;
 }
 
-export async function appendObject(target: Target, details: ProjectDetails): Promise<number> {
+/** Adds an object to `parent` (null: the top), after what is there. */
+export async function appendObject(
+    target: Target,
+    details: ProjectDetails,
+    parent: number | null = null
+): Promise<number> {
+    const box = groupContentBounds(details, parent);
     if (details.domain.dimension === 'two') {
         // To the right of what is there, as tall as it.
-        const extent = extent2d(details);
-        const [x0, z0, z1] = extent
-            ? [extent.box.x[1], extent.box.z[0], extent.box.z[1]]
-            : [0, 0, 10];
-        const width = extent ? Math.max(extent.box.x[1] - extent.box.x[0], z1 - z0) / 2 : 10;
+        const [x0, z0, z1] = box ? [box.x[1], box.z[0], box.z[1]] : [0, 0, 10];
+        const width = box ? Math.max(box.x[1] - box.x[0], z1 - z0) / 2 || 10 : 10;
         return objects.create(target, {
             name: freshName('object', details.geometry),
             material: defaultMaterial(details),
-            shape: shapeIn('box', [x0, x0 + width], [z0, z1])
+            shape: shapeIn('box', [x0, x0 + width], [z0, z1 > z0 ? z1 : z0 + width]),
+            parent
+        });
+    }
+    if (parent != null) {
+        const [start, end] = box ? box.z : [0, 10];
+        const width = end - start || 10;
+        return objects.create(target, {
+            name: freshName('object', details.geometry),
+            material: defaultMaterial(details),
+            shape: interval(formatNumber(end), formatNumber(end + width)),
+            parent
         });
     }
     const spans = objectSpans(details);
@@ -79,5 +94,38 @@ export async function confirmDeleteObject(project: Target, target: ObjectInfo): 
     ]);
     if (answer !== 'delete') return false;
     await objects.remove(project, target.id);
+    return true;
+}
+
+/** Adds an empty group to `parent` (null: the top). */
+export function appendGroup(
+    target: Target,
+    details: ProjectDetails,
+    parent: number | null = null
+): Promise<number> {
+    return groups.create(target, { name: freshName('group', details.groups), parent });
+}
+
+/** Deletes a group, after asking; with what is in it when it holds anything. */
+export async function confirmDeleteGroup(project: Target, target: GroupInfo): Promise<boolean> {
+    const details = project.details!;
+    const inside = descendants(details, target.id);
+    const count = inside.objects.length + inside.groups.length;
+    const answer = await ask(
+        `Delete group ‘${target.name}’${count ? ' and what is in it' : ''}?`,
+        count
+            ? `${inside.objects.length} objects and ${inside.groups.length} groups go with it. Undo brings them back.`
+            : 'Undo brings it back.',
+        [{ label: 'Delete', value: 'delete', tone: 'danger' }]
+    );
+    if (answer !== 'delete') return false;
+    await grouped(project.id, `delete group ‘${target.name}’`, async () => {
+        for (const object of inside.objects) await objects.remove(project, object.id);
+        // Innermost first, so each group is empty when it goes.
+        const depth = (group: GroupInfo) => descendants(details, group.id).groups.length;
+        for (const group of [...inside.groups].sort((a, b) => depth(a) - depth(b)))
+            await groups.remove(project, group.id);
+        await groups.remove(project, target.id);
+    });
     return true;
 }

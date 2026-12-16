@@ -16,6 +16,7 @@ use crate::{
         excitation::{ExcitationId, ExcitationKind, Excitations, Mode, Terminal},
         field::{FieldSet, FieldSpec, Quantity, field_values},
         geometry::{Axis, Bounds, Point},
+        group::GroupId,
         material::{
             DispersionTable, LossTangent, LossTangentFit, MaterialColor, MaterialId, MaterialKind,
             NormalMaterial, TableFit, loss_tangent, wraps,
@@ -27,13 +28,14 @@ use crate::{
         shapes::{Outline, ShapeError, constant_shape},
         signal::{SignalId, SignalKind, Signals},
         touchstone_block::BlockFit,
+        transform::{Affine, constant_transform},
         units::{FrequencyUnit, Interval, Units},
     },
     expressions::engine::{Engine, ExpressionErrorKind, ExpressionValue},
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     f64::consts::{FRAC_PI_2, PI},
 };
 
@@ -270,7 +272,8 @@ fn check_tables(
     }
 }
 
-/// An object with its shape in meters.
+/// An object with its shape in meters, and where it is: `transform`
+/// composes its own transform with its groups'.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ModelObject {
@@ -279,6 +282,9 @@ pub struct ModelObject {
     pub material: MaterialId,
     pub shape: Shape<ExpressionValue>,
     pub priority: i32,
+    /// Maps the shape's points to where they are; absent is the identity.
+    #[serde(default, skip_serializing_if = "Affine::is_identity")]
+    pub transform: Affine,
 }
 
 /// A lumped element with its fields in SI units.
@@ -347,6 +353,7 @@ pub enum IssueTarget {
     Domain,
     Material { id: MaterialId },
     Object { id: ObjectId },
+    Group { id: GroupId },
     Element { id: ElementId },
     Signal { id: SignalId },
     Excitation { id: ExcitationId },
@@ -617,6 +624,7 @@ impl Model {
             outputs,
             setups,
             elements,
+            groups,
             ..
         } = definition;
         let si = |quantity| units.si_factor(quantity);
@@ -636,15 +644,58 @@ impl Model {
         let band = check_frequencies_of_interest(&frequencies_of_interest, &mut issues);
 
         let dimension = domain.dimension();
+        // Each enabled group's map, from its own transform and its
+        // parents'; `None` while a field has no constant value.
+        let mut group_maps: BTreeMap<GroupId, Option<Affine>> = BTreeMap::new();
+        for (id, group) in groups.iter() {
+            if !groups.enabled(Some(id)) {
+                continue;
+            }
+            let values = field_values(group.transform(), engine, si);
+            check_fields(
+                IssueTarget::Group { id },
+                "transform.",
+                &values,
+                &mut issues,
+            );
+            group_maps.insert(id, constant_transform(&values).map(|t| Affine::of(&t)));
+        }
+        let world = |parent: Option<GroupId>| -> Option<Affine> {
+            groups
+                .ancestors(parent)
+                .iter()
+                .try_fold(Affine::IDENTITY, |inner, id| {
+                    Some(group_maps.get(id).copied().flatten()?.then_after(&inner))
+                })
+        };
+        let mut unplaced = BTreeSet::new();
         let mut model_objects: Vec<_> = objects
             .iter()
-            .filter(|(_, object)| object.enabled())
-            .map(|(id, object)| ModelObject {
-                id,
-                name: object.name().to_owned(),
-                material: object.material(),
-                shape: field_values(object.shape(), engine, si),
-                priority: object.priority(),
+            .filter(|(_, object)| object.enabled() && groups.enabled(object.parent()))
+            .map(|(id, object)| {
+                let values = field_values(object.transform(), engine, si);
+                check_fields(
+                    IssueTarget::Object { id },
+                    "transform.",
+                    &values,
+                    &mut issues,
+                );
+                let own = constant_transform(&values).map(|t| Affine::of(&t));
+                let transform = match (world(object.parent()), own) {
+                    (Some(outer), Some(own)) => outer.then_after(&own),
+                    _ => {
+                        unplaced.insert(id);
+                        Affine::IDENTITY
+                    }
+                };
+                ModelObject {
+                    id,
+                    name: object.name().to_owned(),
+                    material: object.material(),
+                    shape: field_values(object.shape(), engine, si),
+                    priority: object.priority(),
+                    transform,
+                }
             })
             .collect();
         // The last object containing a point wins it.
@@ -757,8 +808,12 @@ impl Model {
                 all_bounded = false;
                 continue;
             };
+            if unplaced.contains(&object.id) {
+                all_bounded = false;
+                continue;
+            }
             match Outline::new(&shape, dimension) {
-                Ok(outline) => boxes.push(outline.bounds()),
+                Ok(outline) => boxes.push(outline.transformed(&object.transform).bounds()),
                 Err(ShapeError::Empty { axis, start, end }) => {
                     issues.push(ModelIssue {
                         target,

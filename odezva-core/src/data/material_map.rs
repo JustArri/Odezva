@@ -13,7 +13,6 @@ use crate::{
         material::{MaterialColor, MaterialId, wraps},
         model::{IssueCode, IssueTarget, Model, ModelIssue},
         project::Project,
-        shapes::{Outline, constant_shape},
     },
     expressions::{
         engine::ExpressionValue,
@@ -195,8 +194,8 @@ fn material_at(model: &Model, z: Real) -> MaterialId {
         .iter()
         .rev()
         .find(|object| {
-            constant_shape(&object.shape)
-                .and_then(|shape| Outline::new(&shape, Dimension::One).ok())
+            object
+                .outline(Dimension::One)
                 .is_some_and(|outline| outline.contains(&point))
         })
         .map_or(model.domain.background, |object| object.material)
