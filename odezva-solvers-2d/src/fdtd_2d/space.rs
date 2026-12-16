@@ -167,11 +167,21 @@ pub(super) struct LossSite {
     pub dispersive: bool,
 }
 
+/// A sample of a dual cell: where, what is there, and its share of the
+/// cell.
+#[derive(Debug, Clone, Copy)]
+struct Sample {
+    x: f64,
+    z: f64,
+    material: usize,
+    weight: f64,
+}
+
 /// What a component's dual cell holds.
 enum Fill {
     One(usize),
-    /// Samples (x, z, material), conductors left out for E.
-    Mixed(Vec<(f64, f64, usize)>),
+    /// Samples, conductors left out for E; their weights sum to 1.
+    Mixed(Vec<Sample>),
     /// E inside a conductor, or boxed in by conductors: held at 0.
     Conductor,
 }
@@ -345,13 +355,23 @@ impl Space {
                     } else if one || subpixel <= 1 {
                         Fill::One(center)
                     } else {
-                        let points: Vec<(f64, f64, usize)> = samples(x0, x1, z0, z1, subpixel)
-                            .into_iter()
-                            .map(|(x, z)| (x, z, at(x, z)))
-                            // E does not average into a conductor it is
-                            // outside of: what is left fills its cell.
-                            .filter(|&(_, _, material)| !(electric && pec(material)))
-                            .collect();
+                        let mut points: Vec<Sample> =
+                            weighted_samples([x0, xc, x1], [z0, zc, z1], subpixel)
+                                .into_iter()
+                                .map(|(x, z, weight)| Sample {
+                                    x,
+                                    z,
+                                    material: at(x, z),
+                                    weight,
+                                })
+                                // E does not average into a conductor it is
+                                // outside of: what is left fills its cell.
+                                .filter(|sample| !(electric && pec(sample.material)))
+                                .collect();
+                        let total: f64 = points.iter().map(|sample| sample.weight).sum();
+                        for sample in &mut points {
+                            sample.weight /= total;
+                        }
                         if points.is_empty() {
                             Fill::Conductor
                         } else {
@@ -371,13 +391,14 @@ impl Space {
             match fill {
                 Fill::One(material) if varying(*material) => positions.push([*xc, *zc]),
                 // A cell with a general material takes no values here.
-                Fill::Mixed(points) if !points.iter().any(|&(_, _, m)| general(m)) => positions
-                    .extend(
+                Fill::Mixed(points) if !points.iter().any(|sample| general(sample.material)) => {
+                    positions.extend(
                         points
                             .iter()
-                            .filter(|&&(_, _, material)| varying(material))
-                            .map(|&(x, z, _)| [x, z]),
-                    ),
+                            .filter(|sample| varying(sample.material))
+                            .map(|sample| [sample.x, sample.z]),
+                    )
+                }
                 _ => {}
             }
         }
@@ -442,10 +463,10 @@ impl Space {
                 Fill::Conductor => {}
                 Fill::One(material) => shares.push((*material, 1.0)),
                 Fill::Mixed(points) => {
-                    for &(_, _, material) in points {
-                        match shares.iter_mut().find(|(m, _)| *m == material) {
-                            Some((_, weight)) => *weight += 1.0,
-                            None => shares.push((material, 1.0)),
+                    for sample in points {
+                        match shares.iter_mut().find(|(m, _)| *m == sample.material) {
+                            Some((_, weight)) => *weight += sample.weight,
+                            None => shares.push((sample.material, sample.weight)),
                         }
                     }
                 }
@@ -488,13 +509,12 @@ impl Space {
                     let (value, sigma) = value_at(material, center)?;
                     (value, sigma, false)
                 }
-                Fill::Mixed(points) if points.iter().any(|&(_, _, m)| general(m)) => {
+                Fill::Mixed(points) if points.iter().any(|sample| general(sample.material)) => {
                     let mut sides: Vec<(usize, f64)> = Vec::new();
-                    let share = 1.0 / points.len() as f64;
-                    for &(_, _, material) in &points {
-                        match sides.iter_mut().find(|(m, _)| *m == material) {
-                            Some((_, weight)) => *weight += share,
-                            None => sides.push((material, share)),
+                    for sample in &points {
+                        match sides.iter_mut().find(|(m, _)| *m == sample.material) {
+                            Some((_, weight)) => *weight += sample.weight,
+                            None => sides.push((sample.material, sample.weight)),
                         }
                     }
                     let value = sides.iter().map(|&(m, w)| w * lowest(m)).sum();
@@ -508,9 +528,9 @@ impl Space {
                 Fill::Mixed(points) => {
                     let valued = points
                         .iter()
-                        .map(|&(x, z, material)| {
-                            let (value, sigma) = value_at(material, [x, z])?;
-                            Ok((x, z, value, sigma))
+                        .map(|sample| {
+                            let (value, sigma) = value_at(sample.material, [sample.x, sample.z])?;
+                            Ok((sample.x, sample.z, value, sigma, sample.weight))
                         })
                         .collect::<Result<Vec<_>, String>>()?;
                     let (value, sigma) = mixed(&valued, (center[0], center[1]), component);
@@ -725,29 +745,61 @@ fn samples(x0: f64, x1: f64, z0: f64, z1: f64, count: usize) -> Vec<(f64, f64)> 
     points
 }
 
+/// `count` × `count` samples of the dual cell from `x[0]` to `x[2]` and
+/// `z[0]` to `z[2]`, with their shares of its area. Where the point,
+/// `x[1]` or `z[1]`, is a node inside the cell, each half is sampled on its
+/// own: a mesh line is where an object's edge is, so a face on it splits
+/// the cell exactly however unequal its halves.
+fn weighted_samples(x: [f64; 3], z: [f64; 3], count: usize) -> Vec<(f64, f64, f64)> {
+    let axis = |[low, point, high]: [f64; 3]| -> Vec<(f64, f64)> {
+        let length = high - low;
+        let inside = point > low + 1e-9 * length && point < high - 1e-9 * length;
+        let pieces: Vec<(f64, f64, usize)> = if inside && count >= 2 {
+            let half = count.div_ceil(2);
+            vec![(low, point, half), (point, high, half)]
+        } else {
+            vec![(low, high, count)]
+        };
+        pieces
+            .into_iter()
+            .flat_map(|(start, end, n)| {
+                (0..n).map(move |k| {
+                    let at = start + (k as f64 + 0.5) / n as f64 * (end - start);
+                    (at, (end - start) / n as f64 / length)
+                })
+            })
+            .collect()
+    };
+    let (xs, zs) = (axis(x), axis(z));
+    let mut points = Vec::with_capacity(xs.len() * zs.len());
+    for &(z, wz) in &zs {
+        for &(x, wx) in &xs {
+            points.push((x, z, wx * wz));
+        }
+    }
+    points
+}
+
 /// The diagonal average of a mixed dual cell for `component`: with n the
 /// interface's normal, 1/ε = (u·n)² ⟨1/ε⟩ + (1 − (u·n)²) / ⟨ε⟩.
 fn mixed(
-    points: &[(f64, f64, f64, f64)],
+    points: &[(f64, f64, f64, f64, f64)],
     (xc, zc): (f64, f64),
     component: Component,
 ) -> (f64, f64) {
-    let count = points.len() as f64;
     let (mut mean, mut mean_inverse, mut sigma) = (0.0, 0.0, 0.0);
     let (mut gx, mut gz, mut sxx, mut szz) = (0.0, 0.0, 0.0, 0.0);
-    for &(x, z, value, conductivity) in points {
-        mean += value;
-        mean_inverse += 1.0 / value;
-        sigma += conductivity;
+    // The weights sum to 1.
+    for &(x, z, value, conductivity, weight) in points {
+        mean += weight * value;
+        mean_inverse += weight / value;
+        sigma += weight * conductivity;
         let (dx, dz) = (x - xc, z - zc);
-        gx += value * dx;
-        gz += value * dz;
-        sxx += dx * dx;
-        szz += dz * dz;
+        gx += weight * value * dx;
+        gz += weight * value * dz;
+        sxx += weight * dx * dx;
+        szz += weight * dz * dz;
     }
-    mean /= count;
-    mean_inverse /= count;
-    sigma /= count;
     let value = match component.direction() {
         // Along y every interface is tangential.
         None => mean,
