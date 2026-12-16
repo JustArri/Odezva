@@ -417,6 +417,7 @@ fn slabs_reflect_and_transmit_as_the_analytic_solution_says() {
                     loss_tangent: None,
                     magnetic_loss_tangent: None,
                     anisotropy: None,
+                    nonlinear: None,
                 }),
             })
             .unwrap();
@@ -782,6 +783,7 @@ fn normal(epsilon_r: &str) -> NormalMaterial<String> {
         loss_tangent: None,
         magnetic_loss_tangent: None,
         anisotropy: None,
+        nonlinear: None,
     }
 }
 
@@ -1201,8 +1203,8 @@ fn open_faces_need_a_constant_material() {
     };
     assert_eq!(
         message,
-        "material 'water' touches the open face z_min, which needs a constant, non-dispersive \
-         material; add padding of another background or an object"
+        "material 'water' touches the open face z_min, which needs a constant, linear, \
+         non-dispersive material; add padding of another background or an object"
     );
 }
 
@@ -5543,4 +5545,124 @@ fn a_lossy_metal_reflects_and_absorbs_by_its_surface_impedance() {
         assert!(totals.absorbed > 0.0, "{totals:?}");
         assert_eq!(totals.modulation, 0.0, "a metal modulates nothing");
     }
+}
+
+/// The probe's E behind a 50 mm slab with ε_r = 1 and the given
+/// susceptibilities, lit by a 3 GHz tone burst; and the run's totals.
+fn behind_a_nonlinear_slab(
+    chi2: Option<&str>,
+    chi3: Option<&str>,
+) -> (f64, Vec<f64>, crate::jobs::results::EnergyTotals) {
+    use crate::data::material::Nonlinear;
+    let mut project = project_in("100", "1", "12");
+    let slab = material(
+        &mut project,
+        "nonlinear",
+        NormalMaterial {
+            nonlinear: (chi2.is_some() || chi3.is_some()).then(|| Nonlinear {
+                chi2: chi2.map(Into::into),
+                chi3: chi3.map(Into::into),
+            }),
+            ..normal("1")
+        },
+    );
+    layers(
+        &mut project,
+        &[("slab", slab, "20", "70"), ("behind", VACUUM, "70", "100")],
+    );
+    let burst = project
+        .create_signal(SignalInput {
+            name: "burst".into(),
+            kind: SignalKind::ToneBurst {
+                frequency: "3".into(),
+                cycles: "10".into(),
+            },
+        })
+        .unwrap();
+    project
+        .create_excitation(ExcitationInput {
+            name: "wave".into(),
+            signal: Some(burst),
+            kind: wave_kind(Direction::PlusZ, Polarization::X, "1"),
+        })
+        .unwrap();
+    probe(&mut project, ProbeField::E, Component::X, "90");
+    energy_balance(&mut project);
+    let results = run_meshed(
+        &mut project,
+        "40",
+        StopCriterion::Duration { time: "6".into() },
+    )
+    .unwrap();
+    let (_, step, values) = signal(&results, 0);
+    (step, values, fractions(&results).totals)
+}
+
+#[test]
+fn nonlinear_slabs_generate_harmonics_as_the_weak_field_solution_says() {
+    let (step, linear, _) = behind_a_nonlinear_slab(None, None);
+    // Phase matched in ε_r = 1, a weak nonlinearity adds
+    // −(L/2c) d/dt (χ⁽²⁾E² + χ⁽³⁾E³) of the passing wave.
+    for (chi2, chi3) in [(Some("1e-3"), None), (None, Some("1e-3"))] {
+        let (_, nonlinear, totals) = behind_a_nonlinear_slab(chi2, chi3);
+        let (two, three) = (
+            chi2.map_or(0.0, |value| value.parse().unwrap()),
+            chi3.map_or(0.0, |value| value.parse::<f64>().unwrap()),
+        );
+        let polarization = |e: f64| two * e * e + three * e * e * e;
+        let scale = -50e-3 / (2.0 * C_0);
+        let expected: Vec<f64> = (1..linear.len() - 1)
+            .map(|n| {
+                scale * (polarization(linear[n + 1]) - polarization(linear[n - 1])) / (2.0 * step)
+            })
+            .collect();
+        let generated: Vec<f64> = (1..linear.len() - 1)
+            .map(|n| nonlinear[n] - linear[n])
+            .collect();
+        let peak = expected
+            .iter()
+            .fold(0.0f64, |peak, value| peak.max(value.abs()));
+        let error = generated
+            .iter()
+            .zip(&expected)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f64::max)
+            / peak;
+        assert!(peak > 1e-3, "{peak}");
+        assert!(
+            error < 0.01,
+            "χ2 {chi2:?} χ3 {chi3:?}: off by {error} of {peak}"
+        );
+        // Lossless: what came in left, or is still held.
+        assert!(totals.residual.abs() < 1e-3 * totals.injected, "{totals:?}");
+        assert_eq!(totals.absorbed, 0.0, "{totals:?}");
+    }
+}
+
+#[test]
+fn a_strong_field_that_breaks_the_time_step_is_refused() {
+    let mut project = project("100");
+    let slab = material(
+        &mut project,
+        "nonlinear",
+        NormalMaterial {
+            nonlinear: Some(crate::data::material::Nonlinear {
+                chi2: None,
+                chi3: Some("-1".into()),
+            }),
+            ..normal("1")
+        },
+    );
+    layers(
+        &mut project,
+        &[("slab", slab, "20", "70"), ("behind", VACUUM, "70", "100")],
+    );
+    plane_wave(&mut project, Direction::PlusZ, Polarization::X);
+    let error = run_with(&mut project, StopCriterion::Duration { time: "1".into() }).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("incremental relative permittivity"),
+        "{error}"
+    );
 }

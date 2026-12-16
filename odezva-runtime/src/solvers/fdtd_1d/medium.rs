@@ -234,6 +234,8 @@ pub(super) struct Material {
     pub pec: bool,
     /// Lossy metal's σ (S/m) and μ_r; it is `pec` inside.
     pub metal: Option<(f64, f64)>,
+    /// χ⁽²⁾ (m/V) and χ⁽³⁾ (m²/V²), zero when linear.
+    pub nonlinear: (f64, f64),
     pub eps_r: Property,
     pub mu_r: Property,
     pub sigma: Property,
@@ -248,7 +250,14 @@ impl Material {
     /// Needs the general update on the electric (node) side.
     pub fn general_electric(&self) -> bool {
         !self.pec
-            && (self.eps_r.is_varying() || self.sigma.is_varying() || !self.electric.is_empty())
+            && (self.eps_r.is_varying()
+                || self.sigma.is_varying()
+                || !self.electric.is_empty()
+                || self.is_nonlinear())
+    }
+
+    pub fn is_nonlinear(&self) -> bool {
+        self.nonlinear != (0.0, 0.0)
     }
 
     /// Whether it carries a conduction current, and whether it is
@@ -317,6 +326,7 @@ impl Materials {
                     name: material.name.clone(),
                     pec: true,
                     metal,
+                    nonlinear: (0.0, 0.0),
                     eps_r: Property::Constant(1.0),
                     mu_r: Property::Constant(1.0),
                     sigma: Property::Constant(0.0),
@@ -483,10 +493,24 @@ impl Materials {
                     tau: Property::Constant(term.relaxation_time),
                 }));
             }
+            let constant = |value: &Option<ExpressionValue>| match value {
+                None => Ok(0.0),
+                Some(value) => value.constant().ok_or_else(|| {
+                    format!(
+                        "material '{}' has a nonlinear susceptibility without a constant value",
+                        material.name
+                    )
+                }),
+            };
+            let nonlinear = match &normal.nonlinear {
+                Some(terms) => (constant(&terms.chi2)?, constant(&terms.chi3)?),
+                None => (0.0, 0.0),
+            };
             list.push(Material {
                 name: material.name.clone(),
                 pec: false,
                 metal: None,
+                nonlinear,
                 eps_r,
                 mu_r,
                 sigma,

@@ -36,6 +36,9 @@ pub struct Capabilities {
     /// Lossy metal, by its surface impedance.
     #[serde(default)]
     pub lossy_metal: bool,
+    /// Second-order and Kerr nonlinear materials.
+    #[serde(default)]
+    pub nonlinear_materials: bool,
     /// Absolute spectra over an output's own band.
     #[serde(default)]
     pub output_bands: bool,

@@ -272,8 +272,9 @@ DispersionTerm
   PEC) replaces them.
 - Deleting a material that an object or the domain uses is rejected (409)
   and the error lists the users. The domain joins this check in step 4.
-- Later kinds fit the same enum: nonlinear, tabulated dispersion data.
-  Lossy metal is one already. Diagonal anisotropy is an optional
+- Later kinds fit the same enum, such as tabulated dispersion data. Lossy
+  metal is one already; anisotropy and nonlinearity are optional parts of
+  a normal material. Diagonal anisotropy is an optional
   part of a normal material instead, since it changes no other property.
 
 ## Domain and boundaries

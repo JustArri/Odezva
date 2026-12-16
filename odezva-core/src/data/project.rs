@@ -1241,6 +1241,7 @@ mod tests {
             loss_tangent: None,
             magnetic_loss_tangent: None,
             anisotropy: None,
+            nonlinear: None,
         }
     }
 
@@ -3063,6 +3064,7 @@ mod tests {
             loss_tangent: false,
             anisotropic_materials: false,
             lossy_metal: false,
+            nonlinear_materials: false,
             output_bands: false,
             conversion: false,
             lumped_elements: false,

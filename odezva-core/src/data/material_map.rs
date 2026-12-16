@@ -437,6 +437,7 @@ mod tests {
                     loss_tangent: None,
                     magnetic_loss_tangent: None,
                     anisotropy: None,
+                    nonlinear: None,
                 }),
             })
             .unwrap();
