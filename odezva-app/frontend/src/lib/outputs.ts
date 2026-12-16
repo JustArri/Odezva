@@ -18,9 +18,40 @@ export const monitorFields: Record<MonitorField, string> = {
     power_loss_density: 'Power loss density'
 };
 
+/** The letter of each vector field monitors record, which names its components: Eᵧ, Sₓ. */
+export const fieldSymbols: Partial<Record<MonitorField, string>> = {
+    e: 'E',
+    h: 'H',
+    power_flow: 'S',
+    current_density: 'J'
+};
+
 export interface Parameter {
     label: string;
     value: string;
+}
+
+type Coordinates = {
+    x?: { expression: string } | null;
+    z?: { expression: string } | null;
+};
+
+/** A point's coordinates as written, along the axes it has: `x = 1, z = 2 mm`. */
+export function pointText(point: Coordinates, unit: string): string {
+    const parts = (['x', 'z'] as const).flatMap((axis) =>
+        point[axis] ? [`${axis} = ${point[axis].expression}`] : []
+    );
+    return `${parts.join(', ')} ${unit}`;
+}
+
+/** A region's span along each axis it has: `x = 0 to 5, z = 1 to 2 mm`. */
+export function regionText(min: Coordinates, max: Coordinates, unit: string): string {
+    const parts = (['x', 'z'] as const).flatMap((axis) =>
+        min[axis] && max[axis]
+            ? [`${axis} = ${min[axis].expression} to ${max[axis].expression}`]
+            : []
+    );
+    return `${parts.join(', ')} ${unit}`;
 }
 
 /** An output's parameters as written, for showing next to its results. */
@@ -34,7 +65,7 @@ export function outputParameters(
         case 'field_probe':
             return [
                 { label: 'Field', value: `${probeFields[kind.field]}${kind.component}` },
-                { label: 'Position', value: `z = ${kind.position.z?.expression} ${length}` }
+                { label: 'Position', value: pointText(kind.position, length) }
             ];
         case 'field_monitor': {
             const at = kind.at;
@@ -47,7 +78,7 @@ export function outputParameters(
                           : 'the end of the run') +
                       `, every ${at.step.expression} ${timeUnits[units.time]}`;
             const region = kind.region
-                ? `z = ${kind.region.min.z?.expression} to ${kind.region.max.z?.expression} ${length}`
+                ? regionText(kind.region.min, kind.region.max, length)
                 : 'the whole domain';
             return [
                 { label: 'Quantity', value: monitorFields[kind.field] },

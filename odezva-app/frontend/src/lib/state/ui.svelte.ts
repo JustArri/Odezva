@@ -2,8 +2,9 @@
  * Layout choices shared across the app and remembered between visits: the
  * bottom panel's tab, whether it is open and its height, whether the
  * geometry strip is shown, the z range it shows per project, how fast
- * field series play, how each kind of complex chart is viewed, and per
- * project the 2D grid and the mesh shown.
+ * field series play, how each kind of complex chart is viewed, how the
+ * structure shows over 2D field maps, and per project the 2D grid and the
+ * mesh shown.
  */
 type BottomTab = 'issues' | 'jobs' | 'parameters';
 
@@ -15,10 +16,14 @@ interface Layout {
     geometryRanges: Record<string, ViewRange>;
     playbackFps: number;
     sampledColors: boolean;
+    structure: StructureSetting;
     complexViews: Record<string, string>;
     canvasGrids: Record<string, CanvasGrid>;
     meshViews: Record<string, MeshSetting>;
 }
+
+/** Whether 2D field maps draw the objects over the field, and how opaque their fill is, 0–1. */
+export type StructureSetting = { show: boolean; opacity: number };
 
 /** Whether a project's view draws a setup's mesh, and which setup's (`null`: the first). */
 export type MeshSetting = { show: boolean; setup: number | null };
@@ -56,6 +61,7 @@ const defaults: Layout = {
     geometryRanges: {},
     playbackFps: 15,
     sampledColors: true,
+    structure: { show: true, opacity: 0.25 },
     complexViews: {},
     canvasGrids: {},
     meshViews: {}
@@ -152,6 +158,19 @@ export const ui = {
     },
     set sampledColors(on: boolean) {
         state.sampledColors = on;
+        remember();
+    },
+    /** How 2D field maps draw the structure over the field. */
+    get structure(): StructureSetting {
+        const stored: Partial<StructureSetting> = state.structure ?? {};
+        const opacity = Number(stored.opacity);
+        return {
+            show: stored.show !== false,
+            opacity: Number.isFinite(opacity) ? Math.min(Math.max(opacity, 0), 1) : 0.25
+        };
+    },
+    set structure(setting: StructureSetting) {
+        state.structure = setting;
         remember();
     },
     /** The view last chosen for a kind of complex chart, such as `spectrum`. */

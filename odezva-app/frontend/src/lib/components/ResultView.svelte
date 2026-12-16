@@ -14,6 +14,8 @@
     import { ui } from '$lib/state/ui.svelte';
     import { errorMessage } from '$lib/api/fetch';
     import { constant, objectSpans } from '$lib/geometry';
+    import { drawOrder, outline, outlinePath } from '$lib/shapes';
+    import { objectWorld, svgMatrix } from '$lib/transform';
     import { cssColor } from '$lib/materials';
     import {
         complexPart,
@@ -24,7 +26,8 @@
         scaled
     } from '$lib/results';
     import type { TouchstoneFormat } from '$lib/generated/runtime/models';
-    import type { Parameter } from '$lib/outputs';
+    import { fieldSymbols, monitorFields, type Parameter } from '$lib/outputs';
+    import type { MonitorField } from '$lib/generated/runtime/models';
     import type { ProjectStore } from '$lib/state/project.svelte';
     import {
         formatNumber,
@@ -40,6 +43,18 @@
     import Playback from './Playback.svelte';
     import Plot, { type PlotBackdrop, type PlotBand, type PlotSeries } from './Plot.svelte';
     import ComplexChart, { type ComplexCurve } from './ComplexChart.svelte';
+    import FieldMap from './FieldMap.svelte';
+    import {
+        fieldSymbol,
+        frameOf,
+        framesAt,
+        isMap2d,
+        mapRange,
+        signed,
+        mapValues,
+        type MapComponent,
+        type MapPart
+    } from '$lib/fieldMap';
     import { generalViews, scatteringViews, series as complexSeries } from '$lib/complexViews';
 
     let {
@@ -47,6 +62,7 @@
         job,
         result,
         parameters = [],
+        field = null,
         snapshotUnits = null
     }: {
         store: ProjectStore;
@@ -54,6 +70,8 @@
         result: OutputResultArrayRef;
         /** The output's parameters in the job's snapshot. */
         parameters?: Parameter[];
+        /** The field a monitor recorded, if the job's snapshot has the monitor. */
+        field?: MonitorField | null;
         /** The units of the job's snapshot, which map queries are in. */
         snapshotUnits?: Units | null;
     } = $props();
@@ -70,6 +88,28 @@
         },
         time: { scale: timeScale[details.units.time], name: timeUnits[details.units.time] }
     });
+
+    /** Whether grid arrays span x and z, two points or more each: a 2D map's. */
+    function isGrid2d(grid: Record<string, NpyArray>): boolean {
+        return (grid['grid.x']?.data.length ?? 0) >= 2 && (grid['grid.z']?.data.length ?? 0) >= 2;
+    }
+
+    /** A 2D map's heading, which needs only the result's description. */
+    function mapHeading(): string {
+        const data = result.data;
+        const at = (frequency: number) =>
+            `${formatNumber(frequency / units.frequency.scale)} ${units.frequency.name}`;
+        switch (data.type) {
+            case 'field_snapshot':
+                return `Field at ${at(data.frequency)}`;
+            case 'scalar_snapshot':
+                return `Averaged at ${at(data.frequency)}`;
+            case 'field_series':
+                return 'Field over time';
+            default:
+                return 'Over time';
+        }
+    }
 
     /** A field result's grid arrays, named like their datasets. */
     function gridRefs(grid: GridArrayRef): { name: string; ref: ArrayRef }[] {
@@ -193,15 +233,27 @@
 
     // The arrays, fetched as .npy; raw state, since they can be large.
     let arrays = $state.raw<Record<string, NpyArray> | null>(null);
+    // The grid alone, which comes first: a 2D map draws its axes and the structure from it.
+    let grid = $state.raw<Record<string, NpyArray> | null>(null);
     let loadError = $state<string | null>(null);
     $effect(() => {
         const wanted = refs;
         const jobId = job.id;
         const output = result.output;
         arrays = null;
+        grid = null;
         loadError = null;
         let current = true;
-        Promise.all(wanted.map(({ ref }) => loadArray(jobId, output, ref)))
+        const loading = wanted.map(({ ref }) => loadArray(jobId, output, ref));
+        const gridAt = wanted.flatMap(({ name }, i) => (name.startsWith('grid.') ? [i] : []));
+        Promise.all(gridAt.map((i) => loading[i]))
+            .then((loaded) => {
+                if (current) {
+                    grid = Object.fromEntries(gridAt.map((i, k) => [wanted[i].name, loaded[k]]));
+                }
+            })
+            .catch(() => {});
+        Promise.all(loading)
             .then((loaded) => {
                 if (current) {
                     arrays = Object.fromEntries(wanted.map(({ name }, i) => [name, loaded[i]]));
@@ -235,6 +287,26 @@
             const material = details.materials.find((m) => m.id === object?.material);
             return { start: span.start, end: span.end, color: cssColor(material, 0.14) };
         })
+    );
+
+    // Objects over 2D field maps, drawn as the canvas draws them.
+    const structure = $derived(
+        details.domain.dimension === 'two'
+            ? drawOrder(details).flatMap((object) => {
+                  const form = outline(object.shape);
+                  const world = objectWorld(details, object);
+                  if (!form || !world) return [];
+                  const material = details.materials.find((m) => m.id === object.material);
+                  return [
+                      {
+                          name: object.name,
+                          path: outlinePath(form),
+                          matrix: svgMatrix(world),
+                          fill: cssColor(material)
+                      }
+                  ];
+              })
+            : []
     );
 
     // The material map of the job's snapshot, drawn behind fields; for a
@@ -299,6 +371,38 @@
             ? result.data.x.unit
             : ''
     );
+    // What a density map shows, for its readout.
+    const quantity = $derived(field ? monitorFields[field] : result.name);
+
+    // Components are named by their field's letter: Ex, Ey, Ez.
+    const symbol = $derived((field && fieldSymbols[field]) || fieldSymbol(fieldLabel));
+    const componentName = (c: string) => `${symbol}${c}`;
+    const magnitudeName = $derived(symbol ? `|${symbol}|` : 'Magnitude');
+    // The magnitude of the vector differs from a component's only with two or more.
+    const mapChoices = $derived<MapComponent[]>(
+        components.length > 1 ? [...components, 'magnitude'] : [...components]
+    );
+
+    // A 2D snapshot's map: a component or the magnitude, and its part.
+    let mapComponent = $state<MapComponent | null>(null);
+    let mapPart = $state<MapPart>('re');
+    const mapShown = $derived<MapComponent>(
+        mapComponent && mapChoices.includes(mapComponent) ? mapComponent : shown
+    );
+    const mapPartShown = $derived<MapPart>(mapShown === 'magnitude' ? 'abs' : mapPart);
+    const partNames = { re: 'Re', im: 'Im', abs: '|·|' } as const;
+
+    // A 2D series' colors span all its frames, so they hold still as it plays.
+    const seriesRange = $derived.by<[number, number] | null>(() => {
+        const type = result.data.type;
+        if (!arrays || (type !== 'field_series' && type !== 'scalar_series')) return null;
+        if (!isMap2d(arrays, true)) return null;
+        const all =
+            type === 'scalar_series'
+                ? arrays.values.data
+                : mapValues(arrays, mapShown, mapShown === 'magnitude' ? 'abs' : 're');
+        return mapRange(all, signed(all));
+    });
 
     // S-matrix entries shown, as [row, column], by default port 1 excited;
     // active S-parameters shown, as their port.
@@ -424,6 +528,11 @@
     {/if}
     {#if loadError}
         <p class="text-danger">{loadError}</p>
+    {:else if !arrays && grid && isGrid2d(grid)}
+        <div class="grid gap-1">
+            <h4 class="eyebrow">{mapHeading()}</h4>
+            {@render map2d(grid, null, true, quantity, '', null)}
+        </div>
     {:else if !arrays}
         <p class="text-muted">Loading…</p>
     {:else if result.data.type === 'time_signal'}
@@ -503,6 +612,29 @@
             timeScale={units.time.scale}
             timeUnit={units.time.name}
             band={frequencyBand} />
+    {:else if result.data.type === 'field_snapshot' && isMap2d(arrays)}
+        {@const data = result.data}
+        {@const name =
+            mapShown === 'magnitude'
+                ? magnitudeName
+                : `${partNames[mapPartShown]} ${componentName(mapShown)}`}
+        <div class="grid gap-1">
+            <div class="flex flex-wrap items-center gap-3">
+                <h4 class="eyebrow">
+                    Field at {formatNumber(data.frequency / units.frequency.scale)}
+                    {units.frequency.name}
+                </h4>
+                {@render mapPicker(true)}
+            </div>
+            {@render map2d(
+                arrays,
+                mapValues(arrays, mapShown, mapPartShown),
+                mapPartShown !== 'abs',
+                name,
+                fieldLabel || '1',
+                null
+            )}
+        </div>
     {:else if result.data.type === 'field_snapshot'}
         {@const data = result.data}
         {@const field = arrays[shown]}
@@ -517,14 +649,48 @@
             <Plot
                 x={scaled(arrays['grid.z'], units.length.scale)}
                 series={[
-                    { label: `|${shown}|`, values: complexPart(field, 'abs') },
-                    { label: `Re ${shown}`, values: complexPart(field, 're'), dash: true },
-                    { label: `Im ${shown}`, values: complexPart(field, 'im'), dash: true }
+                    { label: `|${componentName(shown)}|`, values: complexPart(field, 'abs') },
+                    {
+                        label: `Re ${componentName(shown)}`,
+                        values: complexPart(field, 're'),
+                        dash: true
+                    },
+                    {
+                        label: `Im ${componentName(shown)}`,
+                        values: complexPart(field, 'im'),
+                        dash: true
+                    }
                 ] satisfies PlotSeries[]}
                 xLabel="z ({units.length.name})"
                 yLabel={fieldLabel || '1'}
                 bands={map ? [] : geometry}
                 backdrop={backdrop()} />
+        </div>
+    {:else if result.data.type === 'field_series' && isMap2d(arrays, true)}
+        {@const times = arrays.times}
+        {@const index = Math.min(frame, times.data.length - 1)}
+        {@const values = mapValues(
+            framesAt(arrays, index),
+            mapShown,
+            mapShown === 'magnitude' ? 'abs' : 're'
+        )}
+        <div class="grid gap-1">
+            <div class="flex flex-wrap items-center gap-3">
+                <h4 class="eyebrow">Field over time</h4>
+                {@render mapPicker(false)}
+            </div>
+            {@render map2d(
+                arrays,
+                values,
+                mapShown !== 'magnitude',
+                mapShown === 'magnitude' ? magnitudeName : componentName(mapShown),
+                fieldLabel || '1',
+                seriesRange
+            )}
+            <Playback
+                times={scaled(times, units.time.scale)}
+                unit={units.time.name}
+                bind:index={frame} />
         </div>
     {:else if result.data.type === 'field_series'}
         {@const times = arrays.times}
@@ -541,7 +707,7 @@
                 x={scaled(arrays['grid.z'], units.length.scale)}
                 series={[
                     {
-                        label: shown,
+                        label: componentName(shown),
                         values: field.data.subarray(index * points, (index + 1) * points)
                     }
                 ]}
@@ -554,6 +720,16 @@
                 times={scaled(times, units.time.scale)}
                 unit={units.time.name}
                 bind:index={frame} />
+        </div>
+    {:else if result.data.type === 'scalar_snapshot' && isMap2d(arrays)}
+        {@const data = result.data}
+        {@const values = arrays.values.data}
+        <div class="grid gap-1">
+            <h4 class="eyebrow">
+                Averaged at {formatNumber(data.frequency / units.frequency.scale)}
+                {units.frequency.name}
+            </h4>
+            {@render map2d(arrays, values, signed(values), quantity, data.values.unit, null)}
         </div>
     {:else if result.data.type === 'scalar_snapshot'}
         {@const data = result.data}
@@ -569,6 +745,25 @@
                 yLabel={data.values.unit}
                 bands={map ? [] : geometry}
                 backdrop={backdrop()} />
+        </div>
+    {:else if result.data.type === 'scalar_series' && isMap2d(arrays, true)}
+        {@const data = result.data}
+        {@const times = arrays.times}
+        {@const index = Math.min(frame, times.data.length - 1)}
+        <div class="grid gap-1">
+            <h4 class="eyebrow">Over time</h4>
+            {@render map2d(
+                arrays,
+                frameOf(arrays.values, index).data,
+                (seriesRange?.[0] ?? 0) < 0,
+                quantity,
+                data.values.unit,
+                seriesRange
+            )}
+            <Playback
+                times={scaled(times, units.time.scale)}
+                unit={units.time.name}
+                bind:index={frame} />
         </div>
     {:else if result.data.type === 'scalar_series'}
         {@const data = result.data}
@@ -1271,8 +1466,106 @@
                 ]}
                 aria-pressed={shown === c}
                 onclick={() => (component = c)}>
-                {c}
+                {@render componentLabel(c)}
             </button>
         {/each}
+    </div>
+{/snippet}
+
+{#snippet mapPicker(parts: boolean)}
+    <div class="ml-auto flex gap-1 text-xs" role="group" aria-label="Field component">
+        {#each mapChoices as c (c)}
+            <button
+                type="button"
+                class={[
+                    'rounded-md px-2 py-0.5',
+                    mapShown === c ? 'bg-accent-soft text-accent' : 'text-muted hover:bg-hover'
+                ]}
+                aria-pressed={mapShown === c}
+                onclick={() => (mapComponent = c)}>
+                {#if c === 'magnitude'}{magnitudeName}{:else}{@render componentLabel(c)}{/if}
+            </button>
+        {/each}
+    </div>
+    {#if parts}
+        <div class="flex gap-1 text-xs" role="group" aria-label="Part of the complex value">
+            {#each ['re', 'im', 'abs'] as const as p (p)}
+                <button
+                    type="button"
+                    class={[
+                        'rounded-md px-2 py-0.5 disabled:opacity-40',
+                        mapPartShown === p
+                            ? 'bg-accent-soft text-accent'
+                            : 'text-muted hover:bg-hover'
+                    ]}
+                    aria-pressed={mapPartShown === p}
+                    disabled={mapShown === 'magnitude' && p !== 'abs'}
+                    onclick={() => (mapPart = p)}>
+                    {partNames[p]}
+                </button>
+            {/each}
+        </div>
+    {/if}
+{/snippet}
+
+{#snippet map2d(
+    grid: Record<string, NpyArray>,
+    values: ArrayLike<number> | null,
+    diverging: boolean,
+    name: string,
+    unit: string,
+    range: [number, number] | null
+)}
+    {#if structure.length}
+        {@render structureControls()}
+    {/if}
+    <FieldMap
+        x={scaled(grid['grid.x'], units.length.scale)}
+        z={scaled(grid['grid.z'], units.length.scale)}
+        {values}
+        {diverging}
+        lengthUnit={units.length.name}
+        valueName={name}
+        valueUnit={unit}
+        {range}
+        structure={ui.structure.show ? structure : []}
+        structureOpacity={ui.structure.opacity} />
+{/snippet}
+
+{#snippet componentLabel(c: string)}
+    <!-- prettier-ignore -->
+    <span>{symbol}<sub>{c}</sub></span>
+{/snippet}
+
+{#snippet structureControls()}
+    <div class="text-muted flex items-center gap-3 text-xs">
+        <label class="flex items-center gap-1.5" title="Draw the project's objects over the field">
+            <input
+                type="checkbox"
+                class="accent-(--c-accent)"
+                checked={ui.structure.show}
+                onchange={(event) =>
+                    (ui.structure = { ...ui.structure, show: event.currentTarget.checked })} />
+            Structure
+        </label>
+        <label
+            class={['flex items-center gap-1.5', !ui.structure.show && 'opacity-40']}
+            title="How opaque the objects' fill is; their outlines always show">
+            Fill
+            <input
+                type="range"
+                class="w-24 accent-(--c-accent)"
+                min="0"
+                max="1"
+                step="0.05"
+                disabled={!ui.structure.show}
+                value={ui.structure.opacity}
+                oninput={(event) =>
+                    (ui.structure = {
+                        ...ui.structure,
+                        opacity: event.currentTarget.valueAsNumber
+                    })} />
+            <span class="w-8 tabular-nums">{Math.round(ui.structure.opacity * 100)} %</span>
+        </label>
     </div>
 {/snippet}

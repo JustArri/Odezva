@@ -1,0 +1,159 @@
+import { expect, test } from 'bun:test';
+import type { NpyArray } from '$lib/api/npy';
+import {
+    fieldSymbol,
+    fitAspect,
+    frameOf,
+    isMap2d,
+    mapRange,
+    mapValues,
+    nearest,
+    rampColor,
+    rasterize,
+    signed,
+    ticks
+} from './fieldMap';
+
+function complex(shape: number[], values: [number, number][]): NpyArray {
+    return { shape, complex: true, data: Float64Array.from(values.flat()) };
+}
+
+function real(values: number[]): NpyArray {
+    return { shape: [values.length], complex: false, data: Float64Array.from(values) };
+}
+
+test('a field on an x–z grid is a map, a field along z is not', () => {
+    const field = complex(
+        [2, 3],
+        [
+            [1, 0],
+            [0, 0],
+            [0, 0],
+            [0, 0],
+            [0, 0],
+            [0, 0]
+        ]
+    );
+    expect(isMap2d({ 'grid.x': real([0, 1]), 'grid.z': real([0, 1, 2]), y: field })).toBe(true);
+    expect(
+        isMap2d({
+            'grid.z': real([0, 1, 2]),
+            y: complex(
+                [3],
+                [
+                    [1, 0],
+                    [0, 0],
+                    [0, 0]
+                ]
+            )
+        })
+    ).toBe(false);
+});
+
+test('parts and the magnitude of complex components', () => {
+    const x = complex(
+        [1, 2],
+        [
+            [3, 4],
+            [0, -2]
+        ]
+    );
+    const z = complex(
+        [1, 2],
+        [
+            [0, 0],
+            [0, 2]
+        ]
+    );
+    expect(Array.from(mapValues({ x, z }, 'x', 're')).join()).toBe('3,0');
+    expect(Array.from(mapValues({ x, z }, 'x', 'im')).join()).toBe('4,-2');
+    expect(Array.from(mapValues({ x, z }, 'x', 'abs')).join()).toBe('5,2');
+    expect(Array.from(mapValues({ x, z }, 'magnitude', 're')).join()).toBe(`5,${Math.SQRT2 * 2}`);
+});
+
+test('real components have no imaginary part', () => {
+    const y: NpyArray = { shape: [1, 2], complex: false, data: Float64Array.from([-3, 4]) };
+    expect(Array.from(mapValues({ y }, 'y', 'im')).join()).toBe('0,0');
+    expect(Array.from(mapValues({ y }, 'y', 'abs')).join()).toBe('3,4');
+    expect(Array.from(mapValues({ y }, 'magnitude', 'abs')).join()).toBe('3,4');
+});
+
+test('a single line of points is not a map', () => {
+    const line = complex(
+        [1, 2],
+        [
+            [1, 0],
+            [0, 0]
+        ]
+    );
+    expect(isMap2d({ 'grid.x': real([0]), 'grid.z': real([0, 1]), y: line })).toBe(false);
+});
+
+test('signed values get a range symmetric about zero', () => {
+    expect(mapRange([-1, 3], true).join()).toBe('-3,3');
+    expect(mapRange([1, 3], false).join()).toBe('0,3');
+    expect(mapRange([0, 0], false).join()).toBe('0,1');
+});
+
+test('the nearest coordinate of an uneven grid', () => {
+    const coords = [0, 1, 1.5, 4];
+    expect(nearest(coords, -2)).toBe(0);
+    expect(nearest(coords, 1.3)).toBe(2);
+    expect(nearest(coords, 2.6)).toBe(2);
+    expect(nearest(coords, 2.8)).toBe(3);
+    expect(nearest(coords, 9)).toBe(3);
+});
+
+test('a diverging ramp has its neutral midpoint at zero', () => {
+    expect(rampColor(0.5, true, false).join()).toBe('239,239,239');
+    expect(rampColor(-1, false, false).join()).toBe(rampColor(0, false, false).join());
+});
+
+test('rasterized maps put x to the right and z up', () => {
+    // [nx = 2, nz = 2]: only x = 1, z = 0 is lit.
+    const pixels = rasterize([0, 0, 1, 0], [0, 1], [0, 1], 2, 2, [0, 1], false, false);
+    const lit = rampColor(1, false, false).join();
+    const pixel = (r: number, c: number) =>
+        Array.from(pixels.slice(4 * (2 * r + c), 4 * (2 * r + c) + 3)).join();
+    expect(pixel(1, 1)).toBe(lit);
+    expect(pixel(0, 1) === lit).toBe(false);
+    expect(pixel(1, 0) === lit).toBe(false);
+});
+
+test('equal aspect fits the box', () => {
+    const wide = fitAspect(4, 1, 400, 400);
+    expect(`${wide.width}x${wide.height}`).toBe('400x100');
+    const tall = fitAspect(1, 2, 400, 300);
+    expect(`${tall.width}x${tall.height}`).toBe('150x300');
+});
+
+test('ticks are round and inside the range', () => {
+    expect(ticks(0, 1, 5).join()).toBe('0,0.2,0.4,0.6,0.8,1');
+    expect(ticks(-3, 7, 5).join()).toBe('-2,0,2,4,6');
+});
+
+test('fields are named by their unit', () => {
+    expect(fieldSymbol('V/m')).toBe('E');
+    expect(fieldSymbol('A/m')).toBe('H');
+    expect(fieldSymbol('W/m²')).toBe('');
+});
+
+test('a series on an x–z grid is a map of frames', () => {
+    const series: NpyArray = {
+        shape: [3, 2, 2],
+        complex: false,
+        data: Float64Array.from([0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8])
+    };
+    const grid = { 'grid.x': real([0, 1]), 'grid.z': real([0, 1]) };
+    expect(isMap2d({ ...grid, y: series }, true)).toBe(true);
+    expect(isMap2d({ ...grid, y: series })).toBe(false);
+    const frame = frameOf(series, 1);
+    expect(frame.shape.join()).toBe('2,2');
+    expect(Array.from(frame.data).join()).toBe('1,2,3,4');
+    expect(isMap2d({ ...grid, values: frame })).toBe(true);
+});
+
+test('signed values are found', () => {
+    expect(signed([0, 1, 2])).toBe(false);
+    expect(signed([0, -1e-9])).toBe(true);
+});

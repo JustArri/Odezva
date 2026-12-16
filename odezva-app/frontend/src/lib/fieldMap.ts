@@ -1,0 +1,227 @@
+import type { NpyArray } from '$lib/api/npy';
+
+/** A field component, or the magnitude of the whole vector. */
+export type MapComponent = 'x' | 'y' | 'z' | 'magnitude';
+
+/** What a map shows of complex values. */
+export type MapPart = 're' | 'im' | 'abs';
+
+/**
+ * Whether a result is a 2D map: x–z grid arrays, at least two points along
+ * each, and values shaped `[nx, nz]`, or `[times, nx, nz]` for a series
+ * (`frames`). A single line of points is plotted as a line instead.
+ */
+export function isMap2d(arrays: Record<string, NpyArray>, frames = false): boolean {
+    const x = arrays['grid.x'];
+    const z = arrays['grid.z'];
+    const field = arrays.x ?? arrays.y ?? arrays.z ?? arrays.values;
+    if (!x || !z || !field) return false;
+    const shape = frames ? field.shape.slice(1) : field.shape;
+    return (
+        field.shape.length === (frames ? 3 : 2) &&
+        shape[0] >= 2 &&
+        shape[1] >= 2 &&
+        shape[0] === x.data.length &&
+        shape[1] === z.data.length
+    );
+}
+
+/** Frame `index` of a `[times, ...]` series, shaped as one snapshot. */
+export function frameOf(array: NpyArray, index: number): NpyArray {
+    const size = array.shape.slice(1).reduce((product, n) => product * n, 1);
+    const width = size * (array.complex ? 2 : 1);
+    return {
+        shape: array.shape.slice(1),
+        complex: array.complex,
+        data: array.data.subarray(index * width, (index + 1) * width)
+    };
+}
+
+/** Frame `index` of each field component a series has. */
+export function framesAt(
+    fields: Partial<Record<'x' | 'y' | 'z', NpyArray>>,
+    index: number
+): Partial<Record<'x' | 'y' | 'z', NpyArray>> {
+    const out: Partial<Record<'x' | 'y' | 'z', NpyArray>> = {};
+    for (const c of ['x', 'y', 'z'] as const) {
+        const field = fields[c];
+        if (field) out[c] = frameOf(field, index);
+    }
+    return out;
+}
+
+/** Whether any value is negative, so a map colors it about zero. */
+export function signed(values: ArrayLike<number>): boolean {
+    for (let i = 0; i < values.length; i++) if (values[i] < 0) return true;
+    return false;
+}
+
+/** The letter of a field by its unit when nothing else names it: E for V/m, H for A/m. */
+export function fieldSymbol(unit: string): string {
+    return unit === 'V/m' ? 'E' : unit === 'A/m' ? 'H' : '';
+}
+
+/**
+ * The values a map shows, in the components' `[nx, nz]` order; real arrays
+ * have no imaginary part. The magnitude is always shown as |·|.
+ */
+export function mapValues(
+    fields: Partial<Record<'x' | 'y' | 'z', NpyArray>>,
+    component: MapComponent,
+    part: MapPart
+): Float64Array {
+    const parts = (field: NpyArray, i: number): [number, number] =>
+        field.complex ? [field.data[2 * i], field.data[2 * i + 1]] : [field.data[i], 0];
+    const size = (field: NpyArray) => field.data.length / (field.complex ? 2 : 1);
+    if (component === 'magnitude') {
+        const present = (['x', 'y', 'z'] as const).flatMap((c) => (fields[c] ? [fields[c]] : []));
+        const out = new Float64Array(present[0] ? size(present[0]) : 0);
+        for (const field of present)
+            for (let i = 0; i < out.length; i++) {
+                const [re, im] = parts(field, i);
+                out[i] += re * re + im * im;
+            }
+        return out.map(Math.sqrt);
+    }
+    const field = fields[component];
+    if (!field) return new Float64Array();
+    const out = new Float64Array(size(field));
+    for (let i = 0; i < out.length; i++) {
+        const [re, im] = parts(field, i);
+        out[i] = part === 're' ? re : part === 'im' ? im : Math.hypot(re, im);
+    }
+    return out;
+}
+
+/** The color range of a map: from zero for |·|, symmetric about zero otherwise. */
+export function mapRange(values: ArrayLike<number>, diverging: boolean): [number, number] {
+    let max = 0;
+    for (let i = 0; i < values.length; i++) max = Math.max(max, Math.abs(values[i]));
+    if (max === 0) max = 1;
+    return diverging ? [-max, max] : [0, max];
+}
+
+type Rgb = [number, number, number];
+
+function hex(color: string): Rgb {
+    const value = parseInt(color.slice(1), 16);
+    return [(value >> 16) & 255, (value >> 8) & 255, value & 255];
+}
+
+// One blue ramp for magnitudes, near zero toward the surface; blue and red
+// arms about a gray midpoint for signed values.
+const ramps = {
+    sequential: {
+        light: ['#f5f9fe', '#cce3fd', '#6aabf1', '#2370cd', '#0e3d7e'].map(hex),
+        dark: ['#141b22', '#0e3d7e', '#2370cd', '#6aabf1', '#cce3fd'].map(hex)
+    },
+    diverging: {
+        light: ['#0e3d7e', '#338ced', '#efefef', '#e5646f', '#8f1d2a'].map(hex),
+        dark: ['#84b9f3', '#1b64be', '#383838', '#c2414f', '#f5a3aa'].map(hex)
+    }
+};
+
+/** The color of `t` in [0, 1] on a ramp. */
+export function rampColor(t: number, diverging: boolean, dark: boolean): Rgb {
+    const stops = ramps[diverging ? 'diverging' : 'sequential'][dark ? 'dark' : 'light'];
+    const at = Math.min(Math.max(Number.isFinite(t) ? t : 0, 0), 1) * (stops.length - 1);
+    const index = Math.min(Math.floor(at), stops.length - 2);
+    const f = at - index;
+    const [a, b] = [stops[index], stops[index + 1]];
+    return [0, 1, 2].map((c) => Math.round(a[c] + (b[c] - a[c]) * f)) as Rgb;
+}
+
+/** A CSS gradient of a ramp, low to high, for a color bar. */
+export function rampGradient(diverging: boolean, dark: boolean, direction = 'to top'): string {
+    const stops = ramps[diverging ? 'diverging' : 'sequential'][dark ? 'dark' : 'light'];
+    return `linear-gradient(${direction}, ${stops.map((c) => `rgb(${c.join(' ')})`).join(', ')})`;
+}
+
+/** The index of the coordinate nearest `value` in ascending `coords`. */
+export function nearest(coords: ArrayLike<number>, value: number): number {
+    let low = 0;
+    let high = coords.length - 1;
+    if (high < 0) return -1;
+    while (high - low > 1) {
+        const mid = (low + high) >> 1;
+        if (coords[mid] <= value) low = mid;
+        else high = mid;
+    }
+    return Math.abs(coords[high] - value) < Math.abs(coords[low] - value) ? high : low;
+}
+
+/** The nearest coordinate's index for each of `pixels` pixel centers spread over
+ * [start, end]. */
+export function pixelIndices(
+    coords: ArrayLike<number>,
+    start: number,
+    end: number,
+    pixels: number
+): Int32Array {
+    return Int32Array.from({ length: pixels }, (_, p) =>
+        nearest(coords, start + ((p + 0.5) / pixels) * (end - start))
+    );
+}
+
+/** RGBA pixels of a `[nx, nz]` map, `width` by `height`, x to the right and z up;
+ * each pixel takes the nearest grid point, so uneven grids keep their geometry. */
+export function rasterize(
+    values: ArrayLike<number>,
+    x: ArrayLike<number>,
+    z: ArrayLike<number>,
+    width: number,
+    height: number,
+    range: [number, number],
+    diverging: boolean,
+    dark: boolean
+): Uint8ClampedArray<ArrayBuffer> {
+    const nz = z.length;
+    const columns = pixelIndices(x, x[0], x[x.length - 1], width);
+    const rows = pixelIndices(z, z[nz - 1], z[0], height);
+    const span = range[1] - range[0] || 1;
+    const out = new Uint8ClampedArray(width * height * 4);
+    for (let r = 0; r < height; r++) {
+        const k = rows[r];
+        for (let c = 0; c < width; c++) {
+            const [red, green, blue] = rampColor(
+                (values[columns[c] * nz + k] - range[0]) / span,
+                diverging,
+                dark
+            );
+            const at = 4 * (r * width + c);
+            out[at] = red;
+            out[at + 1] = green;
+            out[at + 2] = blue;
+            out[at + 3] = 255;
+        }
+    }
+    return out;
+}
+
+/** The largest box of the extents' aspect within `maxWidth` by `maxHeight`. */
+export function fitAspect(
+    spanX: number,
+    spanZ: number,
+    maxWidth: number,
+    maxHeight: number
+): { width: number; height: number } {
+    if (!(spanX > 0 && spanZ > 0)) return { width: maxWidth, height: maxHeight };
+    const scale = Math.min(maxWidth / spanX, maxHeight / spanZ);
+    return {
+        width: Math.max(1, Math.round(spanX * scale)),
+        height: Math.max(1, Math.round(spanZ * scale))
+    };
+}
+
+/** Round tick values within [min, max], about `count` of them. */
+export function ticks(min: number, max: number, count = 5): number[] {
+    if (!(max > min)) return [min];
+    const raw = (max - min) / count;
+    const power = 10 ** Math.floor(Math.log10(raw));
+    const step = ([1, 2, 5, 10].find((m) => m * power >= raw) ?? 10) * power;
+    const out: number[] = [];
+    for (let i = Math.ceil(min / step - 1e-9); i * step <= max + step * 1e-9; i++) {
+        out.push(Number((i * step).toPrecision(12)) || 0);
+    }
+    return out;
+}

@@ -6,6 +6,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 ### Added
+ - 2D field results as x–z maps, played over time for time monitors, with the structure drawn over them at a chosen opacity
  - a 2D FDTD solver (phase 1): graded rectilinear mesh with averaged materials, PEC, all four boundaries with CPML, plane waves at any in-plane angle, probes and monitors; the 2D canvas draws the mesh
  - The 1D geometry view draws the mesh a setup's mesher makes, with the PMLs and each cell's resolution, to tune it before running.
  - Arrow keys nudge the selected geometry by grid steps, Shift by larger ones.

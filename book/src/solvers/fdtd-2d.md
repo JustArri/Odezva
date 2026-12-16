@@ -44,7 +44,7 @@ z, and H_y at cell centers; E at whole steps, H half a step later.
 The mesher is `rectilinear_2d`, whose settings are the Mesh group's;
 `POST /api/jobs/mesh` gives its mesh without running, and the 2D canvas
 draws it (the grid button): its lines, the PML around the extent, and
-cells with fewer than 20 cells per wavelength in yellow, fewer than 10 in
+cells with fewer than 20 cells per wavelength in amber, fewer than 10 in
 red.
 
 1. **Breakpoints** along each axis at every object's bounding box and
