@@ -6,6 +6,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 ### Added
+ - Roadmap items after the 3D FDTD: a bug-finding pass, the new project form, project organization and geometry tags
  - Time monitors snap to whole time steps, take power at one instant, default to an automatic step, are estimated in the mesh preview, and play smoothly between frames
  - Warnings about energy left in the domain when an FDTD run ends, shown on the Results page, and a max_time setting for the energy-decay stop
  - A design proposal for accelerated solvers, a GPU 3D FDTD beside the plain one
