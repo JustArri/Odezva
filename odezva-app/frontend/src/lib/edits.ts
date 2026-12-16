@@ -8,6 +8,7 @@ import * as api from '$lib/generated/editor/api';
 import { ok } from '$lib/api/fetch';
 import type {
     CreateParameter,
+    RescaleUnitsSettingQuantities,
     DomainPatch,
     ElementInput,
     ElementPatch,
@@ -269,6 +270,35 @@ export const setUnits = (target: Target, units: Units) =>
         units,
         (project, value) => api.setUnits(project, value)
     );
+
+/**
+ * Changes the units and rewrites every field to keep its value; undone by
+ * rescaling back, which restores the text. Returns the setup settings kept
+ * as written, since no solver gave their quantity.
+ */
+export async function rescaleUnits(
+    target: Target,
+    units: Units,
+    settingQuantities: RescaleUnitsSettingQuantities
+): Promise<string[]> {
+    const project = target.id;
+    const before = target.details ? { ...target.details.units } : undefined;
+    const send = async (value: Units) =>
+        ok(
+            await api.rescaleUnits(project, {
+                units: value,
+                setting_quantities: settingQuantities
+            })
+        ).data.unscaled;
+    const unscaled = await send(units);
+    if (before)
+        record(project, {
+            label: 'rescale the units',
+            undo: () => send(before),
+            redo: () => send(units)
+        });
+    return unscaled;
+}
 
 export const setFrequenciesOfInterest = (target: Target, range: IntervalString) =>
     setting(

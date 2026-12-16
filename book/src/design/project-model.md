@@ -909,6 +909,7 @@ Each section follows the pattern parameters, materials and objects use:
 | Resource | Methods |
 |---|---|
 | `/projects/{id}/units` | GET, PUT |
+| `/projects/{id}/units/rescale` | POST |
 | `/projects/{id}/frequencies-of-interest` | PUT |
 | `/projects/{id}/materials`, `/{material_id}` | GET, POST / GET, PATCH, DELETE |
 | `/projects/{id}/domain` | GET, PATCH |

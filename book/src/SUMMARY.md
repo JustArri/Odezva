@@ -64,4 +64,5 @@
 - [Tone sweeps](design/tone-sweeps.md)
 - [Time-varying dispersion](design/time-varying-dispersion.md)
 - [Monitor quantities](design/monitor-quantities.md)
+- [Units rescale](design/units-rescale.md)
 - [Roadmap](design/roadmap.md)

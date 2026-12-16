@@ -15,6 +15,7 @@ pub mod model;
 pub mod object;
 pub mod output;
 pub mod project;
+pub mod rescale;
 pub mod setting;
 pub mod setup;
 pub mod signal;

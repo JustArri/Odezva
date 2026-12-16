@@ -11,7 +11,7 @@ use odezva_core::{
         domain::{Dimension, DomainInfo},
         element::ElementInfo,
         excitation::ExcitationInfo,
-        field::ExprInfo,
+        field::{ExprInfo, Quantity},
         material::MaterialInfo,
         object::ObjectInfo,
         output::OutputInfo,
@@ -24,6 +24,7 @@ use odezva_core::{
     projects::{InsertError, RemoveError},
 };
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use utoipa::ToSchema;
 use utoipa_axum::{router::OpenApiRouter, routes};
 
@@ -34,6 +35,7 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(save_project))
         .routes(routes!(set_name))
         .routes(routes!(units, set_units))
+        .routes(routes!(rescale_units))
         .routes(routes!(set_frequencies_of_interest))
 }
 
@@ -329,9 +331,83 @@ async fn set_units(
     let revision = project.revision();
     project.set_units(units);
     if project.revision() != revision {
-        state.publish(project_id, &project, ProjectChangeKind::Units { units });
+        state.publish(
+            project_id,
+            &project,
+            ProjectChangeKind::Units {
+                units,
+                rescaled: false,
+            },
+        );
     }
     Ok(StatusCode::NO_CONTENT)
+}
+
+//--------------------------------------------------------------------------------------------------
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct RescaleUnits {
+    pub units: Units,
+
+    /// The quantity of each number setting, by solver id and setting key, as
+    /// the job service's `/solvers` lists them: the editor does not know
+    /// solvers. A setting left out keeps its text.
+    #[serde(default)]
+    pub setting_quantities: BTreeMap<String, BTreeMap<String, Quantity>>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct Rescaled {
+    /// Setup settings kept as written, since their quantity was not given.
+    pub unscaled: Vec<String>,
+}
+
+#[utoipa::path(
+    post,
+    path = "/{project_id}/units/rescale",
+    params(ProjectPath),
+    request_body = RescaleUnits,
+    description = "Sets the units and rewrites every field so that it keeps its value: `2` mm \
+                   becomes `0.2` cm, and an expression keeps its text with a factor around it \
+                   and its `$x`, `$y`, `$z`, `$t` in the old units, as in `(w + $z * 10) * 0.1`. \
+                   Rescaling back restores the text. Parameters are not rewritten.",
+    responses(
+        (status = OK, body = Rescaled, description = "Units set and fields rewritten"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open"),
+    ),
+)]
+async fn rescale_units(
+    State(state): State<AppState>,
+    Path(ProjectPath { project_id }): Path<ProjectPath>,
+    Json(RescaleUnits {
+        units,
+        setting_quantities,
+    }): Json<RescaleUnits>,
+) -> ApiResult<Json<Rescaled>> {
+    let project = get_project(&state, project_id).await?;
+    let mut project = project.write().await;
+    let revision = project.revision();
+    let quantity = |solver: &str, key: &str| {
+        setting_quantities
+            .get(solver)
+            .and_then(|settings| settings.get(key))
+            .copied()
+    };
+    let unscaled = project
+        .rescale_units(units, &quantity)
+        .map_err(project_error)?;
+    if project.revision() != revision {
+        // Fields changed with the units; the event does not carry them.
+        state.publish(
+            project_id,
+            &project,
+            ProjectChangeKind::Units {
+                units,
+                rescaled: true,
+            },
+        );
+    }
+    Ok(Json(Rescaled { unscaled }))
 }
 
 //--------------------------------------------------------------------------------------------------

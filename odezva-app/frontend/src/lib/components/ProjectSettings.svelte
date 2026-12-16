@@ -5,6 +5,7 @@
     import { fullUnits, unitKinds, unitOf } from '$lib/units';
     import type { ProjectStore } from '$lib/state/project.svelte';
     import ExprInput from './ExprInput.svelte';
+    import { solvers } from '$lib/state/solvers.svelte';
 
     let { store }: { store: ProjectStore } = $props();
 
@@ -12,11 +13,30 @@
     const range = $derived(details.frequencies_of_interest);
     const unit = $derived(unitOf(details.units, 'frequency').symbol);
     let error = $state<string | null>(null);
+    let keepValues = $state(true);
+    let unscaled = $state<string[]>([]);
+
+    /** Each solver's number settings with their quantities, for the rescale. */
+    function settingQuantities() {
+        return Object.fromEntries(
+            solvers().map((solver) => [
+                solver.id,
+                Object.fromEntries(
+                    solver.settings.flatMap((spec) =>
+                        spec.kind.type === 'number' ? [[spec.key, spec.kind.quantity]] : []
+                    )
+                )
+            ])
+        );
+    }
 
     async function setUnit<K extends keyof Units>(key: K, value: Units[K]) {
         error = null;
+        unscaled = [];
+        const units = { ...details.units, [key]: value };
         try {
-            await edits.setUnits(store, { ...details.units, [key]: value });
+            if (keepValues) unscaled = await edits.rescaleUnits(store, units, settingQuantities());
+            else await edits.setUnits(store, units);
         } catch (failure) {
             error = errorMessage(failure);
         }
@@ -29,9 +49,14 @@
     <section>
         <h2 class="text-base font-semibold">Units</h2>
         <p class="text-muted mt-1">
-            Expressions are written in these units. Changing a unit keeps the expressions, so their
-            meaning changes.
+            Expressions are written in these units. Changing a unit rewrites every field to keep its
+            value: numbers are converted, and an expression gets a factor around it. Without that,
+            the expressions stay as written and their meaning changes.
         </p>
+        <label class="mt-3 flex items-center gap-2">
+            <input type="checkbox" bind:checked={keepValues} />
+            <span>Keep values when a unit changes</span>
+        </label>
         <div class="mt-3 grid grid-cols-3 gap-3">
             {#each unitKinds as { key, label, symbols: options } (key)}
                 <label class="flex flex-col gap-1">
@@ -50,6 +75,11 @@
         </div>
         {#if error}
             <p class="text-danger mt-2 text-xs">{error}</p>
+        {/if}
+        {#if unscaled.length}
+            <p class="text-warn mt-2 text-xs">
+                Kept as written, since no solver gave their quantity: {unscaled.join(', ')}.
+            </p>
         {/if}
     </section>
 

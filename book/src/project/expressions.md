@@ -30,8 +30,30 @@ files without any of the units after time load with these. Every number you writ
 units: `w = 2` means 2 mm when the length unit is mm. Solvers and results
 use SI units only; the model converts.
 
-Changing a unit does not rescale stored numbers, it changes what they mean:
-a 2 mm object becomes 2 cm when you switch to cm.
+There are two ways to change a unit:
+
+- `PUT /projects/{id}/units` keeps every field as written, so its meaning
+  changes: a 2 mm object becomes 2 cm when you switch to cm.
+- `POST /projects/{id}/units/rescale` rewrites every field so it keeps its
+  value. This is what the GUI does unless you clear **Keep values when a unit
+  changes**. A number is converted, so `2` mm becomes `0.2` cm. An expression
+  keeps its text and gets a factor around it: `w + 2` becomes
+  `(w + 2) * 0.1`. Any `$x`, `$y`, `$z` and `$t` in it are kept in the old
+  units, so `$z` becomes `($z * 10)`. Rescaling back restores the text.
+
+```json
+POST /projects/{id}/units/rescale
+{ "units": { "length": "cm", "frequency": "GHz", "time": "ns" },
+  "setting_quantities": { "fdtd_1d": { "min_cell": "length", "duration": "time" } } }
+→ { "unscaled": [] }
+```
+
+Parameters are not rewritten, since they have no quantity. A parameter
+used as a length keeps its number, and the factor around the expression
+that uses it keeps the value. Setup settings belong to solvers, and only
+the solver knows their quantities. Pass these as `setting_quantities`,
+taken from the job service's `/solvers`; the GUI does this for you. A
+setting left out keeps its text and is listed in `unscaled`.
 
 Relative permittivity and permeability and the other dimensionless
 values have no unit, angles are in degrees and temperatures in kelvins. The resistance unit holds

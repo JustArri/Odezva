@@ -486,6 +486,66 @@ impl Project {
         }
     }
 
+    /// Changes the units and rewrites every field so that it keeps its
+    /// value: numbers are converted, expressions keep their text with their
+    /// variables in the old units and a factor around them (see
+    /// [`rescale_source`](crate::data::rescale::rescale_source)). Parameters
+    /// are not rewritten, since they have no quantity. A setup setting's
+    /// quantity is `setting_quantity(solver, key)`; a setting it does not
+    /// know keeps its text, and is named in the list returned.
+    pub fn rescale_units(
+        &mut self,
+        units: Units,
+        setting_quantity: &dyn Fn(&str, &str) -> Option<Quantity>,
+    ) -> Result<Vec<String>, ProjectError> {
+        let old = self.definition.units;
+        if units == old {
+            return Ok(Vec::new());
+        }
+        let ratio = |quantity| units.si_factor(quantity) / old.si_factor(quantity);
+        let (length, time) = (ratio(Quantity::Length), ratio(Quantity::Time));
+        let definition = &self.definition;
+        let interval = definition.frequencies_of_interest;
+        let mut fields: Vec<(ExprField, &'static FieldSpec, Option<Quantity>, String)> = [
+            (interval.start, &FREQUENCY_START),
+            (interval.end, &FREQUENCY_END),
+        ]
+        .into_iter()
+        .chain(definition.materials.field_specs())
+        .chain(definition.domain.field_specs())
+        .chain(definition.geometry.field_specs())
+        .chain(definition.elements.field_specs())
+        .chain(definition.signals.field_specs())
+        .chain(definition.excitations.field_specs())
+        .chain(definition.outputs.field_specs())
+        .map(|(field, spec)| (field, spec, Some(spec.quantity), String::new()))
+        .collect();
+        fields.extend(definition.setups.rescaled_fields(setting_quantity));
+        let engine = &mut self.definition.expressions;
+        let mut unscaled = Vec::new();
+        let mut changes = ChangeSet::default();
+        for (field, spec, quantity, label) in fields {
+            let Some(quantity) = quantity else {
+                unscaled.push(label);
+                continue;
+            };
+            let source = field.source(engine);
+            let rewritten =
+                crate::data::rescale::rescale_source(source, 1.0 / ratio(quantity), length, time);
+            if rewritten != source {
+                changes.merge(field.set(spec, rewritten, engine)?);
+            }
+        }
+        self.definition.units = units;
+        self.finish_edit(&changes);
+        if changes.is_empty() {
+            self.revision += 1;
+        }
+        // The model carries the units.
+        self.dirty = true;
+        Ok(unscaled)
+    }
+
     /// Sets both bounds of the frequencies of interest, in the project's
     /// frequency unit.
     /// Nothing changes if either bound is rejected.
@@ -1199,6 +1259,104 @@ mod tests {
             Interval::new("1".into(), "2".into()),
         )
         .unwrap()
+    }
+
+    /// Whether two JSON values match, numbers to a relative 1e-9.
+    fn close(a: &serde_json::Value, b: &serde_json::Value) -> bool {
+        use serde_json::Value;
+        match (a, b) {
+            (Value::Number(a), Value::Number(b)) => {
+                let (a, b) = (a.as_f64().unwrap(), b.as_f64().unwrap());
+                (a - b).abs() <= 1e-9 * a.abs().max(b.abs())
+            }
+            (Value::Array(a), Value::Array(b)) => {
+                a.len() == b.len() && a.iter().zip(b).all(|(a, b)| close(a, b))
+            }
+            (Value::Object(a), Value::Object(b)) => {
+                a.len() == b.len()
+                    && a.iter()
+                        .all(|(key, a)| b.get(key).is_some_and(|b| close(a, b)))
+            }
+            _ => a == b,
+        }
+    }
+
+    #[test]
+    fn rescaling_units_keeps_every_value_and_rescaling_back_the_text() {
+        let mut project = project();
+        project
+            .create_parameter("w".into(), String::new(), "3".into())
+            .unwrap();
+        add(&mut project, "0", "w + 2");
+        add(&mut project, "w + 2", "40");
+        project
+            .create_material(material_input(
+                "lossy",
+                NormalMaterial {
+                    sigma: "0.5".into(),
+                    ..normal("2")
+                },
+            ))
+            .unwrap();
+        let si = |project: &mut Project| {
+            let model = project.update_model().clone();
+            assert!(model.issues.is_empty(), "{:?}", model.issues);
+            serde_json::json!({
+                "frequencies": model.frequencies_of_interest,
+                "materials": model.materials,
+                "geometry": model.geometry,
+                "domain": model.domain,
+            })
+        };
+        let mut setup = SolverSetup::new("fdtd_1d");
+        for (key, value) in [("min_cell", "0.01"), ("level", "-40")] {
+            setup
+                .settings
+                .insert(key.into(), SettingValue::Expression(value.into()));
+        }
+        let setup = project
+            .create_setup(SetupInput {
+                name: "td".into(),
+                setup,
+            })
+            .unwrap();
+        let before = si(&mut project);
+        let sources = |project: &Project| serde_json::to_string(&project.geometry()).unwrap();
+        let written = sources(&project);
+
+        let units = Units {
+            length: LengthUnit::Centimeter,
+            frequency: FrequencyUnit::Megahertz,
+            ..Units::default()
+        };
+        let lengths = |solver: &str, key: &str| {
+            ((solver, key) == ("fdtd_1d", "min_cell")).then_some(Quantity::Length)
+        };
+        let unscaled = project.rescale_units(units, &lengths).unwrap();
+        assert_eq!(unscaled, ["setup 'td' settings.level"]);
+        let settings = &project.setup(setup).unwrap().setup.settings;
+        let setting = |key: &str| match &settings[key] {
+            SettingValue::Expression(info) => info.expression.clone(),
+            SettingValue::Choice { .. } => unreachable!(),
+        };
+        assert_eq!(
+            (setting("min_cell"), setting("level")),
+            ("0.001".into(), "-40".into())
+        );
+        let after = si(&mut project);
+        assert!(close(&before, &after), "{before}\n{after}");
+        let ends: Vec<_> = project
+            .geometry()
+            .iter()
+            .map(|object| {
+                let Shape::Box { max, .. } = &object.shape;
+                max.z.as_ref().unwrap().expression.clone()
+            })
+            .collect();
+        assert_eq!(ends, ["(w + 2) * 0.1", "4"]);
+
+        project.rescale_units(Units::default(), &lengths).unwrap();
+        assert_eq!(sources(&project), written);
     }
 
     #[test]

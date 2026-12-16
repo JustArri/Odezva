@@ -16,7 +16,7 @@ use crate::{
         element::PITCH,
         field::{
             ExprField, ExprInfo, FieldSet, FieldSpec, Quantity, check_fields, create_fields,
-            delete_fields, field_ids, field_infos, replace_fields,
+            delete_fields, field_ids, field_infos, field_specs, replace_fields,
         },
         geometry::Point,
         project::ProjectError,
@@ -664,6 +664,12 @@ impl Excitations {
     pub(crate) fn expression_ids(&self) -> impl Iterator<Item = ExpressionId> + '_ {
         self.iter()
             .flat_map(|(_, excitation)| field_ids(&excitation.kind))
+    }
+
+    /// Every field with its spec.
+    pub(crate) fn field_specs(&self) -> impl Iterator<Item = (ExprField, &'static FieldSpec)> + '_ {
+        self.iter()
+            .flat_map(|(_, excitation)| field_specs(&excitation.kind))
     }
 
     /// Checks loaded excitations: valid unique names. Signal references are

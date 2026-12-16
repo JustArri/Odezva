@@ -125,8 +125,8 @@ Left from the [conversion results](conversion.md):
   reduces it to the linear relation the field update takes.
 - **Geometry**: polygons and circles in 2D; cylinders, spheres,
   extrusions, Booleans and imports in 3D.
-- **Units**: a rescale action that converts stored numbers when a unit
-  changes.
+- **Units**: done, as a rescale action that rewrites every field to keep its
+  value ([design](units-rescale.md)).
 - **Colors**: property variables in color expressions (`$eps_r`, `$sigma`).
 
 ## 6. Solvers and jobs
