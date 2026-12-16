@@ -19,6 +19,8 @@ and electric and magnetic loss tangents as their Debye terms.
 | `extrapolate` | Stop | `off` or `on`, when `stop` is `energy_decay`: stop earlier once the extrapolated spectra settle ([extrapolation](../design/extrapolation.md)) | `off` |
 | `extrapolation_db` | Stop | a number below 0, in dB, when `extrapolate` is `on`: how much the extrapolated spectra may still change between checks, against their largest value (−40 dB is 1 %) | −40 |
 | `duration` | Stop | a time above 0, when `stop` is `duration` | 10 ns |
+| `excitation` | Results | `broadband` or `tone_sweep`: one run per frequency, each driven by a narrow Gaussian there, keeping only its frequency, so conversion orders never overlap ([tone sweeps](../design/tone-sweeps.md)) | `broadband` |
+| `tones` | Results | a whole number from 2 to 10 000, with `tone_sweep`: runs per excitation, spread over the frequencies of interest in place of `frequency_points` | 21 |
 | `frequency_points` | Results | a whole number from 1 to 1 000 000: frequencies of spectra and S-parameters over the project range | 1001 |
 | `materials_step` | Diagnostics | a time above 0: how often `materials_over_time` samples | 0.1 ns |
 

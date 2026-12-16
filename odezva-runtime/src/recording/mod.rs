@@ -568,6 +568,19 @@ impl TimeRun<'_> {
         signals
     }
 
+    /// Takes every transform at frequency `k` from `other`, a run of the
+    /// same plan driven by a tone there. Time signals, energy totals and
+    /// bands' absolute spectra stay this run's.
+    pub fn adopt(&mut self, other: &TimeRun, k: usize) {
+        self.waves.adopt(&other.waves, k);
+        for (mine, theirs) in self.outputs.iter_mut().zip(&other.outputs) {
+            mine.adopt(theirs, k, &self.plan.frequencies);
+        }
+        if let (Some(mine), Some(theirs)) = (&mut self.balance, &other.balance) {
+            mine.adopt(theirs, k);
+        }
+    }
+
     /// The arithmetic one [`Self::settled`] takes, roughly.
     pub fn check_work(&self) -> f64 {
         self.recorded().len() as f64 * extrapolation::CHECK_WORK

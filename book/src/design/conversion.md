@@ -129,7 +129,8 @@ says.
 
 ## Left for later
 
-- Tone sweeps over several runs, for signals wider than f_m.
+- Tone sweeps over several runs, for signals wider than f_m: done, see
+  [tone sweeps](tone-sweeps.md).
 - Renormalizing conversion matrices to reference impedances.
 - Absolute spectra of the port waves and the energy spectra per frequency.
 - Time-varying dispersion terms.

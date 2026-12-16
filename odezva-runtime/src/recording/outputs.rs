@@ -161,6 +161,63 @@ pub(super) enum TimeOutput {
 }
 
 impl TimeOutput {
+    /// Takes the transforms at input frequency `k` of `frequencies` from
+    /// `other`, the same output in a run driven by another tone. A band's
+    /// absolute spectrum and the time signal stay this run's; a field
+    /// monitor takes the tone nearest its frequency.
+    pub fn adopt(&mut self, other: &TimeOutput, k: usize, frequencies: &[f64]) {
+        let count = frequencies.len();
+        match (self, other) {
+            (
+                TimeOutput::Probe {
+                    dft, conversion, ..
+                },
+                TimeOutput::Probe {
+                    dft: theirs,
+                    conversion: their_conversion,
+                    ..
+                },
+            ) => {
+                if let (Some(mine), Some(theirs)) = (dft, theirs) {
+                    mine.adopt(theirs, k, count);
+                }
+                if let (Some((_, mine)), Some((_, theirs))) = (conversion, their_conversion)
+                    && let (Some(mine), Some(theirs)) = (&mut mine.dft, &theirs.dft)
+                {
+                    mine.adopt(theirs, k, count);
+                }
+            }
+            (
+                TimeOutput::Frequency {
+                    frequency,
+                    e,
+                    h,
+                    spectrum,
+                    ..
+                },
+                TimeOutput::Frequency {
+                    e: their_e,
+                    h: their_h,
+                    spectrum: their_spectrum,
+                    ..
+                },
+            ) => {
+                let distance = |f: &f64| (f - *frequency).abs();
+                let nearest = frequencies
+                    .iter()
+                    .enumerate()
+                    .min_by(|a, b| distance(a.1).total_cmp(&distance(b.1)))
+                    .map(|(index, _)| index);
+                if nearest == Some(k) {
+                    e.clone_from(their_e);
+                    h.clone_from(their_h);
+                    *spectrum = *their_spectrum;
+                }
+            }
+            _ => {}
+        }
+    }
+
     pub fn new(
         kind: &OutputKind<ExpressionValue>,
         tap: Option<&(usize, Grid<Array>)>,

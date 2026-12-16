@@ -283,6 +283,43 @@ pub(super) struct Recorded<'a> {
 }
 
 impl TimeWaves {
+    /// Takes every transform at input frequency `k` from `other`, a run of
+    /// the same plan driven by another tone. Time signals and energy
+    /// totals stay this run's.
+    pub fn adopt(&mut self, other: &TimeWaves, k: usize) {
+        let count = self.signal.sums().len();
+        self.signal.adopt(&other.signal, k, count);
+        for (mine, theirs) in self.drives.iter_mut().zip(&other.drives) {
+            mine.values.adopt(&theirs.values, k, count);
+            if let (Some((mine, _)), Some((theirs, _))) = (&mut mine.delivered, &theirs.delivered) {
+                for (mine, theirs) in mine.iter_mut().zip(theirs) {
+                    mine.adopt(theirs, k, count);
+                }
+            }
+        }
+        for (mine, theirs) in self.dfts.iter_mut().zip(&other.dfts) {
+            mine.adopt(theirs, k, count);
+        }
+        for (mine, theirs) in self.conversions.iter_mut().zip(&other.conversions) {
+            for (mine, theirs) in mine.iter_mut().zip(theirs) {
+                mine.adopt(theirs, k, count);
+            }
+        }
+        for (mine, theirs) in self.recordings.iter_mut().zip(&other.recordings) {
+            let pairs = mine
+                .incident_dfts
+                .iter_mut()
+                .zip(&theirs.incident_dfts)
+                .chain(mine.outgoing_dfts.iter_mut().zip(&theirs.outgoing_dfts));
+            for (mine, theirs) in pairs {
+                // A port signals output's band has its own frequencies.
+                if mine.sums().len() == count {
+                    mine.adopt(theirs, k, count);
+                }
+            }
+        }
+    }
+
     pub fn new(plan: &Plan, drives: &[Drive], dt: f64) -> Self {
         let signal = Dft::new(&plan.frequencies, 0.0, dt);
         let ports = plan.port_exits().count();

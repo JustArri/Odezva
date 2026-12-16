@@ -1262,7 +1262,7 @@ fn check_sidebands(
                 code: IssueCode::SidebandsOverlap,
                 message: format!(
                     "signal '{}' spans {}, as wide as the modulation frequency or wider: its \
-                     orders overlap, so the conversion mixes them",
+                     orders overlap, so the conversion mixes them, unless a setup sweeps tones",
                     signal.name,
                     span(band, unit)
                 ),
