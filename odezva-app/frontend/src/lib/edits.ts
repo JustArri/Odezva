@@ -17,6 +17,8 @@ import type {
     ExcitationInput,
     ExcitationKindString,
     ExcitationPatch,
+    GroupInput,
+    GroupPatch,
     IntervalString,
     MaterialInput,
     MaterialKindString,
@@ -35,6 +37,7 @@ import type {
     SignalKindString,
     SignalPatch,
     SolverSetupString,
+    TransformString,
     Units
 } from '$lib/generated/editor/models';
 import { record, rebind, resolve } from '$lib/state/history.svelte';
@@ -102,6 +105,16 @@ function collection<I extends Entity, Input, Patch>(kind: string, ops: Ops<I, In
     };
 }
 
+/**
+ * The request with its parent group as it is now: undo recreates deleted
+ * groups under new ids.
+ */
+function withParent<T extends { parent?: number | null }>(project: string, request: T): T {
+    return request.parent == null
+        ? request
+        : { ...request, parent: resolve(project, 'groups', request.parent) };
+}
+
 export const objects = collection<ProjectDetails['geometry'][number], ObjectInput, ObjectPatch>(
     'objects',
     {
@@ -110,11 +123,34 @@ export const objects = collection<ProjectDetails['geometry'][number], ObjectInpu
         state: (info) => ({
             name: info.name,
             material: info.material,
-            shape: toSource(info.shape) as ShapeString
+            shape: toSource(info.shape) as ShapeString,
+            enabled: info.enabled,
+            priority: info.priority,
+            transform: toSource(info.transform ?? {}) as TransformString,
+            parent: info.parent ?? null
         }),
-        create: async (project, input) => ok(await api.createObject(project, input)).data.id,
-        update: (project, id, patch) => api.updateObject(project, id, patch),
+        create: async (project, input) =>
+            ok(await api.createObject(project, withParent(project, input))).data.id,
+        update: (project, id, patch) => api.updateObject(project, id, withParent(project, patch)),
         remove: (project, id) => api.deleteObject(project, id)
+    }
+);
+
+export const groups = collection<ProjectDetails['groups'][number], GroupInput, GroupPatch>(
+    'groups',
+    {
+        noun: 'group',
+        list: (details) => details.groups,
+        state: (info) => ({
+            name: info.name,
+            enabled: info.enabled,
+            transform: toSource(info.transform ?? {}) as TransformString,
+            parent: info.parent ?? null
+        }),
+        create: async (project, input) =>
+            ok(await api.createGroup(project, withParent(project, input))).data.id,
+        update: (project, id, patch) => api.updateGroup(project, id, withParent(project, patch)),
+        remove: (project, id) => api.deleteGroup(project, id)
     }
 );
 

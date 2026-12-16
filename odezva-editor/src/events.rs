@@ -4,6 +4,7 @@ use odezva_core::data::{
     element::{ElementId, ElementInfo},
     excitation::{ExcitationId, ExcitationInfo},
     field::ExprInfo,
+    group::{GroupId, GroupInfo},
     material::{MaterialId, MaterialInfo},
     model::Model,
     object::{ObjectId, ObjectInfo},
@@ -83,6 +84,12 @@ pub enum ProjectChangeKind {
     Geometry {
         updated: Vec<ObjectInfo>,
         deleted: Vec<ObjectId>,
+    },
+    /// Groups of the geometry tree created or changed, with their full new
+    /// state, and deleted.
+    Groups {
+        updated: Vec<GroupInfo>,
+        deleted: Vec<GroupId>,
     },
     /// Lumped elements created or changed, with their full new state, and
     /// deleted.

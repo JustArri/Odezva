@@ -15,8 +15,10 @@ use crate::{
             delete_fields, field_ids, field_infos, field_specs, replace_fields,
         },
         geometry::Point,
+        group::{GroupId, check_input_transform, some_or_null},
         material::MaterialId,
         project::ProjectError,
+        transform::Transform,
     },
     expressions::{
         ExpressionId,
@@ -27,40 +29,34 @@ use serde::{Deserialize, Serialize};
 
 entity_id!(ObjectId);
 
-/// An object's shape, in the axes of the project's dimension. `F` is the
-/// field type: sources in requests, fields in saved projects, values in the
-/// model. 1D has only boxes without rotation; 2D has every shape, in the
-/// x–z plane. Angles turn +x towards +z (counterclockwise with x to the
+/// An object's shape, in the axes of the project's dimension, before its
+/// transform. `F` is the field type: sources in requests, fields in saved
+/// projects, values in the model. 1D has only boxes; 2D has every shape, in
+/// the x–z plane. Angles turn +x towards +z (counterclockwise with x to the
 /// right and z up).
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Shape<F> {
     /// An axis-aligned box from `min` to `max`: an interval in 1D, a
-    /// rectangle in 2D, turned by `rotation` about its middle.
+    /// rectangle in 2D.
     Box {
         min: Point<F>,
         max: Point<F>,
-        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
-        rotation: Option<F>,
     },
     /// The polygon through `points` in order, at least three, the last
-    /// joined to the first; turned by `rotation` about its centroid.
+    /// joined to the first.
     Polygon {
         points: Vec<Point<F>>,
-        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
-        rotation: Option<F>,
     },
     Circle {
         center: Point<F>,
         radius: F,
     },
-    /// Turned by `rotation` about its center.
+    /// Its radii along x and z.
     Ellipse {
         center: Point<F>,
         radii: Radii<F>,
-        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
-        rotation: Option<F>,
     },
     /// The annulus between the radii, or its sector from `start_angle`
     /// counterclockwise to `end_angle` when both are given. An inner radius
@@ -76,7 +72,7 @@ pub enum Shape<F> {
     },
 }
 
-/// An ellipse's semi-axes along x and z, before its rotation.
+/// An ellipse's semi-axes along x and z, before its transform.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -90,7 +86,6 @@ fn none<T>() -> Option<T> {
     None
 }
 
-pub static ROTATION: FieldSpec = FieldSpec::constant("rotation", Quantity::Angle);
 pub static RADIUS: FieldSpec = FieldSpec::constant("radius", Quantity::Length).positive();
 pub static RADIUS_X: FieldSpec = FieldSpec::constant("x", Quantity::Length).positive();
 pub static RADIUS_Z: FieldSpec = FieldSpec::constant("z", Quantity::Length).positive();
@@ -141,30 +136,23 @@ impl<F> FieldSet<F> for Shape<F> {
     fn fields(&self) -> Vec<(String, &'static FieldSpec, &F)> {
         let mut fields = Vec::new();
         match self {
-            Shape::Box { min, max, rotation } => {
+            Shape::Box { min, max } => {
                 fields.extend(min.prefixed_fields("min."));
                 fields.extend(max.prefixed_fields("max."));
-                optional(&mut fields, &ROTATION, rotation);
             }
-            Shape::Polygon { points, rotation } => {
+            Shape::Polygon { points } => {
                 for (index, point) in points.iter().enumerate() {
                     fields.extend(point.prefixed_fields(&format!("points[{index}].")));
                 }
-                optional(&mut fields, &ROTATION, rotation);
             }
             Shape::Circle { center, radius } => {
                 fields.extend(center.prefixed_fields("center."));
                 fields.push(("radius".to_owned(), &RADIUS, radius));
             }
-            Shape::Ellipse {
-                center,
-                radii,
-                rotation,
-            } => {
+            Shape::Ellipse { center, radii } => {
                 fields.extend(center.prefixed_fields("center."));
                 fields.push(("radii.x".to_owned(), &RADIUS_X, &radii.x));
                 fields.push(("radii.z".to_owned(), &RADIUS_Z, &radii.z));
-                optional(&mut fields, &ROTATION, rotation);
             }
             Shape::Ring {
                 center,
@@ -185,30 +173,23 @@ impl<F> FieldSet<F> for Shape<F> {
 
     fn map<G>(self, f: &mut impl FnMut(&'static FieldSpec, F) -> G) -> Shape<G> {
         match self {
-            Shape::Box { min, max, rotation } => Shape::Box {
+            Shape::Box { min, max } => Shape::Box {
                 min: min.map(f),
                 max: max.map(f),
-                rotation: rotation.map(|value| f(&ROTATION, value)),
             },
-            Shape::Polygon { points, rotation } => Shape::Polygon {
+            Shape::Polygon { points } => Shape::Polygon {
                 points: points.into_iter().map(|point| point.map(f)).collect(),
-                rotation: rotation.map(|value| f(&ROTATION, value)),
             },
             Shape::Circle { center, radius } => Shape::Circle {
                 center: center.map(f),
                 radius: f(&RADIUS, radius),
             },
-            Shape::Ellipse {
-                center,
-                radii,
-                rotation,
-            } => Shape::Ellipse {
+            Shape::Ellipse { center, radii } => Shape::Ellipse {
                 center: center.map(f),
                 radii: Radii {
                     x: f(&RADIUS_X, radii.x),
                     z: f(&RADIUS_Z, radii.z),
                 },
-                rotation: rotation.map(|value| f(&ROTATION, value)),
             },
             Shape::Ring {
                 center,
@@ -245,10 +226,7 @@ impl<F> Shape<F> {
         let mismatch = ProjectError::DimensionMismatch;
         if dimension == Dimension::One {
             match self {
-                Shape::Box { rotation: None, .. } => {}
-                Shape::Box { .. } => {
-                    return Err(mismatch("1D boxes cannot be rotated".into()));
-                }
+                Shape::Box { .. } => {}
                 other => {
                     return Err(mismatch(format!(
                         "{} shapes need a 2D project; 1D has boxes only",
@@ -304,7 +282,6 @@ impl Shape<String> {
         Shape::Box {
             min: Point::z(start.into()),
             max: Point::z(end.into()),
-            rotation: None,
         }
     }
 
@@ -316,7 +293,6 @@ impl Shape<String> {
         Shape::Box {
             min: Point::xz(x0.into(), z0.into()),
             max: Point::xz(x1.into(), z1.into()),
-            rotation: None,
         }
     }
 }
@@ -335,6 +311,13 @@ pub struct ObjectInput {
     /// the later object. Absent means 0.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub priority: i32,
+    /// Applied to the shape, before its groups' transforms. Absent is the
+    /// identity.
+    #[serde(default, skip_serializing_if = "Transform::is_identity")]
+    pub transform: Transform<String>,
+    /// The group it is in; absent at the top.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<GroupId>,
 }
 
 fn enabled() -> bool {
@@ -353,11 +336,14 @@ impl ObjectInput {
             shape,
             enabled: true,
             priority: 0,
+            transform: Transform::default(),
+            parent: None,
         }
     }
 }
 
-/// Changes to an object; absent fields are kept.
+/// Changes to an object; absent fields are kept. `parent: null` moves it to
+/// the top.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ObjectPatch {
@@ -366,6 +352,11 @@ pub struct ObjectPatch {
     pub shape: Option<Shape<String>>,
     pub enabled: Option<bool>,
     pub priority: Option<i32>,
+    /// Replaces the whole transform; `{}` is the identity.
+    pub transform: Option<Transform<String>>,
+    #[serde(default, deserialize_with = "some_or_null")]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<GroupId>))]
+    pub parent: Option<Option<GroupId>>,
 }
 
 /// An object as clients see it, with its shape in project units.
@@ -379,6 +370,8 @@ pub struct ObjectInfo {
     /// A disabled object is not in the model.
     pub enabled: bool,
     pub priority: i32,
+    pub transform: Transform<ExprInfo>,
+    pub parent: Option<GroupId>,
 }
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -391,6 +384,10 @@ pub struct Object {
     enabled: bool,
     #[serde(default, skip_serializing_if = "is_zero")]
     priority: i32,
+    #[serde(default, skip_serializing_if = "Transform::is_identity")]
+    transform: Transform<ExprField>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    parent: Option<GroupId>,
 }
 
 impl Entity for Object {
@@ -422,6 +419,14 @@ impl Object {
         self.priority
     }
 
+    pub fn transform(&self) -> &Transform<ExprField> {
+        &self.transform
+    }
+
+    pub fn parent(&self) -> Option<GroupId> {
+        self.parent
+    }
+
     fn info(&self, id: ObjectId, engine: &Engine) -> ObjectInfo {
         ObjectInfo {
             id,
@@ -430,6 +435,8 @@ impl Object {
             shape: field_infos(&self.shape, engine),
             enabled: self.enabled,
             priority: self.priority,
+            transform: field_infos(&self.transform, engine),
+            parent: self.parent,
         }
     }
 }
@@ -474,6 +481,14 @@ impl Objects {
         Some(self.get(id)?.info(id, engine))
     }
 
+    /// The objects in `group`, by name.
+    pub fn in_group(&self, group: GroupId) -> Vec<String> {
+        self.iter()
+            .filter(|(_, object)| object.parent == Some(group))
+            .map(|(_, object)| format!("object '{}'", object.name))
+            .collect()
+    }
+
     /// Names of the objects made of `material`, in id order.
     pub fn using_material(&self, material: MaterialId) -> Vec<String> {
         self.iter()
@@ -490,13 +505,19 @@ impl Objects {
     ) -> Result<(ObjectId, ChangeSet), ProjectError> {
         let name = self.items.check_name(&input.name, None)?;
         input.shape.check_axes(dimension)?;
-        let (shape, changes) = create_fields(input.shape, engine)?;
+        check_fields(&input.shape)?;
+        check_input_transform(&input.transform, dimension)?;
+        let (shape, mut changes) = create_fields(input.shape, engine)?;
+        let (transform, transform_changes) = create_fields(input.transform, engine)?;
+        changes.merge(transform_changes);
         let id = self.items.push(Object {
             name,
             material: input.material,
             shape,
             enabled: input.enabled,
             priority: input.priority,
+            transform,
+            parent: input.parent,
         });
         Ok((id, changes))
     }
@@ -520,6 +541,9 @@ impl Objects {
             shape.check_axes(dimension)?;
             check_fields(shape)?;
         }
+        if let Some(transform) = &patch.transform {
+            check_input_transform(transform, dimension)?;
+        }
 
         let object = self.items.get_mut(id).expect("checked");
         if let Some(name) = name {
@@ -534,10 +558,17 @@ impl Objects {
         if let Some(priority) = patch.priority {
             object.priority = priority;
         }
-        Ok(match patch.shape {
+        if let Some(parent) = patch.parent {
+            object.parent = parent;
+        }
+        let mut changes = match patch.shape {
             Some(shape) => replace_fields(&mut object.shape, shape, engine)?,
             None => ChangeSet::default(),
-        })
+        };
+        if let Some(transform) = patch.transform {
+            changes.merge(replace_fields(&mut object.transform, transform, engine)?);
+        }
+        Ok(changes)
     }
 
     pub fn delete(&mut self, id: ObjectId, engine: &mut Engine) -> Result<ChangeSet, ProjectError> {
@@ -545,7 +576,9 @@ impl Objects {
             .items
             .remove(id)
             .ok_or(ProjectError::ObjectNotFound(id))?;
-        Ok(delete_fields(&object.shape, engine))
+        let mut changes = delete_fields(&object.shape, engine);
+        changes.merge(delete_fields(&object.transform, engine));
+        Ok(changes)
     }
 
     /// Replaces all objects. The new objects get ids 0, 1, … in order.
@@ -565,11 +598,13 @@ impl Objects {
             )?);
             input.shape.check_axes(dimension)?;
             check_fields(&input.shape)?;
+            check_input_transform(&input.transform, dimension)?;
         }
 
         let mut changes = ChangeSet::default();
         for object in self.items.take_all() {
             changes.merge(delete_fields(&object.shape, engine));
+            changes.merge(delete_fields(&object.transform, engine));
         }
         for input in inputs {
             let (_, created) = self.create(input, dimension, engine).expect("checked");
@@ -579,13 +614,20 @@ impl Objects {
     }
 
     pub(crate) fn expression_ids(&self) -> impl Iterator<Item = ExpressionId> + '_ {
-        self.iter().flat_map(|(_, object)| field_ids(&object.shape))
+        self.iter().flat_map(|(_, object)| {
+            field_ids(&object.shape)
+                .into_iter()
+                .chain(field_ids(&object.transform))
+        })
     }
 
     /// Every field with its spec.
     pub(crate) fn field_specs(&self) -> impl Iterator<Item = (ExprField, &'static FieldSpec)> + '_ {
-        self.iter()
-            .flat_map(|(_, object)| field_specs(&object.shape))
+        self.iter().flat_map(|(_, object)| {
+            field_specs(&object.shape)
+                .into_iter()
+                .chain(field_specs(&object.transform))
+        })
     }
 
     /// Checks loaded objects: valid unique names and shapes in the axes of
@@ -596,6 +638,10 @@ impl Objects {
             object
                 .shape
                 .check_axes(dimension)
+                .map_err(|error| format!("object '{}': {error}", object.name))?;
+            object
+                .transform
+                .check_axes(dimension, "transform")
                 .map_err(|error| format!("object '{}': {error}", object.name))?;
         }
         Ok(())

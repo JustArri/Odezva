@@ -30,20 +30,21 @@ in W/m, for example); S-parameters, which are ratios, are not.
 
 ```
 Shape
-├── Box      { min, max, rotation? }                    a rectangle
-├── Polygon  { points: [Point], rotation? }             at least 3 points
+├── Box      { min, max }                               a rectangle
+├── Polygon  { points: [Point] }                        at least 3 points
 ├── Circle   { center, radius }
-├── Ellipse  { center, radii: { x, z }, rotation? }
+├── Ellipse  { center, radii: { x, z } }
 └── Ring     { center, inner_radius, outer_radius,
                start_angle?, end_angle? }               an annulus or a sector of one
 ```
 
 - Lengths are constant length expressions, angles constant angle
   expressions in degrees, as everywhere.
-- **Rotation** turns a shape about its own center, counterclockwise as the
-  view shows it (x to the right, z up): +x turns towards +z. The center is
-  the box's middle, the polygon's centroid (of its area), or the ellipse's
-  center. A circle needs none and a ring has its angles.
+- **Transforms** (translate, rotate, scale about a pivot) belong to
+  objects and groups, not shapes; see
+  [Geometry](../project/geometry.md#transforms). Angles turn
+  counterclockwise as the view shows it (x to the right, z up): +x turns
+  towards +z.
 - **Ring angles** are measured the same way, from +x towards +z. Both are
   given or neither; without them the ring is whole. The sector runs
   counterclockwise from `start_angle` to `end_angle`; a sweep of 0° or 360°
@@ -52,19 +53,23 @@ Shape
   connects to the first. A polygon whose edges cross is an issue
   (`invalid_shape`), as are zero radii, an inner radius not below the
   outer, and zero area.
-- In 1D only `Box` without rotation exists: other shapes and `rotation` are
-  `dimension_mismatch`.
+- In 1D only `Box` exists, and transforms do not rotate: other shapes and
+  rotations are `dimension_mismatch`.
 - Solvers list the shape types they take (`shapes` in their capabilities),
   so a solver can refuse curved shapes, for example. A solver that has
   none of a project's shapes refuses it as it refuses other unsupported
   features.
 
 **CST** builds 2D-like structures from 3D primitives (brick, cylinder,
-extruded polygon, torus) and rotates them through transformations kept in
-the history tree. We put rotation on the shape itself, so a project stays
-a flat list that scripts and agents can read without replaying a history.
-Booleans arrive with the geometry tree, as planned; a ring is then also a
-circle minus a circle, but the ring shape stays, being the common case.
+extruded polygon, torus) and moves them through transformations kept in
+the history tree. We keep each transform on its object or group, so a
+project stays a document that scripts and agents can read without
+replaying a history. Booleans can come later as nodes of the same tree;
+a ring is then also a circle minus a circle, but the ring shape stays,
+being the common case.
+
+*Revised on 2026-12-16:* shapes first carried their own `rotation`; it
+moved into the general transform, with groups, the same day.
 
 ## Overlapping objects
 
@@ -132,6 +137,10 @@ Agreed on 2026-12-16:
   rehearsal for 3D.
 - Overlaps resolve by an integer `priority`, the later object winning
   among equals, in every dimension.
-- 2D shapes: box, polygon, circle, ellipse and ring (with sectors), and
-  rotation on box, polygon and ellipse.
+- 2D shapes: box, polygon, circle, ellipse and ring (with sectors).
+- Objects and groups carry a transform: translate, rotate and scale about
+  a pivot, in every dimension (1D without rotation). Groups are stored
+  flat with parent ids; priorities stay per object.
+- 2D and later 3D projects edit on a canvas between each section's list
+  and form, with gizmos to move, rotate and scale.
 - Elements and discrete ports wait for the 2D solver.

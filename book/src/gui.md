@@ -63,18 +63,41 @@
 - A **disabled** object (the Enabled box in its form) is not drawn; the
   object list marks it "disabled".
 
-## The 2D view
+## The 2D workspace
 
-2D projects show the x–z plane instead, x to the right and z up, at equal
-scales. It draws the domain with its padding, the objects' bounding box
-(dashed), the objects in their material colors from the lowest priority
-to the highest, so what wins is on top, each face's boundary, ports on
-their faces and plane waves as arrows along their direction. Clicking an
-object selects it; + adds a rectangle right of the others. Shapes are
-edited in the object's form: the shape type (another type keeps the
-place and size), its fields, a polygon's points and the rotation. Objects
-with a priority show it in the list (▲1). Dragging in the 2D view comes
-later.
+2D projects edit on a canvas instead of the strip: the section's list
+on the left, the x–z plane in the middle (x to the right, z up, equal
+scales), the selected entry's form on the right. Geometry, materials,
+domain, elements, excitations and outputs all show it. The canvas draws
+the domain with its padding, the objects' bounding box (dashed), the
+objects in their material colors from the lowest priority to the highest,
+each face's boundary, ports on their faces and plane waves as arrows.
+
+- **Geometry is a tree**: groups (folders) hold objects and groups, and
+  can be collapsed. *New* and the folder button add an object or a group
+  to the selected group. *In group* in a form moves an entry to another
+  group.
+- **Gizmos**: the selected object or group shows its frame. Drag inside it
+  to move, a square handle to scale about the pivot (Shift keeps the
+  proportions), the round knob to rotate about the pivot (Shift: 15°
+  steps). Ctrl snaps moves to the grid and scales to steps of 0.05; Escape
+  cancels. The cross marks the pivot; a first rotation or scale puts an
+  unset pivot in the middle. Pressing an object inside the selected group
+  moves the whole group.
+- Gizmos edit the transform (see
+  [Geometry](project/geometry.md#transforms)); its form shows the same
+  values, and *Pivot to middle* moves the pivot without moving anything.
+  A transform with expressions is edited in the form only.
+- The mouse wheel zooms about the pointer; dragging empty space (or with
+  the middle button) pans; a click on empty space clears the selection.
+  The fit button frames the domain, and the view follows the window until
+  you pan or zoom. The corner shows the pointer's x and z.
+- Shapes are edited in the object's form: the shape type (another type
+  keeps the place and size), its fields, and a polygon's points, which
+  *Edit as text* takes pasted as lines or JSON.
+
+1D projects keep the strip above the editors; objects there take their
+transforms too, and an object moved by a transform is edited in its form.
 
 ## Undo and redo
 

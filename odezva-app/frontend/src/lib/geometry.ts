@@ -5,6 +5,7 @@ import type {
     ShapeExprInfo,
     ShapeString
 } from '$lib/generated/editor/models';
+import { groupEnabled, isIdentity, objectWorld } from '$lib/transform';
 
 export const constant = (value: ExpressionValue): number | null =>
     value.kind === 'value' ? value.value : null;
@@ -20,16 +21,27 @@ export function interval(start: string, end: string): ShapeString {
     return { type: 'box', min: { z: start }, max: { z: end } };
 }
 
-export type Span = { id: number; start: number; end: number };
+/** `moved`: its transform or a group's places it elsewhere than its shape says. */
+export type Span = { id: number; start: number; end: number; moved: boolean };
 
-/** Enabled objects with constant, ordered bounds, in project length units. */
+/**
+ * Enabled objects with constant, ordered bounds where their transforms put
+ * them, in project length units.
+ */
 export function objectSpans(details: ProjectDetails): Span[] {
     return details.geometry.flatMap((object) => {
         if (!object.enabled || object.shape.type !== 'box') return [];
+        if (!groupEnabled(details, object.parent)) return [];
         const range = zRange(object.shape);
         const start = constant(range.start.value);
         const end = constant(range.end.value);
-        return start != null && end != null && start < end ? [{ id: object.id, start, end }] : [];
+        const map = objectWorld(details, object);
+        if (start == null || end == null || !(start < end) || !map) return [];
+        const along = (z: number) => map.m[1][1] * z + map.o[1];
+        const [a, b] = [along(start), along(end)];
+        return [
+            { id: object.id, start: Math.min(a, b), end: Math.max(a, b), moved: !isIdentity(map) }
+        ];
     });
 }
 
@@ -85,7 +97,8 @@ export function endpoints(details: ProjectDetails): Endpoint[] {
             side,
             z: span[side],
             expression: shape[side].expression,
-            literal: isLiteral(shape[side].expression)
+            // A moved object's ends are not where its shape says.
+            literal: !span.moved && isLiteral(shape[side].expression)
         }));
     });
 }

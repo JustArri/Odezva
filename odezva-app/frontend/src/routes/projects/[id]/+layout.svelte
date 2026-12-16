@@ -7,7 +7,8 @@
     import ProjectBar from '$lib/components/ProjectBar.svelte';
     import { provideProject } from '$lib/state/context';
     import GeometryView from '$lib/components/GeometryView.svelte';
-    import GeometryView2D from '$lib/components/GeometryView2D.svelte';
+    import Canvas2D from '$lib/components/Canvas2D.svelte';
+    import { provideWorkspace } from '$lib/state/workspace';
     import { showsGeometry } from '$lib/sections';
     import { ui } from '$lib/state/ui.svelte';
 
@@ -18,7 +19,21 @@
     const store = $derived(summary ? projectStore(id) : null);
 
     provideProject(() => store);
+
+    /** 2D projects edit on a canvas between each section's list and form. */
+    const workspace = $derived(
+        store?.details?.domain.dimension === 'two' &&
+            showsGeometry(page.params.section) &&
+            ui.geometryOpen
+    );
+    provideWorkspace(() => (workspace ? canvas : null));
 </script>
+
+{#snippet canvas()}
+    {#if store}
+        <Canvas2D {store} />
+    {/if}
+{/snippet}
 
 <svelte:head>
     <title>{summary ? `${summary.name} · Odezva` : 'Odezva'}</title>
@@ -29,12 +44,8 @@
         <SectionNav projectId={id} />
         <div class="flex min-w-0 flex-1 flex-col">
             <ProjectBar {store} />
-            {#if showsGeometry(page.params.section) && ui.geometryOpen}
-                {#if store.details.domain.dimension === 'two'}
-                    <GeometryView2D {store} />
-                {:else}
-                    <GeometryView {store} />
-                {/if}
+            {#if showsGeometry(page.params.section) && ui.geometryOpen && store.details.domain.dimension !== 'two'}
+                <GeometryView {store} />
             {/if}
             <div class="min-h-0 flex-1 overflow-auto">
                 {@render children()}

@@ -121,6 +121,9 @@ export class ProjectStore {
             case 'Geometry':
                 apply(details.geometry, change.data.updated, change.data.deleted);
                 break;
+            case 'Groups':
+                apply(details.groups, change.data.updated, change.data.deleted);
+                break;
             case 'Elements':
                 apply(details.elements, change.data.updated, change.data.deleted);
                 break;

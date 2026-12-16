@@ -1,4 +1,6 @@
 <script lang="ts">
+    import WorkspaceCanvas from './WorkspaceCanvas.svelte';
+    import { formPane, workspaceCanvas } from '$lib/state/workspace';
     import { monitorFields, probeFields } from '$lib/outputs';
     import * as edits from '$lib/edits';
     import { errorMessage } from '$lib/api/fetch';
@@ -24,6 +26,8 @@
     import TextCell from './TextCell.svelte';
 
     let { store }: { store: ProjectStore } = $props();
+
+    const canvas = workspaceCanvas();
 
     const details = $derived(store.details!);
     const outputs = $derived(details.outputs);
@@ -350,7 +354,9 @@
         {/snippet}
     </EntityList>
 
-    <div class="min-w-0 flex-1 overflow-auto">
+    <WorkspaceCanvas />
+
+    <div class={formPane(canvas())}>
         {#if output}
             {@const target = output}
             {@const kind = target.kind}

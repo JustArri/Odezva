@@ -65,6 +65,8 @@ pub enum ValueRange {
     Fraction,
     /// From −1 to 1.
     Unit,
+    /// Anything but zero.
+    NonZero,
 }
 
 impl ValueRange {
@@ -77,6 +79,7 @@ impl ValueRange {
             ValueRange::Count => value >= 1.0 && value.fract() == 0.0,
             ValueRange::Fraction => (0.0..1.0).contains(&value),
             ValueRange::Unit => (-1.0..=1.0).contains(&value),
+            ValueRange::NonZero => value != 0.0,
         }
     }
 
@@ -90,6 +93,7 @@ impl ValueRange {
             ValueRange::Count => "must be a whole number of at least 1",
             ValueRange::Fraction => "must be at least 0 and below 1",
             ValueRange::Unit => "must be from -1 to 1",
+            ValueRange::NonZero => "must not be zero",
         }
     }
 }
@@ -150,6 +154,14 @@ impl FieldSpec {
     pub const fn fraction(self) -> Self {
         Self {
             range: ValueRange::Fraction,
+            ..self
+        }
+    }
+
+    /// The same field, restricted to values other than zero.
+    pub const fn non_zero(self) -> Self {
+        Self {
+            range: ValueRange::NonZero,
             ..self
         }
     }

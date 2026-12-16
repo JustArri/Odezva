@@ -10,6 +10,8 @@
         shapeLabels,
         shapeSource,
         withField,
+        formatPoints,
+        parsePoints,
         type ShapeType
     } from '$lib/shapes';
     import ExprInput from './ExprInput.svelte';
@@ -59,6 +61,29 @@
         });
     }
 
+    /** The points as text, while they are edited that way. */
+    let text = $state<string | null>(null);
+    let textError = $state<string | null>(null);
+    let copied = $state(false);
+
+    async function applyText() {
+        if (source.type !== 'polygon' || text == null) return;
+        try {
+            await commit({ ...source, points: parsePoints(text) });
+            text = null;
+            textError = null;
+        } catch (failure) {
+            textError = failure instanceof Error ? failure.message : String(failure);
+        }
+    }
+
+    async function copyPoints() {
+        if (source.type !== 'polygon') return;
+        await navigator.clipboard.writeText(formatPoints(source.points));
+        copied = true;
+        setTimeout(() => (copied = false), 1500);
+    }
+
     function removePoint(index: number) {
         if (source.type !== 'polygon') return;
         return commit({ ...source, points: source.points.filter((_, i) => i !== index) });
@@ -86,35 +111,93 @@
             <ExprInput label="z max" {unit} info={shape.max.z!} commit={set('max.z')} />
         </div>
     {:else if shape.type === 'polygon'}
-        <div class="grid gap-1">
-            <div class="text-muted grid grid-cols-[2rem_1fr_1fr_2rem] gap-2 text-xs">
-                <span>#</span>
-                <span>x ({unit})</span>
-                <span>z ({unit})</span>
-                <span></span>
-            </div>
-            {#each shape.points as point, index (index)}
-                <div class="grid grid-cols-[2rem_1fr_1fr_2rem] items-center gap-2">
-                    <span class="text-muted text-xs tabular-nums">{index}</span>
-                    <ExprInput {unit} info={point.x!} commit={set(`points[${index}].x`)} />
-                    <ExprInput {unit} info={point.z!} commit={set(`points[${index}].z`)} />
+        {#if text != null}
+            <div class="grid gap-2">
+                <label class="flex flex-col gap-1">
+                    <span class="label">Points ({unit}), one per line: x, z</span>
+                    <textarea
+                        class="control h-48 resize-y py-1 font-mono text-[13px]"
+                        spellcheck="false"
+                        bind:value={text}
+                        onkeydown={(event) => {
+                            if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+                                event.preventDefault();
+                                applyText();
+                            } else if (event.key === 'Escape') {
+                                text = null;
+                                textError = null;
+                            }
+                        }}>
+                    </textarea>
+                </label>
+                {#if textError}
+                    <p class="text-danger text-xs">{textError}</p>
+                {/if}
+                <p class="text-muted text-xs">
+                    Separate x and z by a comma, a tab (as spreadsheets copy columns), a semicolon
+                    or spaces; values may be expressions. A JSON array of [x, z] pairs works too.
+                    Lines starting with # are skipped.
+                </p>
+                <div class="flex gap-2">
+                    <button type="button" class="btn btn-primary" onclick={applyText}>Apply</button>
                     <button
                         type="button"
-                        class="btn btn-ghost text-muted"
-                        title="Remove point {index}"
-                        aria-label="Remove point {index}"
-                        disabled={shape.points.length <= 3}
-                        onclick={() => removePoint(index)}>
-                        <Icon icon={trash} />
+                        class="btn btn-ghost"
+                        onclick={() => {
+                            text = null;
+                            textError = null;
+                        }}>
+                        Cancel
                     </button>
                 </div>
-            {/each}
-            <div>
-                <button type="button" class="btn btn-ghost mt-1" onclick={addPoint}>
-                    <Icon icon={plus} /> Add point
-                </button>
             </div>
-        </div>
+        {:else}
+            <div class="grid gap-1">
+                <div class="text-muted grid grid-cols-[2rem_1fr_1fr_2rem] gap-2 text-xs">
+                    <span>#</span>
+                    <span>x ({unit})</span>
+                    <span>z ({unit})</span>
+                    <span></span>
+                </div>
+                {#each shape.points as point, index (index)}
+                    <div class="grid grid-cols-[2rem_1fr_1fr_2rem] items-center gap-2">
+                        <span class="text-muted text-xs tabular-nums">{index}</span>
+                        <ExprInput {unit} info={point.x!} commit={set(`points[${index}].x`)} />
+                        <ExprInput {unit} info={point.z!} commit={set(`points[${index}].z`)} />
+                        <button
+                            type="button"
+                            class="btn btn-ghost text-muted"
+                            title="Remove point {index}"
+                            aria-label="Remove point {index}"
+                            disabled={shape.points.length <= 3}
+                            onclick={() => removePoint(index)}>
+                            <Icon icon={trash} />
+                        </button>
+                    </div>
+                {/each}
+                <div class="mt-1 flex gap-1">
+                    <button type="button" class="btn btn-ghost" onclick={addPoint}>
+                        <Icon icon={plus} /> Add point
+                    </button>
+                    <button
+                        type="button"
+                        class="btn btn-ghost"
+                        title="Edit or paste all points as text"
+                        onclick={() => {
+                            if (source.type === 'polygon') text = formatPoints(source.points);
+                        }}>
+                        Edit as text
+                    </button>
+                    <button
+                        type="button"
+                        class="btn btn-ghost"
+                        title="Copy the points as text, one x, z per line"
+                        onclick={copyPoints}>
+                        {copied ? 'Copied' : 'Copy points'}
+                    </button>
+                </div>
+            </div>
+        {/if}
     {:else}
         <div class="grid grid-cols-2 gap-3">
             <ExprInput label="Center x" {unit} info={shape.center.x!} commit={set('center.x')} />
@@ -157,16 +240,6 @@
         </div>
     {/if}
 
-    {#if shape.type !== 'circle' && shape.type !== 'ring'}
-        <div class="grid grid-cols-2 gap-3">
-            <ExprInput
-                label="Rotation"
-                unit="°"
-                info={or('rotation' in shape ? shape.rotation : undefined)}
-                commit={set('rotation')} />
-        </div>
-    {/if}
-
     <p class="text-muted text-xs">
         {#if shape.type === 'ring'}
             Leave both angles empty for a whole ring; the arc runs counterclockwise from the start
@@ -174,10 +247,7 @@
         {:else if shape.type === 'polygon'}
             Points in order around the polygon; the last joins the first. Edges must not cross.
         {/if}
-        Angles in degrees from +x towards +z, counterclockwise in the view.
-        {#if shape.type !== 'circle' && shape.type !== 'ring'}
-            Rotation turns the shape about its {shape.type === 'polygon' ? 'centroid' : 'center'};
-            empty means none.
-        {/if}
+        Angles in degrees from +x towards +z, counterclockwise in the view. To turn, scale or move the
+        shape, use its transform.
     </p>
 </div>
