@@ -211,8 +211,11 @@ Left from the [conversion results](conversion.md):
   phased arrays, solved whole, as a unit cell, by element factor × array
   factor or by the array scanning method ([design](arrays.md)).
 - **Adaptive mesh refinement** and convergence curves.
-- **GPU acceleration** for 3D, inside each solver program: a solver that
-  can use a GPU says so as a setting of its own, such as the device. The project,
+- **GPU acceleration** for 3D. Proposed since: one solver program per
+  kind of acceleration, `fdtd_3d_gpu` beside `fdtd_3d`
+  ([design](acceleration.md)). Before that, inside each solver program: a
+  solver that can use a GPU says so as a setting of its own, such as the
+  device. The project,
   job specs, results and the solver protocol stay as they are. Around it:
   - the job service treats a GPU as a resource, so that jobs needing one
     wait for it as they wait for a worker;
