@@ -139,6 +139,14 @@
     /** Where a dragged row would go: before or after a row, or into a group. */
     type Drop = { row: Row; place: 'before' | 'after' | 'into' };
     let dragged = $state<Node | null>(null);
+    /** Whether a row is being dragged: the dragged entry, or inside a dragged group. */
+    function isDragged(row: Row) {
+        if (!dragged) return false;
+        if (same(dragged, nodeOf(row))) return true;
+        const within = row.kind === 'group' ? row.item.id : (row.item.parent ?? null);
+        return dragged.kind === 'group' && within != null && isInside(details, within, dragged.id);
+    }
+
     /** Below an open group's own row, which comes right before its first entry. */
     const opensInto = (target: Drop) =>
         target.place === 'after' &&
@@ -306,7 +314,8 @@
                         class={[
                             'relative mx-2 flex cursor-pointer items-center gap-1 rounded-md py-1.5 pr-2.5 transition-colors',
                             entry.id === group?.id ? 'selected-row' : 'hover:bg-row',
-                            drop?.row === row && drop.place === 'into' && 'ring-accent ring-1'
+                            drop?.row === row && drop.place === 'into' && 'ring-accent ring-1',
+                            isDragged(row) && 'opacity-40'
                         ]}
                         style:padding-left="{0.25 + row.depth}rem"
                         onclick={() => selectGroup(store.id, entry.id)}
@@ -347,7 +356,8 @@
                         class={[
                             'relative mx-2 cursor-pointer rounded-md py-1.5 pr-2.5 transition-colors',
                             entry.id === object?.id ? 'selected-row' : 'hover:bg-row',
-                            drop?.row === row && drop.place === 'into' && 'ring-accent ring-1'
+                            drop?.row === row && drop.place === 'into' && 'ring-accent ring-1',
+                            isDragged(row) && 'opacity-40'
                         ]}
                         style:padding-left="{0.625 + row.depth + (row.depth ? 0.5 : 0)}rem"
                         onclick={() => select(store.id, 'geometry', entry.id)}
