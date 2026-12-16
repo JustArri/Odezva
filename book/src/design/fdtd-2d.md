@@ -331,6 +331,7 @@ a release of the solver with its capabilities listing what it takes.
    S-parameters, reference planes, the energy balance, extrapolation.
    Tests: slab waveguide modes against the analytic dispersion relation;
    a straight guide's S₂₁ = e^{−jβL}; a ring resonator's resonances.
+   *Proposed* ([design](fdtd-2d-ports.md)).
 5. **Elements.** Edges for lumped elements, discrete ports, sources,
    diodes and circuits, voltage and current monitors. Tests: a resistor
    across a parallel-plate guide against its line model.
