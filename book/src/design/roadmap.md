@@ -181,4 +181,15 @@ Left from the [conversion results](conversion.md):
 - **SAR**, thermal coupling, equivalent circuits from S-parameters, eye
   diagrams.
 - **Adaptive mesh refinement** and convergence curves.
+- **GPU acceleration** for 3D, inside each solver program: a solver that
+  can use a GPU says so as a setting of its own, such as the device. The project,
+  job specs, results and the solver protocol stay as they are. Around it:
+  - the job service treats a GPU as a resource, so that jobs needing one
+    wait for it as they wait for a worker;
+  - `/api/status` reports the machine's GPUs and their memory, and the
+    automatic pick prefers a free GPU when a setup asks for one;
+  - the 3D FDTD keeps its fields as flat arrays per component and its
+    updates as loops over the grid with no per-cell dynamic dispatch, so
+    that they port to GPU kernels. 1D and 2D grids are mostly too small
+    to pay for the transfers.
 - **MCP service** beside the GUI, over the same API.
