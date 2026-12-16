@@ -6,6 +6,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 ### Added
+ - Snapping moves to other objects' corners and edges on Ctrl, with buttons for grid and object snapping
  - Configurable 2D canvas grid: spacing, minor lines, show and snap per project
  - Geometry tree: objects and groups with transforms (translate, rotate, scale about a pivot); 2D canvas workspace with move, rotate and scale gizmos; polygon points pasted and copied as text
  - 2D projects in the x–z plane with x faces, box, polygon, circle, ellipse and ring shapes with rotation, priority overlaps and a 2D geometry view

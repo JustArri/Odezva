@@ -21,12 +21,24 @@ interface Layout {
 /**
  * The 2D canvas grid of a project: its spacing in project length units
  * (`null`: chosen from the zoom), how many parts minor lines divide it in
- * (1: none), whether it is drawn, and whether drags snap to it without
- * Ctrl (Ctrl then drags freely).
+ * (1: none), whether it is drawn, and what drags with Ctrl snap to: the
+ * grid, other objects, or both.
  */
-export type CanvasGrid = { step: number | null; minor: number; show: boolean; snap: boolean };
+export type CanvasGrid = {
+    step: number | null;
+    minor: number;
+    show: boolean;
+    snapGrid: boolean;
+    snapObjects: boolean;
+};
 
-export const DEFAULT_GRID: CanvasGrid = { step: null, minor: 5, show: true, snap: false };
+export const DEFAULT_GRID: CanvasGrid = {
+    step: null,
+    minor: 5,
+    show: true,
+    snapGrid: true,
+    snapObjects: true
+};
 
 export type ViewRange = { start: number; end: number };
 
@@ -142,7 +154,11 @@ export const ui = {
         remember();
     },
     canvasGrid(projectId: string): CanvasGrid {
-        return { ...DEFAULT_GRID, ...state.canvasGrids[projectId] };
+        const { step, minor, show, snapGrid, snapObjects } = {
+            ...DEFAULT_GRID,
+            ...state.canvasGrids[projectId]
+        };
+        return { step, minor, show, snapGrid, snapObjects };
     },
     setCanvasGrid(projectId: string, grid: CanvasGrid) {
         const step = grid.step != null && grid.step > 0 ? grid.step : null;

@@ -11,6 +11,8 @@
     import trash from '@iconify-icons/lucide/trash-2';
     import scan from '@iconify-icons/lucide/scan';
     import gridIcon from '@iconify-icons/lucide/grid-3x3';
+    import gridSnapIcon from '@iconify-icons/lucide/grid-2x2-check';
+    import magnet from '@iconify-icons/lucide/magnet';
     import type {
         Boundary,
         Face,
@@ -24,7 +26,15 @@
     import { appendObject, confirmDeleteGroup, confirmDeleteObject } from '$lib/objects';
     import { cssColor } from '$lib/materials';
     import { constant, formatAt, niceStep } from '$lib/geometry';
-    import { drawOrder, extent2d, outline, outlinePath, type Bounds } from '$lib/shapes';
+    import {
+        drawOrder,
+        extent2d,
+        outline,
+        outlinePath,
+        worldOutline,
+        type Bounds
+    } from '$lib/shapes';
+    import { features, shifted, snapMove, type Features, type Snap } from '$lib/snap';
     import {
         affineOf,
         ancestors,
@@ -102,9 +112,10 @@
     const setGrid = (change: Partial<CanvasGrid>) =>
         ui.setCanvasGrid(store.id, { ...gridSettings, ...change });
 
-    /** Snapping is on by the grid setting, and Ctrl turns it the other way. */
-    const snapping = (event: PointerEvent) =>
-        gridSettings.snap !== (event.ctrlKey || event.metaKey);
+    /** Ctrl snaps, to what the snap buttons turn on. */
+    const snapping = (event: PointerEvent) => event.ctrlKey || event.metaKey;
+    /** How near, in pixels, a point or edge must be to snap to it. */
+    const SNAP_PIXELS = 8;
     const digitsOf = (step: number) => Math.max(0, Math.ceil(-Math.log10(step) - 1e-9));
     const toWorld = (sx: number, sy: number): XZ => [
         v.cx + (sx - width / 2) / v.scale,
@@ -117,7 +128,8 @@
     // ---- Transforms, with the one being dragged as it is drawn.
 
     type Kind = 'object' | 'group';
-    type Draft = { kind: Kind; id: number; values: TransformValues };
+    /** `exact`: snapped to an object, so committed unrounded to stay on it. */
+    type Draft = { kind: Kind; id: number; values: TransformValues; exact?: boolean };
     let draft = $state<Draft | null>(null);
 
     function valuesOf(kind: Kind, id: number, transform: TransformExprInfo | undefined) {
@@ -253,7 +265,27 @@
               values: TransformValues;
               handle?: Handle;
               moved: boolean;
+              /** What moves and what it may snap to, in place when the drag began. */
+              snapping?: { moving: Features[]; still: Features[] };
           };
+    /** Where the drag snapped to an object, to mark it. */
+    let snapMark = $state<Snap | null>(null);
+
+    /** The features of what a node moves, and of every other drawn object. */
+    function snapFeatures(target: Node) {
+        const moving: Features[] = [];
+        const still: Features[] = [];
+        for (const object of drawOrder(details)) {
+            const shape = worldOutline(details, object);
+            if (!shape) continue;
+            const moves =
+                target.kind === 'object'
+                    ? object.id === target.id
+                    : isInside(details, object.parent, target.id);
+            (moves ? moving : still).push(features(shape));
+        }
+        return { moving, still };
+    }
     let drag = $state<Drag | null>(null);
     let svg = $state<SVGSVGElement>();
 
@@ -337,10 +369,39 @@
         const back = inverse(drag.node.parent);
         if (!back) return;
         let values: TransformValues = start;
+        let exact = false;
+        snapMark = null;
         if (drag.mode === 'move') {
-            const shift = applyLinear(back, [m[0] - drag.start[0], m[1] - drag.start[1]]);
+            let delta: XZ = [m[0] - drag.start[0], m[1] - drag.start[1]];
+            // Objects first: a near point or edge wins over the grid.
+            if (snapping(event) && gridSettings.snapObjects) {
+                drag.snapping ??= snapFeatures(drag.node);
+                const { moving, still } = drag.snapping;
+                const hit = snapMove(
+                    moving.map((f) => shifted(f, delta)),
+                    still,
+                    SNAP_PIXELS / v.scale
+                );
+                if (hit) {
+                    delta = [delta[0] + hit.shift[0], delta[1] + hit.shift[1]];
+                    if (hit.along) {
+                        // Exact across the edge, rounded along it as plain drags are.
+                        const step = 10 ** -digitsOf(niceStep(1 / v.scale, 1));
+                        const round: XZ = [
+                            Math.round(delta[0] / step) * step,
+                            Math.round(delta[1] / step) * step
+                        ];
+                        const [ux, uz] = hit.along;
+                        const k = (round[0] - delta[0]) * ux + (round[1] - delta[1]) * uz;
+                        delta = [delta[0] + k * ux, delta[1] + k * uz];
+                    }
+                    snapMark = hit;
+                    exact = true;
+                }
+            }
+            const shift = applyLinear(back, delta);
             let translate: XZ = [start.translate[0] + shift[0], start.translate[1] + shift[1]];
-            if (snapping(event))
+            if (!exact && snapping(event) && gridSettings.snapGrid)
                 translate = translate.map((t) => Math.round(t / snapStep) * snapStep) as XZ;
             values = { ...start, translate };
         } else if (drag.mode === 'rotate') {
@@ -382,15 +443,16 @@
                 if (drag.handle.sx && Math.abs(h[0]) > 1e-12) scale[0] = u[0] / h[0];
                 if (drag.handle.sz && Math.abs(h[1]) > 1e-12) scale[1] = u[1] / h[1];
             }
-            if (snapping(event)) scale = scale.map((f) => Math.round(f * 20) / 20) as XZ;
+            if (snapping(event) && gridSettings.snapGrid)
+                scale = scale.map((f) => Math.round(f * 20) / 20) as XZ;
             scale = scale.map((f) => (Math.abs(f) < 1e-3 ? (f < 0 ? -1e-3 : 1e-3) : f)) as XZ;
             values = { ...start, scale };
         }
-        draft = { kind: drag.node.kind, id: drag.node.id, values };
+        draft = { kind: drag.node.kind, id: drag.node.id, values, exact };
     }
 
     /** Rounds values to what the view can show, so a drag does not leave long decimals. */
-    function rounded(values: TransformValues): TransformValues {
+    function rounded(values: TransformValues, exact = false): TransformValues {
         // As fine as the view shows, and as the grid needs, so snapped values stay on it.
         const decimals = (step: number) => {
             const text = String(Number(step.toPrecision(9)));
@@ -402,7 +464,7 @@
             return fixed === 0 ? 0 : fixed;
         };
         return {
-            translate: values.translate.map(length) as XZ,
+            translate: exact ? values.translate : (values.translate.map(length) as XZ),
             origin: values.origin.map(length) as XZ,
             rotate: Number(values.rotate.toFixed(2)),
             scale: values.scale.map((f) => Number(f.toFixed(4))) as XZ
@@ -413,6 +475,7 @@
         const finished = drag;
         const changed = draft;
         drag = null;
+        snapMark = null;
         if (finished?.mode === 'pan') {
             // A click on empty space clears the selection.
             const at = pointer(event);
@@ -425,7 +488,7 @@
             draft = null;
             return;
         }
-        const transform = transformSource(rounded(changed.values), true);
+        const transform = transformSource(rounded(changed.values, changed.exact), true);
         try {
             if (changed.kind === 'object')
                 await edits.objects.update(store, changed.id, { transform });
@@ -441,6 +504,7 @@
         if (event.key === 'Escape') gridOpen = false;
         if (event.key === 'Escape' && drag) {
             drag = null;
+            snapMark = null;
             draft = null;
         }
     }
@@ -904,6 +968,27 @@
             </g>
         {/if}
 
+        {#if snapMark}
+            {@const [sx, sy] = screen(snapMark.at)}
+            {#if snapMark.kind === 'point'}
+                <rect
+                    x={sx - 5}
+                    y={sy - 5}
+                    width="10"
+                    height="10"
+                    class="stroke-warn fill-none"
+                    stroke-width="1.5"
+                    pointer-events="none" />
+            {:else}
+                <path
+                    d="M {sx - 5} {sy - 5} L {sx + 5} {sy + 5} M {sx - 5} {sy + 5} L {sx + 5} {sy -
+                        5}"
+                    class="stroke-warn"
+                    stroke-width="1.5"
+                    pointer-events="none" />
+            {/if}
+        {/if}
+
         <!-- Grid values along the bottom and the left. -->
         {#each grid.x as tick (tick)}
             <text
@@ -959,15 +1044,38 @@
         </button>
         <button
             type="button"
-            class={[
-                'btn btn-ghost btn-sm bg-panel/80 size-7 px-0',
-                (gridOpen || gridSettings.snap) && 'text-accent'
-            ]}
+            class={['btn btn-ghost btn-sm bg-panel/80 size-7 px-0', gridOpen && 'text-accent']}
             title="Grid"
             aria-label="Grid settings"
             aria-expanded={gridOpen}
             onclick={() => (gridOpen = !gridOpen)}>
             <Icon icon={gridIcon} class="size-3.5" />
+        </button>
+        <button
+            type="button"
+            class={[
+                'btn btn-ghost btn-sm bg-panel/80 size-7 px-0',
+                gridSettings.snapGrid ? 'text-accent' : 'text-faint'
+            ]}
+            title="Ctrl snaps to the grid: {gridSettings.snapGrid ? 'on' : 'off'}"
+            aria-label="Snap to the grid"
+            aria-pressed={gridSettings.snapGrid}
+            onclick={() => setGrid({ snapGrid: !gridSettings.snapGrid })}>
+            <Icon icon={gridSnapIcon} class="size-3.5" />
+        </button>
+        <button
+            type="button"
+            class={[
+                'btn btn-ghost btn-sm bg-panel/80 size-7 px-0',
+                gridSettings.snapObjects ? 'text-accent' : 'text-faint'
+            ]}
+            title="Ctrl snaps to other objects' corners and edges: {gridSettings.snapObjects
+                ? 'on'
+                : 'off'}"
+            aria-label="Snap to objects"
+            aria-pressed={gridSettings.snapObjects}
+            onclick={() => setGrid({ snapObjects: !gridSettings.snapObjects })}>
+            <Icon icon={magnet} class="size-3.5" />
         </button>
         {#if selectedObject || selectedGroupInfo}
             <button
@@ -1016,17 +1124,10 @@
                     value={gridSettings.minor}
                     onchange={(event) => setGrid({ minor: event.currentTarget.valueAsNumber })} />
             </label>
-            <label class="flex items-center gap-2">
-                <input
-                    type="checkbox"
-                    checked={gridSettings.snap}
-                    onchange={(event) => setGrid({ snap: event.currentTarget.checked })} />
-                Snap to the grid
-            </label>
             <p class="text-muted">
-                Snapping moves to the finest lines shown and scales in steps of 0.05; Ctrl
-                {gridSettings.snap ? 'drags freely' : 'snaps'}. An empty spacing follows the zoom; 1
-                part means no minor lines. Kept per project in this browser.
+                With Ctrl, drags snap to the finest lines shown and scale in steps of 0.05. An empty
+                spacing follows the zoom; 1 part means no minor lines. Kept per project in this
+                browser.
             </p>
         </div>
     {/if}
@@ -1034,7 +1135,7 @@
     {#if inGeometry && (selectedObject || selectedGroupInfo) && width > 640}
         <div class="text-faint pointer-events-none absolute top-2 left-2 text-[11px]">
             Drag to move · handles scale (Shift: in proportion) · the knob rotates (Shift: 15°) ·
-            Ctrl {gridSettings.snap ? 'frees' : 'snaps'} · Esc cancels
+            Ctrl snaps · Esc cancels
         </div>
     {/if}
 

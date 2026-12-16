@@ -80,8 +80,7 @@ each face's boundary, ports on their faces and plane waves as arrows.
 - **Gizmos**: the selected object or group shows its frame. Drag inside it
   to move, a square handle to scale about the pivot (Shift keeps the
   proportions), the round knob to rotate about the pivot (Shift: 15°
-  steps). Ctrl snaps moves to the grid and scales to steps of 0.05; Escape
-  cancels. The cross marks the pivot; a first rotation or scale puts an
+  steps). Ctrl snaps (see below); Escape cancels. The cross marks the pivot; a first rotation or scale puts an
   unset pivot in the middle. Pressing an object inside the selected group
   moves the whole group.
 - Gizmos edit the transform (see
@@ -93,10 +92,20 @@ each face's boundary, ports on their faces and plane waves as arrows.
   whether it shows; its spacing in the project's unit (empty: one that
   follows the zoom; a set spacing thins to every 2nd, 5th, 10th… line when
   the lines would be closer than 6 px); how many parts minor lines divide
-  the spacing into (1: none; they show only while 6 px apart); and whether
-  drags snap. Snapping moves to the finest lines shown and scales in steps
-  of 0.05; with snapping on, Ctrl drags freely, otherwise Ctrl snaps. The
+  the spacing into (1: none; they show only while 6 px apart). The
   settings are kept in the browser, not in the project.
+- **Snapping** is on Ctrl, to what the two snap buttons below the grid
+  button turn on, per project:
+  - *Objects* (the magnet): while moving, a corner, edge middle, center
+    or quarter point of what moves goes onto such a point of another
+    object within 8 px; failing that, a point goes onto another object's
+    edge, or another object's point onto an edge of what moves. Points
+    win over edges. A square marks a point snap, a cross an edge snap.
+    Point snaps are exact; edge snaps are exact across the edge and
+    rounded along it. Curves snap to their drawn outline, close to but
+    not exactly on the curve. A moved group snaps by everything in it.
+  - *Grid*: moves go to the finest grid lines shown, and scaling to steps
+    of 0.05. With both on, a near object wins over the grid.
 - The mouse wheel zooms about the pointer; dragging empty space (or with
   the middle button) pans; a click on empty space clears the selection.
   The fit button frames the domain, and the view follows the window until
