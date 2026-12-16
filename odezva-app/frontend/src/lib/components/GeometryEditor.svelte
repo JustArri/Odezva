@@ -137,7 +137,8 @@
     );
 
     /** Where a dragged row would go: before or after a row, or into a group. */
-    type Drop = { row: Row; place: 'before' | 'after' | 'into' };
+    /** `end`: last at the top, from the empty space below the rows; `row` is the last row. */
+    type Drop = { row: Row; place: 'before' | 'after' | 'into' | 'end' };
     let dragged = $state<Node | null>(null);
     /** Whether a row is being dragged: the dragged entry, or inside a dragged group. */
     function isDragged(row: Row) {
@@ -171,12 +172,23 @@
         drop = { row, place };
     }
 
+    /** Below the last row: the entry goes last at the top. */
+    function listDragOver(event: DragEvent & { currentTarget: HTMLElement }) {
+        if (!dragged || event.target !== event.currentTarget) return;
+        const last = event.currentTarget.lastElementChild;
+        const row = rows.at(-1);
+        if (!row || !last || event.clientY < last.getBoundingClientRect().bottom) return;
+        event.preventDefault();
+        drop = { row, place: 'end' };
+    }
+
     function dropOn(event: DragEvent) {
         event.preventDefault();
         const [node, target] = [dragged, drop];
         dragged = null;
         drop = null;
         if (!node || !target) return;
+        if (target.place === 'end') return move(node, null, null);
         if (target.place === 'into') return move(node, target.row.item.id, null);
         if (opensInto(target)) return move(node, target.row.item.id, 0);
         const parentId = target.row.item.parent ?? null;
@@ -214,7 +226,9 @@
                 'bg-accent pointer-events-none absolute right-0 h-0.5 rounded-full',
                 drop.place === 'before' ? '-top-px' : '-bottom-px'
             ]}
-            style:left="{0.25 + row.depth + (opensInto(drop) ? 1 : 0)}rem">
+            style:left="{drop.place === 'end'
+                ? 0.25
+                : 0.25 + row.depth + (opensInto(drop) ? 1 : 0)}rem">
             <span
                 class="border-accent bg-panel absolute -top-[3px] -left-1 size-2 rounded-full border-2">
             </span>
@@ -296,6 +310,8 @@
             aria-label="Geometry"
             tabindex="0"
             onkeydown={keydown}
+            ondragover={listDragOver}
+            ondrop={dropOn}
             ondragleave={(event) => {
                 const into = event.relatedTarget as Element | null;
                 if (!into || !event.currentTarget.contains(into)) drop = null;

@@ -77,7 +77,8 @@ each face's boundary, ports on their faces and plane waves as arrows.
   and wins where objects overlap. Drag rows to reorder them: the dragged
   entry dims (a group with what it holds), a line shows where it lands
   (just below an open group's row is first inside it), and dropping on the
-  middle of a group, outlined, puts it last inside. Alt+↑/↓ in the list and the Order buttons in the form move
+  middle of a group, outlined, puts it last inside. The empty space below
+  the rows puts it last at the top. Alt+↑/↓ in the list and the Order buttons in the form move
   the selected entry one place.
 - **Geometry is a tree**: groups (folders) hold objects and groups, and
   can be collapsed. *New* and the folder button add an object or a group
