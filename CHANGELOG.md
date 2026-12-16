@@ -92,6 +92,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
  - Project model
 
 ### Changed
+ - the Solvers page shows each solver's capabilities on its own card
  - Diode parameters show their symbols with subscripts
  - Refused element updates name the field with its circuit. or position. prefix
  - Face ports are now waveguide ports (waveguide_port); projects and requests with port still load

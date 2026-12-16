@@ -130,13 +130,11 @@ just not runnable with that solver.
 
 ## In the GUI
 
-The Solvers page (the chip icon in the top bar) lists the hosted solvers
-with their settings, and a table of their capabilities. Each setup shows
-which solver runs it, or warns that the job service has no solver with its
-id.
-
-## Future: meshers
-
-Meshers could be described the same way: a solver or a setup would pick
-one, the job service would list them with their capabilities and settings,
-and clients could ask a job for its resulting mesh.
+The Solvers page (the chip icon in the top bar) gives each hosted solver a
+card of its own: its description, its mesher, what it supports by group
+(dimensions, boundaries, materials, elements, excitations, signals,
+outputs), with what it lacks listed faintly under each group, and its
+settings. There is no table comparing solvers: each is a separate program
+reporting its own capabilities, and a column per solver would not scale.
+Meshers have cards of their own below. Each setup shows which solver runs
+it, or warns that the job service has no solver with its id.

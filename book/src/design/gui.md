@@ -289,8 +289,9 @@ other addresses). `bun run check` and
   its issues (what the solver does not support) join the model's setup
   issues. Switching solver keeps the settings the new one also takes
   (`carryOver`); settings it does not take are listed with *Remove*.
-- The Solvers page lists each solver's settings (key, kind, range, SI
-  default) beside the capability table.
+- The Solvers page gives each solver a card with its capabilities by group
+  and its settings (key, kind, range, SI default), and each mesher a card
+  of its own.
 
 ### Decisions in step 6
 
