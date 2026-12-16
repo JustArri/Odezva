@@ -96,6 +96,15 @@
                     markers: true
                 });
             }
+            const table = response.tables?.find((entry) => entry.property === side.property);
+            if (table) {
+                const values = new Array<number>(x.length).fill(NaN);
+                table.frequencies.forEach((frequency, k) => {
+                    const index = response!.frequencies.indexOf(frequency);
+                    if (index >= 0) values[index] = part(table.values[k]);
+                });
+                series.push({ label: `${side.symbol} (table)`, values, markers: true });
+            }
         }
         return series;
     }
@@ -125,15 +134,23 @@
     <p class="text-muted">
         The relative permittivity and permeability over the frequencies of interest, as solvers run
         them, conductivity included. A loss tangent shows its Debye fit beside the model it stands
-        for and the values given at its frequency. Loss shows as tan δ or as the imaginary part,
-        which stays finite where a resonance takes the real part through 0. Edits show at once,
-        before the model is updated.
+        for and the values given at its frequency; a dispersion table shows its fit beside its
+        points. Loss shows as tan δ or as the imaginary part, which stays finite where a resonance
+        takes the real part through 0. Edits show at once, before the model is updated.
     </p>
     {#if error}
         <p class="text-danger">{error}</p>
     {:else if response}
         {#each response.warnings as warning (warning)}
             <p class="text-warn">{warning}</p>
+        {/each}
+        {#each response.tables ?? [] as table (table.property)}
+            {#if table.order != null && table.error != null}
+                <p class="text-muted">
+                    {table.property === 'epsilon_r' ? 'εr' : 'μr'} table fitted with order {table.order},
+                    RMS error {table.error.toExponential(2)} (limit {table.error_limit}).
+                </p>
+            {/if}
         {/each}
         {#if real.length}
             <Plot

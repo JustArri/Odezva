@@ -17,8 +17,8 @@ use crate::{
         field::{FieldSet, FieldSpec, Quantity, field_values},
         geometry::{Axis, Bounds, Point},
         material::{
-            LossTangent, LossTangentFit, MaterialColor, MaterialId, MaterialKind, NormalMaterial,
-            loss_tangent, wraps,
+            DispersionTable, LossTangent, LossTangentFit, MaterialColor, MaterialId, MaterialKind,
+            NormalMaterial, TableFit, loss_tangent, wraps,
         },
         object::{ObjectId, Shape},
         output::{Component, MAX_ORDER, Orders, OutputId, OutputKind, Outputs, Sampling},
@@ -121,6 +121,12 @@ pub struct ModelMaterial {
     /// The same for a magnetic loss tangent and `mu_r`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub magnetic_loss_tangent_fit: Option<LossTangentFit>,
+    /// A dispersion table's poles, when it could be fitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dispersion_table_fit: Option<TableFit>,
+    /// The same for a magnetic dispersion table.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub magnetic_dispersion_table_fit: Option<TableFit>,
 }
 
 /// One side of a normal material's loss: ε with the loss tangent and the
@@ -184,6 +190,82 @@ fn loss_tangent_fits(
     };
     let [electric, magnetic] = LossSide::both(normal);
     (electric.fit(), magnetic.fit())
+}
+
+/// The fits of a material's electric and magnetic dispersion tables, each
+/// with why it failed.
+fn table_fits(kind: &MaterialKind<ExpressionValue>) -> [(Option<TableFit>, Option<String>); 2] {
+    let fit = |table: Option<&DispersionTable>| match table.map(DispersionTable::fit) {
+        None => (None, None),
+        Some(Ok(fit)) => (Some(fit), None),
+        Some(Err(error)) => (None, Some(error)),
+    };
+    let MaterialKind::Normal(normal) = kind else {
+        return [(None, None), (None, None)];
+    };
+    [
+        fit(normal.dispersion_table.as_ref()),
+        fit(normal.magnetic_dispersion_table.as_ref()),
+    ]
+}
+
+/// Checks that a dispersion table is the only description of its side's
+/// dispersion, and that it was fitted.
+fn check_tables(
+    material: &ModelMaterial,
+    failures: &[Option<String>; 2],
+    issues: &mut Vec<ModelIssue>,
+) {
+    let MaterialKind::Normal(normal) = &material.kind else {
+        return;
+    };
+    let target = IssueTarget::Material { id: material.id };
+    let name = &material.name;
+    let sides = [
+        (
+            "dispersion_table",
+            &normal.dispersion_table,
+            !normal.electric_dispersion.is_empty(),
+            normal.loss_tangent.is_some(),
+            "electric",
+            "loss tangent",
+        ),
+        (
+            "magnetic_dispersion_table",
+            &normal.magnetic_dispersion_table,
+            !normal.magnetic_dispersion.is_empty(),
+            normal.magnetic_loss_tangent.is_some(),
+            "magnetic",
+            "magnetic loss tangent",
+        ),
+    ];
+    for ((field, table, terms, loss, kind, loss_name), failure) in sides.into_iter().zip(failures) {
+        if table.is_none() {
+            continue;
+        }
+        let what = field.replace('_', " ");
+        if terms || loss {
+            let other = if terms {
+                format!("{kind} dispersion terms")
+            } else {
+                format!("a {loss_name}")
+            };
+            issues.push(ModelIssue {
+                target,
+                field: Some(field.into()),
+                code: IssueCode::Conflict,
+                message: format!("material '{name}' has both a {what} and {other}; use one"),
+            });
+        }
+        if let Some(failure) = failure {
+            issues.push(ModelIssue {
+                target,
+                field: Some(field.into()),
+                code: IssueCode::OutOfRange,
+                message: format!("material '{name}''s {what}: {failure}"),
+            });
+        }
+    }
 }
 
 /// An object with its shape in meters.
@@ -557,17 +639,25 @@ impl Model {
         let mut used: BTreeSet<_> = model_objects.iter().map(|object| object.material).collect();
         used.insert(domain.background());
         let colors = materials.color_engine(engine);
+        let mut table_failures = Vec::new();
         let model_materials: Vec<_> = used
             .into_iter()
             .filter_map(|id| {
                 let material = materials.get(id)?;
                 let kind = field_values(material.kind(), engine, si);
                 let (loss_tangent_fit, magnetic_loss_tangent_fit) = loss_tangent_fits(&kind);
+                let [
+                    (dispersion_table_fit, electric),
+                    (magnetic_dispersion_table_fit, magnetic),
+                ] = table_fits(&kind);
+                table_failures.push([electric, magnetic]);
                 Some(ModelMaterial {
                     id,
                     name: material.name().to_owned(),
                     loss_tangent_fit,
                     magnetic_loss_tangent_fit,
+                    dispersion_table_fit,
+                    magnetic_dispersion_table_fit,
                     kind,
                     preview_color: field_values(material.preview_color(), &colors, si).resolved(),
                 })
@@ -576,9 +666,10 @@ impl Model {
 
         // A color is for clients only: its problems are warnings.
         let mut color_warnings = Vec::new();
-        for material in &model_materials {
+        for (material, failures) in model_materials.iter().zip(&table_failures) {
             let target = IssueTarget::Material { id: material.id };
             check_fields(target, "", &material.kind, &mut issues);
+            check_tables(material, failures, &mut issues);
             check_axes(
                 target,
                 "",
@@ -1707,6 +1798,21 @@ fn check_capabilities(
                         target,
                         Some(field),
                         format!("loss tangents ('{}')", material.name),
+                    );
+                }
+            }
+            for (field, table) in [
+                ("dispersion_table", &normal.dispersion_table),
+                (
+                    "magnetic_dispersion_table",
+                    &normal.magnetic_dispersion_table,
+                ),
+            ] {
+                if table.is_some() && !capabilities.dispersion_tables {
+                    unsupported(
+                        target,
+                        Some(field),
+                        format!("dispersion tables ('{}')", material.name),
                     );
                 }
             }

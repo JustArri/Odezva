@@ -113,7 +113,8 @@ Left from the [conversion results](conversion.md):
   ([design](current-densities.md)) and imported fields
   ([design](field-sources.md)) are done. In 2D and 3D, plane waves at any angle,
   ports on a region of a face, and modes from a mode solver.
-- **Materials**: tabulated dispersion data. Diagonal anisotropy
+- **Materials**: tabulated dispersion data
+  ([design](dispersion-tables.md)), diagonal anisotropy
   ([design](anisotropic-materials.md)), lossy metal
   ([design](lossy-metal.md)) and instantaneous χ⁽²⁾ and χ⁽³⁾
   ([design](nonlinear-materials.md)) are done; a full tensor waits for 2D,

@@ -416,6 +416,8 @@ fn slabs_reflect_and_transmit_as_the_analytic_solution_says() {
                     magnetic_dispersion: Vec::new(),
                     loss_tangent: None,
                     magnetic_loss_tangent: None,
+                    dispersion_table: None,
+                    magnetic_dispersion_table: None,
                     anisotropy: None,
                     nonlinear: None,
                 }),
@@ -782,6 +784,8 @@ fn normal(epsilon_r: &str) -> NormalMaterial<String> {
         magnetic_dispersion: Vec::new(),
         loss_tangent: None,
         magnetic_loss_tangent: None,
+        dispersion_table: None,
+        magnetic_dispersion_table: None,
         anisotropy: None,
         nonlinear: None,
     }
@@ -998,6 +1002,78 @@ fn a_magnetic_loss_tangent_slab_follows_the_wideband_permeability() {
         errors.iter().all(|error| *error < 0.01),
         "off by {errors:?} at 3, 5 and 8 GHz"
     );
+}
+
+/// A Debye relaxation and a lossy resonance over ε∞ = 2, at `frequency`
+/// (Hz), and as a dispersion table from 0.5 to 15 GHz.
+fn measured(frequency: f64) -> Complex {
+    let w = 2.0 * PI * frequency;
+    let (w0, gamma) = (2.0 * PI * 6e9, 2.0 * PI * 1e9);
+    Complex::new(2.0, 0.0)
+        + Complex::new(3.0, 0.0) / Complex::new(1.0, w * 0.02e-9)
+        + Complex::new(w0 * w0, 0.0) / Complex::new(w0 * w0 - w * w, w * gamma)
+}
+
+fn measured_table() -> crate::data::material::DispersionTable {
+    use crate::data::material::{DispersionTable, TablePoint};
+    DispersionTable {
+        points: (0..60)
+            .map(|k| {
+                let frequency = 0.5e9 * 30f64.powf(k as f64 / 59.0);
+                let value = measured(frequency);
+                TablePoint {
+                    frequency,
+                    real: value.re,
+                    loss: -value.im,
+                    weight: 1.0,
+                }
+            })
+            .collect(),
+        max_order: 6,
+        error_limit: 1e-3,
+    }
+}
+
+#[test]
+fn dispersion_table_slabs_follow_their_data() {
+    for magnetic in [false, true] {
+        let mut project = project("100");
+        let slab = material(
+            &mut project,
+            "measured",
+            NormalMaterial {
+                dispersion_table: (!magnetic).then(measured_table),
+                magnetic_dispersion_table: magnetic.then(measured_table),
+                ..normal("2")
+            },
+        );
+        layers(
+            &mut project,
+            &[("slab", slab, "40", "50"), ("behind", VACUUM, "50", "100")],
+        );
+        let model = project.update_model();
+        let material = model.materials.iter().find(|material| material.id == slab);
+        let fit = material.and_then(|material| {
+            if magnetic {
+                material.magnetic_dispersion_table_fit.as_ref()
+            } else {
+                material.dispersion_table_fit.as_ref()
+            }
+        });
+        assert_eq!(fit.unwrap().order, 3, "{fit:?}");
+        let errors = slab_errors(&mut project, |frequency, z| {
+            let (eps, mu) = if magnetic {
+                (Complex::new(2.0, 0.0), measured(frequency))
+            } else {
+                (measured(frequency), Complex::new(1.0, 0.0))
+            };
+            Some(slab_field(frequency, eps, mu, 40e-3, 50e-3, z))
+        });
+        assert!(
+            errors.iter().all(|error| *error < 0.01),
+            "magnetic {magnetic}: off by {errors:?} at 3, 5 and 8 GHz"
+        );
+    }
 }
 
 #[test]
@@ -1964,6 +2040,15 @@ fn energy_balances_account_for_lossy_and_dispersive_slabs() {
             Box::new(move |w| {
                 Complex::new(2.0, 0.0) + Complex::new(3.0, 0.0) / Complex::new(1.0, w * tau)
             }),
+            Box::new(|_| Complex::new(1.0, 0.0)),
+        ),
+        (
+            "table",
+            NormalMaterial {
+                dispersion_table: Some(measured_table()),
+                ..normal("2")
+            },
+            Box::new(|w| measured(w / (2.0 * PI))),
             Box::new(|_| Complex::new(1.0, 0.0)),
         ),
         (

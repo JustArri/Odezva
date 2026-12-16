@@ -51,7 +51,8 @@
                 { label: 'Loss tangent', has: (c) => c.loss_tangent },
                 { label: 'Anisotropic', has: (c) => !!c.anisotropic_materials },
                 { label: 'Lossy metal', has: (c) => !!c.lossy_metal },
-                { label: 'Nonlinear (χ⁽²⁾, χ⁽³⁾)', has: (c) => !!c.nonlinear_materials }
+                { label: 'Nonlinear (χ⁽²⁾, χ⁽³⁾)', has: (c) => !!c.nonlinear_materials },
+                { label: 'Dispersion table', has: (c) => !!c.dispersion_tables }
             ]
         },
         {

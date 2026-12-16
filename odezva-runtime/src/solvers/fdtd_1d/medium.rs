@@ -129,6 +129,8 @@ pub(super) enum Term<P = f64> {
     Lorentz { delta: P, omega: P, gamma: P },
     /// −ωₚ² / (ω² − jωγ).
     Drude { omega: P, gamma: P },
+    /// A fitted pole pair, rad/s: r/(jω − p) + r*/(jω − p*), Im p > 0.
+    Pole { pole: (P, P), residue: (P, P) },
 }
 
 impl Term<Property> {
@@ -153,6 +155,10 @@ impl Term<Property> {
                 omega: value(omega),
                 gamma: value(gamma),
             },
+            Term::Pole { pole, residue } => Term::Pole {
+                pole: (value(&pole.0), value(&pole.1)),
+                residue: (value(&residue.0), value(&residue.1)),
+            },
         }
     }
 
@@ -165,6 +171,9 @@ impl Term<Property> {
                 gamma,
             } => delta.is_varying() || omega.is_varying() || gamma.is_varying(),
             Term::Drude { omega, gamma } => omega.is_varying() || gamma.is_varying(),
+            Term::Pole { pole, residue } => [pole.0, pole.1, residue.0, residue.1]
+                .iter()
+                .any(Property::is_varying),
         }
     }
 }
@@ -194,6 +203,10 @@ impl Term {
                 .or_else(|| non_negative("a damping", gamma)),
             Term::Drude { omega, gamma } => non_negative("a plasma frequency", omega)
                 .or_else(|| non_negative("a collision frequency", gamma)),
+            Term::Pole { pole, residue } => positive("a pole's damping", -pole.0)
+                .or_else(|| positive("a pole's frequency", pole.1))
+                .or_else(|| finite(residue.0))
+                .or_else(|| finite(residue.1)),
         }
     }
 
@@ -213,6 +226,14 @@ impl Term {
             Term::Drude { omega, gamma } => {
                 one * 0.0 - Complex::new(omega * omega, 0.0) / Complex::new(w * w, -w * gamma)
             }
+            Term::Pole { pole, residue } => {
+                let (s, p, r) = (
+                    Complex::new(0.0, w),
+                    Complex::new(pole.0, pole.1),
+                    Complex::new(residue.0, residue.1),
+                );
+                r / (s - p) + r.conj() / (s - p.conj())
+            }
         }
     }
 
@@ -220,7 +241,8 @@ impl Term {
     /// relative permittivity `relative`: it limits the time step.
     pub fn natural_frequency(&self, relative: f64) -> f64 {
         match *self {
-            Term::Debye { .. } => 0.0,
+            // Stepped implicitly, as a Debye term is: no limit.
+            Term::Debye { .. } | Term::Pole { .. } => 0.0,
             Term::Lorentz { delta, omega, .. } => {
                 omega * ((relative + delta) / relative).max(0.0).sqrt()
             }
@@ -375,6 +397,8 @@ impl Materials {
                 magnetic_dispersion,
                 loss_tangent,
                 magnetic_loss_tangent,
+                dispersion_table,
+                magnetic_dispersion_table,
                 ..
             } = normal;
             let (value, field) = (normal.along(e), defined.along(e));
@@ -491,6 +515,47 @@ impl Materials {
                 list.extend(fit.terms.iter().map(|term| Term::Debye {
                     delta: Property::Constant(term.delta),
                     tau: Property::Constant(term.relaxation_time),
+                }));
+            }
+            // A dispersion table runs as its fit: ε∞, a Debye term per real
+            // pole, r/(jω − p) = (−r/p)/(1 + jω(−1/p)), and the pairs.
+            for (table, fit, relative, list) in [
+                (
+                    dispersion_table,
+                    &material.dispersion_table_fit,
+                    &mut eps_r,
+                    &mut electric,
+                ),
+                (
+                    magnetic_dispersion_table,
+                    &material.magnetic_dispersion_table_fit,
+                    &mut mu_r,
+                    &mut magnetic,
+                ),
+            ] {
+                if table.is_none() {
+                    continue;
+                }
+                let fit = fit.as_ref().ok_or_else(|| {
+                    format!(
+                        "material '{}' has a dispersion table without a fit",
+                        material.name
+                    )
+                })?;
+                *relative = Property::Constant(fit.infinite);
+                list.extend(fit.poles.iter().map(|pole| {
+                    let (p, r) = (pole.pole, pole.residue);
+                    if p.im == 0.0 {
+                        Term::Debye {
+                            delta: Property::Constant(-r.re / p.re),
+                            tau: Property::Constant(-1.0 / p.re),
+                        }
+                    } else {
+                        Term::Pole {
+                            pole: (Property::Constant(p.re), Property::Constant(p.im)),
+                            residue: (Property::Constant(r.re), Property::Constant(r.im)),
+                        }
+                    }
                 }));
             }
             let constant = |value: &Option<ExpressionValue>| match value {

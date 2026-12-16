@@ -1244,6 +1244,8 @@ mod tests {
             magnetic_dispersion: Vec::new(),
             loss_tangent: None,
             magnetic_loss_tangent: None,
+            dispersion_table: None,
+            magnetic_dispersion_table: None,
             anisotropy: None,
             nonlinear: None,
         }
@@ -2142,6 +2144,87 @@ mod tests {
     }
 
     #[test]
+    fn a_dispersion_table_is_fitted_and_checked_in_the_model() {
+        use crate::data::material::{DispersionTable, TablePoint};
+        let mut project = project();
+        // ε = 3 + 2/(1 + jωτ), τ = 0.1 ns.
+        let table = DispersionTable {
+            points: [0.5e9, 1e9, 2e9, 4e9, 8e9, 16e9]
+                .into_iter()
+                .map(|frequency: f64| {
+                    let x = std::f64::consts::TAU * frequency * 1e-10;
+                    TablePoint {
+                        frequency,
+                        real: 3.0 + 2.0 / (1.0 + x * x),
+                        loss: 2.0 * x / (1.0 + x * x),
+                        weight: 1.0,
+                    }
+                })
+                .collect(),
+            max_order: 4,
+            error_limit: 1e-6,
+        };
+        let measured = project
+            .create_material(material_input(
+                "measured",
+                NormalMaterial {
+                    dispersion_table: Some(table.clone()),
+                    ..normal("1")
+                },
+            ))
+            .unwrap();
+        project
+            .create_object(ObjectInput::new(
+                "slab",
+                measured,
+                Shape::interval("0", "1"),
+            ))
+            .unwrap();
+        let model = project.update_model();
+        assert!(model.is_valid(), "{:?}", model.issues);
+        let fit = model.materials[1].dispersion_table_fit.as_ref().unwrap();
+        assert_eq!(fit.order, 1);
+        assert!((fit.infinite - 3.0).abs() < 1e-6, "{fit:?}");
+
+        // Saved as numbers, in SI.
+        let saved = serde_json::to_value(&project).unwrap();
+        let point = &saved["materials"]["2"]["kind"]["dispersion_table"]["points"][1];
+        assert_eq!(point["frequency"], 1e9);
+
+        let mut broken = table;
+        broken.points.swap(0, 1);
+        project
+            .update_material(
+                measured,
+                MaterialPatch {
+                    kind: Some(MaterialKind::Normal(NormalMaterial {
+                        dispersion_table: Some(broken),
+                        electric_dispersion: vec![DispersionTerm::Debye {
+                            delta: "1".into(),
+                            relaxation_time: "1".into(),
+                        }],
+                        ..normal("1")
+                    })),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let model = project.update_model();
+        assert_eq!(
+            model
+                .issues
+                .iter()
+                .map(|issue| (issue.field.as_deref(), issue.code))
+                .collect::<Vec<_>>(),
+            [
+                (Some("dispersion_table"), IssueCode::Conflict),
+                (Some("dispersion_table"), IssueCode::OutOfRange),
+            ]
+        );
+        assert!(model.materials[1].dispersion_table_fit.is_none());
+    }
+
+    #[test]
     fn a_loss_tangent_is_fitted_and_checked_in_the_model() {
         let mut project = project();
         let laminate = |epsilon_r: &str, tan_delta: &str| NormalMaterial {
@@ -2245,6 +2328,8 @@ mod tests {
             mu_r: mu_r.into(),
             loss_tangent: loss("0.01"),
             magnetic_loss_tangent: loss(tan_delta),
+            dispersion_table: None,
+            magnetic_dispersion_table: None,
             ..normal("12")
         };
         let id = project
@@ -3069,6 +3154,7 @@ mod tests {
             anisotropic_materials: false,
             lossy_metal: false,
             nonlinear_materials: false,
+            dispersion_tables: false,
             output_bands: false,
             conversion: false,
             lumped_elements: false,
