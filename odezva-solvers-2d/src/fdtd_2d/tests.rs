@@ -2109,3 +2109,240 @@ fn a_ring_resonator_rings_where_its_guide_says() {
         );
     }
 }
+
+fn conductor(project: &mut Project, name: &str, kind: MaterialKind<String>) -> MaterialId {
+    project
+        .create_material(MaterialInput {
+            name: name.into(),
+            preview_color: None,
+            kind,
+        })
+        .unwrap()
+}
+
+/// The scattering width of a perfectly conducting cylinder of `radius` m,
+/// m: E along its axis (`along`), or H.
+fn pec_width(frequency: f64, radius: f64, along: bool) -> f64 {
+    const TERMS: usize = 24;
+    let k = 2.0 * PI * frequency / C_0;
+    let x = k * radius;
+    let j = |n: i32| bessel_j(n, x);
+    let y = bessel_y(TERMS + 2, x);
+    let (mut sum, mut extinction) = (0.0, 0.0);
+    for n in 0..TERMS as i32 {
+        let below = if n == 0 { -y[1] } else { y[n as usize - 1] };
+        // E along the axis vanishes on the wall; H along it has no normal
+        // derivative there.
+        let (num, den) = if along {
+            (j(n), Complex::new(j(n), -y[n as usize]))
+        } else {
+            let dj = (j(n - 1) - j(n + 1)) / 2.0;
+            (dj, Complex::new(dj, -(below - y[n as usize + 1]) / 2.0))
+        };
+        let a = Complex::new(-num, 0.0) / den;
+        let weight = if n == 0 { 1.0 } else { 2.0 };
+        sum += weight * a.abs().powi(2);
+        extinction += weight * a.re;
+    }
+    assert!(
+        (sum + extinction).abs() < 1e-6 * sum,
+        "the series disagrees with itself: {sum} and {}",
+        -extinction
+    );
+    4.0 / k * sum
+}
+
+/// The largest relative error of a conducting cylinder's scattering width
+/// over 2–9 GHz, E along y (`along`) or in the plane, at `cells` per
+/// wavelength with `subpixel` samples.
+fn pec_cylinder_error(along: bool, cells: &str, subpixel: &str) -> f64 {
+    let mut project = project("100", "100", Boundary::Open, Boundary::Open);
+    let metal = conductor(&mut project, "pec", MaterialKind::Pec);
+    project
+        .create_object(ObjectInput::new(
+            "rod",
+            metal,
+            Shape::Circle {
+                center: Point::xz("50".into(), "50".into()),
+                radius: "10".into(),
+            },
+        ))
+        .unwrap();
+    plane_wave(&mut project, "0", if along { "90" } else { "0" });
+    energy_balance(&mut project);
+    let results = run_setup(
+        &mut project,
+        SolverSetup::new("fdtd_2d")
+            .with("cells_per_wavelength", cells)
+            .with("min_cell_size", "0.01")
+            .with("subpixel", subpixel)
+            .with("balance_points", "15")
+            .with_choice("stop", "energy_decay")
+            .with("level_db", "-60"),
+    )
+    .unwrap();
+    let balance = balance_of(&results);
+    let frequencies = real(&balance.frequencies.data);
+    let scattered = real(&balance.scattered.as_ref().unwrap().data);
+    let intensity = real(&balance.intensity.as_ref().unwrap().data);
+    frequencies
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| (2e9..=9e9).contains(*f))
+        .map(|(k, &f)| {
+            let e = scattered[k] / intensity[k] / pec_width(f, 10e-3, along) - 1.0;
+            e.abs()
+        })
+        .fold(0.0, f64::max)
+}
+
+#[test]
+fn conducting_cylinders_scatter_the_width_the_series_says() {
+    // H along the axis: the cut cells' contours bring the staircase's 27 %
+    // and 11 % at 15 and 30 cells per wavelength to 1 % and 0.7 %.
+    let (coarse, fine) = (
+        pec_cylinder_error(false, "15", "8"),
+        pec_cylinder_error(false, "30", "8"),
+    );
+    let staircase = pec_cylinder_error(false, "30", "1");
+    assert!(
+        coarse < 0.015 && fine < 0.01,
+        "H along y: {coarse} and {fine}"
+    );
+    assert!(
+        staircase > 5.0 * fine,
+        "H along y: the staircase's {staircase}"
+    );
+    // E along the axis: the distance to the wall, floored near nodes for
+    // the time step, halves the staircase's error and converges at first
+    // order (5 % and 2 %).
+    let (coarse, fine) = (
+        pec_cylinder_error(true, "15", "8"),
+        pec_cylinder_error(true, "30", "8"),
+    );
+    let staircase = pec_cylinder_error(true, "30", "1");
+    assert!(
+        coarse < 0.06 && fine < 0.025,
+        "E along y: {coarse} and {fine}"
+    );
+    assert!(
+        staircase > 2.0 * fine,
+        "E along y: the staircase's {staircase}"
+    );
+}
+
+#[test]
+fn a_lossy_metal_plate_absorbs_what_its_surface_impedance_says() {
+    let eta = (super::medium::MU_0 / super::medium::EPS_0).sqrt();
+    // Grid-aligned faces: what the plate absorbs, 1.5 % and 0.02 % of what
+    // comes in, within 1 % of 1 − |R|² in both systems.
+    for sigma in [1e4, 5.8e7] {
+        for psi in ["90", "0"] {
+            let mut project = project("10", "100", Boundary::Periodic, Boundary::Open);
+            let metal = conductor(
+                &mut project,
+                "metal",
+                MaterialKind::LossyMetal(crate::data::material::lossy_metal::LossyMetal {
+                    sigma: sigma.to_string(),
+                    mu_r: "1".into(),
+                }),
+            );
+            project
+                .create_object(ObjectInput::new(
+                    "plate",
+                    metal,
+                    Shape::rectangle(("0", "50"), ("10", "60")),
+                ))
+                .unwrap();
+            plane_wave(&mut project, "0", psi);
+            energy_balance(&mut project);
+            let results = run(&mut project, "30");
+            let balance = balance_of(&results);
+            let frequencies = real(&balance.frequencies.data);
+            let incident = real(&balance.incident.data);
+            let absorbed = row(&balance.materials, 0);
+            let residual = real(&balance.residual.data);
+            for (k, &frequency) in frequencies.iter().enumerate() {
+                if !(2e9..=9e9).contains(&frequency) {
+                    continue;
+                }
+                let z =
+                    crate::data::material::lossy_metal::surface_impedance(sigma, 1.0, frequency);
+                let r = (z - Complex::new(eta, 0.0)) / (z + Complex::new(eta, 0.0));
+                let expected = 1.0 - r.abs().powi(2);
+                let found = absorbed[k] / incident[k];
+                assert!(
+                    (found / expected - 1.0).abs() < 0.01,
+                    "σ {sigma}, ψ {psi} at {frequency} Hz: absorbs {found}, not {expected}"
+                );
+                assert!(
+                    residual[k].abs() < 1e-3 * incident[k],
+                    "σ {sigma}, ψ {psi} at {frequency} Hz: residual {}",
+                    residual[k] / incident[k]
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn tilted_walls_stay_stable_over_a_long_run() {
+    // A square turned by 17° cuts cells and edges at every share; its
+    // floors keep the uncut time step. Over some 10⁵ steps the field
+    // decays and never grows back.
+    let corners = |center: (f64, f64)| {
+        (0..4)
+            .map(|k| {
+                let angle = 17f64.to_radians() + k as f64 * PI / 2.0;
+                let (x, z) = (center.0 + 9.0 * angle.cos(), center.1 + 9.0 * angle.sin());
+                Point::xz(x.to_string(), z.to_string())
+            })
+            .collect::<Vec<_>>()
+    };
+    for (psi, component) in [("90", Component::Y), ("0", Component::X)] {
+        let mut project = project("30", "100", Boundary::Periodic, Boundary::Open);
+        let pec = conductor(&mut project, "pec", MaterialKind::Pec);
+        let metal = conductor(
+            &mut project,
+            "metal",
+            MaterialKind::LossyMetal(crate::data::material::lossy_metal::LossyMetal {
+                sigma: "1e4".into(),
+                mu_r: "1".into(),
+            }),
+        );
+        for (name, material, center) in [("pec", pec, (15.0, 35.0)), ("metal", metal, (15.0, 65.0))]
+        {
+            project
+                .create_object(ObjectInput::new(
+                    name,
+                    material,
+                    Shape::Polygon {
+                        points: corners(center),
+                    },
+                ))
+                .unwrap();
+        }
+        plane_wave(&mut project, "0", psi);
+        probe(&mut project, ProbeField::E, component, ("15", "50"));
+        let results = run_setup(
+            &mut project,
+            SolverSetup::new("fdtd_2d")
+                .with("cells_per_wavelength", "20")
+                .with("min_cell_size", "0.01")
+                .with_choice("stop", "duration")
+                .with("duration", "300"),
+        )
+        .unwrap();
+        let (_, _, values) = signal(&results, 0);
+        let peak = values.iter().fold(0.0, |m: f64, v| m.max(v.abs()));
+        let tail = values[values.len() * 9 / 10..]
+            .iter()
+            .fold(0.0, |m: f64, v| m.max(v.abs()));
+        assert!(values.len() > 50_000, "only {} steps", values.len());
+        assert!(
+            tail < 1e-6 * peak,
+            "ψ {psi}: the tail holds {} of the peak",
+            tail / peak
+        );
+    }
+}

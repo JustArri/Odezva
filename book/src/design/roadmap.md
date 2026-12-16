@@ -174,9 +174,10 @@ Left from the [conversion results](conversion.md):
   materials averaged over each cell, PEC, all four boundaries, CPML, plane
   waves at any in-plane angle, probes and monitors, and the mesh on the 2D
   canvas ([solver](../solvers/fdtd-2d.md)). Phase 2 is done: materials as
-  1D takes them, lossy metal excepted ([design](fdtd-2d-materials.md)).
-  Phase 4, waveguide ports with a mode solver, is proposed
-  ([design](fdtd-2d-ports.md)).
+  1D takes them ([design](fdtd-2d-materials.md)), with conformal perfect
+  conductors and lossy metal ([design](fdtd-2d-conductors.md)). Phase 4 is
+  done: waveguide ports with a mode solver ([design](fdtd-2d-ports.md)),
+  and the energy balance ([design](fdtd-2d-energy-balance.md)).
 
 ## 7. Later, with 2D and 3D
 

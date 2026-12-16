@@ -14,6 +14,7 @@ use super::{
     port::{MEASURE_CELLS, PortIncident, Ports},
     source::{Box2, Incident, Source, Tap},
     space::{Component, Lattice, Space, position, span},
+    walls::WallState,
 };
 use crate::{
     data::{domain::Face, material::MaterialId},
@@ -65,7 +66,7 @@ pub(super) struct GridMesh<'a> {
     /// Each material's id, by its index.
     ids: Vec<MaterialId>,
     /// The lossy scalars the balance asked for: component and array index.
-    lossy: Vec<(Component, usize)>,
+    lossy: Vec<LossPoint>,
     fluxes: Vec<FluxTerm>,
 }
 
@@ -366,7 +367,7 @@ impl Mesh for GridMesh<'_> {
                 if area == 0.0 {
                     continue;
                 }
-                self.lossy.push((component, site.index));
+                self.lossy.push(LossPoint::Material(component, site.index));
                 lossy.push(Lossy {
                     magnetic: !component.electric(),
                     volume: area,
@@ -381,6 +382,27 @@ impl Mesh for GridMesh<'_> {
                     booked: false,
                 });
             }
+        }
+        // Lossy metals' walls: what E on the wall does against the H
+        // beside it.
+        for (k, wall) in space.walls.surfaces().enumerate() {
+            let surface = wall.surface.as_ref().expect("a surface");
+            let (lx, lz) = wall.component.lattice();
+            let (px, pz) = (wall.index % space.layout.sx, wall.index / space.layout.sx);
+            let area = Space::weights(&space.x, lx)[px] * Space::weights(&space.z, lz)[pz];
+            if area == 0.0 {
+                continue;
+            }
+            self.lossy.push(LossPoint::Wall(k));
+            lossy.push(Lossy {
+                magnetic: true,
+                volume: area,
+                shares: vec![(self.ids[surface.material], 1.0)],
+                conduction: true,
+                dispersive: false,
+                element: None,
+                booked: false,
+            });
         }
         lossy
     }
@@ -427,6 +449,15 @@ pub(super) struct View<'a> {
     /// The port modes being launched.
     pub launched: &'a [PortIncident],
     pub general: &'a General,
+    pub walls: &'a WallState,
+}
+
+/// A point whose loss the balance takes: a lossy material's, or a lossy
+/// metal's wall by its place among the surfaces.
+#[derive(Debug, Clone, Copy)]
+enum LossPoint {
+    Material(Component, usize),
+    Wall(usize),
 }
 
 impl View<'_> {
@@ -519,7 +550,22 @@ impl RecordedFields<f64> for View<'_> {
     }
 
     fn losses(&self, losses: &mut [Loss<f64>]) {
-        for (loss, &(component, index)) in losses.iter_mut().zip(&self.mesh.lossy) {
+        let surfaces: Vec<_> = self.mesh.space.walls.surfaces().collect();
+        for (loss, point) in losses.iter_mut().zip(&self.mesh.lossy) {
+            let (component, index) = match *point {
+                LossPoint::Material(component, index) => (component, index),
+                LossPoint::Wall(k) => {
+                    let wall = surfaces[k];
+                    let density = wall.surface.as_ref().map_or(0.0, |surface| surface.density);
+                    // H at the wall's E's time.
+                    *loss = Loss {
+                        field: self.walls.middle[k],
+                        current: density * self.walls.field[k],
+                        polarization: 0.0,
+                    };
+                    continue;
+                }
+            };
             let values = self.fields.component(component);
             let field = values.get(index).copied().unwrap_or(0.0);
             *loss = match self.general.at(component, index) {

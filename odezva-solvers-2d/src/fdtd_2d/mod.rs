@@ -25,6 +25,7 @@ mod source;
 mod space;
 #[cfg(test)]
 mod tests;
+mod walls;
 
 use crate::{
     data::{
@@ -117,7 +118,7 @@ impl Solver for Fdtd2d {
                 dispersion: true,
                 loss_tangent: true,
                 anisotropic_materials: true,
-                lossy_metal: false,
+                lossy_metal: true,
                 nonlinear_materials: true,
                 dispersion_tables: true,
                 touchstone_blocks: false,
@@ -693,6 +694,7 @@ impl<'a> Problem<'a> {
         let space_settings = SpaceSettings {
             subpixel: settings.integer("subpixel").max(1) as usize,
             threads,
+            max_frequency,
             // The shift spares waves above a tenth of the lowest frequency
             // of interest, and bends evanescent ones away.
             pml_shift_frequency: if start > 0.0 {
@@ -1003,6 +1005,7 @@ impl<'a> Problem<'a> {
             (corrections, medium)
         };
         let mut general = General::new(input, space, &self.materials, &fields).map_err(failed)?;
+        let mut wall_state = space.walls.state();
         if te && tm && general.nonlinear() {
             return Err(failed(
                 "a nonlinear material's |E| would couple E along y with E in the plane, which \
@@ -1192,6 +1195,7 @@ impl<'a> Problem<'a> {
                 incident: &incident,
                 launched: &launched,
                 general: &general,
+                walls: &wall_state,
             },
             Times {
                 e: 0.0,
@@ -1225,7 +1229,9 @@ impl<'a> Problem<'a> {
             general
                 .half_step(space, &self.materials, half)
                 .map_err(failed)?;
-            fields.step_h(space, &mut general).map_err(failed)?;
+            fields
+                .step_h(space, &mut general, &mut wall_state)
+                .map_err(failed)?;
             corrections.apply_h(&mut fields, &incident);
             for (corrections, port) in launches.iter().zip(&launched) {
                 corrections.apply_h(&mut fields, std::slice::from_ref(port));
@@ -1255,6 +1261,7 @@ impl<'a> Problem<'a> {
                     incident: &incident,
                     launched: &launched,
                     general: &general,
+                    walls: &wall_state,
                 },
                 Times { e: time, h: half },
                 reference.value(time).map_err(failed)?,
