@@ -113,7 +113,8 @@
 
     /** Moves a node into `parent` at `index` among the others there; none puts it last. */
     function move(node: Node, parentId: number | null, index: number | null) {
-        const fields = { parent: parentId, ...(index == null ? {} : { index }) };
+        // Always an index: without one the editor moves only a node that changes parent.
+        const fields = { parent: parentId, index: index ?? children(details, parentId).length };
         return attempt(() =>
             node.kind === 'object' ? patch(node.id, fields) : patchGroup(node.id, fields)
         );
