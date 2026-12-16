@@ -59,4 +59,5 @@
 - [Touchstone export](design/touchstone.md)
 - [TDR](design/tdr.md)
 - [Resonances](design/resonances.md)
+- [Extrapolating short runs](design/extrapolation.md)
 - [Roadmap](design/roadmap.md)

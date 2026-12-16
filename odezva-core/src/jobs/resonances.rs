@@ -63,8 +63,95 @@ const OVERSAMPLING: f64 = 8.0;
 /// 100 dB.
 const STAGES: i32 = 6;
 
-const MAX_SAMPLES: usize = 2000;
-const MAX_ORDER: usize = 60;
+/// The most samples a fit takes, at the band's rate.
+pub const MAX_SAMPLES: usize = 2000;
+
+/// The linear prediction's highest order.
+pub const MAX_ORDER: usize = 60;
+
+/// Decaying exponentials fitted to a real signal:
+/// x(t) ≈ 2 Re Σₖ Aₖ e^(σₖ (t − t₀)), each σₖ = −αₖ + j2πfₖ.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Modes {
+    /// t₀, s.
+    reference: f64,
+    /// (σₖ, Aₖ).
+    terms: Vec<(Complex, Complex)>,
+}
+
+impl Modes {
+    /// The fitted signal at `time` (s).
+    pub fn value(&self, time: f64) -> f64 {
+        let tau = time - self.reference;
+        2.0 * self
+            .terms
+            .iter()
+            .map(|&(sigma, a)| (a * (sigma * tau).exp()).re)
+            .sum::<f64>()
+    }
+
+    /// The same modes times `factor`.
+    pub fn scaled(&self, factor: f64) -> Self {
+        Self {
+            reference: self.reference,
+            terms: self
+                .terms
+                .iter()
+                .map(|&(sigma, a)| (sigma, a * factor))
+                .collect(),
+        }
+    }
+
+    /// Each mode with its conjugate: x(t) = Σ cᵢ e^(pᵢ (t − t₀)).
+    fn exponentials(&self) -> impl Iterator<Item = (Complex, Complex)> + '_ {
+        self.terms
+            .iter()
+            .flat_map(|&(sigma, a)| [(sigma, a), (sigma.conj(), a.conj())])
+    }
+
+    /// Σₙ≥₀ x(tₙ) e^(−j2πf tₙ) over tₙ = `next` + n·`step`, in closed form:
+    /// what a running transform still lacks after its last sample.
+    pub fn transform_tail(&self, frequency: f64, next: f64, step: f64) -> Complex {
+        let omega = Complex::new(0.0, -2.0 * PI * frequency);
+        let one = Complex::new(1.0, 0.0);
+        self.exponentials()
+            .map(|(p, c)| {
+                c * (p * (next - self.reference) + omega * next).exp()
+                    / (one - ((p + omega) * step).exp())
+            })
+            .fold(Complex::default(), |sum, term| sum + term)
+    }
+
+    /// Σₙ≥₀ x(tₙ)² over tₙ = `next` + n·`step`, in closed form.
+    pub fn square_tail(&self, next: f64, step: f64) -> f64 {
+        self.product_tail(self, next, next, step)
+    }
+
+    /// Σₙ≥₀ x(tₙ) y(uₙ) with tₙ = `next` + n·`step` and uₙ = `other_next` +
+    /// n·`step`, y being `other`: in closed form.
+    pub fn product_tail(&self, other: &Modes, next: f64, other_next: f64, step: f64) -> f64 {
+        let one = Complex::new(1.0, 0.0);
+        let mut sum = Complex::default();
+        for (p, c) in self.exponentials() {
+            for (q, d) in other.exponentials() {
+                let start = p * (next - self.reference) + q * (other_next - other.reference);
+                sum += c * d * start.exp() / (one - ((p + q) * step).exp());
+            }
+        }
+        sum.re
+    }
+}
+
+/// What a fit found: the modes, the window fitted (s) and the relative
+/// residual within the band.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Fit {
+    pub modes: Modes,
+    pub window: Span,
+    pub residual: f64,
+    /// Whether the band reached DC and was fitted as a real signal.
+    real: bool,
+}
 
 /// Fits decaying sinusoids within `band` (Hz) to `values`, sampled every
 /// `step` from `start` (s), using the samples from `window_start` on.
@@ -75,6 +162,51 @@ pub fn fit_time_signal(
     band: Span,
     window_start: f64,
 ) -> Result<Resonances, String> {
+    let fit = fit_modes(values, start, step, band, window_start, false)?;
+    let t0 = fit.window.start;
+    let mut resonances: Vec<Resonance> = fit
+        .modes
+        .terms
+        .iter()
+        .filter_map(|&(sigma, a)| {
+            let frequency = sigma.im / (2.0 * PI);
+            if frequency <= 0.0 || frequency < band.start || frequency > band.end {
+                return None;
+            }
+            let decay_rate = -sigma.re;
+            // In a real fit each mode's conjugate is a term of its own.
+            let phasor = a * (sigma * (t0 - fit.modes.reference)).exp();
+            let amplitude = if fit.real { 4.0 } else { 2.0 } * phasor.abs();
+            Some(Resonance {
+                frequency,
+                decay_rate,
+                q: PI * frequency / decay_rate,
+                amplitude: Some(amplitude),
+                phase: Some(phasor.arg()),
+            })
+        })
+        .collect();
+    resonances.sort_by(|a, b| a.frequency.total_cmp(&b.frequency));
+    Ok(Resonances {
+        band,
+        window: Some(fit.window),
+        residual: Some(fit.residual),
+        resonances,
+    })
+}
+
+/// Fits modes within `band` (Hz) to the samples of `values` from
+/// `window_start` on, every mode found, in the band or near it. At most
+/// a few thousand samples at the band's rate are used: the first ones, or
+/// with `latest` the last ones.
+pub fn fit_modes(
+    values: &[f64],
+    start: f64,
+    step: f64,
+    band: Span,
+    window_start: f64,
+    latest: bool,
+) -> Result<Fit, String> {
     if !(band.start >= 0.0 && band.end > band.start && band.end.is_finite()) {
         return Err(format!(
             "the band must be positive and increasing, not {} to {} Hz",
@@ -91,63 +223,79 @@ pub fn fit_time_signal(
             "the window starts at {window_start:e} s, after the signal ends"
         ));
     }
-    let samples = &values[first..];
-    let time = |n: usize| start + (first + n) as f64 * step;
 
     // A band reaching near DC is fitted whole, as a real signal: mixing it
     // down would fold its negative frequencies into it.
     let width = band.end - band.start;
-    let (center, half) = if band.start < width / 3.0 {
+    let real = band.start < width / 3.0;
+    let (center, half) = if real {
         (0.0, band.end)
     } else {
         (band.start + width / 2.0, width / 2.0)
     };
     let factor = ((1.0 / (step * OVERSAMPLING * half)).floor() as usize).max(1);
-    let mixed: Vec<Complex> = samples
+    // The latest fit filters only the samples it takes, and those the
+    // filter needs before them.
+    let first = if latest {
+        let needed = (MAX_SAMPLES - 1) * factor + 1 + STAGES as usize * (factor - 1);
+        first.max(values.len().saturating_sub(needed))
+    } else {
+        first
+    };
+    let samples = &values[first..];
+    let time = |n: usize| start + (first + n) as f64 * step;
+    let mut filtered: Vec<Complex> = samples
         .iter()
         .enumerate()
         .map(|(n, &x)| Complex::cis(-2.0 * PI * center * time(n)) * x)
         .collect();
-    let mut filtered = mixed;
     if factor > 1 {
         for _ in 0..STAGES {
             filtered = moving_average(&filtered, factor);
         }
     }
-    // Sample m of the decimated signal is sample `offset + m·factor` of
-    // the window.
+    // Filtered sample j is sample `offset + j` of the window.
     let offset = if factor > 1 {
         STAGES as usize * (factor - 1)
     } else {
         0
     };
-    let data: Vec<Complex> = filtered
-        .iter()
-        .step_by(factor)
-        .take(MAX_SAMPLES)
-        .copied()
-        .collect();
-    let count = data.len();
+    let available = if filtered.is_empty() {
+        0
+    } else {
+        (filtered.len() - 1) / factor + 1
+    };
+    let count = available.min(MAX_SAMPLES);
     if count < 12 {
         return Err(format!(
             "the window holds {count} samples at the band's width, too few to fit"
         ));
     }
+    let skip = if latest {
+        filtered.len() - 1 - (count - 1) * factor
+    } else {
+        0
+    };
+    let data: Vec<Complex> = (0..count).map(|m| filtered[skip + m * factor]).collect();
     let dt = factor as f64 * step;
-    let first_time = time(offset);
-    let last_time = time(offset + (count - 1) * factor);
+    let first_time = time(offset + skip);
+    let last_time = time(offset + skip + (count - 1) * factor);
+    let window = Span {
+        start: if latest { first_time } else { time(0) },
+        end: last_time,
+    };
     let norm = data.iter().map(|x| x.abs().powi(2)).sum::<f64>().sqrt();
-    let mut result = Resonances {
-        band,
-        window: Some(Span {
-            start: time(0),
-            end: last_time,
-        }),
-        residual: Some(0.0),
-        resonances: Vec::new(),
+    let mut fit = Fit {
+        modes: Modes {
+            reference: first_time,
+            terms: Vec::new(),
+        },
+        window,
+        residual: 0.0,
+        real,
     };
     if norm == 0.0 {
-        return Ok(result);
+        return Ok(fit);
     }
 
     // Kumaresan–Tufts: backward linear prediction, solved by truncated SVD.
@@ -169,8 +317,8 @@ pub fn fit_time_signal(
         .filter(|z| z.abs() < 1.0 && z.abs() > 1e-12)
         .collect();
     if poles.is_empty() {
-        result.residual = Some(1.0);
-        return Ok(result);
+        fit.residual = 1.0;
+        return Ok(fit);
     }
 
     // Amplitudes by least squares on the modes found.
@@ -192,39 +340,25 @@ pub fn fit_time_signal(
         })
         .sum::<f64>()
         .sqrt();
-    result.residual = Some(error / norm);
+    fit.residual = error / norm;
 
     for (&z, &c) in poles.iter().zip(&amplitudes) {
-        // z = e^(s Δt) with s = −α + j2πν, ν relative to the center.
+        // z = e^(s Δt), s = −α + j2πν with ν relative to the center. The
+        // decimated sample is H(s) X e^(−j2π f_c τ₀) e^(s (τ − τ₀)) for a
+        // term X e^(σ (t − τ₀)) of the signal, τ₀ the first one's time.
         let s = Complex::new(z.abs().ln(), z.arg()) * (1.0 / dt);
-        let frequency = center + s.im / (2.0 * PI);
-        if frequency <= 0.0 || frequency < band.start || frequency > band.end {
-            continue;
-        }
-        let decay_rate = -s.re;
-        // c = H(s) (A/2) e^(jφ) e^(−j2π f_c t₀) e^(s (τ₀ − t₀)), t₀ the
-        // window's start and τ₀ the first decimated sample's time.
         let response = if factor > 1 {
             average_response(s, step, factor).powi_complex(STAGES)
         } else {
             Complex::new(1.0, 0.0)
         };
-        let phasor = c
-            / (response
-                * Complex::cis(-2.0 * PI * center * time(0))
-                * (s * (first_time - time(0))).exp());
-        result.resonances.push(Resonance {
-            frequency,
-            decay_rate,
-            q: PI * frequency / decay_rate,
-            amplitude: Some(2.0 * phasor.abs()),
-            phase: Some(phasor.arg()),
-        });
+        let x = c / (response * Complex::cis(-2.0 * PI * center * first_time));
+        let sigma = s + Complex::new(0.0, 2.0 * PI * center);
+        // A real fit has each mode's conjugate as a term of its own.
+        let a = if real { x * 0.5 } else { x };
+        fit.modes.terms.push((sigma, a));
     }
-    result
-        .resonances
-        .sort_by(|a, b| a.frequency.total_cmp(&b.frequency));
-    Ok(result)
+    Ok(fit)
 }
 
 /// Means of `length` consecutive values: entry i averages i to i + length − 1.
@@ -272,6 +406,11 @@ impl Power for Complex {
 /// `rows × cols`, with singular values below `tolerance` times the largest
 /// dropped. A one-sided Jacobi SVD: the columns are rotated until they
 /// are orthogonal.
+/// The least-squares solution of `matrix` (row-major) x = `rhs`, by an SVD
+/// that drops singular values below `tolerance` of the largest. A tall
+/// matrix is first reduced to its square triangle R by Householder QR; R
+/// has the same singular values and right vectors, and its system's
+/// right side is Qᴴ `rhs`.
 fn least_squares(
     matrix: &[Complex],
     rows: usize,
@@ -279,9 +418,60 @@ fn least_squares(
     rhs: &[Complex],
     tolerance: f64,
 ) -> Vec<Complex> {
+    let dot = |a: &[Complex], b: &[Complex]| {
+        a.iter()
+            .zip(b)
+            .fold(Complex::default(), |sum, (&x, &y)| sum + x.conj() * y)
+    };
     let mut columns: Vec<Vec<Complex>> = (0..cols)
         .map(|j| (0..rows).map(|i| matrix[i * cols + j]).collect())
         .collect();
+    let mut rhs = rhs.to_vec();
+    let size = rows.min(cols);
+    for k in 0..size {
+        let norm = columns[k][k..]
+            .iter()
+            .map(|x| x.abs().powi(2))
+            .sum::<f64>()
+            .sqrt();
+        if norm == 0.0 {
+            continue;
+        }
+        let head = columns[k][k];
+        let phase = if head.abs() == 0.0 {
+            Complex::new(1.0, 0.0)
+        } else {
+            head * (1.0 / head.abs())
+        };
+        // Reflect x onto −e^{j arg x₀}‖x‖ e₀, with v = x − that.
+        let alpha = phase * -norm;
+        let mut reflector = columns[k][k..].to_vec();
+        reflector[0] = reflector[0] - alpha;
+        let length = reflector.iter().map(|x| x.abs().powi(2)).sum::<f64>();
+        if length == 0.0 {
+            continue;
+        }
+        let reflect = |target: &mut [Complex]| {
+            let weight = dot(&reflector, target) * (2.0 / length);
+            for (x, &v) in target.iter_mut().zip(&reflector) {
+                *x = *x - v * weight;
+            }
+        };
+        for column in columns.iter_mut().skip(k + 1) {
+            reflect(&mut column[k..]);
+        }
+        reflect(&mut rhs[k..]);
+        columns[k][k] = alpha;
+        for x in &mut columns[k][k + 1..] {
+            *x = Complex::default();
+        }
+    }
+    for column in &mut columns {
+        column.truncate(size);
+    }
+    rhs.truncate(size);
+
+    // One-sided Jacobi on R, keeping each column's squared norm.
     let mut v: Vec<Vec<Complex>> = (0..cols)
         .map(|j| {
             let mut column = vec![Complex::default(); cols];
@@ -289,17 +479,12 @@ fn least_squares(
             column
         })
         .collect();
-    let dot = |a: &[Complex], b: &[Complex]| {
-        a.iter()
-            .zip(b)
-            .fold(Complex::default(), |sum, (&x, &y)| sum + x.conj() * y)
-    };
     for _ in 0..60 {
+        let mut norms: Vec<f64> = columns.iter().map(|c| dot(c, c).re).collect();
         let mut rotated = false;
         for p in 0..cols {
             for q in p + 1..cols {
-                let alpha = dot(&columns[p], &columns[p]).re;
-                let beta = dot(&columns[q], &columns[q]).re;
+                let (alpha, beta) = (norms[p], norms[q]);
                 let gamma = dot(&columns[p], &columns[q]);
                 let magnitude = gamma.abs();
                 if magnitude <= 1e-15 * (alpha * beta).sqrt() || magnitude == 0.0 {
@@ -322,6 +507,8 @@ fn least_squares(
                         *y = old_x * s + old_y * c;
                     }
                 }
+                norms[p] = (alpha - t * magnitude).max(0.0);
+                norms[q] = beta + t * magnitude;
             }
         }
         if !rotated {
@@ -339,7 +526,7 @@ fn least_squares(
             continue;
         }
         // uₖ = wₖ/σₖ; x += vₖ (uₖᴴ b)/σₖ.
-        let weight = dot(&columns[k], rhs) * (1.0 / (sigmas[k] * sigmas[k]));
+        let weight = dot(&columns[k], &rhs) * (1.0 / (sigmas[k] * sigmas[k]));
         for (x, &entry) in solution.iter_mut().zip(&v[k]) {
             *x += entry * weight;
         }
@@ -497,6 +684,38 @@ mod tests {
                 "{found:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_tails_are_the_long_sums() {
+        let modes = [(4.2e9, 3e8, 1.0, 0.3), (5.5e9, 8e8, 0.4, -1.1)];
+        let step = 1e-12;
+        let values = ringing(&modes, step, 4000);
+        let fit = fit_modes(&values, 0.0, step, band(0.0, 8e9), 0.0, true).unwrap();
+        // Continue the signal past its end, sample by sample.
+        let next = 4000.0 * step;
+        let (mut sum, mut squares) = (Complex::default(), 0.0);
+        for n in 0..200_000 {
+            let t = next + n as f64 * step;
+            let x: f64 = modes
+                .iter()
+                .map(|&(f, alpha, a, phi)| a * (-alpha * t).exp() * (2.0 * PI * f * t + phi).cos())
+                .sum::<f64>();
+            sum += Complex::cis(-2.0 * PI * 5e9 * t) * x;
+            squares += x * x;
+        }
+        let tail = fit.modes.transform_tail(5e9, next, step);
+        assert!(
+            (tail - sum).abs() < 1e-6 * sum.abs(),
+            "{tail:?} not {sum:?}"
+        );
+        let square = fit.modes.square_tail(next, step);
+        assert!(
+            (square / squares - 1.0).abs() < 1e-6,
+            "{square} not {squares}"
+        );
+        let at = next + 123.0 * step;
+        assert!((fit.modes.value(at) - ringing(&modes, step, 4124)[4123]).abs() < 1e-6);
     }
 
     #[test]

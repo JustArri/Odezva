@@ -177,6 +177,11 @@ pub(super) struct Elements {
 }
 
 impl Elements {
+    /// Whether any value varies in time.
+    pub fn time_varying(&self) -> bool {
+        !self.expressions.is_empty()
+    }
+
     pub fn new(input: &SolverInput, model: &Model) -> Result<Self, String> {
         let units = input.project.units();
         let definitions = input.project.definition().elements();

@@ -6,6 +6,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 ### Added
+ - early stop that extrapolates ringing signals from their fitted modes
  - resonance frequencies and Q factors fitted to stored time signals
  - TDR impedance profiles in port signals of ports driven with DC content
  - Touchstone export of S, Z and Y matrices, version 1 and 2.0

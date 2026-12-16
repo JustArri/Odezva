@@ -4,7 +4,7 @@
 //! same steps: the result is the steady-state response to the signal
 //! replaced by `cos(2πft)`, amplitude kept, as for frequency monitors.
 
-use crate::jobs::results::Complex;
+use crate::jobs::{resonances::Modes, results::Complex};
 use std::f64::consts::PI;
 
 /// Phasors are renormalized to unit length this often, against rounding
@@ -27,6 +27,9 @@ pub fn linspace(start: f64, end: f64, count: usize) -> Vec<f64> {
 /// sample.
 #[derive(Debug, Clone)]
 pub struct Dft {
+    frequencies: Vec<f64>,
+    start: f64,
+    dt: f64,
     sums: Vec<Complex>,
     phases: Vec<Complex>,
     steps: Vec<Complex>,
@@ -37,6 +40,9 @@ impl Dft {
     pub fn new(frequencies: &[f64], start: f64, dt: f64) -> Self {
         let angular = |f: f64| 2.0 * PI * f;
         Self {
+            frequencies: frequencies.to_vec(),
+            start,
+            dt,
             sums: vec![Complex::ZERO; frequencies.len()],
             phases: frequencies
                 .iter()
@@ -61,6 +67,25 @@ impl Dft {
                 *phase = *phase / Complex::new(phase.abs(), 0.0);
             }
         }
+    }
+
+    /// Adds what the signal would still give after its last sample, were
+    /// it `modes` from then on.
+    pub fn add_tail(&mut self, modes: &Modes) {
+        let tail = self.tail(modes);
+        for (sum, tail) in self.sums.iter_mut().zip(tail) {
+            *sum += tail;
+        }
+    }
+
+    /// What the signal would still add after its last sample, were it
+    /// `modes` from then on.
+    pub fn tail(&self, modes: &Modes) -> Vec<Complex> {
+        let next = self.start + self.samples as f64 * self.dt;
+        self.frequencies
+            .iter()
+            .map(|&frequency| modes.transform_tail(frequency, next, self.dt))
+            .collect()
     }
 
     /// The sums so far, unscaled by the time step.

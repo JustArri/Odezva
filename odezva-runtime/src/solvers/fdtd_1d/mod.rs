@@ -67,6 +67,23 @@ const MAX_STEPS: usize = 20_000_000;
 /// transit of the domain take, decayed or not.
 const MAX_TIME_FACTOR: f64 = 100.0;
 
+/// The share of a run's arithmetic its extrapolation checks may take.
+#[cfg(not(test))]
+fn check_share() -> f64 {
+    0.1
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests lift the limit to check small runs.
+    pub(crate) static CHECK_SHARE: std::cell::Cell<f64> = const { std::cell::Cell::new(0.1) };
+}
+
+#[cfg(test)]
+fn check_share() -> f64 {
+    CHECK_SHARE.with(|share| share.get())
+}
+
 pub struct Fdtd1d;
 
 impl Solver for Fdtd1d {
@@ -162,6 +179,7 @@ impl Solver for Fdtd1d {
             results.outputs.extend(run.outputs);
             results.diagnostics.extend(diagnostics);
             results.diagnostics.extend(run.diagnostics);
+            results.warnings.extend(run.warnings);
             return Ok(results);
         }
         let mut columns = HashMap::new();
@@ -173,6 +191,7 @@ impl Solver for Fdtd1d {
             results.outputs.extend(run.outputs);
             results.diagnostics.extend(diagnostics);
             results.diagnostics.extend(run.diagnostics);
+            results.warnings.extend(run.warnings);
             if let Some((terminal, column)) = run.column {
                 columns.insert(terminal, column);
             }
@@ -230,8 +249,12 @@ struct Port {
 #[derive(Debug, Clone, Copy)]
 enum StopCriterion {
     /// When the energy in the domain has decayed by `level_db` (negative)
-    /// from its peak.
-    EnergyDecay { level_db: f64 },
+    /// from its peak, or earlier once the extrapolated spectra move less
+    /// than `extrapolate` (an amplitude ratio) between checks.
+    EnergyDecay {
+        level_db: f64,
+        extrapolate: Option<f64>,
+    },
     /// After a fixed simulated time.
     Duration { time: f64 },
 }
@@ -244,6 +267,8 @@ impl StopCriterion {
             },
             _ => StopCriterion::EnergyDecay {
                 level_db: settings.number("level_db"),
+                extrapolate: (settings.choice("extrapolate") == "on")
+                    .then(|| settings.number("extrapolation_db")),
             },
         }
     }
@@ -283,6 +308,32 @@ fn settings() -> Vec<SettingSpec> {
             .when("stop", &["energy_decay"])
             .grouped("Stop")
             .described("Stops once the energy in the domain is this far below its peak."),
+        SettingSpec::choice(
+            "extrapolate",
+            "Extrapolate",
+            &[("off", "Off"), ("on", "When the spectra settle")],
+        )
+        .when("stop", &["energy_decay"])
+        .grouped("Stop")
+        .described(
+            "Stops earlier once the S-parameters, probe and source spectra, completed from the \
+             modes their signals ring with, settle between two checks. Needs a linear, \
+             time-invariant structure.",
+        ),
+        SettingSpec::number(
+            "extrapolation_db",
+            "Spectrum change",
+            Quantity::Dimensionless,
+            -40.0,
+        )
+        .unit("dB")
+        .max(0.0, false)
+        .when("extrapolate", &["on"])
+        .grouped("Stop")
+        .described(
+            "How little the completed spectra may still change between two checks, against \
+             their largest value: −40 dB is 1 %.",
+        ),
         SettingSpec::number("duration", "Duration", Quantity::Time, 10e-9)
             .min(0.0, false)
             .when("stop", &["duration"])
@@ -645,6 +696,40 @@ impl<'a> Problem<'a> {
             .collect();
         let terminal = run_plan.terminal;
         let mut run = plan.time_run(terminal, &drives, grid.dt);
+        let run_name = match terminal {
+            Some(terminal) => format!(
+                "excitation '{}' mode {}",
+                drivers[0].name,
+                terminal.mode + 1
+            ),
+            None => "the simultaneous run".to_owned(),
+        };
+        let mut warnings = Vec::new();
+        let extrapolation = match self.stop {
+            StopCriterion::EnergyDecay {
+                extrapolate: Some(db),
+                ..
+            } => {
+                let reason = if !self.model.nonlinear().is_empty() {
+                    Some("it has diodes or materials that vary in time")
+                } else if self.elements.time_varying() {
+                    Some("an element's value varies in time")
+                } else {
+                    None
+                };
+                match reason {
+                    Some(reason) => {
+                        warnings.push(format!("{run_name}: not extrapolated, since {reason}"));
+                        None
+                    }
+                    None => Some(10f64.powf(db / 20.0)),
+                }
+            }
+            _ => None,
+        };
+        if extrapolation.is_some() {
+            run = run.extrapolating();
+        }
 
         let materials = &self.materials;
         let mut general = General::new(input, grid, materials).map_err(failed)?;
@@ -718,7 +803,7 @@ impl<'a> Problem<'a> {
         let transit = (grid.x[grid.last] - grid.x[grid.first]) / slowest;
         let (end_time, decay) = match self.stop {
             StopCriterion::Duration { time } => (time, None),
-            StopCriterion::EnergyDecay { level_db } => (
+            StopCriterion::EnergyDecay { level_db, .. } => (
                 MAX_TIME_FACTOR * (signal_end + transit),
                 Some(10f64.powf(level_db / 10.0)),
             ),
@@ -726,6 +811,18 @@ impl<'a> Problem<'a> {
         let steps = ((end_time / dt).ceil() as usize).min(MAX_STEPS);
         let mut peak_energy: f64 = 0.0;
         let mut energy_db = f64::NEG_INFINITY;
+        // The spectra are first checked 25 periods of the highest
+        // frequency after the drives end, about 200 samples at the fit's
+        // rate; then after a quarter of the time since they ended, so a
+        // long run checks only a few dozen times. Checks are kept to
+        // `check_share` of the run's arithmetic, at some 30 operations per
+        // cell and step: in 1D, whose steps are cheap, only long runs on
+        // fine meshes check at all.
+        let check_every = ((25.0 / self.max_frequency) / dt).ceil().max(1.0) as usize;
+        let step_work = 30.0 * (nodes + cells) as f64;
+        let drives_end = (signal_end / dt).ceil() as usize;
+        let mut next_check = drives_end + check_every;
+        let mut extrapolated = false;
 
         let values = |drivers: &mut [Driver], time: f64| {
             drivers
@@ -873,11 +970,26 @@ impl<'a> Problem<'a> {
                     break;
                 }
             }
+            if let Some(level) = extrapolation
+                && n + 1 >= next_check
+            {
+                let affordable = (run.check_work() / check_share() / step_work).ceil() as usize;
+                let since = n + 1 - drives_end;
+                if since < affordable {
+                    next_check = drives_end + affordable;
+                } else if run.settled(signal_end, level) {
+                    extrapolated = true;
+                    taken = n + 1;
+                    break;
+                } else {
+                    next_check = n + 1 + check_every.max(since / 4).max(affordable);
+                }
+            }
             if n % PROGRESS_INTERVAL == 0 {
                 // Unknown while the signal still feeds energy in.
                 let fraction = match self.stop {
                     StopCriterion::Duration { .. } => Some(time / end_time),
-                    StopCriterion::EnergyDecay { level_db } if time > signal_end => {
+                    StopCriterion::EnergyDecay { level_db, .. } if time > signal_end => {
                         Some((energy_db / level_db).clamp(0.0, 1.0))
                     }
                     StopCriterion::EnergyDecay { .. } => None,
@@ -896,18 +1008,18 @@ impl<'a> Problem<'a> {
                 });
             }
         }
-        if decay.is_some() && !decayed {
-            let run = match terminal {
-                Some(terminal) => format!(
-                    "excitation '{}' mode {}",
-                    drivers[0].name,
-                    terminal.mode + 1
-                ),
-                None => "the simultaneous run".to_owned(),
-            };
-            tracing::warn!(
-                "{run}: the energy reached only {energy_db:.1} dB before the time limit"
-            );
+        if decay.is_some() && !decayed && !extrapolated {
+            warnings.push(format!(
+                "{run_name}: the energy reached only {energy_db:.1} dB before the time limit"
+            ));
+        }
+        if extrapolated {
+            for warning in run.extrapolate(signal_end) {
+                warnings.push(format!("{run_name}: {warning}"));
+            }
+        }
+        for warning in &warnings {
+            tracing::warn!("{warning}");
         }
 
         context.report(Progress {
@@ -915,7 +1027,7 @@ impl<'a> Problem<'a> {
             ..Progress::new(Phase::PostProcessing)
         });
         let books = lumped.totals(&e);
-        let recorded = run.finish(
+        let mut recorded = run.finish(
             energy(grid, &general, &e, &h) + books.stored,
             modulation + books.modulation,
             books.dissipated,
@@ -927,12 +1039,14 @@ impl<'a> Problem<'a> {
         }
         if let Some(series) = energy_series {
             let stop = match (decay, decayed) {
+                _ if extrapolated => "the extrapolated spectra settled",
                 (Some(_), true) => "the energy decayed",
                 (Some(_), false) => "the time limit, before the energy decayed",
                 (None, _) => "the duration",
             };
             diagnostics.push(series.finish(terminal, stop, taken));
         }
+        recorded.warnings = warnings;
         Ok((recorded, diagnostics))
     }
 }
