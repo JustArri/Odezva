@@ -7,24 +7,53 @@ export type MapComponent = 'x' | 'y' | 'z' | 'magnitude';
 export type MapPart = 're' | 'im' | 'abs';
 
 /**
- * Whether a field result is a 2D map: x–z grid arrays, at least two points
- * along each, and `[nx, nz]` components. A single line of points is plotted
- * as a line instead.
+ * Whether a result is a 2D map: x–z grid arrays, at least two points along
+ * each, and values shaped `[nx, nz]`, or `[times, nx, nz]` for a series
+ * (`frames`). A single line of points is plotted as a line instead.
  */
-export function isMap2d(arrays: Record<string, NpyArray>): boolean {
+export function isMap2d(arrays: Record<string, NpyArray>, frames = false): boolean {
     const x = arrays['grid.x'];
     const z = arrays['grid.z'];
-    const field = arrays.x ?? arrays.y ?? arrays.z;
+    const field = arrays.x ?? arrays.y ?? arrays.z ?? arrays.values;
+    if (!x || !z || !field) return false;
+    const shape = frames ? field.shape.slice(1) : field.shape;
     return (
-        !!x &&
-        !!z &&
-        !!field &&
-        field.shape.length === 2 &&
-        field.shape[0] >= 2 &&
-        field.shape[1] >= 2 &&
-        field.shape[0] === x.data.length &&
-        field.shape[1] === z.data.length
+        field.shape.length === (frames ? 3 : 2) &&
+        shape[0] >= 2 &&
+        shape[1] >= 2 &&
+        shape[0] === x.data.length &&
+        shape[1] === z.data.length
     );
+}
+
+/** Frame `index` of a `[times, ...]` series, shaped as one snapshot. */
+export function frameOf(array: NpyArray, index: number): NpyArray {
+    const size = array.shape.slice(1).reduce((product, n) => product * n, 1);
+    const width = size * (array.complex ? 2 : 1);
+    return {
+        shape: array.shape.slice(1),
+        complex: array.complex,
+        data: array.data.subarray(index * width, (index + 1) * width)
+    };
+}
+
+/** Frame `index` of each field component a series has. */
+export function framesAt(
+    fields: Partial<Record<'x' | 'y' | 'z', NpyArray>>,
+    index: number
+): Partial<Record<'x' | 'y' | 'z', NpyArray>> {
+    const out: Partial<Record<'x' | 'y' | 'z', NpyArray>> = {};
+    for (const c of ['x', 'y', 'z'] as const) {
+        const field = fields[c];
+        if (field) out[c] = frameOf(field, index);
+    }
+    return out;
+}
+
+/** Whether any value is negative, so a map colors it about zero. */
+export function signed(values: ArrayLike<number>): boolean {
+    for (let i = 0; i < values.length; i++) if (values[i] < 0) return true;
+    return false;
 }
 
 /** The letter of a field by its unit when nothing else names it: E for V/m, H for A/m. */

@@ -12,6 +12,7 @@
         valueUnit,
         structure = [],
         structureOpacity = 0.25,
+        range: fixed = null,
         maxHeight = 480
     }: {
         /** Ascending node coordinates, in display units. */
@@ -29,6 +30,8 @@
         structure?: { name: string; path: string; matrix: string; fill: string }[];
         /** How opaque the objects' fill is, 0–1; their outlines always show. */
         structureOpacity?: number;
+        /** The color scale's range; from the values when absent, so frames of a series can share one. */
+        range?: [number, number] | null;
         maxHeight?: number;
     } = $props();
 
@@ -61,7 +64,7 @@
             maxHeight
         )
     );
-    const range = $derived(mapRange(values, diverging));
+    const range = $derived(fixed ?? mapRange(values, diverging));
 
     $effect(() => {
         if (!canvas) return;

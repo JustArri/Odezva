@@ -3,12 +3,14 @@ import type { NpyArray } from '$lib/api/npy';
 import {
     fieldSymbol,
     fitAspect,
+    frameOf,
     isMap2d,
     mapRange,
     mapValues,
     nearest,
     rampColor,
     rasterize,
+    signed,
     ticks
 } from './fieldMap';
 
@@ -134,4 +136,24 @@ test('fields are named by their unit', () => {
     expect(fieldSymbol('V/m')).toBe('E');
     expect(fieldSymbol('A/m')).toBe('H');
     expect(fieldSymbol('W/m²')).toBe('');
+});
+
+test('a series on an x–z grid is a map of frames', () => {
+    const series: NpyArray = {
+        shape: [3, 2, 2],
+        complex: false,
+        data: Float64Array.from([0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8])
+    };
+    const grid = { 'grid.x': real([0, 1]), 'grid.z': real([0, 1]) };
+    expect(isMap2d({ ...grid, y: series }, true)).toBe(true);
+    expect(isMap2d({ ...grid, y: series })).toBe(false);
+    const frame = frameOf(series, 1);
+    expect(frame.shape.join()).toBe('2,2');
+    expect(Array.from(frame.data).join()).toBe('1,2,3,4');
+    expect(isMap2d({ ...grid, values: frame })).toBe(true);
+});
+
+test('signed values are found', () => {
+    expect(signed([0, 1, 2])).toBe(false);
+    expect(signed([0, -1e-9])).toBe(true);
 });

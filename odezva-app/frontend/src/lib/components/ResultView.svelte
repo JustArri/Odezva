@@ -46,7 +46,11 @@
     import FieldMap from './FieldMap.svelte';
     import {
         fieldSymbol,
+        frameOf,
+        framesAt,
         isMap2d,
+        mapRange,
+        signed,
         mapValues,
         type MapComponent,
         type MapPart
@@ -351,6 +355,18 @@
     const mapPartShown = $derived<MapPart>(mapShown === 'magnitude' ? 'abs' : mapPart);
     const partNames = { re: 'Re', im: 'Im', abs: '|·|' } as const;
 
+    // A 2D series' colors span all its frames, so they hold still as it plays.
+    const seriesRange = $derived.by<[number, number] | null>(() => {
+        const type = result.data.type;
+        if (!arrays || (type !== 'field_series' && type !== 'scalar_series')) return null;
+        if (!isMap2d(arrays, true)) return null;
+        const all =
+            type === 'scalar_series'
+                ? arrays.values.data
+                : mapValues(arrays, mapShown, mapShown === 'magnitude' ? 'abs' : 're');
+        return mapRange(all, signed(all));
+    });
+
     // S-matrix entries shown, as [row, column], by default port 1 excited;
     // active S-parameters shown, as their port.
     let entries = $state<string[] | null>(null);
@@ -566,21 +582,16 @@
                     Field at {formatNumber(data.frequency / units.frequency.scale)}
                     {units.frequency.name}
                 </h4>
-                {@render mapPicker()}
+                {@render mapPicker(true)}
             </div>
-            {#if structure.length}
-                {@render structureControls()}
-            {/if}
-            <FieldMap
-                x={scaled(arrays['grid.x'], units.length.scale)}
-                z={scaled(arrays['grid.z'], units.length.scale)}
-                values={mapValues(arrays, mapShown, mapPartShown)}
-                diverging={mapPartShown !== 'abs'}
-                lengthUnit={units.length.name}
-                valueName={name}
-                valueUnit={fieldLabel || '1'}
-                structure={ui.structure.show ? structure : []}
-                structureOpacity={ui.structure.opacity} />
+            {@render map2d(
+                arrays,
+                mapValues(arrays, mapShown, mapPartShown),
+                mapPartShown !== 'abs',
+                name,
+                fieldLabel || '1',
+                null
+            )}
         </div>
     {:else if result.data.type === 'field_snapshot'}
         {@const data = result.data}
@@ -613,6 +624,32 @@
                 bands={map ? [] : geometry}
                 backdrop={backdrop()} />
         </div>
+    {:else if result.data.type === 'field_series' && isMap2d(arrays, true)}
+        {@const times = arrays.times}
+        {@const index = Math.min(frame, times.data.length - 1)}
+        {@const values = mapValues(
+            framesAt(arrays, index),
+            mapShown,
+            mapShown === 'magnitude' ? 'abs' : 're'
+        )}
+        <div class="grid gap-1">
+            <div class="flex flex-wrap items-center gap-3">
+                <h4 class="eyebrow">Field over time</h4>
+                {@render mapPicker(false)}
+            </div>
+            {@render map2d(
+                arrays,
+                values,
+                mapShown !== 'magnitude',
+                mapShown === 'magnitude' ? magnitudeName : componentName(mapShown),
+                fieldLabel || '1',
+                seriesRange
+            )}
+            <Playback
+                times={scaled(times, units.time.scale)}
+                unit={units.time.name}
+                bind:index={frame} />
+        </div>
     {:else if result.data.type === 'field_series'}
         {@const times = arrays.times}
         {@const field = arrays[shown]}
@@ -642,6 +679,16 @@
                 unit={units.time.name}
                 bind:index={frame} />
         </div>
+    {:else if result.data.type === 'scalar_snapshot' && isMap2d(arrays)}
+        {@const data = result.data}
+        {@const values = arrays.values.data}
+        <div class="grid gap-1">
+            <h4 class="eyebrow">
+                Averaged at {formatNumber(data.frequency / units.frequency.scale)}
+                {units.frequency.name}
+            </h4>
+            {@render map2d(arrays, values, signed(values), result.name, data.values.unit, null)}
+        </div>
     {:else if result.data.type === 'scalar_snapshot'}
         {@const data = result.data}
         <div class="grid gap-1">
@@ -656,6 +703,25 @@
                 yLabel={data.values.unit}
                 bands={map ? [] : geometry}
                 backdrop={backdrop()} />
+        </div>
+    {:else if result.data.type === 'scalar_series' && isMap2d(arrays, true)}
+        {@const data = result.data}
+        {@const times = arrays.times}
+        {@const index = Math.min(frame, times.data.length - 1)}
+        <div class="grid gap-1">
+            <h4 class="eyebrow">Over time</h4>
+            {@render map2d(
+                arrays,
+                frameOf(arrays.values, index).data,
+                (seriesRange?.[0] ?? 0) < 0,
+                result.name,
+                data.values.unit,
+                seriesRange
+            )}
+            <Playback
+                times={scaled(times, units.time.scale)}
+                unit={units.time.name}
+                bind:index={frame} />
         </div>
     {:else if result.data.type === 'scalar_series'}
         {@const data = result.data}
@@ -1364,7 +1430,7 @@
     </div>
 {/snippet}
 
-{#snippet mapPicker()}
+{#snippet mapPicker(parts: boolean)}
     <div class="ml-auto flex gap-1 text-xs" role="group" aria-label="Field component">
         {#each mapChoices as c (c)}
             <button
@@ -1379,21 +1445,49 @@
             </button>
         {/each}
     </div>
-    <div class="flex gap-1 text-xs" role="group" aria-label="Part of the complex value">
-        {#each ['re', 'im', 'abs'] as const as p (p)}
-            <button
-                type="button"
-                class={[
-                    'rounded-md px-2 py-0.5 disabled:opacity-40',
-                    mapPartShown === p ? 'bg-accent-soft text-accent' : 'text-muted hover:bg-hover'
-                ]}
-                aria-pressed={mapPartShown === p}
-                disabled={mapShown === 'magnitude' && p !== 'abs'}
-                onclick={() => (mapPart = p)}>
-                {partNames[p]}
-            </button>
-        {/each}
-    </div>
+    {#if parts}
+        <div class="flex gap-1 text-xs" role="group" aria-label="Part of the complex value">
+            {#each ['re', 'im', 'abs'] as const as p (p)}
+                <button
+                    type="button"
+                    class={[
+                        'rounded-md px-2 py-0.5 disabled:opacity-40',
+                        mapPartShown === p
+                            ? 'bg-accent-soft text-accent'
+                            : 'text-muted hover:bg-hover'
+                    ]}
+                    aria-pressed={mapPartShown === p}
+                    disabled={mapShown === 'magnitude' && p !== 'abs'}
+                    onclick={() => (mapPart = p)}>
+                    {partNames[p]}
+                </button>
+            {/each}
+        </div>
+    {/if}
+{/snippet}
+
+{#snippet map2d(
+    grid: Record<string, NpyArray>,
+    values: ArrayLike<number>,
+    diverging: boolean,
+    name: string,
+    unit: string,
+    range: [number, number] | null
+)}
+    {#if structure.length}
+        {@render structureControls()}
+    {/if}
+    <FieldMap
+        x={scaled(grid['grid.x'], units.length.scale)}
+        z={scaled(grid['grid.z'], units.length.scale)}
+        {values}
+        {diverging}
+        lengthUnit={units.length.name}
+        valueName={name}
+        valueUnit={unit}
+        {range}
+        structure={ui.structure.show ? structure : []}
+        structureOpacity={ui.structure.opacity} />
 {/snippet}
 
 {#snippet componentLabel(c: string)}
