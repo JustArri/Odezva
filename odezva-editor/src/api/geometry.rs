@@ -8,6 +8,7 @@ use axum::{
 use odezva_core::{
     api_error::ErrorBody,
     data::{
+        group::GroupId,
         object::{ObjectId, ObjectInfo, ObjectInput, ObjectPatch},
         project::{Project, ProjectId},
     },
@@ -28,17 +29,30 @@ struct ObjectPath {
     object_id: ObjectId,
 }
 
-fn publish(
+/// Publishes the whole tree: any edit can move its siblings' indexes, and
+/// siblings are objects and groups alike.
+pub(super) fn publish_tree(
     state: &AppState,
     project_id: ProjectId,
     project: &Project,
-    updated: Vec<ObjectInfo>,
-    deleted: Vec<ObjectId>,
+    deleted_objects: Vec<ObjectId>,
+    deleted_groups: Vec<GroupId>,
 ) {
     state.publish(
         project_id,
         project,
-        ProjectChangeKind::Geometry { updated, deleted },
+        ProjectChangeKind::Geometry {
+            updated: project.geometry(),
+            deleted: deleted_objects,
+        },
+    );
+    state.publish(
+        project_id,
+        project,
+        ProjectChangeKind::Groups {
+            updated: project.groups(),
+            deleted: deleted_groups,
+        },
     );
 }
 
@@ -84,7 +98,7 @@ async fn create_object(
     let mut project = project.write().await;
     let id = project.create_object(input).map_err(project_error)?;
     let info = project.object(id).expect("created object exists");
-    publish(&state, project_id, &project, vec![info.clone()], Vec::new());
+    publish_tree(&state, project_id, &project, Vec::new(), Vec::new());
     Ok((StatusCode::CREATED, Json(info)))
 }
 
@@ -117,7 +131,7 @@ async fn replace_geometry(
         .into_iter()
         .filter(|id| objects.iter().all(|object| object.id != *id))
         .collect();
-    publish(&state, project_id, &project, objects.clone(), deleted);
+    publish_tree(&state, project_id, &project, deleted, Vec::new());
     Ok(Json(objects))
 }
 
@@ -173,7 +187,7 @@ async fn update_object(
         .update_object(object_id, patch)
         .map_err(project_error)?;
     let info = project.object(object_id).expect("updated object exists");
-    publish(&state, project_id, &project, vec![info.clone()], Vec::new());
+    publish_tree(&state, project_id, &project, Vec::new(), Vec::new());
     Ok(Json(info))
 }
 
@@ -198,6 +212,6 @@ async fn delete_object(
     let project = get_project(&state, project_id).await?;
     let mut project = project.write().await;
     project.delete_object(object_id).map_err(project_error)?;
-    publish(&state, project_id, &project, Vec::new(), vec![object_id]);
+    publish_tree(&state, project_id, &project, vec![object_id], Vec::new());
     Ok(StatusCode::NO_CONTENT)
 }

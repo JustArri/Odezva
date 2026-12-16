@@ -841,7 +841,7 @@
                             }
                         }}>
                         <title>
-                            {`${object.name} · ${object.fill?.name ?? '?'}${object.priority ? ` · priority ${object.priority}` : ''}`}
+                            {`${object.name} · ${object.fill?.name ?? '?'}`}
                         </title>
                     </path>
                 {/if}

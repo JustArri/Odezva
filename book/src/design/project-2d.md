@@ -73,26 +73,34 @@ moved into the general transform, with groups, the same day.
 
 ## Overlapping objects
 
-Each object gets a `priority`, an integer, 0 by default. Where objects
-overlap, the higher priority wins; among equal priorities, the object
-created later (the higher id) wins. The rule is the same in every
-dimension: 1D overlaps are no longer an issue.
+The geometry tree's order decides: where objects overlap, the one later in
+the list wins, as in graphics editors, where the last entry is in front.
+The rule is the same in every dimension: 1D overlaps are no longer an
+issue.
 
-- A hole is an object of the background material with a higher priority
-  than what it cuts.
-- Layers stack by priority without moving objects in the list, which keeps
-  ids and scripts stable.
-- The model lists objects from the lowest priority to the highest, so
-  every consumer resolves a point by the **last** object that contains it.
+- A hole is an object of the background material placed after what it
+  cuts.
+- The list's order is also the drawing order, so what the canvas shows in
+  front is what the solver sees.
+- Each object and group has an `index` among its siblings; moving one
+  keeps every id, so scripts stay stable.
+- The tree is read depth first: a group's contents stay together.
+- The model lists objects in this order, so every consumer resolves a
+  point by the **last** object that contains it.
 
 **CST** reports each overlap and asks for a boolean, except that metal
 wins over other materials by itself. **Meep** lets the later object win;
 **Lumerical** and **openEMS** give each object a priority (Lumerical's mesh
-order, lowest winning). We take the priority, highest winning as in
-openEMS, since a list order alone would need an API to move objects, and
-asking for a boolean per overlap does not suit scripts. Metal winning by
-itself, as in CST, is not built in: a metal object gets its priority like
-any other, so nothing happens that the project does not say.
+order, lowest winning). We take the list order, as Meep and graphics
+editors do, with an `index` to move objects: one order to look at in the
+list and on the canvas, rather than a number per object to keep in mind.
+Asking for a boolean per overlap does not suit scripts. Metal winning by
+itself, as in CST, is not built in: a metal object takes its place in the
+list like any other, so nothing happens that the project does not say.
+
+*Revised on 2026-12-16:* overlaps first resolved by an integer `priority`
+per object, the later object winning among equals; the tree's order
+replaced it the same day.
 
 ## Domain
 
@@ -135,12 +143,13 @@ Agreed on 2026-12-16:
 
 - 2D is worth having for photonics and modulated structures, and as a
   rehearsal for 3D.
-- Overlaps resolve by an integer `priority`, the later object winning
-  among equals, in every dimension.
+- Overlaps resolve by the geometry tree's order, the last entry in front,
+  in every dimension (first by an integer `priority`, replaced the same
+  day).
 - 2D shapes: box, polygon, circle, ellipse and ring (with sectors).
 - Objects and groups carry a transform: translate, rotate and scale about
   a pivot, in every dimension (1D without rotation). Groups are stored
-  flat with parent ids; priorities stay per object.
+  flat with parent ids; the order among siblings is kept apart.
 - 2D and later 3D projects edit on a canvas between each section's list
   and form, with gizmos to move, rotate and scale.
 - Elements and discrete ports wait for the 2D solver.

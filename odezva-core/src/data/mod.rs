@@ -15,6 +15,7 @@ pub mod material_response;
 pub mod model;
 pub mod netlist;
 pub mod object;
+pub mod order;
 pub mod output;
 pub mod project;
 pub mod rescale;

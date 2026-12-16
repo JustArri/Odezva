@@ -1,5 +1,5 @@
-use super::{ApiError, ApiResult, ProjectPath, get_project, project_error};
-use crate::{app_state::AppState, events::ProjectChangeKind};
+use super::{ApiError, ApiResult, ProjectPath, geometry::publish_tree, get_project, project_error};
+use crate::app_state::AppState;
 use axum::{
     Json,
     extract::{Path, State},
@@ -9,7 +9,7 @@ use odezva_core::{
     api_error::ErrorBody,
     data::{
         group::{GroupId, GroupInfo, GroupInput, GroupPatch},
-        project::{Project, ProjectId},
+        project::ProjectId,
     },
 };
 use serde::Deserialize;
@@ -26,20 +26,6 @@ pub fn router() -> OpenApiRouter<AppState> {
 struct GroupPath {
     project_id: ProjectId,
     group_id: GroupId,
-}
-
-fn publish(
-    state: &AppState,
-    project_id: ProjectId,
-    project: &Project,
-    updated: Vec<GroupInfo>,
-    deleted: Vec<GroupId>,
-) {
-    state.publish(
-        project_id,
-        project,
-        ProjectChangeKind::Groups { updated, deleted },
-    );
 }
 
 //--------------------------------------------------------------------------------------------------
@@ -84,7 +70,7 @@ async fn create_group(
     let mut project = project.write().await;
     let id = project.create_group(input).map_err(project_error)?;
     let info = project.group(id).expect("created group exists");
-    publish(&state, project_id, &project, vec![info.clone()], Vec::new());
+    publish_tree(&state, project_id, &project, Vec::new(), Vec::new());
     Ok((StatusCode::CREATED, Json(info)))
 }
 
@@ -139,8 +125,8 @@ async fn update_group(
     project
         .update_group(group_id, patch)
         .map_err(project_error)?;
-    let info = project.group(group_id).expect("updated object exists");
-    publish(&state, project_id, &project, vec![info.clone()], Vec::new());
+    let info = project.group(group_id).expect("updated group exists");
+    publish_tree(&state, project_id, &project, Vec::new(), Vec::new());
     Ok(Json(info))
 }
 
@@ -166,6 +152,6 @@ async fn delete_group(
     let project = get_project(&state, project_id).await?;
     let mut project = project.write().await;
     project.delete_group(group_id).map_err(project_error)?;
-    publish(&state, project_id, &project, Vec::new(), vec![group_id]);
+    publish_tree(&state, project_id, &project, Vec::new(), vec![group_id]);
     Ok(StatusCode::NO_CONTENT)
 }

@@ -27,27 +27,54 @@ export function descendants(details: ProjectDetails, group: number) {
     };
 }
 
-/** The tree as rows: each group then what is in it, groups first; collapsed groups hide theirs. */
+export type Child = { kind: 'group'; item: GroupInfo } | { kind: 'object'; item: ObjectInfo };
+
+/** What is directly in `parent` (null: the top), in the list's order: the last in front. */
+export function children(details: ProjectDetails, parent: number | null): Child[] {
+    const inside = (entry: { parent?: number | null }) => (entry.parent ?? null) === parent;
+    return [
+        ...groupsOf(details)
+            .filter(inside)
+            .map((item): Child => ({ kind: 'group', item })),
+        ...details.geometry.filter(inside).map((item): Child => ({ kind: 'object', item }))
+    ].sort((a, b) => a.item.index - b.item.index);
+}
+
+/** The tree as rows, in the list's order; collapsed groups hide theirs. */
 export function treeRows(details: ProjectDetails, collapsed: Set<number>): Row[] {
     const rows: Row[] = [];
     const visit = (parent: number | null, depth: number) => {
-        for (const group of groupsOf(details).filter(
-            (entry) => (entry.parent ?? null) === parent
-        )) {
-            const inside = descendants(details, group.id);
+        for (const child of children(details, parent)) {
+            if (child.kind === 'object') {
+                rows.push({ kind: 'object', item: child.item, depth });
+                continue;
+            }
+            const inside = descendants(details, child.item.id);
             rows.push({
                 kind: 'group',
-                item: group,
+                item: child.item,
                 depth,
                 size: inside.objects.length + inside.groups.length
             });
-            if (!collapsed.has(group.id)) visit(group.id, depth + 1);
+            if (!collapsed.has(child.item.id)) visit(child.item.id, depth + 1);
         }
-        for (const object of details.geometry.filter((entry) => (entry.parent ?? null) === parent))
-            rows.push({ kind: 'object', item: object, depth });
     };
     visit(null, 0);
     return rows;
+}
+
+/** Every object in the tree's order, depth first: the last in front, as the model has it. */
+export function treeOrder(details: ProjectDetails): ObjectInfo[] {
+    const result: ObjectInfo[] = [];
+    const visit = (parent: number | null, depth: number) => {
+        if (depth > groupsOf(details).length) return;
+        for (const child of children(details, parent)) {
+            if (child.kind === 'object') result.push(child.item);
+            else visit(child.item.id, depth + 1);
+        }
+    };
+    visit(null, 0);
+    return result;
 }
 
 function union(boxes: Bounds[]): Bounds | null {

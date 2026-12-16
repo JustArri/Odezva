@@ -429,19 +429,15 @@ fn slabs_reflect_and_transmit_as_the_analytic_solution_says() {
             })
             .unwrap();
         // The slab wins over the vacuum objects around it, the later one
-        // included, by its priority.
+        // included, which goes behind it in the list.
         project
-            .create_object(ObjectInput {
-                priority: 1,
-                ..ObjectInput::new("slab", slab, Shape::interval("40", "50"))
-            })
+            .create_object(ObjectInput::new("slab", slab, Shape::interval("40", "50")))
             .unwrap();
         project
-            .create_object(ObjectInput::new(
-                "over",
-                VACUUM,
-                Shape::interval("30", "60"),
-            ))
+            .create_object(ObjectInput {
+                index: Some(0),
+                ..ObjectInput::new("over", VACUUM, Shape::interval("30", "60"))
+            })
             .unwrap();
         plane_wave(&mut project, Direction::PlusZ, Polarization::X);
         for frequency in ["3", "5", "8"] {
