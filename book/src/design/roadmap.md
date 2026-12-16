@@ -65,7 +65,8 @@ What an RF user expects first; cheap once the ports exist.
   ([design](network-parameters.md)).
 - **Touchstone export** of S, Z and Y: done (2026-12-16), version 1 and
   2.0 ([design](touchstone.md)).
-- **TDR**: impedance along a line from the reflected step response.
+- **TDR**: done (2026-12-16), as the impedance profile of
+  [port signals](tdr.md) driven with DC content.
 - **Q factor and resonance frequency**, from the energy decay or a fit.
 - **Plots of dispersive fits**: each loss tangent's Debye fit against the
   requested ε_r and tan δ.

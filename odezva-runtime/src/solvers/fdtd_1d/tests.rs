@@ -4319,6 +4319,157 @@ fn port_signals_against_a_reference_impedance_give_the_port_voltage() {
     assert!(b1 > 0.6 * a1, "b₁ {b1} against a₁ {a1}");
 }
 
+/// Port 1's TDR profile with a Gaussian pulse from 0 to 10 GHz on every
+/// excitation: `(times relative to the step's half height (s), Z (Ω))`.
+fn tdr(project: &mut Project) -> (Vec<f64>, Vec<f64>) {
+    let pulse = project
+        .create_signal(SignalInput {
+            name: "step".into(),
+            kind: SignalKind::GaussianPulse {
+                max_frequency: "10".into(),
+            },
+        })
+        .unwrap();
+    for id in project.excitations().into_iter().map(|e| e.id) {
+        project
+            .update_excitation(
+                id,
+                ExcitationPatch {
+                    signal: Some(pulse),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+    }
+    port_signals(project, None);
+    let results = run_meshed(
+        project,
+        "40",
+        StopCriterion::EnergyDecay {
+            level_db: "-60".into(),
+        },
+    )
+    .unwrap();
+    let data = port_data(
+        &results,
+        Some(crate::data::excitation::Terminal::new(ExcitationId(0), 0)),
+    );
+    let n = data.terminals.len();
+    let profile = column(
+        real(&data.tdr_impedance.as_ref().expect("a profile").data),
+        n,
+        0,
+    );
+    let a = column(real(&data.incident.data), n, 0);
+    let total: f64 = a.iter().sum();
+    let mut sum = 0.0;
+    let half = a
+        .iter()
+        .position(|&value| {
+            sum += value;
+            sum >= total / 2.0
+        })
+        .unwrap();
+    let times = (0..profile.len())
+        .map(|t| (t as f64 - half as f64) * data.step)
+        .collect();
+    (times, profile)
+}
+
+/// The profile at `time` (ns after the step's half height).
+fn tdr_at(profile: &(Vec<f64>, Vec<f64>), time: f64) -> f64 {
+    let index = profile
+        .0
+        .iter()
+        .position(|&t| t >= time * 1e-9)
+        .unwrap_or_else(|| {
+            panic!(
+                "{time} ns is after the run's end, {:e} s",
+                profile.0.last().unwrap()
+            )
+        });
+    profile.1[index]
+}
+
+#[test]
+fn tdr_shows_a_slab_as_a_lower_impedance_for_its_round_trip() {
+    // ε_r = 4 from 50 to 100 mm of a 200 mm line: η₀/2 from the round trip
+    // to its front face (0.33 ns) to the one to its back face (1 ns).
+    let eta_0 = super::medium::MU_0 * C_0;
+    let mut project = project("200");
+    let slab = material(&mut project, "slab", normal("4"));
+    layers(
+        &mut project,
+        &[
+            ("slab", slab, "50", "100"),
+            ("behind", VACUUM, "100", "200"),
+        ],
+    );
+    port(&mut project, "p1", Face::ZMin, None);
+    port(&mut project, "p2", Face::ZMax, None);
+    let profile = tdr(&mut project);
+    // Late, the reflections inside the slab are still dying out.
+    let cases = [
+        (0.15, eta_0, 1e-4),
+        (0.65, eta_0 / 2.0, 1e-4),
+        (2.0, eta_0, 0.02),
+    ];
+    for (time, expected, tolerance) in cases {
+        let z = tdr_at(&profile, time);
+        assert!(
+            (z / expected - 1.0).abs() < tolerance,
+            "{z} Ω at {time} ns, not {expected}"
+        );
+    }
+}
+
+#[test]
+fn tdr_settles_at_a_sheet_in_parallel_with_the_line_behind_it() {
+    let eta_0 = super::medium::MU_0 * C_0;
+    let mut project = project("200");
+    element(
+        &mut project,
+        "sheet",
+        "50",
+        rlc(Topology::Parallel, Some("200"), None, None),
+    );
+    port(&mut project, "p1", Face::ZMin, None);
+    port(&mut project, "p2", Face::ZMax, None);
+    let profile = tdr(&mut project);
+    // The round trip to the sheet takes 0.33 ns.
+    let expected = 200.0 * eta_0 / (200.0 + eta_0);
+    assert!((tdr_at(&profile, 0.15) / eta_0 - 1.0).abs() < 1e-4);
+    let z = tdr_at(&profile, 0.6);
+    assert!((z / expected - 1.0).abs() < 1e-4, "{z} Ω, not {expected}");
+}
+
+#[test]
+fn tdr_shows_the_line_whatever_the_reference_impedance() {
+    let eta_0 = super::medium::MU_0 * C_0;
+    let mut project = project("200");
+    port(&mut project, "p1", Face::ZMin, Some(50.0));
+    port(&mut project, "p2", Face::ZMax, None);
+    let profile = tdr(&mut project);
+    for time in [0.1, 0.3, 0.6] {
+        let z = tdr_at(&profile, time);
+        assert!((z / eta_0 - 1.0).abs() < 1e-4, "{z} Ω at {time} ns");
+    }
+}
+
+#[test]
+fn a_pulse_without_dc_has_no_tdr() {
+    let mut project = project("100");
+    port(&mut project, "p1", Face::ZMin, None);
+    port(&mut project, "p2", Face::ZMax, None);
+    port_signals(&mut project, None);
+    let results = run(&mut project);
+    let data = port_data(
+        &results,
+        Some(crate::data::excitation::Terminal::new(ExcitationId(0), 0)),
+    );
+    assert!(data.tdr_impedance.is_none());
+}
+
 #[test]
 fn a_diode_shows_harmonics_only_in_the_absolute_spectra() {
     let harmonics = |circuit: Circuit<String>| {

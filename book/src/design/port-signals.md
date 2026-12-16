@@ -94,6 +94,10 @@ structure cannot be combined at all.
 - A combination of two runs gives the joint run's absolute spectra to
   0.3 %.
 
+## TDR
+
+The waves give each driven port's [TDR](tdr.md) impedance profile too.
+
 ## Later
 
 - Voltage and current signals of discrete ports, as CST's discrete port

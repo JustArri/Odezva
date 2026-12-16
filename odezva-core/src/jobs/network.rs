@@ -103,6 +103,41 @@ pub fn convert(
         .collect()
 }
 
+/// The TDR impedance profile of port modes from their waves `incident`
+/// and `outgoing` (`[times, n]`, real), referred to `reference` (Ω, one per
+/// port mode): `Z(t) = R (A(t) + B(t))/(A(t) − B(t))`, A and B the running
+/// integrals of the waves, which is ∫V / ∫I at the port. A port mode whose
+/// incident wave carries too little DC (|∫a| under a tenth of ∫|a|) gets
+/// NaN, and so does every time before its step has risen to 1 % of its
+/// height; `None` when no port mode has a profile.
+pub fn tdr_impedance(incident: &[f64], outgoing: &[f64], reference: &[f64]) -> Option<Vec<f64>> {
+    let n = reference.len();
+    if n == 0 {
+        return None;
+    }
+    let times = incident.len() / n;
+    let mut profile = vec![f64::NAN; times * n];
+    let mut any = false;
+    for (i, &r) in reference.iter().enumerate() {
+        let a = |t: usize| incident[t * n + i];
+        let total: f64 = (0..times).map(a).sum();
+        let spread: f64 = (0..times).map(|t| a(t).abs()).sum();
+        if spread == 0.0 || total.abs() < 0.1 * spread {
+            continue;
+        }
+        any = true;
+        let (mut a_sum, mut b_sum) = (0.0, 0.0);
+        for t in 0..times {
+            a_sum += a(t);
+            b_sum += outgoing[t * n + i];
+            if a_sum.abs() >= 0.01 * total.abs() {
+                profile[t * n + i] = r * (a_sum + b_sum) / (a_sum - b_sum);
+            }
+        }
+    }
+    any.then_some(profile)
+}
+
 fn identity(i: usize, j: usize) -> Complex {
     Complex::new(if i == j { 1.0 } else { 0.0 }, 0.0)
 }
@@ -281,6 +316,39 @@ mod tests {
         let z = impedance(&[real(1.0)], &[50.0]);
         assert!(z[0].re.is_nan() || z[0].re.is_infinite());
         assert!(close(admittance(&[real(1.0)], &[50.0])[0], Complex::ZERO));
+    }
+
+    #[test]
+    fn a_tdr_profile_is_the_load_a_step_sees() {
+        // A smooth unit step into a 377 Ω line: the first half of the time
+        // matched, then reflecting −1/3 (a 188.5 Ω load), the second port
+        // never driven.
+        let r = 377.0;
+        let pulse: Vec<f64> = (0..200)
+            .map(|t| (-((t as f64 - 20.0) / 5.0).powi(2)).exp())
+            .collect();
+        let mut incident = vec![0.0; 400];
+        let mut outgoing = vec![0.0; 400];
+        for (t, &a) in pulse.iter().enumerate() {
+            incident[2 * t] = a;
+            if t >= 100 {
+                outgoing[2 * t] = -pulse[t - 100] / 3.0;
+            }
+        }
+        let profile = tdr_impedance(&incident, &outgoing, &[r, 50.0]).unwrap();
+        assert!(profile[0].is_nan(), "before the step");
+        assert!((profile[2 * 60] - r).abs() < 1e-9);
+        assert!((profile[2 * 199] - r / 2.0).abs() < 1e-6);
+        assert!(profile.iter().skip(1).step_by(2).all(|z| z.is_nan()));
+
+        // A pulse without DC has no profile.
+        let ricker: Vec<f64> = (0..200)
+            .map(|t| {
+                let x = (t as f64 - 100.0) / 10.0;
+                (1.0 - x * x) * (-x * x / 2.0).exp()
+            })
+            .collect();
+        assert!(tdr_impedance(&ricker, &vec![0.0; 200], &[r]).is_none());
     }
 
     #[test]

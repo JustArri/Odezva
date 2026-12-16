@@ -441,6 +441,14 @@ pub struct PortSignals<A> {
     pub incident_spectrum: A,
     /// `[frequencies, terminals]`, complex: Bᵢ(f).
     pub outgoing_spectrum: A,
+    /// `[times, terminals]`, Ω (per square in 1D): the TDR impedance
+    /// profile Zᵢ(t) = Rᵢ (Aᵢ + Bᵢ)/(Aᵢ − Bᵢ), Aᵢ(t) and Bᵢ(t) the running
+    /// integrals of aᵢ and bᵢ; see [`tdr_impedance`]. Present when a listed
+    /// port mode is driven with DC content; NaN for the others.
+    ///
+    /// [`tdr_impedance`]: crate::jobs::network::tdr_impedance
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub tdr_impedance: Option<A>,
 }
 
 /// Where one run's power goes, per frequency: the steady state for the
@@ -602,7 +610,14 @@ impl<A> OutputData<A> {
                 ("frequencies", &data.frequencies),
                 ("incident_spectrum", &data.incident_spectrum),
                 ("outgoing_spectrum", &data.outgoing_spectrum),
-            ],
+            ]
+            .into_iter()
+            .chain(
+                data.tdr_impedance
+                    .as_ref()
+                    .map(|values| ("tdr_impedance", values)),
+            )
+            .collect(),
             OutputData::ActiveSParameters(data) => vec![
                 ("frequencies", &data.frequencies),
                 ("incident", &data.incident),
@@ -709,6 +724,10 @@ impl<A> OutputData<A> {
                 frequencies: f("frequencies", data.frequencies)?,
                 incident_spectrum: f("incident_spectrum", data.incident_spectrum)?,
                 outgoing_spectrum: f("outgoing_spectrum", data.outgoing_spectrum)?,
+                tdr_impedance: data
+                    .tdr_impedance
+                    .map(|values| f("tdr_impedance", values))
+                    .transpose()?,
             }),
             OutputData::ActiveSParameters(data) => {
                 OutputData::ActiveSParameters(ActiveSParameters {
