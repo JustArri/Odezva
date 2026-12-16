@@ -343,7 +343,7 @@
                         <tr
                             class={[
                                 'border-line cursor-pointer border-b',
-                                job.id === selectedJob?.id ? 'bg-accent-soft' : 'hover:bg-hover'
+                                job.id === selectedJob?.id ? 'selected-row' : 'hover:bg-row'
                             ]}
                             onclick={() => open(job)}>
                             <!-- Ticking acts without selecting the row; the whole cell ticks. -->

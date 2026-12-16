@@ -174,7 +174,7 @@
                             type="button"
                             class={[
                                 'w-full px-4 py-1.5 text-left',
-                                entry === result ? 'bg-accent-soft text-accent' : 'hover:bg-hover'
+                                entry === result ? 'selected-row' : 'hover:bg-row'
                             ]}
                             aria-current={entry === result}
                             onclick={() => show(job, index)}>
@@ -195,9 +195,7 @@
                                 type="button"
                                 class={[
                                     'w-full px-4 py-1.5 text-left',
-                                    entry === diagnostic
-                                        ? 'bg-accent-soft text-accent'
-                                        : 'hover:bg-hover'
+                                    entry === diagnostic ? 'selected-row' : 'hover:bg-row'
                                 ]}
                                 aria-current={entry === diagnostic}
                                 onclick={() => show(job, index, true)}>

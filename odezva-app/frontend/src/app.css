@@ -17,6 +17,9 @@
     --c-faint: #85919c;
     --c-accent: #0f8fd1;
     --c-accent-soft: rgb(15 143 209 / 0.12);
+    /* Hovered and selected rows: a faint step toward hover in the theme's
+       own slate, so gray text stays readable; selection adds the accent bar. */
+    --c-row: color-mix(in oklab, var(--c-panel), var(--c-hover) 45%);
     --c-on-accent: #ffffff;
     --c-ok: #1d8a5b;
     --c-warn: #b7791f;
@@ -136,6 +139,7 @@
     --color-raised: var(--c-raised);
     --color-inset: var(--c-inset);
     --color-hover: var(--c-hover);
+    --color-row: var(--c-row);
     --color-line: var(--c-line);
     --color-line-strong: var(--c-line-strong);
     --color-fg: var(--c-fg);
@@ -187,6 +191,19 @@ body {
 }
 ::-webkit-scrollbar-thumb:hover {
     background-color: var(--c-faint);
+}
+
+/* The selected row of a table or list: a lifted surface with an accent bar on
+   its leading edge, so the accent marks it without tinting the whole row. A
+   table row carries the bar on its first cell. */
+@utility selected-row {
+    background-color: var(--c-row);
+    color: var(--c-fg);
+
+    &:not(tr),
+    & > td:first-child {
+        box-shadow: inset 2px 0 0 var(--color-accent);
+    }
 }
 
 /* Shared building blocks, so every editor looks and behaves alike. */

@@ -63,7 +63,7 @@
                 aria-selected={item.id === selected}
                 class={[
                     'mx-2 cursor-pointer rounded-md px-2.5 py-1.5 transition-colors',
-                    item.id === selected ? 'bg-accent-soft' : 'hover:bg-hover'
+                    item.id === selected ? 'selected-row' : 'hover:bg-row'
                 ]}
                 onclick={() => select(item.id)}
                 onkeydown={() => {}}>

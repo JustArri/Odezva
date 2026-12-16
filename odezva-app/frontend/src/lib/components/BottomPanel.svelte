@@ -1,5 +1,7 @@
 <script lang="ts">
     import { formatDateTime } from '$lib/time.svelte';
+    import { goto } from '$app/navigation';
+    import { page } from '$app/state';
     import Icon from '@iconify/svelte';
     import alert from '@iconify-icons/lucide/circle-alert';
     import warning from '@iconify-icons/lucide/triangle-alert';
@@ -128,7 +130,11 @@
     </div>
 
     {#if ui.bottomOpen}
-        <div class="border-line min-h-0 flex-1 overflow-auto border-t px-3 py-2">
+        <div
+            class={[
+                'border-line min-h-0 flex-1 overflow-auto border-t py-2',
+                ui.bottomTab === 'jobs' ? 'px-1' : 'px-3'
+            ]}>
             {#if ui.bottomTab === 'issues'}
                 {#if store.model == null}
                     <p class="text-muted">Update the model to check the project.</p>
@@ -184,11 +190,23 @@
                     </colgroup>
                     <tbody>
                         {#each jobs as job (job.id)}
-                            <tr class="border-line border-b last:border-0">
-                                <td class="truncate py-1 pr-4">
-                                    <a
-                                        href="/projects/{projectId}/jobs?id={job.id}"
-                                        class="hover:underline">
+                            {@const href = `/projects/${projectId}/jobs?id=${job.id}`}
+                            <!-- The whole row opens the job; the link serves the keyboard. -->
+                            <tr
+                                class={[
+                                    'border-line cursor-pointer border-b last:border-0',
+                                    page.url.searchParams.get('id') === job.id &&
+                                    page.url.pathname.endsWith('/jobs')
+                                        ? 'selected-row'
+                                        : 'hover:bg-row'
+                                ]}
+                                onclick={(event) => {
+                                    if (!(event.target as Element).closest('a')) {
+                                        void goto(href, { noScroll: true });
+                                    }
+                                }}>
+                                <td class="truncate py-1 pr-4 pl-2">
+                                    <a {href} class="hover:underline">
                                         {job.setup_name}
                                     </a>
                                     <span class="text-faint ml-1 font-mono text-xs" title={job.id}>
@@ -211,7 +229,7 @@
                                     <JobState state={job.state} />
                                 </td>
                                 <td
-                                    class="text-faint py-1 text-right font-mono text-xs whitespace-nowrap">
+                                    class="text-faint py-1 pr-2 text-right font-mono text-xs whitespace-nowrap">
                                     {formatDateTime(job.submitted_at)}
                                 </td>
                             </tr>

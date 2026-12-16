@@ -170,7 +170,7 @@
                         <Icon icon={play} class="size-3.5" /> Run
                     </button>
                     <span class="text-accent">A link</span>
-                    <span class="bg-accent-soft rounded-md px-2.5 py-1">A selected entry</span>
+                    <span class="selected-row rounded-md px-2.5 py-1">A selected entry</span>
                     <span class="text-faint ml-auto text-xs">Preview</span>
                 </div>
             </div>
