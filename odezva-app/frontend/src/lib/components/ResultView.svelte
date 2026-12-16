@@ -398,8 +398,17 @@
     const partNames = { re: 'Re', im: 'Im', abs: '|·|', phase: 'Phase' } as const;
 
     // One period of a snapshot, as the field goes through it: Re{c·e^{jφ}} at each phase.
-    const phaseFrames = phases(36);
+    const phaseFrames = $derived(phases(ui.phaseFrames));
     let phaseFrame = $state(0);
+    // Counts that divide 360, so every frame falls on a whole degree.
+    const phaseCounts = [12, 18, 24, 36, 60, 72, 120, 180, 360];
+
+    // Another count keeps the phase shown as near as its frames allow.
+    function setPhaseFrames(count: number) {
+        const phase = phaseFrames[Math.min(phaseFrame, phaseFrames.length - 1)] ?? 0;
+        ui.phaseFrames = count;
+        phaseFrame = Math.round((phase / 360) * count) % count;
+    }
     const phaseRange = $derived.by<[number, number] | null>(() => {
         if (!arrays || result.data.type !== 'field_snapshot' || !isMap2d(arrays)) return null;
         return mapRange(mapValues(arrays, mapShown, 'abs'), mapShown !== 'magnitude');
@@ -653,11 +662,23 @@
                     phaseRange
                 )}
                 <Playback times={phaseFrames} unit="°" axis="φ" bind:index={phaseFrame} />
-                <p class="text-muted text-xs tabular-nums">
-                    t = {formatNumber(((phase / 360) * period) / units.time.scale)}
-                    {units.time.name} of a period of {formatNumber(period / units.time.scale)}
-                    {units.time.name}
-                </p>
+                <div class="text-muted flex flex-wrap items-center gap-3 text-xs">
+                    <select
+                        class="control h-7 w-auto py-0 text-xs"
+                        aria-label="Frames per period"
+                        title="Frames per period"
+                        value={ui.phaseFrames}
+                        onchange={(event) => setPhaseFrames(Number(event.currentTarget.value))}>
+                        {#each phaseCounts.includes(ui.phaseFrames) ? phaseCounts : [...phaseCounts, ui.phaseFrames].sort((a, b) => a - b) as count (count)}
+                            <option value={count}>{count} frames</option>
+                        {/each}
+                    </select>
+                    <span class="tabular-nums">
+                        t = {formatNumber(((phase / 360) * period) / units.time.scale)}
+                        {units.time.name} of a period of {formatNumber(period / units.time.scale)}
+                        {units.time.name}
+                    </span>
+                </div>
             {:else}
                 {@render map2d(
                     arrays,
