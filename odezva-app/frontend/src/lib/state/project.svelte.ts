@@ -100,6 +100,8 @@ export class ProjectStore {
                 break;
             case 'Units':
                 details.units = change.data.units;
+                // Rewritten fields are not in the event.
+                if (change.data.rescaled) void this.load();
                 break;
             case 'FrequenciesOfInterest':
                 details.frequencies_of_interest = change.data.frequencies_of_interest;

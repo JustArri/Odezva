@@ -476,6 +476,36 @@ impl Setups {
         self.iter().flat_map(|(_, setup)| field_ids(&setup.setup))
     }
 
+    /// Every field with its spec, its quantity and a label to name it by.
+    /// A setting's quantity is `quantity(solver, key)`, since only its
+    /// solver knows it; `None` when that does not either.
+    pub(crate) fn rescaled_fields(
+        &self,
+        quantity: &dyn Fn(&str, &str) -> Option<Quantity>,
+    ) -> Vec<(ExprField, &'static FieldSpec, Option<Quantity>, String)> {
+        self.iter()
+            .flat_map(|(_, setup)| {
+                setup
+                    .setup
+                    .fields()
+                    .into_iter()
+                    .map(|(path, spec, field)| {
+                        let found = match path.strip_prefix("settings.") {
+                            Some(key) => quantity(&setup.setup.solver, key),
+                            None => Some(spec.quantity),
+                        };
+                        (
+                            *field,
+                            spec,
+                            found,
+                            format!("setup '{}' {path}", setup.name),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
     /// Checks loaded setups: valid unique names. Excitation references are
     /// checked by the project.
     pub(crate) fn validate(&self) -> Result<(), String> {

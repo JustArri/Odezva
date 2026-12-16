@@ -60,6 +60,9 @@ pub enum ProjectChangeKind {
     },
     Units {
         units: Units,
+        /// Whether fields were rewritten to keep their values; the event
+        /// does not carry them.
+        rescaled: bool,
     },
     FrequenciesOfInterest {
         frequencies_of_interest: Interval<ExprInfo>,

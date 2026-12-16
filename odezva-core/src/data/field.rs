@@ -381,6 +381,15 @@ pub fn delete_fields<T: FieldSet<ExprField>>(stored: &T, engine: &mut Engine) ->
     changes
 }
 
+/// Every field of `stored` with its spec.
+pub fn field_specs<T: FieldSet<ExprField>>(stored: &T) -> Vec<(ExprField, &'static FieldSpec)> {
+    stored
+        .fields()
+        .into_iter()
+        .map(|(_, spec, field)| (*field, spec))
+        .collect()
+}
+
 pub fn field_ids<T: FieldSet<ExprField>>(stored: &T) -> Vec<ExpressionId> {
     stored
         .fields()

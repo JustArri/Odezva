@@ -8,7 +8,7 @@ use crate::{
     data::{
         field::{
             ExprField, ExprInfo, FieldSet, FieldSpec, Quantity, check_fields, create_fields,
-            field_ids, field_infos, replace_fields,
+            field_ids, field_infos, field_specs, replace_fields,
         },
         material::{BuiltinMaterial, MaterialId, Materials},
         project::ProjectError,
@@ -240,5 +240,10 @@ impl Domain {
 
     pub(crate) fn expression_ids(&self) -> Vec<ExpressionId> {
         field_ids(&self.padding)
+    }
+
+    /// Every field with its spec.
+    pub(crate) fn field_specs(&self) -> Vec<(ExprField, &'static FieldSpec)> {
+        field_specs(&self.padding)
     }
 }

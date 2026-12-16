@@ -11,7 +11,7 @@ use crate::{
         domain::Dimension,
         field::{
             ExprField, ExprInfo, FieldSet, FieldSpec, Quantity, check_fields, create_fields,
-            delete_fields, field_ids, field_infos, replace_fields,
+            delete_fields, field_ids, field_infos, field_specs, replace_fields,
         },
         geometry::Point,
         project::ProjectError,
@@ -637,6 +637,12 @@ impl Elements {
     pub(crate) fn expression_ids(&self) -> impl Iterator<Item = ExpressionId> + '_ {
         self.iter()
             .flat_map(|(_, element)| field_ids(&element.parts()))
+    }
+
+    /// Every field with its spec.
+    pub(crate) fn field_specs(&self) -> impl Iterator<Item = (ExprField, &'static FieldSpec)> + '_ {
+        self.iter()
+            .flat_map(|(_, element)| field_specs(&element.parts()))
     }
 
     /// Checks loaded elements: valid unique names, positions in the axes of
