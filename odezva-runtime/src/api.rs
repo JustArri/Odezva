@@ -18,7 +18,7 @@ use futures_util::{Stream, StreamExt, stream};
 use odezva_core::{
     api_error::{ErrorBody, ErrorCode},
     data::{
-        capability::SolverInfo,
+        capability::{MesherInfo, SolverInfo},
         excitation::ExcitationInfo,
         material_map::{MapQuery, MaterialMap, query_map},
         model::ModelIssue,
@@ -33,7 +33,7 @@ use odezva_core::{
         network::NetworkParameters,
         npy,
         resonances::Resonances,
-        results::{Array, ArrayRef, Results},
+        results::{Array, ArrayRef, DiagnosticResult, Results},
         touchstone::{TouchstoneFormat, TouchstoneOptions, TouchstoneVersion},
     },
 };
@@ -77,6 +77,7 @@ pub fn api_router() -> OpenApiRouter<RuntimeState> {
     let jobs = OpenApiRouter::new()
         .routes(routes!(list_jobs, submit_job))
         .routes(routes!(check_job))
+        .routes(routes!(mesh_job))
         .routes(routes!(job, delete_job))
         .routes(routes!(cancel_job))
         .routes(routes!(rerun_job))
@@ -94,6 +95,7 @@ pub fn api_router() -> OpenApiRouter<RuntimeState> {
         .routes(routes!(version))
         .routes(routes!(events))
         .routes(routes!(solvers))
+        .routes(routes!(meshers))
         .nest("/jobs", jobs);
 
     let mut router = OpenApiRouter::with_openapi(Api::openapi()).nest("/api", api);
@@ -129,6 +131,18 @@ async fn version() -> axum::Json<&'static str> {
 )]
 async fn solvers(State(state): State<RuntimeState>) -> Json<Vec<SolverInfo>> {
     Json(state.jobs.solvers().to_vec())
+}
+
+#[utoipa::path(
+    get,
+    path = "/meshers",
+    description = "The meshers this service's solvers discretize structures with, each with its \
+        capabilities and settings. A solver names its mesher in `mesher` and lists the mesher's \
+        settings among its own.",
+    responses((status = OK, body = Vec<MesherInfo>, description = "Meshers")),
+)]
+async fn meshers(State(state): State<RuntimeState>) -> Json<Vec<MesherInfo>> {
+    Json(state.jobs.meshers())
 }
 
 #[utoipa::path(
@@ -245,6 +259,8 @@ impl From<JobsError> for JobApiError {
             ) => ErrorCode::NotFound,
             JobsError::Store(StoreError::Invalid(_)) => ErrorCode::InvalidRequest,
             JobsError::NoSolver(_) => ErrorCode::NoSolver,
+            JobsError::NoMesher(_) => ErrorCode::Unsupported,
+            JobsError::Meshing(_) => ErrorCode::NotRunnable,
             JobsError::NotEnded(_) => ErrorCode::JobNotEnded,
             JobsError::Ended(_) => ErrorCode::JobEnded,
             JobsError::NoResults(_) | JobsError::Combined(_) => ErrorCode::NotCombinable,
@@ -423,6 +439,28 @@ async fn check_job(
 ) -> JobResult<Json<Vec<ModelIssue>>> {
     let issues = blocking(&state, move |jobs| jobs.check(&spec)).await?;
     Ok(Json(issues))
+}
+
+#[utoipa::path(
+    post,
+    path = "/mesh",
+    request_body = JobSpec,
+    description = "Meshes a spec with its setup's solver's mesher, as a run would, without \
+        queueing it: the same result as the solver's `mesh` diagnostic, with its arrays inline. \
+        The spec is checked as a submitted one is.",
+    responses(
+        (status = OK, body = DiagnosticResult<Array>, description = "The mesh"),
+        (status = CONFLICT, body = ErrorBody, description = "The setup cannot run, or meshing failed"),
+        (status = UNPROCESSABLE_ENTITY, body = ErrorBody, description = "The setup's solver has no mesher, or the project has no such setup"),
+        (status = NOT_IMPLEMENTED, body = ErrorBody, description = "This service has no solver with the setup's solver id"),
+    ),
+)]
+async fn mesh_job(
+    State(state): State<RuntimeState>,
+    Json(spec): Json<JobSpec>,
+) -> JobResult<Json<DiagnosticResult<Array>>> {
+    let mesh = blocking(&state, move |jobs| jobs.mesh(&spec)).await?;
+    Ok(Json(mesh))
 }
 
 //--------------------------------------------------------------------------------------------------

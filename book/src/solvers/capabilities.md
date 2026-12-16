@@ -22,6 +22,46 @@ by `id`, and ask for its `diagnostics` by theirs (see
 [Setups](../project/setups.md#diagnostics)): `per_terminal` says whether one
 comes per run or one per job, `cost` how large it is.
 
+## Meshers
+
+A solver that discretizes the structure names its mesher in `mesher`.
+`GET /api/meshers` lists them, each described like a solver: `id`, `name`,
+`version`, `description`, `settings`, and `capabilities`:
+
+| Capability | Meaning |
+|---|---|
+| `dimensions` | Project dimensions it meshes |
+| `cells` | `rectilinear` (intervals, rectangles or bricks on lines along the axes) or `tetrahedral` |
+| `graded` | Cells of different sizes, each region as fine as its material needs |
+| `conforming` | Object edges fall on mesh nodes rather than inside cells |
+
+A setup gives the mesher's settings among its solver's: the solver lists
+them first, so a setup has one flat set of settings whatever meshes it.
+
+`POST /api/jobs/mesh` takes a job spec, checks it as a submitted one, and
+answers the mesh a run would step on, without solving: the same result as
+the solver's `mesh` diagnostic, with its arrays inline. For the 1D FDTD:
+
+```json
+{
+  "id": "mesh", "name": "Mesh", "terminal": null,
+  "values": {
+    "cells": { "value": 115, "unit": "" },
+    "dt": { "value": 4.527e-12, "unit": "s" },
+    "fewest_cells_per_wavelength": { "value": 20.24, "unit": "" },
+    …
+  },
+  "arrays": {
+    "cell_size": { "shape": [115], "unit": "m", "dtype": "real", "values": [ … ], "axes": ["cell_z"] },
+    …
+  }
+}
+```
+
+A solver without a mesher answers `422 unsupported`; a structure the mesher
+cannot mesh, `409 not_runnable` with the reason. The setup page's
+**Preview mesh** shows the counts, cell sizes and time step from it.
+
 ## Capabilities
 
 | Capability | Meaning |

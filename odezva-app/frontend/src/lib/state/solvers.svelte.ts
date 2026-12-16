@@ -1,13 +1,22 @@
 import * as api from '$lib/generated/runtime/api';
 import { ok } from '$lib/api/fetch';
-import type { SolverInfo } from '$lib/generated/runtime/models';
+import type { MesherInfo, SolverInfo } from '$lib/generated/runtime/models';
 import { runtime } from './connection.svelte';
 
-/** The solvers the job service runs, as they describe themselves. */
-const state = $state({ solvers: [] as SolverInfo[], loaded: false });
+/** The solvers the job service runs and their meshers, as they describe themselves. */
+const state = $state({ solvers: [] as SolverInfo[], meshers: [] as MesherInfo[], loaded: false });
 
 export function solvers(): SolverInfo[] {
     return state.solvers;
+}
+
+export function meshers(): MesherInfo[] {
+    return state.meshers;
+}
+
+/** The mesher with `id`, if the job service has one. */
+export function mesherById(id: string | null | undefined): MesherInfo | undefined {
+    return state.meshers.find((mesher) => mesher.id === id);
 }
 
 /** Whether the list has been fetched since the job service last connected. */
@@ -26,6 +35,8 @@ export function solverName(id: string): string {
 }
 
 runtime.onResync(async () => {
-    state.solvers = ok(await api.solvers()).data;
+    const [solvers, meshers] = await Promise.all([api.solvers(), api.meshers()]);
+    state.solvers = ok(solvers).data;
+    state.meshers = ok(meshers).data;
     state.loaded = true;
 });

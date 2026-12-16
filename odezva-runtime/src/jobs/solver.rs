@@ -2,7 +2,7 @@
 
 use crate::{
     data::{
-        capability::SolverInfo,
+        capability::{MesherInfo, SolverInfo},
         model::{Model, ModelSetup},
         project::Project,
         setting::{Settings, check_diagnostics, resolve},
@@ -14,7 +14,7 @@ use crate::{
     },
     jobs::{
         JobSpec, Phase, Progress, SubmitError,
-        results::{Array, Results},
+        results::{Array, DiagnosticResult, Results},
     },
 };
 use std::sync::{
@@ -114,6 +114,50 @@ pub trait Solver: Send + Sync {
         input: &SolverInput,
         context: &mut RunContext,
     ) -> Result<Results<Array>, SolverError>;
+
+    /// The mesher it discretizes the structure with, if it has one.
+    fn mesher(&self) -> Option<Arc<dyn Mesher>> {
+        None
+    }
+}
+
+/// What discretizes a structure for a solver: it meshes a setup as a run of
+/// that solver would, without solving.
+pub trait Mesher: Send + Sync {
+    fn info(&self) -> MesherInfo;
+
+    /// The mesh of the setup's structure: nodes, cells, their sizes and
+    /// what the solver's time step or matrix size follows from them.
+    fn mesh(&self, input: &SolverInput) -> Result<DiagnosticResult<Array>, SolverError>;
+}
+
+/// Meshes a job's setup with `mesher`, after the checks a run makes against
+/// `solver`, the setup's solver.
+pub fn mesh_job(
+    spec: &JobSpec,
+    solver: &SolverInfo,
+    mesher: &dyn Mesher,
+) -> Result<DiagnosticResult<Array>, JobError> {
+    let model = spec.model()?;
+    let setup = model
+        .setups
+        .iter()
+        .find(|setup| setup.id == spec.setup)
+        .ok_or(SubmitError::SetupNotFound(spec.setup))?;
+    if setup.setup.solver != solver.id {
+        return Err(JobError::WrongSolver {
+            solver: solver.name.clone(),
+            setup: setup.setup.solver.clone(),
+        });
+    }
+    let settings = check_supported(&model, spec.setup, solver)?;
+    let input = SolverInput {
+        project: &spec.project,
+        model: &model,
+        setup,
+        settings: &settings,
+    };
+    Ok(mesher.mesh(&input)?)
 }
 
 #[derive(Debug, thiserror::Error)]

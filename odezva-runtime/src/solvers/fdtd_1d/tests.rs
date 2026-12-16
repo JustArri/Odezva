@@ -6452,3 +6452,53 @@ fn sparse_fourier_sampling_refuses_to_alias() {
         "{error:?}"
     );
 }
+
+#[test]
+fn the_mesher_gives_the_mesh_a_run_steps_on() {
+    use crate::jobs::solver::mesh_job;
+
+    let mut project = project("100");
+    let slab = material(&mut project, "slab", normal("4"));
+    layers(
+        &mut project,
+        &[("slab", slab, "40", "50"), ("behind", VACUUM, "50", "100")],
+    );
+    port(&mut project, "p1", Face::ZMin, None);
+    port(&mut project, "p2", Face::ZMax, None);
+    s_parameters(&mut project);
+    let setup = project
+        .create_setup(SetupInput {
+            name: "mesh".into(),
+            setup: SolverSetup::new("fdtd_1d")
+                .with("cells_per_wavelength", "25")
+                .with_diagnostic("mesh"),
+        })
+        .unwrap();
+    let spec = JobSpec::new(&project, setup, None).unwrap();
+
+    let info = Fdtd1d.info();
+    let mesher = Fdtd1d.mesher().expect("a mesher");
+    assert_eq!(info.mesher.as_deref(), Some(mesher.info().id.as_str()));
+    for setting in &mesher.info().settings {
+        assert!(
+            info.settings.iter().any(|own| own.key == setting.key),
+            "the solver lacks '{}'",
+            setting.key
+        );
+    }
+
+    let mesh = mesh_job(&spec, &info, mesher.as_ref()).unwrap();
+    let results = run_job(&spec, &Fdtd1d, &mut RunContext::detached()).unwrap();
+    let run = results
+        .diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.id == "mesh")
+        .expect("the run's mesh");
+    assert_eq!(mesh.values, run.values);
+    assert_eq!(mesh.arrays, run.arrays);
+    let cells = |values: &std::collections::BTreeMap<String, _>| match values.get("cells") {
+        Some(crate::jobs::results::DiagnosticValue::Number { value, .. }) => *value,
+        other => panic!("cells: {other:?}"),
+    };
+    assert!(cells(&mesh.values) > 25.0);
+}

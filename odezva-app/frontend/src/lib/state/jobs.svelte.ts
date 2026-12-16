@@ -4,6 +4,7 @@ import { ApiError, errorMessage, ok } from '$lib/api/fetch';
 import type { ErrorBody, ModelIssue, ProjectId, SetupId } from '$lib/generated/editor/models';
 import type {
     CombineBody,
+    DiagnosticResultArray,
     Job,
     JobId,
     JobSpec,
@@ -123,6 +124,15 @@ export async function checkSetup(project: ProjectId, setup: SetupId): Promise<Mo
         }
         throw error;
     }
+}
+
+/** The mesh the setup's solver would run on, from its mesher, without running it. */
+export async function meshSetup(
+    project: ProjectId,
+    setup: SetupId
+): Promise<DiagnosticResultArray> {
+    const spec = ok(await editorApi.jobSpec(project, setup)).data as JobSpec;
+    return ok(await api.meshJob(spec)).data;
 }
 
 export async function cancelJob(id: JobId) {

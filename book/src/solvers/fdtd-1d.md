@@ -39,6 +39,10 @@ step later (the Yee scheme).
 
 ## Mesh
 
+The mesher is `rectilinear_1d`, whose settings are `cells_per_wavelength`
+and `min_cell_size`; `POST /api/jobs/mesh` gives its mesh without running
+([meshers](capabilities.md#meshers)).
+
 1. **Breakpoints** at the extent's ends and at every object edge, so
    material interfaces fall on nodes. Breakpoints closer than
    `min_cell_size` merge.

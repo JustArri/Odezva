@@ -6,6 +6,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 ### Added
+ - meshers described like solvers, with a mesh preview before running
  - sparse Fourier sampling in the 1D FDTD, every n steps or automatic
  - Circuit elements, netlists of R, L, C, couplings, sources, controlled sources and diodes solved with the field
  - Touchstone blocks, one-port S, Y or Z data fitted to a passive admittance sheet

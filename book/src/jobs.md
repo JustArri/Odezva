@@ -39,6 +39,8 @@ Errors are JSON with a `code`, as everywhere; see
 `POST /api/jobs/check` takes the same spec and answers, without queueing,
 what the setup's solver would refuse: a list of issues, empty when it
 accepts the job. General model issues are left to the editor.
+`POST /api/jobs/mesh` answers the mesh a run would step on, from the
+solver's [mesher](solvers/capabilities.md#meshers).
 
 ## States
 

@@ -1,5 +1,11 @@
 <script lang="ts">
-    import { solverById, solverName, solvers, solversLoaded } from '$lib/state/solvers.svelte';
+    import {
+        mesherById,
+        solverById,
+        solverName,
+        solvers,
+        solversLoaded
+    } from '$lib/state/solvers.svelte';
     import * as edits from '$lib/edits';
     import { errorMessage } from '$lib/api/fetch';
     import type {
@@ -33,6 +39,7 @@
     import { terminalLabel } from '$lib/excitations';
     import { timeUnits } from '$lib/units';
     import TextCell from './TextCell.svelte';
+    import MeshPreview from './MeshPreview.svelte';
 
     let { store }: { store: ProjectStore } = $props();
 
@@ -40,6 +47,7 @@
     const setups = $derived(details.setups);
     const setup = $derived(setups.find((entry) => entry.id === selectedId()) ?? null);
     const runner = $derived(setup ? solverById(setup.setup.solver) : undefined);
+    const mesher = $derived(mesherById(runner?.mesher));
     let error = $state<string | null>(null);
 
     function summary(entry: SetupInfo): string {
@@ -418,6 +426,13 @@
                                         {@render settingField(target, spec)}
                                     {/each}
                                 </div>
+                                {#if mesher && group.specs.some( (spec) => mesher.settings.some((own) => own.key === spec.key) )}
+                                    <MeshPreview
+                                        {store}
+                                        setup={target.id}
+                                        {mesher}
+                                        changed={settings.settings} />
+                                {/if}
                             </section>
                         {/if}
                     {/each}
