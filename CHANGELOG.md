@@ -146,6 +146,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
  - API test crate
 
 ### Fixed
+ - The editor no longer opens a sample project at start
  - The leftover-energy warning says how far the energy fell below its peak, not "0.0 dB of its peak energy"
  - The 2D FDTD's fill fractions at objects' faces on a graded mesh: each half of a node's dual cell is sampled on its own
  - the 2D mesh preview of a project with a perfect conductor

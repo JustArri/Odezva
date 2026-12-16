@@ -1,19 +1,10 @@
 use clap::{ArgAction, Parser};
-use odezva_core::{
-    data::{
-        domain::Dimension,
-        material::MaterialId,
-        object::{ObjectInput, Shape},
-        project::Project,
-        units::{Interval, Units},
-    },
-    project_files::{self, ProjectFileError},
-};
+use odezva_core::project_files;
 use odezva_editor::{api, app_state::AppState};
 use std::path::PathBuf;
 use tokio_util::sync::CancellationToken;
 use tower_http::{compression::CompressionLayer, cors::CorsLayer};
-use tracing::{error, info, warn};
+use tracing::{error, info};
 
 const VERSION: &str = env!("APP_VERSION");
 
@@ -65,7 +56,6 @@ async fn main() {
 
     let stop = CancellationToken::new();
     let state = AppState::new(stop.clone());
-    open_test_project(&state).await;
 
     let router = api::router()
         .layer(CompressionLayer::new())
@@ -94,52 +84,6 @@ async fn main() {
     }
 
     info!("exiting");
-}
-
-/// Opens a small sample project under a fixed id, for development; once it
-/// is saved, the saved file instead.
-async fn open_test_project(state: &AppState) {
-    let id = uuid::Uuid::parse_str("3c8c693d-15b8-4a00-abf8-f54efad2c2a2")
-        .unwrap()
-        .into();
-    match project_files::load(id).await {
-        Ok(project) => {
-            state.projects.insert(id, project).await.unwrap();
-            return;
-        }
-        Err(ProjectFileError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => {
-            // A sample in its place could be saved over the file.
-            warn!("not opening the sample project: its saved file is unreadable ({error})");
-            return;
-        }
-    }
-
-    let mut project = Project::new(
-        "Test project".into(),
-        Dimension::One,
-        Units::default(),
-        Interval::new("0.2".into(), "0.4".into()),
-    )
-    .expect("valid test project");
-    project
-        .create_parameter("x".into(), "Just an 'x' value.".into(), "10".into())
-        .unwrap();
-    project
-        .create_parameter("y".into(), "Just a 'y' value.".into(), "sin(y)".into())
-        .unwrap();
-    project
-        .create_parameter("z".into(), "Just a 'z' value.".into(), "y".into())
-        .unwrap();
-    project
-        .create_object(ObjectInput::new(
-            "Slab",
-            MaterialId(1),
-            Shape::interval("0", "x"),
-        ))
-        .unwrap();
-
-    state.projects.insert(id, project).await.unwrap();
 }
 
 async fn stop_on_ctrl_c(stop: CancellationToken) {
