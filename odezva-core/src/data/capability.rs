@@ -33,6 +33,9 @@ pub struct Capabilities {
     /// Diagonal anisotropy: per-axis bulk properties.
     #[serde(default)]
     pub anisotropic_materials: bool,
+    /// Lossy metal, by its surface impedance.
+    #[serde(default)]
+    pub lossy_metal: bool,
     /// Absolute spectra over an output's own band.
     #[serde(default)]
     pub output_bands: bool,

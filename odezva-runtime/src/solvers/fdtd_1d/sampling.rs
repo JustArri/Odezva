@@ -307,6 +307,7 @@ impl Mesh for FdtdMesh<'_> {
                     conduction,
                     dispersive,
                     element: None,
+                    booked: false,
                 });
             }
             for j in grid.first..grid.last {
@@ -321,24 +322,29 @@ impl Mesh for FdtdMesh<'_> {
                         conduction,
                         dispersive,
                         element: None,
+                        booked: false,
                     });
                 }
             }
         }
         // A sheet: per unit area, its voltage E and its current.
+        // A lossy metal's surface is its material's.
         for (k, element) in self.elements.list.iter().enumerate() {
-            let elements::Owner::Element(id) = element.owner else {
-                continue;
+            let (shares, element) = match element.owner {
+                elements::Owner::Element(id) => (Vec::new(), Some(id)),
+                elements::Owner::Surface(id) => (vec![(id, 1.0)], None),
+                _ => continue,
             };
             for axis in 0..self.axes {
                 self.lossy.push((axis, LossPoint::Element(k)));
                 lossy.push(Lossy {
                     magnetic: false,
                     volume: 1.0,
-                    shares: Vec::new(),
+                    shares: shares.clone(),
                     conduction: true,
                     dispersive: false,
-                    element: Some(id),
+                    element,
+                    booked: true,
                 });
             }
         }

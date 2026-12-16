@@ -411,7 +411,7 @@ impl Power for Complex {
 /// matrix is first reduced to its square triangle R by Householder QR; R
 /// has the same singular values and right vectors, and its system's
 /// right side is Qᴴ `rhs`.
-fn least_squares(
+pub(crate) fn least_squares(
     matrix: &[Complex],
     rows: usize,
     cols: usize,

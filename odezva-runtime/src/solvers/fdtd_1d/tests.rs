@@ -5482,3 +5482,65 @@ fn a_diode_shows_harmonics_only_in_the_absolute_spectra() {
         "2f: {diode_second} against {second}"
     );
 }
+
+fn lossy_metal(project: &mut Project, name: &str, sigma: &str, mu_r: &str) -> MaterialId {
+    project
+        .create_material(MaterialInput {
+            name: name.into(),
+            preview_color: None,
+            kind: MaterialKind::LossyMetal(crate::data::material::lossy_metal::LossyMetal {
+                sigma: sigma.into(),
+                mu_r: mu_r.into(),
+            }),
+        })
+        .unwrap()
+}
+
+#[test]
+fn a_lossy_metal_reflects_and_absorbs_by_its_surface_impedance() {
+    use crate::data::material::lossy_metal::surface_impedance;
+    for (sigma, mu_r) in [(1e3, 1.0), (1e4, 50.0)] {
+        let mut project = project("100");
+        let metal = lossy_metal(&mut project, "metal", &sigma.to_string(), &mu_r.to_string());
+        layers(&mut project, &[("metal", metal, "40", "100")]);
+        plane_wave(&mut project, Direction::PlusZ, Polarization::X);
+        energy_balance(&mut project);
+        let results = run_meshed(
+            &mut project,
+            "40",
+            StopCriterion::EnergyDecay {
+                level_db: "-60".into(),
+            },
+        )
+        .unwrap();
+        let balance = fractions(&results);
+        let names: Vec<&str> = balance
+            .materials
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect();
+        assert_eq!(names, ["metal"], "the metal absorbs");
+        let eta = (super::medium::MU_0 / super::medium::EPS_0).sqrt();
+        for (k, &frequency) in balance.frequencies.iter().enumerate().step_by(100) {
+            let z = surface_impedance(sigma, mu_r, frequency);
+            let gamma = (z - Complex::new(eta, 0.0)) / (z + Complex::new(eta, 0.0));
+            let reflected = gamma.abs().powi(2);
+            let absorbed = balance.materials[0].1[k];
+            assert!(
+                (balance.faces[0].1[k] - reflected).abs() < 0.005,
+                "σ {sigma} at {frequency} Hz: reflected {}, analytic {reflected}",
+                balance.faces[0].1[k]
+            );
+            assert!(
+                (absorbed - (1.0 - reflected)).abs() < 0.005,
+                "σ {sigma} at {frequency} Hz: absorbed {absorbed}, analytic {}",
+                1.0 - reflected
+            );
+            assert!(balance.residual[k].abs() < 0.005);
+        }
+        let totals = balance.totals;
+        assert!(totals.residual.abs() < 0.01 * totals.injected, "{totals:?}");
+        assert!(totals.absorbed > 0.0, "{totals:?}");
+        assert_eq!(totals.modulation, 0.0, "a metal modulates nothing");
+    }
+}

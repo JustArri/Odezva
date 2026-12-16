@@ -36,7 +36,7 @@ use crate::{
         excitation::{ExcitationId, ExcitationKind, Mode, Terminal, plane_wave_vectors},
         field::Quantity,
         geometry::Axis,
-        material::MaterialKind,
+        material::{MaterialId, MaterialKind},
         model::{Model, ModelExcitation},
         object::Shape,
         setting::{SettingSpec, Settings},
@@ -107,6 +107,7 @@ impl Solver for Fdtd1d {
                 dispersion: true,
                 loss_tangent: true,
                 anisotropic_materials: true,
+                lossy_metal: true,
                 output_bands: true,
                 conversion: true,
                 lumped_elements: true,
@@ -743,7 +744,7 @@ impl<'a> Problem<'a> {
         let materials = Materials::new(input, model, Axis::X)?;
         let anisotropic = model.materials.iter().any(|material| match &material.kind {
             MaterialKind::Normal(normal) => normal.is_anisotropic(),
-            MaterialKind::Pec => false,
+            MaterialKind::Pec | MaterialKind::LossyMetal(_) => false,
         });
         let cross_materials = anisotropic
             .then(|| Materials::new(input, model, Axis::Y))
@@ -869,6 +870,21 @@ impl<'a> Problem<'a> {
                             .is_some_and(|(cross, _)| cross.list[index].general_electric())
                 })
         };
+        // Lossy metal faces carry their surface admittance as sheets.
+        let metal_ids: HashMap<usize, MaterialId> = materials
+            .ids
+            .iter()
+            .map(|(&id, &index)| (index, id))
+            .collect();
+        elements.add_surfaces(
+            &grid,
+            |index| {
+                let material = &materials.list[index];
+                let (sigma, mu_r) = material.metal?;
+                Some((metal_ids[&index], material.name.clone(), sigma, mu_r))
+            },
+            max_frequency,
+        );
         elements.attach(&grid, general_node)?;
         let frequencies = spectral::linspace(
             start,

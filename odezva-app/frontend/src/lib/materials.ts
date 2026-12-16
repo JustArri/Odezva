@@ -196,6 +196,11 @@ export function paletteColor(index: number): ColorInput {
 export function summarize(material: MaterialInfo): string {
     const kind = material.kind;
     if (kind.type === 'pec') return 'PEC';
+    if (kind.type === 'lossy_metal') {
+        const parts = [`lossy metal, σ ${kind.sigma.expression}`];
+        if (kind.mu_r.expression.trim() !== '1') parts.push(`μr ${kind.mu_r.expression}`);
+        return parts.join(' · ');
+    }
     const value = (field: { expression: string }) => field.expression;
     const parts = [`εr ${value(kind.epsilon_r)}`];
     if (kind.mu_r.expression.trim() !== '1') parts.push(`μr ${value(kind.mu_r)}`);

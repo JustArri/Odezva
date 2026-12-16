@@ -26,6 +26,7 @@ use std::borrow::Cow;
 
 mod color;
 pub mod loss_tangent;
+pub mod lossy_metal;
 
 pub(crate) use color::wraps;
 pub use color::{ColorInput, ColorScale, MaterialColor, PreviewColor, PreviewColorInput, Rgba};
@@ -51,6 +52,8 @@ pub enum MaterialKind<F> {
     Pec,
     /// Isotropic, linear material.
     Normal(NormalMaterial<F>),
+    /// A good conductor, solved by its surface impedance.
+    LossyMetal(lossy_metal::LossyMetal<F>),
 }
 
 /// An isotropic, linear material. With dispersion terms, `epsilon_r` and
@@ -233,6 +236,7 @@ impl<F> FieldSet<F> for MaterialKind<F> {
         match self {
             MaterialKind::Pec => Vec::new(),
             MaterialKind::Normal(normal) => normal.fields(),
+            MaterialKind::LossyMetal(metal) => metal.fields(),
         }
     }
 
@@ -240,6 +244,7 @@ impl<F> FieldSet<F> for MaterialKind<F> {
         match self {
             MaterialKind::Pec => MaterialKind::Pec,
             MaterialKind::Normal(normal) => MaterialKind::Normal(normal.map(f)),
+            MaterialKind::LossyMetal(metal) => MaterialKind::LossyMetal(metal.map(f)),
         }
     }
 }
@@ -495,14 +500,13 @@ pub const PROPERTY_VARIABLES: [&str; 4] = ["$eps_r", "$mu_r", "$sigma", "$sigma_
 /// The source of the property `name` stands for, in parentheses; `None` for
 /// a material without it.
 fn property_source(kind: &MaterialKind<ExprField>, name: &str, engine: &Engine) -> Option<String> {
-    let MaterialKind::Normal(normal) = kind else {
-        return None;
-    };
-    let field = match name {
-        "$eps_r" => normal.epsilon_r,
-        "$mu_r" => normal.mu_r,
-        "$sigma" => normal.sigma,
-        "$sigma_m" => normal.sigma_m,
+    let field = match (kind, name) {
+        (MaterialKind::Normal(normal), "$eps_r") => normal.epsilon_r,
+        (MaterialKind::Normal(normal), "$mu_r") => normal.mu_r,
+        (MaterialKind::Normal(normal), "$sigma") => normal.sigma,
+        (MaterialKind::Normal(normal), "$sigma_m") => normal.sigma_m,
+        (MaterialKind::LossyMetal(metal), "$mu_r") => metal.mu_r,
+        (MaterialKind::LossyMetal(metal), "$sigma") => metal.sigma,
         _ => return None,
     };
     Some(format!("({})", field.source(engine)))

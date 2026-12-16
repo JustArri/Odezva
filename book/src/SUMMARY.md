@@ -67,4 +67,5 @@
 - [Units rescale](design/units-rescale.md)
 - [Two polarizations in 1D](design/two-polarizations.md)
 - [Anisotropic materials](design/anisotropic-materials.md)
+- [Lossy metal](design/lossy-metal.md)
 - [Roadmap](design/roadmap.md)

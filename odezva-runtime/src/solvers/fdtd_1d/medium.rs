@@ -50,6 +50,9 @@ pub(super) struct Medium {
     pub sigma_m: f64,
     /// A perfect electric conductor: E = 0 inside.
     pub pec: bool,
+    /// Lossy metal, a conductor too, whose faces carry its surface
+    /// impedance.
+    pub metal: bool,
     /// The largest (f / f_max)·|n(f)| over space, time and the band: the
     /// band's top frequency divided by it is the shortest wavelength.
     pub max_index: f64,
@@ -229,6 +232,8 @@ impl Term {
 pub(super) struct Material {
     pub name: String,
     pub pec: bool,
+    /// Lossy metal's σ (S/m) and μ_r; it is `pec` inside.
+    pub metal: Option<(f64, f64)>,
     pub eps_r: Property,
     pub mu_r: Property,
     pub sigma: Property,
@@ -295,9 +300,23 @@ impl Materials {
         for material in &model.materials {
             ids.insert(material.id, list.len());
             let MaterialKind::Normal(normal) = &material.kind else {
+                let metal = match &material.kind {
+                    MaterialKind::LossyMetal(metal) => Some((
+                        metal
+                            .sigma
+                            .constant()
+                            .ok_or("a lossy metal's σ must be constant")?,
+                        metal
+                            .mu_r
+                            .constant()
+                            .ok_or("a lossy metal's μ_r must be constant")?,
+                    )),
+                    _ => None,
+                };
                 list.push(Material {
                     name: material.name.clone(),
                     pec: true,
+                    metal,
                     eps_r: Property::Constant(1.0),
                     mu_r: Property::Constant(1.0),
                     sigma: Property::Constant(0.0),
@@ -467,6 +486,7 @@ impl Materials {
             list.push(Material {
                 name: material.name.clone(),
                 pec: false,
+                metal: None,
                 eps_r,
                 mu_r,
                 sigma,
@@ -631,6 +651,7 @@ impl Materials {
                         sigma: 0.0,
                         sigma_m: 0.0,
                         pec: true,
+                        metal: material.metal.is_some(),
                         max_index: 1.0,
                         natural: 0.0,
                         material: index,
@@ -643,6 +664,7 @@ impl Materials {
                     sigma,
                     sigma_m,
                     pec: false,
+                    metal: false,
                     max_index: extremes.index,
                     natural: extremes.natural,
                     material: index,

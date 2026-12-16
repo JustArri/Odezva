@@ -10,7 +10,10 @@ preview_color                 how views draw it; see Preview color
 
 kind
 ├── pec                       perfect electric conductor
-└── normal                    isotropic and linear
+├── lossy_metal               a good conductor, by its surface impedance
+│   ├── sigma                 conductivity, constant
+│   └── mu_r                  relative permeability, constant
+└── normal                    linear
     ├── epsilon_r             relative permittivity (ε∞ when dispersive,
     │                         the value at f with a loss tangent)
     ├── mu_r                  relative permeability (μ∞ when dispersive,
@@ -20,7 +23,9 @@ kind
     ├── electric_dispersion   list of dispersion terms
     ├── magnetic_dispersion   list of dispersion terms
     ├── loss_tangent?         { tan_delta, frequency }
-    └── magnetic_loss_tangent?  the same, for μ
+    ├── magnetic_loss_tangent?  the same, for μ
+    └── anisotropy?           { x?, y?, z? }, each with any of the four
+                              bulk properties
 ```
 
 ## Built-in materials
@@ -254,6 +259,24 @@ properties vary in space or time has no curve, and `warnings` says why.
 PEC is refused. The GUI draws it as the material's **Response**: real
 parts and loss (tan δ or the imaginary part), the fit solid, the model
 dashed, the given values as markers. See [the design](../design/dispersion-plots.md).
+
+## Lossy metal
+
+A good conductor whose inside is not solved: solvers take its surface
+impedance Z_s = √(jωμ/σ) at its faces, so it needs no mesh to resolve the
+skin depth.
+
+```json
+{ "type": "lossy_metal", "sigma": "5.8e7", "mu_r": "1" }
+```
+
+`sigma` is positive and `mu_r` positive, both constants. The model holds
+only for metal thicker than a few skin depths δ = √(2/(ωμσ)) and for
+σ ≫ ωε₀; otherwise use a normal material with `sigma`. Its preview color
+may use `$sigma` and `$mu_r`. It has no bulk response, so the response
+below is refused for it, as for PEC. Solvers need the `lossy_metal`
+[capability](../solvers/capabilities.md). See
+[the design](../design/lossy-metal.md).
 
 ## Rules
 

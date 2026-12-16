@@ -2026,7 +2026,7 @@ mod tests {
         assert_eq!(project.revision(), revision);
         let NormalMaterial { epsilon_r, .. } = match project.material(glass).unwrap().kind {
             MaterialKind::Normal(normal) => normal,
-            MaterialKind::Pec => unreachable!(),
+            _ => unreachable!(),
         };
         assert_eq!(epsilon_r.expression, "4");
 
@@ -3062,6 +3062,7 @@ mod tests {
             dispersion: false,
             loss_tangent: false,
             anisotropic_materials: false,
+            lossy_metal: false,
             output_bands: false,
             conversion: false,
             lumped_elements: false,

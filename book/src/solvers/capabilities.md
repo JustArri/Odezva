@@ -36,6 +36,7 @@ comes per run or one per job, `cost` how large it is.
 | `simultaneous` | [Excitations solved together](../project/setups.md#solving-excitations-together) in one run |
 | `loss_tangent` | [Loss tangents](../project/materials.md#loss-tangent), electric and magnetic |
 | `anisotropic_materials` | [Per-axis properties](../project/materials.md#anisotropy) |
+| `lossy_metal` | [Lossy metal](../project/materials.md#lossy-metal), by its surface impedance |
 | `output_bands` | [Absolute spectra](../project/outputs.md#absolute-spectra) over a probe's band |
 | `conversion` | [Conversion](../project/outputs.md#conversion) functions and matrices |
 | `excitations` | Excitation types (`plane_wave`, `waveguide_port`, `discrete_port`, `voltage_source`, `current_source`) |

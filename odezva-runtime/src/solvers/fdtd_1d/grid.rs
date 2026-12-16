@@ -158,12 +158,16 @@ impl Grid {
                 _ => Some(i - 1),
             };
             let right = (i < cell_count).then_some(i);
-            let sides: Vec<usize> = left.into_iter().chain(right).collect();
+            let all: Vec<usize> = left.into_iter().chain(right).collect();
+            // A lossy metal's face sees only the side away from it; its
+            // surface current stands for the metal.
+            let open: Vec<usize> = all.iter().copied().filter(|&j| !cells[j].metal).collect();
+            node_pec[i] = open.is_empty() || open.iter().any(|&j| cells[j].pec);
+            let sides = if node_pec[i] { all } else { open };
             let length: f64 = sides.iter().map(|&j| h[j]).sum();
             node_eps[i] = sides.iter().map(|&j| h[j] * cells[j].eps).sum::<f64>() / length;
             node_sigma[i] = sides.iter().map(|&j| h[j] * cells[j].sigma).sum::<f64>() / length
                 + extra_sigma_nodes[i];
-            node_pec[i] = sides.iter().any(|&j| cells[j].pec);
             dual[i] = length / 2.0;
         }
         if low == End::Electric {
@@ -213,6 +217,10 @@ impl Grid {
         let mut db = vec![0.0; cell_count];
         for j in 0..cell_count {
             let medium = cells[j];
+            // H stays 0 inside a lossy metal, whose faces' E is not 0.
+            if medium.metal {
+                continue;
+            }
             let sigma_m = medium.sigma_m + extra_sigma_cells[j] * medium.mu / medium.eps;
             let loss = sigma_m * dt / (2.0 * medium.mu);
             da[j] = (1.0 - loss) / (1.0 + loss);
@@ -245,16 +253,16 @@ impl Grid {
     /// The conductivity of the material at node `i`, without the PML's.
     pub fn node_sigma_material(&self, i: usize) -> f64 {
         let sides = [i.checked_sub(1), (i < self.h.len()).then_some(i)];
-        let (weighted, length) =
-            sides
-                .into_iter()
-                .flatten()
-                .fold((0.0, 0.0), |(weighted, length), j| {
-                    (
-                        weighted + self.h[j] * self.cells[j].sigma,
-                        length + self.h[j],
-                    )
-                });
+        let (weighted, length) = sides
+            .into_iter()
+            .flatten()
+            .filter(|&j| !self.cells[j].metal)
+            .fold((0.0, 0.0), |(weighted, length), j| {
+                (
+                    weighted + self.h[j] * self.cells[j].sigma,
+                    length + self.h[j],
+                )
+            });
         if self.node_pec[i] {
             0.0
         } else {

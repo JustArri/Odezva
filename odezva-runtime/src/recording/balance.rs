@@ -226,11 +226,11 @@ impl TimeBalance {
             if let Some(index) = series.polarization {
                 values[index] = loss.polarization;
             }
-            // F C, and F dP/dt by the trapezoid rule. An element's books are
-            // the solver's.
+            // F C, and F dP/dt by the trapezoid rule. Booked losses are the
+            // solver's.
             let work = loss.field * loss.current * dt
                 + 0.5 * (loss.field + previous.field) * (loss.polarization - previous.polarization);
-            if lossy.element.is_none() {
+            if !lossy.booked {
                 self.absorbed += lossy.volume * work;
             }
             *previous = *loss;
