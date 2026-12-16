@@ -6357,3 +6357,98 @@ fn a_biased_detector_rests_at_its_operating_point_and_closes_its_books() {
     );
     assert!(totals.residual.abs() < 1e-3 * totals.injected, "{totals:?}");
 }
+
+/// The S-matrices, the electric field monitor's values and the balance's
+/// material fractions of a run.
+type Sampled = (Vec<[[Complex; 2]; 2]>, Vec<Complex>, Vec<Vec<f64>>);
+
+/// What a run of `project` with `sampling` set gives.
+fn sampled(project: &mut Project, sampling: &str, every: &str) -> Result<Sampled, JobError> {
+    let setup = SolverSetup::new("fdtd_1d")
+        .with("cells_per_wavelength", "40")
+        .with("min_cell_size", "0.01")
+        .with_choice("stop", "energy_decay")
+        .with("level_db", "-60")
+        .with_choice("fourier_sampling", sampling)
+        .with("fourier_every", every);
+    let results = run_setup(project, setup)?;
+    let (_, matrices) = s_matrix(&results);
+    let monitor = results
+        .outputs
+        .iter()
+        .find_map(|output| match &output.data {
+            OutputData::FieldSnapshot(snapshot) if snapshot.x.unit == "V/m" => {
+                Some(complex(&snapshot.x.data).to_vec())
+            }
+            _ => None,
+        })
+        .expect("a field monitor");
+    let materials = fractions(&results)
+        .materials
+        .into_iter()
+        .map(|(_, row)| row)
+        .collect();
+    Ok((matrices, monitor, materials))
+}
+
+#[test]
+fn sparse_fourier_sampling_keeps_the_results_of_every_step() {
+    let mut project = project("100");
+    let mut lossy = normal("4");
+    lossy.sigma = "0.05".into();
+    let slab = material(&mut project, "slab", lossy);
+    layers(
+        &mut project,
+        &[("slab", slab, "40", "50"), ("behind", VACUUM, "50", "100")],
+    );
+    port(&mut project, "p1", Face::ZMin, None);
+    port(&mut project, "p2", Face::ZMax, None);
+    s_parameters(&mut project);
+    monitor(&mut project, MonitorField::E, "3");
+    energy_balance(&mut project);
+
+    let (s, e, materials) = sampled(&mut project, "every_step", "1").unwrap();
+    for (sampling, every) in [("auto", "1"), ("every", "3")] {
+        let (s_sparse, e_sparse, materials_sparse) =
+            sampled(&mut project, sampling, every).unwrap();
+        let worst_s = s
+            .iter()
+            .zip(&s_sparse)
+            .flat_map(|(a, b)| (0..4).map(move |k| (a[k / 2][k % 2] - b[k / 2][k % 2]).abs()))
+            .fold(0.0, f64::max);
+        assert!(worst_s < 1e-3, "{sampling}: S off by {worst_s}");
+        let peak = e.iter().map(|v| v.abs()).fold(0.0, f64::max);
+        let worst_e = e
+            .iter()
+            .zip(&e_sparse)
+            .map(|(a, b)| (*a - *b).abs())
+            .fold(0.0, f64::max);
+        assert!(
+            worst_e < 1e-3 * peak,
+            "{sampling}: monitor off by {worst_e} of {peak}"
+        );
+        let worst_balance = materials
+            .iter()
+            .flatten()
+            .zip(materials_sparse.iter().flatten())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f64::max);
+        assert!(
+            worst_balance < 1e-3,
+            "{sampling}: balance off by {worst_balance}"
+        );
+    }
+}
+
+#[test]
+fn sparse_fourier_sampling_refuses_to_alias() {
+    let mut project = project("100");
+    port(&mut project, "p1", Face::ZMin, None);
+    port(&mut project, "p2", Face::ZMax, None);
+    s_parameters(&mut project);
+    let error = sampled(&mut project, "every", "1000").unwrap_err();
+    assert!(
+        format!("{error:?}").contains("sample more often"),
+        "{error:?}"
+    );
+}

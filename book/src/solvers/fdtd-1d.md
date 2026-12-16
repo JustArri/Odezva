@@ -24,6 +24,8 @@ their fitted admittance, and circuits as sheets of their netlist.
 | `excitation` | Results | `broadband` or `tone_sweep`: one run per frequency, each driven by a narrow Gaussian there, keeping only its frequency, so conversion orders never overlap ([tone sweeps](../design/tone-sweeps.md)) | `broadband` |
 | `tones` | Results | a whole number from 2 to 10 000, with `tone_sweep`: runs per excitation, spread over the frequencies of interest in place of `frequency_points` | 21 |
 | `frequency_points` | Results | a whole number from 1 to 1 000 000: frequencies of spectra and S-parameters over the project range | 1001 |
+| `fourier_sampling` | Results | `every_step`, `auto` or `every`: how often the running Fourier transforms of spectra, S-parameters, field monitors and the energy balance take a sample ([sparse transforms](../design/sparse-transforms.md)) | `every_step` |
+| `fourier_every` | Results | a whole number from 1, with `every`: steps between samples; the run fails if they cannot resolve the highest frequency it transforms at | 4 |
 | `materials_step` | Diagnostics | a time above 0: how often `materials_over_time` samples | 0.1 ns |
 
 ## Fields

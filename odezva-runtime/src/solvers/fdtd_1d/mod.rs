@@ -193,6 +193,16 @@ impl Solver for Fdtd1d {
         );
         let plan = Plan::new(input, &mut mesh, problem.frequencies.clone())
             .map_err(SolverError::Failed)?;
+        let every = fourier_every(
+            input.settings,
+            problem.grid.dt,
+            plan.top_frequency(),
+            problem.max_frequency,
+            input.model.nonlinear().is_empty() && !problem.elements.time_varying(),
+        )
+        .map_err(SolverError::Failed)?;
+        tracing::info!("Fourier transforms sample every {every} steps");
+        let plan = plan.sampling_every(every);
         if let Some(together) = problem.together(input).map_err(SolverError::Failed)? {
             let (run, diagnostics) =
                 problem.solve(input, &plan, &mesh, &together, true, context)?;
@@ -652,7 +662,69 @@ fn settings() -> Vec<SettingSpec> {
                 "Frequencies of probe spectra and S-parameters, spread evenly over the project's \
                  frequencies of interest.",
             ),
+        SettingSpec::choice(
+            "fourier_sampling",
+            "Fourier sampling",
+            &[
+                ("every_step", "Every step"),
+                ("auto", "Automatic"),
+                ("every", "Every n steps"),
+            ],
+        )
+        .grouped("Results")
+        .described(
+            "How often the running Fourier transforms of spectra, S-parameters, field monitors \
+             and the energy balance take a sample. Automatic takes one per quarter period of the \
+             highest frequency in the run, which loses nothing when the fields hold nothing \
+             above three times it; diodes, nonlinear and time-varying materials or elements make \
+             harmonics, so with them it takes every step.",
+        ),
+        SettingSpec::integer("fourier_every", "Sample every", 4)
+            .min(1.0, true)
+            .max(1_000_000.0, true)
+            .when("fourier_sampling", &["every"])
+            .grouped("Results")
+            .described(
+                "Steps between samples. The run fails if the sampling cannot resolve the \
+                 highest frequency it transforms at.",
+            ),
     ]
+}
+
+/// What automatic Fourier sampling resolves, as a multiple of the highest
+/// frequency in the run: four samples per its period.
+const AUTO_SAMPLES_PER_PERIOD: f64 = 4.0;
+
+/// Every how many steps of `dt` the running transforms take a sample, as
+/// the setup asks: `top` is the highest frequency they transform at,
+/// `highest` that of the run's signals, and `linear` whether the structure
+/// is linear and time-invariant.
+fn fourier_every(
+    settings: &Settings,
+    dt: f64,
+    top: f64,
+    highest: f64,
+    linear: bool,
+) -> Result<usize, String> {
+    match settings.choice("fourier_sampling") {
+        "auto" if linear => {
+            let fastest = top.max(highest);
+            Ok(((1.0 / (AUTO_SAMPLES_PER_PERIOD * fastest * dt)).floor() as usize).max(1))
+        }
+        "every" => {
+            let every = settings.integer("fourier_every").max(1) as usize;
+            let nyquist = 1.0 / (2.0 * every as f64 * dt);
+            if nyquist <= top {
+                return Err(format!(
+                    "Fourier sampling every {every} steps of {dt:.3e} s resolves up to \
+                     {nyquist:.4e} Hz, below the highest frequency the run transforms at, \
+                     {top:.4e} Hz; sample more often"
+                ));
+            }
+            Ok(every)
+        }
+        _ => Ok(1),
+    }
 }
 
 fn constant(value: &ExpressionValue, what: &str) -> Result<f64, String> {
