@@ -151,6 +151,8 @@ pub(super) struct TimeBalance {
     banks: Option<[DftBank; 2]>,
     frequencies: Vec<f64>,
     dt: f64,
+    /// Every how many steps its spectra take a sample.
+    every: usize,
     losses: Vec<Loss<f64>>,
     values: [Vec<f64>; 2],
     previous: Vec<Loss<f64>>,
@@ -168,7 +170,8 @@ impl TimeBalance {
         }
     }
 
-    pub fn new(lossy: &[Lossy], frequencies: &[f64], dt: f64) -> Self {
+    /// Its spectra take every `every`-th step.
+    pub fn new(lossy: &[Lossy], frequencies: &[f64], dt: f64, every: usize) -> Self {
         let mut counts = [0, 0];
         let series = lossy
             .iter()
@@ -192,6 +195,7 @@ impl TimeBalance {
             banks: None,
             frequencies: frequencies.to_vec(),
             dt,
+            every,
             losses: vec![Loss::default(); lossy.len()],
             values: [vec![0.0; counts[0]], vec![0.0; counts[1]]],
             previous: vec![Loss::default(); lossy.len()],
@@ -203,11 +207,12 @@ impl TimeBalance {
         if self.series.is_empty() {
             return;
         }
-        let (frequencies, dt, counts) = (&self.frequencies, self.dt, self.counts);
+        let (frequencies, dt, counts, every) =
+            (&self.frequencies, self.dt, self.counts, self.every);
         let banks = self.banks.get_or_insert_with(|| {
             [
-                DftBank::new(frequencies, counts[0], times.e, dt),
-                DftBank::new(frequencies, counts[1], times.h, dt),
+                DftBank::new(frequencies, counts[0], times.e, dt, every),
+                DftBank::new(frequencies, counts[1], times.h, dt, every),
             ]
         });
         fields.losses(&mut self.losses);

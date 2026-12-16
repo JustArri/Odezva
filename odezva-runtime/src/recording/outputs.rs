@@ -58,20 +58,23 @@ fn spectrum_unit(field: ProbeField) -> &'static str {
 pub(super) struct Transform {
     frequencies: Vec<f64>,
     dft: Option<Dft>,
+    /// Every how many samples it takes one.
+    every: usize,
 }
 
 impl Transform {
-    fn new(frequencies: Vec<f64>) -> Self {
+    fn new(frequencies: Vec<f64>, every: usize) -> Self {
         Self {
             frequencies,
             dft: None,
+            every,
         }
     }
 
     fn add(&mut self, value: f64, time: f64, step: f64) {
-        let frequencies = &self.frequencies;
+        let (frequencies, every) = (&self.frequencies, self.every);
         self.dft
-            .get_or_insert_with(|| Dft::new(frequencies, time, step))
+            .get_or_insert_with(|| Dft::new(frequencies, time, step).every(every))
             .add(value);
     }
 
@@ -231,6 +234,8 @@ pub(super) enum TimeOutput {
         /// The conversion's shifted frequencies and their transform.
         conversion: Option<(Shifted, Transform)>,
         absolute_unit: &'static str,
+        /// Every how many samples its transforms take one.
+        every: usize,
     },
     Frequency {
         field: MonitorField,
@@ -240,6 +245,9 @@ pub(super) enum TimeOutput {
         frequency: f64,
         sums: Sums,
         spectrum: Complex,
+        /// Every how many steps it takes a sample, and the steps so far.
+        every: usize,
+        steps: usize,
     },
     Times {
         field: MonitorField,
@@ -323,6 +331,7 @@ impl TimeOutput {
         tap: Option<&(usize, Grid<Array>)>,
         frequencies: &[f64],
         dt: f64,
+        every: usize,
     ) -> Self {
         let Some((tap, grid)) = tap else {
             return match kind {
@@ -351,18 +360,22 @@ impl TimeOutput {
                 dft: None,
                 frequencies: frequencies.to_vec(),
                 band: band.as_ref().map(|band| {
-                    Transform::new(spectral::linspace(
-                        constant(&band.start),
-                        constant(&band.end),
-                        frequencies.len(),
-                    ))
+                    Transform::new(
+                        spectral::linspace(
+                            constant(&band.start),
+                            constant(&band.end),
+                            frequencies.len(),
+                        ),
+                        every,
+                    )
                 }),
                 conversion: conversion.as_ref().map(|conversion| {
                     let shifted = Shifted::new(conversion, frequencies);
-                    let transform = Transform::new(shifted.frequencies.clone());
+                    let transform = Transform::new(shifted.frequencies.clone(), every);
                     (shifted, transform)
                 }),
                 absolute_unit: spectrum_unit(*field),
+                every,
             },
             OutputKind::FieldMonitor {
                 field,
@@ -376,6 +389,8 @@ impl TimeOutput {
                 frequency: constant(frequency),
                 sums: Sums::new(*field, points),
                 spectrum: Complex::ZERO,
+                every,
+                steps: 0,
             },
             OutputKind::FieldMonitor {
                 field,
@@ -483,6 +498,7 @@ impl TimeOutput {
                 frequencies,
                 band,
                 conversion,
+                every,
                 ..
             } => {
                 let time = if *electric { times.e } else { times.h };
@@ -497,7 +513,7 @@ impl TimeOutput {
                 };
                 start.get_or_insert(time);
                 values.push(value);
-                dft.get_or_insert_with(|| Dft::new(frequencies, time, *step))
+                dft.get_or_insert_with(|| Dft::new(frequencies, time, *step).every(*every))
                     .add(value);
                 if let Some(band) = band {
                     band.add(value, time, *step);
@@ -512,12 +528,20 @@ impl TimeOutput {
                 frequency,
                 sums,
                 spectrum,
+                every,
+                steps,
                 ..
             } => {
+                let taken = steps.is_multiple_of(*every);
+                *steps += 1;
+                if !taken {
+                    return;
+                }
                 fields.sample(*tap, frame);
                 let angular = -2.0 * PI * *frequency;
-                let phase = Complex::cis(angular * times.e);
-                sums.add(frame, phase, Complex::cis(angular * times.h));
+                let weight = Complex::new(*every as f64, 0.0);
+                let phase = Complex::cis(angular * times.e) * weight;
+                sums.add(frame, phase, Complex::cis(angular * times.h) * weight);
                 *spectrum += phase * signal;
             }
             TimeOutput::Times {

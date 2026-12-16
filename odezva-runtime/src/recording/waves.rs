@@ -168,7 +168,7 @@ impl PortRecording {
             })
             .collect();
         let n = ports.len();
-        let dft = Dft::new(&frequencies, 0.0, dt);
+        let dft = Dft::new(&frequencies, 0.0, dt).every(plan.every);
         Some(Self {
             ports,
             incident: vec![Vec::new(); n],
@@ -342,7 +342,7 @@ impl TimeWaves {
     }
 
     pub fn new(plan: &Plan, drives: &[Drive], dt: f64) -> Self {
-        let signal = Dft::new(&plan.frequencies, 0.0, dt);
+        let signal = Dft::new(&plan.frequencies, 0.0, dt).every(plan.every);
         let ports = plan.port_exits().count();
         let drives: Vec<Driven> = drives
             .iter()
@@ -351,8 +351,8 @@ impl TimeWaves {
                 exit: excited(plan, drive.terminal),
                 values: signal.clone(),
                 delivered: matches!(drive.incident, Incident::Source { .. }).then(|| {
-                    let voltage = Dft::new(&plan.frequencies, 0.0, dt);
-                    let current = Dft::new(&plan.frequencies, -dt / 2.0, dt);
+                    let voltage = Dft::new(&plan.frequencies, 0.0, dt).every(plan.every);
+                    let current = Dft::new(&plan.frequencies, -dt / 2.0, dt).every(plan.every);
                     ([voltage, current], 0.0)
                 }),
                 series: plan.input.wants(EXCITATION).then(Vec::new),
@@ -368,7 +368,9 @@ impl TimeWaves {
             conversions: plan
                 .conversions
                 .iter()
-                .map(|shifted| vec![Dft::new(&shifted.frequencies, 0.0, dt); ports])
+                .map(|shifted| {
+                    vec![Dft::new(&shifted.frequencies, 0.0, dt).every(plan.every); ports]
+                })
                 .collect(),
             recordings: plan
                 .input

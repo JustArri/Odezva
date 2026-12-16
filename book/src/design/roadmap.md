@@ -142,7 +142,9 @@ Left from the [conversion results](conversion.md):
 - **Voltage and current sources**: done in the 1D FDTD, as excitations of
   their own ([design](sources.md)). Solved together with a port they model
   a bias network in the field.
-- **Sparser Fourier transforms**: sampling every few steps, as an option.
+- **Sparser Fourier transforms**: done in the 1D FDTD, as a setting that
+  samples every step, every n steps or as often as the run's highest
+  frequency needs ([design](sparse-transforms.md)).
 - **Meshers** described like solvers, with settings, capabilities and a
   mesh a client can ask a job for.
 - **Capabilities per solver** in the GUI: each solver's own card lists

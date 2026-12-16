@@ -235,6 +235,8 @@ pub struct Plan<'a> {
     lossy: Vec<Lossy>,
     /// The conversions of S-parameters, in the order of the outputs.
     conversions: Vec<Shifted>,
+    /// Every how many steps the running transforms take a sample.
+    every: usize,
 }
 
 /// A conversion's orders and the frequencies it transforms at: every input
@@ -373,7 +375,52 @@ impl<'a> Plan<'a> {
             exits: mesh.exits(),
             lossy: if balance { mesh.lossy() } else { Vec::new() },
             conversions,
+            every: 1,
         })
+    }
+
+    /// The same plan with running transforms taking every `every`-th step.
+    pub fn sampling_every(mut self, every: usize) -> Self {
+        self.every = every.max(1);
+        self
+    }
+
+    /// The highest frequency any running transform is taken at, Hz: of
+    /// spectra, S-parameters and their conversions, absolute spectra over
+    /// a band, and field monitors.
+    pub fn top_frequency(&self) -> f64 {
+        let constant = |value: &ExpressionValue| value.constant().unwrap_or_default();
+        let mut top = self.frequencies.iter().copied().fold(0.0, f64::max);
+        for shifted in &self.conversions {
+            top = shifted.frequencies.iter().copied().fold(top, f64::max);
+        }
+        for output in &self.input.model.outputs {
+            let found = match &output.kind {
+                OutputKind::FieldProbe {
+                    band, conversion, ..
+                } => band
+                    .as_ref()
+                    .map(|band| constant(&band.end))
+                    .into_iter()
+                    .chain(conversion.as_ref().map(|conversion| {
+                        Shifted::new(conversion, &self.frequencies)
+                            .frequencies
+                            .into_iter()
+                            .fold(0.0, f64::max)
+                    }))
+                    .fold(0.0, f64::max),
+                OutputKind::PortSignals {
+                    band: Some(band), ..
+                } => constant(&band.end),
+                OutputKind::FieldMonitor {
+                    at: Sampling::Frequency { frequency },
+                    ..
+                } => constant(frequency),
+                _ => 0.0,
+            };
+            top = top.max(found.abs());
+        }
+        top
     }
 
     pub fn frequencies(&self) -> &[f64] {
@@ -417,7 +464,15 @@ impl<'a> Plan<'a> {
             .outputs
             .iter()
             .zip(&self.taps)
-            .map(|(output, tap)| TimeOutput::new(&output.kind, tap.as_ref(), &self.frequencies, dt))
+            .map(|(output, tap)| {
+                TimeOutput::new(
+                    &output.kind,
+                    tap.as_ref(),
+                    &self.frequencies,
+                    dt,
+                    self.every,
+                )
+            })
             .collect();
         TimeRun {
             plan: self,
@@ -426,7 +481,7 @@ impl<'a> Plan<'a> {
             waves: TimeWaves::new(self, drives, dt),
             balance: self
                 .wants_balance()
-                .then(|| TimeBalance::new(&self.lossy, &self.frequencies, dt)),
+                .then(|| TimeBalance::new(&self.lossy, &self.frequencies, dt, self.every)),
             dt,
             checks: None,
         }
