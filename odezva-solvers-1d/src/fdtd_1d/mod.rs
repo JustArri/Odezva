@@ -63,7 +63,7 @@ use elements::Elements;
 pub use frequency::Fdfd1d;
 use general::General;
 use grid::{End, Grid, Layout, MeshSettings};
-use medium::{C_0, Material, Materials, Medium};
+use medium::{C_0, Material, Materials, Medium, SPACE_SAMPLES};
 use sampling::{Driven, FdtdMesh, LossPoint, Viewer};
 use std::{collections::HashMap, f64::consts::FRAC_PI_2};
 
@@ -933,9 +933,22 @@ impl<'a> Problem<'a> {
                 2.0 * longest_signal + SAMPLED_TRANSITS * (extent.end - extent.start) / C_0
             }
         };
-        let mut media = materials.media(input, &regions, duration, max_frequency)?;
+        // Each interval sampled evenly along z.
+        let samples: Vec<Vec<[f64; 3]>> = regions
+            .iter()
+            .map(|intervals| {
+                let last = (SPACE_SAMPLES - 1) as f64;
+                intervals
+                    .iter()
+                    .flat_map(|&(a, b)| {
+                        (0..SPACE_SAMPLES).map(move |n| [0.0, 0.0, a + (b - a) * n as f64 / last])
+                    })
+                    .collect()
+            })
+            .collect();
+        let mut media = materials.media(input, &samples, duration, max_frequency)?;
         let mut cross_media = match &cross_materials {
-            Some(cross) => Some(cross.media(input, &regions, duration, max_frequency)?),
+            Some(cross) => Some(cross.media(input, &samples, duration, max_frequency)?),
             None => None,
         };
         // Both axes share a mesh: the slower medium sizes it.

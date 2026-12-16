@@ -8,3 +8,4 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 tracing = "0.1"
 odezva-core = { path = "../odezva-core" }
 odezva-solver = { path = "../odezva-solver" }
+odezva-fdtd = { path = "../odezva-fdtd" }
