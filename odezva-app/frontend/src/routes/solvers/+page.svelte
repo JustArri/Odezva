@@ -1,6 +1,7 @@
 <script lang="ts">
     import Icon from '@iconify/svelte';
     import check from '@iconify-icons/lucide/check';
+    import chevronRight from '@iconify-icons/lucide/chevron-right';
     import minus from '@iconify-icons/lucide/minus';
     import {
         Boundary,
@@ -16,6 +17,7 @@
     import { runtime } from '$lib/state/connection.svelte';
     import { mesherById, meshers, solvers, solversLoaded } from '$lib/state/solvers.svelte';
     import { describeKind, describeSiDefault } from '$lib/settings';
+    import { onMount } from 'svelte';
 
     type Row = { label: string; has: (capabilities: Capabilities) => boolean };
     type Group = { title: string; rows: Row[] };
@@ -140,6 +142,36 @@
         ];
     }
 
+    /** Which cards are open, by their element id; all start closed. */
+    let open = $state<Record<string, boolean>>({});
+    const cardIds = $derived([
+        ...list.map((solver) => `solver-${solver.id}`),
+        ...mesherList.map((mesher) => `mesher-${mesher.id}`)
+    ]);
+    const allOpen = $derived(cardIds.length > 0 && cardIds.every((id) => open[id]));
+
+    function setAll(value: boolean) {
+        open = Object.fromEntries(cardIds.map((id) => [id, value]));
+    }
+
+    /** Opens the card a link points at, such as `#mesher-rectilinear_1d`. */
+    function openTarget(hash: string) {
+        const id = decodeURIComponent(hash.replace(/^#/, ''));
+        if (id) open[id] = true;
+    }
+
+    onMount(() => openTarget(location.hash));
+
+    /** A one-line summary of what a solver handles, for its closed card. */
+    function summary(capabilities: Capabilities): string {
+        const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+        return [
+            capabilities.dimensions.map((d) => dimensionLabels[d] ?? d).join(', '),
+            count(capabilities.excitations.length, 'excitation', 'excitations'),
+            count(capabilities.outputs.length, 'output', 'outputs')
+        ].join(' · ');
+    }
+
     /** A group's rows the solver supports, and those it does not. */
     function split(group: Group, capabilities: Capabilities): [string[], string[]] {
         const rows = group.rows;
@@ -214,14 +246,21 @@
 
 <div class="relative overflow-auto">
     <div class="mx-auto grid max-w-5xl gap-8 px-6 py-8">
-        <div>
-            <h1 class="text-lg font-semibold">Solvers</h1>
-            <p class="text-muted mt-1 text-xs">
-                Run by the job service at {runtime.url}{runtime.serverVersion
-                    ? ` · v${runtime.serverVersion}`
-                    : ''}. Each solver reports what it supports on its own card; a job that uses
-                anything else is refused.
-            </p>
+        <div class="flex items-start gap-4">
+            <div class="flex-1">
+                <h1 class="text-lg font-semibold">Solvers</h1>
+                <p class="text-muted mt-1 text-xs">
+                    Run by the job service at {runtime.url}{runtime.serverVersion
+                        ? ` · v${runtime.serverVersion}`
+                        : ''}. Each solver reports what it supports on its own card; a job that uses
+                    anything else is refused.
+                </p>
+            </div>
+            {#if list.length}
+                <button type="button" class="btn shrink-0" onclick={() => setAll(!allOpen)}>
+                    {allOpen ? 'Collapse all' : 'Expand all'}
+                </button>
+            {/if}
         </div>
 
         {#if runtime.status === 'offline' && !solversLoaded()}
@@ -231,35 +270,49 @@
         {:else if !list.length}
             <p class="text-muted text-sm">The job service has no solvers.</p>
         {:else}
-            <section class="grid gap-3">
+            <section class="grid gap-3" aria-label="Solvers">
                 {#each list as solver (solver.id)}
-                    <article
-                        id="solver-{solver.id}"
-                        class="border-line bg-panel grid content-start gap-1 rounded-md border p-4">
-                        <div class="flex items-baseline gap-2">
-                            <h2 class="font-medium">{solver.name}</h2>
-                            <span class="text-faint text-xs">v{solver.version}</span>
-                        </div>
-                        <div class="text-muted text-xs">
-                            <code>{solver.id}</code>
-                        </div>
-                        <p class="mt-1 text-sm">{solver.description}</p>
-                        {#if solver.mesher}
-                            {@const mesher = mesherById(solver.mesher)}
-                            <p class="text-muted mt-1 text-xs">
-                                Its first settings are those of its mesher,
-                                <a class="hover:text-fg underline" href="#mesher-{solver.mesher}">
-                                    {mesher?.name ?? solver.mesher}
-                                </a>
-                            </p>
-                        {/if}
-                        <div class="mt-2 grid gap-6 md:grid-cols-[minmax(12rem,1fr)_2fr]">
-                            {@render capabilityList(solver)}
-                            {#if solver.settings.length}
-                                <div>{@render settingsTable(solver.settings)}</div>
+                    {@const id = `solver-${solver.id}`}
+                    <details
+                        {id}
+                        bind:open={open[id]}
+                        class="border-line bg-panel group rounded-md border">
+                        <summary
+                            class="hover:bg-hover grid cursor-pointer list-none gap-1 rounded-md p-4 [&::-webkit-details-marker]:hidden">
+                            <div class="flex items-baseline gap-2">
+                                <Icon
+                                    icon={chevronRight}
+                                    class="text-faint size-4 shrink-0 self-center transition-transform group-open:rotate-90" />
+                                <h2 class="font-medium">{solver.name}</h2>
+                                <span class="text-faint text-xs">v{solver.version}</span>
+                                <code class="text-muted text-xs">{solver.id}</code>
+                                <span class="text-muted ml-auto text-xs">
+                                    {summary(solver.capabilities)}
+                                </span>
+                            </div>
+                            <p class="pl-6 text-sm">{solver.description}</p>
+                        </summary>
+                        <div class="grid gap-1 px-4 pb-4 pl-10">
+                            {#if solver.mesher}
+                                {@const mesher = mesherById(solver.mesher)}
+                                <p class="text-muted text-xs">
+                                    Its first settings are those of its mesher,
+                                    <a
+                                        class="hover:text-fg underline"
+                                        href="#mesher-{solver.mesher}"
+                                        onclick={() => openTarget(`#mesher-${solver.mesher}`)}>
+                                        {mesher?.name ?? solver.mesher}
+                                    </a>
+                                </p>
                             {/if}
+                            <div class="mt-2 grid gap-6 md:grid-cols-[minmax(12rem,1fr)_2fr]">
+                                {@render capabilityList(solver)}
+                                {#if solver.settings.length}
+                                    <div>{@render settingsTable(solver.settings)}</div>
+                                {/if}
+                            </div>
                         </div>
-                    </article>
+                    </details>
                 {/each}
             </section>
 
@@ -268,33 +321,43 @@
                     <h2 class="eyebrow">Meshers</h2>
                     <div class="grid gap-3 sm:grid-cols-2">
                         {#each mesherList as mesher (mesher.id)}
-                            <article
-                                id="mesher-{mesher.id}"
-                                class="border-line bg-panel grid content-start gap-1 rounded-md border p-4">
-                                <div class="flex items-baseline gap-2">
-                                    <h3 class="font-medium">{mesher.name}</h3>
-                                    <span class="text-faint text-xs">v{mesher.version}</span>
+                            {@const id = `mesher-${mesher.id}`}
+                            <details
+                                {id}
+                                bind:open={open[id]}
+                                class="border-line bg-panel group rounded-md border">
+                                <summary
+                                    class="hover:bg-hover grid cursor-pointer list-none gap-1 rounded-md p-4 [&::-webkit-details-marker]:hidden">
+                                    <div class="flex items-baseline gap-2">
+                                        <Icon
+                                            icon={chevronRight}
+                                            class="text-faint size-4 shrink-0 self-center transition-transform group-open:rotate-90" />
+                                        <h3 class="font-medium">{mesher.name}</h3>
+                                        <span class="text-faint text-xs">v{mesher.version}</span>
+                                    </div>
+                                    <div class="text-muted pl-6 text-xs">
+                                        <code>{mesher.id}</code>
+                                        · used by {list
+                                            .filter((solver) => solver.mesher === mesher.id)
+                                            .map((solver) => solver.name)
+                                            .join(', ')}
+                                    </div>
+                                    <p class="pl-6 text-sm">{mesher.description}</p>
+                                </summary>
+                                <div class="grid gap-1 px-4 pb-4 pl-10">
+                                    <ul class="grid gap-0.5 text-xs">
+                                        {#each mesherTraits(mesher) as trait (trait)}
+                                            <li class="flex items-center gap-1.5">
+                                                <Icon icon={check} class="text-ok size-3.5" />
+                                                {trait}
+                                            </li>
+                                        {/each}
+                                    </ul>
+                                    {#if mesher.settings.length}
+                                        {@render settingsTable(mesher.settings)}
+                                    {/if}
                                 </div>
-                                <div class="text-muted text-xs">
-                                    <code>{mesher.id}</code>
-                                    · used by {list
-                                        .filter((solver) => solver.mesher === mesher.id)
-                                        .map((solver) => solver.name)
-                                        .join(', ')}
-                                </div>
-                                <p class="mt-1 text-sm">{mesher.description}</p>
-                                <ul class="mt-1 grid gap-0.5 text-xs">
-                                    {#each mesherTraits(mesher) as trait (trait)}
-                                        <li class="flex items-center gap-1.5">
-                                            <Icon icon={check} class="text-ok size-3.5" />
-                                            {trait}
-                                        </li>
-                                    {/each}
-                                </ul>
-                                {#if mesher.settings.length}
-                                    {@render settingsTable(mesher.settings)}
-                                {/if}
-                            </article>
+                            </details>
                         {/each}
                     </div>
                 </section>

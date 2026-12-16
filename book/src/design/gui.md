@@ -291,7 +291,8 @@ other addresses). `bun run check` and
   (`carryOver`); settings it does not take are listed with *Remove*.
 - The Solvers page gives each solver a card with its capabilities by group
   and its settings (key, kind, range, SI default), and each mesher a card
-  of its own.
+  of its own. Cards start closed, showing a one-line summary and the
+  description, so the list stays short as solvers are added.
 
 ### Decisions in step 6
 
