@@ -542,6 +542,7 @@ impl Model {
 
         let mut used: BTreeSet<_> = model_objects.iter().map(|object| object.material).collect();
         used.insert(domain.background());
+        let colors = materials.color_engine(engine);
         let model_materials: Vec<_> = used
             .into_iter()
             .filter_map(|id| {
@@ -554,7 +555,7 @@ impl Model {
                     loss_tangent_fit,
                     magnetic_loss_tangent_fit,
                     kind,
-                    preview_color: field_values(material.preview_color(), engine, si).resolved(),
+                    preview_color: field_values(material.preview_color(), &colors, si).resolved(),
                 })
             })
             .collect();

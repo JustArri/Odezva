@@ -281,7 +281,10 @@ impl Colors {
         let length = units.si_factor(Quantity::Length);
         let coordinates = z.iter().map(|&z| Coordinate::new(0.0, 0.0, z / length));
         let runtime = (!ids.is_empty())
-            .then(|| ExpressionRuntime::new(project.expressions(), ids.clone(), coordinates).ok())
+            .then(|| {
+                let colors = definition.materials().color_engine(project.expressions());
+                ExpressionRuntime::new(&colors, ids.clone(), coordinates).ok()
+            })
             .flatten();
         Self {
             values: vec![vec![0.0; z.len()]; ids.len()],
@@ -397,7 +400,8 @@ mod tests {
     use super::*;
     use crate::data::{
         material::{
-            ColorInput, ColorScale, MaterialInput, MaterialKind, NormalMaterial, PreviewColorInput,
+            ColorInput, ColorScale, MaterialColor as ColorInfo, MaterialInput, MaterialKind,
+            NormalMaterial, PreviewColorInput,
         },
         object::ObjectInput,
         units::{Interval, Units},
@@ -405,6 +409,10 @@ mod tests {
 
     /// Vacuum from 0 to 10 mm and a slab from 10 to 20 mm colored `color`.
     fn project(color: ColorInput) -> Project {
+        project_with(color, "2")
+    }
+
+    fn project_with(color: ColorInput, epsilon_r: &str) -> Project {
         let mut project = Project::new(
             "map".into(),
             Dimension::One,
@@ -420,7 +428,7 @@ mod tests {
                     color,
                 }),
                 kind: MaterialKind::Normal(NormalMaterial {
-                    epsilon_r: "2".into(),
+                    epsilon_r: epsilon_r.into(),
                     mu_r: "1".into(),
                     sigma: "0".into(),
                     sigma_m: "0".into(),
@@ -494,6 +502,35 @@ mod tests {
         assert_eq!(slab.len(), POINTS_1D / 2);
         assert!(slab[0] <= 1 && slab[slab.len() - 1] >= 254, "{slab:?}");
         assert!(slab.windows(2).all(|pair| pair[0] <= pair[1]));
+    }
+
+    #[test]
+    fn a_color_may_follow_its_materials_permittivity() {
+        let project = project_with(
+            ColorInput::Scale {
+                value: "$eps_r - 1".into(),
+                scale: ColorScale::Gray,
+                a: "1".into(),
+            },
+            "1 + ($z - 10) / 10",
+        );
+        let model = project.model().unwrap();
+        assert!(model.warnings.is_empty(), "{:?}", model.warnings);
+        let info = project.material(MaterialId(2)).unwrap();
+        let ColorInfo::Scale { value, .. } = &info.preview_color.color else {
+            panic!("a scale expected");
+        };
+        assert_eq!(value.expression, "$eps_r - 1");
+        assert!(matches!(value.value, ExpressionValue::Varying { .. }));
+
+        let map = material_map(&project, None, None).unwrap();
+        assert!(map.warnings.is_empty(), "{:?}", map.warnings);
+        let colors = decode(&map.colors);
+        let slab: Vec<u8> = (0..POINTS_1D)
+            .filter(|&i| map.materials[i] != MaterialId(0))
+            .map(|i| colors[4 * i])
+            .collect();
+        assert!(slab[0] <= 1 && slab[slab.len() - 1] >= 254, "{slab:?}");
     }
 
     #[test]

@@ -85,14 +85,20 @@ preview_color (tagged by `type`)
   as constants, not parametrized.
 
 A **parametrized** color's channels may use `$t`, `$x`, `$y` and `$z`, like
-the bulk properties, so the color can show how the material behaves. A
-shared parameter keeps it in step with the property it shows:
+the bulk properties, so the color can show how the material behaves. They
+may also use the material's own bulk properties: `$eps_r`, `$mu_r`,
+`$sigma` and `$sigma_m`, in project units. Each one stands for the
+property's expression, so the color follows the property wherever and
+whenever it varies:
 
 ```json
-{ "name": "u", "expression": "($z - 30) / 10" }
-{ "epsilon_r": "1 + 3 * u", … }
-{ "preview_color": { "parametrized": true, "type": "scale", "value": "u", "scale": "viridis" } }
+{ "epsilon_r": "1 + 3 * ($z - 30) / 10", … }
+{ "preview_color": { "parametrized": true, "type": "scale", "value": "($eps_r - 1) / 3", "scale": "viridis" } }
 ```
+
+A property variable is the bulk value, without dispersion terms or a loss
+tangent. A material without the property, such as PEC, cannot use it: the
+channel fails to evaluate, and the model warns about it.
 
 A color that is **not parametrized** keeps its channels' expressions, but
 is drawn as one color, each channel at its value with the variables at 0,

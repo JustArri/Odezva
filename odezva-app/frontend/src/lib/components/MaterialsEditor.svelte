@@ -378,9 +378,17 @@
                         <code class="font-mono">$t</code>
                         and
                         <code class="font-mono">$z</code>
-                        like the properties, to show how the material behaves: channels from 0 to 1,
-                        clamped, hue in degrees, wrapping. The geometry view and results draw it as sampled
-                        by the last model update.
+                        like the properties, and with the material's own
+                        <code class="font-mono">$eps_r</code>
+                        ,
+                        <code class="font-mono">$mu_r</code>
+                        ,
+                        <code class="font-mono">$sigma</code>
+                        and
+                        <code class="font-mono">$sigma_m</code>
+                        in project units, to show how the material behaves: channels from 0 to 1, clamped,
+                        hue in degrees, wrapping. The geometry view and results draw it as sampled by
+                        the last model update.
                     </p>
                     <div class="flex flex-wrap items-end gap-3">
                         <label class="flex flex-col gap-1">

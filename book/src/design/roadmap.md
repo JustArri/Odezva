@@ -127,7 +127,8 @@ Left from the [conversion results](conversion.md):
   extrusions, Booleans and imports in 3D.
 - **Units**: done, as a rescale action that rewrites every field to keep its
   value ([design](units-rescale.md)).
-- **Colors**: property variables in color expressions (`$eps_r`, `$sigma`).
+- **Colors**: done, as property variables in color expressions (`$eps_r`,
+  `$sigma`), see [materials](../project/materials.md#preview-color).
 
 ## 6. Solvers and jobs
 

@@ -20,7 +20,7 @@ mod value;
 
 pub use value::{ExpressionErrorKind, ExpressionValue};
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Expression {
     source: String,
     parsed: Result<Arc<ParsedExpression>, ExpressionError>,
@@ -349,7 +349,7 @@ pub enum EvaluationError {
     Numerical(#[from] NumericalError),
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Parameter {
     name: String,
     description: String,
@@ -410,7 +410,7 @@ pub struct EvaluationReport {
 /// [`Engine::evaluate_pending`] evaluates everything stale since the last call
 /// and reports the values that changed. Solver runs use the compiled
 /// [`crate::expressions::runtime::ExpressionRuntime`] instead.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Engine {
     next_expr_id: usize,
     next_param_id: usize,
