@@ -7,9 +7,19 @@
         ExcitationInfo,
         ExcitationKindString,
         Face,
-        ModeString
+        ModeString,
+        System
     } from '$lib/generated/editor/models';
-    import { angleText, faces, fieldText, waveFace, waveField } from '$lib/excitations';
+    import {
+        angleText,
+        faces,
+        fieldText,
+        modeText,
+        systems,
+        waveFace,
+        waveField
+    } from '$lib/excitations';
+    import { extent2d } from '$lib/shapes';
     import { domainExtent } from '$lib/geometry';
     import { formatNumber, lengthUnits, unitOf } from '$lib/units';
     import { ask } from '$lib/state/dialog.svelte';
@@ -31,6 +41,7 @@
     const details = $derived(store.details!);
     const excitations = $derived(details.excitations);
     const excitation = $derived(excitations.find((entry) => entry.id === selectedId()) ?? null);
+    const flat = $derived(details.domain.dimension === 'two');
     const unit = $derived(lengthUnits[details.units.length]);
     const resistance = $derived(unitOf(details.units, 'resistance'));
     const length = $derived(unitOf(details.units, 'length'));
@@ -59,6 +70,11 @@
     };
 
     const tem = (angle: string): ModeString => ({ type: 'tem', polarization: { angle } });
+    const eigenmode = (system: System, number: number): ModeString => ({
+        type: 'eigenmode',
+        system,
+        number
+    });
 
     function defaults(type: ExcitationKindString['type']): ExcitationKindString {
         if (type === 'waveguide_port') {
@@ -66,8 +82,11 @@
             const used = new Set(
                 excitations.flatMap((e) => (e.kind.type === 'waveguide_port' ? [e.kind.face] : []))
             );
-            const face = (['z_min', 'z_max'] as Face[]).find((face) => !used.has(face)) ?? 'z_min';
-            return { type, face, modes: [tem('0')] };
+            const candidates: Face[] = flat
+                ? ['z_min', 'z_max', 'x_min', 'x_max']
+                : ['z_min', 'z_max'];
+            const face = candidates.find((face) => !used.has(face)) ?? 'z_min';
+            return { type, face, modes: [flat ? eigenmode('te_y', 1) : tem('0')] };
         }
         const extent = domainExtent(details);
         const z = extent ? formatNumber((extent.box.start + extent.box.end) / 2) : '0';
@@ -131,11 +150,14 @@
         const kind = entry.kind;
         const signal = details.signals.find((s) => s.id === entry.signal)?.name ?? '?';
         if (kind.type === 'waveguide_port') {
-            const modes = kind.modes.map((mode) => angleText(mode.polarization.angle));
-            return `Waveguide port at ${faces[kind.face]}, ${modes.join(' and ')} · ${signal}`;
+            const modes = kind.modes.map(modeText);
+            const stretch = kind.region
+                ? ` from ${kind.region.start.expression} to ${kind.region.end.expression} ${unit}`
+                : '';
+            return `Waveguide port at ${faces[kind.face]}${stretch}, ${modes.join(' and ')} · ${signal}`;
         }
         if (kind.type === 'discrete_port') {
-            const modes = kind.modes.map((mode) => angleText(mode.polarization.angle));
+            const modes = kind.modes.map(modeText);
             const ohms = kind.impedance
                 ? `${kind.impedance.expression} ${resistance.symbol}`
                 : '50 Ω';
@@ -171,10 +193,22 @@
         return `Plane wave ${along}${field ? `, ${fieldText(field)}` : ''}${shape} · ${signal}`;
     }
 
-    /** A new mode perpendicular to the port's first, or 90° when it has no value. */
+    /**
+     * A new mode: in 2D the next number of the first mode's system; else
+     * perpendicular to the port's first, or 90° when it has no value.
+     */
     function nextMode(target: ExcitationInfo): ModeString {
         if (!('modes' in target.kind)) return tem('90');
-        const first = target.kind.modes[0]?.polarization.angle.value;
+        const modes = target.kind.modes;
+        if (flat && target.kind.type === 'waveguide_port') {
+            const system = modes[0]?.type === 'eigenmode' ? modes[0].system : 'te_y';
+            const taken = modes.flatMap((mode) =>
+                mode.type === 'eigenmode' && mode.system === system ? [mode.number] : []
+            );
+            return eigenmode(system, Math.max(0, ...taken) + 1);
+        }
+        const firstMode = modes[0];
+        const first = firstMode?.type === 'tem' ? firstMode.polarization.angle.value : undefined;
         const angle = first?.kind === 'value' ? first.value + 90 : 90;
         return tem(String(Number(angle.toFixed(9))));
     }
@@ -216,6 +250,21 @@
         edits.excitations.update(store, target.id, {
             kind: withValue(toSource(target.kind), path, value) as ExcitationKindString
         });
+
+    /** Sets the port's region, along its face, to its whole face, or clears it. */
+    function setRegion(target: ExcitationInfo, on: boolean) {
+        if (target.kind.type !== 'waveguide_port') return;
+        if (!on) return run(() => patchKind(target, ['region'], undefined));
+        const extent = extent2d(details);
+        const alongX = target.kind.face === 'z_min' || target.kind.face === 'z_max';
+        const [start, end] = extent ? (alongX ? extent.outer.x : extent.outer.z) : [0, 1];
+        return run(() =>
+            patchKind(target, ['region'], {
+                start: formatNumber(start),
+                end: formatNumber(end)
+            })
+        );
+    }
 
     async function remove(target: ExcitationInfo) {
         const answer = await ask(
@@ -327,13 +376,26 @@
 
                 {#if kind.type === 'waveguide_port' || kind.type === 'discrete_port'}
                     {#if kind.type === 'waveguide_port'}
-                        <p class="text-muted">
-                            A waveguide port at a domain face launches the modes of the line beyond
-                            it and records the waves that come back, for S-parameters. Each mode is
-                            driven in a run of its own and has its own row and column in the
-                            S-matrix; in 1D a mode is a TEM wave whose E points at the polarization
-                            angle from x towards y. Modes on one face must be perpendicular.
-                        </p>
+                        {#if flat}
+                            <p class="text-muted">
+                                A waveguide port at a domain face launches modes of the guide that
+                                crosses it and records the waves that come back, for S-parameters.
+                                Its modes are solved along the face, numbered from 1 by falling
+                                effective index in each system: E along y, or E in the plane. Each
+                                mode is driven in a run of its own, carries 1 W per meter of y, and
+                                has its own row and column in the S-matrix. A region lets several
+                                ports share a face; the face must be open.
+                            </p>
+                        {:else}
+                            <p class="text-muted">
+                                A waveguide port at a domain face launches the modes of the line
+                                beyond it and records the waves that come back, for S-parameters.
+                                Each mode is driven in a run of its own and has its own row and
+                                column in the S-matrix; in 1D a mode is a TEM wave whose E points at
+                                the polarization angle from x towards y. Modes on one face must be
+                                perpendicular.
+                            </p>
+                        {/if}
                         <div class="grid grid-cols-2 gap-3">
                             <label class="flex flex-col gap-1">
                                 <span class="label">Face</span>
@@ -349,14 +411,16 @@
                                     {/each}
                                 </select>
                             </label>
-                            <OptionalExpr
-                                label="Reference impedance"
-                                unit={resistance.symbol}
-                                info={kind.reference_impedance}
-                                fallback="The port medium's wave impedance"
-                                initial={formatNumber(50 / resistance.scale)}
-                                commit={(value) =>
-                                    patchKind(target, ['reference_impedance'], value)} />
+                            {#if !flat}
+                                <OptionalExpr
+                                    label="Reference impedance"
+                                    unit={resistance.symbol}
+                                    info={kind.reference_impedance}
+                                    fallback="The port medium's wave impedance"
+                                    initial={formatNumber(50 / resistance.scale)}
+                                    commit={(value) =>
+                                        patchKind(target, ['reference_impedance'], value)} />
+                            {/if}
                             <OptionalExpr
                                 label="Reference plane"
                                 {unit}
@@ -365,10 +429,46 @@
                                 initial="0"
                                 commit={(value) => patchKind(target, ['reference_plane'], value)} />
                         </div>
+                        {#if flat}
+                            {@const axis =
+                                kind.face === 'z_min' || kind.face === 'z_max' ? 'x' : 'z'}
+                            <label class="flex items-center gap-2">
+                                <input
+                                    type="checkbox"
+                                    checked={!kind.region}
+                                    onchange={(event) =>
+                                        setRegion(target, !event.currentTarget.checked)} />
+                                <span>The whole face</span>
+                            </label>
+                            {#if kind.region}
+                                {@const region = kind.region}
+                                <div class="grid grid-cols-2 gap-3">
+                                    <ExprInput
+                                        label="From {axis}"
+                                        {unit}
+                                        info={region.start}
+                                        commit={(value) =>
+                                            patchKind(target, ['region', 'start'], value)} />
+                                    <ExprInput
+                                        label="To {axis}"
+                                        {unit}
+                                        info={region.end}
+                                        commit={(value) =>
+                                            patchKind(target, ['region', 'end'], value)} />
+                                </div>
+                                <p class="text-muted text-xs">
+                                    The port takes this stretch of its face, with electric walls at
+                                    its ends: its modes should have died out before them. Ports on
+                                    one face may not overlap; the rest of the face stays open.
+                                </p>
+                            {/if}
+                        {/if}
                         <p class="text-muted text-xs">
                             The reference plane is how far out from the face the S-parameters are
                             referred to, as if the line went on: positive outward, negative into the
-                            domain. Only their phases change.
+                            domain. Only their phases change{flat
+                                ? ', by each mode’s own propagation constant'
+                                : ''}.
                         </p>
                     {:else}
                         <p class="text-muted">
@@ -407,18 +507,66 @@
                         {#each kind.modes as mode, index (index)}
                             <div class="flex items-end gap-3">
                                 <span class="text-muted w-16 pb-2">Mode {index + 1}</span>
-                                <div class="flex-1">
-                                    <ExprInput
-                                        label="TEM, polarization angle"
-                                        unit="°"
-                                        info={mode.polarization.angle}
-                                        commit={(value) =>
-                                            patchKind(
-                                                target,
-                                                ['modes', String(index), 'polarization', 'angle'],
-                                                value
-                                            )} />
-                                </div>
+                                {#if mode.type === 'tem'}
+                                    <div class="flex-1">
+                                        <ExprInput
+                                            label="TEM, polarization angle"
+                                            unit="°"
+                                            info={mode.polarization.angle}
+                                            commit={(value) =>
+                                                patchKind(
+                                                    target,
+                                                    [
+                                                        'modes',
+                                                        String(index),
+                                                        'polarization',
+                                                        'angle'
+                                                    ],
+                                                    value
+                                                )} />
+                                    </div>
+                                {:else}
+                                    <label class="flex flex-1 flex-col gap-1">
+                                        <span class="label">System</span>
+                                        <select
+                                            class={select_}
+                                            value={mode.system}
+                                            onchange={(event) =>
+                                                run(() =>
+                                                    patchKind(
+                                                        target,
+                                                        ['modes', String(index), 'system'],
+                                                        event.currentTarget.value
+                                                    )
+                                                )}>
+                                            {#each Object.entries(systems) as [value, label] (value)}
+                                                <option {value}>{label}</option>
+                                            {/each}
+                                        </select>
+                                    </label>
+                                    <label class="flex w-28 flex-col gap-1">
+                                        <span class="label">Number</span>
+                                        <input
+                                            class="control tabular-nums"
+                                            type="number"
+                                            min="1"
+                                            step="1"
+                                            value={mode.number}
+                                            onchange={(event) => {
+                                                const number = Math.round(
+                                                    Number(event.currentTarget.value)
+                                                );
+                                                if (number >= 1)
+                                                    void run(() =>
+                                                        patchKind(
+                                                            target,
+                                                            ['modes', String(index), 'number'],
+                                                            number
+                                                        )
+                                                    );
+                                            }} />
+                                    </label>
+                                {/if}
                                 <button
                                     type="button"
                                     class="btn btn-secondary"

@@ -9,7 +9,10 @@ use crate::{
     jobs::{
         Combination, Job, JobId, JobSpec, JobState, Phase, Progress, SubmitError,
         combine::combine,
-        solver::{JobError, Mesher, RunContext, Solver, check_supported, mesh_job, run_job_into},
+        solver::{
+            JobError, Mesher, RunContext, Solver, check_supported, mesh_job, port_modes_job,
+            run_job_into,
+        },
         store::{JobStore, StoreError},
     },
 };
@@ -49,6 +52,12 @@ pub enum JobsError {
 
     #[error("meshing failed: {0}")]
     Meshing(String),
+
+    #[error("{0} solves no port modes")]
+    NoPortModes(String),
+
+    #[error("solving the port modes failed: {0}")]
+    PortModes(String),
 
     #[error("job {0} has not ended; cancel it first")]
     NotEnded(JobId),
@@ -178,6 +187,28 @@ impl JobManager {
             JobError::Submit(error) => JobsError::Submit(error),
             error => JobsError::Meshing(error.to_string()),
         })
+    }
+
+    /// The modes of the spec's waveguide ports as its setup's solver would
+    /// solve them, without queueing it.
+    pub fn port_modes(&self, spec: &JobSpec) -> Result<DiagnosticResult<Array>, JobsError> {
+        let model = spec.build_model();
+        let setup = model
+            .setups
+            .iter()
+            .find(|setup| setup.id == spec.setup)
+            .ok_or(SubmitError::SetupNotFound(spec.setup))?;
+        let id = &setup.setup.solver;
+        let solver = self
+            .solvers
+            .get(id)
+            .ok_or_else(|| JobsError::NoSolver(id.clone()))?;
+        match port_modes_job(spec, solver.as_ref()) {
+            Ok(Some(modes)) => Ok(modes),
+            Ok(None) => Err(JobsError::NoPortModes(solver.info().name)),
+            Err(JobError::Submit(error)) => Err(JobsError::Submit(error)),
+            Err(error) => Err(JobsError::PortModes(error.to_string())),
+        }
     }
 
     /// Checks a submitted spec, as the editor did, and queues a job for it.

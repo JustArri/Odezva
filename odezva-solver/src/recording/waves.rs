@@ -287,6 +287,33 @@ pub(super) struct TimeWaves {
     /// One per port signals output, in the outputs' order.
     recordings: Vec<PortRecording>,
     histories: Option<Histories>,
+    /// One per exit with basis frequencies, in exit order.
+    bases: Vec<Basis>,
+    /// The overlaps of the last step, every basis's in turn.
+    overlaps: (Vec<f64>, Vec<f64>),
+}
+
+/// An exit measured at basis frequencies: the transforms of its overlaps
+/// at each.
+struct Basis {
+    exit: usize,
+    nodes: Vec<f64>,
+    electric: Vec<Dft>,
+    magnetic: Vec<Dft>,
+}
+
+/// Lagrange's weights of `nodes` at `x`.
+fn lagrange(nodes: &[f64], x: f64) -> Vec<f64> {
+    (0..nodes.len())
+        .map(|k| {
+            nodes
+                .iter()
+                .enumerate()
+                .filter(|&(m, _)| m != k)
+                .map(|(_, &node)| (x - node) / (nodes[k] - node))
+                .product()
+        })
+        .collect()
 }
 
 /// Each exit's outgoing wave and each source's voltage and current at
@@ -320,6 +347,16 @@ impl TimeWaves {
         }
         for (mine, theirs) in self.dfts.iter_mut().zip(&other.dfts) {
             mine.adopt(theirs, k, count);
+        }
+        for (mine, theirs) in self.bases.iter_mut().zip(&other.bases) {
+            let pairs = mine
+                .electric
+                .iter_mut()
+                .zip(&theirs.electric)
+                .chain(mine.magnetic.iter_mut().zip(&theirs.magnetic));
+            for (mine, theirs) in pairs {
+                mine.adopt(theirs, k, count);
+            }
         }
         for (mine, theirs) in self.conversions.iter_mut().zip(&other.conversions) {
             for (mine, theirs) in mine.iter_mut().zip(theirs) {
@@ -391,7 +428,63 @@ impl TimeWaves {
             }),
             drives,
             histories: None,
+            bases: plan
+                .exits
+                .iter()
+                .enumerate()
+                .filter(|(_, exit)| !exit.basis.is_empty())
+                .map(|(exit, found)| {
+                    let transforms = |delay: f64| {
+                        let dft = Dft::new(&plan.frequencies, delay, dt).every(plan.every);
+                        vec![dft; found.basis.len()]
+                    };
+                    Basis {
+                        exit,
+                        nodes: found.basis.clone(),
+                        electric: transforms(0.0),
+                        // H is half a step behind E.
+                        magnetic: transforms(-dt / 2.0),
+                    }
+                })
+                .collect(),
+            overlaps: {
+                let count = plan.exits.iter().map(|exit| exit.basis.len()).sum();
+                (vec![0.0; count], vec![0.0; count])
+            },
         }
+    }
+
+    /// The incoming and outgoing waves of exit `exit` over the plan's
+    /// frequencies, divided by the signal's spectrum, if it is measured at
+    /// basis frequencies.
+    fn measured(&self, plan: &Plan, exit: usize) -> Option<(Vec<Complex>, Vec<Complex>)> {
+        let basis = self.bases.iter().find(|basis| basis.exit == exit)?;
+        let electric: Vec<Vec<Complex>> = basis
+            .electric
+            .iter()
+            .map(|dft| dft.divided_by(&self.signal))
+            .collect();
+        let magnetic: Vec<Vec<Complex>> = basis
+            .magnetic
+            .iter()
+            .map(|dft| dft.divided_by(&self.signal))
+            .collect();
+        let mut incoming = Vec::with_capacity(plan.frequencies.len());
+        let mut outgoing = Vec::with_capacity(plan.frequencies.len());
+        for (k, &f) in plan.frequencies.iter().enumerate() {
+            let (mut e, mut m) = (Complex::ZERO, Complex::ZERO);
+            for (node, w) in lagrange(&basis.nodes, f).into_iter().enumerate() {
+                e += electric[node][k] * w;
+                m += magnetic[node][k] * w;
+            }
+            if let Some(&(se, sm)) = plan.exits[exit].scales.get(k) {
+                (e, m) = (e * se, m * sm);
+            }
+            let (a, b) = ((e + m) * 0.5, (e - m) * 0.5);
+            incoming.push(a);
+            outgoing.push(b);
+        }
+        Some((incoming, outgoing))
     }
 
     /// The highest frequency a port signals output transforms at, Hz.
@@ -505,6 +598,23 @@ impl TimeWaves {
         if !self.outgoing.is_empty() {
             fields.waves(&mut self.outgoing);
         }
+        if !self.bases.is_empty() {
+            let (electric, magnetic) = &mut self.overlaps;
+            fields.basis_waves(electric, magnetic);
+            let mut at = 0;
+            for basis in &mut self.bases {
+                for (node, (e, m)) in basis
+                    .electric
+                    .iter_mut()
+                    .zip(&mut basis.magnetic)
+                    .enumerate()
+                {
+                    e.add(electric[at + node]);
+                    m.add(magnetic[at + node]);
+                }
+                at += basis.nodes.len();
+            }
+        }
         if let Some(histories) = &mut self.histories {
             for (history, &b) in histories.outgoing.iter_mut().zip(&self.outgoing) {
                 history.push(b);
@@ -597,10 +707,14 @@ impl TimeWaves {
 
     /// Each exit's outgoing wave over the frequencies, divided by the
     /// signal's spectrum.
-    pub fn spectra(&self) -> Vec<Vec<Complex>> {
+    pub fn spectra(&self, plan: &Plan) -> Vec<Vec<Complex>> {
         self.dfts
             .iter()
-            .map(|dft| dft.divided_by(&self.signal))
+            .enumerate()
+            .map(|(exit, dft)| match self.measured(plan, exit) {
+                Some((_, outgoing)) => outgoing,
+                None => dft.divided_by(&self.signal),
+            })
             .collect()
     }
 
@@ -612,17 +726,19 @@ impl TimeWaves {
     /// The power brought in at each frequency for the reference signal
     /// replaced by `cos(2πft)`: each wave's ½|a|², each source's
     /// ½ Re(V I*).
-    pub fn incoming(&self) -> Vec<f64> {
+    pub fn incoming(&self, plan: &Plan) -> Vec<f64> {
         let mut incoming = vec![0.0; self.signal.sums().len()];
         for driven in &self.drives {
-            let powers: Vec<f64> = match &driven.delivered {
-                Some(([voltage, current], _)) => voltage
+            let measured = driven.exit.and_then(|exit| self.measured(plan, exit));
+            let powers: Vec<f64> = match (&driven.delivered, measured) {
+                (_, Some((a, _))) => a.iter().map(|a| 0.5 * a.abs().powi(2)).collect(),
+                (Some(([voltage, current], _)), None) => voltage
                     .divided_by(&self.signal)
                     .into_iter()
                     .zip(current.divided_by(&self.signal))
                     .map(|(v, i)| 0.5 * (v * i.conj()).re)
                     .collect(),
-                None => {
+                (None, None) => {
                     let a = unit_wave(driven.drive.incident);
                     driven
                         .values
@@ -648,24 +764,29 @@ impl TimeWaves {
     ) -> HashMap<Terminal, (Option<Vec<Complex>>, Vec<Complex>)> {
         plan.port_exits()
             .map(|(index, terminal, _)| {
+                let measured = self.measured(plan, index);
                 let incident = self
                     .drives
                     .iter()
                     .find(|driven| driven.exit == Some(index))
                     .filter(|driven| driven.values.sums().iter().any(|sum| sum.abs() > 0.0))
-                    .map(|driven| {
-                        let a = unit_wave(driven.drive.incident);
-                        driven
-                            .values
-                            .divided_by(&self.signal)
-                            .into_iter()
-                            .map(|value| value * a)
-                            .collect()
+                    .map(|driven| match &measured {
+                        Some((a, _)) => a.clone(),
+                        None => {
+                            let a = unit_wave(driven.drive.incident);
+                            driven
+                                .values
+                                .divided_by(&self.signal)
+                                .into_iter()
+                                .map(|value| value * a)
+                                .collect()
+                        }
                     });
-                (
-                    terminal,
-                    (incident, self.dfts[index].divided_by(&self.signal)),
-                )
+                let outgoing = match measured {
+                    Some((_, b)) => b,
+                    None => self.dfts[index].divided_by(&self.signal),
+                };
+                (terminal, (incident, outgoing))
             })
             .collect()
     }
@@ -686,18 +807,30 @@ impl TimeWaves {
         // b_i / a_j: the outgoing waves for a unit incident one, when one
         // port mode alone drives the run.
         let alone = match (terminal, self.drives.as_slice()) {
-            (Some(_), [driven]) => driven.exit.map(|_| driven.drive.incident),
+            (Some(_), [driven]) => driven.exit.map(|exit| (exit, driven.drive.incident)),
             _ => None,
         };
-        let column = alone.map(|incident| {
+        let column = alone.map(|(exit, incident)| {
             let a = Complex::new(unit_wave(incident), 0.0);
+            // Measured, the incident wave is what the launch gave the mode
+            // at each frequency.
+            let incoming = self.measured(plan, exit).map(|(a, _)| a);
             let waves = plan
                 .port_exits()
                 .map(|(index, port, _)| {
-                    let wave = self.dfts[index]
-                        .divided_by(&self.signal)
+                    let outgoing = match self.measured(plan, index) {
+                        Some((_, b)) => b,
+                        None => self.dfts[index].divided_by(&self.signal),
+                    };
+                    let wave = outgoing
                         .into_iter()
-                        .map(|value| value / a)
+                        .enumerate()
+                        .map(|(k, value)| match &incoming {
+                            // Below a mode's cutoff nothing comes in.
+                            Some(incoming) if incoming[k].abs() == 0.0 => Complex::ZERO,
+                            Some(incoming) => value / incoming[k],
+                            None => value / a,
+                        })
                         .collect();
                     (port, wave)
                 })
@@ -876,26 +1009,29 @@ pub(super) fn active(
     for (_, terminal, exit) in &ports {
         let ExitKind::Port {
             reference_impedance,
-            reference_delay,
+            reference: plane,
             ..
-        } = exit.kind
+        } = &exit.kind
         else {
             unreachable!("ports_of gives ports");
         };
         let (a, b) = waves[terminal].clone();
-        let at_plane = |waves: Vec<Complex>, delay: f64| -> Vec<Complex> {
+        let at_plane = |waves: Vec<Complex>, outgoing: bool| -> Vec<Complex> {
             waves
                 .into_iter()
                 .zip(&plan.frequencies)
-                .map(|(wave, &f)| wave * plane_shift(f, delay))
+                .map(|(wave, &f)| {
+                    let shift = plane.shift(f);
+                    wave * if outgoing { shift } else { shift.conj() }
+                })
                 .collect()
         };
         columns.push(PortWaves {
             terminal: *terminal,
             eta: exit.eta,
-            reference: reference_impedance,
-            incident: a.map(|a| at_plane(a, -reference_delay)),
-            outgoing: at_plane(b, reference_delay),
+            reference: *reference_impedance,
+            incident: a.map(|a| at_plane(a, false)),
+            outgoing: at_plane(b, true),
         });
     }
     Ok(port_results(
@@ -976,13 +1112,6 @@ pub fn port_results(frequencies: Vec<f64>, ports: Vec<PortWaves>, unit: &str) ->
     })
 }
 
-/// The phase a wave gains on its way from the port to a reference plane
-/// `delay` seconds out (or back, for a negative one) at `frequency`; an
-/// incident wave there leads the port's by it, an outgoing one lags.
-pub fn plane_shift(frequency: f64, delay: f64) -> Complex {
-    Complex::cis(-2.0 * std::f64::consts::PI * frequency * delay)
-}
-
 /// The S-matrix of the modes of `ports` from the columns of their runs,
 /// moved to their reference planes and renormalized from each port's own
 /// impedance to its reference impedance, and the matrix of the plan's
@@ -997,19 +1126,20 @@ pub(super) fn s_matrix(
     let n = ports.len();
     let mut eta = Vec::with_capacity(n);
     let mut reference = Vec::with_capacity(n);
-    let mut delays = Vec::with_capacity(n);
+    let mut planes = Vec::with_capacity(n);
+    let cutoffs: Vec<f64> = ports.iter().map(|(_, _, exit)| exit.cutoff).collect();
     for (_, _, exit) in &ports {
         let ExitKind::Port {
             reference_impedance,
-            reference_delay,
+            reference: plane,
             ..
-        } = exit.kind
+        } = &exit.kind
         else {
             unreachable!("ports_of gives ports");
         };
         eta.push(exit.eta);
-        reference.push(reference_impedance);
-        delays.push(reference_delay);
+        reference.push(*reference_impedance);
+        planes.push(plane);
     }
     let count = plan.frequencies.len();
     let mut values = Vec::with_capacity(count * n * n);
@@ -1022,7 +1152,10 @@ pub(super) fn s_matrix(
                 .get(port_j)
                 .ok_or_else(|| format!("terminal {port_j} was not excited"))?;
             for (i, (_, port_i, _)) in ports.iter().enumerate() {
-                s[i * n + j] = column.waves[port_i][k] * plane_shift(f, delays[i] + delays[j]);
+                if f < cutoffs[i] || f < cutoffs[j] {
+                    continue;
+                }
+                s[i * n + j] = column.waves[port_i][k] * planes[i].shift(f) * planes[j].shift(f);
             }
         }
         values.extend(renormalize(&s, &eta, &reference));
@@ -1037,8 +1170,8 @@ pub(super) fn s_matrix(
                 for (i, (_, port_i, _)) in ports.iter().enumerate() {
                     for (at, &value) in column[port_i].iter().enumerate() {
                         // The outgoing wave at its own shifted frequency.
-                        let shift = plane_shift(shifted.frequencies[at], delays[i])
-                            * plane_shift(plan.frequencies[at % count], delays[j]);
+                        let shift = planes[i].shift(shifted.frequencies[at])
+                            * planes[j].shift(plan.frequencies[at % count]);
                         values[(at * n + i) * n + j] = value * shift;
                     }
                 }
@@ -1053,7 +1186,22 @@ pub(super) fn s_matrix(
         frequencies: Array::real("Hz", plan.frequencies.clone()),
         values: Array::new(vec![count, n, n], "", ArrayData::Complex(values)),
         wave_impedances: eta,
-        reference_delays: delays,
+        reference_phases: planes
+            .iter()
+            .any(|plane| plane.phase(plan.frequencies[0]) != 0.0 || plane.phase(1.0) != 0.0)
+            .then(|| {
+                let phases = plan
+                    .frequencies
+                    .iter()
+                    .flat_map(|&f| planes.iter().map(move |plane| plane.phase(f)))
+                    .collect();
+                Array::new(vec![count, n], "rad", ArrayData::Real(phases))
+            }),
         conversion,
+        cutoff_frequencies: if cutoffs.iter().any(|&f| f > 0.0) {
+            cutoffs
+        } else {
+            Vec::new()
+        },
     }))
 }

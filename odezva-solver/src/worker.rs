@@ -14,12 +14,15 @@
 //!   `--data <dir>` it writes the arrays under `dir` instead, as
 //!   [`crate::files`] lays them out, and ends with `stored` and their index.
 //! - `<command> mesh` reads a [`JobSpec`] line and answers a [`MeshAnswer`].
+//! - `<command> port-modes` reads a [`JobSpec`] line and answers a
+//!   [`PortModesAnswer`].
 
 use crate::jobs::{
     JobSpec, Progress,
     results::{Array, ArrayRef, DiagnosticResult, Results},
     solver::{
-        Mesher, RunContext, Solver, SolverError, SolverInput, mesh_job, run_job, run_job_into,
+        Mesher, RunContext, Solver, SolverError, SolverInput, mesh_job, port_modes_job, run_job,
+        run_job_into,
     },
 };
 use odezva_core::data::{
@@ -65,6 +68,16 @@ pub enum WorkerEvent {
 #[serde(rename_all = "snake_case")]
 pub enum MeshAnswer {
     Mesh(Box<DiagnosticResult<Array>>),
+    Failed(String),
+}
+
+/// A worker's answer to `port-modes`.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PortModesAnswer {
+    Modes(Box<DiagnosticResult<Array>>),
+    /// The solver solves no port modes.
+    Unsupported,
     Failed(String),
 }
 
@@ -183,6 +196,29 @@ pub fn serve_mesh(
                     Ok(mesh) => MeshAnswer::Mesh(Box::new(mesh)),
                     Err(error) => MeshAnswer::Failed(error.to_string()),
                 },
+            },
+        },
+    };
+    write_line(output, &answer)
+}
+
+/// Answers `port-modes` for the job spec on `input`'s first line.
+pub fn serve_port_modes(
+    solvers: &[Arc<dyn Solver>],
+    input: impl BufRead,
+    output: &mut impl Write,
+) -> std::io::Result<()> {
+    let Some(line) = input.lines().next().transpose()? else {
+        return Ok(());
+    };
+    let answer = match serde_json::from_str::<JobSpec>(&line) {
+        Err(error) => PortModesAnswer::Failed(format!("the job spec does not parse: {error}")),
+        Ok(spec) => match spec_solver(solvers, &spec) {
+            None => PortModesAnswer::Failed("this worker has no such solver".into()),
+            Some(solver) => match port_modes_job(&spec, solver.as_ref()) {
+                Ok(Some(modes)) => PortModesAnswer::Modes(Box::new(modes)),
+                Ok(None) => PortModesAnswer::Unsupported,
+                Err(error) => PortModesAnswer::Failed(error.to_string()),
             },
         },
     };
@@ -394,6 +430,27 @@ impl Solver for ProcessSolver {
             Done::Stored(index) => Ok(index),
             Done::Inline(results) => crate::files::write_results(dir, results)
                 .map_err(|error| failed(format!("writing the results failed: {error}"))),
+        }
+    }
+
+    fn port_modes(
+        &self,
+        input: &SolverInput,
+    ) -> Option<Result<DiagnosticResult<Array>, SolverError>> {
+        let answer = (|| {
+            let mut child = self.start("port-modes", input)?;
+            drop(child.stdin.take());
+            let output = child
+                .wait_with_output()
+                .map_err(|error| failed(format!("the worker failed: {error}")))?;
+            serde_json::from_slice::<PortModesAnswer>(&output.stdout)
+                .map_err(|error| failed(format!("the worker answered no port modes: {error}")))
+        })();
+        match answer {
+            Ok(PortModesAnswer::Modes(modes)) => Some(Ok(*modes)),
+            Ok(PortModesAnswer::Unsupported) => None,
+            Ok(PortModesAnswer::Failed(error)) => Some(Err(failed(error))),
+            Err(error) => Some(Err(error)),
         }
     }
 

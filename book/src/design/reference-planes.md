@@ -44,8 +44,9 @@ The shift is applied in η's basis, before the S-parameters are referred to
 `reference_impedance`, since only along the line itself is the shift a
 pure phase. Everything built from the port waves follows:
 
-- **S-matrix**: as above. Its `reference_delays` (s, per terminal) say
-  how far each port's waves were moved.
+- **S-matrix**: as above. Its `reference_phases` (rad, per frequency and
+  terminal) say how far each port's waves were moved: 2πfτ for a TEM
+  line, β(f)·d for a 2D port's mode, so both dimensions answer alike.
 - **Conversion matrices**: the outgoing wave at its own frequency f + n·f_m,
   the incident one at f.
 - **Joint runs**: the F-parameters a and b at the planes, and the active

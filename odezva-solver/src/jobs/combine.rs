@@ -19,9 +19,7 @@ use crate::{
         signal::SignalId,
     },
     jobs::{Phase, Progress},
-    recording::{
-        PortWaves, energy_array, plane_shift, port_results, spectral, tdr_array, wave_unit,
-    },
+    recording::{PortWaves, energy_array, port_results, spectral, tdr_array, wave_unit},
     waveform::Waveform,
 };
 use std::f64::consts::PI;
@@ -458,12 +456,18 @@ fn s_parameters(
             .expect("checked above");
         // A drive's wave is set at the port; its reference plane sees it
         // earlier or later.
-        let delay = matrix.reference_delays.get(j).copied().unwrap_or_default();
+        let phases = match &matrix.reference_phases {
+            Some(phases) => Some(real(phases)?),
+            None => None,
+        };
         incident[j] = Some(
             factor
                 .iter()
-                .zip(&frequencies)
-                .map(|(&a, &f)| a * plane_shift(f, -delay))
+                .enumerate()
+                .map(|(k, &a)| {
+                    let phase = phases.map_or(0.0, |phases| phases[k * n + j]);
+                    a * Complex::cis(phase)
+                })
                 .collect(),
         );
     }

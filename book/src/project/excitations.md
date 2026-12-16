@@ -12,7 +12,7 @@ Excitation { name, signal, kind }
 kind
 ├── plane_wave     { direction: { theta, phi }, polarization: { angle }, amplitude,
 │                    ellipticity?, reference_frequency? }
-├── waveguide_port { face, modes: [mode], reference_impedance?, reference_plane? }
+├── waveguide_port { face, modes: [mode], region?, reference_impedance?, reference_plane? }
 ├── discrete_port  { position, modes: [mode], impedance? }
 ├── voltage_source { position, polarization: { angle }, pitch, voltage }
 ├── current_source { position, polarization: { angle }, pitch, current }
@@ -20,7 +20,8 @@ kind
 └── field_source    { position, direction: { theta, phi }, data }
 
 mode
-└── tem { polarization: { angle } }
+├── tem       { polarization: { angle } }    1D
+└── eigenmode { system, number }             2D
 ```
 
 Angles are constant expressions in **degrees**.
@@ -103,8 +104,9 @@ defines S-parameters. It was called `port` before discrete ports came;
 
 | Field | Values | Meaning |
 |---|---|---|
-| `face` | `z_min`, `z_max` | The domain face it sits on |
+| `face` | `z_min`, `z_max`; in 2D also `x_min`, `x_max` | The domain face it sits on |
 | `modes` | at least one | The line's modes it drives and receives |
+| `region` | 2D, optional, `{ "start", "end" }` in the length unit | The stretch of the face it takes, along x on z faces and along z on x faces; absent, all of it |
 | `reference_impedance` | optional, resistance unit (Ω by default), positive | The impedance S-parameters are referred to, for every mode |
 | `reference_plane` | optional, length unit | Where S-parameters are referred to: the distance out from the face, negative into the domain ([design](../design/reference-planes.md)) |
 
@@ -135,6 +137,37 @@ defines S-parameters. It was called `port` before discrete ports came;
 - The port launches a wave of 1 √(W/m²) at the signal's peak (E = √η · s(t)),
   so its incident power density is known.
 - The face must be `open` (`boundary_mismatch` otherwise).
+
+### In 2D
+
+```json
+{ "name": "in", "signal": 0,
+  "kind": { "type": "waveguide_port", "face": "z_min",
+            "region": { "start": "10", "end": "30" },
+            "modes": [ { "type": "eigenmode", "system": "te_y", "number": 1 } ] } }
+```
+
+- A face is a line that crosses whatever guide reaches it, so a port's
+  modes are **eigenmodes** of that line, solved by the solver on its own
+  grid. `system` is `te_y` (E along y) or `tm_y` (E in the plane);
+  `number` counts from 1 by falling effective index at the solver's mode
+  frequency. Each listed mode is a terminal.
+- Each mode carries **1 W per meter of y** at the signal's peak, and its
+  S-parameters are referred to that: `reference_impedance` is refused in
+  2D until voltage paths exist.
+- A `region` lets several ports share a face, say the two outputs of a
+  splitter. Regions run forward (`start` before `end`), lie inside the
+  domain along the face, and do not overlap on one face; outside them the
+  face stays open. The port puts electric walls at its region's ends (or
+  the face's, where those are open), so its modes must have died out
+  before them; the solver warns when they have not.
+- A mode may not be listed twice on a face (`port_conflict`).
+- A `reference_plane` shifts each mode by its own propagation constant.
+- Below a mode's cutoff its S-parameters are 0; the solver warns when a
+  cutoff falls inside the frequencies of interest, since a closed guide
+  driven across it rings for a long time.
+- `POST /api/jobs/port-modes` answers each port's first modes without
+  running, to pick numbers from ([solver](../solvers/fdtd-2d.md#ports)).
 
 ## Discrete port
 

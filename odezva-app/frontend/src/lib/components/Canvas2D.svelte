@@ -730,8 +730,23 @@
         }[face];
     }
 
+    /** Pixels the bracket of a port reaches into the domain at its ends. */
+    const BRACKET = 6;
+
+    /** A port is a bracket along its stretch of its face, ticks pointing inward. */
     type Source =
-        | { id: number; name: string; port: true; x: number; y: number }
+        | {
+              id: number;
+              name: string;
+              port: true;
+              x1: number;
+              y1: number;
+              x2: number;
+              y2: number;
+              /** The inward normal on screen. */
+              nx: number;
+              ny: number;
+          }
         | { id: number; name: string; port: false; x1: number; y1: number; x2: number; y2: number };
 
     const sources = $derived.by((): Source[] => {
@@ -742,15 +757,21 @@
             const kind = excitation.kind;
             if (kind.type === 'waveguide_port') {
                 const line = faceLine(kind.face, extent.outer);
-                return [
-                    {
-                        id: excitation.id,
-                        name: excitation.name,
-                        port: true,
-                        x: (line.x1 + line.x2) / 2,
-                        y: (line.y1 + line.y2) / 2
-                    }
-                ];
+                const alongX = kind.face === 'z_min' || kind.face === 'z_max';
+                const start = kind.region ? constant(kind.region.start.value) : null;
+                const end = kind.region ? constant(kind.region.end.value) : null;
+                if (start != null && end != null) {
+                    if (alongX) [line.x1, line.x2] = [px(start), px(end)];
+                    else [line.y1, line.y2] = [pz(start), pz(end)];
+                }
+                // Screen y grows downward, z upward.
+                const [nx, ny] = {
+                    x_min: [1, 0],
+                    x_max: [-1, 0],
+                    z_min: [0, -1],
+                    z_max: [0, 1]
+                }[kind.face];
+                return [{ id: excitation.id, name: excitation.name, port: true, ...line, nx, ny }];
             }
             if (kind.type !== 'plane_wave') return [];
             const theta = constant(kind.direction.theta.value);
@@ -1081,15 +1102,18 @@
                     select(store.id, 'excitations', source.id);
                 }}>
                 {#if source.port}
-                    <circle
-                        cx={source.x}
-                        cy={source.y}
-                        r="5"
-                        class={source.id === selectedExcitation
-                            ? 'fill-accent stroke-accent'
-                            : 'fill-panel stroke-accent'}
-                        stroke-width="1.5" />
-                    <text x={source.x + 8} y={source.y - 6} class="fill-accent text-[11px]">
+                    {@const [dx, dy] = [source.nx * BRACKET, source.ny * BRACKET]}
+                    <polyline
+                        points="{source.x1 + dx},{source.y1 +
+                            dy} {source.x1},{source.y1} {source.x2},{source.y2} {source.x2 +
+                            dx},{source.y2 + dy}"
+                        fill="none"
+                        class="stroke-accent"
+                        stroke-width={source.id === selectedExcitation ? 4 : 2.5} />
+                    <text
+                        x={(source.x1 + source.x2) / 2 + source.nx * 10 + 4}
+                        y={(source.y1 + source.y2) / 2 + source.ny * 10 - 4}
+                        class="fill-accent text-[11px]">
                         {source.name}
                     </text>
                 {:else}

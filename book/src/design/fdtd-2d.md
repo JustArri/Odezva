@@ -1,6 +1,6 @@
 # The 2D FDTD
 
-Status: agreed on 2026-12-16; built in phases, 1 and 2 done.
+Status: agreed on 2026-12-16; built in phases, 1, 2 and 4 done.
 
 `fdtd_2d` solves [2D projects](project-2d.md): the x–z plane, invariant
 along y. It is the 1D FDTD's method on a 2D Yee grid, built to rehearse
@@ -331,6 +331,8 @@ a release of the solver with its capabilities listing what it takes.
    S-parameters, reference planes, the energy balance, extrapolation.
    Tests: slab waveguide modes against the analytic dispersion relation;
    a straight guide's S₂₁ = e^{−jβL}; a ring resonator's resonances.
+   *Done* ([design](fdtd-2d-ports.md)), the energy balance, port signals
+   and extrapolation in 2D excepted.
 5. **Elements.** Edges for lumped elements, discrete ports, sources,
    diodes and circuits, voltage and current monitors. Tests: a resistor
    across a parallel-plate guide against its line model.

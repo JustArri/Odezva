@@ -175,6 +175,8 @@ Left from the [conversion results](conversion.md):
   waves at any in-plane angle, probes and monitors, and the mesh on the 2D
   canvas ([solver](../solvers/fdtd-2d.md)). Phase 2 is done: materials as
   1D takes them, lossy metal excepted ([design](fdtd-2d-materials.md)).
+  Phase 4, waveguide ports with a mode solver, is proposed
+  ([design](fdtd-2d-ports.md)).
 
 ## 7. Later, with 2D and 3D
 

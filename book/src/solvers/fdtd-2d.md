@@ -5,14 +5,14 @@ finite differences in time and space (FDTD) on a graded rectilinear Yee
 grid in the x–z plane, nothing varying along y. It is a program of its
 own, `odezva-fdtd-2d`, that the job service starts per job.
 
-This is phases 1 and 2 of its [design](../design/fdtd-2d.md): materials
+This is phases 1, 2 and 4 of its [design](../design/fdtd-2d.md): materials
 as the 1D FDTD takes them (conductivities, dispersion, loss tangents,
 tables, variation in space and time, diagonal anisotropy, χ⁽²⁾ and χ⁽³⁾)
 except lossy metal, perfect conductors, all four boundaries, plane waves
 at any angle in the x–z plane through open faces, probes and field
-monitors, and the energy-decay and duration stops. Lossy metal,
-Bloch-periodic faces, ports and elements come in later phases; until
-then a run that needs them fails and says so.
+monitors, the energy-decay and duration stops, and waveguide ports with
+their S-parameters. Lossy metal, Bloch-periodic faces and elements come
+in later phases; until then a run that needs them fails and says so.
 
 ## Settings
 
@@ -29,6 +29,8 @@ then a run that needs them fails and says so.
 | `frequency_points` | Results | a whole number from 1 to 1 000 000 | 1001 |
 | `fourier_sampling` | Results | `every_step`, `auto` or `every` ([sparse transforms](../design/sparse-transforms.md)) | `every_step` |
 | `fourier_every` | Results | a whole number from 1, with `every` | 4 |
+| `port_mode_frequency` | Ports | a frequency within the frequencies of interest, where ports solve the modes they launch; 0 is their middle | 0 |
+| `port_mode_samples` | Ports | a whole number from 1 to 16: mode profiles across the band that ports measure with | 5 |
 | `threads` | Performance | a whole number: threads the update splits its loops over, on grids of 4 000 points or more; 0 picks one per 16 384 points, at most half the hardware threads | 0 |
 
 ## Fields
@@ -153,6 +155,48 @@ The box's edges must lie in one constant, isotropic, linear and
 non-dispersive dielectric: pad the open faces with one such material,
 more than two cells deep. A plane wave crossing periodic faces
 at an angle needs Bloch-periodic faces, which come in phase 3.
+
+## Ports
+
+A [waveguide port](../project/excitations.md#in-2d) solves the modes of
+its line, the row of nodes on its face (its region's, if it has one),
+with the grid's own operators: E_y on nodes for TE_y, H_y on cells for
+TM_y, electric walls at the line's open ends and periodic where the face's
+neighbors are periodic. So the modes are the discrete grid's exact modes:
+a straight guide passes them without reflection, and their β is what the
+grid propagates, not the continuum's.
+
+- **Launch**: the listed mode's profile at `port_mode_frequency`, driven
+  through a total-field/scattered-field line two cells inside the face,
+  from a 1D grid whose phase speed matches the mode's.
+- **Measure**: a line three cells inside, where E and H along the face
+  are taken against `port_mode_samples` profiles across the band. At each
+  frequency the overlaps are interpolated between them and normalized
+  exactly, so a mode whose shape changes with frequency, or that cuts
+  off, is still measured as itself. One sample uses the launch profile
+  everywhere.
+- Each mode carries 1 W/m at the signal's peak; S-parameters are referred
+  to those unit-power modes, and `reference_plane` shifts them by β(f)·d.
+  Below a mode's cutoff they are 0 and the S-matrix lists the cutoff.
+- The structure must not change between the face and the measuring line,
+  and the face must have no conductivity there; ports in dispersive,
+  varying or nonlinear media are refused.
+- **Warnings**: a port whose line guides modes it does not list; a mode
+  with more than 1 % of its power at the line's walls; a cutoff inside
+  the band, where a closed guide rings.
+- The `ports` diagnostic gives each listed mode's profile (E and H along
+  the line), cutoff, wave impedance, and β and effective index over
+  frequency.
+- `POST /api/jobs/port-modes` answers, without running, each port's
+  first modes of both systems at the mode frequency: effective index
+  (0 where one does not propagate), cutoff, and E and H along the line.
+  The setup form's Ports group shows them, with a field plot, and adds a
+  mode to its port in a click.
+
+Tests: the modes of a parallel-plate line and of a dielectric slab
+against their closed forms, a periodic cell's Floquet pair, the TE and
+TM modes of a slab guide passing it with |S₁₁| below 10⁻³ and the solved
+phase, and a parallel-plate line's TE mode cut off below its cutoff.
 
 ## Outputs
 
