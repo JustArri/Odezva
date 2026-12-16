@@ -71,22 +71,32 @@ pub fn leftover(energy_db: f64, ended: Ended) -> Option<String> {
     };
     let when = match ended {
         Ended::TimeLimit => "at the time limit",
-        Ended::Duration => "at the end of its duration",
+        Ended::Duration => "when the run's duration ended",
+    };
+    // Within a decibel of the peak, the field had not started to decay.
+    let left = if energy_db > -1.0 {
+        "the energy had not yet fallen from its peak".to_string()
+    } else {
+        format!(
+            "the energy had fallen only {:.1} dB below its peak",
+            -energy_db
+        )
     };
     if energy_db > UNRELIABLE_DB {
         Some(format!(
-            "the field still held {energy_db:.1} dB of its peak energy {when}: its spectra are \
-             of a truncated signal and unreliable near resonances; {remedy}"
+            "{left} {when}: the spectra are of a truncated signal and unreliable near \
+             resonances; {remedy}"
         ))
     } else if energy_db > TRUNCATION_DB {
         Some(format!(
-            "the field still held {energy_db:.1} dB of its peak energy {when}: its spectra are \
-             of a truncated signal, sharp resonances broadened and rippled; {remedy}"
+            "{left} {when}: the spectra are of a truncated signal, sharp resonances broadened \
+             and rippled; {remedy}"
         ))
     } else if ended == Ended::TimeLimit {
         Some(format!(
-            "the energy reached only {energy_db:.1} dB before the time limit, short of the \
-             decay level; the spectra are barely affected"
+            "the energy had fallen {:.1} dB below its peak at the time limit, short of the \
+             decay level; the spectra are barely affected",
+            -energy_db
         ))
     } else {
         None
@@ -102,7 +112,12 @@ mod tests {
         assert!(
             leftover(-10.0, Ended::Duration)
                 .unwrap()
-                .contains("unreliable")
+                .contains("only 10.0 dB below its peak")
+        );
+        assert!(
+            leftover(-0.0, Ended::TimeLimit)
+                .unwrap()
+                .starts_with("the energy had not yet fallen from its peak at the time limit")
         );
         assert!(
             leftover(-30.0, Ended::TimeLimit)
