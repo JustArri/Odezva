@@ -215,7 +215,14 @@
             frame: [corner(x0, z0), corner(x1, z0), corner(x1, z1), corner(x0, z1)]
                 .map(([x, y]) => `${x},${y}`)
                 .join(' '),
-            handles: handles.map((handle) => ({ ...handle, screen: corner(...handle.at) })),
+            handles: handles.map((handle) => {
+                const at = corner(...handle.at);
+                return {
+                    ...handle,
+                    screen: at,
+                    cursor: resizeCursor([at[0] - center[0], at[1] - center[1]])
+                };
+            }),
             top,
             knob: [top[0] + dx * 26, top[1] + dy * 26] as XZ,
             pivot
@@ -565,16 +572,18 @@
         }
     }
 
-    const cursorClass: Record<string, string> = {
-        n: 'cursor-ns-resize',
-        s: 'cursor-ns-resize',
-        e: 'cursor-ew-resize',
-        w: 'cursor-ew-resize',
-        ne: 'cursor-nesw-resize',
-        sw: 'cursor-nesw-resize',
-        nw: 'cursor-nwse-resize',
-        se: 'cursor-nwse-resize'
-    };
+    /**
+     * The resize cursor along a handle's direction from the middle as the
+     * screen shows it, so it turns, scales and mirrors with the frame.
+     */
+    function resizeCursor([dx, dy]: XZ): string {
+        if (Math.hypot(dx, dy) < 1e-6) return 'cursor-move';
+        const angle = ((((Math.atan2(-dy, dx) * 180) / Math.PI) % 180) + 180) % 180;
+        if (angle < 22.5 || angle >= 157.5) return 'cursor-ew-resize';
+        if (angle < 67.5) return 'cursor-nesw-resize';
+        if (angle < 112.5) return 'cursor-ns-resize';
+        return 'cursor-nwse-resize';
+    }
 </script>
 
 <svelte:window onkeydown={keydown} />
@@ -784,7 +793,7 @@
                         y={handle.screen[1] - 4}
                         width="8"
                         height="8"
-                        class={['fill-panel stroke-accent outline-none', cursorClass[handle.key]]}
+                        class={['fill-panel stroke-accent outline-none', handle.cursor]}
                         stroke-width="1.5"
                         onpointerdown={(event) => {
                             if (event.button === 0) startEdit(event, 'scale', target, handle);
