@@ -2,8 +2,9 @@
 
 An excitation is a source: it brings energy into the domain, shaped in time
 by its [signal](signals.md). Plane waves and ports bring in waves; voltage
-and current sources are ideal sources inside the domain, and a current
-density spreads its current over a region.
+and current sources are ideal sources inside the domain, a current
+density spreads its current over a region, and a field source launches
+fields recorded elsewhere.
 
 ```
 Excitation { name, signal, kind }
@@ -15,7 +16,8 @@ kind
 ├── discrete_port  { position, modes: [mode], impedance? }
 ├── voltage_source { position, polarization: { angle }, pitch, voltage }
 ├── current_source { position, polarization: { angle }, pitch, current }
-└── current_density { region: { min, max }, polarization: { angle }, density }
+├── current_density { region: { min, max }, polarization: { angle }, density }
+└── field_source    { position, direction: { theta, phi }, data }
 
 mode
 └── tem { polarization: { angle } }
@@ -233,9 +235,28 @@ source spread out.
 
 See [the design](../design/current-densities.md).
 
+## Field source
+
+Fields recorded elsewhere, imported onto a plane: it launches the wave
+they carry along its direction.
+
+| Field | Values | Meaning |
+|---|---|---|
+| `position` | a point of constant lengths | The plane, strictly inside the domain |
+| `direction` | `{ "theta": …, "phi": … }`, degrees | The side it launches into: in 1D θ 0 or 180 |
+| `data` | `{ start, step, e, h }`, SI numbers | Tangential E `[[Ex, Ey], …]` (V/m) and H `[[Hx, Hy], …]` (A/m) every `step` from `start` (s) |
+
+- It launches (E<sub>x</sub> + d η H<sub>y</sub>)/2 and
+  (E<sub>y</sub> − d η H<sub>x</sub>)/2, the part travelling along d = ±1.
+- Its signal is only what spectra are referred to: the signal the fields
+  were recorded with.
+- The material around the plane must be constant, linear, non-dispersive
+  and isotropic.
+
+See [the design](../design/field-sources.md).
+
 ## Later
 
-Imported fields.
 Diodes take their bias themselves ([Diodes](elements.md#bias)). In 2D and 3D, plane waves at any angle, waveguide ports
 on a region of a face (`region`), modes found by a mode solver, and discrete
 ports on an edge between two points.

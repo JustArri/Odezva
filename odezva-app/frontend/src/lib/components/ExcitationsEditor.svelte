@@ -18,6 +18,8 @@
     import EntityList from './EntityList.svelte';
     import ExprInput from './ExprInput.svelte';
     import OptionalExpr from './OptionalExpr.svelte';
+    import FieldImport from './FieldImport.svelte';
+    import { peakField } from '$lib/fieldImport';
     import TextCell from './TextCell.svelte';
 
     let { store }: { store: ProjectStore } = $props();
@@ -38,6 +40,7 @@
         voltage_source: 'Voltage source',
         current_source: 'Current source',
         current_density: 'Current density',
+        field_source: 'Field source',
         plane_wave: 'Plane wave'
     };
 
@@ -47,6 +50,7 @@
         voltage_source: 'voltage source',
         current_source: 'current source',
         current_density: 'current density',
+        field_source: 'field source',
         plane_wave: 'plane wave'
     };
 
@@ -65,6 +69,26 @@
         const z = extent ? formatNumber((extent.box.start + extent.box.end) / 2) : '0';
         if (type === 'discrete_port') {
             return { type, position: { z }, modes: [tem('0')] };
+        }
+        if (type === 'field_source') {
+            // No fields yet: two samples of nothing, until some are imported.
+            return {
+                type,
+                position: { z },
+                direction: { theta: '0', phi: '0' },
+                data: {
+                    start: 0,
+                    step: 1e-12,
+                    e: [
+                        [0, 0],
+                        [0, 0]
+                    ],
+                    h: [
+                        [0, 0],
+                        [0, 0]
+                    ]
+                }
+            };
         }
         if (type === 'current_density') {
             // 1 mm around the middle, carrying 1 A/m as 1000 A/m².
@@ -119,6 +143,14 @@
                     ? `${kind.voltage.expression} ${voltage.symbol}`
                     : `${kind.current.expression} ${current.symbol}`;
             return `${typeLabels[kind.type]} at z = ${kind.position.z?.expression} ${unit}, ${amplitude}, ${angleText(kind.polarization.angle)} · ${signal}`;
+        }
+        if (kind.type === 'field_source') {
+            const along =
+                kind.direction.theta.value.kind === 'value' &&
+                Math.cos((kind.direction.theta.value.value * Math.PI) / 180) < 0
+                    ? '−z'
+                    : '+z';
+            return `Field source at z = ${kind.position.z?.expression} ${unit}, along ${along}, ${kind.data.e.length} samples · ${signal}`;
         }
         if (kind.type === 'current_density') {
             return `Current density from ${kind.region.min.z?.expression} to ${kind.region.max.z?.expression} ${unit}, ${kind.density.expression} A/m², ${angleText(kind.polarization.angle)} · ${signal}`;
@@ -443,6 +475,55 @@
                                 commit={(value) => patchKind(target, ['current'], value)} />
                         {/if}
                     </div>
+                {:else if kind.type === 'field_source'}
+                    {@const data = kind.data}
+                    {@const seconds = unitOf(details.units, 'time')}
+                    <p class="text-muted">
+                        Fields recorded elsewhere, imported onto a plane: it launches the wave they
+                        carry along its direction, (E + η H × direction)/2, so a recorded wave goes
+                        on as it did. The data holds the tangential E and H over time, in SI. The
+                        signal is only what spectra are referred to: the signal the fields were
+                        recorded with. The material around the plane must be constant, linear,
+                        non-dispersive and isotropic.
+                    </p>
+                    <div class="grid grid-cols-2 gap-3">
+                        <ExprInput
+                            label="z"
+                            {unit}
+                            info={kind.position.z!}
+                            commit={(value) => patchKind(target, ['position', 'z'], value)} />
+                        <label class="grid gap-1">
+                            <span class="label">Launches along</span>
+                            <select
+                                class="control"
+                                value={kind.direction.theta.value.kind === 'value' &&
+                                Math.cos((kind.direction.theta.value.value * Math.PI) / 180) < 0
+                                    ? '180'
+                                    : '0'}
+                                onchange={(event) =>
+                                    run(() =>
+                                        patchKind(
+                                            target,
+                                            ['direction', 'theta'],
+                                            event.currentTarget.value
+                                        )
+                                    )}>
+                                <option value="0">+z</option>
+                                <option value="180">−z</option>
+                            </select>
+                        </label>
+                    </div>
+                    <p>
+                        {data.e.length} samples every {formatNumber(data.step / seconds.scale)}
+                        {seconds.symbol} from {formatNumber(data.start / seconds.scale)}
+                        {seconds.symbol}; |E| peaks at {formatNumber(peakField(data))} V/m.
+                    </p>
+                    <FieldImport
+                        {store}
+                        z={kind.position.z?.value.kind === 'value'
+                            ? kind.position.z.value.value
+                            : null}
+                        commit={(imported) => run(() => patchKind(target, ['data'], imported))} />
                 {:else if kind.type === 'current_density'}
                     <p class="text-muted">
                         An impressed current density J over a region inside the domain, along the

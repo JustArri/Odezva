@@ -65,7 +65,8 @@
                         discrete_port: 'Discrete port',
                         voltage_source: 'Voltage source',
                         current_source: 'Current source',
-                        current_density: 'Current density'
+                        current_density: 'Current density',
+                        field_source: 'Field source'
                     },
                     (c) => c.excitations
                 ),

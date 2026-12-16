@@ -119,6 +119,7 @@ pub enum ExcitationType {
     VoltageSource,
     CurrentSource,
     CurrentDensity,
+    FieldSource,
 }
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -157,6 +158,7 @@ impl<F> ExcitationKind<F> {
             ExcitationKind::VoltageSource { .. } => ExcitationType::VoltageSource,
             ExcitationKind::CurrentSource { .. } => ExcitationType::CurrentSource,
             ExcitationKind::CurrentDensity { .. } => ExcitationType::CurrentDensity,
+            ExcitationKind::FieldSource { .. } => ExcitationType::FieldSource,
         }
     }
 }

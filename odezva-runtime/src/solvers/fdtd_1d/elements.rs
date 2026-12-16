@@ -374,7 +374,8 @@ impl Elements {
                 ),
                 ExcitationKind::PlaneWave { .. }
                 | ExcitationKind::WaveguidePort { .. }
-                | ExcitationKind::CurrentDensity { .. } => continue,
+                | ExcitationKind::CurrentDensity { .. }
+                | ExcitationKind::FieldSource { .. } => continue,
             };
             list.push(Lumped {
                 owner,

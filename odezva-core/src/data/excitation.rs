@@ -8,7 +8,8 @@
 //! sheet across it in 1D. Each port mode is a terminal of the S-matrix.
 //! Voltage and current sources are ideal sources inside the domain: they
 //! drive, but are not ports and have no S-parameters. A current density
-//! drives a current spread over a region, its density varying in space.
+//! drives a current spread over a region, its density varying in space. A
+//! field source injects fields recorded elsewhere, carried in the project.
 
 use crate::{
     data::{
@@ -140,6 +141,61 @@ pub enum ExcitationKind<F> {
         polarization: Polarization<F>,
         density: F,
     },
+    /// Fields imported onto a plane inside the domain, at `position` in
+    /// 1D, launching the wave they carry along `direction`: θ 0 (along +z)
+    /// or 180 in 1D. `data` holds the tangential E and H over time, in SI.
+    /// The excitation's signal is only what spectra are referred to: the
+    /// signal the fields were recorded with.
+    FieldSource {
+        position: Point<F>,
+        direction: Direction<F>,
+        data: FieldData,
+    },
+}
+
+/// Tangential fields sampled on a plane every `step` from `start` (s): E
+/// (V/m) and H (A/m) along x and y, at the same times.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FieldData {
+    pub start: f64,
+    pub step: f64,
+    pub e: Vec<[f64; 2]>,
+    pub h: Vec<[f64; 2]>,
+}
+
+impl FieldData {
+    /// Checks that it has a positive step, at least two samples of E and H
+    /// each, as many of one as of the other, and only finite values.
+    pub fn check(&self) -> Result<(), String> {
+        if !(self.step > 0.0 && self.step.is_finite()) {
+            return Err(format!("its step must be positive, not {}", self.step));
+        }
+        if !self.start.is_finite() {
+            return Err(format!("its start must be finite, not {}", self.start));
+        }
+        if self.e.len() != self.h.len() {
+            return Err(format!(
+                "it has {} samples of E but {} of H",
+                self.e.len(),
+                self.h.len()
+            ));
+        }
+        if self.e.len() < 2 {
+            return Err("it needs at least two samples".into());
+        }
+        if self
+            .e
+            .iter()
+            .chain(&self.h)
+            .flatten()
+            .any(|value| !value.is_finite())
+        {
+            return Err("its samples must be finite".into());
+        }
+        Ok(())
+    }
 }
 
 /// `None`, without the `Default` bound `#[serde(default)]` puts on `F`.
@@ -256,6 +312,18 @@ impl<F> FieldSet<F> for ExcitationKind<F> {
                 pitch,
                 ("current", &CURRENT, current),
             ),
+            ExcitationKind::FieldSource {
+                position,
+                direction,
+                ..
+            } => {
+                let mut fields = position.prefixed_fields("position.");
+                fields.extend([
+                    ("direction.theta".to_owned(), &THETA, &direction.theta),
+                    ("direction.phi".to_owned(), &PHI, &direction.phi),
+                ]);
+                fields
+            }
             ExcitationKind::CurrentDensity {
                 region,
                 polarization,
@@ -350,6 +418,18 @@ impl<F> FieldSet<F> for ExcitationKind<F> {
                 },
                 density: f(&DENSITY, density),
             },
+            ExcitationKind::FieldSource {
+                position,
+                direction,
+                data,
+            } => ExcitationKind::FieldSource {
+                position: position.map(f),
+                direction: Direction {
+                    theta: f(&THETA, direction.theta),
+                    phi: f(&PHI, direction.phi),
+                },
+                data,
+            },
         }
     }
 }
@@ -431,7 +511,8 @@ impl<F> ExcitationKind<F> {
         match self {
             ExcitationKind::DiscretePort { position, .. }
             | ExcitationKind::VoltageSource { position, .. }
-            | ExcitationKind::CurrentSource { position, .. } => Some(position),
+            | ExcitationKind::CurrentSource { position, .. }
+            | ExcitationKind::FieldSource { position, .. } => Some(position),
             ExcitationKind::PlaneWave { .. }
             | ExcitationKind::WaveguidePort { .. }
             | ExcitationKind::CurrentDensity { .. } => None,
@@ -455,6 +536,11 @@ impl<F> ExcitationKind<F> {
             region
                 .check_axes(dimension, "region")
                 .map_err(ProjectError::DimensionMismatch)?;
+        }
+        if let ExcitationKind::FieldSource { data, .. } = self {
+            data.check().map_err(|error| {
+                ProjectError::InvalidExcitation(format!("the field data: {error}"))
+            })?;
         }
         Ok(())
     }

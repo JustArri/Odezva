@@ -5798,3 +5798,163 @@ fn a_current_density_in_a_lossy_dispersive_slab_balances() {
         "{totals:?}"
     );
 }
+
+/// Ex, Ey, Hx and Hy recorded by probes `first..first + 4` of `results`,
+/// H moved onto E's times, as a field source takes them.
+fn recorded_field(
+    results: &Results<crate::jobs::results::Array>,
+    first: usize,
+) -> crate::data::excitation::FieldData {
+    let (start, step, ex) = signal(results, first);
+    let ey = signal(results, first + 1).2;
+    let on_e_times = |index: usize| {
+        let (h_start, h_step, values) = signal(results, index);
+        let mut waveform = Waveform::Samples {
+            start: h_start,
+            step: h_step,
+            values,
+        };
+        (0..ex.len())
+            .map(|n| waveform.value(start + n as f64 * step).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let (hx, hy) = (on_e_times(first + 2), on_e_times(first + 3));
+    crate::data::excitation::FieldData {
+        start,
+        step,
+        e: ex.iter().zip(&ey).map(|(&x, &y)| [x, y]).collect(),
+        h: hx.iter().zip(&hy).map(|(&x, &y)| [x, y]).collect(),
+    }
+}
+
+fn field_source_z(
+    z: &str,
+    forward: bool,
+    data: crate::data::excitation::FieldData,
+) -> ExcitationKind<String> {
+    ExcitationKind::FieldSource {
+        position: crate::data::geometry::Point::z(z.to_owned()),
+        direction: crate::data::excitation::Direction {
+            theta: if forward { "0" } else { "180" }.to_owned(),
+            phi: "0".to_owned(),
+        },
+        data,
+    }
+}
+
+#[test]
+fn a_field_source_replays_the_wave_it_recorded() {
+    // A wave through a slab, recorded behind it at 70 mm, then imported
+    // at 70 mm into an empty line: at 90 mm it is the same, along both
+    // polarizations. Launched the other way, the recorded fields carry no
+    // wave, so none leaves.
+    for angle in ["0", "30"] {
+        let mut recording = project("100");
+        let slab = material(&mut recording, "slab", normal("4"));
+        layers(
+            &mut recording,
+            &[("slab", slab, "20", "50"), ("after", VACUUM, "50", "100")],
+        );
+        source(
+            &mut recording,
+            "wave",
+            ExcitationKind::plane_wave_z(true, angle, "1"),
+        );
+        for (field, component) in [
+            (ProbeField::E, Component::X),
+            (ProbeField::E, Component::Y),
+            (ProbeField::H, Component::X),
+            (ProbeField::H, Component::Y),
+        ] {
+            probe(&mut recording, field, component, "70");
+        }
+        probe(&mut recording, ProbeField::E, Component::X, "90");
+        probe(&mut recording, ProbeField::E, Component::Y, "90");
+        let recorded = run(&mut recording);
+        let data = recorded_field(&recorded, 0);
+
+        for forward in [true, false] {
+            let mut replay = project("100");
+            source(
+                &mut replay,
+                "imported",
+                field_source_z("70", forward, data.clone()),
+            );
+            probe(&mut replay, ProbeField::E, Component::X, "90");
+            probe(&mut replay, ProbeField::E, Component::Y, "90");
+            probe(&mut replay, ProbeField::E, Component::X, "10");
+            energy_balance(&mut replay);
+            let replayed = run(&mut replay);
+            let (start, step, reference_x) = signal(&recorded, 4);
+            let (_, _, reference_y) = signal(&recorded, 5);
+            // The replay's mesh, and so its step, is its own.
+            let at_reference = |index: usize| {
+                let (own_start, own_step, values) = signal(&replayed, index);
+                let end = own_start + own_step * (values.len() - 1) as f64;
+                let mut waveform = Waveform::Samples {
+                    start: own_start,
+                    step: own_step,
+                    values,
+                };
+                (0..reference_x.len())
+                    .map(|n| start + n as f64 * step)
+                    .take_while(|&t| t <= end)
+                    .map(|t| waveform.value(t).unwrap())
+                    .collect::<Vec<_>>()
+            };
+            let peak = reference_x
+                .iter()
+                .chain(&reference_y)
+                .fold(0.0, |peak: f64, value| peak.max(value.abs()));
+            for (index, reference) in [(0, &reference_x), (1, &reference_y)] {
+                let values = at_reference(index);
+                let error = values
+                    .iter()
+                    .zip(reference.iter())
+                    .map(|(value, reference)| {
+                        if forward { value - reference } else { *value }.abs()
+                    })
+                    .fold(0.0, f64::max)
+                    / peak;
+                assert!(error < 0.01, "{angle}° forward {forward}: off by {error}");
+            }
+            let behind = signal(&replayed, 2).2;
+            let leak = behind
+                .iter()
+                .fold(0.0, |most: f64, value| most.max(value.abs()));
+            assert!(
+                leak < 0.01 * peak,
+                "{angle}° forward {forward}: {leak} behind"
+            );
+            if forward {
+                let totals = fractions(&replayed).totals;
+                assert!(
+                    totals.residual.abs() < 0.005 * totals.injected,
+                    "{angle}°: {totals:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn field_data_is_checked() {
+    let mut project = project("100");
+    let data = crate::data::excitation::FieldData {
+        start: 0.0,
+        step: 1e-12,
+        e: vec![[0.0, 0.0]; 3],
+        h: vec![[0.0, 0.0]; 2],
+    };
+    let error = project
+        .create_excitation(ExcitationInput {
+            name: "short".into(),
+            signal: None,
+            kind: field_source_z("50", true, data),
+        })
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("3 samples of E but 2 of H"),
+        "{error}"
+    );
+}

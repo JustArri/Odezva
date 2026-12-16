@@ -677,12 +677,14 @@
     const feedNames = {
         discrete_port: 'discrete port',
         voltage_source: 'voltage source',
-        current_source: 'current source'
+        current_source: 'current source',
+        field_source: 'field source'
     };
     const feedLabels = {
         discrete_port: 'Discrete port',
         voltage_source: 'Voltage source',
-        current_source: 'Current source'
+        current_source: 'Current source',
+        field_source: 'Field source'
     };
 
     /**
@@ -977,13 +979,15 @@
                             r="7"
                             class={chosen ? 'fill-warn stroke-warn' : 'fill-panel stroke-warn'}
                             stroke-width="1.5" />
-                        <!-- A wave for a port, + for a voltage source, an arrow for a current source. -->
+                        <!-- A wave for a port, + for a voltage source, an arrow for a current source, a double wave for a field source. -->
                         <path
                             d={feed.type === 'voltage_source'
                                 ? `M ${px - 3.5} ${cy} h 7 M ${px} ${cy - 3.5} v 7`
                                 : feed.type === 'current_source'
                                   ? `M ${px} ${cy + 4} v -8 M ${px - 3} ${cy - 1} l 3 -3 l 3 3`
-                                  : `M ${px - 4} ${cy} q 2 -4 4 0 t 4 0`}
+                                  : feed.type === 'field_source'
+                                    ? `M ${px - 4} ${cy - 2} q 2 -3 4 0 t 4 0 M ${px - 4} ${cy + 2} q 2 -3 4 0 t 4 0`
+                                    : `M ${px - 4} ${cy} q 2 -4 4 0 t 4 0`}
                             fill="none"
                             class={chosen ? 'stroke-panel' : 'stroke-warn'}
                             stroke-width="1.5" />
