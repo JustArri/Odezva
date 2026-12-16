@@ -6,6 +6,7 @@ import type {
     JobId,
     NetworkParameters,
     OutputId,
+    Resonances,
     TouchstoneFormat
 } from '$lib/generated/runtime/models';
 
@@ -74,6 +75,45 @@ function cached(url: string): Promise<NpyArray> {
     cache.set(url, entry);
     while (cache.size > CACHE_SIZE) cache.delete(cache.keys().next().value!);
     return entry;
+}
+
+/** What to fit resonances to: a time signal dataset of an output, a column of it, and a
+ * band (Hz); absent entries take the job service's defaults. */
+export interface ResonanceQuery {
+    dataset: string;
+    column?: number;
+    bandStart?: number;
+    bandEnd?: number;
+}
+
+/** Resonances fitted to a stored time signal after the drives end. */
+export async function loadResonances(
+    job: JobId,
+    output: OutputId,
+    query: ResonanceQuery
+): Promise<Resonances> {
+    const params = new URLSearchParams({ dataset: query.dataset });
+    if (query.column) params.set('column', String(query.column));
+    if (query.bandStart != null) params.set('band_start', String(query.bandStart));
+    if (query.bandEnd != null) params.set('band_end', String(query.bandEnd));
+    const url = `${serviceUrl('runtime')}/api/jobs/${job}/results/${output}/resonances?${params}`;
+    let response: Response;
+    try {
+        response = await fetch(url);
+    } catch (error) {
+        throw new OfflineError('runtime', error);
+    }
+    const text = await response.text();
+    if (!response.ok) {
+        let message = text.trim() || response.statusText;
+        try {
+            message = JSON.parse(text).message ?? message;
+        } catch {
+            // Not JSON: the text itself.
+        }
+        throw new ApiError(response.status, message);
+    }
+    return JSON.parse(text);
 }
 
 /** Saves an S-parameters output's matrix as a Touchstone file through the browser: S

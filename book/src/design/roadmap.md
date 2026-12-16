@@ -67,7 +67,9 @@ What an RF user expects first; cheap once the ports exist.
   2.0 ([design](touchstone.md)).
 - **TDR**: done (2026-12-16), as the impedance profile of
   [port signals](tdr.md) driven with DC content.
-- **Q factor and resonance frequency**, from the energy decay or a fit.
+- **Q factor and resonance frequency**: done (2026-12-16), as
+  [resonances](resonances.md) fitted to stored time signals, in a result
+  type that later spectral fits and eigenmode solvers will share.
 - **Plots of dispersive fits**: each loss tangent's Debye fit against the
   requested ε_r and tan δ.
 - **Extrapolating short runs** with an autoregressive filter, for slowly
