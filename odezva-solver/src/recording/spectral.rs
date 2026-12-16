@@ -111,6 +111,12 @@ impl Dft {
     /// Takes the sums at input frequency `k` of `count` from `other`, a
     /// transform of another run: at index `k` itself, or at every shifted
     /// copy `n·count + k` of a conversion's order-major frequencies.
+    /// Adds `other`'s sums times j: the transform of a complex signal
+    /// whose real part this one took and whose imaginary part `other` did.
+    pub fn join_imaginary(&mut self, other: &Dft) {
+        join(&mut self.sums, &other.sums);
+    }
+
     pub fn adopt(&mut self, other: &Dft, k: usize, count: usize) {
         for index in (k..self.sums.len()).step_by(count.max(1)) {
             self.sums[index] = other.sums[index];
@@ -210,9 +216,21 @@ impl DftBank {
     }
 
     /// Takes every series' sum at frequency `k` from `other`.
+    /// As [`Dft::join_imaginary`].
+    pub fn join_imaginary(&mut self, other: &DftBank) {
+        join(&mut self.sums, &other.sums);
+    }
+
     pub fn adopt(&mut self, other: &DftBank, k: usize) {
         let range = k * self.series..(k + 1) * self.series;
         self.sums[range.clone()].copy_from_slice(&other.sums[range]);
+    }
+}
+
+/// `mine` + j `theirs`.
+pub(super) fn join(mine: &mut [Complex], theirs: &[Complex]) {
+    for (mine, theirs) in mine.iter_mut().zip(theirs) {
+        *mine += Complex::new(-theirs.im, theirs.re);
     }
 }
 

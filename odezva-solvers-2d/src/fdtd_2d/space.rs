@@ -215,6 +215,10 @@ pub(super) struct SpaceSettings {
     /// The frequency below which the PML's shift lets waves through
     /// less absorbed, Hz.
     pub pml_shift_frequency: f64,
+    /// A matched loss inside the PML, as a share of its σ: E and H decay
+    /// at the same rate, so it reflects nothing at normal incidence and
+    /// damps what the PML's stretching alone would only just not grow.
+    pub pml_loss: f64,
     /// The highest frequency of the run, Hz: lossy metals' impedances are
     /// fitted up to it.
     pub max_frequency: f64,
@@ -299,7 +303,51 @@ impl Space {
         )?;
         space.pml_x = pml(&space.x, space.dt, settings.pml_shift_frequency);
         space.pml_z = pml(&space.z, space.dt, settings.pml_shift_frequency);
+        if settings.pml_loss > 0.0 {
+            space.pml_loss(settings.pml_loss);
+        }
         Ok(space)
+    }
+
+    /// Adds a loss of `share` of the PML's σ, as a rate σ/ε₀ shared by E
+    /// and H, to every point inside the PML.
+    fn pml_loss(&mut self, share: f64) {
+        let eta_0 = (super::medium::MU_0 / EPS_0).sqrt();
+        let rate = |line: &Line, position: f64| {
+            let depth = line.pml_depth(position);
+            let n = line.len();
+            let h = if position < line.nodes[line.first] {
+                line.h[0]
+            } else {
+                line.h[n - 2]
+            };
+            share * 0.8 * (PML_ORDER + 1.0) / (eta_0 * h) * depth.powf(PML_ORDER) / EPS_0
+        };
+        let (nx, nz) = (self.x.len(), self.z.len());
+        for component in Component::ALL {
+            let (lx, lz) = component.lattice();
+            for pz in span(lz, nz) {
+                for px in span(lx, nx) {
+                    let (x, z) = (position(&self.x, lx, px), position(&self.z, lz, pz));
+                    let loss = (rate(&self.x, x) + rate(&self.z, z)) * self.dt / 2.0;
+                    if loss == 0.0 {
+                        continue;
+                    }
+                    let i = self.layout.at(px, pz);
+                    let seen = &mut self.seen[component.index()];
+                    let (a, b) = (seen.a[i], seen.b[i]);
+                    if b == 0.0 {
+                        continue;
+                    }
+                    // a = (1 − s)/(1 + s), b = (dt/ε)/(1 + s): s grows by
+                    // the loss.
+                    let s = (1.0 - a) / (1.0 + a);
+                    let step = b * (1.0 + s);
+                    seen.a[i] = (1.0 - s - loss) / (1.0 + s + loss);
+                    seen.b[i] = step / (1.0 + s + loss);
+                }
+            }
+        }
     }
 
     /// Every point's material for `component`, averaged over its dual cell,

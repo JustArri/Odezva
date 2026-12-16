@@ -177,7 +177,9 @@ Left from the [conversion results](conversion.md):
   1D takes them ([design](fdtd-2d-materials.md)), with conformal perfect
   conductors and lossy metal ([design](fdtd-2d-conductors.md)). Phase 4 is
   done: waveguide ports with a mode solver ([design](fdtd-2d-ports.md)),
-  and the energy balance ([design](fdtd-2d-energy-balance.md)).
+  and the energy balance ([design](fdtd-2d-energy-balance.md)). Phase 3
+  is done: Bloch-periodic cells for oblique plane waves
+  ([design](fdtd-2d-bloch.md)).
 
 ## 7. Later, with 2D and 3D
 

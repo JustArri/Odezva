@@ -12,6 +12,7 @@
 //! sides of an edge then keep in step and the edges leak little.
 
 use super::{
+    bloch::Feed,
     fields::Fields,
     space::{Component, Lattice, Space, position, span},
 };
@@ -27,10 +28,19 @@ pub(super) struct Tap {
     pub pz: usize,
 }
 
+/// Which part of a complex field a real field set holds: Bloch-periodic
+/// runs step both, every other run the real one alone.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Part {
+    #[default]
+    Real,
+    Imaginary,
+}
+
 /// An incident field the grid is corrected by.
 pub(super) trait Source {
-    /// The incident `tap` now: E at E's time, H at H's.
-    fn at(&self, tap: Tap) -> f64;
+    /// The incident `tap` now, its `part`: E at E's time, H at H's.
+    fn at(&self, tap: Tap, part: Part) -> f64;
 }
 
 /// One update across a box edge: `target` at `index` gains
@@ -240,24 +250,49 @@ impl Wave {
 
 /// A plane wave being driven: its 1D grid and its scale.
 #[derive(Debug, Clone)]
-pub(super) struct Incident {
-    pub wave: Wave,
-    pub aux: Aux,
-    /// Its amplitude and drive factor, V/m per unit of signal.
-    pub scale: f64,
+pub(super) enum Incident {
+    /// Along its direction.
+    Line {
+        wave: Wave,
+        aux: Aux,
+        /// Its amplitude and drive factor, V/m per unit of signal.
+        scale: f64,
+    },
+    /// Along the normal of a Bloch-periodic cell's open faces.
+    Bloch(Feed),
+}
+
+impl Incident {
+    pub fn step_h(&mut self) {
+        match self {
+            Incident::Line { aux, .. } => aux.step_h(),
+            Incident::Bloch(feed) => feed.step_h(),
+        }
+    }
+
+    /// E to the next step, the grid driven by `value`.
+    pub fn step_e(&mut self, value: f64) {
+        match self {
+            Incident::Line { aux, .. } => aux.step_e(value),
+            Incident::Bloch(feed) => feed.step_e(value),
+        }
+    }
 }
 
 impl Source for Incident {
-    fn at(&self, tap: Tap) -> f64 {
-        let share = self.wave.share(tap.component);
+    fn at(&self, tap: Tap, part: Part) -> f64 {
+        let (wave, aux, scale) = match self {
+            Incident::Line { wave, aux, scale } => (wave, aux, *scale),
+            Incident::Bloch(feed) => return feed.at(tap, part),
+        };
+        if part == Part::Imaginary {
+            return 0.0;
+        }
+        let share = wave.share(tap.component);
         if share == 0.0 {
             return 0.0;
         }
-        self.scale
-            * share
-            * self
-                .aux
-                .value(self.wave.distance(tap.x, tap.z), tap.component.electric())
+        scale * share * aux.value(wave.distance(tap.x, tap.z), tap.component.electric())
     }
 }
 
@@ -370,18 +405,21 @@ impl Corrections {
             .map(|correction| (correction.target, correction.index))
     }
 
-    pub fn apply_h(&self, fields: &mut Fields, incident: &[impl Source]) {
-        apply(&self.h, fields, incident);
+    pub fn apply_h(&self, fields: &mut Fields, incident: &[impl Source], part: Part) {
+        apply(&self.h, fields, incident, part);
     }
 
-    pub fn apply_e(&self, fields: &mut Fields, incident: &[impl Source]) {
-        apply(&self.e, fields, incident);
+    pub fn apply_e(&self, fields: &mut Fields, incident: &[impl Source], part: Part) {
+        apply(&self.e, fields, incident, part);
     }
 }
 
-fn apply(corrections: &[Correction], fields: &mut Fields, incident: &[impl Source]) {
+fn apply(corrections: &[Correction], fields: &mut Fields, incident: &[impl Source], part: Part) {
     for correction in corrections {
-        let value: f64 = incident.iter().map(|wave| wave.at(correction.source)).sum();
+        let value: f64 = incident
+            .iter()
+            .map(|wave| wave.at(correction.source, part))
+            .sum();
         if value != 0.0 {
             fields.component_mut(correction.target)[correction.index] +=
                 correction.coefficient * value;

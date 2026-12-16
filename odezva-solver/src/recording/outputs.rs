@@ -272,6 +272,62 @@ pub(super) enum TimeOutput {
 }
 
 impl TimeOutput {
+    /// Joins `other`, the same output of the run that stepped the
+    /// imaginary part of a complex field this one stepped the real part
+    /// of: transforms become the complex field's. Time signals and
+    /// snapshots stay the real part.
+    pub fn join_imaginary(&mut self, other: &TimeOutput) {
+        let transform = |mine: &mut Transform, theirs: &Transform| {
+            if let (Some(mine), Some(theirs)) = (&mut mine.dft, &theirs.dft) {
+                mine.join_imaginary(theirs);
+            }
+        };
+        match (self, other) {
+            (
+                TimeOutput::Probe {
+                    dft,
+                    band,
+                    conversion,
+                    ..
+                },
+                TimeOutput::Probe {
+                    dft: their_dft,
+                    band: their_band,
+                    conversion: their_conversion,
+                    ..
+                },
+            ) => {
+                if let (Some(mine), Some(theirs)) = (dft, their_dft) {
+                    mine.join_imaginary(theirs);
+                }
+                if let (Some(mine), Some(theirs)) = (band, their_band) {
+                    transform(mine, theirs);
+                }
+                if let (Some((_, mine)), Some((_, theirs))) = (conversion, their_conversion) {
+                    transform(mine, theirs);
+                }
+            }
+            (
+                TimeOutput::Frequency { sums, .. },
+                TimeOutput::Frequency {
+                    sums: their_sums, ..
+                },
+            ) => {
+                let pairs = sums
+                    .electric
+                    .iter_mut()
+                    .zip(&their_sums.electric)
+                    .chain(sums.magnetic.iter_mut().zip(&their_sums.magnetic));
+                for (mine, theirs) in pairs {
+                    for (mine, theirs) in mine.iter_mut().zip(theirs) {
+                        super::spectral::join(mine, theirs);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// Takes the transforms at input frequency `k` of `frequencies` from
     /// `other`, the same output in a run driven by another tone. A band's
     /// absolute spectrum and the time signal stay this run's; a field

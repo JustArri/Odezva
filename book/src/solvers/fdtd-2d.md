@@ -5,15 +5,16 @@ finite differences in time and space (FDTD) on a graded rectilinear Yee
 grid in the x–z plane, nothing varying along y. It is a program of its
 own, `odezva-fdtd-2d`, that the job service starts per job.
 
-This is phases 1, 2 and 4 of its [design](../design/fdtd-2d.md): materials
+This is phases 1 to 4 of its [design](../design/fdtd-2d.md): materials
 as the 1D FDTD takes them (conductivities, dispersion, loss tangents,
 tables, variation in space and time, diagonal anisotropy, χ⁽²⁾ and χ⁽³⁾),
 conformal perfect conductors and lossy metal, all four boundaries, plane waves
-at any angle in the x–z plane through open faces, probes and field
+at any angle in the x–z plane through open faces, Bloch-periodic cells
+for plane waves crossing periodic faces at an angle, probes and field
 monitors, the energy-decay and duration stops with extrapolation,
 waveguide ports with their S-parameters and port signals, and the energy
-balance with cross sections. Bloch-periodic faces and elements come
-in later phases; until then a run that needs them fails and says so.
+balance with cross sections. Elements come in phase 5; until then a run
+that needs them fails and says so.
 
 ## Settings
 
@@ -151,7 +152,7 @@ where the step holds, and stops the run saying where if not.
 | `open` | `pml_cells` cells of convolutional PML (cubic σ, a frequency shift of a tenth of the lowest frequency of interest), backed by an electric wall |
 | `electric` | Tangential E = 0 on the face |
 | `magnetic` | Tangential H = 0 on the face |
-| `periodic` | The grid wraps around; a plane wave may only travel along it |
+| `periodic` | The grid wraps around; with a plane wave crossing it at an angle, with the wave's phase across the period (Bloch) |
 
 What comes back from the PML of a plane wave at 0°, 30° and 60° stays
 below 10⁻⁶ of the incident field.
@@ -170,8 +171,33 @@ referred to.
 
 The box's edges must lie in one constant, isotropic, linear and
 non-dispersive dielectric: pad the open faces with one such material,
-more than two cells deep. A plane wave crossing periodic faces
-at an angle needs Bloch-periodic faces, which come in phase 3.
+more than two cells deep.
+
+### Across periodic faces
+
+A plane wave that crosses periodic faces at an angle makes the run
+[Bloch-periodic](../design/fdtd-2d-bloch.md): the wave's wavenumber along
+the faces is kept at its value at the center of the frequencies of
+interest, so at frequency f it crosses at sin θ(f) = sin θ · f_c / f, and
+below f_c sin θ it does not propagate. The run warns when the angle moves
+more than a degree over the band; for a fixed angle, run one job per
+angle or a narrow band. The field is complex, stepped as two real field
+sets joined where the faces wrap: such a run costs twice as much, its
+probes' time signals and field snapshots show the real part, and its
+spectra, S-parameters and energy balance are the complex field's.
+
+- Plane waves driven together must share their direction.
+- Waveguide ports, nonlinear materials and extrapolation are not
+  available in Bloch runs.
+- Its incident wave comes from a 1D grid along the open faces' normal
+  that carries the wavenumber along the faces, so it keeps in step with
+  the 2D grid at every frequency, and its PML takes a small matched loss
+  that keeps fields guided below the cutoff from growing in it.
+- A structure that guides waves along the faces below the cutoff (a
+  slab, a grating) holds them for good, as it should at a fixed
+  wavenumber: the energy may not decay to the stop level, and near the
+  cutoff their ringing leaks into the spectra. Keep the signal's band
+  well above f_c sin θ.
 
 ## Ports
 
@@ -267,8 +293,15 @@ bus's group index gives to within 10 % (the bend lengthens the path).
 
 ## Checks
 
-Against analytic results, at normal incidence in a periodic cell, in both
-systems:
+Against analytic results, in both systems:
+
+- A slab, εr 4, at 20° in a Bloch-periodic cell reflects and transmits as
+  the Fresnel slab at each frequency's own angle, within 0.008.
+- A lossless grating whose −1 order opens in the band balances its power
+  within 0.3 %; a slab guiding below the cutoff runs 10⁵ steps without
+  growing.
+
+At normal incidence in a periodic cell:
 
 - Lorentz and Drude slabs reflect and transmit as the slab formula with
   ε(ω) says, within 1.5 % at 3, 5 and 8 GHz (60 cells per wavelength).

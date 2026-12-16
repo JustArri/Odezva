@@ -13,6 +13,7 @@
 //! monitors. Outputs are recorded by [`crate::recording`], which samples
 //! the fields through [`sampling`].
 
+mod bloch;
 mod diagnose;
 mod fields;
 mod general;
@@ -52,15 +53,16 @@ use crate::{
     recording::{self, Plan, Times, spectral},
     waveform::Waveform,
 };
+use bloch::{Bloch, Feed};
 use fields::Fields;
 use general::General;
 use grid::{End, Line, LineSettings, Target, mesh_lines};
 use medium::{C_0, EPS_0, MU_0, Materials};
 use port::{PortIncident, PortSettings, Ports};
 use sampling::{GridMesh, View};
-use source::{Aux, Box2, Corrections, Incident, Wave, matched_spacing};
+use source::{Aux, Box2, Corrections, Incident, Part, Wave, matched_spacing};
 use space::{Component, Space, SpaceSettings};
-use std::collections::HashMap;
+use std::{collections::HashMap, f64::consts::PI};
 
 /// Steps between energy checks of the energy-decay criterion.
 const ENERGY_INTERVAL: usize = 16;
@@ -508,6 +510,41 @@ fn fourier_every(settings: &Settings, dt: f64, top: f64, highest: f64) -> Result
     }
 }
 
+/// The matched loss in a Bloch-periodic run's PML, as a share of its σ.
+const PML_LOSS: f64 = 0.02;
+
+/// Whether a plane wave of the model crosses periodic faces at an angle.
+fn crosses_periodic_faces(model: &Model, ends: [[Boundary; 2]; 2]) -> bool {
+    let periodic = ends.map(|ends| ends.contains(&Boundary::Periodic));
+    model
+        .excitations
+        .iter()
+        .filter_map(|excitation| {
+            let ExcitationKind::PlaneWave {
+                direction,
+                polarization,
+                ..
+            } = &excitation.kind
+            else {
+                return None;
+            };
+            let (k, _) = plane_wave_vectors(
+                constant(&direction.theta, "").ok()?,
+                constant(&direction.phi, "").ok()?,
+                constant(&polarization.angle, "").ok()?,
+            );
+            let along = |axis: usize| {
+                if periodic[axis] {
+                    [k[0], k[2]][axis]
+                } else {
+                    0.0
+                }
+            };
+            Some(along(0).hypot(along(1)) > 1e-9)
+        })
+        .any(|crosses| crosses)
+}
+
 fn constant(value: &ExpressionValue, what: &str) -> Result<f64, String> {
     value
         .constant()
@@ -691,6 +728,12 @@ impl<'a> Problem<'a> {
             0 => None,
             n => Some(n.max(1) as usize),
         };
+        let center_frequency = if end > start {
+            (start + end) / 2.0
+        } else {
+            max_frequency / 2.0
+        };
+        let bloch = crosses_periodic_faces(model, [x_ends, z_ends]);
         let space_settings = SpaceSettings {
             subpixel: settings.integer("subpixel").max(1) as usize,
             threads,
@@ -702,16 +745,15 @@ impl<'a> Problem<'a> {
             } else {
                 max_frequency / 1000.0
             },
+            // A Bloch-periodic run's fields that are evanescent along the
+            // PML's normal, as guided modes below the cutoff are, would
+            // slowly grow in it.
+            pml_loss: if bloch { PML_LOSS } else { 0.0 },
         };
         let space = Space::new(input, x, z, &materials, &space_settings, COURANT, None)?;
         space.open_faces_plain(&materials)?;
         let open = |end: End| end == End::Open;
         let frame = Box2::new(&space, [space.x.ends.map(open), space.z.ends.map(open)]);
-        let center_frequency = if end > start {
-            (start + end) / 2.0
-        } else {
-            max_frequency / 2.0
-        };
         let frequencies =
             spectral::linspace(start, end, settings.integer("frequency_points") as usize);
         let mode_frequency = match settings.number("port_mode_frequency") {
@@ -878,12 +920,9 @@ impl<'a> Problem<'a> {
             if along.abs() <= 1e-9 {
                 continue;
             }
+            // Across periodic faces the run is Bloch-periodic.
             if line.periodic() {
-                return Err(format!(
-                    "plane wave '{}' crosses the periodic {axis} faces at an angle, which needs \
-                     Bloch-periodic boundaries; the 2D FDTD does not support them yet",
-                    excitation.name
-                ));
+                continue;
             }
             let (side, face) = if along > 0.0 {
                 (0, format!("{axis}_min"))
@@ -952,6 +991,125 @@ impl<'a> Problem<'a> {
         Ok((value(&medium.eps_r) * EPS_0, value(&medium.mu_r) * MU_0))
     }
 
+    /// How a run whose plane waves cross periodic faces at an angle wraps,
+    /// and the wavenumbers along x and z it keeps: the waves' at the
+    /// center frequency. `None` when no wave crosses them at an angle.
+    fn bloch(
+        &self,
+        waves: &[Wave],
+        drivers: &[Driver],
+        (eps, mu): (f64, f64),
+        warnings: &mut Vec<String>,
+    ) -> Result<Option<(Bloch, [f64; 2])>, String> {
+        let space = &self.space;
+        let periodic = [space.x.periodic(), space.z.periodic()];
+        let speed = 1.0 / (eps * mu).sqrt();
+        let k0 = 2.0 * PI * self.center_frequency / speed;
+        let along = |wave: &Wave| {
+            let direction = [wave.direction.0, wave.direction.1];
+            [0, 1].map(|axis| {
+                if periodic[axis] && direction[axis].abs() > 1e-9 {
+                    k0 * direction[axis]
+                } else {
+                    0.0
+                }
+            })
+        };
+        let Some(k) = waves.first().map(along) else {
+            return Ok(None);
+        };
+        if waves.iter().any(|wave| along(wave) != k) {
+            return Err(
+                "plane waves driven together across periodic faces must share their direction: \
+                 a Bloch-periodic run keeps one wavenumber along the faces"
+                    .into(),
+            );
+        }
+        if k == [0.0; 2] {
+            return Ok(None);
+        }
+        if drivers
+            .iter()
+            .any(|driver| matches!(driver.launch, Launch::Port(_)))
+        {
+            return Err(
+                "waveguide ports cannot join a run whose plane wave crosses periodic faces at an \
+                 angle: the 2D FDTD's ports take no Bloch phase yet"
+                    .into(),
+            );
+        }
+        if waves.iter().any(|wave| {
+            let normal = if periodic[0] {
+                wave.direction.1
+            } else {
+                wave.direction.0
+            };
+            normal.abs() < 1e-6
+        }) {
+            return Err("a plane wave may not run along the periodic faces".into());
+        }
+        // The angle follows the frequency: sin θ = k_t / k.
+        let transverse = k[0].hypot(k[1]);
+        let cutoff = transverse * speed / (2.0 * PI);
+        let angle = |frequency: f64| {
+            (transverse * speed / (2.0 * PI * frequency))
+                .asin()
+                .to_degrees()
+        };
+        let (start, end) = self.band;
+        let center = angle(self.center_frequency);
+        if start < cutoff {
+            warnings.push(format!(
+                "the plane wave keeps its wavenumber along the periodic faces, so below {:.4} GHz, \
+                 where it would turn past 90°, it does not propagate",
+                cutoff / 1e9
+            ));
+        } else if (angle(start) - center).abs() > 1.0 || (angle(end) - center).abs() > 1.0 {
+            warnings.push(format!(
+                "the plane wave keeps its wavenumber along the periodic faces, so its angle runs \
+                 from {:.1}° at {:.4} GHz to {:.1}° at {:.4} GHz, {center:.1}° at the center; \
+                 run one band per angle for a fixed one",
+                angle(start),
+                start / 1e9,
+                angle(end),
+                end / 1e9
+            ));
+        }
+        Ok(Some((Bloch::new(space, k), k)))
+    }
+
+    /// A Bloch-periodic run's plane wave: its 1D grid along the open axis.
+    fn feed(&self, wave: Wave, k: [f64; 2], medium: (f64, f64), scale: f64) -> Feed {
+        let space = &self.space;
+        let normal = if space.x.periodic() { 1 } else { 0 };
+        let (line, transverse, along) = if normal == 1 {
+            (&space.z, &space.x, wave.direction.1)
+        } else {
+            (&space.x, &space.z, wave.direction.0)
+        };
+        let (face, side, delta) = if along > 0.0 {
+            (line.nodes[line.first], 1.0, line.h[line.first])
+        } else {
+            (line.nodes[line.last], -1.0, line.h[line.last - 1])
+        };
+        let depth = line.nodes[line.last] - line.nodes[line.first];
+        let period = transverse.nodes[transverse.last] - transverse.nodes[transverse.first];
+        let cell = period / (transverse.last - transverse.first) as f64;
+        // E_y in TE_y; the periodic axis's E in TM_y, which along z is −e.
+        let shares = (wave.e[1], if normal == 1 { wave.e[0] } else { -wave.e[2] });
+        Feed::new(
+            normal,
+            (face, side),
+            depth,
+            delta,
+            (k[1 - normal], cell),
+            shares,
+            medium,
+            space.dt,
+            scale,
+        )
+    }
+
     /// The typical cell along each axis inside the extent: the median.
     fn typical_cells(&self) -> (f64, f64) {
         let median = |line: &Line| {
@@ -1006,6 +1164,32 @@ impl<'a> Problem<'a> {
         };
         let mut general = General::new(input, space, &self.materials, &fields).map_err(failed)?;
         let mut wall_state = space.walls.state();
+        let mut warnings = Vec::new();
+        let bloch = self
+            .bloch(&waves, &drivers, (eps, mu), &mut warnings)
+            .map_err(failed)?;
+        if bloch.is_some() && general.nonlinear() {
+            return Err(failed(
+                "a nonlinear material cannot take a Bloch-periodic run's complex field; drive \
+                 the plane wave along the periodic faces' normal"
+                    .into(),
+            ));
+        }
+        let mut imaginary = match bloch {
+            Some(_) => {
+                fields.wraps = false;
+                let mut fields = fields.clone();
+                fields.wraps = false;
+                let general =
+                    General::new(input, space, &self.materials, &fields).map_err(failed)?;
+                Some(Imaginary {
+                    fields,
+                    general,
+                    walls: space.walls.state(),
+                })
+            }
+            None => None,
+        };
         if te && tm && general.nonlinear() {
             return Err(failed(
                 "a nonlinear material's |E| would couple E along y with E in the plane, which \
@@ -1064,6 +1248,16 @@ impl<'a> Problem<'a> {
                     continue;
                 }
             };
+            if let Some((_, k)) = bloch {
+                incident.push(Incident::Bloch(self.feed(
+                    wave,
+                    k,
+                    (eps, mu),
+                    driver.amplitude,
+                )));
+                slots.push(Slot::Plane(incident.len() - 1));
+                continue;
+            }
             let distances = corrections.taps().map(|tap| wave.distance(tap.x, tap.z));
             let (start, end) = distances.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), d| {
                 (a.min(d), b.max(d))
@@ -1079,7 +1273,7 @@ impl<'a> Problem<'a> {
             driver.lead = aux.lead(reference, speed);
             slots.push(Slot::Plane(incident.len()));
             // The signal carries the drive's factor.
-            incident.push(Incident {
+            incident.push(Incident::Line {
                 wave,
                 aux,
                 scale: driver.amplitude,
@@ -1114,13 +1308,16 @@ impl<'a> Problem<'a> {
             |incident: &mut [Incident], launched: &mut [PortIncident], values: &[f64]| {
                 for (slot, value) in slots.iter().zip(values) {
                     match *slot {
-                        Slot::Plane(k) => incident[k].aux.step_e(*value),
+                        Slot::Plane(k) => incident[k].step_e(*value),
                         Slot::Port(k) => launched[k].aux.step_e(*value),
                     }
                 }
             };
         let terminal = run_plan.terminal;
         let mut run = plan.time_run(terminal, &drives, dt);
+        let mut imaginary_run = imaginary
+            .as_ref()
+            .map(|_| plan.time_run(terminal, &drives, dt));
         let run_name = match terminal {
             Some(terminal) => format!(
                 "excitation '{}' mode {}",
@@ -1129,13 +1326,18 @@ impl<'a> Problem<'a> {
             ),
             None => "the simultaneous run".to_owned(),
         };
-        let mut warnings = Vec::new();
         let extrapolation = match self.stop {
             StopCriterion::EnergyDecay {
                 extrapolate: Some(db),
                 ..
             } => {
-                if self.model.nonlinear().is_empty() {
+                if bloch.is_some() {
+                    warnings.push(format!(
+                        "{run_name}: not extrapolated, since a Bloch-periodic run's signals are \
+                         complex"
+                    ));
+                    None
+                } else if self.model.nonlinear().is_empty() {
                     Some(10f64.powf(db / 20.0))
                 } else {
                     warnings.push(format!(
@@ -1188,6 +1390,11 @@ impl<'a> Problem<'a> {
         let first = values(&mut drivers, 0.0, true).map_err(failed)?;
         step_aux(&mut incident, &mut launched, &first);
         let mut now = values(&mut drivers, 0.0, false).map_err(failed)?;
+        let first_signal = reference.value(0.0).map_err(failed)?;
+        let first_times = Times {
+            e: 0.0,
+            h: -dt / 2.0,
+        };
         run.step(
             &View {
                 mesh,
@@ -1196,14 +1403,20 @@ impl<'a> Problem<'a> {
                 launched: &launched,
                 general: &general,
                 walls: &wall_state,
+                part: Part::Real,
             },
-            Times {
-                e: 0.0,
-                h: -dt / 2.0,
-            },
-            reference.value(0.0).map_err(failed)?,
+            first_times,
+            first_signal,
             &now,
         );
+        if let (Some(part), Some(run)) = (&imaginary, &mut imaginary_run) {
+            run.step(
+                &part.view(mesh, &incident, &launched),
+                first_times,
+                first_signal,
+                &now,
+            );
+        }
 
         let mut peak_energy: f64 = 0.0;
         let mut energy_db = f64::NEG_INFINITY;
@@ -1232,12 +1445,21 @@ impl<'a> Problem<'a> {
             fields
                 .step_h(space, &mut general, &mut wall_state)
                 .map_err(failed)?;
-            corrections.apply_h(&mut fields, &incident);
+            corrections.apply_h(&mut fields, &incident, Part::Real);
             for (corrections, port) in launches.iter().zip(&launched) {
-                corrections.apply_h(&mut fields, std::slice::from_ref(port));
+                corrections.apply_h(&mut fields, std::slice::from_ref(port), Part::Real);
+            }
+            if let Some(part) = &mut imaginary {
+                part.general
+                    .half_step(space, &self.materials, half)
+                    .map_err(failed)?;
+                part.fields
+                    .step_h(space, &mut part.general, &mut part.walls)
+                    .map_err(failed)?;
+                corrections.apply_h(&mut part.fields, &incident, Part::Imaginary);
             }
             for wave in &mut incident {
-                wave.aux.step_h();
+                wave.step_h();
             }
             for port in &mut launched {
                 port.aux.step_h();
@@ -1245,15 +1467,29 @@ impl<'a> Problem<'a> {
             general
                 .whole_step(space, &self.materials, time)
                 .map_err(failed)?;
+            if let (Some((bloch, _)), Some(part)) = (&bloch, &mut imaginary) {
+                bloch.wrap_h(space, &mut fields, &mut part.fields);
+                part.general
+                    .whole_step(space, &self.materials, time)
+                    .map_err(failed)?;
+                part.fields
+                    .step_e(space, &mut part.general)
+                    .map_err(failed)?;
+                corrections.apply_e(&mut part.fields, &incident, Part::Imaginary);
+            }
             fields.step_e(space, &mut general).map_err(failed)?;
-            corrections.apply_e(&mut fields, &incident);
+            corrections.apply_e(&mut fields, &incident, Part::Real);
             for (corrections, port) in launches.iter().zip(&launched) {
-                corrections.apply_e(&mut fields, std::slice::from_ref(port));
+                corrections.apply_e(&mut fields, std::slice::from_ref(port), Part::Real);
+            }
+            if let (Some((bloch, _)), Some(part)) = (&bloch, &mut imaginary) {
+                bloch.wrap_e(space, &mut fields, &mut part.fields);
             }
             let next = values(&mut drivers, time, true).map_err(failed)?;
             step_aux(&mut incident, &mut launched, &next);
 
             now = values(&mut drivers, time, false).map_err(failed)?;
+            let signal = reference.value(time).map_err(failed)?;
             run.step(
                 &View {
                     mesh,
@@ -1262,14 +1498,26 @@ impl<'a> Problem<'a> {
                     launched: &launched,
                     general: &general,
                     walls: &wall_state,
+                    part: Part::Real,
                 },
                 Times { e: time, h: half },
-                reference.value(time).map_err(failed)?,
+                signal,
                 &now,
             );
+            if let (Some(part), Some(run)) = (&imaginary, &mut imaginary_run) {
+                run.step(
+                    &part.view(mesh, &incident, &launched),
+                    Times { e: time, h: half },
+                    signal,
+                    &now,
+                );
+            }
 
             if (decay.is_some() || energy_series.is_some()) && n % ENERGY_INTERVAL == 0 {
-                let energy = fields.energy(space, &general);
+                let energy = fields.energy(space, &general)
+                    + imaginary
+                        .as_ref()
+                        .map_or(0.0, |part| part.fields.energy(space, &part.general));
                 peak_energy = peak_energy.max(energy);
                 energy_db = 10.0 * (energy / peak_energy).log10();
                 if let Some(series) = &mut energy_series {
@@ -1348,10 +1596,40 @@ impl<'a> Problem<'a> {
             };
             diagnostics.push(series.finish(terminal, stop, taken));
         }
-        let stored = fields.energy(space, &general);
+        let mut stored = fields.energy(space, &general);
+        if let (Some(part), Some(other)) = (&imaginary, &imaginary_run) {
+            stored += part.fields.energy(space, &part.general);
+            run.join_imaginary(other);
+        }
         let mut recorded = run.finish(stored, 0.0, 0.0);
         recorded.warnings = warnings;
         Ok((recorded, diagnostics))
+    }
+}
+
+/// The imaginary part of a Bloch-periodic run's field.
+struct Imaginary {
+    fields: Fields,
+    general: General,
+    walls: walls::WallState,
+}
+
+impl Imaginary {
+    fn view<'a>(
+        &'a self,
+        mesh: &'a GridMesh<'a>,
+        incident: &'a [Incident],
+        launched: &'a [PortIncident],
+    ) -> View<'a> {
+        View {
+            mesh,
+            fields: &self.fields,
+            incident,
+            launched,
+            general: &self.general,
+            walls: &self.walls,
+            part: Part::Imaginary,
+        }
     }
 }
 

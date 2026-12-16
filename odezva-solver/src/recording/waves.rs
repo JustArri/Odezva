@@ -336,6 +336,37 @@ impl TimeWaves {
     /// Takes every transform at input frequency `k` from `other`, a run of
     /// the same plan driven by another tone. Time signals and energy
     /// totals stay this run's.
+    /// As [`super::TimeRun::join_imaginary`]: the reference signal and the
+    /// drives are the same in both runs and stay; what leaves joins.
+    pub fn join_imaginary(&mut self, other: &TimeWaves) {
+        for (mine, theirs) in self.dfts.iter_mut().zip(&other.dfts) {
+            mine.join_imaginary(theirs);
+        }
+        for (mine, theirs) in self.energies.iter_mut().zip(&other.energies) {
+            *mine += theirs;
+        }
+        for (mine, theirs) in self.bases.iter_mut().zip(&other.bases) {
+            let pairs = mine
+                .electric
+                .iter_mut()
+                .zip(&theirs.electric)
+                .chain(mine.magnetic.iter_mut().zip(&theirs.magnetic));
+            for (mine, theirs) in pairs {
+                mine.join_imaginary(theirs);
+            }
+        }
+        for (mine, theirs) in self.conversions.iter_mut().zip(&other.conversions) {
+            for (mine, theirs) in mine.iter_mut().zip(theirs) {
+                mine.join_imaginary(theirs);
+            }
+        }
+        for (mine, theirs) in self.recordings.iter_mut().zip(&other.recordings) {
+            for (mine, theirs) in mine.outgoing_dfts.iter_mut().zip(&theirs.outgoing_dfts) {
+                mine.join_imaginary(theirs);
+            }
+        }
+    }
+
     pub fn adopt(&mut self, other: &TimeWaves, k: usize) {
         let count = self.signal.sums().len();
         self.signal.adopt(&other.signal, k, count);
