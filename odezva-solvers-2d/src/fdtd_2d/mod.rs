@@ -15,6 +15,7 @@
 
 mod bloch;
 mod diagnose;
+mod edges;
 mod fields;
 mod general;
 mod grid;
@@ -54,10 +55,12 @@ use crate::{
     waveform::Waveform,
 };
 use bloch::{Bloch, Feed};
+use edges::{EdgeRun, Edges};
 use fields::Fields;
 use general::General;
 use grid::{End, Line, LineSettings, Target, mesh_lines};
 use medium::{C_0, EPS_0, MU_0, Materials};
+use odezva_fdtd::elements::Owner;
 use port::{PortIncident, PortSettings, Ports};
 use sampling::{GridMesh, View};
 use source::{Aux, Box2, Corrections, Incident, Part, Wave, matched_spacing};
@@ -123,12 +126,12 @@ impl Solver for Fdtd2d {
                 lossy_metal: true,
                 nonlinear_materials: true,
                 dispersion_tables: true,
-                touchstone_blocks: false,
-                circuits: false,
+                touchstone_blocks: true,
+                circuits: true,
                 output_bands: true,
                 conversion: false,
-                lumped_elements: false,
-                diodes: false,
+                lumped_elements: true,
+                diodes: true,
                 simultaneous: true,
                 boundaries: vec![
                     Boundary::Electric,
@@ -143,7 +146,13 @@ impl Solver for Fdtd2d {
                     ShapeKind::Ellipse,
                     ShapeKind::Ring,
                 ],
-                excitations: vec![PlaneWave, WaveguidePort],
+                excitations: vec![
+                    PlaneWave,
+                    WaveguidePort,
+                    DiscretePort,
+                    VoltageSource,
+                    CurrentSource,
+                ],
                 signals: vec![
                     Gaussian,
                     ModulatedGaussian,
@@ -233,7 +242,12 @@ impl Solver for Fdtd2d {
         for (&id, &index) in &axis.ids {
             ids[index] = id;
         }
-        let mut mesh = GridMesh::new(&problem.space, problem.frame, &problem.ports, ids);
+        let mut mesh = GridMesh::new(
+            &problem.space,
+            problem.frame,
+            (&problem.ports, &problem.edges, problem.model),
+            ids,
+        );
         let plan = Plan::new(input, &mut mesh, problem.frequencies.clone())
             .map_err(SolverError::Failed)?
             .balance_points(input.settings.integer("balance_points").max(1) as usize);
@@ -596,6 +610,8 @@ struct Problem<'a> {
     /// The total-field box of plane waves.
     frame: Box2,
     ports: Ports,
+    /// Lumped elements, discrete ports and sources.
+    edges: Edges,
     /// Where ports solve the modes they launch, Hz.
     mode_frequency: f64,
     /// The frequencies of interest, Hz.
@@ -681,8 +697,14 @@ impl<'a> Problem<'a> {
         };
         let size_for = |index: f64| C_0 / (max_frequency * index) / cells_per_wavelength;
         let background = &materials.media[materials.background];
+        let mut edges = Edges::new(input, model)?;
+        let edge_points = edges.breakpoints();
         let lines = |axis: usize, (start, end): (f64, f64)| {
-            let mut breakpoints = Vec::new();
+            let mut breakpoints = if axis == 0 {
+                edge_points.0.clone()
+            } else {
+                edge_points.1.clone()
+            };
             let mut targets = vec![Target {
                 start,
                 end,
@@ -752,6 +774,7 @@ impl<'a> Problem<'a> {
         };
         let space = Space::new(input, x, z, &materials, &space_settings, COURANT, None)?;
         space.open_faces_plain(&materials)?;
+        edges.attach(&space)?;
         let open = |end: End| end == End::Open;
         let frame = Box2::new(&space, [space.x.ends.map(open), space.z.ends.map(open)]);
         let frequencies =
@@ -791,6 +814,7 @@ impl<'a> Problem<'a> {
             frame,
             space,
             ports,
+            edges,
             mode_frequency,
             band,
         })
@@ -857,6 +881,54 @@ impl<'a> Problem<'a> {
     /// or its port mode.
     fn driver(&self, input: &SolverInput, drive: &DriveSpec) -> Result<Driver, String> {
         let excitation = self.excitation(drive.terminal.excitation)?;
+        let sheet = |incident| -> Result<Driver, String> {
+            let sheet = self
+                .edges
+                .elements
+                .list
+                .iter()
+                .position(|element| match element.owner {
+                    Owner::Port(id) | Owner::Source(id) => id == excitation.id,
+                    _ => false,
+                })
+                .ok_or_else(|| format!("excitation '{}' has no edge", excitation.name))?;
+            Ok(Driver {
+                terminal: drive.terminal,
+                name: excitation.name.clone(),
+                launch: Launch::Sheet(sheet, incident),
+                amplitude: 1.0,
+                factor: drive.amplitude,
+                delay: drive.delay,
+                waveform: Waveform::of_model(input.project, self.model, excitation.signal)?,
+                lead: 0.0,
+            })
+        };
+        match &excitation.kind {
+            ExcitationKind::DiscretePort { .. } => {
+                let (_, resistance) =
+                    self.edges.elements.port(excitation.id).ok_or_else(|| {
+                        format!("discrete port '{}' has no edge", excitation.name)
+                    })?;
+                // V_s = 2√R at the signal's peak brings in a unit power wave.
+                return sheet(recording::Incident::Wave {
+                    amplitude: resistance.sqrt(),
+                    eta: resistance,
+                });
+            }
+            ExcitationKind::VoltageSource { voltage, .. } => {
+                return sheet(recording::Incident::Source {
+                    amplitude: constant(voltage, "the source's voltage")?,
+                    unit: "V",
+                });
+            }
+            ExcitationKind::CurrentSource { current, .. } => {
+                return sheet(recording::Incident::Source {
+                    amplitude: constant(current, "the source's current")?,
+                    unit: "A",
+                });
+            }
+            _ => {}
+        }
         if let ExcitationKind::WaveguidePort { .. } = &excitation.kind {
             let index = self
                 .ports
@@ -1142,11 +1214,17 @@ impl<'a> Problem<'a> {
             .iter()
             .filter_map(|driver| match driver.launch {
                 Launch::Plane(wave) => Some(wave),
-                Launch::Port(_) => None,
+                Launch::Port(_) | Launch::Sheet(..) => None,
             })
             .collect();
         let (mut te, mut tm) = source::systems(&waves);
         for driver in &drivers {
+            if let Launch::Sheet(sheet, _) = driver.launch {
+                match self.edges.system(sheet) {
+                    space::System::Te => te = true,
+                    space::System::Tm => tm = true,
+                }
+            }
             if let Launch::Port(index) = driver.launch {
                 match self.ports.modes[index].system {
                     crate::data::excitation::System::TeY => te = true,
@@ -1168,6 +1246,18 @@ impl<'a> Problem<'a> {
         let bloch = self
             .bloch(&waves, &drivers, (eps, mu), &mut warnings)
             .map_err(failed)?;
+        if bloch.is_some() && !self.edges.is_empty() {
+            return Err(failed(
+                "elements, discrete ports and sources cannot take a Bloch-periodic run's \
+                 complex field; drive the plane wave along the periodic faces' normal"
+                    .into(),
+            ));
+        }
+        let mut edge_run: Option<EdgeRun> = if self.edges.is_empty() {
+            None
+        } else {
+            Some(self.edges.run(input, space).map_err(failed)?)
+        };
         if bloch.is_some() && general.nonlinear() {
             return Err(failed(
                 "a nonlinear material cannot take a Bloch-periodic run's complex field; drive \
@@ -1232,6 +1322,10 @@ impl<'a> Problem<'a> {
         for driver in &mut drivers {
             let wave = match driver.launch {
                 Launch::Plane(wave) => wave,
+                Launch::Sheet(..) => {
+                    slots.push(Slot::Sheet);
+                    continue;
+                }
                 Launch::Port(index) => {
                     let (port, corrections) = PortIncident::new(
                         space,
@@ -1293,6 +1387,7 @@ impl<'a> Problem<'a> {
                         amplitude: driver.amplitude,
                         eta,
                     },
+                    Launch::Sheet(_, incident) => incident,
                     // A unit power wave for a unit signal.
                     Launch::Port(index) => {
                         let eta = self.ports.modes[index].eta;
@@ -1310,6 +1405,7 @@ impl<'a> Problem<'a> {
                     match *slot {
                         Slot::Plane(k) => incident[k].step_e(*value),
                         Slot::Port(k) => launched[k].aux.step_e(*value),
+                        Slot::Sheet => {}
                     }
                 }
             };
@@ -1390,6 +1486,18 @@ impl<'a> Problem<'a> {
         let first = values(&mut drivers, 0.0, true).map_err(failed)?;
         step_aux(&mut incident, &mut launched, &first);
         let mut now = values(&mut drivers, 0.0, false).map_err(failed)?;
+        // Per drive, its sheet and the sheet's source at a drive value.
+        let sheet_values = |edge_run: &Option<EdgeRun>, drivers: &[Driver], values: &[f64]| {
+            drivers
+                .iter()
+                .zip(values)
+                .map(|(driver, &value)| match (driver.launch, edge_run) {
+                    (Launch::Sheet(sheet, _), Some(run)) => Some((sheet, run.source(sheet, value))),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut sheets_now = sheet_values(&edge_run, &drivers, &now);
         let first_signal = reference.value(0.0).map_err(failed)?;
         let first_times = Times {
             e: 0.0,
@@ -1404,6 +1512,8 @@ impl<'a> Problem<'a> {
                 general: &general,
                 walls: &wall_state,
                 part: Part::Real,
+                edges: edge_run.as_ref(),
+                sheets: &sheets_now,
             },
             first_times,
             first_signal,
@@ -1477,10 +1587,26 @@ impl<'a> Problem<'a> {
                     .map_err(failed)?;
                 corrections.apply_e(&mut part.fields, &incident, Part::Imaginary);
             }
+            if let Some(edges) = &mut edge_run {
+                edges.keep(&fields);
+            }
             fields.step_e(space, &mut general).map_err(failed)?;
             corrections.apply_e(&mut fields, &incident, Part::Real);
             for (corrections, port) in launches.iter().zip(&launched) {
                 corrections.apply_e(&mut fields, std::slice::from_ref(port), Part::Real);
+            }
+            if edge_run.is_some() {
+                let after = values(&mut drivers, time, false).map_err(failed)?;
+                let before = sheet_values(&edge_run, &drivers, &now);
+                let later = sheet_values(&edge_run, &drivers, &after);
+                let drive: Vec<_> = before
+                    .into_iter()
+                    .zip(later)
+                    .filter_map(|(before, later)| Some((before?.0, before?.1, later?.1)))
+                    .collect();
+                if let Some(edges) = &mut edge_run {
+                    edges.step(dt, &mut fields, time, &drive).map_err(failed)?;
+                }
             }
             if let (Some((bloch, _)), Some(part)) = (&bloch, &mut imaginary) {
                 bloch.wrap_e(space, &mut fields, &mut part.fields);
@@ -1489,6 +1615,7 @@ impl<'a> Problem<'a> {
             step_aux(&mut incident, &mut launched, &next);
 
             now = values(&mut drivers, time, false).map_err(failed)?;
+            sheets_now = sheet_values(&edge_run, &drivers, &now);
             let signal = reference.value(time).map_err(failed)?;
             run.step(
                 &View {
@@ -1499,6 +1626,8 @@ impl<'a> Problem<'a> {
                     general: &general,
                     walls: &wall_state,
                     part: Part::Real,
+                    edges: edge_run.as_ref(),
+                    sheets: &sheets_now,
                 },
                 Times { e: time, h: half },
                 signal,
@@ -1515,6 +1644,7 @@ impl<'a> Problem<'a> {
 
             if (decay.is_some() || energy_series.is_some()) && n % ENERGY_INTERVAL == 0 {
                 let energy = fields.energy(space, &general)
+                    + edge_run.as_ref().map_or(0.0, |edges| edges.energy(&fields))
                     + imaginary
                         .as_ref()
                         .map_or(0.0, |part| part.fields.energy(space, &part.general));
@@ -1601,7 +1731,14 @@ impl<'a> Problem<'a> {
             stored += part.fields.energy(space, &part.general);
             run.join_imaginary(other);
         }
-        let mut recorded = run.finish(stored, 0.0, 0.0);
+        let (mut modulation, mut dissipated) = (0.0, 0.0);
+        if let Some(edges) = &edge_run {
+            let books = edges.totals(&fields);
+            stored += books.stored;
+            modulation += books.modulation;
+            dissipated += books.dissipated;
+        }
+        let mut recorded = run.finish(stored, modulation, dissipated);
         recorded.warnings = warnings;
         Ok((recorded, diagnostics))
     }
@@ -1629,6 +1766,8 @@ impl Imaginary {
             general: &self.general,
             walls: &self.walls,
             part: Part::Imaginary,
+            edges: None,
+            sheets: &[],
         }
     }
 }
@@ -1655,6 +1794,9 @@ struct DriveSpec {
 enum Launch {
     Plane(Wave),
     Port(usize),
+    /// A discrete port's or a source's sheet among the elements, and what
+    /// it brings in.
+    Sheet(usize, recording::Incident),
 }
 
 /// Where a drive's 1D grid is: among the plane waves or the port modes.
@@ -1662,6 +1804,8 @@ enum Launch {
 enum Slot {
     Plane(usize),
     Port(usize),
+    /// An edge, which has none.
+    Sheet,
 }
 
 /// A plane wave or port mode during a run, with its own signal, scaled and

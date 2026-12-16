@@ -2567,6 +2567,7 @@ fn element(project: &mut Project, name: &str, z: &str, circuit: Circuit<String>)
         .create_element(ElementInput {
             name: name.into(),
             position: Point::z(z.into()),
+            end: None,
             circuit,
         })
         .unwrap();
@@ -3413,7 +3414,7 @@ fn a_driven_diode_sheet_follows_its_circuit_equation() {
         ("BV", "3"),
         ("IBV", "1e-4"),
     ];
-    let model = super::diode::Diode {
+    let model = odezva_fdtd::diode::Diode {
         saturation_current: 1e-9,
         emission_coefficient: 1.05,
         series_resistance: 10.0,
@@ -3423,7 +3424,7 @@ fn a_driven_diode_sheet_follows_its_circuit_equation() {
         transit_time: 10e-12,
         breakdown_voltage: Some(3.0),
         breakdown_current: 1e-4,
-        ..super::diode::Diode::default()
+        ..odezva_fdtd::diode::Diode::default()
     };
     // The incident field alone, on the same mesh: a sheet of 1 TΩ.
     let (dt, incident) = transmitted(
@@ -3489,12 +3490,12 @@ fn a_cst_diode_sheet_follows_its_circuit_equation() {
         ("GS", "1e-4"),
         ("CP", "0.05"),
     ];
-    let model = super::diode::Diode {
+    let model = odezva_fdtd::diode::Diode {
         saturation_current: 1e-9,
         series_resistance: 10.0,
         temperature: 350.0,
         shunt_conductance: 1e-4,
-        ..super::diode::Diode::default()
+        ..odezva_fdtd::diode::Diode::default()
     };
     let cp = 0.05e-12;
     let (dt, incident) = transmitted(
@@ -3661,13 +3662,13 @@ fn a_biased_diode_is_its_small_signal_circuit_at_the_bias_point() {
     // waves small enough that the diode's mixing products stay below the
     // tolerance at the band's edges.
     let eta_0 = super::medium::MU_0 * C_0;
-    let model = super::diode::Diode {
+    let model = odezva_fdtd::diode::Diode {
         saturation_current: 1e-9,
         series_resistance: 20.0,
         junction_capacitance: 0.04e-12,
         transit_time: 2e-12,
         breakdown_voltage: Some(5.0),
-        ..super::diode::Diode::default()
+        ..odezva_fdtd::diode::Diode::default()
     };
     let biases = [
         ("VBIAS", "-3", DiodeBias::Voltage(-3.0)),

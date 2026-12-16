@@ -3179,6 +3179,7 @@ mod tests {
         ElementInput {
             name: name.into(),
             position: Point::z(z.into()),
+            end: None,
             circuit,
         }
     }
@@ -3797,6 +3798,7 @@ mod tests {
                     y: None,
                     z: Some("3".into()),
                 },
+                end: None,
                 circuit: Circuit::resistor("50"),
             })),
             "position gives x, which 1D projects do not have"
@@ -4705,7 +4707,7 @@ mod tests {
     }
 
     #[test]
-    fn two_dimensional_projects_have_no_elements_or_point_sources_yet() {
+    fn two_dimensional_elements_span_edges_along_y_or_the_grid_lines() {
         let mut project = project_2d();
         project
             .create_object(ObjectInput::new(
@@ -4714,26 +4716,46 @@ mod tests {
                 Shape::rectangle(("0", "0"), ("1", "1")),
             ))
             .unwrap();
-        let resistor = project
-            .create_element(ElementInput {
-                name: "r".into(),
-                position: Point::xz("0.5".into(), "0.5".into()),
-                circuit: Circuit::resistor("50"),
-            })
-            .unwrap();
+        let mut element = |name: &str, end: Option<(&str, &str)>| {
+            project
+                .create_element(ElementInput {
+                    name: name.into(),
+                    position: Point::xz("0.5".into(), "0.5".into()),
+                    end: end.map(|(x, z)| Point::xz(x.into(), z.into())),
+                    circuit: Circuit::resistor("50"),
+                })
+                .unwrap()
+        };
+        element("along y", None);
+        element("along x", Some(("0.7", "0.5")));
+        let slanted = element("slanted", Some(("0.7", "0.7")));
+        let empty = element("empty", Some(("0.5", "0.5")));
         let side = project.create_excitation(port("side", Face::XMin)).unwrap();
         let codes = issue_codes(&mut project);
         assert_eq!(
             codes,
-            [(
-                IssueTarget::Element { id: resistor },
-                IssueCode::DimensionMismatch
-            )]
+            [
+                (
+                    IssueTarget::Element { id: slanted },
+                    IssueCode::InvalidShape
+                ),
+                (IssueTarget::Element { id: empty }, IssueCode::InvalidShape),
+            ]
         );
         assert!(!codes.contains(&(
             IssueTarget::Excitation { id: side },
             IssueCode::DimensionMismatch
         )));
+        assert!(
+            project
+                .create_element(ElementInput {
+                    name: "flat".into(),
+                    position: Point::z("0.5".into()),
+                    end: Some(Point::z("0.7".into())),
+                    circuit: Circuit::resistor("50"),
+                })
+                .is_err()
+        );
     }
 
     fn leaving_out(name: &str, disabled: Disabled) -> SetupInput {

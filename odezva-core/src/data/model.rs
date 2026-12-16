@@ -297,6 +297,9 @@ pub struct ModelElement {
     pub id: ElementId,
     pub name: String,
     pub position: Point<ExpressionValue>,
+    /// In 2D, the other end of the edge it spans in the plane.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end: Option<Point<ExpressionValue>>,
     pub circuit: Circuit<ExpressionValue>,
     /// A Touchstone block's admittance, when it could be fitted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -971,7 +974,7 @@ impl Model {
         );
         let model_elements = build_elements(elements, &left_out.elements, engine, si, &mut issues);
         if dimension == Dimension::Two {
-            check_not_in_2d(&model_elements, &model_excitations, &mut issues);
+            check_edges_2d(&model_elements, &model_excitations, &mut issues);
         }
         check_sheets(&model_elements, &model_excitations, extent, &mut issues);
         check_current_densities(&model_excitations, extent, &mut issues);
@@ -2435,10 +2438,14 @@ fn build_elements(
             id,
             name: element.name().to_owned(),
             position: field_values(element.position(), engine, si),
+            end: element.end().map(|end| field_values(end, engine, si)),
             circuit,
             block_fit,
         };
         check_fields(target, "position.", &built.position, issues);
+        if let Some(end) = &built.end {
+            check_fields(target, "end.", end, issues);
+        }
         check_fields(target, "circuit.", &built.circuit, issues);
         model.push(built);
     }
@@ -2458,6 +2465,7 @@ fn check_sheets(
             IssueTarget::Element { id: element.id },
             format!("element '{}'", element.name),
             &element.position,
+            element.end.as_ref(),
         )
     });
     let ports = excitations.iter().filter_map(|excitation| {
@@ -2472,15 +2480,36 @@ fn check_sheets(
             IssueTarget::Excitation { id: excitation.id },
             format!("{what} '{}'", excitation.name),
             excitation.kind.position()?,
+            excitation.kind.end(),
         ))
     });
-    let mut placed: Vec<(String, Point<Real>)> = Vec::new();
-    for (target, what, position) in elements.chain(ports) {
+    let mut placed: Vec<(String, Point<Real>, Option<Point<Real>>)> = Vec::new();
+    for (target, what, position, end) in elements.chain(ports) {
         let Some(point) = constant_point(position) else {
             continue;
         };
+        let end = match end {
+            Some(end) => match constant_point(end) {
+                Some(end) => Some(end),
+                None => continue,
+            },
+            None => None,
+        };
+        // An edge in the plane may end on the extent's faces, but not run
+        // along one.
+        let inside = |extent: &Bounds| match &end {
+            None => extent.contains_strictly(&point),
+            Some(end) => {
+                let middle = Point {
+                    x: point.x.zip(end.x).map(|(a, b)| (a + b) / 2.0),
+                    y: point.y.zip(end.y).map(|(a, b)| (a + b) / 2.0),
+                    z: point.z.zip(end.z).map(|(a, b)| (a + b) / 2.0),
+                };
+                extent.contains(&point) && extent.contains(end) && extent.contains_strictly(&middle)
+            }
+        };
         if let Some(extent) = extent
-            && !extent.contains_strictly(&point)
+            && !inside(&extent)
         {
             issues.push(ModelIssue {
                 target,
@@ -2494,7 +2523,10 @@ fn check_sheets(
                 ),
             });
         }
-        if let Some((other, _)) = placed.iter().find(|(_, earlier)| *earlier == point) {
+        if let Some((other, ..)) = placed
+            .iter()
+            .find(|(_, earlier, other_end)| *earlier == point && *other_end == end)
+        {
             issues.push(ModelIssue {
                 target,
                 field: Some("position".into()),
@@ -2502,7 +2534,7 @@ fn check_sheets(
                 message: format!("{what} is at the same place as {other}"),
             });
         }
-        placed.push((what, point));
+        placed.push((what, point, end));
     }
 }
 
@@ -2515,42 +2547,162 @@ fn constant_bounds(min: &Point<ExpressionValue>, max: &Point<ExpressionValue>) -
     })
 }
 
-/// Reports what 2D does not have yet: elements and the sources placed at a
-/// point, which in 1D stand for a plane across the domain.
-fn check_not_in_2d(
+/// Checks 2D elements, discrete ports and sources. An edge in the plane
+/// runs along x or z and has a length. A diode's, a circuit's, a source's
+/// or a discrete port mode's direction is 0°, from `position` to `end` (or
+/// along +y without one), or 180°, the other way. A discrete port has one
+/// mode. Current densities and field sources are not in 2D yet.
+fn check_edges_2d(
     elements: &[ModelElement],
     excitations: &[ModelExcitation],
     issues: &mut Vec<ModelIssue>,
 ) {
-    for element in elements {
+    fn issue(
+        issues: &mut Vec<ModelIssue>,
+        target: IssueTarget,
+        field: &str,
+        code: IssueCode,
+        message: String,
+    ) {
         issues.push(ModelIssue {
-            target: IssueTarget::Element { id: element.id },
-            field: None,
-            code: IssueCode::DimensionMismatch,
-            message: format!(
-                "element '{}': 2D projects have no elements yet",
-                element.name
-            ),
+            target,
+            field: Some(field.to_owned()),
+            code,
+            message,
         });
     }
+    let check = |issues: &mut Vec<ModelIssue>,
+                 target,
+                 what: &str,
+                 position,
+                 end: Option<&Point<ExpressionValue>>| {
+        let (Some(position), Some(end)) = (constant_point(position), end.and_then(constant_point))
+        else {
+            return;
+        };
+        let along = |axis| match (position.get(axis), end.get(axis)) {
+            (Some(a), Some(b)) => (b - a).abs() > 0.0,
+            _ => false,
+        };
+        match (along(Axis::X), along(Axis::Z)) {
+            (true, true) => issue(
+                issues,
+                target,
+                "end",
+                IssueCode::InvalidShape,
+                format!(
+                    "{what} runs from {} to {}; a 2D edge runs along x or z, as the grid's \
+                     lines do",
+                    describe_point(&position),
+                    describe_point(&end)
+                ),
+            ),
+            (false, false) => issue(
+                issues,
+                target,
+                "end",
+                IssueCode::InvalidShape,
+                format!("{what} ends where it starts; leave out its end for an edge along y"),
+            ),
+            _ => {}
+        }
+    };
+    let direction =
+        |issues: &mut Vec<ModelIssue>, target, field: &str, what: &str, angle: &ExpressionValue| {
+            let Some(angle) = angle.constant() else {
+                return;
+            };
+            if angle.sin().abs() > ANGLE_TOLERANCE {
+                issues.push(ModelIssue {
+                    target,
+                    field: Some(field.to_owned()),
+                    code: IssueCode::DimensionMismatch,
+                    message: format!(
+                        "{what} points at {}°; in 2D it runs along its edge, at 0° or 180°",
+                        degrees(angle)
+                    ),
+                });
+            }
+        };
+    let mut angles = Vec::new();
+    for element in elements {
+        let target = IssueTarget::Element { id: element.id };
+        let what = format!("element '{}'", element.name);
+        check(
+            issues,
+            target,
+            &what,
+            &element.position,
+            element.end.as_ref(),
+        );
+        match &element.circuit {
+            Circuit::Diode(diode) => angles.push((target, "circuit.angle", what, &diode.angle)),
+            Circuit::Netlist(netlist) => {
+                angles.push((target, "circuit.angle", what, &netlist.angle))
+            }
+            _ => {}
+        }
+    }
     for excitation in excitations {
-        let what = match excitation.kind {
-            ExcitationKind::DiscretePort { .. } => "discrete ports",
-            ExcitationKind::VoltageSource { .. } => "voltage sources",
-            ExcitationKind::CurrentSource { .. } => "current sources",
-            ExcitationKind::CurrentDensity { .. } => "current densities",
-            ExcitationKind::FieldSource { .. } => "field sources",
+        let target = IssueTarget::Excitation { id: excitation.id };
+        let (noun, field) = match &excitation.kind {
+            ExcitationKind::DiscretePort { modes, .. } => {
+                if modes.len() != 1 {
+                    issue(
+                        issues,
+                        target,
+                        "modes",
+                        IssueCode::DimensionMismatch,
+                        format!(
+                            "discrete port '{}' has {} modes; in 2D it has one, along its edge",
+                            excitation.name,
+                            modes.len()
+                        ),
+                    );
+                }
+                ("discrete port", "modes[0].polarization.angle")
+            }
+            ExcitationKind::VoltageSource { .. } => ("voltage source", "polarization.angle"),
+            ExcitationKind::CurrentSource { .. } => ("current source", "polarization.angle"),
+            ExcitationKind::CurrentDensity { .. } | ExcitationKind::FieldSource { .. } => {
+                let what = if matches!(excitation.kind, ExcitationKind::FieldSource { .. }) {
+                    "field sources"
+                } else {
+                    "current densities"
+                };
+                issue(
+                    issues,
+                    target,
+                    "type",
+                    IssueCode::DimensionMismatch,
+                    format!(
+                        "excitation '{}': 2D projects have no {what} yet",
+                        excitation.name
+                    ),
+                );
+                continue;
+            }
             ExcitationKind::PlaneWave { .. } | ExcitationKind::WaveguidePort { .. } => continue,
         };
-        issues.push(ModelIssue {
-            target: IssueTarget::Excitation { id: excitation.id },
-            field: None,
-            code: IssueCode::DimensionMismatch,
-            message: format!(
-                "excitation '{}': 2D projects have no {what} yet",
-                excitation.name
-            ),
-        });
+        let what = format!("{noun} '{}'", excitation.name);
+        if let Some(position) = excitation.kind.position() {
+            check(issues, target, &what, position, excitation.kind.end());
+        }
+        let angle = match &excitation.kind {
+            ExcitationKind::DiscretePort { modes, .. } => match modes.first() {
+                Some(Mode::Tem { polarization }) => Some(&polarization.angle),
+                _ => None,
+            },
+            ExcitationKind::VoltageSource { polarization, .. }
+            | ExcitationKind::CurrentSource { polarization, .. } => Some(&polarization.angle),
+            _ => None,
+        };
+        if let Some(angle) = angle {
+            angles.push((target, field, what, angle));
+        }
+    }
+    for (target, field, what, angle) in angles {
+        direction(issues, target, field, &what, angle);
     }
 }
 

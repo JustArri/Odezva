@@ -39,8 +39,9 @@ kind
   (`port_conflict`).
 - **`impedance`**: Ω, constant and positive, 50 by default. S-parameters of
   the port are referred to it.
-- Later dimensions give a discrete port two ends, an edge, and one terminal
-  instead of modes.
+- In 2D a discrete port, as a voltage or current source, takes an
+  optional `end` and spans an edge, with one mode along it
+  ([2D](fdtd-2d-elements.md)).
 
 ## What it means in 1D
 

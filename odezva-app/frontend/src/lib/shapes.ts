@@ -7,7 +7,7 @@ import type {
     ShapeExprInfo,
     ShapeString
 } from '$lib/generated/editor/models';
-import { constant } from '$lib/geometry';
+import { constant, domainExtent } from '$lib/geometry';
 import { apply, groupEnabled, objectWorld, type Affine, type XZ } from '$lib/transform';
 import { treeOrder } from '$lib/tree';
 
@@ -354,6 +354,24 @@ export function extent2d(details: ProjectDetails): { box: Bounds; outer: Bounds 
             z: [box.z[0] - p(pad.z_min), box.z[1] + p(pad.z_max)]
         }
     };
+}
+
+/**
+ * The middle of the objects, to place something new at: `{ z }` in 1D,
+ * `{ x, z }` in 2D.
+ */
+export function middlePoint(details: ProjectDetails): { x?: string; z: string } {
+    const format = (value: number) => String(Number(value.toPrecision(6)));
+    if (details.domain.dimension === 'two') {
+        const extent = extent2d(details);
+        if (!extent) return { x: '0', z: '0' };
+        return {
+            x: format((extent.box.x[0] + extent.box.x[1]) / 2),
+            z: format((extent.box.z[0] + extent.box.z[1]) / 2)
+        };
+    }
+    const extent = domainExtent(details);
+    return { z: extent ? format((extent.box.start + extent.box.end) / 2) : '0' };
 }
 
 /** A short summary of an object's shape and size where it is, for lists. */

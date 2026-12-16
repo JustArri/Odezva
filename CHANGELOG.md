@@ -6,6 +6,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 ### Added
+ - Lumped elements, diodes, Touchstone blocks, circuits, discrete ports and sources on edges in the 2D FDTD
  - Bloch-periodic cells in the 2D FDTD for plane waves crossing periodic faces at an angle
  - conformal perfect conductors and lossy metal in the 2D FDTD
  - 2D port tests: a step between slab widths, reference planes, a Bragg mirror and a ring resonator
