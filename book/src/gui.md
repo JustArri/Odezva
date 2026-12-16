@@ -88,6 +88,15 @@ each face's boundary, ports on their faces and plane waves as arrows.
   [Geometry](project/geometry.md#transforms)); its form shows the same
   values, and *Pivot to middle* moves the pivot without moving anything.
   A transform with expressions is edited in the form only.
+- **The grid** has round values about 90 px apart, the same on both axes,
+  and fainter minor lines between them. The grid button sets, per project:
+  whether it shows; its spacing in the project's unit (empty: one that
+  follows the zoom; a set spacing thins to every 2nd, 5th, 10th… line when
+  the lines would be closer than 6 px); how many parts minor lines divide
+  the spacing into (1: none; they show only while 6 px apart); and whether
+  drags snap. Snapping moves to the finest lines shown and scales in steps
+  of 0.05; with snapping on, Ctrl drags freely, otherwise Ctrl snaps. The
+  settings are kept in the browser, not in the project.
 - The mouse wheel zooms about the pointer; dragging empty space (or with
   the middle button) pans; a click on empty space clears the selection.
   The fit button frames the domain, and the view follows the window until
