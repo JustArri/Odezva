@@ -1,9 +1,11 @@
+import { DEFAULT_COLORMAPS, isColormap, type ColormapId, type ColormapKind } from '$lib/colormaps';
+
 /**
  * Layout choices shared across the app and remembered between visits: the
  * bottom panel's tab, whether it is open and its height, whether the
  * geometry strip is shown, the z range it shows per project, how fast
  * field series play, how many frames a period plays in, how each kind of complex chart is viewed, how the
- * structure shows over 2D field maps, and per project the 2D grid and the
+ * structure shows over 2D field maps, their color maps, and per project the 2D grid and the
  * mesh shown.
  */
 type BottomTab = 'issues' | 'jobs' | 'parameters';
@@ -18,6 +20,7 @@ interface Layout {
     phaseFrames: number;
     sampledColors: boolean;
     structure: StructureSetting;
+    fieldColormaps: Partial<Record<ColormapKind, ColormapId>>;
     complexViews: Record<string, string>;
     canvasGrids: Record<string, CanvasGrid>;
     meshViews: Record<string, MeshSetting>;
@@ -64,6 +67,7 @@ const defaults: Layout = {
     phaseFrames: 36,
     sampledColors: true,
     structure: { show: true, opacity: 0.25 },
+    fieldColormaps: {},
     complexViews: {},
     canvasGrids: {},
     meshViews: {}
@@ -182,6 +186,15 @@ export const ui = {
     },
     set structure(setting: StructureSetting) {
         state.structure = setting;
+        remember();
+    },
+    /** The color map of 2D field maps of a kind: signed values take a diverging one. */
+    fieldColormap(kind: ColormapKind): ColormapId {
+        const id = state.fieldColormaps?.[kind];
+        return isColormap(id) ? id : DEFAULT_COLORMAPS[kind];
+    },
+    setFieldColormap(kind: ColormapKind, id: ColormapId) {
+        state.fieldColormaps = { ...state.fieldColormaps, [kind]: id };
         remember();
     },
     /** The view last chosen for a kind of complex chart, such as `spectrum`. */

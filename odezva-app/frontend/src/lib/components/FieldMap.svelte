@@ -1,5 +1,7 @@
 <script lang="ts">
-    import { fitAspect, mapRange, nearest, rampGradient, rasterize, ticks } from '$lib/fieldMap';
+    import { colormapGradient } from '$lib/colormaps';
+    import { fitAspect, mapRange, nearest, rasterize, ticks } from '$lib/fieldMap';
+    import { ui } from '$lib/state/ui.svelte';
     import { formatNumber } from '$lib/units';
 
     let {
@@ -20,7 +22,7 @@
         z: ArrayLike<number>;
         /** `[nx, nz]` values, x outer; null while they load, which draws the axes and structure alone. */
         values: ArrayLike<number> | null;
-        /** Signed values, colored about zero. */
+        /** Signed values, colored about zero with the diverging color map chosen. */
         diverging: boolean;
         lengthUnit: string;
         /** What the values are, such as `Re y`. */
@@ -64,6 +66,7 @@
             maxHeight
         )
     );
+    const colormap = $derived(ui.fieldColormap(diverging ? 'diverging' : 'sequential'));
     const range = $derived<[number, number]>(
         fixed ?? (values ? mapRange(values, diverging) : [0, 1])
     );
@@ -76,7 +79,7 @@
         canvas.width = width;
         canvas.height = height;
         if (!values) return;
-        const pixels = rasterize(values, x, z, width, height, range, diverging, dark);
+        const pixels = rasterize(values, x, z, width, height, range, colormap, dark);
         canvas.getContext('2d')?.putImageData(new ImageData(pixels, width, height), 0, 0);
     });
 
@@ -197,7 +200,7 @@
             style:top="{margin.top}px"
             style:width="12px"
             style:height="{box.height}px"
-            style:background={values ? rampGradient(diverging, dark) : 'none'}>
+            style:background={values ? colormapGradient(colormap, dark) : 'none'}>
         </div>
     </div>
     <p class="text-muted h-4 text-xs tabular-nums" aria-live="polite">

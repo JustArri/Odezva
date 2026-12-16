@@ -27,6 +27,7 @@
     } from '$lib/results';
     import type { TouchstoneFormat } from '$lib/generated/runtime/models';
     import { fieldSymbols, monitorFields, type Parameter } from '$lib/outputs';
+    import { colormapsOf, type ColormapId, type ColormapKind } from '$lib/colormaps';
     import type { MonitorField } from '$lib/generated/runtime/models';
     import type { ProjectStore } from '$lib/state/project.svelte';
     import {
@@ -396,6 +397,8 @@
         mapShown === 'magnitude' && mapPart !== 'phase' ? 'abs' : mapPart
     );
     const partNames = { re: 'Re', im: 'Im', abs: '|·|', phase: 'Phase' } as const;
+    const kindsDiverging: ColormapKind[] = ['diverging', 'sequential'];
+    const kindsSequential: ColormapKind[] = ['sequential', 'diverging'];
 
     // One period of a snapshot, as the field goes through it: Re{c·e^{jφ}} at each phase.
     const phaseFrames = $derived(phases(ui.phaseFrames));
@@ -1574,9 +1577,12 @@
     unit: string,
     range: [number, number] | null
 )}
-    {#if structure.length}
-        {@render structureControls()}
-    {/if}
+    <div class="text-muted flex flex-wrap items-center gap-3 text-xs">
+        {#if structure.length}
+            {@render structureControls()}
+        {/if}
+        {@render colormapPicker(diverging ? 'diverging' : 'sequential')}
+    </div>
     <FieldMap
         x={scaled(grid['grid.x'], units.length.scale)}
         z={scaled(grid['grid.z'], units.length.scale)}
@@ -1595,8 +1601,33 @@
     <span>{symbol}<sub>{c}</sub></span>
 {/snippet}
 
+{#snippet colormapPicker(kind: ColormapKind)}
+    <label
+        class="flex items-center gap-1.5"
+        title={kind === 'diverging'
+            ? 'Colors of signed values, about zero'
+            : 'Colors of magnitudes, from zero'}>
+        Colors
+        <select
+            class="control h-7 w-auto py-0 text-xs"
+            aria-label="Field colors"
+            value={ui.fieldColormap(kind)}
+            onchange={(event) =>
+                ui.setFieldColormap(kind, event.currentTarget.value as ColormapId)}>
+            <!-- Either kind fits a map; the one of its values comes first. -->
+            {#each kind === 'diverging' ? kindsDiverging : kindsSequential as group (group)}
+                <optgroup label={group === 'diverging' ? 'Diverging' : 'Sequential'}>
+                    {#each colormapsOf(group) as [id, name] (id)}
+                        <option value={id}>{name}</option>
+                    {/each}
+                </optgroup>
+            {/each}
+        </select>
+    </label>
+{/snippet}
+
 {#snippet structureControls()}
-    <div class="text-muted flex items-center gap-3 text-xs">
+    <div class="flex items-center gap-3">
         <label class="flex items-center gap-1.5" title="Draw the project's objects over the field">
             <input
                 type="checkbox"

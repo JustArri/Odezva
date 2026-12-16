@@ -10,11 +10,11 @@ import {
     mapRange,
     mapValues,
     nearest,
-    rampColor,
     rasterize,
     signed,
     ticks
 } from './fieldMap';
+import { colormapColor, colormaps, colormapsOf, colormapTable, type ColormapId } from './colormaps';
 
 function complex(shape: number[], values: [number, number][]): NpyArray {
     return { shape, complex: true, data: Float64Array.from(values.flat()) };
@@ -106,15 +106,33 @@ test('the nearest coordinate of an uneven grid', () => {
     expect(nearest(coords, 9)).toBe(3);
 });
 
-test('a diverging ramp has its neutral midpoint at zero', () => {
-    expect(rampColor(0.5, true, false).join()).toBe('239,239,239');
-    expect(rampColor(-1, false, false).join()).toBe(rampColor(0, false, false).join());
+test('a diverging map has its neutral midpoint at zero', () => {
+    expect(colormapColor(0.5, 'blue_red', false).join()).toBe('239,239,239');
+    expect(colormapColor(-1, 'blue', false).join()).toBe(colormapColor(0, 'blue', false).join());
+    for (const [id] of colormapsOf('diverging')) {
+        const table = colormapTable(id, false);
+        const middle = Array.from(table.slice(3 * 128, 3 * 128 + 3));
+        expect(middle.join()).toBe(colormapColor(0.5, id, false).join());
+        expect(Math.max(...middle) - Math.min(...middle) < 16).toBe(true);
+    }
+});
+
+test('every map runs from its first color to its last', () => {
+    for (const id of Object.keys(colormaps) as ColormapId[]) {
+        for (const dark of [false, true]) {
+            const table = colormapTable(id, dark);
+            expect(Array.from(table.slice(0, 3)).join()).toBe(colormapColor(0, id, dark).join());
+            expect(Array.from(table.slice(-3)).join()).toBe(colormapColor(1, id, dark).join());
+        }
+    }
+    expect(colormapColor(0, 'viridis', false).join()).toBe('68,1,84');
+    expect(colormapColor(1, 'viridis', true).join()).toBe('253,231,37');
 });
 
 test('rasterized maps put x to the right and z up', () => {
     // [nx = 2, nz = 2]: only x = 1, z = 0 is lit.
-    const pixels = rasterize([0, 0, 1, 0], [0, 1], [0, 1], 2, 2, [0, 1], false, false);
-    const lit = rampColor(1, false, false).join();
+    const pixels = rasterize([0, 0, 1, 0], [0, 1], [0, 1], 2, 2, [0, 1], 'blue', false);
+    const lit = colormapColor(1, 'blue', false).join();
     const pixel = (r: number, c: number) =>
         Array.from(pixels.slice(4 * (2 * r + c), 4 * (2 * r + c) + 3)).join();
     expect(pixel(1, 1)).toBe(lit);

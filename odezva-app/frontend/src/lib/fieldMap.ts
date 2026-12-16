@@ -1,4 +1,5 @@
 import type { NpyArray } from '$lib/api/npy';
+import { colormapTable, TABLE_SIZE, type ColormapId } from '$lib/colormaps';
 
 /** A field component, or the magnitude of the whole vector. */
 export type MapComponent = 'x' | 'y' | 'z' | 'magnitude';
@@ -136,42 +137,6 @@ export function mapRange(values: ArrayLike<number>, diverging: boolean): [number
     return diverging ? [-max, max] : [0, max];
 }
 
-type Rgb = [number, number, number];
-
-function hex(color: string): Rgb {
-    const value = parseInt(color.slice(1), 16);
-    return [(value >> 16) & 255, (value >> 8) & 255, value & 255];
-}
-
-// One blue ramp for magnitudes, near zero toward the surface; blue and red
-// arms about a gray midpoint for signed values.
-const ramps = {
-    sequential: {
-        light: ['#f5f9fe', '#cce3fd', '#6aabf1', '#2370cd', '#0e3d7e'].map(hex),
-        dark: ['#141b22', '#0e3d7e', '#2370cd', '#6aabf1', '#cce3fd'].map(hex)
-    },
-    diverging: {
-        light: ['#0e3d7e', '#338ced', '#efefef', '#e5646f', '#8f1d2a'].map(hex),
-        dark: ['#84b9f3', '#1b64be', '#383838', '#c2414f', '#f5a3aa'].map(hex)
-    }
-};
-
-/** The color of `t` in [0, 1] on a ramp. */
-export function rampColor(t: number, diverging: boolean, dark: boolean): Rgb {
-    const stops = ramps[diverging ? 'diverging' : 'sequential'][dark ? 'dark' : 'light'];
-    const at = Math.min(Math.max(Number.isFinite(t) ? t : 0, 0), 1) * (stops.length - 1);
-    const index = Math.min(Math.floor(at), stops.length - 2);
-    const f = at - index;
-    const [a, b] = [stops[index], stops[index + 1]];
-    return [0, 1, 2].map((c) => Math.round(a[c] + (b[c] - a[c]) * f)) as Rgb;
-}
-
-/** A CSS gradient of a ramp, low to high, for a color bar. */
-export function rampGradient(diverging: boolean, dark: boolean, direction = 'to top'): string {
-    const stops = ramps[diverging ? 'diverging' : 'sequential'][dark ? 'dark' : 'light'];
-    return `linear-gradient(${direction}, ${stops.map((c) => `rgb(${c.join(' ')})`).join(', ')})`;
-}
-
 /** The index of the coordinate nearest `value` in ascending `coords`. */
 export function nearest(coords: ArrayLike<number>, value: number): number {
     let low = 0;
@@ -207,9 +172,11 @@ export function rasterize(
     width: number,
     height: number,
     range: [number, number],
-    diverging: boolean,
+    colormap: ColormapId,
     dark: boolean
 ): Uint8ClampedArray<ArrayBuffer> {
+    const table = colormapTable(colormap, dark);
+    const last = TABLE_SIZE - 1;
     const nz = z.length;
     const columns = pixelIndices(x, x[0], x[x.length - 1], width);
     const rows = pixelIndices(z, z[nz - 1], z[0], height);
@@ -218,15 +185,13 @@ export function rasterize(
     for (let r = 0; r < height; r++) {
         const k = rows[r];
         for (let c = 0; c < width; c++) {
-            const [red, green, blue] = rampColor(
-                (values[columns[c] * nz + k] - range[0]) / span,
-                diverging,
-                dark
-            );
+            const t = (values[columns[c] * nz + k] - range[0]) / span;
+            const entry =
+                3 * Math.round(Math.min(Math.max(Number.isFinite(t) ? t : 0, 0), 1) * last);
             const at = 4 * (r * width + c);
-            out[at] = red;
-            out[at + 1] = green;
-            out[at + 2] = blue;
+            out[at] = table[entry];
+            out[at + 1] = table[entry + 1];
+            out[at + 2] = table[entry + 2];
             out[at + 3] = 255;
         }
     }
