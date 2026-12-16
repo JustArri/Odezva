@@ -339,7 +339,10 @@
             error = `‘${target.name}’ has a transform with expressions: edit it in the form`;
             return;
         }
-        let values = transformValues(target.transform);
+        // Nudges not saved yet are saved now, and the drag goes on from them.
+        const nudged = nudge?.kind === target.kind && nudge.id === target.id ? nudge.values : null;
+        if (nudge) saveNudge();
+        let values = nudged ?? transformValues(target.transform);
         if (!values) return;
         if (mode !== 'move' && !target.transform?.origin) {
             const center = middle(target.bounds);
@@ -587,8 +590,74 @@
         }
     }
 
+    // ---- Nudging: arrow keys move the selection a grid step, saved once a burst ends.
+
+    const NUDGE_PAUSE = 400;
+    const ARROWS: Record<string, XZ> = {
+        ArrowLeft: [-1, 0],
+        ArrowRight: [1, 0],
+        ArrowUp: [0, 1],
+        ArrowDown: [0, -1]
+    };
+
+    /** Nudges not saved yet: where they put the node, and the timer that saves them. */
+    let nudge: { kind: Kind; id: number; values: TransformValues; timer: number } | null = null;
+
+    function nudgeBy(event: KeyboardEvent, [dx, dz]: XZ) {
+        const target = node;
+        if (!target || drag) return;
+        event.preventDefault();
+        if (!plainTransform(target.transform)) {
+            error = `‘${target.name}’ has a transform with expressions: edit it in the form`;
+            return;
+        }
+        const ongoing = nudge?.kind === target.kind && nudge.id === target.id ? nudge : null;
+        if (nudge && !ongoing) saveNudge();
+        const base = ongoing?.values ?? transformValues(target.transform);
+        const back = inverse(target.parent);
+        if (!base || !back) return;
+        const step = event.shiftKey ? gridSteps.major : snapStep;
+        const shift = applyLinear(back, [dx * step, dz * step]);
+        const values = {
+            ...base,
+            translate: [base.translate[0] + shift[0], base.translate[1] + shift[1]] as XZ
+        };
+        if (ongoing) clearTimeout(ongoing.timer);
+        nudge = {
+            kind: target.kind,
+            id: target.id,
+            values,
+            timer: window.setTimeout(saveNudge, NUDGE_PAUSE)
+        };
+        draft = { kind: target.kind, id: target.id, values, exact: false };
+    }
+
+    async function saveNudge() {
+        const done = nudge;
+        if (!done) return;
+        clearTimeout(done.timer);
+        const transform = transformSource(rounded(done.values), true);
+        try {
+            if (done.kind === 'object') await edits.objects.update(store, done.id, { transform });
+            else await edits.groups.update(store, done.id, { transform });
+        } catch (failure) {
+            error = errorMessage(failure);
+        } finally {
+            // Unless more nudges came meanwhile: they go on from these values.
+            if (nudge === done) {
+                nudge = null;
+                draft = null;
+            }
+        }
+    }
+
     function cancelDrag(event: KeyboardEvent) {
         if (event.key === 'Escape') gridOpen = false;
+        if (event.key === 'Escape' && nudge) {
+            clearTimeout(nudge.timer);
+            nudge = null;
+            draft = null;
+        }
         if (event.key === 'Escape' && drag) {
             drag = null;
             snapMark = null;
@@ -782,6 +851,10 @@
         cancelDrag(event);
         const editing = (event.target as HTMLElement | null)?.closest('input, textarea, select');
         if (editing || !inGeometry) return;
+        // Lists handle their own arrows and prevent the default.
+        const arrow = ARROWS[event.key];
+        if (arrow && !event.defaultPrevented && !event.ctrlKey && !event.altKey && !event.metaKey)
+            nudgeBy(event, arrow);
         if (
             (event.key === 'Delete' || event.key === 'Backspace') &&
             (selectedObject || selectedGroupInfo)
@@ -1222,7 +1295,7 @@
     {#if inGeometry && (selectedObject || selectedGroupInfo) && width > 640}
         <div class="text-faint pointer-events-none absolute top-2 left-2 text-[11px]">
             Drag to move · handles scale (Shift: in proportion) · the knob rotates (Shift: 15°) ·
-            Ctrl snaps moves, handles and turns · Esc cancels
+            Ctrl snaps moves, handles and turns · arrows nudge (Shift: more) · Esc cancels
         </div>
     {/if}
 

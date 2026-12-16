@@ -6,6 +6,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 ### Added
+ - Arrow keys nudge the selected geometry by grid steps, Shift by larger ones.
  - Ctrl snaps the scale handles and the rotate knob to other objects and the grid.
  - Snapping moves to other objects' corners and edges on Ctrl, with buttons for grid and object snapping
  - Configurable 2D canvas grid: spacing, minor lines, show and snap per project

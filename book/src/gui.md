@@ -40,6 +40,9 @@
   over others. Where objects overlap, the one later in the geometry list
   wins.
 - **Drag an edge** to move one end of one object.
+- **← and →** nudge the selected object one grid step (Shift: ten),
+  sliding over others as free drags do. A burst of presses is one edit,
+  saved a moment after the last; Escape drops it before then.
 - **Hold Ctrl** to align: positions snap to other objects' ends (within a
   few pixels) or to a grid, touching objects stay together, and drags stop
   at other objects. Ctrl can be pressed during a drag.
@@ -91,6 +94,10 @@ each face's boundary, ports on their faces and plane waves as arrows.
   cancels. The cross marks the pivot; a first rotation or scale puts an
   unset pivot in the middle. Pressing an object inside the selected group
   moves the whole group.
+- **Arrow keys** nudge the selected object or group one step of the
+  finest grid lines shown (Shift: one spacing). A burst of presses is one
+  edit, saved a moment after the last; Escape drops it before then. In
+  the list, ↑ and ↓ select instead.
 - Gizmos edit the transform (see
   [Geometry](project/geometry.md#transforms)); its form shows the same
   values, and *Pivot to middle* moves the pivot without moving anything.
