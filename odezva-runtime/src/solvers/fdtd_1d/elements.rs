@@ -24,6 +24,12 @@
 //! R–L branches in parallel, each with its own current. Their heat is the
 //! metal's, so the balance gives it the material's row.
 //!
+//! A Touchstone block is a sheet of its fitted admittance per square,
+//! J = (G + sC + Σ rₖ/(s − pₖ)) E: a state per pole, i' = p i + r E, by the
+//! trapezoidal rule as the rest, a pair's current 2 Re i. Its books have no
+//! circuit to split delivered energy into heat and storage, so they count
+//! what C does not hold as dissipated: exact once the block has let go.
+//!
 //! A diode sheet is a square array of diodes of period p along a direction
 //! in the plane: each sees V = ±E·p and carries ±J·p, the sign by its
 //! direction against the run's polarization. Its junction voltage solves
@@ -52,7 +58,7 @@ use crate::{
         engine::ExpressionValue,
         runtime::{Coordinate, ExpressionRuntime},
     },
-    jobs::solver::SolverInput,
+    jobs::{results::Complex, solver::SolverInput},
 };
 
 /// What a sheet is in the project.
@@ -87,6 +93,29 @@ enum Kind {
     Diode(Box<DiodeSheet>),
     Source(SourceSheet),
     Surface(Vec<Branch>),
+    Block(Box<BlockSheet>),
+}
+
+/// A Touchstone block's fitted admittance per square.
+struct BlockSheet {
+    /// S.
+    conductance: f64,
+    /// F.
+    capacitance: f64,
+    /// Pole and residue, rad/s, and how many it stands for: 2 for a pair.
+    poles: Vec<(Complex, Complex, f64)>,
+}
+
+impl BlockSheet {
+    /// A pole's state update `i⁺ = α i + β (E⁺ + E)`.
+    fn coefficients(pole: Complex, residue: Complex, dt: f64) -> (Complex, Complex) {
+        let one = Complex::new(1.0, 0.0);
+        let denominator = one - pole * (dt / 2.0);
+        (
+            (one + pole * (dt / 2.0)) / denominator,
+            residue * (dt / 2.0) / denominator,
+        )
+    }
 }
 
 /// A sheet of ideal sources.
@@ -116,6 +145,7 @@ impl Lumped {
     /// "element 'tank'" or "discrete port 'feed'", for messages.
     fn what(&self) -> String {
         let noun = match (&self.owner, &self.kind) {
+            (Owner::Element(_), Kind::Block(_)) => "Touchstone block",
             (Owner::Element(_), _) => "element",
             (Owner::Surface(_), _) => "lossy metal",
             (Owner::Port(_), _) => "discrete port",
@@ -297,6 +327,29 @@ impl Elements {
                         pitch: constant(&diode.pitch, "pitch")?,
                         parameters,
                         bias,
+                    }))
+                }
+                (Circuit::Touchstone(_), Circuit::Touchstone(_)) => {
+                    let fit = element
+                        .block_fit
+                        .as_ref()
+                        .ok_or_else(|| format!("Touchstone block '{}' has no fit", element.name))?;
+                    Kind::Block(Box::new(BlockSheet {
+                        conductance: fit.conductance,
+                        capacitance: fit.capacitance,
+                        poles: fit
+                            .poles
+                            .iter()
+                            .map(|pole| {
+                                let pair = pole.pole.im != 0.0;
+                                let residue = if pair {
+                                    pole.residue
+                                } else {
+                                    Complex::new(pole.residue.re, 0.0)
+                                };
+                                (pole.pole, residue, if pair { 2.0 } else { 1.0 })
+                            })
+                            .collect(),
                     }))
                 }
                 _ => {
@@ -551,7 +604,7 @@ impl Elements {
             .iter()
             .map(|element| {
                 let (angle, noun) = match &element.kind {
-                    Kind::Rlc { .. } | Kind::Surface(_) => return Ok(1.0),
+                    Kind::Rlc { .. } | Kind::Surface(_) | Kind::Block(_) => return Ok(1.0),
                     Kind::Diode(sheet) => (sheet.angle, "diode"),
                     Kind::Source(sheet) => (sheet.angle, "source"),
                 };
@@ -579,6 +632,14 @@ impl Elements {
                 .iter()
                 .map(|element| match &element.kind {
                     Kind::Surface(branches) => vec![0.0; branches.len()],
+                    _ => Vec::new(),
+                })
+                .collect(),
+            poles: self
+                .list
+                .iter()
+                .map(|element| match &element.kind {
+                    Kind::Block(sheet) => vec![Complex::default(); sheet.poles.len()],
                     _ => Vec::new(),
                 })
                 .collect(),
@@ -642,6 +703,8 @@ pub(super) struct Run<'a> {
     runtime: Option<ExpressionRuntime>,
     /// Per sheet: a surface's branch currents, A/m.
     branches: Vec<Vec<f64>>,
+    /// Per sheet: a block's pole currents, A/m.
+    poles: Vec<Vec<Complex>>,
     /// Per sheet: a diode's V over E·p, ±1 along the run's polarization, 0
     /// across it; 1 for the rest.
     signs: Vec<f64>,
@@ -684,7 +747,9 @@ impl Run<'_> {
                 };
                 let positive = |value: f64| value > 0.0;
                 match &element.kind {
-                    Kind::Source(_) | Kind::Surface(_) => Ok(Values::Rlc(RlcValues::default())),
+                    Kind::Source(_) | Kind::Surface(_) | Kind::Block(_) => {
+                        Ok(Values::Rlc(RlcValues::default()))
+                    }
                     Kind::Rlc {
                         resistance,
                         inductance,
@@ -896,6 +961,25 @@ impl Run<'_> {
                     }
                     (e1, current)
                 }
+                (Kind::Block(sheet), _, _) => {
+                    // J̄ = G (E⁺ + E)/2 + C (E⁺ − E)/Δt + Σ w Re (i⁺ + i)/2.
+                    let states = &mut self.poles[index];
+                    let (g, c) = (sheet.conductance, sheet.capacitance);
+                    let one = Complex::new(1.0, 0.0);
+                    let mut alpha = g / 2.0 + c / dt;
+                    let mut beta = g * e0 / 2.0 - c * e0 / dt;
+                    for (&(pole, residue, weight), &i) in sheet.poles.iter().zip(states.iter()) {
+                        let (a, b) = BlockSheet::coefficients(pole, residue, dt);
+                        alpha += weight * b.re / 2.0;
+                        beta += weight * ((a + one) * i + b * e0).re / 2.0;
+                    }
+                    let e1 = (free - cb * beta) / (1.0 + cb * alpha);
+                    for (&(pole, residue, _), i) in sheet.poles.iter().zip(states.iter_mut()) {
+                        let (a, b) = BlockSheet::coefficients(pole, residue, dt);
+                        *i = a * *i + b * (e1 + e0);
+                    }
+                    (e1, alpha * e1 + beta)
+                }
                 (Kind::Source(sheet), _, _) => {
                     let sign = self.signs[index];
                     let driven = drive
@@ -966,6 +1050,10 @@ impl Run<'_> {
                     + diode.parallel_capacitance * v * v / 2.0
             }
             (Kind::Source(_), _) => 0.0,
+            (Kind::Block(sheet), _) => {
+                let v = e[element.node];
+                sheet.capacitance * v * v / 2.0
+            }
             (Kind::Surface(branches), _) => branches
                 .iter()
                 .zip(&self.branches[index])
@@ -1017,6 +1105,11 @@ impl Run<'_> {
                 continue;
             }
             let stored = self.stored(k, e);
+            if matches!(self.elements.list[k].kind, Kind::Block(_)) {
+                totals.dissipated += state.delivered - stored;
+                totals.stored += stored;
+                continue;
+            }
             totals.dissipated += state.dissipated;
             totals.stored += stored;
             // A surface's values never change: its books close exactly, up

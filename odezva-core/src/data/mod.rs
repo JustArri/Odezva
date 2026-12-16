@@ -20,6 +20,7 @@ pub mod setting;
 pub mod setup;
 pub mod signal;
 pub mod siv;
+pub mod touchstone_block;
 pub mod units;
 
 pub use crate::Real;

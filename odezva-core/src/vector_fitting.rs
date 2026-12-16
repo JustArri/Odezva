@@ -2,7 +2,7 @@
 //!
 //! A response h(s), s = jω, sampled at real frequencies, is fitted by
 //!
-//! h(s) ≈ d + Σ rₖ/(s − pₖ),
+//! h(s) ≈ d + s e + Σ rₖ/(s − pₖ),
 //!
 //! with poles real or in conjugate pairs, so that h is real in time. The
 //! poles are found by Gustavsen and Semlyen's iteration: a scaling function
@@ -46,10 +46,13 @@ impl Pole {
     }
 }
 
-/// d + Σ rₖ/(s − pₖ).
+/// d + s e + Σ rₖ/(s − pₖ).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Rational {
+    /// d.
     pub constant: f64,
+    /// e, s.
+    pub proportional: f64,
     pub poles: Vec<Pole>,
 }
 
@@ -57,11 +60,10 @@ impl Rational {
     /// Its value at angular frequency `omega`, rad/s.
     pub fn at(&self, omega: f64) -> Complex {
         let s = Complex::new(0.0, omega);
-        self.poles
-            .iter()
-            .fold(Complex::new(self.constant, 0.0), |sum, pole| {
-                sum + pole.at(s)
-            })
+        self.poles.iter().fold(
+            Complex::new(self.constant, omega * self.proportional),
+            |sum, pole| sum + pole.at(s),
+        )
     }
 
     /// Its order: the number of poles, a pair counting twice.
@@ -118,7 +120,34 @@ pub struct Options {
     pub order: usize,
     /// Whether to fit d; otherwise d = 0.
     pub constant: bool,
+    /// Whether to fit e; otherwise e = 0.
+    pub proportional: bool,
     pub passivity: Option<Passivity>,
+}
+
+/// The terms fitted beside the poles, d and s e, as columns after theirs.
+#[derive(Debug, Clone, Copy)]
+struct Extras {
+    constant: bool,
+    proportional: bool,
+}
+
+impl Extras {
+    fn count(self) -> usize {
+        self.constant as usize + self.proportional as usize
+    }
+
+    /// Their columns at `s`.
+    fn row(self, s: Complex) -> Vec<Complex> {
+        let mut row = Vec::new();
+        if self.constant {
+            row.push(Complex::new(1.0, 0.0));
+        }
+        if self.proportional {
+            row.push(s);
+        }
+        row
+    }
 }
 
 /// Pole relocations; they settle in a few.
@@ -155,8 +184,12 @@ pub fn fit(samples: &[Sample], options: Options) -> Result<Rational, String> {
     {
         return Err("weights must be 0 or more, and one above 0".into());
     }
-    let unknowns = options.order + options.constant as usize;
-    if options.order == 0 || 2 * samples.len() < unknowns {
+    let extras = Extras {
+        constant: options.constant,
+        proportional: options.proportional,
+    };
+    let unknowns = options.order + extras.count();
+    if unknowns == 0 || 2 * samples.len() < unknowns {
         return Err(format!(
             "{} samples cannot fix {} poles: give at least {}",
             samples.len(),
@@ -185,16 +218,13 @@ pub fn fit(samples: &[Sample], options: Options) -> Result<Rational, String> {
 
     let mut poles = starting_poles(options.order, low.max(1e-6), 1.0);
     for _ in 0..ITERATIONS {
-        poles = relocate(&points, &poles, options.constant)?;
+        if poles.is_empty() {
+            break;
+        }
+        poles = relocate(&points, &poles, extras)?;
     }
     let mut constraints: Vec<f64> = Vec::new();
-    let mut rational = residues(
-        &points,
-        &poles,
-        options.constant,
-        &constraints,
-        options.passivity,
-    );
+    let mut rational = residues(&points, &poles, extras, &constraints, options.passivity);
     if let Some(passivity) = options.passivity {
         for _ in 0..PASSIVITY_ROUNDS {
             let violations = violations(&rational, passivity, low / 10.0, 10.0);
@@ -202,19 +232,14 @@ pub fn fit(samples: &[Sample], options: Options) -> Result<Rational, String> {
                 break;
             }
             constraints.extend(violations);
-            rational = residues(
-                &points,
-                &poles,
-                options.constant,
-                &constraints,
-                Some(passivity),
-            );
+            rational = residues(&points, &poles, extras, &constraints, Some(passivity));
         }
         if !violations(&rational, passivity, low / 10.0, 10.0).is_empty() {
             return Err("no passive fit was found: try another number of poles".into());
         }
     }
     // Back to rad/s.
+    rational.proportional /= scale;
     for pole in &mut rational.poles {
         pole.pole = pole.pole * scale;
         pole.residue = pole.residue * scale;
@@ -310,22 +335,20 @@ fn solve_real(rows: &[Vec<Complex>], rhs: &[Complex], extra: &[(Vec<f64>, f64)])
 }
 
 /// The next poles: the zeros of σ fitted with σh = Σ cφ + d.
-fn relocate(points: &[Point], poles: &[Complex], constant: bool) -> Result<Vec<Complex>, String> {
+fn relocate(points: &[Point], poles: &[Complex], extras: Extras) -> Result<Vec<Complex>, String> {
     let mut rows = Vec::new();
     let mut rhs = Vec::new();
     for point in points {
         let phi = basis(poles, point.s);
         let mut row = phi.clone();
-        if constant {
-            row.push(Complex::new(1.0, 0.0));
-        }
+        row.extend(extras.row(point.s));
         row.extend(phi.iter().map(|&f| Complex::default() - point.h * f));
         rows.push(row.into_iter().map(|x| x * point.weight).collect());
         rhs.push(point.h * point.weight);
     }
     let x = solve_real(&rows, &rhs, &[]);
     let n = basis(poles, Complex::new(0.0, 1.0)).len();
-    let tilde = &x[n + constant as usize..];
+    let tilde = &x[n + extras.count()..];
     // σ = 1 + Σ r̃/(s − p) over every pole, conjugates included.
     let mut all = Vec::new();
     let mut weights = Vec::new();
@@ -411,7 +434,7 @@ fn pair_up(zeros: Vec<Complex>) -> Vec<Complex> {
 fn residues(
     points: &[Point],
     poles: &[Complex],
-    constant: bool,
+    extras: Extras,
     constraints: &[f64],
     passivity: Option<Passivity>,
 ) -> Rational {
@@ -420,9 +443,7 @@ fn residues(
     let mut size = 0.0_f64;
     for point in points {
         let mut row = basis(poles, point.s);
-        if constant {
-            row.push(Complex::new(1.0, 0.0));
-        }
+        row.extend(extras.row(point.s));
         rows.push(row.into_iter().map(|x| x * point.weight).collect());
         rhs.push(point.h * point.weight);
         size = size.max(point.h.abs());
@@ -432,10 +453,9 @@ fn residues(
         Some(passivity) => constraints
             .iter()
             .map(|&omega| {
-                let mut row = basis(poles, Complex::new(0.0, omega));
-                if constant {
-                    row.push(Complex::new(1.0, 0.0));
-                }
+                let s = Complex::new(0.0, omega);
+                let mut row = basis(poles, s);
+                row.extend(extras.row(s));
                 let losses = row.iter().map(|&f| weight * passivity.loss(f)).collect();
                 (losses, weight * 1e-6 * size)
             })
@@ -443,8 +463,14 @@ fn residues(
         None => Vec::new(),
     };
     let x = solve_real(&rows, &rhs, &extra);
+    let n = x.len() - extras.count();
     let mut rational = Rational {
-        constant: if constant { x[x.len() - 1] } else { 0.0 },
+        constant: if extras.constant { x[n] } else { 0.0 },
+        proportional: if extras.proportional {
+            x[x.len() - 1]
+        } else {
+            0.0
+        },
         poles: Vec::new(),
     };
     let mut k = 0;
@@ -524,6 +550,7 @@ mod tests {
         // A Debye term and a Lorentz pair of a permittivity, at GHz.
         let exact = Rational {
             constant: 0.0,
+            proportional: 0.0,
             poles: vec![
                 Pole {
                     pole: Complex::new(-1e9, 0.0),
@@ -541,6 +568,7 @@ mod tests {
             Options {
                 order: 3,
                 constant: false,
+                proportional: false,
                 passivity: Some(Passivity::Lossy),
             },
         )
@@ -574,6 +602,7 @@ mod tests {
             Options {
                 order: 6,
                 constant: true,
+                proportional: false,
                 passivity: Some(Passivity::Lossy),
             },
         )
@@ -597,6 +626,7 @@ mod tests {
             Options {
                 order: 6,
                 constant: true,
+                proportional: false,
                 passivity: None,
             },
         )

@@ -11,6 +11,7 @@
         Topology
     } from '$lib/generated/editor/models';
     import { domainExtent } from '$lib/geometry';
+    import { parseTouchstone } from '$lib/touchstoneImport';
     import { freshName } from '$lib/materials';
     import { ask } from '$lib/state/dialog.svelte';
     import type { ProjectStore } from '$lib/state/project.svelte';
@@ -19,6 +20,8 @@
     import {
         capacitanceUnits,
         formatNumber,
+        frequencyScale,
+        frequencyUnits,
         inductanceUnits,
         lengthUnits,
         timeUnits,
@@ -192,13 +195,50 @@
         return circuit as CircuitString;
     }
 
-    type Kind = 'parallel' | 'series' | 'diode';
+    type Kind = 'parallel' | 'series' | 'diode' | 'touchstone';
+
+    /** An element waiting for its Touchstone file before it becomes a block. */
+    let pending = $state<number | null>(null);
 
     const kindOf = (target: ElementInfo): Kind =>
-        target.circuit.type === 'diode' ? 'diode' : target.circuit.topology;
+        pending === target.id
+            ? 'touchstone'
+            : target.circuit.type === 'rlc'
+              ? target.circuit.topology
+              : target.circuit.type;
+
+    const frequency = $derived({
+        scale: frequencyScale[details.units.frequency],
+        unit: frequencyUnits[details.units.frequency]
+    });
+
+    /** Makes the element a block of the one-port in `file`, keeping the fit's settings. */
+    function loadBlock(target: ElementInfo, file: File) {
+        return attempt(async () => {
+            const port = parseTouchstone(await file.text());
+            const previous = target.circuit.type === 'touchstone' ? target.circuit : null;
+            await patch(target.id, {
+                circuit: {
+                    type: 'touchstone',
+                    ...port,
+                    max_order: previous?.max_order ?? 10,
+                    error_limit: previous?.error_limit ?? 0.01,
+                    source: file.name
+                }
+            });
+            pending = null;
+        });
+    }
+
+    /** The block with its fit's settings changed. */
+    function blockWith(target: ElementInfo, change: { max_order?: number; error_limit?: number }) {
+        const block = target.circuit;
+        if (block.type !== 'touchstone') return;
+        return attempt(() => patch(target.id, { circuit: { ...block, ...change } }));
+    }
 
     /** The element as a circuit of another kind, keeping what carries over. */
-    function asKind(target: ElementInfo, kind: Kind): CircuitString {
+    function asKind(target: ElementInfo, kind: Exclude<Kind, 'touchstone'>): CircuitString {
         if (kind === 'diode') {
             return {
                 type: 'diode',
@@ -226,6 +266,10 @@
 
     function summary(target: ElementInfo): string {
         const z = `z = ${target.position.z?.expression ?? '?'} ${units.length}`;
+        if (target.circuit.type === 'touchstone') {
+            const block = target.circuit;
+            return `Touchstone ${block.source ?? block.parameter.toUpperCase()}, ${block.frequencies.length} points · ${z}`;
+        }
         if (target.circuit.type === 'diode') {
             const circuit = target.circuit;
             const bias = circuit.bias
@@ -283,15 +327,19 @@
                         <select
                             class="control"
                             value={kindOf(target)}
-                            onchange={(event) =>
-                                attempt(() =>
-                                    patch(target.id, {
-                                        circuit: asKind(target, event.currentTarget.value as Kind)
-                                    })
-                                )}>
+                            onchange={(event) => {
+                                const kind = event.currentTarget.value as Kind;
+                                if (kind === 'touchstone') {
+                                    pending = target.id;
+                                    return;
+                                }
+                                pending = null;
+                                attempt(() => patch(target.id, { circuit: asKind(target, kind) }));
+                            }}>
                             <option value="parallel">Parallel RLC</option>
                             <option value="series">Series RLC</option>
                             <option value="diode">Diode</option>
+                            <option value="touchstone">Touchstone block</option>
                         </select>
                     </label>
                     <button type="button" class="btn btn-danger" onclick={() => remove(target)}>
@@ -312,10 +360,103 @@
                     </div>
                     <p class="text-muted text-xs">
                         Constant, and strictly inside the domain. In 1D an element is a sheet across
-                        the domain at z: RLC values per square, or an array of diodes.
+                        the domain at z: RLC values or a one-port's admittance per square, or an
+                        array of diodes.
                     </p>
                 </section>
-                {#if target.circuit.type === 'diode'}
+                {#if pending === target.id || target.circuit.type === 'touchstone'}
+                    {@const block = target.circuit.type === 'touchstone' ? target.circuit : null}
+                    {@const fit = store.model?.elements.find(
+                        (entry) => entry.id === target.id
+                    )?.block_fit}
+                    <section class="grid gap-2">
+                        <h3 class="font-semibold">Touchstone block</h3>
+                        <p class="text-muted text-xs">
+                            A one-port from a Touchstone file (.s1p, .y1p or .z1p, version 1 or
+                            2.0): its S, Y or Z at frequencies, fitted by vector fitting to an
+                            admittance Y = G + jωC + Σ r/(jω − p) that never gives energy. The
+                            lowest order whose RMS error in S is within the limit is used, up to the
+                            maximum order. In 1D the block is a sheet with that admittance per
+                            square, J = Y E. A short circuit cannot be fitted, and outside the
+                            file's frequencies the fit is an extrapolation.
+                        </p>
+                        <div class="flex flex-wrap items-center gap-3">
+                            <label class="btn btn-secondary cursor-pointer">
+                                {block ? 'Load another file…' : 'Load file…'}
+                                <input
+                                    type="file"
+                                    accept=".s1p,.y1p,.z1p,.ts,.txt"
+                                    class="hidden"
+                                    onchange={(event) => {
+                                        const file = event.currentTarget.files?.[0];
+                                        event.currentTarget.value = '';
+                                        if (file) loadBlock(target, file);
+                                    }} />
+                            </label>
+                            {#if block}
+                                <span class="text-xs">
+                                    {block.source ?? 'Data'}: {block.parameter.toUpperCase()},
+                                    {block.frequencies.length} points from
+                                    {formatNumber(block.frequencies[0] / frequency.scale)} to
+                                    {formatNumber(
+                                        block.frequencies[block.frequencies.length - 1] /
+                                            frequency.scale
+                                    )}
+                                    {frequency.unit}, {formatNumber(
+                                        block.reference_impedance ?? 50
+                                    )} Ω
+                                </span>
+                            {:else}
+                                <span class="text-muted text-xs">
+                                    The element stays as it is until a file is loaded.
+                                </span>
+                            {/if}
+                        </div>
+                        {#if block}
+                            <div class="grid grid-cols-2 gap-3">
+                                <label class="flex flex-col gap-1">
+                                    <span class="label">Maximum order</span>
+                                    <input
+                                        type="number"
+                                        class="control"
+                                        min="1"
+                                        max="40"
+                                        step="1"
+                                        value={block.max_order ?? 10}
+                                        onchange={(event) =>
+                                            blockWith(target, {
+                                                max_order: Number(event.currentTarget.value)
+                                            })} />
+                                </label>
+                                <label class="flex flex-col gap-1">
+                                    <span class="label">Error limit (RMS of S)</span>
+                                    <input
+                                        type="number"
+                                        class="control"
+                                        min="0"
+                                        step="any"
+                                        value={block.error_limit ?? 0.01}
+                                        onchange={(event) =>
+                                            blockWith(target, {
+                                                error_limit: Number(event.currentTarget.value)
+                                            })} />
+                                </label>
+                            </div>
+                            <p class="text-muted text-xs">
+                                {#if fit && !store.dirty}
+                                    Fitted with order {fit.order}, RMS error in S {fit.error.toExponential(
+                                        2
+                                    )}: G = {formatNumber(fit.conductance)} S, C = {formatNumber(
+                                        fit.capacitance
+                                    )} F and {fit.poles.length}
+                                    {fit.poles.length === 1 ? 'pole' : 'poles'} (pairs counted once).
+                                {:else}
+                                    The fit shows once the model is updated.
+                                {/if}
+                            </p>
+                        {/if}
+                    </section>
+                {:else if target.circuit.type === 'diode'}
                     {@const circuit = target.circuit}
                     {@const bias = circuit.bias}
                     <section class="grid gap-2">

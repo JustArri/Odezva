@@ -60,6 +60,7 @@
 - [Port signals](design/port-signals.md)
 - [Z and Y matrices, and renormalizing S](design/network-parameters.md)
 - [Touchstone export](design/touchstone.md)
+- [Touchstone blocks](design/touchstone-blocks.md)
 - [TDR](design/tdr.md)
 - [Resonances](design/resonances.md)
 - [Extrapolating short runs](design/extrapolation.md)

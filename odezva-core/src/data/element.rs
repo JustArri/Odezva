@@ -1,9 +1,10 @@
 //! Lumped elements: circuits at one place in the domain.
 //!
 //! An element is a resistor, inductor and capacitor, in series or in
-//! parallel, or a diode. In 1D it is a sheet across the domain at one z:
-//! RLC values per square, or an array of diodes. Values may vary in time,
-//! as switches and varactors do.
+//! parallel, a diode, or a one-port from a Touchstone file. In 1D it is a
+//! sheet across the domain at one z: RLC values or the one-port's
+//! admittance per square, or an array of diodes. RLC and diode values may
+//! vary in time, as switches and varactors do.
 
 use crate::{
     data::{
@@ -15,6 +16,7 @@ use crate::{
         },
         geometry::Point,
         project::ProjectError,
+        touchstone_block::TouchstoneBlock,
     },
     expressions::{
         ExpressionId,
@@ -57,6 +59,9 @@ pub enum Circuit<F> {
     /// shunt conductance and a parallel capacitance. Absent parameters take
     /// SPICE's defaults.
     Diode(Box<Diode<F>>),
+    /// A one-port given by its S, Y or Z at frequencies, as a Touchstone
+    /// file holds them: data in SI, not expressions.
+    Touchstone(Box<TouchstoneBlock>),
 }
 
 /// A diode's orientation, its SPICE level-1 parameters, and what CST's
@@ -320,6 +325,7 @@ impl<F> FieldSet<F> for Circuit<F> {
                 }));
                 fields
             }
+            Circuit::Touchstone(_) => Vec::new(),
         }
     }
 
@@ -376,13 +382,18 @@ impl<F> FieldSet<F> for Circuit<F> {
                     }),
                 }))
             }
+            Circuit::Touchstone(block) => Circuit::Touchstone(block),
         }
     }
 }
 
 impl<F> Circuit<F> {
-    /// Checks what fields cannot: an RLC circuit has at least one part.
+    /// Checks what fields cannot: an RLC circuit has at least one part, and
+    /// a block's data are complete.
     pub fn check_shape(&self) -> Result<(), ProjectError> {
+        if let Circuit::Touchstone(block) = self {
+            block.check().map_err(ProjectError::InvalidElement)?;
+        }
         if let Circuit::Rlc {
             resistance: None,
             inductance: None,
@@ -400,6 +411,12 @@ impl<F> Circuit<F> {
     /// Whether this is a diode, which needs a solver's `diodes` capability.
     pub fn is_diode(&self) -> bool {
         matches!(self, Circuit::Diode(_))
+    }
+
+    /// Whether this is a Touchstone block, which needs a solver's
+    /// `touchstone_blocks` capability.
+    pub fn is_touchstone(&self) -> bool {
+        matches!(self, Circuit::Touchstone(_))
     }
 }
 

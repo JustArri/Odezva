@@ -56,6 +56,14 @@
             ]
         },
         {
+            title: 'Elements',
+            rows: [
+                { label: 'Lumped RLC', has: (c) => !!c.lumped_elements },
+                { label: 'Diode', has: (c) => !!c.diodes },
+                { label: 'Touchstone block', has: (c) => !!c.touchstone_blocks }
+            ]
+        },
+        {
             title: 'Excitations',
             rows: [
                 ...among(

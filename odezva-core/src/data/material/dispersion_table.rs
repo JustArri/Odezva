@@ -93,6 +93,7 @@ impl TableFit {
     fn rational(&self) -> vector_fitting::Rational {
         vector_fitting::Rational {
             constant: self.infinite,
+            proportional: 0.0,
             poles: self
                 .poles
                 .iter()
@@ -185,6 +186,7 @@ impl DispersionTable {
             let options = Options {
                 order,
                 constant: true,
+                proportional: false,
                 passivity: Some(Passivity::Lossy),
             };
             let rational = match vector_fitting::fit(&samples, options) {
