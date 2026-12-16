@@ -125,9 +125,9 @@ export const objects = collection<ProjectDetails['geometry'][number], ObjectInpu
             material: info.material,
             shape: toSource(info.shape) as ShapeString,
             enabled: info.enabled,
-            priority: info.priority,
             transform: toSource(info.transform ?? {}) as TransformString,
-            parent: info.parent ?? null
+            parent: info.parent ?? null,
+            index: info.index
         }),
         create: async (project, input) =>
             ok(await api.createObject(project, withParent(project, input))).data.id,
@@ -145,7 +145,8 @@ export const groups = collection<ProjectDetails['groups'][number], GroupInput, G
             name: info.name,
             enabled: info.enabled,
             transform: toSource(info.transform ?? {}) as TransformString,
-            parent: info.parent ?? null
+            parent: info.parent ?? null,
+            index: info.index
         }),
         create: async (project, input) =>
             ok(await api.createGroup(project, withParent(project, input))).data.id,

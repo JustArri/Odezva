@@ -120,7 +120,7 @@ MaterialMap {
   disabled objects resolve as the solvers' meshers resolve them, so the
   view shows what will be simulated, not what the outlines suggest.
   Where objects overlap, the map draws the one the solvers use: the
-  higher priority, then the later object.
+  later in the geometry list.
 - **Sample points** are the centers of a uniform grid over the domain's
   extent, padding included, fixed by the editor per dimension:
 

@@ -2,8 +2,8 @@
 //!
 //! Shapes are given in the axes of the project's dimension (in 1D, a box is
 //! an interval along z), as expression fields in the project's length unit
-//! that must be constant. Where objects overlap, the higher `priority` wins,
-//! and among equals the later object. A disabled object stays in the
+//! that must be constant. Where objects overlap, the later in the tree's
+//! order wins (see [`super::order`]). A disabled object stays in the
 //! project but not in the model.
 
 use crate::{
@@ -307,10 +307,10 @@ pub struct ObjectInput {
     /// Absent means enabled.
     #[serde(default = "enabled")]
     pub enabled: bool,
-    /// Where objects overlap, the higher priority wins, and among equals
-    /// the later object. Absent means 0.
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub priority: i32,
+    /// Where it goes among the others in its group (or at the top), from
+    /// 0; absent or past the end puts it last, in front.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index: Option<usize>,
     /// Applied to the shape, before its groups' transforms. Absent is the
     /// identity.
     #[serde(default, skip_serializing_if = "Transform::is_identity")]
@@ -324,10 +324,6 @@ fn enabled() -> bool {
     true
 }
 
-fn is_zero(value: &i32) -> bool {
-    *value == 0
-}
-
 impl ObjectInput {
     pub fn new(name: impl Into<String>, material: MaterialId, shape: Shape<String>) -> Self {
         Self {
@@ -335,7 +331,7 @@ impl ObjectInput {
             material,
             shape,
             enabled: true,
-            priority: 0,
+            index: None,
             transform: Transform::default(),
             parent: None,
         }
@@ -343,7 +339,8 @@ impl ObjectInput {
 }
 
 /// Changes to an object; absent fields are kept. `parent: null` moves it to
-/// the top.
+/// the top. `index` moves it among its siblings; a new parent without one
+/// puts it last.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ObjectPatch {
@@ -351,7 +348,7 @@ pub struct ObjectPatch {
     pub material: Option<MaterialId>,
     pub shape: Option<Shape<String>>,
     pub enabled: Option<bool>,
-    pub priority: Option<i32>,
+    pub index: Option<usize>,
     /// Replaces the whole transform; `{}` is the identity.
     pub transform: Option<Transform<String>>,
     #[serde(default, deserialize_with = "some_or_null")]
@@ -369,7 +366,9 @@ pub struct ObjectInfo {
     pub shape: Shape<ExprInfo>,
     /// A disabled object is not in the model.
     pub enabled: bool,
-    pub priority: i32,
+    /// Its place among its siblings, from 0; where objects overlap, the
+    /// later in the tree wins.
+    pub index: usize,
     pub transform: Transform<ExprInfo>,
     pub parent: Option<GroupId>,
 }
@@ -382,8 +381,6 @@ pub struct Object {
     shape: Shape<ExprField>,
     #[serde(default = "enabled")]
     enabled: bool,
-    #[serde(default, skip_serializing_if = "is_zero")]
-    priority: i32,
     #[serde(default, skip_serializing_if = "Transform::is_identity")]
     transform: Transform<ExprField>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -415,10 +412,6 @@ impl Object {
         self.enabled
     }
 
-    pub fn priority(&self) -> i32 {
-        self.priority
-    }
-
     pub fn transform(&self) -> &Transform<ExprField> {
         &self.transform
     }
@@ -434,7 +427,8 @@ impl Object {
             material: self.material,
             shape: field_infos(&self.shape, engine),
             enabled: self.enabled,
-            priority: self.priority,
+            // The project sets it from the tree's order.
+            index: 0,
             transform: field_infos(&self.transform, engine),
             parent: self.parent,
         }
@@ -515,7 +509,6 @@ impl Objects {
             material: input.material,
             shape,
             enabled: input.enabled,
-            priority: input.priority,
             transform,
             parent: input.parent,
         });
@@ -554,9 +547,6 @@ impl Objects {
         }
         if let Some(enabled) = patch.enabled {
             object.enabled = enabled;
-        }
-        if let Some(priority) = patch.priority {
-            object.priority = priority;
         }
         if let Some(parent) = patch.parent {
             object.parent = parent;

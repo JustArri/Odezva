@@ -186,7 +186,7 @@ pub fn material_map(
 }
 
 /// The material the solvers see at `z`: the last enabled object there in
-/// the model's order (by priority, then id), else the background.
+/// the model's order (the tree's), else the background.
 fn material_at(model: &Model, z: Real) -> MaterialId {
     let point = Point::z(z);
     model

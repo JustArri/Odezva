@@ -4,6 +4,8 @@
     import folderPlus from '@iconify-icons/lucide/folder-plus';
     import chevron from '@iconify-icons/lucide/chevron-right';
     import folder from '@iconify-icons/lucide/folder';
+    import arrowUp from '@iconify-icons/lucide/arrow-up';
+    import arrowDown from '@iconify-icons/lucide/arrow-down';
     import * as edits from '$lib/edits';
     import { errorMessage } from '$lib/api/fetch';
     import type {
@@ -23,7 +25,15 @@
     import { select, selectGroup, selectedGroup, selectedId } from '$lib/selection';
     import { cssColor } from '$lib/materials';
     import { shapeSummary } from '$lib/shapes';
-    import { groupContentBounds, isInside, middle, shapeBounds, treeRows } from '$lib/tree';
+    import {
+        children,
+        groupContentBounds,
+        isInside,
+        middle,
+        shapeBounds,
+        treeRows,
+        type Row
+    } from '$lib/tree';
     import { formPane, workspaceCanvas } from '$lib/state/workspace';
     import ShapeFields from './ShapeFields.svelte';
     import TransformFields from './TransformFields.svelte';
@@ -95,9 +105,86 @@
     const parentsFor = (target: GroupInfo) =>
         groups.filter((entry) => !isInside(details, entry.id, target.id));
 
+    // ---- Order: the last in the list is in front, where objects overlap.
+
+    type Node = { kind: 'group' | 'object'; id: number };
+    const nodeOf = (row: Row): Node => ({ kind: row.kind, id: row.item.id });
+    const same = (a: Node, b: Node) => a.kind === b.kind && a.id === b.id;
+
+    /** Moves a node into `parent` at `index` among the others there; none puts it last. */
+    function move(node: Node, parentId: number | null, index: number | null) {
+        const fields = { parent: parentId, ...(index == null ? {} : { index }) };
+        return attempt(() =>
+            node.kind === 'object' ? patch(node.id, fields) : patchGroup(node.id, fields)
+        );
+    }
+
+    /** One step up or down among its siblings. */
+    function step(node: Node, by: -1 | 1) {
+        const info =
+            node.kind === 'object'
+                ? details.geometry.find((entry) => entry.id === node.id)
+                : groups.find((entry) => entry.id === node.id);
+        if (!info) return;
+        const siblings = children(details, info.parent ?? null);
+        const index = info.index + by;
+        if (index < 0 || index >= siblings.length) return;
+        return move(node, info.parent ?? null, index);
+    }
+
+    const selectedNode = $derived<Node | null>(
+        object ? { kind: 'object', id: object.id } : group ? { kind: 'group', id: group.id } : null
+    );
+
+    const dropStyles = {
+        before: 'border-t-accent',
+        after: 'border-b-accent',
+        into: 'ring-accent ring-1'
+    };
+
+    /** Where a dragged row would go: before or after a row, or into a group. */
+    type Drop = { row: Row; place: 'before' | 'after' | 'into' };
+    let dragged = $state<Node | null>(null);
+    let drop = $state<Drop | null>(null);
+
+    function dragOver(event: DragEvent, row: Row) {
+        if (!dragged || same(dragged, nodeOf(row))) return;
+        // A group cannot go into itself or a group inside it: no row inside it takes it.
+        const beside = row.item.parent ?? null;
+        if (dragged.kind === 'group' && beside != null && isInside(details, beside, dragged.id))
+            return;
+        event.preventDefault();
+        const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
+        const at = (event.clientY - box.top) / box.height;
+        const place =
+            row.kind === 'group' && at > 0.25 && at < 0.75 ? 'into' : at < 0.5 ? 'before' : 'after';
+        drop = { row, place };
+    }
+
+    function dropOn(event: DragEvent) {
+        event.preventDefault();
+        const [node, target] = [dragged, drop];
+        dragged = null;
+        drop = null;
+        if (!node || !target) return;
+        if (target.place === 'into') return move(node, target.row.item.id, null);
+        const parentId = target.row.item.parent ?? null;
+        const others = children(details, parentId).filter(
+            (child) => !same({ kind: child.kind, id: child.item.id }, node)
+        );
+        const at = others.findIndex((child) =>
+            same({ kind: child.kind, id: child.item.id }, nodeOf(target.row))
+        );
+        return move(node, parentId, at + (target.place === 'after' ? 1 : 0));
+    }
+
     function keydown(event: KeyboardEvent) {
         if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
         event.preventDefault();
+        if (event.altKey) {
+            if (selectedNode) step(selectedNode, event.key === 'ArrowUp' ? -1 : 1);
+            return;
+        }
         const index = rows.findIndex((row) =>
             row.kind === 'group' ? row.item.id === group?.id : row.item.id === object?.id
         );
@@ -107,6 +194,30 @@
         else select(store.id, 'geometry', next.item.id);
     }
 </script>
+
+{#snippet order(node: { kind: 'group' | 'object'; id: number })}
+    <div class="flex flex-col gap-1">
+        <span class="label">Order</span>
+        <div class="flex h-8 items-center">
+            <button
+                type="button"
+                class="btn btn-ghost btn-sm size-8 px-0"
+                title="Move up the list, behind (Alt+↑)"
+                aria-label="Move up"
+                onclick={() => step(node, -1)}>
+                <Icon icon={arrowUp} class="size-3.5" />
+            </button>
+            <button
+                type="button"
+                class="btn btn-ghost btn-sm size-8 px-0"
+                title="Move down the list, in front (Alt+↓)"
+                aria-label="Move down"
+                onclick={() => step(node, 1)}>
+                <Icon icon={arrowDown} class="size-3.5" />
+            </button>
+        </div>
+    </div>
+{/snippet}
 
 {#snippet groupPicker(
     value: number | null | undefined,
@@ -164,9 +275,15 @@
                     <li
                         role="option"
                         aria-selected={entry.id === group?.id}
+                        draggable="true"
+                        ondragstart={() => (dragged = nodeOf(row))}
+                        ondragend={() => ((dragged = null), (drop = null))}
+                        ondragover={(event) => dragOver(event, row)}
+                        ondrop={dropOn}
                         class={[
-                            'mx-2 flex cursor-pointer items-center gap-1 rounded-md py-1.5 pr-2.5 transition-colors',
-                            entry.id === group?.id ? 'selected-row' : 'hover:bg-row'
+                            'mx-2 flex cursor-pointer items-center gap-1 rounded-md border-y-2 border-transparent py-1 pr-2.5 transition-colors',
+                            entry.id === group?.id ? 'selected-row' : 'hover:bg-row',
+                            drop?.row === row && dropStyles[drop.place]
                         ]}
                         style:padding-left="{0.25 + row.depth}rem"
                         onclick={() => selectGroup(store.id, entry.id)}
@@ -198,9 +315,15 @@
                     <li
                         role="option"
                         aria-selected={entry.id === object?.id}
+                        draggable="true"
+                        ondragstart={() => (dragged = nodeOf(row))}
+                        ondragend={() => ((dragged = null), (drop = null))}
+                        ondragover={(event) => dragOver(event, row)}
+                        ondrop={dropOn}
                         class={[
-                            'mx-2 cursor-pointer rounded-md py-1.5 pr-2.5 transition-colors',
-                            entry.id === object?.id ? 'selected-row' : 'hover:bg-row'
+                            'mx-2 cursor-pointer rounded-md border-y-2 border-transparent py-1 pr-2.5 transition-colors',
+                            entry.id === object?.id ? 'selected-row' : 'hover:bg-row',
+                            drop?.row === row && dropStyles[drop.place]
                         ]}
                         style:padding-left="{0.625 + row.depth + (row.depth ? 0.5 : 0)}rem"
                         onclick={() => select(store.id, 'geometry', entry.id)}
@@ -215,10 +338,6 @@
                             </span>
                             {#if !entry.enabled}
                                 <span class="text-muted ml-auto text-xs">disabled</span>
-                            {:else if entry.priority}
-                                <span class="text-muted ml-auto text-xs" title="Priority">
-                                    ▲{entry.priority}
-                                </span>
                             {/if}
                         </div>
                         <div class="text-muted truncate pl-5 text-xs tabular-nums">
@@ -264,20 +383,7 @@
                             {/each}
                         </select>
                     </label>
-                    <label class="flex flex-col gap-1">
-                        <span class="label">Priority</span>
-                        <input
-                            class="control w-20 tabular-nums"
-                            type="number"
-                            step="1"
-                            title="Where objects overlap, the higher priority wins; among equals, the later object."
-                            value={target.priority}
-                            onchange={(event) => {
-                                const priority = Number(event.currentTarget.value);
-                                if (Number.isInteger(priority))
-                                    attempt(() => patch(target.id, { priority }));
-                            }} />
-                    </label>
+                    {@render order({ kind: 'object', id: target.id })}
                     {#if groups.length}
                         {@render groupPicker(target.parent, groups, (id) =>
                             attempt(() => patch(target.id, { parent: id }))
@@ -310,9 +416,9 @@
                             {unit}
                             commit={(shape) => patch(target.id, { shape })} />
                         <p class="text-muted text-xs">
-                            Values must be constant. Where objects overlap, the higher priority
-                            wins, and among equals the later object. A disabled object stays in the
-                            project but not in the model or the view.
+                            Values must be constant. Where objects overlap, the one later in the
+                            list wins: drag rows to reorder them, or use Alt+↑/↓. A disabled object
+                            stays in the project but not in the model or the view.
                         </p>
                     </section>
                 {:else}
@@ -338,9 +444,9 @@
                                     })} />
                         </div>
                         <p class="text-muted text-xs">
-                            Bounds must be constant. Where objects overlap, the higher priority
-                            wins, and among equals the later object. A disabled object stays in the
-                            project but not in the model or the view.
+                            Bounds must be constant. Where objects overlap, the one later in the
+                            list wins: drag rows to reorder them, or use Alt+↑/↓. A disabled object
+                            stays in the project but not in the model or the view.
                         </p>
                     </section>
                 {/if}
@@ -364,6 +470,7 @@
                             value={target.name}
                             commit={(name) => patchGroup(target.id, { name: name.trim() })} />
                     </div>
+                    {@render order({ kind: 'group', id: target.id })}
                     {@render groupPicker(target.parent, parentsFor(target), (id) =>
                         attempt(() => patchGroup(target.id, { parent: id }))
                     )}

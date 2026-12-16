@@ -198,7 +198,7 @@ mod tests {
         let file = serde_json::to_value(&project).unwrap();
         let mut keys: Vec<_> = file.as_object().unwrap().keys().cloned().collect();
         // Sections left out while empty.
-        keys.push("groups".into());
+        keys.extend(["groups".into(), "order".into()]);
         let mut properties: Vec<_> = schema["properties"]
             .as_object()
             .unwrap()

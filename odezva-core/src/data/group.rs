@@ -50,6 +50,10 @@ pub struct GroupInput {
     /// The group it is in; absent at the top.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<GroupId>,
+    /// Where it goes among its siblings, from 0; absent or past the end
+    /// puts it last, in front.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index: Option<usize>,
 }
 
 impl GroupInput {
@@ -59,6 +63,7 @@ impl GroupInput {
             transform: Transform::default(),
             enabled: true,
             parent: None,
+            index: None,
         }
     }
 }
@@ -75,6 +80,8 @@ pub struct GroupPatch {
     #[serde(default, deserialize_with = "some_or_null")]
     #[cfg_attr(feature = "openapi", schema(value_type = Option<GroupId>))]
     pub parent: Option<Option<GroupId>>,
+    /// Moves it among its siblings; a new parent without one puts it last.
+    pub index: Option<usize>,
 }
 
 /// A group as clients see it.
@@ -86,6 +93,8 @@ pub struct GroupInfo {
     pub transform: Transform<ExprInfo>,
     pub enabled: bool,
     pub parent: Option<GroupId>,
+    /// Its place among its siblings, from 0.
+    pub index: usize,
 }
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -132,6 +141,8 @@ impl Group {
             transform: field_infos(&self.transform, engine),
             enabled: self.enabled,
             parent: self.parent,
+            // The project sets it from the tree's order.
+            index: 0,
         }
     }
 }

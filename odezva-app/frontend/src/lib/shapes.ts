@@ -9,6 +9,7 @@ import type {
 } from '$lib/generated/editor/models';
 import { constant } from '$lib/geometry';
 import { apply, groupEnabled, objectWorld, type Affine, type XZ } from '$lib/transform';
+import { treeOrder } from '$lib/tree';
 
 export type ShapeType = ShapeString['type'];
 
@@ -325,11 +326,11 @@ export function worldOutline(details: ProjectDetails, object: ObjectInfo): Outli
     return form && map && placed(form, map);
 }
 
-/** Enabled objects in the model's order (priority, then id): later ones win. */
+/** Enabled objects in the model's order, the tree's: later ones win. */
 export function drawOrder(details: ProjectDetails): ObjectInfo[] {
-    return details.geometry
-        .filter((object) => object.enabled && groupEnabled(details, object.parent))
-        .sort((a, b) => a.priority - b.priority || a.id - b.id);
+    return treeOrder(details).filter(
+        (object) => object.enabled && groupEnabled(details, object.parent)
+    );
 }
 
 /**

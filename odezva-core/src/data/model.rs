@@ -281,7 +281,6 @@ pub struct ModelObject {
     pub name: String,
     pub material: MaterialId,
     pub shape: Shape<ExpressionValue>,
-    pub priority: i32,
     /// Maps the shape's points to where they are; absent is the identity.
     #[serde(default, skip_serializing_if = "Affine::is_identity")]
     pub transform: Affine,
@@ -693,13 +692,18 @@ impl Model {
                     name: object.name().to_owned(),
                     material: object.material(),
                     shape: field_values(object.shape(), engine, si),
-                    priority: object.priority(),
                     transform,
                 }
             })
             .collect();
-        // The last object containing a point wins it.
-        model_objects.sort_unstable_by_key(|object| (object.priority, object.id));
+        // In the tree's order: the last object containing a point wins it.
+        let places: BTreeMap<ObjectId, usize> = definition
+            .object_order()
+            .into_iter()
+            .enumerate()
+            .map(|(place, id)| (id, place))
+            .collect();
+        model_objects.sort_by_key(|object| places.get(&object.id).copied().unwrap_or(usize::MAX));
 
         let mut used: BTreeSet<_> = model_objects.iter().map(|object| object.material).collect();
         used.insert(domain.background());

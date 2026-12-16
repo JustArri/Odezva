@@ -127,7 +127,7 @@ Left from the [conversion results](conversion.md):
   its DC operating point. Multipin circuits, with ports on element
   terminals, come with 2D; a SPICE importer can map onto the netlist.
 - **Geometry**: 2D shapes done (box, polygon, circle, ellipse, ring and
-  arc, with rotation), and overlaps resolve by priority
+  arc, with rotation), and overlaps resolve by the list's order
   ([design](project-2d.md)); cylinders, spheres, extrusions, Booleans and
   imports in 3D.
 - **Units**: done, as a rescale action that rewrites every field to keep its
@@ -167,7 +167,7 @@ Left from the [conversion results](conversion.md):
   reporting its queue and its machine's load
   ([design](job-services.md)).
 - **2D project model**: done; projects in the x–z plane with x faces, 2D
-  shapes and priorities ([design](project-2d.md)). Elements and point
+  shapes and the list's order for overlaps ([design](project-2d.md)). Elements and point
   sources in 2D wait for the 2D solver.
 - **2D and 3D** time-domain solvers.
 

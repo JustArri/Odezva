@@ -5,8 +5,8 @@ a shape made of a material, in optional groups (`groups`). Both carry a
 transform.
 
 ```
-Object { name, material, shape, enabled?, priority?, transform?, parent? }
-Group  { name, enabled?, transform?, parent? }
+Object { name, material, shape, enabled?, transform?, parent?, index? }
+Group  { name, enabled?, transform?, parent?, index? }
 
 shape
 ├── box      { min, max }                        1D: a segment of z; 2D: a rectangle
@@ -23,7 +23,7 @@ shape
 ```
 
 ```json
-{ "name": "bend", "material": 3, "priority": 1,
+{ "name": "bend", "material": 3,
   "shape": { "type": "ring", "center": { "x": "32", "z": "6" },
              "inner_radius": "4", "outer_radius": "6",
              "start_angle": "0", "end_angle": "120" } }
@@ -59,12 +59,24 @@ shape
 
 ## Overlapping objects
 
-Objects may overlap. Where they do, the higher `priority` wins (an integer,
-0 when absent), and among equal priorities the later object (the higher
-id). A hole is an object of the background material with a higher priority
-than what it cuts. The model lists objects from the lowest priority to the
-highest, so every solver lets the last object containing a point decide
-its material.
+Objects may overlap. Where they do, the one later in the tree's order
+wins, as in graphics editors: the list's last entry is in front. A hole is
+an object of the background material placed after what it cuts.
+
+- `index` gives an object's or group's place among its siblings (the
+  objects and groups with the same parent), from 0. Info always carries
+  it; inputs and patches may send it to move the node, before the sibling
+  now at that place. Absent, or past the end, puts the node last.
+- Moving a node to another `parent` without an `index` puts it last there.
+- The tree is read depth first, so a group's contents stay together in
+  the group's place.
+- Project files keep the order as `order`, a list of `{ "object": id }` and
+  `{ "group": id }`; only the order among siblings counts. A file without
+  one orders objects by id, then groups.
+- The model lists objects in this order, so every solver lets the last
+  object containing a point decide its material.
+- Any change to the tree publishes the whole geometry and all groups, as
+  the indexes of siblings may move.
 
 Solvers list the shapes they take (`shapes` in their
 [capabilities](../solvers/capabilities.md)); a shape a solver does not take is
@@ -107,8 +119,8 @@ stays stable and scripts address any node directly.
   gives each object one composed map (`transform` in model objects, a
   3 × 3 matrix and an offset in meters), so solvers never see the tree.
 - A disabled group takes everything in it out of the model.
-- Priorities stay per object and global: a group does not change which
-  object wins where they overlap.
+- A group's place in its parent's list orders everything in it against
+  the group's siblings.
 - Group names are unique among groups. A parent must exist, and a group
   cannot go inside itself or a group in it (400).
 - Deleting a group that holds anything is refused (409, `in_use`, listing

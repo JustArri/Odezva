@@ -37,8 +37,8 @@
 ## Editing in the 1D view
 
 - **Drag an object** to move it. By default drags are free: the object slides
-  over others. Where objects overlap, the higher priority wins, then the
-  later object.
+  over others. Where objects overlap, the one later in the geometry list
+  wins.
 - **Drag an edge** to move one end of one object.
 - **Hold Ctrl** to align: positions snap to other objects' ends (within a
   few pixels) or to a grid, touching objects stay together, and drags stop
@@ -70,9 +70,13 @@ on the left, the x–z plane in the middle (x to the right, z up, equal
 scales), the selected entry's form on the right. Geometry, materials,
 domain, elements, excitations and outputs all show it. The canvas draws
 the domain with its padding, the objects' bounding box (dashed), the
-objects in their material colors from the lowest priority to the highest,
+objects in their material colors in the list's order (the last in front),
 each face's boundary, ports on their faces and plane waves as arrows.
 
+- **The list's order is the drawing order**: the last entry is in front
+  and wins where objects overlap. Drag rows to reorder them (onto the
+  middle of a group to move into it), press Alt+↑/↓ in the list, or use
+  the Order buttons in the form.
 - **Geometry is a tree**: groups (folders) hold objects and groups, and
   can be collapsed. *New* and the folder button add an object or a group
   to the selected group. *In group* in a form moves an entry to another

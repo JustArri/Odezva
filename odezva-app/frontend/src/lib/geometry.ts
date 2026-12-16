@@ -6,6 +6,7 @@ import type {
     ShapeString
 } from '$lib/generated/editor/models';
 import { groupEnabled, isIdentity, objectWorld } from '$lib/transform';
+import { treeOrder } from '$lib/tree';
 
 export const constant = (value: ExpressionValue): number | null =>
     value.kind === 'value' ? value.value : null;
@@ -26,10 +27,10 @@ export type Span = { id: number; start: number; end: number; moved: boolean };
 
 /**
  * Enabled objects with constant, ordered bounds where their transforms put
- * them, in project length units.
+ * them, in project length units, in the list's order: the last in front.
  */
 export function objectSpans(details: ProjectDetails): Span[] {
-    return details.geometry.flatMap((object) => {
+    return treeOrder(details).flatMap((object) => {
         if (!object.enabled || object.shape.type !== 'box') return [];
         if (!groupEnabled(details, object.parent)) return [];
         const range = zRange(object.shape);

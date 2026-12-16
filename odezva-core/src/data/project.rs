@@ -15,6 +15,7 @@ use crate::{
         material::{MaterialId, MaterialInfo, MaterialInput, MaterialPatch, Materials},
         model::Model,
         object::{ObjectId, ObjectInfo, ObjectInput, ObjectPatch, Objects},
+        order::{Node, Order},
         output::{OutputId, OutputInfo, OutputInput, OutputKind, OutputPatch, Outputs},
         setup::{SetupId, SetupInfo, SetupInput, SetupPatch, Setups, SolverSetup},
         signal::{SignalId, SignalInfo, SignalInput, SignalPatch, Signals},
@@ -215,6 +216,9 @@ pub struct ProjectDefinition {
     /// The geometry tree's groups.
     #[serde(default, skip_serializing_if = "Groups::is_empty")]
     pub(crate) groups: Groups,
+    /// The geometry tree's order, as its list shows it: the last in front.
+    #[serde(default, skip_serializing_if = "Order::is_empty")]
+    pub(crate) order: Order,
     /// Lumped elements.
     #[serde(default)]
     pub(crate) elements: Elements,
@@ -224,7 +228,31 @@ pub struct ProjectDefinition {
     pub(crate) setups: Setups,
 }
 
+/// Every geometry node's parent, from the objects and groups.
+fn parents<'a>(objects: &'a Objects, groups: &'a Groups) -> impl Fn(Node) -> Option<GroupId> + 'a {
+    move |node| match node {
+        Node::Object(id) => objects.get(id).and_then(|object| object.parent()),
+        Node::Group(id) => groups.get(id).and_then(|group| group.parent()),
+    }
+}
+
 impl ProjectDefinition {
+    /// Objects as the model lists them: the tree's order, the last in front.
+    pub(crate) fn object_order(&self) -> Vec<ObjectId> {
+        self.order.objects(parents(&self.geometry, &self.groups))
+    }
+
+    fn node_index(&self, node: Node) -> usize {
+        self.order
+            .index(node, parents(&self.geometry, &self.groups))
+    }
+
+    /// Puts a node among its parent's children at `index`, last without one.
+    fn place(&mut self, node: Node, parent: Option<GroupId>, index: Option<usize>) {
+        self.order
+            .insert(node, parent, index, parents(&self.geometry, &self.groups));
+    }
+
     pub fn materials(&self) -> &Materials {
         &self.materials
     }
@@ -424,6 +452,7 @@ impl Project {
             domain,
             geometry: Objects::default(),
             groups: Groups::default(),
+            order: Order::default(),
             elements: Elements::default(),
             signals: Signals::with_builtin(),
             excitations: Excitations::default(),
@@ -434,6 +463,11 @@ impl Project {
 
     fn from_definition(mut definition: ProjectDefinition) -> Self {
         definition.expressions.evaluate_pending();
+        // Files without an order list objects first, the later in front.
+        let nodes: Vec<_> = (definition.geometry.ids().into_iter().map(Node::Object))
+            .chain(definition.groups.ids().into_iter().map(Node::Group))
+            .collect();
+        definition.order.normalize(nodes);
         Self {
             definition,
             revision: 0,
@@ -772,13 +806,33 @@ impl Project {
     }
 
     pub fn geometry(&self) -> Vec<ObjectInfo> {
-        self.definition.geometry.infos(&self.definition.expressions)
+        self.definition
+            .geometry
+            .infos(&self.definition.expressions)
+            .into_iter()
+            .map(|info| self.object_with_index(info))
+            .collect()
     }
 
     pub fn object(&self, id: ObjectId) -> Option<ObjectInfo> {
         self.definition
             .geometry
             .info(id, &self.definition.expressions)
+            .map(|info| self.object_with_index(info))
+    }
+
+    fn object_with_index(&self, info: ObjectInfo) -> ObjectInfo {
+        ObjectInfo {
+            index: self.definition.node_index(Node::Object(info.id)),
+            ..info
+        }
+    }
+
+    fn group_with_index(&self, info: GroupInfo) -> GroupInfo {
+        GroupInfo {
+            index: self.definition.node_index(Node::Group(info.id)),
+            ..info
+        }
     }
 
     pub fn object_ids(&self) -> Vec<ObjectId> {
@@ -788,12 +842,14 @@ impl Project {
     pub fn create_object(&mut self, input: ObjectInput) -> Result<ObjectId, ProjectError> {
         self.check_material(input.material)?;
         self.definition.groups.check_parent(None, input.parent)?;
+        let (parent, index) = (input.parent, input.index);
         let definition = &mut self.definition;
         let (id, changes) = definition.geometry.create(
             input,
             definition.domain.dimension(),
             &mut definition.expressions,
         )?;
+        definition.place(Node::Object(id), parent, index);
         self.finish_entity_edit(&changes);
         Ok(id)
     }
@@ -806,6 +862,13 @@ impl Project {
         if let Some(parent) = patch.parent {
             self.definition.groups.check_parent(None, parent)?;
         }
+        let before = self
+            .definition
+            .geometry
+            .get(id)
+            .ok_or(ProjectError::ObjectNotFound(id))?
+            .parent();
+        let index = patch.index;
         let definition = &mut self.definition;
         let changes = definition.geometry.update(
             id,
@@ -813,6 +876,10 @@ impl Project {
             definition.domain.dimension(),
             &mut definition.expressions,
         )?;
+        let after = definition.geometry.get(id).expect("updated").parent();
+        if after != before || index.is_some() {
+            definition.place(Node::Object(id), after, index);
+        }
         self.finish_entity_edit(&changes);
         Ok(())
     }
@@ -822,33 +889,49 @@ impl Project {
         let changes = definition
             .geometry
             .delete(id, &mut definition.expressions)?;
+        definition.order.remove(Node::Object(id));
         self.finish_entity_edit(&changes);
         Ok(())
     }
 
     pub fn groups(&self) -> Vec<GroupInfo> {
-        self.definition.groups.infos(&self.definition.expressions)
+        self.definition
+            .groups
+            .infos(&self.definition.expressions)
+            .into_iter()
+            .map(|info| self.group_with_index(info))
+            .collect()
     }
 
     pub fn group(&self, id: GroupId) -> Option<GroupInfo> {
         self.definition
             .groups
             .info(id, &self.definition.expressions)
+            .map(|info| self.group_with_index(info))
     }
 
     pub fn create_group(&mut self, input: GroupInput) -> Result<GroupId, ProjectError> {
+        let (parent, index) = (input.parent, input.index);
         let definition = &mut self.definition;
         let (id, changes) = definition.groups.create(
             input,
             definition.domain.dimension(),
             &mut definition.expressions,
         )?;
+        definition.place(Node::Group(id), parent, index);
         self.finish_entity_edit(&changes);
         Ok(id)
     }
 
     /// Applies a patch, all of it or nothing.
     pub fn update_group(&mut self, id: GroupId, patch: GroupPatch) -> Result<(), ProjectError> {
+        let before = self
+            .definition
+            .groups
+            .get(id)
+            .ok_or(ProjectError::GroupNotFound(id))?
+            .parent();
+        let index = patch.index;
         let definition = &mut self.definition;
         let changes = definition.groups.update(
             id,
@@ -856,6 +939,10 @@ impl Project {
             definition.domain.dimension(),
             &mut definition.expressions,
         )?;
+        let after = definition.groups.get(id).expect("updated").parent();
+        if after != before || index.is_some() {
+            definition.place(Node::Group(id), after, index);
+        }
         self.finish_entity_edit(&changes);
         Ok(())
     }
@@ -876,6 +963,7 @@ impl Project {
             });
         }
         let changes = definition.groups.delete(id, &mut definition.expressions)?;
+        definition.order.remove(Node::Group(id));
         self.finish_entity_edit(&changes);
         Ok(())
     }
@@ -934,12 +1022,27 @@ impl Project {
             self.check_material(input.material)?;
             self.definition.groups.check_parent(None, input.parent)?;
         }
+        let places: Vec<_> = inputs
+            .iter()
+            .map(|input| (input.parent, input.index))
+            .collect();
         let definition = &mut self.definition;
         let changes = definition.geometry.replace(
             inputs,
             definition.domain.dimension(),
             &mut definition.expressions,
         )?;
+        // Old ids come back: drop every object first, then place the new.
+        let groups_only: Vec<_> = definition
+            .groups
+            .ids()
+            .into_iter()
+            .map(Node::Group)
+            .collect();
+        definition.order.normalize(groups_only);
+        for (id, (parent, index)) in definition.geometry.ids().into_iter().zip(places) {
+            definition.place(Node::Object(id), parent, index);
+        }
         self.finish_entity_edit(&changes);
         Ok(())
     }
@@ -4227,13 +4330,13 @@ mod tests {
             project.create_excitation(port("side", Face::XMin)),
             Err(ProjectError::DimensionMismatch(_))
         ));
-        // The JSON of a 1D project does not change: no x faces, no
-        // transform, no groups, no priority.
+        // The JSON of a 1D project keeps only what 1D uses: no x faces, no
+        // transform, no groups; the list's order, as in every dimension.
         add(&mut project, "0", "1");
         let json = serde_json::to_value(&project).unwrap().to_string();
         assert!(!json.contains("x_min") && !json.contains("transform"));
         assert!(!json.contains("groups") && !json.contains("parent"));
-        assert!(!json.contains("priority"));
+        assert!(json.contains("\"order\""));
     }
 
     #[test]
@@ -4302,33 +4405,66 @@ mod tests {
     }
 
     #[test]
-    fn the_model_lists_objects_by_priority_then_id() {
+    fn the_model_lists_objects_in_the_trees_order() {
         let mut project = project_2d();
-        let square = |name: &str, priority| ObjectInput {
-            priority,
-            ..ObjectInput::new(name, VACUUM, Shape::rectangle(("0", "0"), ("1", "1")))
-        };
-        let hole = project.create_object(square("hole", 1)).unwrap();
-        let base = project.create_object(square("base", 0)).unwrap();
-        let top = project.create_object(square("top", 1)).unwrap();
+        let square =
+            |name: &str| ObjectInput::new(name, VACUUM, Shape::rectangle(("0", "0"), ("1", "1")));
+        let base = project.create_object(square("base")).unwrap();
+        let group = project.create_group(GroupInput::new("layer")).unwrap();
+        let top = project.create_object(square("top")).unwrap();
+        // Into the group, in front of nothing yet: the group's place counts.
+        let inside = project
+            .create_object(ObjectInput {
+                parent: Some(group),
+                ..square("inside")
+            })
+            .unwrap();
         let order = |project: &mut Project| -> Vec<ObjectId> {
             let model = project.update_model();
             assert!(model.is_valid(), "{:?}", model.issues);
             model.geometry.iter().map(|object| object.id).collect()
         };
-        assert_eq!(order(&mut project), [base, hole, top]);
+        assert_eq!(order(&mut project), [base, inside, top]);
+        assert_eq!(project.object(top).unwrap().index, 2);
+        assert_eq!(project.group(group).unwrap().index, 1);
 
+        // To the back, then the group to the front.
         project
             .update_object(
-                base,
+                top,
                 ObjectPatch {
-                    priority: Some(2),
+                    index: Some(0),
                     ..Default::default()
                 },
             )
             .unwrap();
-        assert_eq!(order(&mut project), [hole, top, base]);
-        assert_eq!(project.object(base).unwrap().priority, 2);
+        assert_eq!(order(&mut project), [top, base, inside]);
+        project
+            .update_group(
+                group,
+                GroupPatch {
+                    index: Some(9),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(project.group(group).unwrap().index, 2);
+
+        // Out of the group, it goes last at the top; the order survives saving.
+        project
+            .update_object(
+                inside,
+                ObjectPatch {
+                    parent: Some(None),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(order(&mut project), [top, base, inside]);
+        assert_eq!(project.object(inside).unwrap().index, 3);
+        let saved = serde_json::to_string(&project).unwrap();
+        let mut loaded: Project = serde_json::from_str(&saved).unwrap();
+        assert_eq!(order(&mut loaded), [top, base, inside]);
     }
 
     #[test]
