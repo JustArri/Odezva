@@ -94,6 +94,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
  - Project model
 
 ### Changed
+ - every solver is a program of its own, run per job over stdio, writing its arrays into the job directory
  - the Solvers page shows each solver's capabilities on its own card
  - Diode parameters show their symbols with subscripts
  - Refused element updates name the field with its circuit. or position. prefix
