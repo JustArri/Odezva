@@ -68,6 +68,8 @@
 - [Solver programs](design/solver-binaries.md)
 - [Several job services](design/job-services.md)
 - [2D projects](design/project-2d.md)
+- [2D FDTD](design/fdtd-2d.md)
+- [Arrays](design/arrays.md)
 - [1D frequency domain](design/fdfd-1d.md)
 - [TDR](design/tdr.md)
 - [Resonances](design/resonances.md)

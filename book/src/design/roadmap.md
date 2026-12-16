@@ -169,7 +169,8 @@ Left from the [conversion results](conversion.md):
 - **2D project model**: done; projects in the x–z plane with x faces, 2D
   shapes and the list's order for overlaps ([design](project-2d.md)). Elements and point
   sources in 2D wait for the 2D solver.
-- **2D and 3D** time-domain solvers.
+- **2D and 3D** time-domain solvers: the 2D FDTD is designed
+  ([design](fdtd-2d.md)), in five phases.
 
 ## 7. Later, with 2D and 3D
 
@@ -185,6 +186,16 @@ Left from the [conversion results](conversion.md):
   transistor models and model libraries.
 - **SAR**, thermal coupling, equivalent circuits from S-parameters, eye
   diagrams.
+- **Symmetries**, beyond CST's mirror planes: detected from the
+  structure, run by superposition of even and odd parts so that any
+  excitation runs reduced, quarter and half turns, glide and screw
+  symmetry, space–time symmetry of traveling-wave modulations, and
+  bodies of revolution as a 2D solver of their own
+  ([2D FDTD](fdtd-2d.md#symmetries-later)).
+- **Arrays** of a repeated group with index variables (`$i`, `$j`) in
+  its expressions, for graded and space–time-coded metasurfaces and
+  phased arrays, solved whole, as a unit cell, by element factor × array
+  factor or by the array scanning method ([design](arrays.md)).
 - **Adaptive mesh refinement** and convergence curves.
 - **GPU acceleration** for 3D, inside each solver program: a solver that
   can use a GPU says so as a setting of its own, such as the device. The project,
