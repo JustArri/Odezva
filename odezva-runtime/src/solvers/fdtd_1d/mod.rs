@@ -55,7 +55,7 @@ use general::General;
 use grid::{End, Grid, Layout, MeshSettings};
 use medium::{C_0, Materials};
 use sampling::{FdtdMesh, LossPoint, Viewer};
-use std::collections::HashMap;
+use std::{collections::HashMap, f64::consts::FRAC_PI_2};
 
 /// Steps between energy checks of the energy-decay criterion.
 const ENERGY_INTERVAL: usize = 16;
@@ -165,11 +165,13 @@ impl Solver for Fdtd1d {
             let values = diagnose::MaterialValues::new(&problem.grid, &general);
             results.diagnostics.push(values.diagnostic(&problem.grid));
         }
+        let axes = problem.axes(input).map_err(SolverError::Failed)?;
         let mut mesh = FdtdMesh::new(
             &problem.grid,
             &problem.materials,
             &problem.ports,
             &problem.elements,
+            axes,
         );
         let plan = Plan::new(input, &mut mesh, problem.frequencies.clone())
             .map_err(SolverError::Failed)?;
@@ -222,14 +224,230 @@ impl Polarization {
         }
     }
 
-    /// Degrees from +x towards +y.
-    fn degrees(self) -> f64 {
-        self.sin.atan2(self.cos).to_degrees()
-    }
-
     /// The share of a field along `self` that lies along `other`.
     fn along(self, other: Polarization) -> f64 {
         self.cos * other.cos + self.sin * other.sin
+    }
+
+    /// Turned by `angle`, radians, from +x towards +y.
+    fn turned(self, angle: f64) -> Self {
+        Self::new(self.sin.atan2(self.cos) + angle)
+    }
+}
+
+/// Whether drives lie along more than one axis, so a run needs both.
+fn needs_two_axes(drivers: &[Driver]) -> bool {
+    let Some(first) = drivers.first() else {
+        return false;
+    };
+    let axis = first.source.polarization;
+    drivers
+        .iter()
+        .any(|driver| (driver.source.polarization.along(axis).abs() - 1.0).abs() > 1e-9)
+}
+
+/// One of a run's two scalar systems: E along `polarization`, H along
+/// ẑ × it. In isotropic media the two are independent, so each steps on its
+/// own with its own share of each drive.
+struct RunAxis<'a> {
+    /// Each driver's share along it: cos of the angle between them for a
+    /// wave or a port; 1 for an ideal source, whose sheet has its own sign.
+    shares: Vec<f64>,
+    general: General,
+    lumped: elements::Run<'a>,
+    e: Vec<f64>,
+    h: Vec<f64>,
+    /// Each node's conductivity, for the current density.
+    sigma: Vec<f64>,
+    /// What time-varying materials gave the field, J/m².
+    modulation: f64,
+    polarization: Polarization,
+}
+
+impl<'a> RunAxis<'a> {
+    fn new(
+        input: &SolverInput,
+        problem: &'a Problem,
+        drivers: &[Driver],
+        polarization: Polarization,
+    ) -> Result<Self, String> {
+        let grid = &problem.grid;
+        let general = General::new(input, grid, &problem.materials)?;
+        let lumped = problem
+            .elements
+            .run(input, (polarization.cos, polarization.sin))?;
+        let shares = drivers
+            .iter()
+            .map(|driver| match driver.source.ideal {
+                Some(_) => 1.0,
+                None => driver.source.polarization.along(polarization),
+            })
+            .collect();
+        let mut sigma: Vec<f64> = (0..grid.nodes())
+            .map(|i| grid.node_sigma_material(i))
+            .collect();
+        for (i, value) in general.node_sigma() {
+            sigma[i] = value;
+        }
+        Ok(Self {
+            shares,
+            general,
+            lumped,
+            e: vec![0.0; grid.nodes()],
+            h: vec![0.0; grid.h.len()],
+            sigma,
+            modulation: 0.0,
+            polarization,
+        })
+    }
+
+    /// H to `half`, from E: each drive's value now is `now`.
+    fn step_h(
+        &mut self,
+        grid: &Grid,
+        materials: &Materials,
+        drivers: &[Driver],
+        now: &[f64],
+        half: f64,
+        time_varying: bool,
+    ) -> Result<(), String> {
+        let Self {
+            e,
+            h,
+            general,
+            modulation,
+            shares,
+            ..
+        } = self;
+        if !general.is_empty() {
+            general.half_step(materials, half)?;
+            if time_varying {
+                *modulation += general.modulation(grid, h, false);
+            }
+            general.step_h(grid, e, h);
+        }
+        for j in 0..h.len() {
+            h[j] = grid.da[j] * h[j] - grid.db[j] * (e[j + 1] - e[j]);
+        }
+        general.store_h(h);
+        for ((driver, &value), &share) in drivers.iter().zip(now).zip(shares.iter()) {
+            driver.source.correct_h(grid, h, share * value);
+        }
+        Ok(())
+    }
+
+    /// E to `time`, from H, for the drives' values now, next and at the
+    /// half step between.
+    #[allow(clippy::too_many_arguments)]
+    fn step_e(
+        &mut self,
+        grid: &Grid,
+        materials: &Materials,
+        drivers: &[Driver],
+        (now, next, halves): (&[f64], &[f64], &[f64]),
+        time: f64,
+        (time_varying, elements): (bool, bool),
+    ) -> Result<(), String> {
+        let Self {
+            e,
+            h,
+            general,
+            lumped,
+            sigma,
+            modulation,
+            shares,
+            ..
+        } = self;
+        let before = lumped.before(e);
+        if !general.is_empty() {
+            general.whole_step(materials, time)?;
+            if time_varying {
+                *modulation += general.modulation(grid, e, true);
+            }
+            general.step_e(grid, e, h);
+        }
+        let (nodes, cells) = (e.len(), h.len());
+        for i in 1..nodes - 1 {
+            e[i] = grid.ca[i] * e[i] - grid.cb[i] * (h[i] - h[i - 1]);
+        }
+        let left = match grid.low {
+            End::Periodic => h[cells - 1],
+            _ => 0.0,
+        };
+        e[0] = grid.ca[0] * e[0] - grid.cb[0] * (h[0] - left);
+        e[nodes - 1] =
+            grid.ca[nodes - 1] * e[nodes - 1] - grid.cb[nodes - 1] * (0.0 - h[cells - 1]);
+        general.store_e(e);
+        if elements {
+            let drive: Vec<_> = drivers
+                .iter()
+                .zip(shares.iter())
+                .zip(now.iter().zip(next))
+                .filter_map(|((driver, &share), (&v0, &v1))| {
+                    let sheet = driver.source.sheet?;
+                    Some((
+                        sheet,
+                        lumped.source(sheet, share * v0),
+                        lumped.source(sheet, share * v1),
+                    ))
+                })
+                .collect();
+            lumped.step(grid, e, &before, time, &drive)?;
+        }
+        for ((driver, &value), &share) in drivers.iter().zip(halves).zip(shares.iter()) {
+            driver.source.correct_e(grid, e, share * value);
+        }
+        for (value, pec) in e.iter_mut().zip(&grid.node_pec) {
+            if *pec {
+                *value = 0.0;
+            }
+        }
+        if grid.low == End::Periodic {
+            e[nodes - 1] = e[0];
+        }
+        if time_varying {
+            for (i, value) in general.node_sigma() {
+                sigma[i] = value;
+            }
+        }
+        Ok(())
+    }
+
+    /// H in each drive's scattered-field cell, before the incident wave is
+    /// added for the recording.
+    fn scattered(&self, drivers: &[Driver]) -> Vec<Option<f64>> {
+        drivers
+            .iter()
+            .map(|driver| driver.source.plane.as_ref().map(|plane| self.h[plane.cell]))
+            .collect()
+    }
+
+    /// Adds each drive's incident H in its scattered-field cell.
+    fn add_incident(&mut self, drivers: &[Driver], halves: &[f64]) {
+        for ((driver, &value), &share) in drivers.iter().zip(halves).zip(&self.shares) {
+            if let Some(plane) = &driver.source.plane {
+                self.h[plane.cell] += driver.source.incident_h(plane, share * value);
+            }
+        }
+    }
+
+    /// Puts back what [`Self::scattered`] took.
+    fn restore(&mut self, drivers: &[Driver], scattered: &[Option<f64>]) {
+        for (driver, scattered) in drivers.iter().zip(scattered).rev() {
+            if let (Some(plane), Some(scattered)) = (&driver.source.plane, scattered) {
+                self.h[plane.cell] = *scattered;
+            }
+        }
+    }
+
+    /// The energy its fields hold, J/m².
+    fn energy_fields(&self, grid: &Grid) -> f64 {
+        energy(grid, &self.general, &self.e, &self.h)
+    }
+
+    /// The energy its fields and elements hold, J/m².
+    fn energy(&self, grid: &Grid) -> f64 {
+        self.energy_fields(grid) + self.lumped.energy(&self.e)
     }
 }
 
@@ -684,6 +902,85 @@ impl<'a> Problem<'a> {
         }))
     }
 
+    /// How many axes the setup's runs need: 2 when one drives along two.
+    fn axes(&self, input: &SolverInput) -> Result<usize, String> {
+        let plans = match self.together(input)? {
+            Some(together) => vec![together],
+            None => {
+                let selected = input.setup.setup.excitations().unwrap_or_default();
+                self.model
+                    .terminals(selected)
+                    .into_iter()
+                    .map(|terminal| self.alone(terminal))
+                    .collect::<Result<_, String>>()?
+            }
+        };
+        for plan in &plans {
+            if needs_two_axes(&self.drivers(input, plan)?) {
+                return Ok(2);
+            }
+        }
+        Ok(1)
+    }
+
+    /// The drivers of a run: one per drive, and for an elliptical plane
+    /// wave a second along its minor axis, a quarter period of its
+    /// reference frequency apart.
+    fn drivers(&self, input: &SolverInput, run_plan: &RunPlan) -> Result<Vec<Driver>, String> {
+        let mut drivers = Vec::new();
+        for drive in &run_plan.drives {
+            let mut major = Driver::new(input, self, drive)?;
+            let excitation = self.excitation(drive.terminal.excitation)?;
+            let ExcitationKind::PlaneWave {
+                ellipticity: Some(ellipticity),
+                reference_frequency,
+                ..
+            } = &excitation.kind
+            else {
+                drivers.push(major);
+                continue;
+            };
+            let ellipticity = constant(ellipticity, "the ellipticity")?;
+            if ellipticity == 0.0 {
+                drivers.push(major);
+                continue;
+            }
+            let frequency = match reference_frequency {
+                Some(frequency) => constant(frequency, "the reference frequency")?,
+                None => {
+                    let range = &self.model.frequencies_of_interest;
+                    (constant(&range.start, "the frequencies of interest")?
+                        + constant(&range.end, "the frequencies of interest")?)
+                        / 2.0
+                }
+            };
+            if frequency.is_nan() || frequency <= 0.0 {
+                return Err(format!(
+                    "'{}' needs a positive reference frequency for its ellipticity",
+                    excitation.name
+                ));
+            }
+            let quarter = 0.25 / frequency;
+            // The minor axis lies along k̂ × p.
+            let travel = major
+                .source
+                .plane
+                .as_ref()
+                .map_or(1.0, |plane| plane.direction);
+            let mut minor = Driver::new(input, self, drive)?;
+            minor.source.polarization = major.source.polarization.turned(travel * FRAC_PI_2);
+            minor.factor *= ellipticity.abs();
+            if ellipticity > 0.0 {
+                minor.delay += quarter;
+            } else {
+                major.delay += quarter;
+            }
+            drivers.push(major);
+            drivers.push(minor);
+        }
+        Ok(drivers)
+    }
+
     fn excitation(&self, id: ExcitationId) -> Result<&ModelExcitation, String> {
         self.model
             .excitations
@@ -753,37 +1050,18 @@ impl<'a> Problem<'a> {
     ) -> Result<Stepped<'p>, SolverError> {
         let grid = &self.grid;
         let failed = SolverError::Failed;
-        let mut drivers = run_plan
-            .drives
-            .iter()
-            .map(|drive| Driver::new(input, self, drive))
-            .collect::<Result<Vec<_>, String>>()
-            .map_err(failed)?;
+        let mut drivers = self.drivers(input, run_plan).map_err(failed)?;
         let polarization = drivers
             .first()
             .ok_or_else(|| failed("a run needs a drive".into()))?
             .source
             .polarization;
-        // A 1D run holds one polarization: every drive lies along its axis,
-        // and one against it drives with the opposite sign. Sources take
-        // their sign from their own sheets.
-        let first_name = drivers[0].name.clone();
-        for driver in &mut drivers {
-            let along = driver.source.polarization.along(polarization);
-            if (along.abs() - 1.0).abs() > 1e-9 {
-                return Err(failed(format!(
-                    "'{}' drives at {:.1}° and '{}' at {:.1}°; a 1D run holds one \
-                     polarization, so excitations solved together must lie along one axis",
-                    first_name,
-                    polarization.degrees(),
-                    driver.name,
-                    driver.source.polarization.degrees()
-                )));
-            }
-            if driver.source.ideal.is_none() {
-                driver.factor *= along.signum();
-            }
-        }
+        // The second axis only when a drive reaches it.
+        let polarizations: Vec<Polarization> = if needs_two_axes(&drivers) {
+            vec![polarization, polarization.turned(FRAC_PI_2)]
+        } else {
+            vec![polarization]
+        };
         let mut reference =
             Waveform::of_model(input.project, self.model, run_plan.reference).map_err(failed)?;
         if let Some((start, end)) = tone {
@@ -840,35 +1118,35 @@ impl<'a> Problem<'a> {
         }
 
         let materials = &self.materials;
-        let mut general = General::new(input, grid, materials).map_err(failed)?;
-        let mut lumped = self
-            .elements
-            .run(input, (polarization.cos, polarization.sin))
+        let mut axes = polarizations
+            .iter()
+            .map(|&along| RunAxis::new(input, self, &drivers, along))
+            .collect::<Result<Vec<_>, String>>()
             .map_err(failed)?;
         let dt = grid.dt;
         let (nodes, cells) = (grid.nodes(), grid.h.len());
-        let mut e = vec![0.0; nodes];
-        let mut h = vec![0.0; cells];
-        // The conductivity of each node, for the current density.
-        let mut sigma: Vec<f64> = (0..nodes).map(|i| grid.node_sigma_material(i)).collect();
-        let update_sigma = |sigma: &mut [f64], general: &General| {
-            for (i, value) in general.node_sigma() {
-                sigma[i] = value;
+        let general_points = {
+            let general = &axes[0].general;
+            // The general point of each lossy scalar.
+            let mut node_points = vec![None; nodes];
+            let mut cell_points = vec![None; cells];
+            for (k, point) in general.nodes.iter().enumerate() {
+                node_points[point.index] = Some(k);
             }
+            for (k, point) in general.cells.iter().enumerate() {
+                cell_points[point.index] = Some(k);
+            }
+            mesh.lossy
+                .iter()
+                .map(|&(_, point)| match point {
+                    LossPoint::Node(i) => node_points[i],
+                    LossPoint::Cell(j) => cell_points[j],
+                    LossPoint::Element(_) => None,
+                })
+                .collect()
         };
-        update_sigma(&mut sigma, &general);
-        // The general point of each lossy scalar.
-        let mut node_points = vec![None; nodes];
-        let mut cell_points = vec![None; cells];
-        for (k, point) in general.nodes.iter().enumerate() {
-            node_points[point.index] = Some(k);
-        }
-        for (k, point) in general.cells.iter().enumerate() {
-            cell_points[point.index] = Some(k);
-        }
         let viewer = Viewer {
             mesh,
-            polarization,
             incident: drivers
                 .iter()
                 .map(|driver| (driver.source.node, driver.source.amplitude))
@@ -877,21 +1155,13 @@ impl<'a> Problem<'a> {
                 .iter()
                 .map(|driver| driver.source.ideal.and(driver.source.sheet))
                 .collect(),
-            general_points: mesh
-                .lossy
-                .iter()
-                .map(|point| match *point {
-                    LossPoint::Node(i) => node_points[i],
-                    LossPoint::Cell(j) => cell_points[j],
-                    LossPoint::Element(_) => None,
-                })
-                .collect(),
+            general_points,
         };
         let mut material_series =
             (first && materials.time_varying() && input.wants(diagnose::MATERIALS_OVER_TIME))
                 .then(|| diagnose::MaterialSeries::new(input.settings.number("materials_step")));
         if let Some(series) = &mut material_series {
-            series.record(grid, &general, 0.0);
+            series.record(grid, &axes[0].general, 0.0);
         }
         let mut energy_series = input
             .wants(diagnose::ENERGY)
@@ -941,7 +1211,7 @@ impl<'a> Problem<'a> {
         let mut signal_now = reference.value(0.0).map_err(failed)?;
         let mut now = values(&mut drivers, 0.0).map_err(failed)?;
         run.step(
-            &viewer.view(&e, &h, &sigma, &general, &lumped, &now),
+            &viewer.view(&axes, &now),
             Times {
                 e: 0.0,
                 h: -dt / 2.0,
@@ -953,8 +1223,7 @@ impl<'a> Problem<'a> {
         let mut decayed = false;
         let mut taken = steps;
         let time_varying = materials.time_varying();
-        // What time-varying materials gave the field, J/m².
-        let mut modulation = 0.0;
+        let elements = !self.elements.is_empty();
         for n in 0..steps {
             let t = n as f64 * dt;
             if n % 64 == 0 {
@@ -963,107 +1232,56 @@ impl<'a> Problem<'a> {
 
             // H to t + dt/2, from E at t.
             let half = t + dt / 2.0;
-            if !general.is_empty() {
-                general.half_step(materials, half).map_err(failed)?;
-                if time_varying {
-                    modulation += general.modulation(grid, &h, false);
-                }
-                general.step_h(grid, &e, &h);
-            }
-            for j in 0..cells {
-                h[j] = grid.da[j] * h[j] - grid.db[j] * (e[j + 1] - e[j]);
-            }
-            general.store_h(&mut h);
-            for (driver, &value) in drivers.iter().zip(&now) {
-                driver.source.correct_h(grid, &mut h, value);
-            }
             let halves = drivers
                 .iter_mut()
                 .map(|driver| driver.h_value(half))
                 .collect::<Result<Vec<_>, String>>()
                 .map_err(failed)?;
-            let scattered: Vec<_> = drivers
-                .iter()
-                .map(|driver| driver.source.plane.as_ref().map(|plane| h[plane.cell]))
-                .collect();
+            let mut scattered = Vec::with_capacity(axes.len());
+            for axis in &mut axes {
+                axis.step_h(grid, materials, &drivers, &now, half, time_varying)
+                    .map_err(failed)?;
+                scattered.push(axis.scattered(&drivers));
+            }
 
             // E to t + dt, from H at t + dt/2.
             let time = t + dt;
-            let before = lumped.before(&e);
-            if !general.is_empty() {
-                general.whole_step(materials, time).map_err(failed)?;
-                if time_varying {
-                    modulation += general.modulation(grid, &e, true);
-                }
-                general.step_e(grid, &e, &h);
-            }
-            for i in 1..nodes - 1 {
-                e[i] = grid.ca[i] * e[i] - grid.cb[i] * (h[i] - h[i - 1]);
-            }
-            let left = match grid.low {
-                End::Periodic => h[cells - 1],
-                _ => 0.0,
-            };
-            e[0] = grid.ca[0] * e[0] - grid.cb[0] * (h[0] - left);
-            e[nodes - 1] =
-                grid.ca[nodes - 1] * e[nodes - 1] - grid.cb[nodes - 1] * (0.0 - h[cells - 1]);
-            general.store_e(&mut e);
             let signal_next = reference.value(time).map_err(failed)?;
             let next = values(&mut drivers, time).map_err(failed)?;
-            if !self.elements.is_empty() {
-                let drive: Vec<_> = drivers
-                    .iter()
-                    .zip(now.iter().zip(&next))
-                    .filter_map(|(driver, (&v0, &v1))| {
-                        let sheet = driver.source.sheet?;
-                        Some((sheet, lumped.source(sheet, v0), lumped.source(sheet, v1)))
-                    })
-                    .collect();
-                lumped
-                    .step(grid, &mut e, &before, time, &drive)
-                    .map_err(failed)?;
-            }
-            for (driver, &value) in drivers.iter().zip(&halves) {
-                driver.source.correct_e(grid, &mut e, value);
-            }
-            for (value, pec) in e.iter_mut().zip(&grid.node_pec) {
-                if *pec {
-                    *value = 0.0;
-                }
-            }
-            if grid.low == End::Periodic {
-                e[nodes - 1] = e[0];
+            for axis in &mut axes {
+                axis.step_e(
+                    grid,
+                    materials,
+                    &drivers,
+                    (&now, &next, &halves),
+                    time,
+                    (time_varying, elements),
+                )
+                .map_err(failed)?;
             }
 
             signal_now = signal_next;
             now = next;
-            if materials.time_varying() {
-                update_sigma(&mut sigma, &general);
-            }
             if let Some(series) = &mut material_series {
-                series.record(grid, &general, time);
+                series.record(grid, &axes[0].general, time);
             }
             // The recording sees the total field, also in the scattered-
             // field cell next to each source, beside the extent's end.
-            for (driver, &value) in drivers.iter().zip(&halves) {
-                if let Some(plane) = &driver.source.plane {
-                    h[plane.cell] += driver.source.incident_h(plane, value);
-                }
+            for axis in &mut axes {
+                axis.add_incident(&drivers, &halves);
             }
             run.step(
-                &viewer.view(&e, &h, &sigma, &general, &lumped, &now),
+                &viewer.view(&axes, &now),
                 Times { e: time, h: half },
                 signal_now,
                 &now,
             );
-            for (driver, scattered) in drivers.iter().zip(&scattered).rev() {
-                if let (Some(plane), Some(scattered)) = (&driver.source.plane, scattered) {
-                    h[plane.cell] = *scattered;
-                }
+            for (axis, scattered) in axes.iter_mut().zip(&scattered) {
+                axis.restore(&drivers, scattered);
             }
 
             if (decay.is_some() || energy_series.is_some()) && n % ENERGY_INTERVAL == 0 {
-                let energy = energy(grid, &general, &e, &h) + lumped.energy(&e);
+                let energy: f64 = axes.iter().map(|axis| axis.energy(grid)).sum();
                 peak_energy = peak_energy.max(energy);
                 energy_db = 10.0 * (energy / peak_energy).log10();
                 if let Some(series) = &mut energy_series {
@@ -1134,7 +1352,13 @@ impl<'a> Problem<'a> {
             terminal,
             ..Progress::new(Phase::PostProcessing)
         });
-        let books = lumped.totals(&e);
+        let (mut stored, mut modulation, mut dissipated) = (0.0, 0.0, 0.0);
+        for axis in &axes {
+            let books = axis.lumped.totals(&axis.e);
+            stored += axis.energy_fields(grid) + books.stored;
+            modulation += axis.modulation + books.modulation;
+            dissipated += books.dissipated;
+        }
         let mut diagnostics = Vec::new();
         if let Some(series) = material_series {
             diagnostics.push(series.finish(grid));
@@ -1150,9 +1374,9 @@ impl<'a> Problem<'a> {
         }
         Ok(Stepped {
             run,
-            stored: energy(grid, &general, &e, &h) + books.stored,
-            modulation: modulation + books.modulation,
-            dissipated: books.dissipated,
+            stored,
+            modulation,
+            dissipated,
             diagnostics,
             warnings,
         })
@@ -1330,6 +1554,7 @@ impl Source {
                 direction,
                 polarization,
                 amplitude,
+                ..
             } => {
                 let (k, e) = plane_wave_vectors(
                     constant(&direction.theta, "the direction")?,

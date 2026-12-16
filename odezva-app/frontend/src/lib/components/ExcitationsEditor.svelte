@@ -106,7 +106,14 @@
         }
         const field = waveField(kind);
         const along = waveFace(kind) === 'z_min' ? '+z' : '−z';
-        return `Plane wave ${along}${field ? `, ${fieldText(field)}` : ''} · ${signal}`;
+        const ellipticity = kind.ellipticity?.value;
+        const shape =
+            ellipticity?.kind !== 'value' || ellipticity.value === 0
+                ? ''
+                : Math.abs(ellipticity.value) === 1
+                  ? `, ${ellipticity.value > 0 ? 'right' : 'left'} circular`
+                  : `, elliptical ${ellipticity.value}`;
+        return `Plane wave ${along}${field ? `, ${fieldText(field)}` : ''}${shape} · ${signal}`;
     }
 
     /** A new mode perpendicular to the port's first, or 90° when it has no value. */
@@ -446,7 +453,30 @@
                             unit={unitOf(details.units, 'electric_field').symbol}
                             info={kind.amplitude}
                             commit={(value) => patchKind(target, ['amplitude'], value)} />
+                        <OptionalExpr
+                            label="Ellipticity"
+                            unit=""
+                            info={kind.ellipticity}
+                            fallback="Linear"
+                            initial="1"
+                            commit={(value) => patchKind(target, ['ellipticity'], value)} />
+                        {#if kind.ellipticity}
+                            <OptionalExpr
+                                label="Reference frequency"
+                                unit={unitOf(details.units, 'frequency').symbol}
+                                info={kind.reference_frequency}
+                                fallback="Middle of the frequencies of interest"
+                                initial={details.frequencies_of_interest.end.expression}
+                                commit={(value) =>
+                                    patchKind(target, ['reference_frequency'], value)} />
+                        {/if}
                     </div>
+                    <p class="text-muted text-xs">
+                        Ellipticity is the minor axis over the major one, −1 to 1: 0 is linear, ±1
+                        circular, positive turning E right-handed about the direction of travel. The
+                        minor axis is a quarter period late at the reference frequency, so the wave
+                        is exactly elliptical there.
+                    </p>
                     {#if field}
                         <p class="text-muted text-xs tabular-nums">
                             E points along ({field

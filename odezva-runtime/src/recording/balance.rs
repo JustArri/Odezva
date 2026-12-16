@@ -398,10 +398,18 @@ fn balance(
                 port_terminals.push(terminal);
                 ports.extend(powers);
             }
-            ExitKind::Face(face) => {
-                face_names.push(face);
-                faces.extend(powers);
-            }
+            // A face may be an exit per axis of the field; its row sums them.
+            ExitKind::Face(face) => match face_names.iter().position(|known| *known == face) {
+                Some(row) => {
+                    for (sum, power) in faces[row * count..].iter_mut().zip(&powers) {
+                        *sum += power;
+                    }
+                }
+                None => {
+                    face_names.push(face);
+                    faces.extend(powers);
+                }
+            },
         }
     }
     for row in absorbed.iter().chain(&elements) {

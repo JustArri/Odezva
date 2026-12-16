@@ -92,9 +92,10 @@ Drive { excitation, mode?, amplitude?, delay? }
 
 ## In the 1D FDTD
 
-All drives must lie along one polarization axis: a 1D run holds one. A
-wave or port at 180° to the first drive drives with the opposite sign; a
-drive across the axis fails the run with both angles named. Each plane
+Drives may lie at any polarization: a run holds a second axis, across
+the first drive's, when one needs it ([two polarizations](two-polarizations.md)).
+Each drive drives both axes, by the cosine and sine of its angle to the
+first. Each plane
 corrects its own cells; the elements take every driven sheet's source.
 The run lasts until the latest drive's signal has ended, plus the usual
 decay.

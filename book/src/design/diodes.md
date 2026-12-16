@@ -88,9 +88,9 @@ sheet carries J = s·I/p. Its small-signal admittance per square is then the
 diode's own, independent of p; p sets the field at which it turns
 nonlinear.
 
-A 1D run holds one polarization. A diode along it is exact, one across it
-carries no current, and one at another angle would need the other
-polarization, so the run fails and says so.
+A 1D run holds E along one axis, or two at right angles. A diode along an
+axis is exact on it and carries no current on the other; one at another
+angle would couple the two, so the run fails and says so.
 
 ## In the 1D FDTD
 
