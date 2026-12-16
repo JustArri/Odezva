@@ -6,6 +6,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 ### Added
+ - elliptical plane waves, and 1D runs with two polarizations so drives solved together may lie at any angle
  - property variables ($eps_r, $mu_r, $sigma, $sigma_m) in preview colors
  - a units rescale that rewrites every field to keep its value
  - electric and magnetic energy density and power loss density monitors
