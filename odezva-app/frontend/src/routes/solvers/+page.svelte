@@ -212,7 +212,7 @@
     </section>
 {/snippet}
 
-<div class="overflow-auto">
+<div class="relative overflow-auto">
     <div class="mx-auto grid max-w-5xl gap-8 px-6 py-8">
         <div>
             <h1 class="text-lg font-semibold">Solvers</h1>
