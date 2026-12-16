@@ -44,6 +44,8 @@ pub enum Quantity {
     Voltage,
     /// Current, A.
     Current,
+    /// Current density, A/m², always SI.
+    CurrentDensity,
     /// Conductance, in the project's conductance unit; S in the model.
     Conductance,
     /// Temperature, K.

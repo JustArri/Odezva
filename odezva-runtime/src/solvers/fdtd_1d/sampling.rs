@@ -398,14 +398,23 @@ fn monitor_nodes(grid: &Grid, z: Option<(f64, f64)>) -> std::ops::RangeInclusive
     }
 }
 
+/// What an ideal source drives.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Driven {
+    /// A sheet, among the elements.
+    Sheet(usize),
+    /// A current density, among the problem's.
+    Density(usize),
+}
+
 /// What a run's views share.
 pub(super) struct Viewer<'a> {
     pub mesh: &'a FdtdMesh<'a>,
     /// Per drive: the node its incident wave enters at, and its E there
     /// for a drive value of 1; 0 for an ideal source.
     pub incident: Vec<(usize, f64)>,
-    /// Per drive: its ideal source's sheet, among the elements.
-    pub driven: Vec<Option<usize>>,
+    /// Per drive: what an ideal source drives.
+    pub driven: Vec<Option<Driven>>,
     /// The general point of each lossy scalar, if it has one.
     pub general_points: Vec<Option<usize>>,
 }
@@ -443,8 +452,8 @@ pub(super) struct View<'a> {
     /// Per axis, per drive: the node its incident wave enters at, and its
     /// E there now along the axis.
     pub incident: Vec<Vec<(usize, f64)>>,
-    /// Per drive: its ideal source's sheet, among the elements.
-    pub driven: &'a [Option<usize>],
+    /// Per drive: what an ideal source drives.
+    pub driven: &'a [Option<Driven>],
     /// The general point of each lossy scalar, if it has one.
     pub general_points: &'a [Option<usize>],
 }
@@ -525,7 +534,33 @@ impl Fields<f64> for View<'_> {
     }
 
     fn source(&self, drive: usize) -> Option<(f64, f64)> {
-        let sheet = (*self.driven.get(drive)?)?;
+        let sheet = match (*self.driven.get(drive)?)? {
+            Driven::Sheet(sheet) => sheet,
+            // The mean E against K, weighted by |K|, and Σ|K|: their
+            // product is −Σ E·K, the power it delivers.
+            Driven::Density(index) => {
+                let density = &self.axes[0].densities.list[index];
+                if density.total == 0.0 {
+                    return Some((0.0, 0.0));
+                }
+                let work: f64 = self
+                    .axes
+                    .iter()
+                    .map(|axis| {
+                        let share = axis.shares[drive];
+                        density
+                            .nodes
+                            .iter()
+                            .map(|&(i, k)| axis.e[i] * share * k)
+                            .sum::<f64>()
+                    })
+                    .sum();
+                return Some((
+                    -work / density.total,
+                    density.total * self.axes[0].currents[drive],
+                ));
+            }
+        };
         let axis = self
             .axes
             .iter()

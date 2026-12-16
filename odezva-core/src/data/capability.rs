@@ -118,6 +118,7 @@ pub enum ExcitationType {
     DiscretePort,
     VoltageSource,
     CurrentSource,
+    CurrentDensity,
 }
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -155,6 +156,7 @@ impl<F> ExcitationKind<F> {
             ExcitationKind::DiscretePort { .. } => ExcitationType::DiscretePort,
             ExcitationKind::VoltageSource { .. } => ExcitationType::VoltageSource,
             ExcitationKind::CurrentSource { .. } => ExcitationType::CurrentSource,
+            ExcitationKind::CurrentDensity { .. } => ExcitationType::CurrentDensity,
         }
     }
 }

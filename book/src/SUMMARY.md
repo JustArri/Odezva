@@ -50,6 +50,7 @@
 - [Lumped elements](design/lumped-elements.md)
 - [Discrete ports](design/discrete-ports.md)
 - [Voltage and current sources](design/sources.md)
+- [Current densities](design/current-densities.md)
 - [Efficiencies](design/efficiencies.md)
 - [Diodes](design/diodes.md)
 - [Solving excitations together](design/simultaneous.md)

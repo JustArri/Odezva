@@ -372,9 +372,9 @@ impl Elements {
                     Owner::Source(excitation.id),
                     source(false, &polarization.angle, pitch, current)?,
                 ),
-                ExcitationKind::PlaneWave { .. } | ExcitationKind::WaveguidePort { .. } => {
-                    continue;
-                }
+                ExcitationKind::PlaneWave { .. }
+                | ExcitationKind::WaveguidePort { .. }
+                | ExcitationKind::CurrentDensity { .. } => continue,
             };
             list.push(Lumped {
                 owner,

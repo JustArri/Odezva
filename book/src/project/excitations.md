@@ -2,7 +2,8 @@
 
 An excitation is a source: it brings energy into the domain, shaped in time
 by its [signal](signals.md). Plane waves and ports bring in waves; voltage
-and current sources are ideal sources inside the domain.
+and current sources are ideal sources inside the domain, and a current
+density spreads its current over a region.
 
 ```
 Excitation { name, signal, kind }
@@ -13,7 +14,8 @@ kind
 ├── waveguide_port { face, modes: [mode], reference_impedance?, reference_plane? }
 ├── discrete_port  { position, modes: [mode], impedance? }
 ├── voltage_source { position, polarization: { angle }, pitch, voltage }
-└── current_source { position, polarization: { angle }, pitch, current }
+├── current_source { position, polarization: { angle }, pitch, current }
+└── current_density { region: { min, max }, polarization: { angle }, density }
 
 mode
 └── tem { polarization: { angle } }
@@ -23,7 +25,7 @@ Angles are constant expressions in **degrees**.
 
 Each **terminal** a setup selects is **solved on its own**: a plane wave is
 one terminal, a port (of either kind) has one per mode, and a voltage or
-current source is one terminal. A setup with two ports of two modes
+current source or a current density is one terminal. A setup with two ports of two modes
 each makes four runs, and every result is kept per terminal,
 `{ excitation, mode }`. That is what S-parameters need (column *j* of the
 S-matrix comes from exciting terminal *j* alone), and it matches what CST
@@ -205,6 +207,31 @@ port, so neither has S-parameters or a row in an energy balance.
   not where an element, a discrete port or another source is (`overlap`).
 - In an [energy balance](outputs.md#energy-balance) what a source brings
   in is what it delivers, ½ Re(V I\*) per frequency.
+
+## Current density
+
+An impressed current density J over a region, J(r) s(t): a current
+source spread out.
+
+| Field | Values | Meaning |
+|---|---|---|
+| `region` | `{ "min": …, "max": … }`, constant lengths | Where it flows: inside the domain, with a length along every axis |
+| `polarization` | `{ "angle": … }`, degrees | The direction J points, from x towards y |
+| `density` | A/m², SI; may use `$x`, `$y`, `$z` | J at the signal's peak |
+
+```json
+{ "name": "beam", "signal": 0,
+  "kind": { "type": "current_density",
+            "region": { "min": { "z": "20" }, "max": { "z": "50" } },
+            "polarization": { "angle": "0" }, "density": "1000" } }
+```
+
+- The density may vary in space, not in time: the signal gives its time.
+- While another excitation drives, it is not there.
+- In an [energy balance](outputs.md#energy-balance) what it brings in is
+  what it delivers, −½ Re ∫ E·J\* per frequency.
+
+See [the design](../design/current-densities.md).
 
 ## Later
 

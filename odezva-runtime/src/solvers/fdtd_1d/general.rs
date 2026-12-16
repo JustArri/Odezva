@@ -511,9 +511,16 @@ impl General {
         }
     }
 
-    /// Computes the new E of the general nodes from H and the old E; call
-    /// before the ordinary update overwrites E, then [`Self::store_e`].
-    pub fn step_e(&mut self, grid: &Grid, e: &[f64], h: &[f64]) -> Result<(), String> {
+    /// Computes the new E of the general nodes from H, the old E and each
+    /// node's impressed current K (A/m), if any; call before the ordinary
+    /// update overwrites E, then [`Self::store_e`].
+    pub fn step_e(
+        &mut self,
+        grid: &Grid,
+        e: &[f64],
+        h: &[f64],
+        impressed: Option<&[f64]>,
+    ) -> Result<(), String> {
         let cells = h.len();
         for point in &mut self.nodes {
             let i = point.index;
@@ -523,7 +530,8 @@ impl General {
                 0 => 0.0,
                 _ => h[i - 1],
             };
-            let delta = -grid.dt * (right - left) / grid.dual[i];
+            let k = impressed.map_or(0.0, |k| k[i]);
+            let delta = -grid.dt * (right - left + k) / grid.dual[i];
             point.next = point.step(e[i], delta, grid.dt)?;
         }
         Ok(())

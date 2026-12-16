@@ -698,7 +698,12 @@
     const feeds = $derived(
         details.excitations.flatMap((excitation) => {
             const kind = excitation.kind;
-            if (kind.type === 'waveguide_port' || kind.type === 'plane_wave') return [];
+            if (
+                kind.type === 'waveguide_port' ||
+                kind.type === 'plane_wave' ||
+                kind.type === 'current_density'
+            )
+                return [];
             const position = kind.position.z;
             if (position?.value.kind !== 'value') return [];
             return [
@@ -708,6 +713,19 @@
                     type: kind.type,
                     z: position.value.value
                 }
+            ];
+        })
+    );
+
+    /** Current densities, as the stretch of z they fill. */
+    const densities = $derived(
+        details.excitations.flatMap((excitation) => {
+            const kind = excitation.kind;
+            if (kind.type !== 'current_density') return [];
+            const [start, end] = [kind.region.min.z?.value, kind.region.max.z?.value];
+            if (start?.kind !== 'value' || end?.kind !== 'value') return [];
+            return [
+                { id: excitation.id, name: excitation.name, start: start.value, end: end.value }
             ];
         })
     );
@@ -897,6 +915,31 @@
                         </text>
                     {/each}
                 {/if}
+
+                {#each densities as density (density.id)}
+                    {@const chosen = density.id === selectedExcitation}
+                    {@const left = x(density.start)}
+                    <g
+                        role="button"
+                        tabindex="-1"
+                        aria-label="Current density {density.name}"
+                        class="cursor-pointer outline-none"
+                        onclick={() => {
+                            if (!swallowClick) select(store.id, 'excitations', density.id);
+                        }}
+                        onkeydown={() => {}}>
+                        <title>
+                            {`${density.name} · current density from z = ${formatNumber(density.start)} to ${formatNumber(density.end)} ${unit}`}
+                        </title>
+                        <rect
+                            x={left}
+                            y={band.bottom - 6}
+                            width={Math.max(x(density.end) - left, 2)}
+                            height="6"
+                            class={chosen ? 'fill-warn' : 'fill-warn/50'}
+                            stroke="none" />
+                    </g>
+                {/each}
 
                 {#each feeds as feed (feed.id)}
                     {@const px = x(feed.z)}

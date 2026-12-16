@@ -37,6 +37,7 @@
         discrete_port: 'Discrete port',
         voltage_source: 'Voltage source',
         current_source: 'Current source',
+        current_density: 'Current density',
         plane_wave: 'Plane wave'
     };
 
@@ -45,6 +46,7 @@
         discrete_port: 'port',
         voltage_source: 'voltage source',
         current_source: 'current source',
+        current_density: 'current density',
         plane_wave: 'plane wave'
     };
 
@@ -63,6 +65,20 @@
         const z = extent ? formatNumber((extent.box.start + extent.box.end) / 2) : '0';
         if (type === 'discrete_port') {
             return { type, position: { z }, modes: [tem('0')] };
+        }
+        if (type === 'current_density') {
+            // 1 mm around the middle, carrying 1 A/m as 1000 A/m².
+            const middle = extent ? (extent.box.start + extent.box.end) / 2 : 0;
+            const half = 0.5e-3 / length.scale;
+            return {
+                type,
+                region: {
+                    min: { z: formatNumber(middle - half) },
+                    max: { z: formatNumber(middle + half) }
+                },
+                polarization: { angle: '0' },
+                density: '1000'
+            };
         }
         if (type === 'voltage_source' || type === 'current_source') {
             const source = {
@@ -103,6 +119,9 @@
                     ? `${kind.voltage.expression} ${voltage.symbol}`
                     : `${kind.current.expression} ${current.symbol}`;
             return `${typeLabels[kind.type]} at z = ${kind.position.z?.expression} ${unit}, ${amplitude}, ${angleText(kind.polarization.angle)} · ${signal}`;
+        }
+        if (kind.type === 'current_density') {
+            return `Current density from ${kind.region.min.z?.expression} to ${kind.region.max.z?.expression} ${unit}, ${kind.density.expression} A/m², ${angleText(kind.polarization.angle)} · ${signal}`;
         }
         const field = waveField(kind);
         const along = waveFace(kind) === 'z_min' ? '+z' : '−z';
@@ -423,6 +442,37 @@
                                 info={kind.current}
                                 commit={(value) => patchKind(target, ['current'], value)} />
                         {/if}
+                    </div>
+                {:else if kind.type === 'current_density'}
+                    <p class="text-muted">
+                        An impressed current density J over a region inside the domain, along the
+                        polarization angle, the signal scaled to it. J is in A/m² and may vary with
+                        $x, $y and $z, but not in time: the signal gives its time. It is not a port;
+                        while another excitation drives, it is not there. In 1D the region is a
+                        slab, and a thin one carries the surface current J·thickness.
+                    </p>
+                    <div class="grid grid-cols-2 gap-3">
+                        <ExprInput
+                            label="From z"
+                            {unit}
+                            info={kind.region.min.z!}
+                            commit={(value) => patchKind(target, ['region', 'min', 'z'], value)} />
+                        <ExprInput
+                            label="To z"
+                            {unit}
+                            info={kind.region.max.z!}
+                            commit={(value) => patchKind(target, ['region', 'max', 'z'], value)} />
+                        <ExprInput
+                            label="Polarization angle"
+                            unit="°"
+                            info={kind.polarization.angle}
+                            commit={(value) =>
+                                patchKind(target, ['polarization', 'angle'], value)} />
+                        <ExprInput
+                            label="Current density J"
+                            unit="A/m²"
+                            info={kind.density}
+                            commit={(value) => patchKind(target, ['density'], value)} />
                     </div>
                 {:else}
                     {@const field = waveField(kind)}

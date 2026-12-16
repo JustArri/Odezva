@@ -180,6 +180,14 @@ impl VariableDependencies {
         ..Self::NONE
     };
 
+    /// The three coordinates, not time.
+    pub const SPACE: Self = Self {
+        time: false,
+        x: true,
+        y: true,
+        z: true,
+    };
+
     /// Time and all three coordinates.
     pub const ALL: Self = Self {
         time: true,
