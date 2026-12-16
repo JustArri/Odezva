@@ -6,7 +6,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 ### Added
- - 2D port tests (step, reference planes, Bragg mirror, ring resonator); fixed: exact fill fractions at faces on graded mesh lines
+ - 2D port tests: a step between slab widths, reference planes, a Bragg mirror and a ring resonator
  - 2D FDTD energy balance with cross sections, port signals and extrapolation
  - Color maps for 2D field plots: CST's Rainbow (the default), Fire and Inspire, Viridis, Magma, Inferno, Plasma, Cividis, Turbo, Gray, Blue–white–red and Cool–warm, chosen apart for signed values and magnitudes
  - Waveguide ports in the 2D FDTD, with mode solving, regions, S-parameters and a port modes view
@@ -140,6 +140,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
  - API test crate
 
 ### Fixed
+ - The 2D FDTD's fill fractions at objects' faces on a graded mesh: each half of a node's dual cell is sampled on its own
  - the 2D mesh preview of a project with a perfect conductor
  - expanding a solver card no longer shifts the page sideways
  - a second scrollbar on the Solvers page
