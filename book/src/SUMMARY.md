@@ -46,6 +46,7 @@
 - [Recording outputs](design/recording.md)
 - [Material colors](design/material-colors.md)
 - [Loss tangent](design/loss-tangent.md)
+- [Dispersion tables](design/dispersion-tables.md)
 - [Conversion results](design/conversion.md)
 - [Lumped elements](design/lumped-elements.md)
 - [Discrete ports](design/discrete-ports.md)

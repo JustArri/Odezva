@@ -222,6 +222,44 @@ magnetic dispersion terms may be alongside, and its Debye terms are
 `magnetic_loss_tangent_fit`, with μ∞ as `infinite`. A material may have
 both loss tangents. Issues name `mu_r` and `magnetic_loss_tangent`.
 
+## Dispersion table
+
+A measured material is given as ε_r at frequencies; `dispersion_table`
+takes the data and fits it to poles solvers run:
+
+```json
+{ "type": "normal", "epsilon_r": "1", "mu_r": "1", "sigma": "0", "sigma_m": "0",
+  "dispersion_table": {
+    "points": [
+      { "frequency": 1e9, "real": 4.32, "loss": 0.083 },
+      { "frequency": 2e9, "real": 4.29, "loss": 0.081, "weight": 2 }
+    ],
+    "max_order": 6, "error_limit": 0.01 } }
+```
+
+- `points` are plain numbers in SI, by increasing frequency: `frequency`
+  in Hz, `real` ε′ and `loss` ε″ (ε = ε′ − jε″, positive for loss), and
+  `weight`, 0 or more, 1 by default, how much the point's error counts.
+  At least two, at most 10 000.
+- The fit is ε∞ + Σ rₖ/(j2πf − pₖ), poles real or in conjugate pairs,
+  losing energy at every frequency. The lowest order whose weighted RMS
+  error |ε_fit − ε| is within `error_limit` (0.01) is used, up to
+  `max_order` (6, at most 30), counting a pair twice; past that, the best
+  found.
+- The fit replaces `epsilon_r`, which is then unused. `sigma` still adds
+  conduction, so leave DC conduction out of the data.
+- No electric dispersion terms or loss tangent alongside: `conflict`. A
+  table that cannot be fitted is `out_of_range` and says why.
+
+The model lists the fit with the material as `dispersion_table_fit`:
+`{ infinite, poles: [{ pole, residue }], order, error }`, poles and
+residues complex in rad/s, a complex pole standing for its pair.
+`magnetic_dispersion_table` is the same on μ_r, its fit
+`magnetic_dispersion_table_fit`. Both need the `dispersion_tables`
+[capability](../solvers/capabilities.md). In the GUI, **Load file…** reads
+CST's text format: per line the frequency in the project's unit, ε′, ε″
+or tan δ, and optionally a weight. See [the design](../design/dispersion-tables.md).
+
 ## Anisotropy
 
 `anisotropy` gives values along `x`, `y` and `z` that replace the bulk
@@ -246,8 +284,10 @@ material's ε_r and μ_r over frequency as solvers run them: in Hz, complex
 with ε = ε′ − jε″, dispersion terms or the loss tangent's Debye fit, and
 conductivity included. With a loss tangent it adds `epsilon_r_model` (or
 `mu_r_model`), the Djordjevic–Sarkar curve the fit stands for, and
-`targets`, the values given at its frequency. It reads the project as it
-is now, edits not yet in the model included.
+`targets`, the values given at its frequency. With a dispersion table it
+runs the fit and adds `tables`: the table's frequencies and values, σ
+added, with the fit's order and error. It reads the project as it is now,
+edits not yet in the model included.
 
 ```text
 GET /api/projects/{id}/materials/2/response?start=0.01&end=100&points=301

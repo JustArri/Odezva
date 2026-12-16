@@ -9,7 +9,7 @@ use crate::{
     data::{
         field::field_values,
         material::{
-            DispersionTerm, MaterialId, MaterialKind, NormalMaterial,
+            DispersionTable, DispersionTerm, MaterialId, MaterialKind, NormalMaterial,
             loss_tangent::{self, LossTangent},
         },
         project::Project,
@@ -40,7 +40,7 @@ pub struct ResponseQuery {
     /// interest's end, or 100 f₀ of a loss tangent.
     pub end: Option<Real>,
     /// Points, 2 to 2000; 201 by default. Each loss tangent's frequency
-    /// within the range is added.
+    /// and each dispersion table's within the range are added.
     pub points: Option<usize>,
     /// `log` or `linear`; `log` by default when the range spans a decade or
     /// more.
@@ -77,6 +77,21 @@ pub struct Target {
     pub tan_delta: Real,
 }
 
+/// A dispersion table as given, beside its fit.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TableResponse {
+    pub property: Property,
+    /// Hz, the table's.
+    pub frequencies: Vec<Real>,
+    /// The table's values with σ (or σ_m) added, as the response has it.
+    pub values: Vec<Complex>,
+    /// The fit's order and weighted RMS error; absent when it failed.
+    pub order: Option<usize>,
+    pub error: Option<Real>,
+    pub error_limit: Real,
+}
+
 /// A material's relative permittivity and permeability over frequency, in
 /// the e^{jωt} convention (ε = ε′ − jε″), conductivities included.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -98,6 +113,9 @@ pub struct MaterialResponse {
     pub mu_r_model: Option<Vec<Complex>>,
     /// The loss tangents' values as given.
     pub targets: Vec<Target>,
+    /// The dispersion tables as given; the response runs their fits.
+    #[serde(default)]
+    pub tables: Vec<TableResponse>,
     pub warnings: Vec<String>,
 }
 
@@ -151,6 +169,11 @@ pub fn material_response(
         targets
             .first()
             .map(|target| (target.frequency / 100.0, target.frequency * 100.0))
+            .or_else(|| {
+                let points = sides.iter().find_map(|side| side.table)?.points.as_slice();
+                Some((points.first()?.frequency, points.last()?.frequency))
+                    .filter(|(start, end)| start < end)
+            })
     };
     let interest = match (
         interest.start.value.constant(),
@@ -171,7 +194,17 @@ pub fn material_response(
     let (Some(start), Some(end)) = (start, end) else {
         return Err(ResponseError::Range);
     };
-    let frequencies = grid(start, end, query, &targets)?;
+    let tables: Vec<TableResponse> = sides.iter().filter_map(Side::table_response).collect();
+    let given: Vec<Real> = targets
+        .iter()
+        .map(|target| target.frequency)
+        .chain(
+            tables
+                .iter()
+                .flat_map(|table| table.frequencies.iter().copied()),
+        )
+        .collect();
+    let frequencies = grid(start, end, query, &given)?;
 
     let mut warnings = Vec::new();
     let mut curves = sides
@@ -187,16 +220,18 @@ pub fn material_response(
         epsilon_r_model,
         mu_r_model,
         targets,
+        tables,
         warnings,
     })
 }
 
-/// `points` frequencies from `start` to `end` (Hz), with the targets'.
+/// `points` frequencies from `start` to `end` (Hz), with the given values'
+/// frequencies within them.
 fn grid(
     start: Real,
     end: Real,
     query: &ResponseQuery,
-    targets: &[Target],
+    given: &[Real],
 ) -> Result<Vec<Real>, ResponseError> {
     let points = query.points.unwrap_or(POINTS);
     if !(2..=MAX_POINTS).contains(&points) {
@@ -223,11 +258,7 @@ fn grid(
             }
         })
         .collect();
-    for target in targets {
-        if (start..=end).contains(&target.frequency) {
-            frequencies.push(target.frequency);
-        }
-    }
+    frequencies.extend(given.iter().filter(|f| (start..=end).contains(*f)));
     frequencies.sort_by(Real::total_cmp);
     frequencies.dedup_by(|a, b| (*a - *b).abs() <= 1e-12 * b.abs());
     Ok(frequencies)
@@ -243,6 +274,7 @@ struct Side<'a> {
     vacuum: Real,
     terms: &'a [DispersionTerm<ExpressionValue>],
     loss: Option<&'a LossTangent<ExpressionValue>>,
+    table: Option<&'a DispersionTable>,
 }
 
 impl<'a> Side<'a> {
@@ -255,6 +287,7 @@ impl<'a> Side<'a> {
             vacuum: EPSILON_0,
             terms: &normal.electric_dispersion,
             loss: normal.loss_tangent.as_ref(),
+            table: normal.dispersion_table.as_ref(),
         }
     }
 
@@ -267,7 +300,34 @@ impl<'a> Side<'a> {
             vacuum: MU_0,
             terms: &normal.magnetic_dispersion,
             loss: normal.magnetic_loss_tangent.as_ref(),
+            table: normal.magnetic_dispersion_table.as_ref(),
         }
+    }
+
+    /// −jσ/(ωε₀) at `frequency`, or nothing when σ varies.
+    fn conduction(&self, frequency: Real) -> Option<Complex> {
+        let conductivity = self.conductivity.constant()?;
+        Some(Complex::new(
+            0.0,
+            -conductivity / (2.0 * PI * frequency * self.vacuum),
+        ))
+    }
+
+    fn table_response(&self) -> Option<TableResponse> {
+        let table = self.table?;
+        let fit = table.fit().ok();
+        Some(TableResponse {
+            property: self.property,
+            frequencies: table.points.iter().map(|point| point.frequency).collect(),
+            values: table
+                .points
+                .iter()
+                .map(|point| point.value() + self.conduction(point.frequency).unwrap_or_default())
+                .collect(),
+            order: fit.as_ref().map(|fit| fit.order),
+            error: fit.as_ref().map(|fit| fit.error),
+            error_limit: table.error_limit,
+        })
     }
 
     /// The loss tangent's relative value, tan δ and frequency (Hz).
@@ -299,6 +359,38 @@ impl<'a> Side<'a> {
         warnings: &mut Vec<String>,
     ) -> (Option<Vec<Complex>>, Option<Vec<Complex>>) {
         let name = self.name;
+        if let Some(table) = self.table {
+            let Some(conductivity) = self.conductivity.constant() else {
+                warnings.push(format!(
+                    "the conductivity beside {name} varies or has no value, so {name} has no \
+                     single response"
+                ));
+                return (None, None);
+            };
+            let conduction = |frequency: Real| {
+                Complex::new(0.0, -conductivity / (2.0 * PI * frequency * self.vacuum))
+            };
+            return match table.fit() {
+                Ok(fit) => {
+                    if fit.error > table.error_limit {
+                        warnings.push(format!(
+                            "{name}'s dispersion table is fitted to {:.3e}, above its limit \
+                             {:.3e}, with the maximum order {}",
+                            fit.error, table.error_limit, table.max_order
+                        ));
+                    }
+                    let run = frequencies
+                        .iter()
+                        .map(|&f| fit.at(f) + conduction(f))
+                        .collect();
+                    (Some(run), None)
+                }
+                Err(error) => {
+                    warnings.push(format!("{name}'s dispersion table: {error}"));
+                    (None, None)
+                }
+            };
+        }
         let Some(relative) = self.relative.constant() else {
             warnings.push(format!(
                 "{name} varies or has no value, so it has no single response"

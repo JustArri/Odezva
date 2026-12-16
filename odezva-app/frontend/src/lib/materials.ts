@@ -202,8 +202,9 @@ export function summarize(material: MaterialInfo): string {
         return parts.join(' · ');
     }
     const value = (field: { expression: string }) => field.expression;
-    const parts = [`εr ${value(kind.epsilon_r)}`];
-    if (kind.mu_r.expression.trim() !== '1') parts.push(`μr ${value(kind.mu_r)}`);
+    const parts = [kind.dispersion_table ? 'εr table' : `εr ${value(kind.epsilon_r)}`];
+    if (kind.magnetic_dispersion_table) parts.push('μr table');
+    else if (kind.mu_r.expression.trim() !== '1') parts.push(`μr ${value(kind.mu_r)}`);
     if (kind.sigma.expression.trim() !== '0') parts.push(`σ ${value(kind.sigma)}`);
     if (kind.sigma_m.expression.trim() !== '0') parts.push(`σm ${value(kind.sigma_m)}`);
     const terms = [...(kind.electric_dispersion ?? []), ...(kind.magnetic_dispersion ?? [])];

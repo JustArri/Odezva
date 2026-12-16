@@ -23,7 +23,10 @@ use super::{
     grid::{End, Grid},
     medium::{EPS_0, MU_0, Materials, Property, Term},
 };
-use crate::{expressions::runtime::ExpressionRuntime, jobs::solver::SolverInput};
+use crate::{
+    expressions::runtime::ExpressionRuntime,
+    jobs::{results::Complex, solver::SolverInput},
+};
 
 /// A value may fall to this fraction of its sampled minimum before the time
 /// step is unstable for it (0.95², from the Courant factor).
@@ -49,6 +52,16 @@ struct Oscillator {
     previous: f64,
 }
 
+/// A pole pair: `P⁺ = α P + β (F⁺ + F)` for the pole with Im > 0, the
+/// pair's polarization 2 Re P.
+struct Pair {
+    term: Term<Property>,
+    weight: f64,
+    alpha: Complex,
+    beta: Complex,
+    p: Complex,
+}
+
 pub(super) struct Point {
     /// The node or cell.
     pub index: usize,
@@ -69,6 +82,7 @@ pub(super) struct Point {
     next: f64,
     debye: Vec<Debye>,
     oscillators: Vec<Oscillator>,
+    pairs: Vec<Pair>,
     /// Whether a term's values vary.
     varying_terms: bool,
     /// χ⁽²⁾ and χ⁽³⁾ of a node, weighted by its sides.
@@ -91,6 +105,7 @@ impl Point {
     pub fn polarization(&self) -> f64 {
         self.debye.iter().map(|term| term.p).sum::<f64>()
             + self.oscillators.iter().map(|term| term.p).sum::<f64>()
+            + self.pairs.iter().map(|term| 2.0 * term.p.re).sum::<f64>()
     }
 
     fn new(
@@ -105,6 +120,7 @@ impl Point {
         let vacuum = if electric { EPS_0 } else { MU_0 };
         let mut debye = Vec::new();
         let mut oscillators = Vec::new();
+        let mut pairs = Vec::new();
         for &(material, weight) in &sides {
             let material = &materials.list[material];
             let terms = if electric {
@@ -130,6 +146,13 @@ impl Point {
                         p: 0.0,
                         previous: 0.0,
                     }),
+                    Term::Pole { .. } => pairs.push(Pair {
+                        term,
+                        weight,
+                        alpha: Complex::default(),
+                        beta: Complex::default(),
+                        p: Complex::default(),
+                    }),
                 }
             }
         }
@@ -144,8 +167,14 @@ impl Point {
                 term.set(term.term.at(None, 0), vacuum, dt);
             }
         }
+        for term in &mut pairs {
+            if !term.term.is_varying() {
+                term.set(term.term.at(None, 0), vacuum, dt);
+            }
+        }
         let varying_terms = debye.iter().any(|term| term.term.is_varying())
-            || oscillators.iter().any(|term| term.term.is_varying());
+            || oscillators.iter().any(|term| term.term.is_varying())
+            || pairs.iter().any(|term| term.term.is_varying());
         let nonlinear = if electric {
             sides
                 .iter()
@@ -169,6 +198,7 @@ impl Point {
             next: 0.0,
             debye,
             oscillators,
+            pairs,
             varying_terms,
             nonlinear,
         }
@@ -201,6 +231,9 @@ impl Point {
         {
             term.set(values(&term.term)?, vacuum, dt);
         }
+        for term in self.pairs.iter_mut().filter(|term| term.term.is_varying()) {
+            term.set(values(&term.term)?, vacuum, dt);
+        }
         Ok(())
     }
 
@@ -216,6 +249,10 @@ impl Point {
             numerator -= term.alpha * term.p + term.beta * old;
             denominator += term.beta;
         }
+        for term in &self.pairs {
+            numerator -= 2.0 * (term.alpha * term.p + term.beta * old).re;
+            denominator += 2.0 * term.beta.re;
+        }
         for term in &mut self.oscillators {
             let next = term.a * term.p + term.b * term.previous + term.c * old;
             term.previous = term.p;
@@ -229,6 +266,9 @@ impl Point {
         };
         self.flux = flux - half_loss * (new + old);
         for term in &mut self.debye {
+            term.p = term.alpha * term.p + term.beta * (new + old);
+        }
+        for term in &mut self.pairs {
             term.p = term.alpha * term.p + term.beta * (new + old);
         }
         Ok(new)
@@ -279,6 +319,22 @@ impl Debye {
     }
 }
 
+impl Pair {
+    /// The coefficients for `values`, a pole's: of P' = p P + vacuum r F,
+    /// by the trapezoidal rule.
+    fn set(&mut self, values: Term, vacuum: f64, dt: f64) {
+        let Term::Pole { pole, residue } = values else {
+            return;
+        };
+        let p = Complex::new(pole.0, pole.1);
+        let r = Complex::new(residue.0, residue.1);
+        let one = Complex::new(1.0, 0.0);
+        let denominator = one - p * (dt / 2.0);
+        self.alpha = (one + p * (dt / 2.0)) / denominator;
+        self.beta = r * (vacuum * self.weight * dt / 2.0) / denominator;
+    }
+}
+
 impl Oscillator {
     /// The coefficients for `values`, a Lorentz or Drude term's: of
     /// `P'' + γ P' + ω₀² P = source F`.
@@ -290,7 +346,7 @@ impl Oscillator {
                 gamma,
             } => (omega, gamma, vacuum * self.weight * delta * omega * omega),
             Term::Drude { omega, gamma } => (0.0, gamma, vacuum * self.weight * omega * omega),
-            Term::Debye { .. } => return,
+            Term::Debye { .. } | Term::Pole { .. } => return,
         };
         let c1 = 1.0 / (dt * dt) + gamma / (2.0 * dt);
         self.a = (2.0 / (dt * dt) - omega * omega) / c1;

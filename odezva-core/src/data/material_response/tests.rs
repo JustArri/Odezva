@@ -26,6 +26,8 @@ fn normal(epsilon_r: &str, sigma: &str) -> NormalMaterial<String> {
         magnetic_dispersion: Vec::new(),
         loss_tangent: None,
         magnetic_loss_tangent: None,
+        dispersion_table: None,
+        magnetic_dispersion_table: None,
         anisotropy: None,
         nonlinear: None,
     }
@@ -156,4 +158,59 @@ fn bad_requests_are_refused() {
         material_response(&project, MaterialId(99), &ResponseQuery::default()),
         Err(ResponseError::NotFound(MaterialId(99)))
     );
+}
+
+/// ε = 3 + 2/(1 + jωτ), τ = 0.1 ns, from 0.5 to 20 GHz.
+fn table() -> DispersionTable {
+    use crate::data::material::TablePoint;
+    DispersionTable {
+        points: (0..40)
+            .map(|k| {
+                let frequency = 0.5e9 * 40f64.powf(k as f64 / 39.0);
+                let value = Complex::new(3.0, 0.0)
+                    + Complex::new(2.0, 0.0) / Complex::new(1.0, 2.0 * PI * frequency * 1e-10);
+                TablePoint {
+                    frequency,
+                    real: value.re,
+                    loss: -value.im,
+                    weight: 1.0,
+                }
+            })
+            .collect(),
+        max_order: 4,
+        error_limit: 1e-6,
+    }
+}
+
+#[test]
+fn a_dispersion_table_runs_its_fit_and_shows_its_data() {
+    let mut project = project();
+    let mut measured = normal("1", "0.01");
+    measured.dispersion_table = Some(table());
+    let id = add(&mut project, measured);
+    let response = material_response(&project, id, &ResponseQuery::default()).unwrap();
+
+    assert!(response.warnings.is_empty(), "{:?}", response.warnings);
+    let [table] = response.tables.as_slice() else {
+        panic!("{:?}", response.tables);
+    };
+    assert_eq!(table.property, Property::EpsilonR);
+    assert_eq!(table.order, Some(1));
+    assert!(table.error.unwrap() < 1e-6);
+    // σ is added to the data and the fit alike; ε_r gives way to the fit.
+    let conduction = |f: f64| Complex::new(0.0, -0.01 / (2.0 * PI * f * EPSILON_0));
+    let run = response.epsilon_r.as_ref().unwrap();
+    for (&f, value) in response.frequencies.iter().zip(run) {
+        let exact = Complex::new(3.0, 0.0)
+            + Complex::new(2.0, 0.0) / Complex::new(1.0, 2.0 * PI * f * 1e-10)
+            + conduction(f);
+        assert!((*value - exact).abs() < 1e-5, "{value:?} against {exact:?}");
+    }
+    let first = table.frequencies[0];
+    assert!((table.values[0].im - (table_value(first) + conduction(first)).im).abs() < 1e-12);
+}
+
+fn table_value(frequency: f64) -> Complex {
+    Complex::new(3.0, 0.0)
+        + Complex::new(2.0, 0.0) / Complex::new(1.0, 2.0 * PI * frequency * 1e-10)
 }

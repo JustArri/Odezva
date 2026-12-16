@@ -535,7 +535,7 @@ pub(crate) fn least_squares(
 }
 
 /// The roots of Σ cₖ zᵏ by Aberth's iteration.
-fn roots(coefficients: &[Complex]) -> Vec<Complex> {
+pub(crate) fn roots(coefficients: &[Complex]) -> Vec<Complex> {
     let largest = coefficients.iter().map(|c| c.abs()).fold(0.0, f64::max);
     let mut coefficients = coefficients.to_vec();
     while coefficients.len() > 1 && coefficients.last().unwrap().abs() <= 1e-14 * largest {

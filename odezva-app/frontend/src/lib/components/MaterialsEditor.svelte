@@ -34,6 +34,7 @@
     import OptionalExpr from './OptionalExpr.svelte';
     import TextCell from './TextCell.svelte';
     import DispersionTerms from './DispersionTerms.svelte';
+    import DispersionTableEditor from './DispersionTableEditor.svelte';
     import MaterialResponse from './MaterialResponse.svelte';
     import { constant } from '$lib/geometry';
     import { formatNumber, frequencyUnits, unitOf } from '$lib/units';
@@ -164,6 +165,9 @@
             title: 'Loss tangent',
             dispersion: 'electric_dispersion',
             dispersionTitle: 'Electric dispersion',
+            table: 'dispersion_table',
+            tableTitle: 'Dispersion table',
+            symbol: 'ε',
             text: 'Dielectric loss as a datasheet gives it: tan δ at one frequency, held nearly constant three decades either side of it by the Djordjevic–Sarkar model. Both are constants, εr must be too, and electric dispersion terms cannot be added alongside.'
         },
         {
@@ -172,6 +176,9 @@
             title: 'Magnetic loss tangent',
             dispersion: 'magnetic_dispersion',
             dispersionTitle: 'Magnetic dispersion',
+            table: 'magnetic_dispersion_table',
+            tableTitle: 'Magnetic dispersion table',
+            symbol: 'μ',
             text: 'Magnetic loss the same way, tan δμ at one frequency, as for ferrites and absorbers. Both are constants, μr must be too, and magnetic dispersion terms cannot be added alongside.'
         }
     ] as const;
@@ -191,12 +198,13 @@
         });
     }
 
-    /** “… at f” while the property's side has a loss tangent. */
+    /** “… at f” while the property's side has a loss tangent; unused beside a table. */
     function propertyLabel(
         kind: NormalMaterialExprInfo,
         property: (typeof properties)[number]
     ): string {
         const side = lossSides.find((entry) => entry.relative === property.key);
+        if (side && kind[side.table]) return `${property.label} (unused: the table's fit)`;
         return side && kind[side.loss] ? `${property.label} at f` : property.label;
     }
 
@@ -452,43 +460,55 @@
                     {#each lossSides as side (side.loss)}
                         {@const loss = kind[side.loss]}
                         {@const terms = kind[side.dispersion] ?? []}
-                        <section class="grid gap-3">
-                            <label class="flex items-center gap-1.5">
-                                <input
-                                    type="checkbox"
-                                    class="accent-(--c-accent)"
-                                    checked={!!loss}
-                                    onchange={(event) =>
-                                        setLossTangent(
-                                            target,
-                                            side.loss,
-                                            event.currentTarget.checked
-                                        )} />
-                                <span class="eyebrow">{side.title}</span>
-                            </label>
-                            {#if loss}
-                                <p class="text-muted">{side.text}</p>
-                                <div class="grid grid-cols-2 gap-3">
-                                    <ExprInput
-                                        label="Loss tangent tan δ"
-                                        unit=""
-                                        info={loss.tan_delta}
-                                        commit={(expression) =>
-                                            patchKind(target, (source) => {
-                                                source[side.loss]!.tan_delta = expression;
-                                            })} />
-                                    <ExprInput
-                                        label="At frequency f"
-                                        unit={frequencyUnits[details.units.frequency]}
-                                        info={loss.frequency}
-                                        commit={(expression) =>
-                                            patchKind(target, (source) => {
-                                                source[side.loss]!.frequency = expression;
-                                            })} />
-                                </div>
-                            {/if}
-                        </section>
-                        {#if !loss || terms.length}
+                        {@const table = kind[side.table]}
+                        <DispersionTableEditor
+                            title={side.tableTitle}
+                            symbol={side.symbol}
+                            {table}
+                            units={details.units}
+                            commit={(next) =>
+                                patchKind(target, (source) => {
+                                    source[side.table] = next;
+                                })} />
+                        {#if !table || loss}
+                            <section class="grid gap-3">
+                                <label class="flex items-center gap-1.5">
+                                    <input
+                                        type="checkbox"
+                                        class="accent-(--c-accent)"
+                                        checked={!!loss}
+                                        onchange={(event) =>
+                                            setLossTangent(
+                                                target,
+                                                side.loss,
+                                                event.currentTarget.checked
+                                            )} />
+                                    <span class="eyebrow">{side.title}</span>
+                                </label>
+                                {#if loss}
+                                    <p class="text-muted">{side.text}</p>
+                                    <div class="grid grid-cols-2 gap-3">
+                                        <ExprInput
+                                            label="Loss tangent tan δ"
+                                            unit=""
+                                            info={loss.tan_delta}
+                                            commit={(expression) =>
+                                                patchKind(target, (source) => {
+                                                    source[side.loss]!.tan_delta = expression;
+                                                })} />
+                                        <ExprInput
+                                            label="At frequency f"
+                                            unit={frequencyUnits[details.units.frequency]}
+                                            info={loss.frequency}
+                                            commit={(expression) =>
+                                                patchKind(target, (source) => {
+                                                    source[side.loss]!.frequency = expression;
+                                                })} />
+                                    </div>
+                                {/if}
+                            </section>
+                        {/if}
+                        {#if (!loss && !table) || terms.length}
                             <DispersionTerms
                                 title={side.dispersionTitle}
                                 {terms}

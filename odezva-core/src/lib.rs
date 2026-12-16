@@ -4,6 +4,7 @@ pub mod expressions;
 pub mod jobs;
 pub mod project_files;
 pub mod projects;
+pub mod vector_fitting;
 pub mod waveform;
 
 /// Floating-point type used for all model and expression values.

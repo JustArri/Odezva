@@ -39,6 +39,9 @@ pub struct Capabilities {
     /// Second-order and Kerr nonlinear materials.
     #[serde(default)]
     pub nonlinear_materials: bool,
+    /// Dispersion tables, by their fitted poles.
+    #[serde(default)]
+    pub dispersion_tables: bool,
     /// Absolute spectra over an output's own band.
     #[serde(default)]
     pub output_bands: bool,

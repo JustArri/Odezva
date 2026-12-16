@@ -25,11 +25,13 @@ use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 
 mod color;
+pub mod dispersion_table;
 pub mod loss_tangent;
 pub mod lossy_metal;
 
 pub(crate) use color::wraps;
 pub use color::{ColorInput, ColorScale, MaterialColor, PreviewColor, PreviewColorInput, Rgba};
+pub use dispersion_table::{DispersionTable, TableFit, TablePoint};
 pub use loss_tangent::{LossTangent, LossTangentFit};
 
 entity_id!(MaterialId);
@@ -83,6 +85,14 @@ pub struct NormalMaterial<F> {
     /// dispersion terms and needs a constant `mu_r`.
     #[serde(default = "none", skip_serializing_if = "Option::is_none")]
     pub magnetic_loss_tangent: Option<LossTangent<F>>,
+    /// ε_r over frequency, as measured: the fit replaces `epsilon_r`, and
+    /// excludes electric dispersion terms and a loss tangent.
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub dispersion_table: Option<DispersionTable>,
+    /// μ_r over frequency: the fit replaces `mu_r`, and excludes magnetic
+    /// dispersion terms and a magnetic loss tangent.
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub magnetic_dispersion_table: Option<DispersionTable>,
     /// Values along x, y and z that replace the bulk properties there, for
     /// a crystal with its axes along the coordinates; absent, the material
     /// is isotropic. Dispersion terms and loss tangents stay isotropic.
@@ -354,6 +364,8 @@ impl<F> FieldSet<F> for NormalMaterial<F> {
             magnetic_loss_tangent: self
                 .magnetic_loss_tangent
                 .map(|loss_tangent| loss_tangent.map(f)),
+            dispersion_table: self.dispersion_table,
+            magnetic_dispersion_table: self.magnetic_dispersion_table,
             nonlinear: self.nonlinear.map(|nonlinear| Nonlinear {
                 chi2: nonlinear.chi2.map(|value| f(&CHI2, value)),
                 chi3: nonlinear.chi3.map(|value| f(&CHI3, value)),
@@ -610,6 +622,8 @@ impl Materials {
             magnetic_dispersion: Vec::new(),
             loss_tangent: None,
             magnetic_loss_tangent: None,
+            dispersion_table: None,
+            magnetic_dispersion_table: None,
             anisotropy: None,
             nonlinear: None,
         });

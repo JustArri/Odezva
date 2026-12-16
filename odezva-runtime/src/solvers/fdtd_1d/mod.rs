@@ -111,6 +111,7 @@ impl Solver for Fdtd1d {
                 anisotropic_materials: true,
                 lossy_metal: true,
                 nonlinear_materials: true,
+                dispersion_tables: true,
                 output_bands: true,
                 conversion: true,
                 lumped_elements: true,
