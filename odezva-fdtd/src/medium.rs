@@ -637,10 +637,11 @@ impl Materials {
             .map_err(|error| format!("material expressions: {error}"))
     }
 
-    /// Evaluates a runtime at `time`, s.
+    /// Evaluates a runtime at `time`, s. What depends on space alone is
+    /// evaluated on the first call only.
     pub fn evaluate(&self, runtime: &mut ExpressionRuntime, time: f64) -> Result<(), String> {
         runtime
-            .evaluate_all(time * self.time_scale)
+            .evaluate_time_space(time * self.time_scale)
             .map_err(|error| format!("evaluating a material failed: {error}"))
     }
 

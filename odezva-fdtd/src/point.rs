@@ -85,6 +85,9 @@ pub struct Point {
     varying_terms: bool,
     /// χ⁽²⁾ and χ⁽³⁾ of an electric point, weighted by its sides.
     pub nonlinear: (f64, f64),
+    /// The square of the E perpendicular to it in a 2D plane (V/m)², for
+    /// χ⁽³⁾'s |E|²; 0 in 1D and along y.
+    pub transverse: f64,
 }
 
 /// Which property a point takes from its materials.
@@ -210,19 +213,50 @@ impl Point {
             pairs,
             varying_terms,
             nonlinear,
+            transverse: 0.0,
         }
     }
 
     /// The energy its nonlinear polarization holds at `field`, J/m³:
-    /// ∫E d(ε₀χ⁽²⁾E² + ε₀χ⁽³⁾E³).
+    /// ∫E d(ε₀χ⁽²⁾E² + ε₀χ⁽³⁾|E|²E), its component's share of the χ⁽³⁾
+    /// part, so the shares of a 2D plane's two components add up to
+    /// ¾ε₀χ⁽³⁾|E|⁴.
     pub fn nonlinear_energy(&self, field: f64) -> f64 {
         let (chi2, chi3) = self.nonlinear;
-        self.vacuum * (2.0 / 3.0 * chi2 * field.powi(3) + 0.75 * chi3 * field.powi(4))
+        let squared = field * field;
+        self.vacuum
+            * (2.0 / 3.0 * chi2 * squared * field
+                + 0.75 * chi3 * (squared + self.transverse) * squared)
     }
 
     /// Whether it is electric.
     pub fn electric(&self) -> bool {
         self.vacuum == EPS_0
+    }
+
+    /// Whether `quantity` can change in time: a side varies in time and
+    /// its ε_r (μ_r) does, or its conductivity or a term's values.
+    pub fn varies(&self, materials: &Materials, quantity: Quantity) -> bool {
+        let electric = self.electric();
+        self.sides.iter().any(|&(material, _)| {
+            let material = &materials.list[material];
+            let terms = if electric {
+                &material.electric
+            } else {
+                &material.magnetic
+            };
+            material.time_varying
+                && match (quantity, electric) {
+                    (Quantity::Relative, true) => material.eps_r.is_varying(),
+                    (Quantity::Relative, false) => material.mu_r.is_varying(),
+                    (Quantity::Conductivity, true) => {
+                        material.sigma.is_varying() || terms.iter().any(Term::is_varying)
+                    }
+                    (Quantity::Conductivity, false) => {
+                        material.sigma_m.is_varying() || terms.iter().any(Term::is_varying)
+                    }
+                }
+        })
     }
 
     /// Takes `quantity` from its sides at the runtime's last evaluation
@@ -346,17 +380,20 @@ impl Point {
         Ok(new)
     }
 
-    /// E with `denominator` E + ε₀(χ⁽²⁾E² + χ⁽³⁾E³) = `numerator`, by
-    /// Newton's method from the linear solution.
+    /// E with `denominator` E + ε₀(χ⁽²⁾E² + χ⁽³⁾(E² + E⊥²)E) = `numerator`,
+    /// E⊥ being [`Self::transverse`], by Newton's method from the linear
+    /// solution.
     fn solve_nonlinear(&self, numerator: f64, denominator: f64) -> Result<f64, String> {
         let (chi2, chi3) = (
             self.vacuum * self.nonlinear.0,
             self.vacuum * self.nonlinear.1,
         );
-        let slope = |e: f64| denominator + 2.0 * chi2 * e + 3.0 * chi3 * e * e;
+        let transverse = self.transverse;
+        let slope = |e: f64| denominator + 2.0 * chi2 * e + chi3 * (3.0 * e * e + transverse);
         let mut e = numerator / denominator;
         for _ in 0..NEWTON_STEPS {
-            let residual = denominator * e + chi2 * e * e + chi3 * e * e * e - numerator;
+            let residual =
+                denominator * e + chi2 * e * e + chi3 * (e * e + transverse) * e - numerator;
             let step = residual / slope(e);
             e -= step;
             if step.abs() <= 1e-12 * e.abs().max(f64::MIN_POSITIVE) {

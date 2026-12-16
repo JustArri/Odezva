@@ -1,6 +1,6 @@
 # 2D FDTD materials
 
-Status: agreed on 2026-12-16; being built.
+Status: agreed on 2026-12-16; built on 2026-12-16 ([solver](../solvers/fdtd-2d.md)). [As built](#as-built) lists where it differs.
 
 Phase 2 of the [2D FDTD](fdtd-2d.md#phases): everything a 1D material
 can be, in 2D. Phase 1 takes constant, isotropic, non-dispersive
@@ -152,6 +152,33 @@ As the 2D design lists, each against 1D or analytic results:
   check in TM_y for symmetry and energy.
 - A graded-index region from `$x` and `$z`: fixed from space and the
   general update agree, and its averaged edge converges at second order.
+
+## As built
+
+- χ⁽²⁾ stays per component, P = ε₀χ⁽²⁾E² as in 1D; χ⁽³⁾ takes |E|²
+  with the neighbors' average in TM_y. With no other component both are
+  exactly 1D's.
+- The energy stop counts general points' present ε and μ and the
+  nonlinear energy, as 1D does; the terms' stored energy is not counted
+  in either.
+- General materials must lie strictly inside the total-field box, not
+  only off its edges: outside it the grid holds the scattered field
+  alone.
+- Tests not written: the modulated grating, the Kerr self-focusing check
+  (a beam needs a source the 2D FDTD does not have yet), the loss
+  tangent and table slabs (their fits are the shared code 1D tests), and
+  the second-order convergence of a graded region's edge. TM_y's
+  neighbor average is exercised only at normal incidence, where E_z is
+  0.
+- The general pass runs on a pool of threads kept for the whole run
+  (`odezva-fdtd`'s `pool`), each loop cut into about eight tasks per
+  thread that threads take as they free up. It evaluates each point's
+  ε (μ) and conductivity every step only where they can change in time.
+  On a 442 000-point grid with 280 000 general points it costs about as
+  much as the fixed update. Neither loop gains much past four threads on
+  a laptop, where memory and power bound them, and taking every core made
+  a step wait for whatever else ran: an automatic thread count takes one
+  thread per 16 384 points and at most half the hardware threads.
 
 ## Order of work
 

@@ -9,6 +9,7 @@
 
 use super::{
     fields::Fields,
+    general::General,
     source::{Box2, Incident, Tap},
     space::{Component, Lattice, Space, position, span},
 };
@@ -189,26 +190,39 @@ pub(super) struct View<'a> {
     pub mesh: &'a GridMesh<'a>,
     pub fields: &'a Fields,
     pub incident: &'a [Incident],
+    pub general: &'a General,
 }
 
 impl View<'_> {
-    /// `component` at a sample point, and its flux density: times ε for
-    /// E, μ for H.
-    fn value(&self, point: &Point, component: Component) -> (f64, f64) {
+    /// `component` at a sample point, its flux density (D or B; a general
+    /// point's own) and the polarization of dispersion terms (P or μ₀M).
+    fn value(&self, point: &Point, component: Component) -> (f64, f64, f64) {
         let values = self.fields.component(component);
         if values.is_empty() {
-            return (0.0, 0.0);
+            return (0.0, 0.0, 0.0);
         }
         let seen = self.mesh.space.seen(component);
-        point.components[component.index()]
-            .iter()
-            .fold((0.0, 0.0), |(field, flux), weight| {
+        point.components[component.index()].iter().fold(
+            (0.0, 0.0, 0.0),
+            |(field, flux, polarization), weight| {
                 let incident = weight.incident.map_or(0.0, |tap| {
                     self.incident.iter().map(|wave| wave.at(tap)).sum()
                 });
                 let value = weight.weight * (values[weight.index] + incident);
-                (field + value, flux + seen.value[weight.index] * value)
-            })
+                match self.general.at(component, weight.index) {
+                    Some(general) => (
+                        field + value,
+                        flux + weight.weight * general.flux(),
+                        polarization + weight.weight * general.polarization(),
+                    ),
+                    None => (
+                        field + value,
+                        flux + seen.value[weight.index] * value,
+                        polarization,
+                    ),
+                }
+            },
+        )
     }
 
     /// A conductivity at a sample point, from the lattice of `component`.
@@ -216,7 +230,13 @@ impl View<'_> {
         let seen = self.mesh.space.seen(component);
         point.components[component.index()]
             .iter()
-            .map(|weight| weight.weight * seen.sigma[weight.index])
+            .map(|weight| {
+                weight.weight
+                    * self
+                        .general
+                        .at(component, weight.index)
+                        .map_or(seen.sigma[weight.index], |point| point.conductivity())
+            })
             .sum()
     }
 }
@@ -227,12 +247,12 @@ impl RecordedFields<f64> for View<'_> {
         for (k, point) in self.mesh.taps[tap].iter().enumerate() {
             let e = [Ex, Ey, Ez].map(|c| self.value(point, c));
             let h = [Hx, Hy, Hz].map(|c| self.value(point, c));
-            frame.e[k] = e.map(|(field, _)| field);
-            frame.d[k] = e.map(|(_, flux)| flux);
-            frame.h[k] = h.map(|(field, _)| field);
-            frame.b[k] = h.map(|(_, flux)| flux);
-            frame.p[k] = [0.0; 3];
-            frame.m[k] = [0.0; 3];
+            frame.e[k] = e.map(|(field, _, _)| field);
+            frame.d[k] = e.map(|(_, flux, _)| flux);
+            frame.p[k] = e.map(|(_, _, polarization)| polarization);
+            frame.h[k] = h.map(|(field, _, _)| field);
+            frame.b[k] = h.map(|(_, flux, _)| flux);
+            frame.m[k] = h.map(|(_, _, polarization)| polarization);
             frame.sigma[k] = self.conductivity(point, Ey);
             frame.sigma_m[k] = self.conductivity(point, Hy);
         }

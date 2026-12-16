@@ -5,13 +5,14 @@ finite differences in time and space (FDTD) on a graded rectilinear Yee
 grid in the x–z plane, nothing varying along y. It is a program of its
 own, `odezva-fdtd-2d`, that the job service starts per job.
 
-This is phase 1 of its [design](../design/fdtd-2d.md): constant, isotropic
-materials with conductivities, perfect conductors, all four boundaries,
-plane waves at any angle in the x–z plane through open faces, probes and
-field monitors, and the energy-decay and duration stops. Dispersive,
-varying, anisotropic, nonlinear and lossy-metal materials, Bloch-periodic
-faces, ports and elements come in later phases; until then a run that
-needs them fails and says so.
+This is phases 1 and 2 of its [design](../design/fdtd-2d.md): materials
+as the 1D FDTD takes them (conductivities, dispersion, loss tangents,
+tables, variation in space and time, diagonal anisotropy, χ⁽²⁾ and χ⁽³⁾)
+except lossy metal, perfect conductors, all four boundaries, plane waves
+at any angle in the x–z plane through open faces, probes and field
+monitors, and the energy-decay and duration stops. Lossy metal,
+Bloch-periodic faces, ports and elements come in later phases; until
+then a run that needs them fails and says so.
 
 ## Settings
 
@@ -28,7 +29,7 @@ needs them fails and says so.
 | `frequency_points` | Results | a whole number from 1 to 1 000 000 | 1001 |
 | `fourier_sampling` | Results | `every_step`, `auto` or `every` ([sparse transforms](../design/sparse-transforms.md)) | `every_step` |
 | `fourier_every` | Results | a whole number from 1, with `every` | 4 |
-| `threads` | Performance | a whole number, 0 for every core: threads the update splits its rows over, on grids of 40 000 points or more | 0 |
+| `threads` | Performance | a whole number: threads the update splits its loops over, on grids of 4 000 points or more; 0 picks one per 16 384 points, at most half the hardware threads | 0 |
 
 ## Fields
 
@@ -51,8 +52,11 @@ red.
    every polygon corner, merged when closer than `min_cell_size`.
 2. Each material asks for cells no longer than its shortest wavelength
    over `cells_per_wavelength` across its bounding box, at the highest
-   frequency (as in the [1D FDTD](fdtd-1d.md#mesh)); the background asks
-   for it everywhere.
+   frequency, from its largest index over the space it fills, the run's
+   time and the band, on every axis (as in the
+   [1D FDTD](fdtd-1d.md#mesh)); the background asks for it everywhere.
+   The space is sampled on a 33 × 33 grid over each object's box, kept
+   where the object is what a point sees.
 3. Away from a fine region the allowed size grows by `max_grading` − 1
    per unit of distance, and lines sit where the integral of 1/size
    reaches whole numbers between breakpoints, so neighboring cells differ
@@ -75,6 +79,36 @@ the mesh refines rather than staircase:
 - A perfect conductor holds E = 0 where an E component's point is inside
   it; elsewhere its samples are left out of the average.
 - Outside the extent the material at its edge continues into the PML.
+- A component along x sees ε_xx, μ_xx and their conductivities, one
+  along y the yy entries, one along z the zz ones (diagonal
+  [anisotropy](../project/materials.md#anisotropy)).
+- Properties that vary in space only (`$x`, `$z`, no `$t`) are evaluated
+  once at each sample and averaged as constant ones are, so a graded
+  region costs nothing per step.
+
+### General points
+
+A component whose dual cell reaches a material that varies in time, is
+dispersive (terms, a loss tangent, a table) or is nonlinear takes the
+[1D FDTD's](fdtd-1d.md) general update instead: D (or B) is advanced and
+E (or H) recovered from it, with the terms' polarizations, so D and B
+stay continuous when ε or μ jumps. The fixed update steps every point;
+then each general point is stepped again from the field it had and the
+curl at it. Where several materials meet, a general point takes each by
+the share of its dual cell's samples it fills, terms weighted and ε, μ
+and σ averaged arithmetically; the harmonic average along the normal is
+for constant materials only. H points are general only for magnetic
+terms or μ, σ_m varying in time.
+
+Nonlinear materials take P = ε₀(χ⁽²⁾E² + χ⁽³⁾|E|²E) per component: E_y
+alone in TE_y, as in 1D; in TM_y, |E|² of E_x adds the square of E_z
+averaged over its four neighbors, and likewise for E_z. A run that steps
+both systems refuses nonlinear materials, since |E| would couple them.
+
+General materials may not reach an open face (the PML continues each
+material outward, which only constant, linear, non-dispersive ones
+survive) or lie on or outside the plane waves' total-field box: pad the
+open faces with a constant material, more than two cells deep.
 
 On a dielectric cylinder (ε_r = 4, radius 10 mm, 3 GHz) the field matches
 the 2D Mie series within 0.69 %, 0.14 % and 0.064 % at 10, 20 and 40 cells
@@ -85,7 +119,11 @@ cylinder happens to fit the cells.
 
 0.95 of the stability limit, from the largest Gershgorin row sum of each
 system's update operator with its materials, cells and PML. On a uniform
-grid in vacuum that is the 2D Courant limit.
+grid in vacuum that is the 2D Courant limit. A general point counts with
+the smallest ε (μ) its materials reach over space, the run's time and the
+axes, and the step also stays below the highest natural frequency of
+their terms. During the run a general point checks that its values stay
+where the step holds, and stops the run saying where if not.
 
 ## Boundaries
 
@@ -111,8 +149,9 @@ direction; it starts where the wave reaches the extent's first corner and
 ends in a matched layer. That corner is where the signal's phase is
 referred to.
 
-The box's edges must lie in one dielectric: pad the open faces with one
-material, more than two cells deep. A plane wave crossing periodic faces
+The box's edges must lie in one constant, isotropic, linear and
+non-dispersive dielectric: pad the open faces with one such material,
+more than two cells deep. A plane wave crossing periodic faces
 at an angle needs Bloch-periodic faces, which come in phase 3.
 
 ## Outputs
@@ -125,5 +164,29 @@ at an angle needs Bloch-periodic faces, which come in phase 3.
 - Frequency and time monitors, and probes' spectra, work as in the
   [1D FDTD](fdtd-1d.md#outputs). Power and energy densities are per meter
   along y (W/m, J/m).
+- General points give their own D and B, and the polarization of their
+  terms, so energy and loss densities include the polarization currents.
+- The energy-decay stop and the `energy` diagnostic count general points
+  with their present ε and μ, and nonlinear points' stored energy. A run
+  whose materials pump energy in may not decay and stops at its limit.
 - The `energy` diagnostic gives the energy per meter in the extent over
   time.
+- The `materials` diagnostic gives, per field component on its own
+  lattice with the PML, the relative ε (μ) and conductivity at t = 0
+  (averaged where materials meet), whether the point is held at 0 in a
+  conductor, and whether it is general.
+
+## Checks
+
+Against analytic results, at normal incidence in a periodic cell, in both
+systems:
+
+- Lorentz and Drude slabs reflect and transmit as the slab formula with
+  ε(ω) says, within 1.5 % at 3, 5 and 8 GHz (60 cells per wavelength).
+- ε_r jumping from 1 to 4 while a pulse is inside splits it into 0.375
+  forward and 0.125 backward, as D and B continuity say, within 1 %.
+- A uniaxial slab gives TE_y its ε_yy and TM_y its ε_xx.
+- χ⁽²⁾ and χ⁽³⁾ slabs generate harmonics as the weak-field solution says,
+  within 1 %.
+- A Lorentz slab's loss density is ½ωε₀(−Im ε)|E|² within 2 %.
+- A graded slab runs alike as fixed points and as general ones.

@@ -1,6 +1,6 @@
 # The 2D FDTD
 
-Status: agreed on 2026-12-16; built in phases, none started yet.
+Status: agreed on 2026-12-16; built in phases, 1 and 2 done.
 
 `fdtd_2d` solves [2D projects](project-2d.md): the x–z plane, invariant
 along y. It is the 1D FDTD's method on a 2D Yee grid, built to rehearse
@@ -321,7 +321,8 @@ a release of the solver with its capabilities listing what it takes.
    nonlinear materials, diagonal anisotropy, loss tangents, tables:
    everything the shared `medium` gives. Tests: the 1D slab tests as 2D
    runs at 0°, the time jump of ε in 2D, a modulated grating's
-   sidebands.
+   sidebands. *Done* ([design](fdtd-2d-materials.md)), lossy metal
+   excepted; the grating waits.
 3. **Periodic structures.** Bloch-periodic faces with a fixed transverse
    wavenumber, the angle per frequency, angle sweeps. Tests: a slab at
    oblique incidence in a periodic cell; a grating's diffraction orders

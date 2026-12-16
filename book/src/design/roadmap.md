@@ -173,7 +173,8 @@ Left from the [conversion results](conversion.md):
   ([design](fdtd-2d.md)), in five phases. Phase 1 is done: constant
   materials averaged over each cell, PEC, all four boundaries, CPML, plane
   waves at any in-plane angle, probes and monitors, and the mesh on the 2D
-  canvas ([solver](../solvers/fdtd-2d.md)).
+  canvas ([solver](../solvers/fdtd-2d.md)). Phase 2 is done: materials as
+  1D takes them, lossy metal excepted ([design](fdtd-2d-materials.md)).
 
 ## 7. Later, with 2D and 3D
 
