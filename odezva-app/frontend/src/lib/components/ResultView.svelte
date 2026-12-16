@@ -555,8 +555,10 @@
         <p class="text-danger">{loadError}</p>
     {:else if !arrays && grid && isGrid2d(grid)}
         <div class="grid gap-1">
-            <h4 class="eyebrow">{mapHeading()}</h4>
-            {@render map2d(grid, null, true, quantity, '', null)}
+            {#snippet heading()}
+                <h4 class="eyebrow">{mapHeading()}</h4>
+            {/snippet}
+            {@render map2d(grid, null, true, quantity, '', null, heading)}
         </div>
     {:else if !arrays}
         <p class="text-muted">Loading…</p>
@@ -647,13 +649,13 @@
                   ? componentName(mapShown)
                   : `${partNames[mapPartShown]} ${componentName(mapShown)}`}
         <div class="grid gap-1">
-            <div class="flex flex-wrap items-center gap-3">
+            {#snippet heading()}
                 <h4 class="eyebrow">
                     Field at {formatNumber(data.frequency / units.frequency.scale)}
                     {units.frequency.name}
                 </h4>
                 {@render mapPicker(true)}
-            </div>
+            {/snippet}
             {#if mapPartShown === 'phase'}
                 {@const period = 1 / data.frequency}
                 {@render map2d(
@@ -662,7 +664,8 @@
                     mapShown !== 'magnitude',
                     `${name} at φ = ${phase}°`,
                     fieldLabel || '1',
-                    phaseRange
+                    phaseRange,
+                    heading
                 )}
                 <Playback times={phaseFrames} unit="°" axis="φ" bind:index={phaseFrame} />
                 <div class="text-muted flex flex-wrap items-center gap-3 text-xs">
@@ -689,7 +692,8 @@
                     mapPartShown !== 'abs',
                     name,
                     fieldLabel || '1',
-                    null
+                    null,
+                    heading
                 )}
             {/if}
         </div>
@@ -733,17 +737,18 @@
             mapShown === 'magnitude' ? 'abs' : 're'
         )}
         <div class="grid gap-1">
-            <div class="flex flex-wrap items-center gap-3">
+            {#snippet heading()}
                 <h4 class="eyebrow">Field over time</h4>
                 {@render mapPicker(false)}
-            </div>
+            {/snippet}
             {@render map2d(
                 arrays,
                 values,
                 mapShown !== 'magnitude',
                 mapShown === 'magnitude' ? magnitudeName : componentName(mapShown),
                 fieldLabel || '1',
-                seriesRange
+                seriesRange,
+                heading
             )}
             <Playback
                 times={scaled(times, units.time.scale)}
@@ -783,11 +788,21 @@
         {@const data = result.data}
         {@const values = arrays.values.data}
         <div class="grid gap-1">
-            <h4 class="eyebrow">
-                Averaged at {formatNumber(data.frequency / units.frequency.scale)}
-                {units.frequency.name}
-            </h4>
-            {@render map2d(arrays, values, signed(values), quantity, data.values.unit, null)}
+            {#snippet heading()}
+                <h4 class="eyebrow">
+                    Averaged at {formatNumber(data.frequency / units.frequency.scale)}
+                    {units.frequency.name}
+                </h4>
+            {/snippet}
+            {@render map2d(
+                arrays,
+                values,
+                signed(values),
+                quantity,
+                data.values.unit,
+                null,
+                heading
+            )}
         </div>
     {:else if result.data.type === 'scalar_snapshot'}
         {@const data = result.data}
@@ -809,14 +824,17 @@
         {@const times = arrays.times}
         {@const index = Math.min(frame, times.data.length - 1)}
         <div class="grid gap-1">
-            <h4 class="eyebrow">Over time</h4>
+            {#snippet heading()}
+                <h4 class="eyebrow">Over time</h4>
+            {/snippet}
             {@render map2d(
                 arrays,
                 frameOf(arrays.values, index).data,
                 (seriesRange?.[0] ?? 0) < 0,
                 quantity,
                 data.values.unit,
-                seriesRange
+                seriesRange,
+                heading
             )}
             <Playback
                 times={scaled(times, units.time.scale)}
@@ -1531,7 +1549,7 @@
 {/snippet}
 
 {#snippet mapPicker(parts: boolean)}
-    <div class="ml-auto flex gap-1 text-xs" role="group" aria-label="Field component">
+    <div class="flex gap-1 text-xs" role="group" aria-label="Field component">
         {#each mapChoices as c (c)}
             <button
                 type="button"
@@ -1575,13 +1593,18 @@
     diverging: boolean,
     name: string,
     unit: string,
-    range: [number, number] | null
+    range: [number, number] | null,
+    heading: Snippet
 )}
-    <div class="text-muted flex flex-wrap items-center gap-3 text-xs">
-        {#if structure.length}
-            {@render structureControls()}
-        {/if}
-        {@render colormapPicker(diverging ? 'diverging' : 'sequential')}
+    <!-- One row of heading and controls leaves the map the most height. -->
+    <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+        {@render heading()}
+        <div class="text-muted ml-auto flex flex-wrap items-center gap-3 text-xs">
+            {#if structure.length}
+                {@render structureControls()}
+            {/if}
+            {@render colormapPicker(diverging ? 'diverging' : 'sequential')}
+        </div>
     </div>
     <FieldMap
         x={scaled(grid['grid.x'], units.length.scale)}
