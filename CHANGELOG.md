@@ -6,6 +6,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 ### Added
+ - lossy metal materials, solved by their surface impedance
  - diagonal anisotropic materials (per-axis ε, μ, σ and σm), solved by the 1D FDTD along x and y
  - elliptical plane waves, and 1D runs with two polarizations so drives solved together may lie at any angle
  - property variables ($eps_r, $mu_r, $sigma, $sigma_m) in preview colors
