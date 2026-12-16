@@ -154,7 +154,10 @@ Left from the [conversion results](conversion.md):
 - **Remote workers**: done; an `odezva-worker` binary runs a job spec from
   stdin and writes JSON lines, and the job service hosts a worker
   command's solvers with `--remote`, such as over SSH ([design](workers.md)).
-- A **frequency-domain** solver; **2D and 3D** time-domain solvers.
+- **A frequency-domain solver**: done in 1D, `fdfd_1d`, on the FDTD's
+  grid with each cell's exact stencil, so layered structures come out
+  exactly ([design](fdfd-1d.md)).
+- **2D and 3D** time-domain solvers.
 
 ## 7. Later, with 2D and 3D
 

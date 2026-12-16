@@ -20,7 +20,7 @@ use std::ops::{Add, Mul};
 
 /// How one value is taken from a staggered array.
 #[derive(Debug, Clone, Copy)]
-enum Stencil {
+pub(super) enum Stencil {
     Zero,
     One(usize),
     Two(usize, f64, usize, f64),
@@ -71,7 +71,7 @@ impl Stencil {
     }
 
     /// The value of `value`, a function of the node or cell index.
-    fn with(self, value: impl Fn(usize) -> f64) -> f64 {
+    pub(super) fn with(self, value: impl Fn(usize) -> f64) -> f64 {
         match self {
             Stencil::Zero => 0.0,
             Stencil::One(i) => value(i),
@@ -79,7 +79,10 @@ impl Stencil {
         }
     }
 
-    fn at<T: Copy + Default + Add<Output = T> + Mul<f64, Output = T>>(self, values: &[T]) -> T {
+    pub(super) fn at<T: Copy + Default + Add<Output = T> + Mul<f64, Output = T>>(
+        self,
+        values: &[T],
+    ) -> T {
         match self {
             Stencil::Zero => T::default(),
             Stencil::One(i) => values[i],
@@ -88,21 +91,21 @@ impl Stencil {
     }
 }
 
-struct TapPoint {
-    e: Stencil,
-    h: Stencil,
+pub(super) struct TapPoint {
+    pub e: Stencil,
+    pub h: Stencil,
 }
 
 /// Where a wave leaves: the node it is taken at, and what it is projected
 /// on: a port's polarization, or for a face one of the run's axes.
-struct ExitPoint {
-    node: usize,
-    along: Along,
-    eta: f64,
+pub(super) struct ExitPoint {
+    pub node: usize,
+    pub along: Along,
+    pub eta: f64,
 }
 
 #[derive(Debug, Clone, Copy)]
-enum Along {
+pub(super) enum Along {
     Polarization(Polarization),
     Axis(usize),
 }
@@ -122,8 +125,8 @@ pub(super) struct FdtdMesh<'a> {
     materials: [&'a Materials; 2],
     ports: &'a [Port],
     elements: &'a Elements,
-    taps: Vec<Vec<TapPoint>>,
-    exits: Vec<ExitPoint>,
+    pub taps: Vec<Vec<TapPoint>>,
+    pub exits: Vec<ExitPoint>,
     /// Each lossy scalar, with the axis it is on.
     pub lossy: Vec<(usize, LossPoint)>,
     /// How many axes runs may have: 2 when a run drives along two.

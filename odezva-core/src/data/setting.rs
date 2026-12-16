@@ -241,6 +241,11 @@ impl Settings {
         }
     }
 
+    /// Whether the solver declared `key`: solvers sharing code may not.
+    pub fn has(&self, key: &str) -> bool {
+        self.values.contains_key(key)
+    }
+
     /// # Panics
     ///
     /// When the solver declared no such choice.

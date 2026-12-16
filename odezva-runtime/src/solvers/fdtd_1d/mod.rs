@@ -24,6 +24,7 @@ mod currents;
 mod diagnose;
 mod diode;
 mod elements;
+mod frequency;
 mod general;
 mod grid;
 mod medium;
@@ -58,6 +59,7 @@ use crate::{
 };
 use currents::Densities;
 use elements::Elements;
+pub use frequency::Fdfd1d;
 use general::General;
 use grid::{End, Grid, Layout, MeshSettings};
 use medium::{C_0, Material, Materials, Medium};
@@ -551,7 +553,11 @@ enum StopCriterion {
 }
 
 impl StopCriterion {
+    /// A fixed duration of 0 for a solver without the stop settings.
     fn from_settings(settings: &Settings) -> Self {
+        if !settings.has("stop") {
+            return StopCriterion::Duration { time: 0.0 };
+        }
         match settings.choice("stop") {
             "duration" => StopCriterion::Duration {
                 time: settings.number("duration"),
@@ -862,7 +868,7 @@ impl<'a> Problem<'a> {
                 "the end of the frequencies of interest",
             )?,
         );
-        let tones = (settings.choice("excitation") == "tone_sweep")
+        let tones = (settings.has("excitation") && settings.choice("excitation") == "tone_sweep")
             .then(|| settings.integer("tones").max(2) as usize);
         let tone_half_band = tones.map(|tones| {
             let modulation = model
