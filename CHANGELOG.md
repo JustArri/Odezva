@@ -6,6 +6,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 ### Added
+ - Color maps for 2D field plots: Viridis, Magma, Inferno, Plasma, Cividis, Turbo, Gray, Blue–white–red and Cool–warm, chosen apart for signed values and magnitudes
  - Waveguide ports in the 2D FDTD, with mode solving, regions, S-parameters and a port modes view
  - setups that leave out objects, groups, elements, excitations or outputs, so one project holds several variants
  - The 2D FDTD takes materials that vary in space and time, dispersion, loss tangents, tables, diagonal anisotropy and χ⁽²⁾/χ⁽³⁾ nonlinearity, with a materials diagnostic; its loops share a thread pool and pick their thread count by grid size
