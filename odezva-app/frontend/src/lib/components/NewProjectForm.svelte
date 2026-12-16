@@ -2,10 +2,16 @@
     import { goto } from '$app/navigation';
     import * as api from '$lib/generated/editor/api';
     import { errorMessage, ok } from '$lib/api/fetch';
-    import type { FrequencyUnit, LengthUnit, TimeUnit } from '$lib/generated/editor/models';
+    import type {
+        Dimension,
+        FrequencyUnit,
+        LengthUnit,
+        TimeUnit
+    } from '$lib/generated/editor/models';
     import { frequencyUnits, lengthUnits, timeUnits } from '$lib/units';
 
     let name = $state('');
+    let dimension = $state<Dimension>('one');
     let length = $state<LengthUnit>('mm');
     let frequency = $state<FrequencyUnit>('GHz');
     let time = $state<TimeUnit>('ns');
@@ -22,6 +28,7 @@
             const { data } = ok(
                 await api.createProject({
                     name: name.trim(),
+                    dimension,
                     units: { length, frequency, time },
                     frequencies_of_interest: { start, end }
                 })
@@ -42,6 +49,22 @@
         <span class="label">Name</span>
         <input class={field} bind:value={name} required placeholder="Dielectric slab" />
     </label>
+    <div class="flex flex-col gap-1">
+        <span class="label">Dimension</span>
+        <div class="flex gap-4">
+            <label class="flex items-center gap-2" title="Along z">
+                <input type="radio" bind:group={dimension} value="one" />
+                <span>1D</span>
+            </label>
+            <label class="flex items-center gap-2" title="The x–z plane, uniform along y">
+                <input type="radio" bind:group={dimension} value="two" />
+                <span>2D</span>
+            </label>
+            <span class="text-faint self-center text-xs">
+                {dimension === 'one' ? 'along z' : 'x–z plane, uniform along y'}
+            </span>
+        </div>
+    </div>
     <div class="grid grid-cols-3 gap-3">
         <label class="flex flex-col gap-1">
             <span class="label">Length</span>
@@ -82,7 +105,7 @@
         <p class="text-danger text-xs">{error}</p>
     {/if}
     <div class="flex items-center justify-between">
-        <span class="text-faint text-xs">1D; the dimension is fixed for a project's lifetime.</span>
+        <span class="text-faint text-xs">The dimension is fixed for a project's lifetime.</span>
         <button type="submit" class="btn btn-primary" disabled={busy || !name.trim()}>
             Create project
         </button>

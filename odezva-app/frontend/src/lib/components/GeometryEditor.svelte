@@ -7,6 +7,8 @@
     import type { ProjectStore } from '$lib/state/project.svelte';
     import { select, selectedId } from '$lib/selection';
     import { cssColor } from '$lib/materials';
+    import { shapeSummary } from '$lib/shapes';
+    import ShapeFields from './ShapeFields.svelte';
     import { formatNumber, lengthUnits } from '$lib/units';
     import EntityList from './EntityList.svelte';
     import ExprInput from './ExprInput.svelte';
@@ -18,6 +20,7 @@
     const objects = $derived(details.geometry);
     const object = $derived(objects.find((entry) => entry.id === selectedId()) ?? null);
     const unit = $derived(lengthUnits[details.units.length]);
+    const flat = $derived(details.domain.dimension === 'two');
     const materialOf = (id: number) => details.materials.find((material) => material.id === id);
     let error = $state<string | null>(null);
 
@@ -51,6 +54,7 @@
     }
 
     function bounds(target: ObjectInfo): string {
+        if (flat) return shapeSummary(target.shape, unit);
         const { start, end } = zRange(target.shape);
         if (start.value.kind !== 'value' || end.value.kind !== 'value') return 'invalid bounds';
         return `${formatNumber(start.value.value)} … ${formatNumber(end.value.value)} ${unit}`;
@@ -76,6 +80,10 @@
                 <span class="truncate" class:text-muted={!entry.enabled}>{entry.name}</span>
                 {#if !entry.enabled}
                     <span class="text-muted ml-auto text-xs">disabled</span>
+                {:else if entry.priority}
+                    <span class="text-muted ml-auto text-xs" title="Priority">
+                        ▲{entry.priority}
+                    </span>
                 {/if}
             </div>
             <div class="text-muted truncate pl-5 text-xs tabular-nums">
@@ -87,7 +95,6 @@
     <div class="min-w-0 flex-1 overflow-auto">
         {#if object}
             {@const target = object}
-            {@const range = zRange(object.shape)}
             <div class="grid max-w-2xl gap-5 p-5">
                 <div class="flex flex-wrap items-end gap-3">
                     <div class="flex min-w-48 flex-1 flex-col gap-1">
@@ -110,6 +117,19 @@
                             {/each}
                         </select>
                     </label>
+                    <label class="flex flex-col gap-1">
+                        <span class="label">Priority</span>
+                        <input
+                            class="control w-20 tabular-nums"
+                            type="number"
+                            step="1"
+                            title="Where objects overlap, the higher priority wins; among equals, the later object."
+                            value={target.priority}
+                            onchange={(event) => {
+                                const priority = Number(event.currentTarget.value);
+                                if (Number.isInteger(priority)) apply(target, { priority });
+                            }} />
+                    </label>
                     <label class="flex h-8 items-center gap-2">
                         <input
                             type="checkbox"
@@ -125,31 +145,47 @@
                 {#if error}
                     <p class="text-danger text-xs">{error}</p>
                 {/if}
-                <section class="grid gap-2">
-                    <h3 class="font-semibold">Interval along z</h3>
-                    <div class="grid grid-cols-2 gap-3">
-                        <ExprInput
-                            label="Start"
+                {#if flat}
+                    <section class="grid gap-2">
+                        <ShapeFields
+                            shape={target.shape}
                             {unit}
-                            info={range.start}
-                            commit={(start) =>
-                                patch(target.id, {
-                                    shape: interval(start, range.end.expression)
-                                })} />
-                        <ExprInput
-                            label="End"
-                            {unit}
-                            info={range.end}
-                            commit={(end) =>
-                                patch(target.id, {
-                                    shape: interval(range.start.expression, end)
-                                })} />
-                    </div>
-                    <p class="text-muted text-xs">
-                        Bounds must be constant. Overlapping objects are reported as a model issue.
-                        A disabled object stays in the project but not in the model or the view.
-                    </p>
-                </section>
+                            commit={(shape) => patch(target.id, { shape })} />
+                        <p class="text-muted text-xs">
+                            Values must be constant. Where objects overlap, the higher priority
+                            wins, and among equals the later object. A disabled object stays in the
+                            project but not in the model or the view.
+                        </p>
+                    </section>
+                {:else}
+                    {@const range = zRange(target.shape)}
+                    <section class="grid gap-2">
+                        <h3 class="font-semibold">Interval along z</h3>
+                        <div class="grid grid-cols-2 gap-3">
+                            <ExprInput
+                                label="Start"
+                                {unit}
+                                info={range.start}
+                                commit={(start) =>
+                                    patch(target.id, {
+                                        shape: interval(start, range.end.expression)
+                                    })} />
+                            <ExprInput
+                                label="End"
+                                {unit}
+                                info={range.end}
+                                commit={(end) =>
+                                    patch(target.id, {
+                                        shape: interval(range.start.expression, end)
+                                    })} />
+                        </div>
+                        <p class="text-muted text-xs">
+                            Bounds must be constant. Where objects overlap, the higher priority
+                            wins, and among equals the later object. A disabled object stays in the
+                            project but not in the model or the view.
+                        </p>
+                    </section>
+                {/if}
             </div>
         {:else}
             <p class="text-muted p-5">Select an object, or create one.</p>

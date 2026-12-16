@@ -11,8 +11,11 @@ Domain {
 
 ## Dimension
 
-Chosen when the project is created and never changed, because changing it
-would invalidate the geometry. Today only **1D** exists:
+Chosen when the project is created (`dimension`: `one`, the default, or
+`two`) and never changed, because changing it would invalidate the
+geometry.
+
+**1D** (`one`):
 
 - Everything lies on the **z axis**. Objects are boxes spanning an interval
   of z.
@@ -20,7 +23,19 @@ would invalidate the geometry. Today only **1D** exists:
 - Fields are **transverse**: E and H point along x or y, and waves travel
   along ±z. A probe of the z component is a `dimension_mismatch` issue.
 
-2D and 3D will add axes, faces and shapes to the same format.
+**2D** (`two`):
+
+- Everything lies in the **x–z plane** and is uniform along y: each object
+  is an infinitely long cylinder of its cross-section. Objects take every
+  [shape](geometry.md).
+- The domain has four faces: `x_min`, `x_max`, `z_min` and `z_max`.
+- Quantities that would be infinite along y are per unit length of y
+  (power in W/m).
+- Lumped elements, discrete ports, voltage and current sources, current
+  densities and field sources are not in 2D yet: each is a
+  `dimension_mismatch` issue. Plane waves and waveguide ports are.
+
+3D will add the y axis, its faces and its shapes to the same format.
 
 ## Axes
 
@@ -30,7 +45,7 @@ one, so 1D is the special case of 3D:
 | Dimension | Axes | Fields do not vary along | Faces |
 |---|---|---|---|
 | 1D | z | x, y | `z_min`, `z_max` |
-| 2D (later) | x, z | y | adds `x_min`, `x_max` |
+| 2D | x, z | y | adds `x_min`, `x_max` |
 | 3D (later) | x, y, z | — | adds `y_min`, `y_max` |
 
 Points, such as a probe's position or a box's corners, give exactly the
@@ -58,12 +73,16 @@ padding is filled with the background material (Vacuum unless changed).
 | `magnetic` | A perfect magnetic conductor: tangential H is zero | Reflection +1 for E |
 | `periodic` | The domain repeats: what leaves one face enters the opposite one | The two faces are joined |
 
-New projects have open boundaries on both faces.
+New projects have open boundaries on every face. `padding` and
+`boundaries` give exactly the dimension's faces: `x_min` and `x_max` in 2D
+and not in 1D (400 otherwise).
 
-- Periodic boundaries come in pairs: one periodic face whose opposite face is
-  not periodic is a `boundary_mismatch` issue.
+- Periodic boundaries come in pairs along an axis: one periodic face whose
+  opposite face is not periodic is a `boundary_mismatch` issue.
 - Waveguide ports and incoming plane waves need an `open` face (see
-  [Excitations](excitations.md)).
+  [Excitations](excitations.md)). An oblique plane wave does not enter
+  through periodic faces: the cell repeats there, as for a grating under
+  oblique incidence.
 - A symmetry boundary will come with 2D and 3D; in 1D it would be the same
   as an electric or magnetic wall.
 

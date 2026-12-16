@@ -8,6 +8,7 @@
         Dimension,
         ExcitationType,
         OutputType,
+        ShapeKind,
         SignalType,
         type Capabilities,
         type MesherInfo,
@@ -43,6 +44,20 @@
         {
             title: 'Dimensions',
             rows: among(Dimension, { one: '1D', two: '2D', three: '3D' }, (c) => c.dimensions)
+        },
+        {
+            title: 'Shapes',
+            rows: among(
+                ShapeKind,
+                {
+                    box: 'Box (rectangle in 2D)',
+                    polygon: 'Polygon',
+                    circle: 'Circle',
+                    ellipse: 'Ellipse',
+                    ring: 'Ring and arc'
+                },
+                (c) => c.shapes ?? ['box']
+            )
         },
         {
             title: 'Boundaries',

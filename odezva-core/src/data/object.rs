@@ -2,16 +2,17 @@
 //!
 //! Shapes are given in the axes of the project's dimension (in 1D, a box is
 //! an interval along z), as expression fields in the project's length unit
-//! that must be constant. Overlapping objects are a model issue. A disabled
-//! object stays in the project but not in the model.
+//! that must be constant. Where objects overlap, the higher `priority` wins,
+//! and among equals the later object. A disabled object stays in the
+//! project but not in the model.
 
 use crate::{
     data::{
         collection::{Collection, Entity, check_name, entity_id},
         domain::Dimension,
         field::{
-            ExprField, ExprInfo, FieldSet, FieldSpec, check_fields, create_fields, delete_fields,
-            field_ids, field_infos, field_specs, replace_fields,
+            ExprField, ExprInfo, FieldSet, FieldSpec, Quantity, check_fields, create_fields,
+            delete_fields, field_ids, field_infos, field_specs, replace_fields,
         },
         geometry::Point,
         material::MaterialId,
@@ -28,46 +29,270 @@ entity_id!(ObjectId);
 
 /// An object's shape, in the axes of the project's dimension. `F` is the
 /// field type: sources in requests, fields in saved projects, values in the
-/// model. More shapes come with 2D and 3D.
+/// model. 1D has only boxes without rotation; 2D has every shape, in the
+/// x–z plane. Angles turn +x towards +z (counterclockwise with x to the
+/// right and z up).
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Shape<F> {
-    /// An axis-aligned box from `min` to `max`: an interval in 1D.
-    Box { min: Point<F>, max: Point<F> },
+    /// An axis-aligned box from `min` to `max`: an interval in 1D, a
+    /// rectangle in 2D, turned by `rotation` about its middle.
+    Box {
+        min: Point<F>,
+        max: Point<F>,
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        rotation: Option<F>,
+    },
+    /// The polygon through `points` in order, at least three, the last
+    /// joined to the first; turned by `rotation` about its centroid.
+    Polygon {
+        points: Vec<Point<F>>,
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        rotation: Option<F>,
+    },
+    Circle {
+        center: Point<F>,
+        radius: F,
+    },
+    /// Turned by `rotation` about its center.
+    Ellipse {
+        center: Point<F>,
+        radii: Radii<F>,
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        rotation: Option<F>,
+    },
+    /// The annulus between the radii, or its sector from `start_angle`
+    /// counterclockwise to `end_angle` when both are given. An inner radius
+    /// of 0 makes a disk or a pie slice.
+    Ring {
+        center: Point<F>,
+        inner_radius: F,
+        outer_radius: F,
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        start_angle: Option<F>,
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        end_angle: Option<F>,
+    },
+}
+
+/// An ellipse's semi-axes along x and z, before its rotation.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Radii<F> {
+    pub x: F,
+    pub z: F,
+}
+
+/// `None`, without the `Default` bound `#[serde(default)]` puts on `F`.
+fn none<T>() -> Option<T> {
+    None
+}
+
+pub static ROTATION: FieldSpec = FieldSpec::constant("rotation", Quantity::Angle);
+pub static RADIUS: FieldSpec = FieldSpec::constant("radius", Quantity::Length).positive();
+pub static RADIUS_X: FieldSpec = FieldSpec::constant("x", Quantity::Length).positive();
+pub static RADIUS_Z: FieldSpec = FieldSpec::constant("z", Quantity::Length).positive();
+pub static INNER_RADIUS: FieldSpec =
+    FieldSpec::constant("inner_radius", Quantity::Length).non_negative();
+pub static OUTER_RADIUS: FieldSpec =
+    FieldSpec::constant("outer_radius", Quantity::Length).positive();
+pub static START_ANGLE: FieldSpec = FieldSpec::constant("start_angle", Quantity::Angle);
+pub static END_ANGLE: FieldSpec = FieldSpec::constant("end_angle", Quantity::Angle);
+
+/// The type names of shapes, as requests spell them and solvers list them.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShapeKind {
+    Box,
+    Polygon,
+    Circle,
+    Ellipse,
+    Ring,
+}
+
+impl ShapeKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            ShapeKind::Box => "box",
+            ShapeKind::Polygon => "polygon",
+            ShapeKind::Circle => "circle",
+            ShapeKind::Ellipse => "ellipse",
+            ShapeKind::Ring => "ring",
+        }
+    }
+}
+
+fn optional<'a, F>(
+    fields: &mut Vec<(String, &'static FieldSpec, &'a F)>,
+    spec: &'static FieldSpec,
+    value: &'a Option<F>,
+) {
+    if let Some(value) = value {
+        fields.push((spec.name.to_owned(), spec, value));
+    }
 }
 
 impl<F> FieldSet<F> for Shape<F> {
     type With<G> = Shape<G>;
 
     fn fields(&self) -> Vec<(String, &'static FieldSpec, &F)> {
+        let mut fields = Vec::new();
         match self {
-            Shape::Box { min, max } => {
-                let mut fields = min.prefixed_fields("min.");
+            Shape::Box { min, max, rotation } => {
+                fields.extend(min.prefixed_fields("min."));
                 fields.extend(max.prefixed_fields("max."));
-                fields
+                optional(&mut fields, &ROTATION, rotation);
+            }
+            Shape::Polygon { points, rotation } => {
+                for (index, point) in points.iter().enumerate() {
+                    fields.extend(point.prefixed_fields(&format!("points[{index}].")));
+                }
+                optional(&mut fields, &ROTATION, rotation);
+            }
+            Shape::Circle { center, radius } => {
+                fields.extend(center.prefixed_fields("center."));
+                fields.push(("radius".to_owned(), &RADIUS, radius));
+            }
+            Shape::Ellipse {
+                center,
+                radii,
+                rotation,
+            } => {
+                fields.extend(center.prefixed_fields("center."));
+                fields.push(("radii.x".to_owned(), &RADIUS_X, &radii.x));
+                fields.push(("radii.z".to_owned(), &RADIUS_Z, &radii.z));
+                optional(&mut fields, &ROTATION, rotation);
+            }
+            Shape::Ring {
+                center,
+                inner_radius,
+                outer_radius,
+                start_angle,
+                end_angle,
+            } => {
+                fields.extend(center.prefixed_fields("center."));
+                fields.push(("inner_radius".to_owned(), &INNER_RADIUS, inner_radius));
+                fields.push(("outer_radius".to_owned(), &OUTER_RADIUS, outer_radius));
+                optional(&mut fields, &START_ANGLE, start_angle);
+                optional(&mut fields, &END_ANGLE, end_angle);
             }
         }
+        fields
     }
 
     fn map<G>(self, f: &mut impl FnMut(&'static FieldSpec, F) -> G) -> Shape<G> {
         match self {
-            Shape::Box { min, max } => Shape::Box {
+            Shape::Box { min, max, rotation } => Shape::Box {
                 min: min.map(f),
                 max: max.map(f),
+                rotation: rotation.map(|value| f(&ROTATION, value)),
+            },
+            Shape::Polygon { points, rotation } => Shape::Polygon {
+                points: points.into_iter().map(|point| point.map(f)).collect(),
+                rotation: rotation.map(|value| f(&ROTATION, value)),
+            },
+            Shape::Circle { center, radius } => Shape::Circle {
+                center: center.map(f),
+                radius: f(&RADIUS, radius),
+            },
+            Shape::Ellipse {
+                center,
+                radii,
+                rotation,
+            } => Shape::Ellipse {
+                center: center.map(f),
+                radii: Radii {
+                    x: f(&RADIUS_X, radii.x),
+                    z: f(&RADIUS_Z, radii.z),
+                },
+                rotation: rotation.map(|value| f(&ROTATION, value)),
+            },
+            Shape::Ring {
+                center,
+                inner_radius,
+                outer_radius,
+                start_angle,
+                end_angle,
+            } => Shape::Ring {
+                center: center.map(f),
+                inner_radius: f(&INNER_RADIUS, inner_radius),
+                outer_radius: f(&OUTER_RADIUS, outer_radius),
+                start_angle: start_angle.map(|value| f(&START_ANGLE, value)),
+                end_angle: end_angle.map(|value| f(&END_ANGLE, value)),
             },
         }
     }
 }
 
 impl<F> Shape<F> {
-    /// Checks that the shape gives exactly the axes of `dimension`.
-    pub fn check_axes(&self, dimension: Dimension) -> Result<(), ProjectError> {
+    pub fn kind(&self) -> ShapeKind {
         match self {
-            Shape::Box { min, max } => min
+            Shape::Box { .. } => ShapeKind::Box,
+            Shape::Polygon { .. } => ShapeKind::Polygon,
+            Shape::Circle { .. } => ShapeKind::Circle,
+            Shape::Ellipse { .. } => ShapeKind::Ellipse,
+            Shape::Ring { .. } => ShapeKind::Ring,
+        }
+    }
+
+    /// Checks that the shape exists in `dimension` and gives exactly its
+    /// axes, and that a polygon has at least three points and a ring both
+    /// angles or neither.
+    pub fn check_axes(&self, dimension: Dimension) -> Result<(), ProjectError> {
+        let mismatch = ProjectError::DimensionMismatch;
+        if dimension == Dimension::One {
+            match self {
+                Shape::Box { rotation: None, .. } => {}
+                Shape::Box { .. } => {
+                    return Err(mismatch("1D boxes cannot be rotated".into()));
+                }
+                other => {
+                    return Err(mismatch(format!(
+                        "{} shapes need a 2D project; 1D has boxes only",
+                        other.kind().name()
+                    )));
+                }
+            }
+        }
+        match self {
+            Shape::Box { min, max, .. } => min
                 .check_axes(dimension, "min")
                 .and_then(|()| max.check_axes(dimension, "max"))
-                .map_err(ProjectError::DimensionMismatch),
+                .map_err(mismatch),
+            Shape::Polygon { points, .. } => {
+                if points.len() < 3 {
+                    return Err(ProjectError::InvalidShape(format!(
+                        "a polygon needs at least 3 points, not {}",
+                        points.len()
+                    )));
+                }
+                points
+                    .iter()
+                    .enumerate()
+                    .try_for_each(|(index, point)| {
+                        point.check_axes(dimension, &format!("points[{index}]"))
+                    })
+                    .map_err(mismatch)
+            }
+            Shape::Circle { center, .. } | Shape::Ellipse { center, .. } => {
+                center.check_axes(dimension, "center").map_err(mismatch)
+            }
+            Shape::Ring {
+                center,
+                start_angle,
+                end_angle,
+                ..
+            } => {
+                if start_angle.is_some() != end_angle.is_some() {
+                    return Err(ProjectError::InvalidShape(
+                        "a ring sector needs both start_angle and end_angle".into(),
+                    ));
+                }
+                center.check_axes(dimension, "center").map_err(mismatch)
+            }
         }
     }
 }
@@ -79,6 +304,19 @@ impl Shape<String> {
         Shape::Box {
             min: Point::z(start.into()),
             max: Point::z(end.into()),
+            rotation: None,
+        }
+    }
+
+    /// A 2D rectangle from (`x0`, `z0`) to (`x1`, `z1`).
+    pub fn rectangle(
+        (x0, z0): (impl Into<String>, impl Into<String>),
+        (x1, z1): (impl Into<String>, impl Into<String>),
+    ) -> Self {
+        Shape::Box {
+            min: Point::xz(x0.into(), z0.into()),
+            max: Point::xz(x1.into(), z1.into()),
+            rotation: None,
         }
     }
 }
@@ -93,10 +331,18 @@ pub struct ObjectInput {
     /// Absent means enabled.
     #[serde(default = "enabled")]
     pub enabled: bool,
+    /// Where objects overlap, the higher priority wins, and among equals
+    /// the later object. Absent means 0.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub priority: i32,
 }
 
 fn enabled() -> bool {
     true
+}
+
+fn is_zero(value: &i32) -> bool {
+    *value == 0
 }
 
 impl ObjectInput {
@@ -106,6 +352,7 @@ impl ObjectInput {
             material,
             shape,
             enabled: true,
+            priority: 0,
         }
     }
 }
@@ -118,6 +365,7 @@ pub struct ObjectPatch {
     pub material: Option<MaterialId>,
     pub shape: Option<Shape<String>>,
     pub enabled: Option<bool>,
+    pub priority: Option<i32>,
 }
 
 /// An object as clients see it, with its shape in project units.
@@ -130,6 +378,7 @@ pub struct ObjectInfo {
     pub shape: Shape<ExprInfo>,
     /// A disabled object is not in the model.
     pub enabled: bool,
+    pub priority: i32,
 }
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -140,6 +389,8 @@ pub struct Object {
     shape: Shape<ExprField>,
     #[serde(default = "enabled")]
     enabled: bool,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    priority: i32,
 }
 
 impl Entity for Object {
@@ -167,6 +418,10 @@ impl Object {
         self.enabled
     }
 
+    pub fn priority(&self) -> i32 {
+        self.priority
+    }
+
     fn info(&self, id: ObjectId, engine: &Engine) -> ObjectInfo {
         ObjectInfo {
             id,
@@ -174,6 +429,7 @@ impl Object {
             material: self.material,
             shape: field_infos(&self.shape, engine),
             enabled: self.enabled,
+            priority: self.priority,
         }
     }
 }
@@ -240,6 +496,7 @@ impl Objects {
             material: input.material,
             shape,
             enabled: input.enabled,
+            priority: input.priority,
         });
         Ok((id, changes))
     }
@@ -273,6 +530,9 @@ impl Objects {
         }
         if let Some(enabled) = patch.enabled {
             object.enabled = enabled;
+        }
+        if let Some(priority) = patch.priority {
+            object.priority = priority;
         }
         Ok(match patch.shape {
             Some(shape) => replace_fields(&mut object.shape, shape, engine)?,

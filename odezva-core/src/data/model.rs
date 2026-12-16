@@ -24,6 +24,7 @@ use crate::{
         output::{Component, MAX_ORDER, Orders, OutputId, OutputKind, Outputs, Sampling},
         project::{FREQUENCY_END, FREQUENCY_START, ProjectDefinition},
         setup::{Drive, SetupId, SolverSetup},
+        shapes::{Outline, ShapeError, constant_shape},
         signal::{SignalId, SignalKind, Signals},
         touchstone_block::BlockFit,
         units::{FrequencyUnit, Interval, Units},
@@ -98,7 +99,7 @@ pub struct ModelDomain {
     pub background: MaterialId,
     pub padding: Faces<ExpressionValue>,
     pub boundaries: Faces<Boundary>,
-    /// The z range: the objects' bounding box plus padding. `None` when it
+    /// The objects' bounding box plus padding. `None` when it
     /// cannot be computed (no objects, or an issue in their bounds or the
     /// padding).
     pub extent: Option<Bounds>,
@@ -277,6 +278,7 @@ pub struct ModelObject {
     pub name: String,
     pub material: MaterialId,
     pub shape: Shape<ExpressionValue>,
+    pub priority: i32,
 }
 
 /// A lumped element with its fields in SI units.
@@ -366,8 +368,12 @@ pub enum IssueCode {
     InvalidInterval,
     /// A value outside its allowed range, such as a negative frequency.
     OutOfRange,
-    /// Two objects occupy the same space, or two elements the same place.
+    /// Two elements in the same place.
     Overlap,
+    /// A shape that is not a simple figure: a polygon whose edges cross or
+    /// that has no area, or a ring whose inner radius is not below its
+    /// outer.
+    InvalidShape,
     /// The domain has no extent: there are no objects to size it by.
     EmptyDomain,
     /// Boundaries that do not fit together, such as a periodic face whose
@@ -582,6 +588,7 @@ impl Model {
             &Selection {
                 dimension: self.domain.dimension,
                 boundaries: self.domain.boundaries,
+                objects: &self.geometry,
                 materials: &self.materials,
                 elements: &self.elements,
                 excitations: self
@@ -637,9 +644,11 @@ impl Model {
                 name: object.name().to_owned(),
                 material: object.material(),
                 shape: field_values(object.shape(), engine, si),
+                priority: object.priority(),
             })
             .collect();
-        model_objects.sort_unstable_by_key(|object| object.id);
+        // The last object containing a point wins it.
+        model_objects.sort_unstable_by_key(|object| (object.priority, object.id));
 
         let mut used: BTreeSet<_> = model_objects.iter().map(|object| object.material).collect();
         used.insert(domain.background());
@@ -721,71 +730,57 @@ impl Model {
         let padding = field_values(domain.padding(), engine, si);
         let padding_values = check_fields(IssueTarget::Domain, "padding.", &padding, &mut issues);
         let boundaries = domain.boundaries();
-        if (boundaries.z_min == Boundary::Periodic) != (boundaries.z_max == Boundary::Periodic) {
-            issues.push(ModelIssue {
-                target: IssueTarget::Domain,
-                field: Some("boundaries".into()),
-                code: IssueCode::BoundaryMismatch,
-                message: "a periodic boundary needs the opposite face to be periodic too".into(),
-            });
+        for (min, max) in [(Face::XMin, Face::XMax), (Face::ZMin, Face::ZMax)] {
+            let periodic = |face| boundaries.get(face) == Some(&Boundary::Periodic);
+            if periodic(min) != periodic(max) {
+                issues.push(ModelIssue {
+                    target: IssueTarget::Domain,
+                    field: Some("boundaries".into()),
+                    code: IssueCode::BoundaryMismatch,
+                    message: format!(
+                        "a periodic boundary needs the opposite face to be periodic too ({} and \
+                         {})",
+                        min.name(),
+                        max.name()
+                    ),
+                });
+            }
         }
 
+        // Overlaps are no issue: the later object in the model wins.
         let mut all_bounded = true;
-        let mut boxes: Vec<(ObjectId, &str, Bounds)> = Vec::new();
+        let mut boxes: Vec<Bounds> = Vec::new();
         for object in &model_objects {
             let target = IssueTarget::Object { id: object.id };
             check_fields(target, "", &object.shape, &mut issues);
-            let Shape::Box { min, max } = &object.shape;
-            let Some(bounds) = constant_bounds(min, max) else {
+            let Some(shape) = constant_shape(&object.shape) else {
                 all_bounded = false;
                 continue;
             };
-            let empty = dimension.axes().iter().find(|&&axis| {
-                let range = bounds.along(axis).expect("every active axis");
-                range.start >= range.end
-            });
-            if let Some(axis) = empty {
-                let range = bounds.along(*axis).expect("every active axis");
-                issues.push(ModelIssue {
-                    target,
-                    field: None,
-                    code: IssueCode::InvalidInterval,
-                    message: format!(
-                        "object '{}' starts at {} m along {}, not below its end {} m",
-                        object.name,
-                        range.start,
-                        axis.name(),
-                        range.end
-                    ),
-                });
-                all_bounded = false;
-                continue;
-            }
-            boxes.push((object.id, &object.name, bounds));
-        }
-
-        // Each object is reported once, against the nearest earlier object
-        // it overlaps, in the order of their starts along the first axis.
-        let first = dimension.axes()[0];
-        let start = |bounds: &Bounds| bounds.along(first).expect("every active axis").start;
-        boxes.sort_by(|a, b| start(&a.2).total_cmp(&start(&b.2)).then(a.0.cmp(&b.0)));
-        for (index, (id, name, bounds)) in boxes.iter().enumerate() {
-            let overlapped = boxes[..index].iter().rev().find(|(_, _, earlier)| {
-                dimension.axes().iter().all(|&axis| {
-                    let (a, b) = (
-                        bounds.along(axis).expect("every active axis"),
-                        earlier.along(axis).expect("every active axis"),
-                    );
-                    a.start < b.end && b.start < a.end
-                })
-            });
-            if let Some((_, other, _)) = overlapped {
-                issues.push(ModelIssue {
-                    target: IssueTarget::Object { id: *id },
-                    field: None,
-                    code: IssueCode::Overlap,
-                    message: format!("object '{name}' overlaps object '{other}'"),
-                });
+            match Outline::new(&shape, dimension) {
+                Ok(outline) => boxes.push(outline.bounds()),
+                Err(ShapeError::Empty { axis, start, end }) => {
+                    issues.push(ModelIssue {
+                        target,
+                        field: None,
+                        code: IssueCode::InvalidInterval,
+                        message: format!(
+                            "object '{}' starts at {start} m along {}, not below its end {end} m",
+                            object.name,
+                            axis.name(),
+                        ),
+                    });
+                    all_bounded = false;
+                }
+                Err(ShapeError::Invalid(reason)) => {
+                    issues.push(ModelIssue {
+                        target,
+                        field: None,
+                        code: IssueCode::InvalidShape,
+                        message: format!("object '{}': {reason}", object.name),
+                    });
+                    all_bounded = false;
+                }
             }
         }
 
@@ -802,12 +797,21 @@ impl Model {
                 message: message.into(),
             });
         }
-        let extent = match &padding_values[..] {
-            &[Some(pad_min), Some(pad_max)] if all_bounded && !boxes.is_empty() => {
-                // Padding exists on the z faces only until 2D adds x faces.
+        // Padding values come in the faces' order: x before z, min before max.
+        let pads: Option<Vec<Real>> = padding_values.iter().copied().collect();
+        let extent = match pads {
+            Some(pads) if all_bounded && !boxes.is_empty() => {
+                let faces: Vec<Face> = padding.iter().map(|(face, _)| face).collect();
+                let pad = |face: Face| {
+                    faces
+                        .iter()
+                        .position(|known| *known == face)
+                        .map_or(0.0, |index| pads[index])
+                };
                 let padding = |axis: Axis| match axis {
-                    Axis::Z => (pad_min, pad_max),
-                    Axis::X | Axis::Y => (0.0, 0.0),
+                    Axis::X => (pad(Face::XMin), pad(Face::XMax)),
+                    Axis::Y => (0.0, 0.0),
+                    Axis::Z => (pad(Face::ZMin), pad(Face::ZMax)),
                 };
                 let mut min = Point::<Real> {
                     x: None,
@@ -818,7 +822,7 @@ impl Model {
                 for &axis in dimension.axes() {
                     let (low, high) = boxes
                         .iter()
-                        .map(|(_, _, bounds)| bounds.along(axis).expect("every active axis"))
+                        .map(|bounds| bounds.along(axis).expect("every active axis"))
                         .fold(
                             (Real::INFINITY, Real::NEG_INFINITY),
                             |(low, high), range| (low.min(range.start), high.max(range.end)),
@@ -833,8 +837,12 @@ impl Model {
         };
 
         let boundaries = domain.boundaries();
-        let model_excitations = build_excitations(excitations, boundaries, engine, si, &mut issues);
+        let model_excitations =
+            build_excitations(excitations, dimension, boundaries, engine, si, &mut issues);
         let model_elements = build_elements(elements, engine, si, &mut issues);
+        if dimension == Dimension::Two {
+            check_not_in_2d(&model_elements, &model_excitations, &mut issues);
+        }
         check_sheets(&model_elements, &model_excitations, extent, &mut issues);
         check_current_densities(&model_excitations, extent, &mut issues);
         let model_outputs =
@@ -1100,6 +1108,7 @@ fn check_frequencies_of_interest(
 
 fn build_excitations(
     excitations: &Excitations,
+    dimension: Dimension,
     boundaries: Faces<Boundary>,
     engine: &Engine,
     si: impl Fn(Quantity) -> Real + Copy,
@@ -1123,6 +1132,7 @@ fn build_excitations(
         };
 
         if let ExcitationKind::FieldSource { direction, .. } = &kind
+            && dimension == Dimension::One
             && let Some(theta) = direction.theta.constant()
             && theta.abs() >= ANGLE_TOLERANCE
             && (theta - PI).abs() >= ANGLE_TOLERANCE
@@ -1138,27 +1148,66 @@ fn build_excitations(
         }
         if let ExcitationKind::PlaneWave { direction, .. } = &kind
             && let Some(theta) = direction.theta.constant()
+            && let Some(phi) = direction.phi.constant()
         {
-            // 1D fields only travel along z.
-            let face = if theta.abs() < ANGLE_TOLERANCE {
-                Some(Face::ZMin)
-            } else if (theta - PI).abs() < ANGLE_TOLERANCE {
-                Some(Face::ZMax)
-            } else {
+            let (kx, kz) = (theta.sin() * phi.cos(), theta.cos());
+            let along_z = kx.abs() < ANGLE_TOLERANCE;
+            let in_plane = (theta.sin() * phi.sin()).abs() < ANGLE_TOLERANCE;
+            let allowed = match dimension {
+                Dimension::One => {
+                    if !along_z {
+                        issue(
+                            "direction.theta",
+                            IssueCode::DimensionMismatch,
+                            format!(
+                                "1D plane waves travel along z: theta must be 0° or 180°, not {}°",
+                                degrees(theta)
+                            ),
+                        );
+                    }
+                    along_z
+                }
+                Dimension::Two => {
+                    if !in_plane {
+                        issue(
+                            "direction.phi",
+                            IssueCode::DimensionMismatch,
+                            format!(
+                                "2D plane waves travel in the x–z plane: phi must be 0° or 180°, \
+                                 not {}°",
+                                degrees(phi)
+                            ),
+                        );
+                    }
+                    in_plane
+                }
+            };
+            // A plane wave comes from outside the domain, through the faces
+            // it travels away from. Along a periodic axis it does not enter:
+            // the domain repeats there, with the phase of its angle.
+            let entered: Vec<(Face, Boundary)> = [
+                (kz > ANGLE_TOLERANCE, Face::ZMin),
+                (kz < -ANGLE_TOLERANCE, Face::ZMax),
+                (kx > ANGLE_TOLERANCE, Face::XMin),
+                (kx < -ANGLE_TOLERANCE, Face::XMax),
+            ]
+            .into_iter()
+            .filter(|(enters, _)| allowed && *enters)
+            .filter_map(|(_, face)| Some((face, *boundaries.get(face)?)))
+            .filter(|(_, boundary)| *boundary != Boundary::Periodic)
+            .collect();
+            if allowed && entered.is_empty() {
                 issue(
                     "direction.theta",
-                    IssueCode::DimensionMismatch,
+                    IssueCode::BoundaryMismatch,
                     format!(
-                        "1D plane waves travel along z: theta must be 0° or 180°, not {}°",
-                        degrees(theta)
+                        "plane wave '{}' travels along periodic faces only, so it enters \
+                         through none",
+                        excitation.name()
                     ),
                 );
-                None
-            };
-            // A plane wave comes from outside the domain, through the face
-            // it travels away from.
-            if let Some(face) = face {
-                let boundary = *boundaries.get(face);
+            }
+            for (face, boundary) in entered {
                 if boundary != Boundary::Open {
                     issue(
                         "direction.theta",
@@ -1175,7 +1224,7 @@ fn build_excitations(
         }
         let place = match &kind {
             ExcitationKind::WaveguidePort { face, .. } => {
-                let boundary = *boundaries.get(*face);
+                let boundary = boundaries.get(*face).copied().unwrap_or(Boundary::Open);
                 if boundary != Boundary::Open {
                     issue(
                         "face",
@@ -1704,6 +1753,7 @@ fn api_name(value: &impl Serialize) -> String {
 struct Selection<'a> {
     dimension: Dimension,
     boundaries: Faces<Boundary>,
+    objects: &'a [ModelObject],
     materials: &'a [ModelMaterial],
     elements: &'a [ModelElement],
     excitations: Vec<&'a ModelExcitation>,
@@ -1739,8 +1789,19 @@ fn check_capabilities(
         if !capabilities.boundaries.contains(boundary) {
             unsupported(
                 IssueTarget::Domain,
-                Some(&format!("boundaries.{face}")),
+                Some(&format!("boundaries.{}", face.name())),
                 format!("{} boundaries", boundary.name()),
+            );
+        }
+    }
+
+    for object in selection.objects {
+        let kind = object.shape.kind();
+        if !capabilities.shapes.contains(&kind) {
+            unsupported(
+                IssueTarget::Object { id: object.id },
+                Some("shape"),
+                format!("{} shapes", kind.name()),
             );
         }
     }
@@ -2013,6 +2074,45 @@ fn constant_bounds(min: &Point<ExpressionValue>, max: &Point<ExpressionValue>) -
         min: constant_point(min)?,
         max: constant_point(max)?,
     })
+}
+
+/// Reports what 2D does not have yet: elements and the sources placed at a
+/// point, which in 1D stand for a plane across the domain.
+fn check_not_in_2d(
+    elements: &[ModelElement],
+    excitations: &[ModelExcitation],
+    issues: &mut Vec<ModelIssue>,
+) {
+    for element in elements {
+        issues.push(ModelIssue {
+            target: IssueTarget::Element { id: element.id },
+            field: None,
+            code: IssueCode::DimensionMismatch,
+            message: format!(
+                "element '{}': 2D projects have no elements yet",
+                element.name
+            ),
+        });
+    }
+    for excitation in excitations {
+        let what = match excitation.kind {
+            ExcitationKind::DiscretePort { .. } => "discrete ports",
+            ExcitationKind::VoltageSource { .. } => "voltage sources",
+            ExcitationKind::CurrentSource { .. } => "current sources",
+            ExcitationKind::CurrentDensity { .. } => "current densities",
+            ExcitationKind::FieldSource { .. } => "field sources",
+            ExcitationKind::PlaneWave { .. } | ExcitationKind::WaveguidePort { .. } => continue,
+        };
+        issues.push(ModelIssue {
+            target: IssueTarget::Excitation { id: excitation.id },
+            field: None,
+            code: IssueCode::DimensionMismatch,
+            message: format!(
+                "excitation '{}': 2D projects have no {what} yet",
+                excitation.name
+            ),
+        });
+    }
 }
 
 /// Angles closer than this, in radians, are equal.

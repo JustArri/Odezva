@@ -9,8 +9,9 @@ import type {
 export const constant = (value: ExpressionValue): number | null =>
     value.kind === 'value' ? value.value : null;
 
-/** A 1D shape's ends along z. 1D boxes always give z. */
+/** A 1D shape's ends along z. 1D shapes are boxes, which always give z. */
 export function zRange(shape: ShapeExprInfo): { start: ExprInfo; end: ExprInfo } {
+    if (shape.type !== 'box') throw new Error('1D shapes are boxes');
     return { start: shape.min.z!, end: shape.max.z! };
 }
 
@@ -24,7 +25,7 @@ export type Span = { id: number; start: number; end: number };
 /** Enabled objects with constant, ordered bounds, in project length units. */
 export function objectSpans(details: ProjectDetails): Span[] {
     return details.geometry.flatMap((object) => {
-        if (!object.enabled) return [];
+        if (!object.enabled || object.shape.type !== 'box') return [];
         const range = zRange(object.shape);
         const start = constant(range.start.value);
         const end = constant(range.end.value);

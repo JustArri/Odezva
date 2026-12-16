@@ -329,7 +329,8 @@ Shape
 
 - A shape must match the domain dimension; a mismatch is a model issue.
 - Overlapping objects are a model issue, as today. Boolean shapes will be the
-  way to combine objects in 2D/3D.
+  way to combine objects in 2D/3D. *Superseded on 2026-12-16: overlaps
+  resolve by priority in every dimension (see [2D projects](project-2d.md)).*
 - Layers became `Interval` objects with a material, now `Box` objects
   (see "Dimensions"); the API's `layers` are now objects, listed as `geometry`.
 - `enabled` (default true): a disabled object is kept but left out of the
@@ -982,7 +983,8 @@ Shape
   geometry tree, where objects get a `parent` group and booleans combine
   children. A flat list is a tree without groups, so nothing is thrown
   away. Overlaps stay an issue in 1D; whether 3D uses priorities instead is
-  decided with the tree.
+  decided with the tree. *Superseded on 2026-12-16: every dimension uses
+  priorities (see [2D projects](project-2d.md)).*
 
 ### Domain
 
@@ -1285,7 +1287,8 @@ Agreed on 2026-12-14:
    (`w = 2` means 2 mm when the length unit is mm), and the model converts
    them to SI.
 2. **Overlapping objects:** stay a model issue. Boolean shapes will combine
-   objects in 2D/3D.
+   objects in 2D/3D. *Superseded on 2026-12-16: the higher priority wins,
+   then the later object (see [2D projects](project-2d.md)).*
 3. **Deleting a material in use:** rejected; the error lists what uses it.
 4. **Ports in 1D:** only on the domain faces z-min and z-max.
 5. **Names:** unique within each collection.

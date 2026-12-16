@@ -11,6 +11,7 @@
 use crate::data::{
     domain::{Boundary, Dimension},
     excitation::ExcitationKind,
+    object::ShapeKind,
     output::{OutputKind, Sampling},
     setting::SettingSpec,
     signal::SignalKind,
@@ -65,9 +66,16 @@ pub struct Capabilities {
     #[serde(default)]
     pub simultaneous: bool,
     pub boundaries: Vec<Boundary>,
+    /// Shape types; absent means boxes only.
+    #[serde(default = "boxes")]
+    pub shapes: Vec<ShapeKind>,
     pub excitations: Vec<ExcitationType>,
     pub signals: Vec<SignalType>,
     pub outputs: Vec<OutputType>,
+}
+
+fn boxes() -> Vec<ShapeKind> {
+    vec![ShapeKind::Box]
 }
 
 /// A solver as it describes itself.

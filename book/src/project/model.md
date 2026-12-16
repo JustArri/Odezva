@@ -48,7 +48,8 @@ or setup with its id. `field` names the field when there is one (such as
 | `unevaluable` | A field has no value: a syntax error, an unknown parameter, a cycle, a numerical error |
 | `invalid_interval` | A start that is not before its end |
 | `out_of_range` | A value outside its allowed range, such as a negative frequency |
-| `overlap` | Two objects occupy the same space |
+| `overlap` | Two elements in the same place |
+| `invalid_shape` | A polygon whose edges cross or that has no area, or a ring whose inner radius is not below its outer |
 | `empty_domain` | No enabled objects, so the domain has no size |
 | `boundary_mismatch` | Boundaries that do not fit: one periodic face alone, a port or incoming plane wave on a face that is not open |
 | `port_conflict` | Two ports on one face with the same polarization |

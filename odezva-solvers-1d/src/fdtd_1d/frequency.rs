@@ -70,6 +70,7 @@ impl Solver for Fdfd1d {
                 diodes: false,
                 simultaneous: false,
                 boundaries: vec![Boundary::Electric, Boundary::Magnetic, Boundary::Open],
+                shapes: vec![crate::data::object::ShapeKind::Box],
                 excitations: vec![PlaneWave, WaveguidePort],
                 signals: vec![
                     Gaussian,

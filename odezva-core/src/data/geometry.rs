@@ -50,6 +50,7 @@ impl Dimension {
     pub fn axes(self) -> &'static [Axis] {
         match self {
             Dimension::One => &[Axis::Z],
+            Dimension::Two => &[Axis::X, Axis::Z],
         }
     }
 
@@ -60,6 +61,7 @@ impl Dimension {
     pub fn label(self) -> &'static str {
         match self {
             Dimension::One => "1D",
+            Dimension::Two => "2D",
         }
     }
 }
@@ -93,6 +95,15 @@ impl<F> Point<F> {
     pub fn z(z: F) -> Self {
         Self {
             x: None,
+            y: None,
+            z: Some(z),
+        }
+    }
+
+    /// A point in the x–z plane, as 2D projects use.
+    pub fn xz(x: F, z: F) -> Self {
+        Self {
+            x: Some(x),
             y: None,
             z: Some(z),
         }

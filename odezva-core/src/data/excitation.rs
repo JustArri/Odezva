@@ -519,8 +519,8 @@ impl<F> ExcitationKind<F> {
         }
     }
 
-    /// Checks what fields cannot: a port has at least one mode, and a
-    /// position the axes of `dimension`.
+    /// Checks what fields cannot: a port has at least one mode and a face of
+    /// `dimension`, and a position the axes of `dimension`.
     pub fn check_shape(&self, dimension: Dimension) -> Result<(), ProjectError> {
         if self.is_port() && self.modes().is_empty() {
             return Err(ProjectError::InvalidExcitation(
@@ -531,6 +531,15 @@ impl<F> ExcitationKind<F> {
             position
                 .check_axes(dimension, "position")
                 .map_err(ProjectError::DimensionMismatch)?;
+        }
+        if let ExcitationKind::WaveguidePort { face, .. } = self
+            && !Face::of(dimension).contains(face)
+        {
+            return Err(ProjectError::DimensionMismatch(format!(
+                "{} projects have no face {}",
+                dimension.label(),
+                face.name()
+            )));
         }
         if let ExcitationKind::CurrentDensity { region, .. } = self {
             region

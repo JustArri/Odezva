@@ -226,7 +226,8 @@ other addresses). `bun run check` and
   background opens the domain.
 - **Editing in the 1D view:** drags are free by default: they do not snap,
   and an object slides over others (it is drawn on top while moving), so
-  it can be put between two others; overlaps are then a model issue to fix.
+  it can be put between two others. Where objects overlap, the higher
+  priority wins, then the later object (see [2D projects](project-2d.md)).
   Dragging an edge moves one object's end: dragging right moves the
   starts there, left the ends. With Ctrl, drags align instead: they snap to
   the other ends within 6 px, else to a 1-2-5 grid of about 8 px; an edge

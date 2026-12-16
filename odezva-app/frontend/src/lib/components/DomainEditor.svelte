@@ -4,6 +4,7 @@
     import type { Boundary, DomainPatch, FacesBoundary } from '$lib/generated/editor/models';
     import type { ProjectStore } from '$lib/state/project.svelte';
     import { domainExtent } from '$lib/geometry';
+    import { extent2d } from '$lib/shapes';
     import { lengthUnits, formatNumber } from '$lib/units';
     import { cssColor } from '$lib/materials';
     import ExprInput from './ExprInput.svelte';
@@ -13,7 +14,9 @@
     const details = $derived(store.details!);
     const domain = $derived(details.domain);
     const unit = $derived(lengthUnits[details.units.length]);
-    const extent = $derived(domainExtent(details));
+    const flat = $derived(domain.dimension === 'two');
+    const extent = $derived(flat ? null : domainExtent(details));
+    const plane = $derived(flat ? extent2d(details) : null);
     const background = $derived(details.materials.find((m) => m.id === domain.background));
     let error = $state<string | null>(null);
 
@@ -26,10 +29,20 @@
         }
     }
 
-    const faces = [
+    type FaceKey = keyof FacesBoundary;
+    const allFaces = [
+        { key: 'x_min', label: 'x min' },
+        { key: 'x_max', label: 'x max' },
         { key: 'z_min', label: 'z min' },
         { key: 'z_max', label: 'z max' }
     ] as const;
+    const faces = $derived(allFaces.filter((face) => flat || face.key.startsWith('z')));
+    const partner: Record<FaceKey, FaceKey> = {
+        x_min: 'x_max',
+        x_max: 'x_min',
+        z_min: 'z_max',
+        z_max: 'z_min'
+    };
 
     const boundaries: Record<Boundary, string> = {
         open: 'Open (absorbing)',
@@ -38,17 +51,24 @@
         periodic: 'Periodic'
     };
 
-    function setBoundary(face: keyof FacesBoundary, value: Boundary) {
+    function setBoundary(face: FaceKey, value: Boundary) {
         const next = { ...domain.boundaries, [face]: value };
-        // Periodic faces come in pairs.
-        if (value === 'periodic') {
-            next.z_min = 'periodic';
-            next.z_max = 'periodic';
-        } else if (domain.boundaries[face] === 'periodic') {
-            next[face === 'z_min' ? 'z_max' : 'z_min'] = value;
-        }
+        // Periodic faces come in pairs along an axis.
+        if (value === 'periodic') next[partner[face]] = 'periodic';
+        else if (domain.boundaries[face] === 'periodic') next[partner[face]] = value;
         return patch({ boundaries: next });
     }
+
+    function setPadding(face: FaceKey, expression: string) {
+        const padding = Object.fromEntries(
+            Object.entries(domain.padding).map(([key, info]) => [key, info?.expression])
+        ) as Record<FaceKey, string>;
+        padding[face] = expression;
+        return edits.updateDomain(store, { padding });
+    }
+
+    const span = (range: [number, number]) =>
+        `${formatNumber(range[0])} … ${formatNumber(range[1])}`;
 
     const select = 'control';
 </script>
@@ -57,11 +77,22 @@
     <section>
         <h2 class="text-base font-semibold">Domain</h2>
         <p class="text-muted mt-1">
-            1D along z. The domain spans the objects plus the padding on each side; the background
-            fills everything the objects leave.
+            {flat ? '2D in the x–z plane, uniform along y.' : '1D along z.'} The domain spans the objects
+            plus the padding on each side; the background fills everything the objects leave.
         </p>
         <p class="mt-3">
-            {#if extent}
+            {#if plane}
+                Extent <span class="font-mono tabular-nums">
+                    x {span(plane.outer.x)}, z {span(plane.outer.z)}
+                    {unit}
+                </span>
+                <span class="text-muted">
+                    ({formatNumber(plane.outer.x[1] - plane.outer.x[0])} × {formatNumber(
+                        plane.outer.z[1] - plane.outer.z[0]
+                    )}
+                    {unit})
+                </span>
+            {:else if extent}
                 Extent <span class="font-mono tabular-nums">
                     {formatNumber(extent.start)} … {formatNumber(extent.end)}
                     {unit}
@@ -126,15 +157,8 @@
                     <ExprInput
                         label="Padding"
                         {unit}
-                        info={domain.padding[face.key]}
-                        commit={(expression) =>
-                            edits.updateDomain(store, {
-                                padding: {
-                                    z_min: domain.padding.z_min.expression,
-                                    z_max: domain.padding.z_max.expression,
-                                    [face.key]: expression
-                                }
-                            })} />
+                        info={domain.padding[face.key]!}
+                        commit={(expression) => setPadding(face.key, expression)} />
                 </div>
             {/each}
         </div>

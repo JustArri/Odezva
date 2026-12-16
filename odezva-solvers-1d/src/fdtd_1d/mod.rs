@@ -44,7 +44,7 @@ use crate::{
         geometry::Axis,
         material::{MaterialId, MaterialKind},
         model::{Model, ModelExcitation},
-        object::Shape,
+        object::{Shape, ShapeKind},
         setting::{SettingSpec, Settings},
         signal::SignalId,
     },
@@ -131,6 +131,7 @@ impl Solver for Fdtd1d {
                     Boundary::Open,
                     Boundary::Periodic,
                 ],
+                shapes: vec![ShapeKind::Box],
                 excitations: vec![
                     PlaneWave,
                     WaveguidePort,
@@ -918,7 +919,9 @@ impl<'a> Problem<'a> {
         regions[materials.index(model.domain.background)?].push((extent.start, extent.end));
         let mut objects = Vec::new();
         for object in &model.geometry {
-            let Shape::Box { min, max } = &object.shape;
+            let Shape::Box { min, max, .. } = &object.shape else {
+                return Err("1D objects are boxes".into());
+            };
             let (Some(start), Some(end)) = (&min.z, &max.z) else {
                 return Err("an object has no z coordinates".into());
             };
@@ -1108,6 +1111,7 @@ impl<'a> Problem<'a> {
                     let (node, cell) = match face {
                         Face::ZMin => (grid.first, grid.first),
                         Face::ZMax => (grid.last, grid.last - 1),
+                        Face::XMin | Face::XMax => return Err("1D ports are on z faces".into()),
                     };
                     let eta = grid.cells[cell].eta();
                     let reference_impedance = match reference_impedance {

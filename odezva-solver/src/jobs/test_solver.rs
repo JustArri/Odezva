@@ -15,6 +15,7 @@ use crate::{
         excitation::ExcitationKind,
         field::Quantity,
         geometry::Axis,
+        object::ShapeKind,
         setting::SettingSpec,
     },
     jobs::{
@@ -83,6 +84,7 @@ impl TestKind {
                 diodes: false,
                 simultaneous: false,
                 boundaries,
+                shapes: vec![ShapeKind::Box],
                 excitations: vec![PlaneWave, WaveguidePort],
                 signals: vec![
                     Gaussian,
@@ -121,6 +123,7 @@ impl TestKind {
                 diodes: false,
                 simultaneous: false,
                 boundaries,
+                shapes: vec![ShapeKind::Box],
                 excitations: vec![PlaneWave, WaveguidePort],
                 signals: vec![
                     Gaussian,
