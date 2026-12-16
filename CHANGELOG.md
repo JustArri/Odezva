@@ -6,6 +6,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 ### Added
+ - current density excitations over a region, varying in space
  - instantaneous nonlinear materials (χ⁽²⁾ and Kerr χ⁽³⁾)
  - lossy metal materials, solved by their surface impedance
  - diagonal anisotropic materials (per-axis ε, μ, σ and σm), solved by the 1D FDTD along x and y
