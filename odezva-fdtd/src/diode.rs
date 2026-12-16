@@ -8,7 +8,7 @@
 //! smoothly, −IBV (e^(−(V+BV)/nVt) − e^(−BV/nVt)), so it is 0 at V = 0.
 //! The transit time stores the charge of the forward current only.
 
-use crate::data::element::DiodeBias;
+use odezva_core::data::element::DiodeBias;
 
 /// k/q, V/K.
 const BOLTZMANN_PER_CHARGE: f64 = 1.380_649e-23 / 1.602_176_634e-19;
@@ -18,7 +18,7 @@ const LIMIT: f64 = 80.0;
 
 /// One diode's parameters at one time, SI.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct Diode {
+pub struct Diode {
     pub saturation_current: f64,
     pub emission_coefficient: f64,
     pub series_resistance: f64,
@@ -250,7 +250,7 @@ impl Diode {
 /// changes from their values at junction voltage `at`, for runs in
 /// deviations from a bias point.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Biased<'a> {
+pub struct Biased<'a> {
     pub diode: &'a Diode,
     pub at: f64,
 }

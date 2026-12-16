@@ -12,7 +12,7 @@
         ElementPatch,
         Topology
     } from '$lib/generated/editor/models';
-    import { domainExtent } from '$lib/geometry';
+    import { middlePoint } from '$lib/shapes';
     import { parseTouchstone } from '$lib/touchstoneImport';
     import { freshName } from '$lib/materials';
     import { ask } from '$lib/state/dialog.svelte';
@@ -34,6 +34,7 @@
     import EntityList from './EntityList.svelte';
     import ExprInput from './ExprInput.svelte';
     import OptionalExpr from './OptionalExpr.svelte';
+    import Placement from './Placement.svelte';
     import UnitSymbol from './UnitSymbol.svelte';
     import TextCell from './TextCell.svelte';
 
@@ -42,6 +43,7 @@
     const canvas = workspaceCanvas();
 
     const details = $derived(store.details!);
+    const flat = $derived(details.domain.dimension === 'two');
     const elements = $derived(details.elements);
     const element = $derived(elements.find((entry) => entry.id === selectedId()) ?? null);
     const units = $derived({
@@ -71,11 +73,9 @@
 
     function add() {
         return attempt(async () => {
-            const extent = domainExtent(details);
-            const z = extent ? formatNumber((extent.box.start + extent.box.end) / 2) : '0';
             const id = await edits.elements.create(store, {
                 name: freshName('element', elements),
-                position: { z },
+                position: middlePoint(details),
                 circuit: { type: 'rlc', topology: 'parallel', resistance: '50' }
             });
             await select(store.id, 'elements', id);
@@ -295,7 +295,13 @@
     const symbols: Record<Part, string> = { resistance: 'R', inductance: 'L', capacitance: 'C' };
 
     function summary(target: ElementInfo): string {
-        const z = `z = ${target.position.z?.expression ?? '?'} ${units.length}`;
+        const place = (point: typeof target.position) =>
+            flat
+                ? `(${point.x?.expression ?? '?'}, ${point.z?.expression ?? '?'})`
+                : `z = ${point.z?.expression ?? '?'}`;
+        const z = target.end
+            ? `${place(target.position)} to ${place(target.end)} ${units.length}`
+            : `${place(target.position)} ${units.length}`;
         if (target.circuit.type === 'touchstone') {
             const block = target.circuit;
             return `Touchstone ${block.source ?? block.parameter.toUpperCase()}, ${block.frequencies.length} points · ${z}`;
@@ -388,18 +394,20 @@
                 {/if}
                 <section class="grid gap-2">
                     <h3 class="font-semibold">Position</h3>
-                    <div class="grid grid-cols-2 gap-3">
-                        <ExprInput
-                            label="z"
-                            unit={units.length}
-                            info={target.position.z!}
-                            commit={(z) => patch(target.id, { position: { z } })} />
-                    </div>
-                    <p class="text-muted text-xs">
-                        Constant, and strictly inside the domain. In 1D an element is a sheet across
-                        the domain at z: RLC values or a one-port's admittance per square, or an
-                        array of diodes or circuits.
-                    </p>
+                    <Placement
+                        {flat}
+                        unit={units.length}
+                        position={target.position}
+                        end={target.end}
+                        commitPosition={(position) => patch(target.id, { position })}
+                        commitEnd={(end) => patch(target.id, { end })} />
+                    {#if !flat}
+                        <p class="text-muted text-xs">
+                            Constant, and strictly inside the domain. In 1D an element is a sheet
+                            across the domain at z: RLC values or a one-port's admittance per
+                            square, or an array of diodes or circuits.
+                        </p>
+                    {/if}
                 </section>
                 {#if pending === target.id || target.circuit.type === 'touchstone'}
                     {@const block = target.circuit.type === 'touchstone' ? target.circuit : null}

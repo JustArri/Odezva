@@ -16,7 +16,7 @@ use crate::{
     data::{
         collection::{Collection, Entity, entity_id},
         domain::{Dimension, Face},
-        element::PITCH,
+        element::{PITCH, check_end},
         field::{
             ExprField, ExprInfo, FieldSet, FieldSpec, Quantity, check_fields, create_fields,
             delete_fields, field_ids, field_infos, field_specs, replace_fields,
@@ -149,6 +149,10 @@ pub enum ExcitationKind<F> {
     /// terminal with a polarization, at least one.
     DiscretePort {
         position: Point<F>,
+        /// In 2D, the other end of the edge it spans in the plane, along x
+        /// or z; absent, it spans an edge along y through `position`.
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        end: Option<Point<F>>,
         modes: Vec<Mode<F>>,
         #[serde(default = "none", skip_serializing_if = "Option::is_none")]
         impedance: Option<F>,
@@ -160,6 +164,10 @@ pub enum ExcitationKind<F> {
     /// gap `pitch`.
     VoltageSource {
         position: Point<F>,
+        /// In 2D, the other end of the edge it spans in the plane, along x
+        /// or z; absent, it spans an edge along y through `position`.
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        end: Option<Point<F>>,
         polarization: Polarization<F>,
         pitch: F,
         voltage: F,
@@ -169,6 +177,10 @@ pub enum ExcitationKind<F> {
     /// Idle, it is open. In 1D a square array of period `pitch`.
     CurrentSource {
         position: Point<F>,
+        /// In 2D, the other end of the edge it spans in the plane, along x
+        /// or z; absent, it spans an edge along y through `position`.
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        end: Option<Point<F>>,
         polarization: Polarization<F>,
         pitch: F,
         current: F,
@@ -325,10 +337,12 @@ impl<F> FieldSet<F> for ExcitationKind<F> {
             }
             ExcitationKind::DiscretePort {
                 position,
+                end,
                 modes,
                 impedance,
             } => {
                 let mut fields = position.prefixed_fields("position.");
+                fields.extend(end_fields(end));
                 fields.extend(mode_fields(modes));
                 fields.extend(
                     impedance
@@ -339,22 +353,24 @@ impl<F> FieldSet<F> for ExcitationKind<F> {
             }
             ExcitationKind::VoltageSource {
                 position,
+                end,
                 polarization,
                 pitch,
                 voltage,
             } => source_fields(
-                position,
+                (position, end),
                 polarization,
                 pitch,
                 ("voltage", &VOLTAGE, voltage),
             ),
             ExcitationKind::CurrentSource {
                 position,
+                end,
                 polarization,
                 pitch,
                 current,
             } => source_fields(
-                position,
+                (position, end),
                 polarization,
                 pitch,
                 ("current", &CURRENT, current),
@@ -426,20 +442,24 @@ impl<F> FieldSet<F> for ExcitationKind<F> {
             },
             ExcitationKind::DiscretePort {
                 position,
+                end,
                 modes,
                 impedance,
             } => ExcitationKind::DiscretePort {
                 position: position.map(f),
+                end: end.map(|end| end.map(f)),
                 modes: map_modes(modes, f),
                 impedance: impedance.map(|value| f(&IMPEDANCE, value)),
             },
             ExcitationKind::VoltageSource {
                 position,
+                end,
                 polarization,
                 pitch,
                 voltage,
             } => ExcitationKind::VoltageSource {
                 position: position.map(f),
+                end: end.map(|end| end.map(f)),
                 polarization: Polarization {
                     angle: f(&ANGLE, polarization.angle),
                 },
@@ -448,11 +468,13 @@ impl<F> FieldSet<F> for ExcitationKind<F> {
             },
             ExcitationKind::CurrentSource {
                 position,
+                end,
                 polarization,
                 pitch,
                 current,
             } => ExcitationKind::CurrentSource {
                 position: position.map(f),
+                end: end.map(|end| end.map(f)),
                 polarization: Polarization {
                     angle: f(&ANGLE, polarization.angle),
                 },
@@ -487,13 +509,21 @@ impl<F> FieldSet<F> for ExcitationKind<F> {
 }
 
 /// The fields of an ideal source, its amplitude last.
+/// The fields of an edge's other end, prefixed `end.`.
+fn end_fields<F>(end: &Option<Point<F>>) -> Vec<(String, &'static FieldSpec, &F)> {
+    end.as_ref()
+        .map(|end| end.prefixed_fields("end."))
+        .unwrap_or_default()
+}
+
 fn source_fields<'a, F>(
-    position: &'a Point<F>,
+    (position, end): (&'a Point<F>, &'a Option<Point<F>>),
     polarization: &'a Polarization<F>,
     pitch: &'a F,
     (name, spec, amplitude): (&str, &'static FieldSpec, &'a F),
 ) -> Vec<(String, &'static FieldSpec, &'a F)> {
     let mut fields = position.prefixed_fields("position.");
+    fields.extend(end_fields(end));
     fields.extend([
         ("polarization.angle".to_owned(), &ANGLE, &polarization.angle),
         ("pitch".to_owned(), &PITCH, pitch),
@@ -575,6 +605,17 @@ impl<F> ExcitationKind<F> {
         }
     }
 
+    /// In 2D, the other end of a discrete port's or a source's edge in the
+    /// plane.
+    pub fn end(&self) -> Option<&Point<F>> {
+        match self {
+            ExcitationKind::DiscretePort { end, .. }
+            | ExcitationKind::VoltageSource { end, .. }
+            | ExcitationKind::CurrentSource { end, .. } => end.as_ref(),
+            _ => None,
+        }
+    }
+
     /// Checks what fields cannot: a port has at least one mode and a face of
     /// `dimension`, and a position the axes of `dimension`.
     pub fn check_shape(&self, dimension: Dimension) -> Result<(), ProjectError> {
@@ -587,6 +628,9 @@ impl<F> ExcitationKind<F> {
             position
                 .check_axes(dimension, "position")
                 .map_err(ProjectError::DimensionMismatch)?;
+        }
+        if let Some(end) = self.end() {
+            check_end(end, dimension)?;
         }
         if let ExcitationKind::WaveguidePort { face, region, .. } = self {
             if !Face::of(dimension).contains(face) {
@@ -666,6 +710,7 @@ impl ExcitationKind<String> {
     pub fn discrete_port_z(z: &str) -> Self {
         ExcitationKind::DiscretePort {
             position: Point::z(z.to_owned()),
+            end: None,
             modes: vec![Mode::Tem {
                 polarization: Polarization {
                     angle: "0".to_owned(),
@@ -679,6 +724,7 @@ impl ExcitationKind<String> {
     pub fn voltage_source_z(z: &str, voltage: &str, pitch: &str) -> Self {
         ExcitationKind::VoltageSource {
             position: Point::z(z.to_owned()),
+            end: None,
             polarization: Polarization {
                 angle: "0".to_owned(),
             },
@@ -691,6 +737,7 @@ impl ExcitationKind<String> {
     pub fn current_source_z(z: &str, current: &str, pitch: &str) -> Self {
         ExcitationKind::CurrentSource {
             position: Point::z(z.to_owned()),
+            end: None,
             polarization: Polarization {
                 angle: "0".to_owned(),
             },

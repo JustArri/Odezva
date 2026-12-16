@@ -131,10 +131,11 @@ replaced it the same day.
 ## Not in 2D yet
 
 Lumped elements, discrete ports, current densities and field sources are
-placed at a point that, in 1D, stands for a plane across the domain. What
-they are in 2D (a line along y, or a segment in the plane, per unit length
-in y) is decided with the 2D solver. Until then a 2D project that has one
-is a `dimension_mismatch` issue. The material map, which samples the 1D
+placed at a point that, in 1D, stands for a plane across the domain.
+Elements, discrete ports and sources became edges in 2D, along y or, with
+an `end`, in the plane ([design](fdtd-2d-elements.md)). Current densities
+and field sources in a 2D project are still a `dimension_mismatch`
+issue. The material map, which samples the 1D
 geometry strip's colors, is 1D only as well.
 
 ## Decisions

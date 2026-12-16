@@ -2501,3 +2501,252 @@ fn a_lossless_grating_in_a_bloch_cell_keeps_power_as_its_orders_open() {
         assert!(worst < 0.003, "ψ {psi}: power off by {worst}");
     }
 }
+
+/// An element of `circuit` from `position` to `end`, mm, or along y.
+fn element_2d(
+    project: &mut Project,
+    name: &str,
+    position: (&str, &str),
+    end: Option<(&str, &str)>,
+    circuit: crate::data::element::Circuit<String>,
+) {
+    project
+        .create_element(crate::data::element::ElementInput {
+            name: name.into(),
+            position: Point::xz(position.0.into(), position.1.into()),
+            end: end.map(|(x, z)| Point::xz(x.into(), z.into())),
+            circuit,
+        })
+        .unwrap();
+}
+
+/// A parallel-plate line, plates at x = 0 and 10 mm, along z over 60 mm,
+/// with TEM ports at both ends: its characteristic impedance per metre
+/// along y is η₀ d.
+fn plate_line() -> Project {
+    let mut project = project("10", "60", Boundary::Electric, Boundary::Open);
+    eigen_port(&mut project, "in", Face::ZMin, &[(System::TmY, 1)], None);
+    eigen_port(&mut project, "out", Face::ZMax, &[(System::TmY, 1)], None);
+    s_parameters(&mut project);
+    energy_balance(&mut project);
+    project
+}
+
+const ETA_0: f64 = 376.730_313_412;
+
+/// An admittance per metre along y at a frequency, S.
+type Admittance = fn(f64) -> Complex;
+
+#[test]
+fn a_resistor_and_a_capacitor_across_a_plate_line_load_it_as_the_line_model_says() {
+    use crate::data::element::{Circuit, Topology};
+    let z0 = ETA_0 * 0.01;
+    // A shunt admittance Y per metre across a line of Z₀: S₂₁ = 2/(2 + Z₀Y)
+    // and S₁₁ = S₂₁ − 1.
+    let cases: [(Circuit<String>, Admittance); 2] = [
+        (Circuit::resistor("2"), |_| Complex::new(0.5, 0.0)),
+        (
+            Circuit::Rlc {
+                topology: Topology::Parallel,
+                resistance: None,
+                inductance: None,
+                capacitance: Some("20".into()),
+            },
+            |f| Complex::new(0.0, 2.0 * PI * f * 20e-12),
+        ),
+    ];
+    for (circuit, admittance) in cases {
+        let mut project = plate_line();
+        element_2d(
+            &mut project,
+            "load",
+            ("0", "30"),
+            Some(("10", "30")),
+            circuit,
+        );
+        let results = run(&mut project, "30");
+        let (frequencies, n, s) = s_matrix(&results);
+        assert_eq!(n, 2);
+        let balance = balance_of(&results);
+        let incident = real(&balance.incident.data);
+        let residual = real(&balance.residual.data);
+        let mut worst: f64 = 0.0;
+        for (k, &f) in frequencies.iter().enumerate() {
+            let at = |i: usize, j: usize| s[(k * n + i) * n + j];
+            let s21 = Complex::new(2.0, 0.0) / (Complex::new(2.0, 0.0) + admittance(f) * z0);
+            let s11 = s21 - Complex::new(1.0, 0.0);
+            worst = worst
+                .max((at(1, 0).abs() - s21.abs()).abs())
+                .max((at(0, 0).abs() - s11.abs()).abs());
+        }
+        for (k, incident) in incident.iter().enumerate() {
+            assert!(
+                (residual[k] / incident).abs() < 5e-3,
+                "residual {}",
+                residual[k] / incident
+            );
+        }
+        assert!(worst < 5e-3, "|S| off by up to {worst}");
+    }
+}
+
+#[test]
+fn a_discrete_port_across_a_plate_line_sees_both_halves() {
+    let z0 = ETA_0 * 0.01;
+    for resistance in [1.0, 10.0] {
+        let mut project = project("10", "60", Boundary::Electric, Boundary::Open);
+        project
+            .create_excitation(ExcitationInput {
+                name: "feed".into(),
+                signal: None,
+                kind: ExcitationKind::DiscretePort {
+                    position: Point::xz("0".into(), "30".into()),
+                    end: Some(Point::xz("10".into(), "30".into())),
+                    modes: vec![Mode::Tem {
+                        polarization: Polarization { angle: "0".into() },
+                    }],
+                    impedance: Some(resistance.to_string()),
+                },
+            })
+            .unwrap();
+        s_parameters(&mut project);
+        let results = run(&mut project, "30");
+        let (frequencies, n, s) = s_matrix(&results);
+        assert_eq!(n, 1);
+        let expected = (z0 / 2.0 - resistance) / (z0 / 2.0 + resistance);
+        for (k, &f) in frequencies.iter().enumerate() {
+            assert!(
+                (s[k] - Complex::new(expected, 0.0)).abs() < 0.01,
+                "{resistance} Ω at {f}: S11 {:?}, not {expected}",
+                s[k]
+            );
+        }
+    }
+}
+
+#[test]
+fn a_row_of_line_resistors_along_y_acts_as_a_resistive_sheet() {
+    // One line every mm across a 10 mm periodic cell, off its faces: a
+    // sheet of R Δx per square. At η₀/2 it passes half the field and reflects half.
+    let mut project = project("10", "60", Boundary::Periodic, Boundary::Open);
+    eigen_port(&mut project, "in", Face::ZMin, &[(System::TeY, 1)], None);
+    eigen_port(&mut project, "out", Face::ZMax, &[(System::TeY, 1)], None);
+    s_parameters(&mut project);
+    let ohms = (ETA_0 / 2.0 / 1e-3).to_string();
+    for k in 0..10 {
+        element_2d(
+            &mut project,
+            &format!("r{k}"),
+            (&format!("{k}.5"), "30"),
+            None,
+            crate::data::element::Circuit::resistor(&ohms),
+        );
+    }
+    let results = run(&mut project, "20");
+    let (frequencies, n, s) = s_matrix(&results);
+    for (k, &f) in frequencies.iter().enumerate() {
+        let at = |i: usize, j: usize| s[(k * n + i) * n + j];
+        assert!(
+            (at(1, 0).abs() - 0.5).abs() < 0.005 && (at(0, 0).abs() - 0.5).abs() < 0.005,
+            "at {f}: |S21| {} and |S11| {}",
+            at(1, 0).abs(),
+            at(0, 0).abs()
+        );
+    }
+}
+
+#[test]
+fn sources_across_a_plate_line_launch_what_the_line_model_says() {
+    // Across the middle of an open line of Z₀ per metre: a voltage source
+    // of V holds Eₓ = V/d, and a current source of I per metre (one per
+    // metre along y) drives both halves, Eₓ = I Z₀/(2d). Both run outward.
+    let z0 = ETA_0 * 0.01;
+    for (voltage, expected) in [(true, 1.0 / 0.01), (false, z0 / 2.0 / 0.01)] {
+        let mut project = project("10", "60", Boundary::Electric, Boundary::Open);
+        let (position, end) = (
+            Point::xz("0".to_owned(), "30".to_owned()),
+            Some(Point::xz("10".to_owned(), "30".to_owned())),
+        );
+        let polarization = Polarization { angle: "0".into() };
+        let kind = if voltage {
+            ExcitationKind::VoltageSource {
+                position,
+                end,
+                polarization,
+                pitch: "1000".into(),
+                voltage: "1".into(),
+            }
+        } else {
+            ExcitationKind::CurrentSource {
+                position,
+                end,
+                polarization,
+                pitch: "1000".into(),
+                current: "1".into(),
+            }
+        };
+        project
+            .create_excitation(ExcitationInput {
+                name: "source".into(),
+                signal: None,
+                kind,
+            })
+            .unwrap();
+        probe(&mut project, ProbeField::E, Component::X, ("5", "45"));
+        let results = run(&mut project, "30");
+        let error = probe_error(&results, 0, expected, 0.015 / C_0);
+        assert!(
+            error < 0.02 * expected,
+            "voltage source {voltage}: off by {error} of {expected}"
+        );
+    }
+}
+
+#[test]
+fn a_diode_across_a_plate_line_rectifies() {
+    use crate::data::element::{Circuit, Diode};
+    let mut project = project("10", "60", Boundary::Electric, Boundary::Open);
+    eigen_port(&mut project, "in", Face::ZMin, &[(System::TmY, 1)], None);
+    element_2d(
+        &mut project,
+        "detector",
+        ("0", "30"),
+        Some(("10", "30")),
+        Circuit::Diode(Box::new(Diode {
+            angle: "0".into(),
+            pitch: "1000".into(),
+            saturation_current: Some("1e-9".into()),
+            emission_coefficient: None,
+            series_resistance: Some("0.01".into()),
+            junction_capacitance: None,
+            junction_potential: None,
+            grading_coefficient: None,
+            depletion_coefficient: None,
+            transit_time: None,
+            breakdown_voltage: None,
+            breakdown_current: None,
+            temperature: None,
+            shunt_conductance: None,
+            parallel_capacitance: None,
+            bias: None,
+        })),
+    );
+    probe(&mut project, ProbeField::E, Component::X, ("5", "45"));
+    let results = run(&mut project, "30");
+    // Forward along +x it conducts and clips the positive swing; backward
+    // it blocks: what passes is lopsided.
+    let index = results
+        .outputs
+        .iter()
+        .position(|output| matches!(output.data, OutputData::TimeSignal(_)))
+        .expect("the probe");
+    let (_, _, values) = signal(&results, index);
+    let (low, high) = values.iter().fold((0.0f64, 0.0f64), |(low, high), &v| {
+        (low.min(v), high.max(v))
+    });
+    assert!(values.iter().all(|v| v.is_finite()));
+    assert!(
+        high < 0.6 * -low,
+        "passed {high} forward and {low} backward"
+    );
+}

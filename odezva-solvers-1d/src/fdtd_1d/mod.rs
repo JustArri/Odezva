@@ -19,10 +19,8 @@
 //! ones the general update in [`general`]. Lumped elements are sheets at
 //! nodes, solved with them in [`elements`].
 
-mod circuit;
 mod currents;
 mod diagnose;
-mod diode;
 mod elements;
 mod frequency;
 mod general;
@@ -59,11 +57,11 @@ use crate::{
     waveform::Waveform,
 };
 use currents::Densities;
-use elements::Elements;
 pub use frequency::Fdfd1d;
 use general::General;
 use grid::{End, Grid, Layout, MeshSettings};
 use medium::{C_0, Material, Materials, Medium, SPACE_SAMPLES};
+use odezva_fdtd::elements::Elements;
 use sampling::{Driven, FdtdMesh, LossPoint, Viewer};
 use std::{collections::HashMap, f64::consts::FRAC_PI_2};
 
@@ -325,9 +323,10 @@ impl<'a> RunAxis<'a> {
             _ => (&problem.grid, &problem.materials),
         };
         let general = General::new(input, grid, materials)?;
-        let lumped = problem
+        let signs = problem
             .elements
-            .run(input, (polarization.cos, polarization.sin))?;
+            .signs((polarization.cos, polarization.sin))?;
+        let lumped = problem.elements.run(input, signs)?;
         let shares = drivers
             .iter()
             .map(|driver| match driver.source.ideal {
@@ -416,7 +415,7 @@ impl<'a> RunAxis<'a> {
             shares,
             ..
         } = self;
-        let before = lumped.before(e);
+        let before = elements::gather(lumped, e);
         // Each current density's K at the half step, A/m, as the mean of
         // its drive now and next.
         let mut impressed = None;
@@ -469,7 +468,10 @@ impl<'a> RunAxis<'a> {
                     ))
                 })
                 .collect();
-            lumped.step(grid, e, &before, time, &drive)?;
+            let mut sheets = elements::gather(lumped, e);
+            let cb = elements::gather(lumped, &grid.cb);
+            lumped.step(grid.dt, &cb, &mut sheets, &before, time, &drive)?;
+            elements::scatter(lumped, &sheets, e);
         }
         for ((driver, &value), &share) in drivers.iter().zip(halves).zip(shares.iter()) {
             driver.source.correct_e(grid, e, share * value);
@@ -524,7 +526,7 @@ impl<'a> RunAxis<'a> {
 
     /// The energy its fields and elements hold, J/m².
     fn energy(&self) -> f64 {
-        self.energy_fields() + self.lumped.energy(&self.e)
+        self.energy_fields() + self.lumped.energy(&elements::gather(&self.lumped, &self.e))
     }
 }
 
@@ -965,7 +967,7 @@ impl<'a> Problem<'a> {
 
         let mut elements = Elements::new(input, model)?;
         let mut densities = Densities::new(model)?;
-        let mut sheets = elements.positions();
+        let mut sheets = elements::positions(&elements);
         sheets.extend(densities.positions());
         // Field sources' planes.
         for excitation in &model.excitations {
@@ -1090,7 +1092,8 @@ impl<'a> Problem<'a> {
             .iter()
             .map(|(&id, &index)| (index, id))
             .collect();
-        elements.add_surfaces(
+        elements::add_surfaces(
+            &mut elements,
             &grid,
             |index| {
                 let material = &materials.list[index];
@@ -1099,7 +1102,7 @@ impl<'a> Problem<'a> {
             },
             max_frequency,
         );
-        elements.attach(&grid, general_node)?;
+        elements::attach(&mut elements, &grid, general_node)?;
         densities.attach(input, model, &grid)?;
         let frequencies = spectral::linspace(
             start,
@@ -1759,7 +1762,7 @@ impl<'a> Problem<'a> {
         });
         let (mut stored, mut modulation, mut dissipated) = (0.0, 0.0, 0.0);
         for axis in &axes {
-            let books = axis.lumped.totals(&axis.e);
+            let books = axis.lumped.totals(&elements::gather(&axis.lumped, &axis.e));
             stored += axis.energy_fields() + books.stored;
             modulation += axis.modulation + books.modulation;
             dissipated += books.dissipated;

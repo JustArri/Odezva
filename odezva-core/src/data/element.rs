@@ -16,6 +16,7 @@ use crate::{
             delete_fields, field_ids, field_infos, field_specs, replace_fields,
         },
         geometry::Point,
+        group::some_or_null,
         netlist::Netlist,
         project::ProjectError,
         touchstone_block::TouchstoneBlock,
@@ -461,6 +462,7 @@ impl Circuit<String> {
 /// circuit, prefixed `circuit.`.
 struct Parts<F> {
     position: Point<F>,
+    end: Option<Point<F>>,
     circuit: Circuit<F>,
 }
 
@@ -469,6 +471,9 @@ impl<F> FieldSet<F> for Parts<F> {
 
     fn fields(&self) -> Vec<(String, &'static FieldSpec, &F)> {
         let mut fields = self.position.prefixed_fields("position.");
+        if let Some(end) = &self.end {
+            fields.extend(end.prefixed_fields("end."));
+        }
         fields.extend(
             self.circuit
                 .fields()
@@ -481,6 +486,7 @@ impl<F> FieldSet<F> for Parts<F> {
     fn map<G>(self, f: &mut impl FnMut(&'static FieldSpec, F) -> G) -> Parts<G> {
         Parts {
             position: self.position.map(f),
+            end: self.end.map(|end| end.map(f)),
             circuit: self.circuit.map(f),
         }
     }
@@ -491,8 +497,12 @@ impl<F> FieldSet<F> for Parts<F> {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ElementInput {
     pub name: String,
-    /// `{ z }` in 1D.
+    /// `{ z }` in 1D, `{ x, z }` in 2D.
     pub position: Point<String>,
+    /// In 2D, the other end of the edge it spans in the plane, along x or
+    /// z; absent, it spans an edge along y through `position`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end: Option<Point<String>>,
     pub circuit: Circuit<String>,
 }
 
@@ -502,6 +512,9 @@ pub struct ElementInput {
 pub struct ElementPatch {
     pub name: Option<String>,
     pub position: Option<Point<String>>,
+    /// A point sets the end, `null` removes it.
+    #[serde(default, deserialize_with = "some_or_null")]
+    pub end: Option<Option<Point<String>>>,
     pub circuit: Option<Circuit<String>>,
 }
 
@@ -512,6 +525,8 @@ pub struct ElementInfo {
     pub id: ElementId,
     pub name: String,
     pub position: Point<ExprInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end: Option<Point<ExprInfo>>,
     pub circuit: Circuit<ExprInfo>,
 }
 
@@ -520,6 +535,8 @@ pub struct ElementInfo {
 pub struct Element {
     name: String,
     position: Point<ExprField>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    end: Option<Point<ExprField>>,
     circuit: Circuit<ExprField>,
 }
 
@@ -540,6 +557,10 @@ impl Element {
         &self.position
     }
 
+    pub fn end(&self) -> Option<&Point<ExprField>> {
+        self.end.as_ref()
+    }
+
     pub fn circuit(&self) -> &Circuit<ExprField> {
         &self.circuit
     }
@@ -547,6 +568,7 @@ impl Element {
     fn parts(&self) -> Parts<ExprField> {
         Parts {
             position: self.position,
+            end: self.end,
             circuit: self.circuit.clone(),
         }
     }
@@ -556,6 +578,7 @@ impl Element {
             id,
             name: self.name.clone(),
             position: field_infos(&self.position, engine),
+            end: self.end.as_ref().map(|end| field_infos(end, engine)),
             circuit: field_infos(&self.circuit, engine),
         }
     }
@@ -602,10 +625,16 @@ impl Elements {
         engine: &mut Engine,
     ) -> Result<(ElementId, ChangeSet), ProjectError> {
         let name = self.items.check_name(&input.name, None)?;
-        check_parts(&input.position, &input.circuit, dimension)?;
+        check_parts(
+            &input.position,
+            input.end.as_ref(),
+            &input.circuit,
+            dimension,
+        )?;
         let (parts, changes) = create_fields(
             Parts {
                 position: input.position,
+                end: input.end,
                 circuit: input.circuit,
             },
             engine,
@@ -613,6 +642,7 @@ impl Elements {
         let id = self.items.push(Element {
             name,
             position: parts.position,
+            end: parts.end,
             circuit: parts.circuit,
         });
         Ok((id, changes))
@@ -642,6 +672,13 @@ impl Elements {
                 error.at(path)
             })?;
         }
+        if let Some(Some(end)) = &patch.end {
+            check_end(end, dimension)?;
+            check_fields(end).map_err(|error| {
+                let path = format!("end.{}", error.field);
+                error.at(path)
+            })?;
+        }
         if let Some(circuit) = &patch.circuit {
             circuit.check_shape()?;
             check_fields(circuit).map_err(|error| {
@@ -657,6 +694,22 @@ impl Elements {
         let mut changes = ChangeSet::default();
         if let Some(position) = patch.position {
             changes.merge(replace_fields(&mut element.position, position, engine)?);
+        }
+        match (patch.end, &mut element.end) {
+            (Some(Some(end)), Some(current)) => {
+                changes.merge(replace_fields(current, end, engine)?);
+            }
+            (Some(Some(end)), current @ None) => {
+                let (end, created) = create_fields(end, engine)?;
+                *current = Some(end);
+                changes.merge(created);
+            }
+            (Some(None), current) => {
+                if let Some(end) = current.take() {
+                    changes.merge(delete_fields(&end, engine));
+                }
+            }
+            (None, _) => {}
         }
         if let Some(circuit) = patch.circuit {
             changes.merge(replace_fields(&mut element.circuit, circuit, engine)?);
@@ -692,8 +745,13 @@ impl Elements {
     pub(crate) fn validate(&self, dimension: Dimension) -> Result<(), String> {
         self.items.validate_names()?;
         for (_, element) in self.iter() {
-            check_parts(&element.position, &element.circuit, dimension)
-                .map_err(|error| format!("element '{}': {error}", element.name))?;
+            check_parts(
+                &element.position,
+                element.end.as_ref(),
+                &element.circuit,
+                dimension,
+            )
+            .map_err(|error| format!("element '{}': {error}", element.name))?;
         }
         Ok(())
     }
@@ -701,11 +759,27 @@ impl Elements {
 
 fn check_parts<F>(
     position: &Point<F>,
+    end: Option<&Point<F>>,
     circuit: &Circuit<F>,
     dimension: Dimension,
 ) -> Result<(), ProjectError> {
     position
         .check_axes(dimension, "position")
         .map_err(ProjectError::DimensionMismatch)?;
+    if let Some(end) = end {
+        check_end(end, dimension)?;
+    }
     circuit.check_shape()
+}
+
+/// Checks an edge's other end: 2D only, in its axes.
+pub(crate) fn check_end<F>(end: &Point<F>, dimension: Dimension) -> Result<(), ProjectError> {
+    if dimension != Dimension::Two {
+        return Err(ProjectError::DimensionMismatch(format!(
+            "{} elements, discrete ports and sources sit at a point: they take no end",
+            dimension.label()
+        )));
+    }
+    end.check_axes(dimension, "end")
+        .map_err(ProjectError::DimensionMismatch)
 }

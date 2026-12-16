@@ -31,11 +31,11 @@
 //! A current-controlled voltage source relates the mean of its voltage to
 //! the controlling mean current, as a resistor relates its own.
 
-use super::{
+use crate::{
     diode::{Biased, Diode},
     medium::Property,
 };
-use crate::{data::netlist, expressions::runtime::ExpressionRuntime};
+use odezva_core::{data::netlist, expressions::runtime::ExpressionRuntime};
 
 /// SPICE's conductance from every node to ground at the operating point,
 /// S.
@@ -90,7 +90,7 @@ enum PartKind {
 
 /// A component as the solver sees it.
 #[derive(Debug, Clone)]
-pub(super) struct Part {
+pub struct Part {
     name: String,
     nodes: [Node; 2],
     kind: PartKind,
@@ -100,7 +100,7 @@ pub(super) struct Part {
 
 /// A component as compiled from the model, before its unknowns are
 /// numbered.
-pub(super) enum Device {
+pub enum Device {
     Resistor,
     Inductor,
     Capacitor,
@@ -114,7 +114,7 @@ pub(super) enum Device {
 }
 
 /// One component to compile: its name, nodes, kind and value.
-pub(super) struct Entry {
+pub struct Entry {
     pub name: String,
     pub nodes: [String; 2],
     pub device: Device,
@@ -123,7 +123,7 @@ pub(super) struct Entry {
 
 /// A circuit's netlist, its nodes and unknowns numbered.
 #[derive(Debug, Clone)]
-pub(super) struct Netlist {
+pub struct Netlist {
     /// Radians from +x towards +y.
     pub angle: f64,
     /// m.
@@ -834,7 +834,7 @@ impl Netlist {
 type Row = (usize, f64, Vec<(usize, f64)>);
 
 /// Gives a diode's model from its parameters and name.
-pub(super) type DiodeAt<'a> = dyn FnMut(&[Option<Property>], &str) -> Result<Diode, String> + 'a;
+pub type DiodeAt<'a> = dyn FnMut(&[Option<Property>], &str) -> Result<Diode, String> + 'a;
 
 /// What the equations are solved for.
 #[derive(Debug, Clone, Copy)]
@@ -847,7 +847,7 @@ enum Mode {
 
 /// A circuit's values at one time.
 #[derive(Debug, Clone)]
-pub(super) struct Values {
+pub struct Values {
     values: Vec<f64>,
     diodes: Vec<Option<Diode>>,
     /// The inductance matrix, H, row-major.
@@ -868,7 +868,7 @@ struct PartState {
 
 /// A circuit during a run.
 #[derive(Debug, Clone)]
-pub(super) struct State {
+pub struct State {
     voltages: Vec<f64>,
     /// The branches' currents over the last step.
     means: Vec<f64>,

@@ -572,7 +572,10 @@ impl Fields<f64> for View<'_> {
             .iter()
             .find(|axis| axis.lumped.acts(sheet))
             .unwrap_or(&self.axes[0]);
-        Some(axis.lumped.delivered(sheet, &axis.e))
+        Some(
+            axis.lumped
+                .delivered(sheet, &elements::gather(&axis.lumped, &axis.e)),
+        )
     }
 
     fn losses(&self, losses: &mut [Loss<f64>]) {

@@ -5,7 +5,7 @@ finite differences in time and space (FDTD) on a graded rectilinear Yee
 grid in the x–z plane, nothing varying along y. It is a program of its
 own, `odezva-fdtd-2d`, that the job service starts per job.
 
-This is phases 1 to 4 of its [design](../design/fdtd-2d.md): materials
+This is all five phases of its [design](../design/fdtd-2d.md): materials
 as the 1D FDTD takes them (conductivities, dispersion, loss tangents,
 tables, variation in space and time, diagonal anisotropy, χ⁽²⁾ and χ⁽³⁾),
 conformal perfect conductors and lossy metal, all four boundaries, plane waves
@@ -13,8 +13,9 @@ at any angle in the x–z plane through open faces, Bloch-periodic cells
 for plane waves crossing periodic faces at an angle, probes and field
 monitors, the energy-decay and duration stops with extrapolation,
 waveguide ports with their S-parameters and port signals, and the energy
-balance with cross sections. Elements come in phase 5; until then a run
-that needs them fails and says so.
+balance with cross sections, and lumped elements, diodes, Touchstone
+blocks, circuits, discrete ports and voltage and current sources on
+edges. Current densities and field sources are 1D only.
 
 ## Settings
 
@@ -55,8 +56,9 @@ draws it (the grid button): its lines, the PML around the extent, and
 cells with fewer than 20 cells per wavelength in amber, fewer than 10 in
 red.
 
-1. **Breakpoints** along each axis at every object's bounding box and
-   every polygon corner, merged when closer than `min_cell_size`.
+1. **Breakpoints** along each axis at every object's bounding box, every
+   polygon corner, and every element's, discrete port's and source's
+   position and end, merged when closer than `min_cell_size`.
 2. Each material asks for cells no longer than its shortest wavelength
    over `cells_per_wavelength` across its bounding box, at the highest
    frequency, from its largest index over the space it fills, the run's
@@ -199,6 +201,24 @@ spectra, S-parameters and energy balance are the complex field's.
   cutoff their ringing leaks into the spectra. Keep the signal's band
   well above f_c sin θ.
 
+## Elements, discrete ports and sources
+
+Each is an [edge](../design/fdtd-2d-elements.md): without an `end`, one
+Eᵧ through its position (TE_y), a line along y; with one, the chain of Eₓ
+or E_z from its position to its end along a mesh line (TM_y), a strip
+along y. The 1D solver's elements step it as they step a 1D sheet, by the
+trapezoidal rule and stable for any values: RLC values and Touchstone
+admittances hold for 1 m of line or strip, and diodes, circuits and
+sources are arrays of their pitch along y. A discrete port's S-parameters
+are referred to its impedance, its waves in √(W/m).
+
+- An edge may not reach into a perfect conductor or onto an electric
+  wall, nor meet a time-varying, dispersive or nonlinear material, nor
+  share a component with another edge.
+- Bloch-periodic runs refuse them.
+- Their heat, energy and modulation enter the energy balance, per metre
+  along y.
+
 ## Ports
 
 A [waveguide port](../project/excitations.md#in-2d) solves the modes of
@@ -295,6 +315,11 @@ bus's group index gives to within 10 % (the bend lengthens the path).
 
 Against analytic results, in both systems:
 
+- A resistor and a capacitor across a parallel-plate line load it as a
+  shunt on its line model, |S| within 0.5 %, the balance closing within
+  0.5 %; a discrete port across it sees both halves within 0.01; a row of
+  line resistors along y acts as a resistive sheet within 0.005; voltage
+  and current sources launch V/d and I Z₀/(2d) within 2 %.
 - A slab, εr 4, at 20° in a Bloch-periodic cell reflects and transmits as
   the Fresnel slab at each frequency's own angle, within 0.008.
 - A lossless grating whose −1 order opens in the band balances its power

@@ -6,9 +6,10 @@ from a Touchstone file, or a netlist of many components (`elements` in
 projects and models). Elements hold no material and fill no volume.
 
 ```
-Element { name, position, circuit }
+Element { name, position, end?, circuit }
 
-position: Point                 { z } in 1D
+position: Point                 { z } in 1D, { x, z } in 2D
+end: Point                      2D only: the other end of an edge in the plane
 
 circuit
 ├── rlc   { topology, resistance?, inductance?, capacitance? }
@@ -40,7 +41,8 @@ circuit
   that vary keep charge and flux (q = C V, Φ = L I) when they change, and
   the work that takes shows in the energy balance's `modulation` total.
 - **Position**: constant lengths, strictly inside the domain's extent; a
-  position on or outside it is `outside_domain`. Two elements at the same
+  position on or outside it is `outside_domain`. A 2D edge in the plane
+  may end on the extent's faces, but not run along one. Two elements at the same
   place are an `overlap`.
 - Solvers need the `lumped_elements` capability; others report the project
   as `unsupported`.
@@ -55,6 +57,30 @@ Between two ports, a sheet transmits S₂₁ = 2 / (2 + η₀Y) and reflects
 S₁₁ = −η₀Y / (2 + η₀Y), referred to the sheet's plane. A resistive sheet
 of η₀ (376.73 Ω) a quarter wavelength in front of an electric wall absorbs
 all of a normal wave at that frequency: a Salisbury screen.
+
+## In 2D
+
+An element spans an **edge**, its values per unit length along y
+([design](../design/fdtd-2d-elements.md)):
+
+- **Without `end`**, an edge along y through `position`: one Eᵧ (TE_y), a
+  line whose RLC values or admittance hold for 1 m of it. A diode or a
+  circuit is an array of its pitch in series along y.
+- **With `end`**, the grid's edges from `position` to `end`, along x or z
+  (`invalid_shape` otherwise): E in the plane (TM_y), a strip whose values
+  hold for 1 m of it along y. A diode or a circuit is an array of its
+  pitch side by side along y.
+- A diode's or a circuit's `angle` is 0° (from position to end, or +y)
+  or 180°.
+
+Across a parallel-plate line of height d, whose impedance is η₀d per
+metre along y, a resistor R loads it as a shunt R on 1 m of line:
+S₂₁ = 2 / (2 + η₀d/R).
+
+```json
+{ "name": "load", "position": { "x": "0", "z": "30" }, "end": { "x": "10", "z": "30" },
+  "circuit": { "type": "rlc", "topology": "parallel", "resistance": "2" } }
+```
 
 ## Diodes
 

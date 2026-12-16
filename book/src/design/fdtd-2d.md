@@ -338,7 +338,9 @@ a release of the solver with its capabilities listing what it takes.
    balance](fdtd-2d-energy-balance.md)).
 5. **Elements.** Edges for lumped elements, discrete ports, sources,
    diodes and circuits, voltage and current monitors. Tests: a resistor
-   across a parallel-plate guide against its line model.
+   across a parallel-plate guide against its line model. *Done*
+   ([design](fdtd-2d-elements.md)), but for voltage and current monitors,
+   which come with 3D.
 
 ## Elsewhere
 

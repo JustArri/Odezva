@@ -37,7 +37,9 @@ circuit
   modulation does is counted, as for materials.
 - **Position**: constant lengths, `{ z }` in 1D, strictly inside the
   domain's extent (not on its faces, where ports and plane waves enter).
-  Later dimensions give an element two ends instead, an edge it spans.
+  In 2D, `{ x, z }`, and an optional `end`: the element spans an edge
+  along y, or one in the plane from position to end
+  ([2D](fdtd-2d-elements.md)).
 
 ### What it means in 1D
 

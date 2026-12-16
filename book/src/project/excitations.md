@@ -177,8 +177,9 @@ launches and receives, and defines S-parameters referred to its impedance.
 
 | Field | Values | Meaning |
 |---|---|---|
-| `position` | a point of constant lengths, `{ "z": … }` in 1D | Where it is, strictly inside the domain |
-| `modes` | at least one | The polarizations it drives, each a terminal |
+| `position` | a point of constant lengths, `{ "z": … }` in 1D, `{ "x": …, "z": … }` in 2D | Where it is, strictly inside the domain |
+| `end` | 2D, optional, a point | The other end of the edge it spans in the plane |
+| `modes` | at least one; one in 2D | The polarizations it drives, each a terminal |
 | `impedance` | optional, resistance unit (Ω by default), positive, 50 Ω by default | Its internal impedance, which S-parameters are referred to |
 
 ```json
@@ -203,6 +204,11 @@ launches and receives, and defines S-parameters referred to its impedance.
 - Its resistance belongs to the port: in an [energy
   balance](outputs.md#energy-balance) what it takes is the port's row, not
   an absorbed element.
+- In 2D it spans an edge, as a [2D element](elements.md#in-2d) does: along
+  y without an `end`, or in the plane to it. Its resistance holds for 1 m
+  along y, its one mode's angle is 0° or 180° along the edge, and it
+  brings in 1 √(W/m). Across the middle of a parallel-plate line of height
+  d it sees both halves, η₀d/2.
 
 Every project with ports of either kind can request
 [S-parameters](outputs.md#s-parameters); waveguide and discrete ports mix in
@@ -216,9 +222,10 @@ port, so neither has S-parameters or a row in an energy balance.
 
 | Field | Values | Meaning |
 |---|---|---|
-| `position` | a point of constant lengths, `{ "z": … }` in 1D | Where it is, strictly inside the domain |
-| `polarization` | `{ "angle": … }`, degrees | The direction it drives, from x towards y |
-| `pitch` | a positive constant length | In 1D, the period of the array of sources the sheet is |
+| `position` | a point of constant lengths, `{ "z": … }` in 1D, `{ "x": …, "z": … }` in 2D | Where it is, strictly inside the domain |
+| `end` | 2D, optional, a point | The other end of the edge it spans in the plane |
+| `polarization` | `{ "angle": … }`, degrees | The direction it drives, from x towards y; in 2D 0° along its edge or 180° |
+| `pitch` | a positive constant length | The period of the array of sources: across the 1D sheet, or along y in 2D |
 | `voltage` | constant, voltage unit (V by default) | A voltage source's peak, at the signal's peak |
 | `current` | constant, current unit (A by default) | A current source's peak, at the signal's peak |
 
@@ -238,6 +245,11 @@ port, so neither has S-parameters or a row in an energy balance.
   line of vacuum E = (I/p)·η₀/2.
 - In 1D a run's polarization must lie along a source or across it; at
   another angle the run fails.
+- In 2D a source spans an edge, as a [2D element](elements.md#in-2d)
+  does: along y, sources of the pitch in series, or in the plane, sources
+  of the pitch side by side along y. Across a parallel-plate line of
+  height d a voltage source holds Eₓ = V/d, and a current source of I with
+  a pitch of 1 m drives I η₀d/2 across it.
 - Its position must lie strictly inside the domain (`outside_domain`),
   not where an element, a discrete port or another source is (`overlap`).
 - In an [energy balance](outputs.md#energy-balance) what a source brings

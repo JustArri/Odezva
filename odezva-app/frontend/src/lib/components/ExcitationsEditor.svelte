@@ -8,6 +8,7 @@
         ExcitationKindString,
         Face,
         ModeString,
+        PointExprInfo,
         System
     } from '$lib/generated/editor/models';
     import {
@@ -19,7 +20,7 @@
         waveFace,
         waveField
     } from '$lib/excitations';
-    import { extent2d } from '$lib/shapes';
+    import { extent2d, middlePoint } from '$lib/shapes';
     import { domainExtent } from '$lib/geometry';
     import { formatNumber, lengthUnits, unitOf } from '$lib/units';
     import { ask } from '$lib/state/dialog.svelte';
@@ -29,6 +30,7 @@
     import { toSource, withValue } from '$lib/source';
     import EntityList from './EntityList.svelte';
     import ExprInput from './ExprInput.svelte';
+    import Placement from './Placement.svelte';
     import OptionalExpr from './OptionalExpr.svelte';
     import FieldImport from './FieldImport.svelte';
     import { peakField } from '$lib/fieldImport';
@@ -91,7 +93,7 @@
         const extent = domainExtent(details);
         const z = extent ? formatNumber((extent.box.start + extent.box.end) / 2) : '0';
         if (type === 'discrete_port') {
-            return { type, position: { z }, modes: [tem('0')] };
+            return { type, position: middlePoint(details), modes: [tem('0')] };
         }
         if (type === 'field_source') {
             // No fields yet: two samples of nothing, until some are imported.
@@ -129,7 +131,7 @@
         }
         if (type === 'voltage_source' || type === 'current_source') {
             const source = {
-                position: { z },
+                position: middlePoint(details),
                 polarization: { angle: '0' },
                 // 1 mm, 1 V and 1 A in the project's units.
                 pitch: formatNumber(1e-3 / length.scale)
@@ -144,6 +146,15 @@
             polarization: { angle: '0' },
             amplitude: '1'
         };
+    }
+
+    /** Where a discrete port or a source sits: a point, or an edge in 2D. */
+    function place(position: PointExprInfo, end: PointExprInfo | null | undefined): string {
+        const at = (point: PointExprInfo) =>
+            flat
+                ? `(${point.x?.expression ?? '?'}, ${point.z?.expression ?? '?'})`
+                : `z = ${point.z?.expression ?? '?'}`;
+        return end ? `${at(position)} to ${at(end)} ${unit}` : `${at(position)} ${unit}`;
     }
 
     function summary(entry: ExcitationInfo): string {
@@ -161,14 +172,14 @@
             const ohms = kind.impedance
                 ? `${kind.impedance.expression} ${resistance.symbol}`
                 : '50 Ω';
-            return `Discrete port at z = ${kind.position.z?.expression} ${unit}, ${ohms}, ${modes.join(' and ')} · ${signal}`;
+            return `Discrete port at ${place(kind.position, kind.end)}, ${ohms}, ${modes.join(' and ')} · ${signal}`;
         }
         if (kind.type === 'voltage_source' || kind.type === 'current_source') {
             const amplitude =
                 kind.type === 'voltage_source'
                     ? `${kind.voltage.expression} ${voltage.symbol}`
                     : `${kind.current.expression} ${current.symbol}`;
-            return `${typeLabels[kind.type]} at z = ${kind.position.z?.expression} ${unit}, ${amplitude}, ${angleText(kind.polarization.angle)} · ${signal}`;
+            return `${typeLabels[kind.type]} at ${place(kind.position, kind.end)}, ${amplitude}, ${angleText(kind.polarization.angle)} · ${signal}`;
         }
         if (kind.type === 'field_source') {
             const along =
@@ -479,12 +490,14 @@
                             its polarization angle. A port in an empty line sees the two halves in
                             parallel, η₀/2 ≈ 188 Ω.
                         </p>
+                        <Placement
+                            {flat}
+                            {unit}
+                            position={kind.position}
+                            end={kind.end}
+                            commitPosition={(value) => patchKind(target, ['position'], value)}
+                            commitEnd={(value) => patchKind(target, ['end'], value ?? undefined)} />
                         <div class="grid grid-cols-2 gap-3">
-                            <ExprInput
-                                label="z"
-                                {unit}
-                                info={kind.position.z!}
-                                commit={(value) => patchKind(target, ['position', 'z'], value)} />
                             <OptionalExpr
                                 label="Impedance"
                                 unit={resistance.symbol}
@@ -598,12 +611,14 @@
                             current I/p.
                         </p>
                     {/if}
+                    <Placement
+                        {flat}
+                        {unit}
+                        position={kind.position}
+                        end={kind.end}
+                        commitPosition={(value) => patchKind(target, ['position'], value)}
+                        commitEnd={(value) => patchKind(target, ['end'], value ?? undefined)} />
                     <div class="grid grid-cols-2 gap-3">
-                        <ExprInput
-                            label="z"
-                            {unit}
-                            info={kind.position.z!}
-                            commit={(value) => patchKind(target, ['position', 'z'], value)} />
                         <ExprInput
                             label="Polarization angle"
                             unit="°"

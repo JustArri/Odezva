@@ -167,8 +167,10 @@ Left from the [conversion results](conversion.md):
   reporting its queue and its machine's load
   ([design](job-services.md)).
 - **2D project model**: done; projects in the x–z plane with x faces, 2D
-  shapes and the list's order for overlaps ([design](project-2d.md)). Elements and point
-  sources in 2D wait for the 2D solver.
+  shapes and the list's order for overlaps ([design](project-2d.md)).
+  Elements, discrete ports and sources are edges in 2D
+  ([design](fdtd-2d-elements.md)); current densities and field sources
+  stay 1D.
 - **2D and 3D** time-domain solvers: the 2D FDTD is designed
   ([design](fdtd-2d.md)), in five phases. Phase 1 is done: constant
   materials averaged over each cell, PEC, all four boundaries, CPML, plane
@@ -179,7 +181,10 @@ Left from the [conversion results](conversion.md):
   done: waveguide ports with a mode solver ([design](fdtd-2d-ports.md)),
   and the energy balance ([design](fdtd-2d-energy-balance.md)). Phase 3
   is done: Bloch-periodic cells for oblique plane waves
-  ([design](fdtd-2d-bloch.md)).
+  ([design](fdtd-2d-bloch.md)). Phase 5 is done: lumped elements,
+  diodes, Touchstone blocks, circuits, discrete ports and sources on edges
+  ([design](fdtd-2d-elements.md)). The 2D FDTD is complete but for
+  voltage and current monitors.
 
 ## 7. Later, with 2D and 3D
 
