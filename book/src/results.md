@@ -89,7 +89,7 @@ the stored one; nothing is stored or rerun:
 |---|---|
 | `GET /api/jobs/{id}/results/{output_id}/network?parameters=z` | The impedance matrix, Ω |
 | `…/network?parameters=y` | The admittance matrix, S |
-| `…/network?parameters=s&reference_impedances=50,75` | The S-matrix renormalized to these impedances (Ω, one per terminal, comma-separated) |
+| `…/network?parameters=s&reference_impedances=50,75` | The S-matrix renormalized to these impedances (Ω, comma-separated: one per terminal, or one for all) |
 
 Each is `[frequency, i, j]`, complex, over the S-matrix's frequencies and
 referred to its reference planes; JSON by default, `.npy` with
@@ -101,11 +101,44 @@ impedances are per square.
 - `not_found`: no such job or output, or the output has no S-matrix (a
   joint run's S-parameters are active S-parameters).
 - `invalid_request`: `parameters` other than `s`, `z` or `y`; a count of
-  impedances other than the terminals'; an impedance that is not a
+  impedances other than one or the terminals'; an impedance that is not a
   positive number; or impedances with `z` or `y`, which do not depend on
   them.
 
 See the [design](design/network-parameters.md).
+
+## Touchstone files
+
+The same matrices as a Touchstone file, for circuit simulators and
+scikit-rf:
+
+```
+GET /api/jobs/{id}/results/{output_id}/touchstone
+GET /api/jobs/{id}/results/{output_id}/touchstone?reference_impedances=50&format=db
+GET /api/jobs/{id}/results/{output_id}/touchstone?parameters=z&format=ri&frequency_unit=MHz
+```
+
+| Query | Values |
+|---|---|
+| `parameters` | `s` (default), `z` or `y` |
+| `format` | `ma` (default: magnitude and angle in degrees), `db` (dB and angle) or `ri` (real and imaginary) |
+| `version` | `1` or `2`; absent: 1 where one reference impedance serves every port, else 2.0, and always 2.0 for Z and Y |
+| `reference_impedances` | Ω, comma-separated, one per terminal or one for all: for S, what it is renormalized to (absent: the result's own); for Z and Y in version 1, the one impedance they are normalized by (absent: 50 Ω) |
+| `frequency_unit` | `Hz`, `kHz`, `MHz` or `GHz`; absent: the project's, GHz for a project in THz |
+
+The answer is the file as `text/plain`, its `Content-Disposition` naming
+it after the output: `S.s2p` for version 1, `S.ts` for version 2.0. Its
+`!` comments name the job, project and output, the reference impedances,
+and each port mode in matrix order with its reference plane. Version 2.0
+gives `[Reference]` with an impedance per port, and Z and Y in Ω and S.
+Numbers have ten significant digits; a NaN entry is written `NaN`.
+
+- `not_found` as for the network request.
+- `invalid_request`: version 1 with S against different impedances,
+  impedances for Z or Y in version 2.0, different impedances for Z or Y
+  in version 1, `THz`, or impedances that do not fit.
+
+See the [design](design/touchstone.md).
 
 ## Diagnostics
 

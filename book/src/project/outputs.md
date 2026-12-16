@@ -110,7 +110,8 @@ The scattering matrix between [ports](excitations.md#port).
   [1D FDTD](../solvers/fdtd-1d.md#s-parameters) for how they are computed.
 - After the run, the S-matrix can be had against other reference
   impedances, and as Z and Y matrices: see
-  [Results](../results.md#z-and-y-matrices-and-renormalized-s).
+  [Results](../results.md#z-and-y-matrices-and-renormalized-s); and as
+  [Touchstone files](../results.md#touchstone-files).
 - With a [conversion](#conversion), the conversion matrix comes with them.
 
 ### Active S-parameters and F-parameters

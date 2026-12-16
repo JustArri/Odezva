@@ -26,13 +26,14 @@ use odezva_core::{
         project::ProjectId,
         setup::Drive,
         signal::SignalId,
-        units::Units,
+        units::{FrequencyUnit, Units},
     },
     jobs::{
         Combination, Job, JobId, JobSpec, SubmitError,
         network::NetworkParameters,
         npy,
         results::{Array, ArrayRef, Results},
+        touchstone::{TouchstoneFormat, TouchstoneOptions, TouchstoneVersion},
     },
 };
 use serde::{Deserialize, Serialize};
@@ -83,6 +84,7 @@ pub fn api_router() -> OpenApiRouter<RuntimeState> {
         .routes(routes!(material_map))
         .routes(routes!(results))
         .routes(routes!(network))
+        .routes(routes!(touchstone))
         .routes(routes!(dataset))
         .routes(routes!(diagnostic_dataset));
     let api = OpenApiRouter::new()
@@ -239,7 +241,7 @@ impl From<JobsError> for JobApiError {
                 | StoreError::DatasetNotFound { .. }
                 | StoreError::NoSMatrix { .. },
             ) => ErrorCode::NotFound,
-            JobsError::Store(StoreError::InvalidImpedances(_)) => ErrorCode::InvalidRequest,
+            JobsError::Store(StoreError::Invalid(_)) => ErrorCode::InvalidRequest,
             JobsError::NoSolver(_) => ErrorCode::NoSolver,
             JobsError::NotEnded(_) => ErrorCode::JobNotEnded,
             JobsError::Ended(_) => ErrorCode::JobEnded,
@@ -303,9 +305,48 @@ struct NetworkQuery {
     #[serde(default)]
     #[param(inline)]
     parameters: NetworkParameters,
-    /// For `s` only: Ω, one per terminal in the S-matrix's order,
-    /// comma-separated, such as `50,75`. Absent: the result's own.
+    /// For `s` only: Ω, one per terminal in the S-matrix's order or one
+    /// for all, comma-separated, such as `50,75`. Absent: the result's own.
     reference_impedances: Option<String>,
+}
+
+#[derive(Deserialize, IntoParams)]
+struct TouchstoneQuery {
+    /// `s` (default), `z` or `y`.
+    #[serde(default)]
+    #[param(inline)]
+    parameters: NetworkParameters,
+    /// `ma` (default, magnitude and angle), `db` or `ri`.
+    #[serde(default)]
+    #[param(inline)]
+    format: TouchstoneFormat,
+    /// `1` or `2`. Absent: 1 where one reference impedance serves every
+    /// port, else 2 (always 2 for Z and Y).
+    #[param(inline)]
+    version: Option<TouchstoneVersion>,
+    /// Ω, comma-separated, one per terminal or one for all. For S, what it
+    /// is renormalized to (absent: the result's own); for Z and Y in
+    /// version 1, the one impedance they are normalized by (absent: 50).
+    reference_impedances: Option<String>,
+    /// `Hz`, `kHz`, `MHz` or `GHz`. Absent: the project's, GHz for THz.
+    #[param(value_type = Option<String>)]
+    frequency_unit: Option<FrequencyUnit>,
+}
+
+/// Comma-separated numbers, or `invalid_request`.
+fn impedance_list(text: Option<String>) -> JobResult<Option<Vec<f64>>> {
+    text.map(|text| {
+        text.split(',')
+            .map(|value| value.trim().parse::<f64>())
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| {
+                JobApiError::new(
+                    ErrorCode::InvalidRequest,
+                    format!("reference impedances '{text}' are not comma-separated numbers"),
+                )
+            })
+    })
+    .transpose()
 }
 
 #[derive(Deserialize, IntoParams)]
@@ -647,19 +688,7 @@ async fn network(
     }): Query<NetworkQuery>,
     headers: HeaderMap,
 ) -> JobResult<Response> {
-    let impedances = reference_impedances
-        .map(|text| {
-            text.split(',')
-                .map(|value| value.trim().parse::<f64>())
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|_| {
-                    JobApiError::new(
-                        ErrorCode::InvalidRequest,
-                        format!("reference impedances '{text}' are not comma-separated numbers"),
-                    )
-                })
-        })
-        .transpose()?;
+    let impedances = impedance_list(reference_impedances)?;
     let array = blocking(&state, move |jobs| {
         Ok(jobs
             .store()
@@ -674,6 +703,53 @@ async fn network(
     } else {
         Ok(Json(array).into_response())
     }
+}
+
+//--------------------------------------------------------------------------------------------------
+
+#[utoipa::path(
+    get,
+    path = "/{job_id}/results/{output_id}/touchstone",
+    params(OutputPath, TouchstoneQuery),
+    description = "An S-parameters output's matrix as a Touchstone file, computed from the \
+        stored S-matrix: S, Z or Y, version 1 (`.sNp`) or 2.0 (`.ts`). The header comments name \
+        the job, the project, the output and each port mode.",
+    responses(
+        (status = OK, body = String, content_type = "text/plain", description = "The file, with a Content-Disposition naming it"),
+        (status = BAD_REQUEST, body = ErrorBody, description = "Invalid options or reference impedances"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Job or output not found, or the output has no S-matrix"),
+    ),
+)]
+async fn touchstone(
+    State(state): State<RuntimeState>,
+    Path(OutputPath { job_id, output_id }): Path<OutputPath>,
+    Query(query): Query<TouchstoneQuery>,
+) -> JobResult<Response> {
+    let options = TouchstoneOptions {
+        parameters: query.parameters,
+        format: query.format,
+        version: query.version,
+        reference_impedances: impedance_list(query.reference_impedances)?,
+        frequency_unit: query.frequency_unit,
+    };
+    let program = format!("Odezva {VERSION}");
+    let (name, text) = blocking(&state, move |jobs| {
+        Ok(jobs
+            .store()
+            .touchstone(job_id, output_id, &options, &program)?)
+    })
+    .await?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "text/plain; charset=utf-8".to_owned()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{name}\""),
+            ),
+        ],
+        text,
+    )
+        .into_response())
 }
 
 //--------------------------------------------------------------------------------------------------

@@ -63,7 +63,8 @@ What an RF user expects first; cheap once the ports exist.
 - **Z and Y matrices** and **renormalizing S** after the run: done
   (2026-12-16), as a request on a finished job
   ([design](network-parameters.md)).
-- **Touchstone export** (`.sNp`) of S-matrices.
+- **Touchstone export** of S, Z and Y: done (2026-12-16), version 1 and
+  2.0 ([design](touchstone.md)).
 - **TDR**: impedance along a line from the reflected step response.
 - **Q factor and resonance frequency**, from the energy decay or a fit.
 - **Plots of dispersive fits**: each loss tangent's Debye fit against the

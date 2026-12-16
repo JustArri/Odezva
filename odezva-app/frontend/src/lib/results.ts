@@ -1,7 +1,13 @@
 import { ApiError, OfflineError } from '$lib/api/fetch';
 import { parseNpy, type NpyArray } from '$lib/api/npy';
 import { serviceUrl } from '$lib/api/services';
-import type { ArrayRef, JobId, NetworkParameters, OutputId } from '$lib/generated/runtime/models';
+import type {
+    ArrayRef,
+    JobId,
+    NetworkParameters,
+    OutputId,
+    TouchstoneFormat
+} from '$lib/generated/runtime/models';
 
 /** What a dataset belongs to: an output, or a diagnostic by its id. */
 export type Owner = OutputId | { diagnostic: string };
@@ -68,6 +74,43 @@ function cached(url: string): Promise<NpyArray> {
     cache.set(url, entry);
     while (cache.size > CACHE_SIZE) cache.delete(cache.keys().next().value!);
     return entry;
+}
+
+/** Saves an S-parameters output's matrix as a Touchstone file through the browser: S
+ * against `impedances` (Ω) when given, or Z or Y. */
+export async function downloadTouchstone(
+    job: JobId,
+    output: OutputId,
+    parameters: NetworkParameters,
+    format: TouchstoneFormat,
+    impedances?: number[]
+) {
+    const query = new URLSearchParams({ parameters, format });
+    if (impedances) query.set('reference_impedances', impedances.join(','));
+    const url = `${serviceUrl('runtime')}/api/jobs/${job}/results/${output}/touchstone?${query}`;
+    let response: Response;
+    try {
+        response = await fetch(url);
+    } catch (error) {
+        throw new OfflineError('runtime', error);
+    }
+    if (!response.ok) {
+        const text = (await response.text()).trim();
+        let message = text || response.statusText;
+        try {
+            message = JSON.parse(text).message ?? message;
+        } catch {
+            // Not JSON: the text itself.
+        }
+        throw new ApiError(response.status, message);
+    }
+    const disposition = response.headers.get('Content-Disposition') ?? '';
+    const name = /filename="([^"]+)"/.exec(disposition)?.[1] ?? 'network.ts';
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(await response.blob());
+    link.download = name;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }
 
 /** Saves an array as a `.npy` file through the browser. */

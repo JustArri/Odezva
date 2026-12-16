@@ -5,6 +5,7 @@
 pub mod network;
 pub mod npy;
 pub mod results;
+pub mod touchstone;
 
 use crate::data::{
     excitation::Terminal,
