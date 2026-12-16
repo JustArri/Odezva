@@ -436,6 +436,7 @@ mod tests {
                     magnetic_dispersion: Vec::new(),
                     loss_tangent: None,
                     magnetic_loss_tangent: None,
+                    anisotropy: None,
                 }),
             })
             .unwrap();

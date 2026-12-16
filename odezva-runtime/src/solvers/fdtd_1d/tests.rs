@@ -416,6 +416,7 @@ fn slabs_reflect_and_transmit_as_the_analytic_solution_says() {
                     magnetic_dispersion: Vec::new(),
                     loss_tangent: None,
                     magnetic_loss_tangent: None,
+                    anisotropy: None,
                 }),
             })
             .unwrap();
@@ -780,6 +781,7 @@ fn normal(epsilon_r: &str) -> NormalMaterial<String> {
         magnetic_dispersion: Vec::new(),
         loss_tangent: None,
         magnetic_loss_tangent: None,
+        anisotropy: None,
     }
 }
 
@@ -812,9 +814,18 @@ fn layers(project: &mut Project, layers: &[(&str, MaterialId, &str, &str)]) {
 /// adds phase error of its own.
 fn slab_errors(
     project: &mut Project,
+    expected: impl FnMut(f64, f64) -> Option<Complex>,
+) -> [f64; 3] {
+    slab_errors_along(project, Polarization::X, expected)
+}
+
+/// [`slab_errors`] for a wave along `polarization`.
+fn slab_errors_along(
+    project: &mut Project,
+    polarization: Polarization,
     mut expected: impl FnMut(f64, f64) -> Option<Complex>,
 ) -> [f64; 3] {
-    plane_wave(project, Direction::PlusZ, Polarization::X);
+    plane_wave(project, Direction::PlusZ, polarization);
     for frequency in ["3", "5", "8"] {
         monitor(project, MonitorField::E, frequency);
     }
@@ -826,10 +837,14 @@ fn slab_errors(
         .into_iter()
         .enumerate()
         .map(|(index, frequency)| {
-            let (positions, [ex, _, _]) = snapshot(&results, index);
+            let (positions, [ex, ey, _]) = snapshot(&results, index);
+            let along = match polarization {
+                Polarization::X => ex,
+                Polarization::Y => ey,
+            };
             positions
                 .iter()
-                .zip(&ex)
+                .zip(&along)
                 .filter(|(z, _)| !(40e-3..=50e-3).contains(*z))
                 .filter_map(|(z, value)| Some((*value - expected(frequency, *z)?).abs()))
                 .fold(0.0, f64::max)
@@ -3896,6 +3911,239 @@ fn a_circular_wave_has_its_minor_axis_a_quarter_period_late_at_its_reference() {
         assert!((out - 1.0).abs() < 0.01, "at {frequency} Hz: {out}");
     }
     assert_eq!(balance.faces.len(), 2, "one row per face");
+}
+
+/// The x and y probe spectra behind a slab of `kind` in vacuum, lit by a
+/// wave at `psi` degrees.
+fn behind_a_slab(kind: NormalMaterial<String>, psi: &str) -> (Vec<Complex>, Vec<Complex>) {
+    let mut project = project("100");
+    let slab = material(&mut project, "slab", kind);
+    layers(
+        &mut project,
+        &[("slab", slab, "40", "60"), ("behind", VACUUM, "60", "100")],
+    );
+    project
+        .create_excitation(ExcitationInput {
+            name: "wave".into(),
+            signal: None,
+            kind: ExcitationKind::plane_wave_z(true, psi, "1"),
+        })
+        .unwrap();
+    probe(&mut project, ProbeField::E, Component::X, "80");
+    probe(&mut project, ProbeField::E, Component::Y, "80");
+    // One duration for all, so runs at any angle compare.
+    let results = run_with(&mut project, StopCriterion::Duration { time: "5".into() }).unwrap();
+    let spectra = probe_spectra(&results);
+    (spectra[0].1.clone(), spectra[1].1.clone())
+}
+
+fn worst_gap(a: &[Complex], b: &[Complex]) -> f64 {
+    let peak = b.iter().map(|value| value.abs()).fold(0.0, f64::max);
+    a.iter()
+        .zip(b)
+        .map(|(a, b)| (*a - *b).abs())
+        .fold(0.0, f64::max)
+        / peak
+}
+
+#[test]
+fn each_axis_of_an_anisotropic_slab_sees_its_own_values() {
+    use crate::data::material::{Anisotropy, AxisProperties};
+    let axis = |epsilon_r: Option<&str>, mu_r: Option<&str>, sigma: Option<&str>| AxisProperties {
+        epsilon_r: epsilon_r.map(Into::into),
+        mu_r: mu_r.map(Into::into),
+        sigma: sigma.map(Into::into),
+        sigma_m: None,
+    };
+    // E along x sees ε_xx, σ_xx and μ_yy; E along y sees ε_yy, σ_yy and
+    // μ_xx.
+    let crystal = NormalMaterial {
+        anisotropy: Some(Anisotropy {
+            x: axis(Some("4"), Some("1.5"), None),
+            y: axis(None, Some("2"), Some("0.05")),
+            z: axis(Some("9"), None, None),
+        }),
+        ..normal("2")
+    };
+    for (polarization, eps, mu) in [
+        (Polarization::X, Complex::new(4.0, 0.0), 2.0),
+        // ε_r − jσ/(ωε₀) at the frequency, below.
+        (Polarization::Y, Complex::new(2.0, 0.0), 1.5),
+    ] {
+        let mut project = project("100");
+        let slab = material(&mut project, "crystal", crystal.clone());
+        layers(
+            &mut project,
+            &[("slab", slab, "40", "50"), ("behind", VACUUM, "50", "100")],
+        );
+        let lossy = matches!(polarization, Polarization::Y);
+        let errors = slab_errors_along(&mut project, polarization, |frequency, z| {
+            let loss = if lossy {
+                0.05 / (2.0 * PI * frequency * super::medium::EPS_0)
+            } else {
+                0.0
+            };
+            let eps = eps - Complex::new(0.0, loss);
+            Some(slab_field(
+                frequency,
+                eps,
+                Complex::new(mu, 0.0),
+                40e-3,
+                50e-3,
+                z,
+            ))
+        });
+        assert!(
+            errors.iter().all(|error| *error < 0.01),
+            "{polarization:?}: off by {errors:?} at 3, 5 and 8 GHz"
+        );
+    }
+
+    // At 45° the two axes superpose exactly.
+    let (along_x, _) = behind_a_slab(crystal.clone(), "0");
+    let (_, along_y) = behind_a_slab(crystal.clone(), "90");
+    let (x, y) = behind_a_slab(crystal, "45");
+    let half = std::f64::consts::FRAC_1_SQRT_2;
+    let scaled =
+        |values: &[Complex]| -> Vec<Complex> { values.iter().map(|value| *value * half).collect() };
+    assert!(worst_gap(&x, &scaled(&along_x)) < 1e-9);
+    assert!(worst_gap(&y, &scaled(&along_y)) < 1e-9);
+}
+
+#[test]
+fn an_anisotropic_slab_at_45_degrees_balances_its_two_axes() {
+    use crate::data::material::{Anisotropy, AxisProperties};
+    let axis = |epsilon_r: Option<&str>, sigma: Option<&str>| AxisProperties {
+        epsilon_r: epsilon_r.map(Into::into),
+        mu_r: None,
+        sigma: sigma.map(Into::into),
+        sigma_m: None,
+    };
+    let mut project = project("100");
+    let slab = material(
+        &mut project,
+        "crystal",
+        NormalMaterial {
+            anisotropy: Some(Anisotropy {
+                x: axis(None, Some("0.5")),
+                y: axis(Some("4"), None),
+                z: axis(None, None),
+            }),
+            ..normal("2")
+        },
+    );
+    layers(
+        &mut project,
+        &[("slab", slab, "40", "50"), ("behind", VACUUM, "50", "100")],
+    );
+    project
+        .create_excitation(ExcitationInput {
+            name: "wave".into(),
+            signal: None,
+            kind: ExcitationKind::plane_wave_z(true, "45", "1"),
+        })
+        .unwrap();
+    energy_balance(&mut project);
+    let results = run_meshed(
+        &mut project,
+        "40",
+        StopCriterion::EnergyDecay {
+            level_db: "-60".into(),
+        },
+    )
+    .unwrap();
+    let balance = fractions(&results);
+    let faces: Vec<Face> = balance.faces.iter().map(|(face, _)| *face).collect();
+    assert_eq!(faces, [Face::ZMin, Face::ZMax], "one row per face");
+    for (k, &frequency) in balance.frequencies.iter().enumerate().step_by(100) {
+        let w = 2.0 * PI * frequency;
+        let one = Complex::new(1.0, 0.0);
+        // Half the power along each axis.
+        let mut expected = [0.0; 3];
+        for eps in [
+            Complex::new(2.0, -0.5 / (w * super::medium::EPS_0)),
+            Complex::new(4.0, 0.0),
+        ] {
+            let field = |z| slab_field(frequency, eps, one, 40e-3, 50e-3, z);
+            let reflected = (field(0.0) - one).abs().powi(2);
+            let transmitted = field(100e-3).abs().powi(2);
+            for (sum, value) in
+                expected
+                    .iter_mut()
+                    .zip([reflected, transmitted, 1.0 - reflected - transmitted])
+            {
+                *sum += value / 2.0;
+            }
+        }
+        let measured = [
+            balance.faces[0].1[k],
+            balance.faces[1].1[k],
+            balance.materials[0].1[k],
+        ];
+        for (what, measured, expected) in ["reflected", "transmitted", "absorbed"]
+            .into_iter()
+            .zip(measured)
+            .zip(expected)
+            .map(|((what, measured), expected)| (what, measured, expected))
+        {
+            assert!(
+                (measured - expected).abs() < 0.01,
+                "at {frequency} Hz: {what} {measured}, analytic {expected}"
+            );
+        }
+        assert!(balance.residual[k].abs() < 0.01);
+    }
+}
+
+#[test]
+fn an_anisotropic_material_at_an_open_face_is_refused() {
+    use crate::data::material::{Anisotropy, AxisProperties};
+    let mut project = project("100");
+    let crystal = material(
+        &mut project,
+        "crystal",
+        NormalMaterial {
+            anisotropy: Some(Anisotropy {
+                x: AxisProperties {
+                    epsilon_r: Some("3".into()),
+                    mu_r: None,
+                    sigma: None,
+                    sigma_m: None,
+                },
+                y: AxisProperties {
+                    epsilon_r: None,
+                    mu_r: None,
+                    sigma: None,
+                    sigma_m: None,
+                },
+                z: AxisProperties {
+                    epsilon_r: None,
+                    mu_r: None,
+                    sigma: None,
+                    sigma_m: None,
+                },
+            }),
+            ..normal("2")
+        },
+    );
+    project
+        .update_object(
+            crate::data::object::ObjectId(0),
+            crate::data::object::ObjectPatch {
+                material: Some(crystal),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    plane_wave(&mut project, Direction::PlusZ, Polarization::X);
+    let error = run_with(&mut project, StopCriterion::Duration { time: "1".into() }).unwrap_err();
+    let JobError::Solver(SolverError::Failed(message)) = error else {
+        panic!("a solver failure expected: {error}");
+    };
+    assert!(
+        message.starts_with("material 'crystal' is anisotropic"),
+        "{message}"
+    );
 }
 
 #[test]

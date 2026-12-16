@@ -66,4 +66,5 @@
 - [Monitor quantities](design/monitor-quantities.md)
 - [Units rescale](design/units-rescale.md)
 - [Two polarizations in 1D](design/two-polarizations.md)
+- [Anisotropic materials](design/anisotropic-materials.md)
 - [Roadmap](design/roadmap.md)

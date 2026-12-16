@@ -216,6 +216,23 @@ magnetic dispersion terms may be alongside, and its Debye terms are
 `magnetic_loss_tangent_fit`, with μ∞ as `infinite`. A material may have
 both loss tangents. Issues name `mu_r` and `magnetic_loss_tangent`.
 
+## Anisotropy
+
+`anisotropy` gives values along `x`, `y` and `z` that replace the bulk
+ones there: a diagonal tensor, for a crystal with its axes along the
+coordinates. Each axis may give any of `epsilon_r`, `mu_r`, `sigma` and
+`sigma_m`; one left out is the bulk value.
+
+```json
+{ "type": "normal", "epsilon_r": "2.2", "mu_r": "1", "sigma": "0", "sigma_m": "0",
+  "anisotropy": { "x": { "epsilon_r": "2.2" }, "y": { "epsilon_r": "2.5", "sigma": "0.01" } } }
+```
+
+E along an axis sees that axis's `epsilon_r` and `sigma`, H along it its
+`mu_r` and `sigma_m`. Dispersion terms and loss tangents stay isotropic,
+and the response below shows the bulk values. Issues name the field as
+`anisotropy.y.epsilon_r`. See [the design](../design/anisotropic-materials.md).
+
 ## Response
 
 `GET /api/projects/{id}/materials/{material_id}/response` gives a

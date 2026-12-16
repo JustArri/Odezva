@@ -65,9 +65,9 @@ on a non-uniform grid each region runs near its own limit.
 | `magnetic` | H = 0 at the face |
 | `periodic` | The grid wraps around |
 
-An open face needs a **constant, non-dispersive material** at the face,
-because the PML and the source plane assume one. Otherwise the job fails and
-asks for padding of another material.
+An open face needs a **constant, non-dispersive, isotropic material** at the
+face, because the PML and the source plane assume one. Otherwise the job
+fails and asks for padding of another material.
 
 ## Materials
 
@@ -78,6 +78,10 @@ asks for padding of another material.
   stays continuous, as physics requires: a pulse in a medium whose ε_r jumps
   from 1 to 4 splits into a forward wave of 0.375 and a backward one of
   −0.125.
+- **Anisotropic** materials fix the run's two systems to x and y, each with
+  its own coefficients on a shared mesh and time step: E along x sees ε_xx,
+  σ_xx, μ_yy and σm_yy, E along y the others
+  ([design](../design/anisotropic-materials.md)).
 - Conductivity is centered in time. Debye terms use the trapezoid rule,
   Lorentz and Drude terms a central difference.
 - Varying properties are evaluated at each node (ε, σ) and cell center
@@ -307,4 +311,7 @@ The solver's tests compare it with analytic solutions:
   S-parameters within 1 % up to 8 GHz;
 - energy balances of lossy and dispersive slabs match their analytic
   reflection, transmission and absorption within 1 %, port balances match
-  |S|².
+  |S|²;
+- each axis of an anisotropic slab matches the analytic slab of its own
+  ε, μ and σ within 1 %, a wave at 45° is exactly the half-sum of the two,
+  and its balance closes within 1 % with one row per face.

@@ -118,7 +118,8 @@ pub(super) enum LossPoint {
 
 pub(super) struct FdtdMesh<'a> {
     grid: &'a Grid,
-    materials: &'a Materials,
+    /// As E along each axis sees them.
+    materials: [&'a Materials; 2],
     ports: &'a [Port],
     elements: &'a Elements,
     taps: Vec<Vec<TapPoint>>,
@@ -132,7 +133,7 @@ pub(super) struct FdtdMesh<'a> {
 impl<'a> FdtdMesh<'a> {
     pub fn new(
         grid: &'a Grid,
-        materials: &'a Materials,
+        materials: [&'a Materials; 2],
         ports: &'a [Port],
         elements: &'a Elements,
         axes: usize,
@@ -196,8 +197,8 @@ impl<'a> FdtdMesh<'a> {
 
     /// The model id of each material, by index.
     fn material_ids(&self) -> Vec<MaterialId> {
-        let mut ids = vec![MaterialId(0); self.materials.list.len()];
-        for (&id, &index) in &self.materials.ids {
+        let mut ids = vec![MaterialId(0); self.materials[0].list.len()];
+        for (&id, &index) in &self.materials[0].ids {
             ids[index] = id;
         }
         ids
@@ -265,54 +266,53 @@ impl Mesh for FdtdMesh<'_> {
     fn lossy(&mut self) -> Vec<Lossy> {
         let grid = self.grid;
         let ids = self.material_ids();
-        let list = &self.materials.list;
         let periodic = grid.low == End::Periodic;
         let mut lossy = Vec::new();
-        // Nodes, with the half of each interior cell beside them.
-        for i in grid.first..=grid.last {
-            if grid.node_pec[i] || (periodic && i == grid.last) {
-                continue;
-            }
-            let left = match i {
-                _ if i > grid.first => Some(i - 1),
-                0 if periodic => Some(grid.h.len() - 1),
-                _ => None,
-            };
-            let right = (i < grid.last).then_some(i);
-            let sides: Vec<usize> = left.into_iter().chain(right).collect();
-            let volume: f64 = sides.iter().map(|&j| grid.h[j] / 2.0).sum();
-            let (mut conduction, mut dispersive) = (false, false);
-            let mut shares = Vec::new();
-            for &j in &sides {
-                let material = &list[grid.cells[j].material];
-                let (current, polarized) = material.electric_losses();
-                if current || polarized {
-                    shares.push((ids[grid.cells[j].material], grid.h[j]));
+        // Each axis's materials say where it loses.
+        for axis in 0..self.axes {
+            let list = &self.materials[axis].list;
+            // Nodes, with the half of each interior cell beside them.
+            for i in grid.first..=grid.last {
+                if grid.node_pec[i] || (periodic && i == grid.last) {
+                    continue;
                 }
-                conduction |= current;
-                dispersive |= polarized;
-            }
-            if shares.is_empty() {
-                continue;
-            }
-            normalize(&mut shares);
-            for axis in 0..self.axes {
+                let left = match i {
+                    _ if i > grid.first => Some(i - 1),
+                    0 if periodic => Some(grid.h.len() - 1),
+                    _ => None,
+                };
+                let right = (i < grid.last).then_some(i);
+                let sides: Vec<usize> = left.into_iter().chain(right).collect();
+                let volume: f64 = sides.iter().map(|&j| grid.h[j] / 2.0).sum();
+                let (mut conduction, mut dispersive) = (false, false);
+                let mut shares = Vec::new();
+                for &j in &sides {
+                    let material = &list[grid.cells[j].material];
+                    let (current, polarized) = material.electric_losses();
+                    if current || polarized {
+                        shares.push((ids[grid.cells[j].material], grid.h[j]));
+                    }
+                    conduction |= current;
+                    dispersive |= polarized;
+                }
+                if shares.is_empty() {
+                    continue;
+                }
+                normalize(&mut shares);
                 self.lossy.push((axis, LossPoint::Node(i)));
                 lossy.push(Lossy {
                     magnetic: false,
                     volume,
-                    shares: shares.clone(),
+                    shares,
                     conduction,
                     dispersive,
                     element: None,
                 });
             }
-        }
-        for j in grid.first..grid.last {
-            let material = &list[grid.cells[j].material];
-            let (conduction, dispersive) = material.magnetic_losses();
-            if conduction || dispersive {
-                for axis in 0..self.axes {
+            for j in grid.first..grid.last {
+                let material = &list[grid.cells[j].material];
+                let (conduction, dispersive) = material.magnetic_losses();
+                if conduction || dispersive {
                     self.lossy.push((axis, LossPoint::Cell(j)));
                     lossy.push(Lossy {
                         magnetic: true,
@@ -445,7 +445,6 @@ pub(super) struct View<'a> {
 
 impl Fields<f64> for View<'_> {
     fn sample(&self, tap: usize, frame: &mut Frame<f64>) {
-        let grid = self.mesh.grid;
         for index in 0..self.mesh.taps[tap].len() {
             frame.e[index] = [0.0; 3];
             frame.h[index] = [0.0; 3];
@@ -455,7 +454,7 @@ impl Fields<f64> for View<'_> {
             frame.m[index] = [0.0; 3];
         }
         for axis in self.axes {
-            let general = &axis.general;
+            let (general, grid) = (&axis.general, axis.grid);
             let Polarization { cos, sin } = axis.polarization;
             let d = |i: usize| {
                 general
@@ -486,12 +485,13 @@ impl Fields<f64> for View<'_> {
                 add_magnetic(&mut frame.m[index], point.h.with(m));
             }
         }
-        // Conductivities are the same on both axes.
+        // Conductivities are the first axis's: with anisotropic materials
+        // that is x.
         let axis = &self.axes[0];
         let sigma_m = |j: usize| {
             axis.general
                 .cell(j)
-                .map_or(grid.cells[j].sigma_m, Point::conductivity)
+                .map_or(axis.grid.cells[j].sigma_m, Point::conductivity)
         };
         for (index, point) in self.mesh.taps[tap].iter().enumerate() {
             frame.sigma[index] = point.e.at(&axis.sigma);
@@ -529,7 +529,6 @@ impl Fields<f64> for View<'_> {
     }
 
     fn losses(&self, losses: &mut [Loss<f64>]) {
-        let grid = self.mesh.grid;
         for ((loss, &(index, point)), general) in losses
             .iter_mut()
             .zip(&self.mesh.lossy)
@@ -564,7 +563,7 @@ impl Fields<f64> for View<'_> {
                             let point = &axis.general.cells[*k];
                             (point.conductivity(), point.polarization())
                         }
-                        None => (grid.cells[j].sigma_m, 0.0),
+                        None => (axis.grid.cells[j].sigma_m, 0.0),
                     };
                     Loss {
                         field: axis.h[j],

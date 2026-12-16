@@ -1606,6 +1606,13 @@ fn check_capabilities(
                     format!("dispersive materials ('{}')", material.name),
                 );
             }
+            if normal.is_anisotropic() && !capabilities.anisotropic_materials {
+                unsupported(
+                    target,
+                    Some("anisotropy"),
+                    format!("anisotropic materials ('{}')", material.name),
+                );
+            }
             for (field, loss) in [
                 ("loss_tangent", &normal.loss_tangent),
                 ("magnetic_loss_tangent", &normal.magnetic_loss_tangent),

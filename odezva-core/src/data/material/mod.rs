@@ -80,10 +80,105 @@ pub struct NormalMaterial<F> {
     /// dispersion terms and needs a constant `mu_r`.
     #[serde(default = "none", skip_serializing_if = "Option::is_none")]
     pub magnetic_loss_tangent: Option<LossTangent<F>>,
+    /// Values along x, y and z that replace the bulk properties there, for
+    /// a crystal with its axes along the coordinates; absent, the material
+    /// is isotropic. Dispersion terms and loss tangents stay isotropic.
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub anisotropy: Option<Anisotropy<F>>,
 }
 
 fn none<T>() -> Option<T> {
     None
+}
+
+/// Per-axis bulk properties: a diagonal tensor whose entries default to the
+/// isotropic values. E along an axis sees that axis's `epsilon_r` and
+/// `sigma`, H along it its `mu_r` and `sigma_m`.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Anisotropy<F> {
+    #[serde(default = "AxisProperties::none")]
+    pub x: AxisProperties<F>,
+    #[serde(default = "AxisProperties::none")]
+    pub y: AxisProperties<F>,
+    #[serde(default = "AxisProperties::none")]
+    pub z: AxisProperties<F>,
+}
+
+/// The bulk properties along one axis; each absent one is the isotropic
+/// value.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AxisProperties<F> {
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub epsilon_r: Option<F>,
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub mu_r: Option<F>,
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub sigma: Option<F>,
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub sigma_m: Option<F>,
+}
+
+impl<F> AxisProperties<F> {
+    fn none() -> Self {
+        Self {
+            epsilon_r: None,
+            mu_r: None,
+            sigma: None,
+            sigma_m: None,
+        }
+    }
+}
+
+/// The bulk properties one transverse field component sees.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AxisView<'a, F> {
+    pub epsilon_r: &'a F,
+    pub mu_r: &'a F,
+    pub sigma: &'a F,
+    pub sigma_m: &'a F,
+}
+
+impl<F> NormalMaterial<F> {
+    /// What a field with E along `e` sees: ε and σ along E, μ and σ_m along
+    /// H, which lies across E in the plane transverse to z. `e` is x or y.
+    pub fn along(&self, e: crate::data::geometry::Axis) -> AxisView<'_, F> {
+        use crate::data::geometry::Axis;
+        let axes = self.anisotropy.as_ref();
+        let (electric, magnetic) = match e {
+            Axis::Y => (axes.map(|a| &a.y), axes.map(|a| &a.x)),
+            _ => (axes.map(|a| &a.x), axes.map(|a| &a.y)),
+        };
+        AxisView {
+            epsilon_r: electric
+                .and_then(|a| a.epsilon_r.as_ref())
+                .unwrap_or(&self.epsilon_r),
+            sigma: electric
+                .and_then(|a| a.sigma.as_ref())
+                .unwrap_or(&self.sigma),
+            mu_r: magnetic.and_then(|a| a.mu_r.as_ref()).unwrap_or(&self.mu_r),
+            sigma_m: magnetic
+                .and_then(|a| a.sigma_m.as_ref())
+                .unwrap_or(&self.sigma_m),
+        }
+    }
+
+    /// Whether any axis overrides a bulk property.
+    pub fn is_anisotropic(&self) -> bool {
+        self.anisotropy.as_ref().is_some_and(|anisotropy| {
+            [&anisotropy.x, &anisotropy.y, &anisotropy.z]
+                .iter()
+                .any(|axis| {
+                    axis.epsilon_r.is_some()
+                        || axis.mu_r.is_some()
+                        || axis.sigma.is_some()
+                        || axis.sigma_m.is_some()
+                })
+        })
+    }
 }
 
 /// One term of a dispersive response. Frequencies are ordinary
@@ -184,6 +279,24 @@ impl<F> FieldSet<F> for NormalMaterial<F> {
                 );
             }
         }
+        if let Some(anisotropy) = &self.anisotropy {
+            for (axis, values) in [
+                ("x", &anisotropy.x),
+                ("y", &anisotropy.y),
+                ("z", &anisotropy.z),
+            ] {
+                for (name, spec, value) in [
+                    ("epsilon_r", &EPSILON_R, &values.epsilon_r),
+                    ("mu_r", &MU_R, &values.mu_r),
+                    ("sigma", &SIGMA, &values.sigma),
+                    ("sigma_m", &SIGMA_M, &values.sigma_m),
+                ] {
+                    if let Some(value) = value {
+                        fields.push((format!("anisotropy.{axis}.{name}"), spec, value));
+                    }
+                }
+            }
+        }
         fields
     }
 
@@ -207,6 +320,19 @@ impl<F> FieldSet<F> for NormalMaterial<F> {
             magnetic_loss_tangent: self
                 .magnetic_loss_tangent
                 .map(|loss_tangent| loss_tangent.map(f)),
+            anisotropy: self.anisotropy.map(|anisotropy| {
+                let mut axis = |values: AxisProperties<F>| AxisProperties {
+                    epsilon_r: values.epsilon_r.map(|value| f(&EPSILON_R, value)),
+                    mu_r: values.mu_r.map(|value| f(&MU_R, value)),
+                    sigma: values.sigma.map(|value| f(&SIGMA, value)),
+                    sigma_m: values.sigma_m.map(|value| f(&SIGMA_M, value)),
+                };
+                Anisotropy {
+                    x: axis(anisotropy.x),
+                    y: axis(anisotropy.y),
+                    z: axis(anisotropy.z),
+                }
+            }),
         }
     }
 }
@@ -447,6 +573,7 @@ impl Materials {
             magnetic_dispersion: Vec::new(),
             loss_tangent: None,
             magnetic_loss_tangent: None,
+            anisotropy: None,
         });
         let mut materials = Self::default();
         let mut changes = ChangeSet::default();
@@ -662,5 +789,58 @@ impl Materials {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data::geometry::Axis;
+
+    #[test]
+    fn each_field_sees_its_axis_and_the_bulk_elsewhere() {
+        let material: NormalMaterial<String> = serde_json::from_str(
+            r#"{ "epsilon_r": "2", "mu_r": "1", "sigma": "0", "sigma_m": "0",
+                 "anisotropy": { "x": { "mu_r": "3" }, "y": { "epsilon_r": "5", "sigma": "0.1" } } }"#,
+        )
+        .unwrap();
+        assert!(material.is_anisotropic());
+        let along_x = material.along(Axis::X);
+        assert_eq!(
+            (
+                along_x.epsilon_r.as_str(),
+                along_x.mu_r.as_str(),
+                along_x.sigma.as_str()
+            ),
+            ("2", "1", "0"),
+            "E along x: ε_xx, σ_xx and μ_yy"
+        );
+        let along_y = material.along(Axis::Y);
+        assert_eq!(
+            (
+                along_y.epsilon_r.as_str(),
+                along_y.mu_r.as_str(),
+                along_y.sigma.as_str()
+            ),
+            ("5", "3", "0.1"),
+            "E along y: ε_yy, σ_yy and μ_xx"
+        );
+        let names: Vec<String> = material
+            .fields()
+            .into_iter()
+            .map(|(name, ..)| name)
+            .collect();
+        assert!(names.contains(&"anisotropy.y.epsilon_r".to_owned()));
+
+        // Unset axes are left out when written back.
+        let json = serde_json::to_value(&material).unwrap();
+        assert_eq!(json["anisotropy"]["z"], serde_json::json!({}));
+        assert!(json["anisotropy"]["x"].get("epsilon_r").is_none());
+
+        let empty: NormalMaterial<String> = serde_json::from_str(
+            r#"{ "epsilon_r": "2", "mu_r": "1", "sigma": "0", "sigma_m": "0", "anisotropy": {} }"#,
+        )
+        .unwrap();
+        assert!(!empty.is_anisotropic());
     }
 }

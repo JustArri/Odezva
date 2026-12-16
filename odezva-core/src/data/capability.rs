@@ -30,6 +30,9 @@ pub struct Capabilities {
     pub dispersion: bool,
     /// Loss tangents, by the wideband model or its Debye terms.
     pub loss_tangent: bool,
+    /// Diagonal anisotropy: per-axis bulk properties.
+    #[serde(default)]
+    pub anisotropic_materials: bool,
     /// Absolute spectra over an output's own band.
     #[serde(default)]
     pub output_bands: bool,

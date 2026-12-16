@@ -207,6 +207,14 @@ export function summarize(material: MaterialInfo): string {
         parts.push(`tan δμ ${value(kind.magnetic_loss_tangent.tan_delta)}`);
     if (terms.length)
         parts.push(`${terms.length} dispersion ${terms.length === 1 ? 'term' : 'terms'}`);
+    const anisotropy = kind.anisotropy;
+    if (
+        anisotropy &&
+        [anisotropy.x, anisotropy.y, anisotropy.z].some(
+            (axis) => axis && Object.values(axis).some(Boolean)
+        )
+    )
+        parts.push('anisotropic');
     return parts.join(' · ');
 }
 
