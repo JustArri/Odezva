@@ -50,7 +50,7 @@
     <title>Projects · Odezva</title>
 </svelte:head>
 
-<div class="relative min-h-0 flex-1 overflow-auto">
+<div class="relative min-h-0 flex-1 [scrollbar-gutter:stable] overflow-auto">
     <div class="mx-auto grid w-full max-w-5xl gap-8 p-8 lg:grid-cols-[1fr_22rem]">
         <div class="grid content-start gap-8">
             <section>

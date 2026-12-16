@@ -33,7 +33,7 @@
     <title>Settings · Odezva</title>
 </svelte:head>
 
-<div class="relative overflow-auto">
+<div class="relative [scrollbar-gutter:stable] overflow-auto">
     <div class="mx-auto grid max-w-2xl gap-8 px-6 py-8">
         <h1 class="text-lg font-semibold">Settings</h1>
 
