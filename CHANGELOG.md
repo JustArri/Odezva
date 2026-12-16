@@ -6,6 +6,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 ### Added
+ - property variables ($eps_r, $mu_r, $sigma, $sigma_m) in preview colors
  - a units rescale that rewrites every field to keep its value
  - electric and magnetic energy density and power loss density monitors
  - time- and space-varying dispersion terms
