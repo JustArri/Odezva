@@ -1,12 +1,21 @@
 <script lang="ts">
     import Icon from '@iconify/svelte';
     import play from '@iconify-icons/lucide/play';
+    import chevronDown from '@iconify-icons/lucide/chevron-down';
     import { goto } from '$app/navigation';
     import { RunRefused, runSetup } from '$lib/state/jobs.svelte';
     import { errorMessage } from '$lib/api/fetch';
     import { ask } from '$lib/state/dialog.svelte';
     import { ui } from '$lib/state/ui.svelte';
     import { describeTarget } from '$lib/issues';
+    import {
+        describeLoad,
+        jobServices,
+        pickJobService,
+        pickMode,
+        serviceLabel
+    } from '$lib/state/jobServices.svelte';
+    import { hostsSolver } from '$lib/state/solvers.svelte';
     import type { ProjectStore } from '$lib/state/project.svelte';
 
     let {
@@ -29,11 +38,35 @@
     );
     let busy = $state(false);
 
-    async function run() {
+    const solver = $derived(setups.find((s) => s.id === target)?.setup.solver);
+    const services = $derived(jobServices());
+    /** Whether a run can go to the service at `url`. */
+    const usable = (url: string) =>
+        services.find((service) => service.url === url)?.connection.status === 'online' &&
+        solver != null &&
+        hostsSolver(url, solver);
+    const choices = $derived(services.filter((service) => usable(service.url)));
+    const automatic = $derived(pickJobService(usable));
+
+    let menuOpen = $state(false);
+    let root: HTMLElement | undefined = $state();
+
+    function onWindowClick(event: MouseEvent) {
+        if (menuOpen && root && !root.contains(event.target as Node)) menuOpen = false;
+    }
+
+    /** Runs on the least busy service, or asks first where the settings say so. */
+    function runDefault() {
+        if (pickMode() === 'ask' && choices.length > 1) menuOpen = !menuOpen;
+        else void run();
+    }
+
+    async function run(service?: string) {
+        menuOpen = false;
         if (target == null) return;
         busy = true;
         try {
-            const job = await runSetup(store.id, target);
+            const job = await runSetup(store.id, target, service);
             ui.bottomTab = 'jobs';
             await goto(`/projects/${store.id}/jobs?id=${job.id}`, { noScroll: true });
         } catch (error) {
@@ -54,7 +87,11 @@
     }
 </script>
 
-<span class="inline-flex items-center gap-1">
+<svelte:window
+    onclick={onWindowClick}
+    onkeydown={(event) => event.key === 'Escape' && (menuOpen = false)} />
+
+<span class="relative inline-flex items-center gap-1" bind:this={root}>
     {#if setup == null && setups.length > 1}
         <select
             class="control max-w-40 text-xs"
@@ -66,15 +103,76 @@
             {/each}
         </select>
     {/if}
-    <button
-        type="button"
-        class={['btn', primary ? 'btn-primary' : 'btn-secondary']}
-        disabled={busy || target == null}
-        title={target == null
-            ? 'Add a setup to run'
-            : `Run ${setups.find((s) => s.id === target)?.name ?? 'the setup'}`}
-        onclick={run}>
-        <Icon icon={play} class="size-3.5" />
-        {label}
-    </button>
+    <span class="inline-flex">
+        <button
+            type="button"
+            class={[
+                'btn',
+                primary ? 'btn-primary' : 'btn-secondary',
+                services.length > 1 && 'rounded-r-none'
+            ]}
+            disabled={busy || target == null}
+            title={target == null
+                ? 'Add a setup to run'
+                : `Run ${setups.find((s) => s.id === target)?.name ?? 'the setup'}${
+                      pickMode() === 'auto' && automatic && services.length > 1
+                          ? ` on ${serviceLabel(automatic.url)}, the least busy`
+                          : ''
+                  }`}
+            onclick={runDefault}>
+            <Icon icon={play} class="size-3.5" />
+            {label}
+        </button>
+        {#if services.length > 1}
+            <button
+                type="button"
+                class={[
+                    'btn rounded-l-none border-l-0 px-1.5',
+                    primary ? 'btn-primary' : 'btn-secondary'
+                ]}
+                disabled={busy || target == null}
+                aria-label="Choose the job service to run on"
+                aria-haspopup="menu"
+                aria-expanded={menuOpen}
+                onclick={() => (menuOpen = !menuOpen)}>
+                <Icon icon={chevronDown} class="size-3.5" />
+            </button>
+        {/if}
+    </span>
+    {#if menuOpen}
+        <div
+            class="border-line bg-panel absolute top-full right-0 z-30 mt-1 grid w-80 gap-0.5 rounded-md border p-1 shadow-lg"
+            role="menu"
+            aria-label="Job service to run on">
+            <button
+                type="button"
+                role="menuitem"
+                class="hover:bg-hover grid rounded px-2 py-1.5 text-left disabled:opacity-50"
+                disabled={!automatic}
+                onclick={() => run()}>
+                <span class="text-sm">Least busy</span>
+                <span class="text-muted text-xs">
+                    {automatic ? serviceLabel(automatic.url) : 'no connected service runs it'}
+                </span>
+            </button>
+            {#each services as service (service.url)}
+                {@const ready = usable(service.url)}
+                <button
+                    type="button"
+                    role="menuitem"
+                    class="hover:bg-hover grid rounded px-2 py-1.5 text-left disabled:opacity-50"
+                    disabled={!ready}
+                    onclick={() => run(service.url)}>
+                    <span class="text-sm">{serviceLabel(service.url)}</span>
+                    <span class="text-muted text-xs">
+                        {service.connection.status !== 'online'
+                            ? 'unreachable'
+                            : solver != null && !hostsSolver(service.url, solver)
+                              ? `has no ${solver}`
+                              : describeLoad(service.status)}
+                    </span>
+                </button>
+            {/each}
+        </div>
+    {/if}
 </span>

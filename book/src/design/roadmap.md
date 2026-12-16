@@ -160,6 +160,10 @@ Left from the [conversion results](conversion.md):
 - **Solver programs**: done; each solver is a program of its own, run per
   job over stdio, writing its arrays straight into the job's directory, and
   the job service links no solver ([design](solver-binaries.md)).
+- **Several job services**: done; the GUI runs each job on the least busy
+  of several machines' job services, or on one picked by hand, each
+  reporting its queue and its machine's load
+  ([design](job-services.md)).
 - **2D and 3D** time-domain solvers.
 
 ## 7. Later, with 2D and 3D

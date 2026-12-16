@@ -1,12 +1,21 @@
 <script lang="ts">
-    import { editor, runtime } from '$lib/state/connection.svelte';
-    import { serviceNames } from '$lib/api/services';
+    import { editor, type ConnectionStatus } from '$lib/state/connection.svelte';
+    import { jobServices, serviceLabel } from '$lib/state/jobServices.svelte';
 
-    const connections = [editor, runtime];
+    const connections = $derived([editor, ...jobServices().map((service) => service.connection)]);
 
-    function label(connection: typeof editor | typeof runtime): string {
-        const name = serviceNames[connection.service];
-        const title = name[0].toUpperCase() + name.slice(1);
+    type Shown = {
+        service: string;
+        url: string;
+        status: ConnectionStatus;
+        serverVersion: string | null;
+    };
+
+    function label(connection: Shown): string {
+        const title =
+            connection.service === 'editor'
+                ? 'Project editor'
+                : `Job service ${serviceLabel(connection.url)}`;
         return {
             connecting: `${title}: connecting…`,
             online: `${title}: connected${connection.serverVersion ? ` · v${connection.serverVersion}` : ''} · ${connection.url}`,

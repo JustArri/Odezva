@@ -4,6 +4,7 @@ use crate::{
     events::Notification,
     jobs::store::{Owner, ResonanceRequest, StoreError},
     pool::{JobManager, JobsError},
+    status::{Machine, ServiceStatus},
 };
 use axum::{
     Json,
@@ -52,6 +53,8 @@ pub struct RuntimeState {
     pub stop: CancellationToken,
     pub notifications: broadcast::Sender<Arc<Notification>>,
     pub jobs: Arc<JobManager>,
+    /// This service's name for people, in its status.
+    pub name: Arc<str>,
 }
 
 /// The API, its OpenAPI document at `/api/openapi.json` and interactive docs
@@ -93,6 +96,7 @@ pub fn api_router() -> OpenApiRouter<RuntimeState> {
     let api = OpenApiRouter::new()
         .routes(routes!(health))
         .routes(routes!(version))
+        .routes(routes!(status))
         .routes(routes!(events))
         .routes(routes!(solvers))
         .routes(routes!(meshers))
@@ -119,6 +123,27 @@ async fn health() -> &'static str {
 )]
 async fn version() -> axum::Json<&'static str> {
     axum::Json(VERSION)
+}
+
+#[utoipa::path(
+    get,
+    path = "/status",
+    description = "How busy this service is: its jobs against its worker slots, and its \
+        machine's load. A client with several job services picks one by it.",
+    responses((status = OK, body = ServiceStatus, description = "Status")),
+)]
+async fn status(State(state): State<RuntimeState>) -> Json<ServiceStatus> {
+    let (running, queued, workers) = state.jobs.load();
+    Json(ServiceStatus {
+        name: state.name.to_string(),
+        version: VERSION.to_owned(),
+        workers,
+        running,
+        queued,
+        machine: tokio::task::spawn_blocking(Machine::read)
+            .await
+            .expect("reading the machine's load panicked"),
+    })
 }
 
 #[utoipa::path(

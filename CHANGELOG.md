@@ -6,6 +6,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 ### Added
+ - Several job services: each reports its load at /api/status, --runtime is repeatable in the app, and runs go to the least busy service or one picked by hand
  - a 1D frequency-domain solver, fdfd_1d, exact for layered structures
  - remote workers, an odezva-worker binary the job service runs with --remote
  - meshers described like solvers, with a mesh preview before running

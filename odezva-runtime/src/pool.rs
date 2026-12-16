@@ -91,6 +91,7 @@ pub struct JobManager {
     available: Condvar,
     notifications: broadcast::Sender<Arc<Notification>>,
     workers: Mutex<Vec<JoinHandle<()>>>,
+    worker_count: usize,
 }
 
 impl JobManager {
@@ -118,6 +119,7 @@ impl JobManager {
             available: Condvar::new(),
             notifications,
             workers: Mutex::default(),
+            worker_count: workers.max(1),
         });
         let handles = (0..workers.max(1))
             .map(|index| {
@@ -280,6 +282,17 @@ impl JobManager {
     }
 
     /// Every job, newest first, with the current state of active ones.
+    /// Jobs running, jobs waiting, and how many can run at once.
+    pub fn load(&self) -> (usize, usize, usize) {
+        let queue = self.queue.lock().unwrap();
+        let running = queue
+            .active
+            .values()
+            .filter(|active| matches!(active.job.state, JobState::Running { .. }))
+            .count();
+        (running, queue.waiting.len(), self.worker_count)
+    }
+
     pub fn jobs(&self) -> Result<Vec<Job>, JobsError> {
         let mut jobs = self.store.jobs()?;
         let queue = self.queue.lock().unwrap();
@@ -660,6 +673,25 @@ mod tests {
 
     fn ended(state: &JobState) -> bool {
         !matches!(state, JobState::Queued | JobState::Running { .. })
+    }
+
+    #[test]
+    fn the_load_counts_running_and_waiting_jobs_against_the_workers() {
+        let fixture = start(50);
+        let manager = &fixture.manager;
+        assert_eq!(manager.load(), (0, 0, 1));
+        let project = project();
+        let first = submit(manager, &project);
+        let second = submit(manager, &project);
+        wait(manager, first.id, |state| {
+            matches!(state, JobState::Running { .. })
+        });
+        assert_eq!(manager.load(), (1, 1, 1));
+        manager.cancel(first.id).unwrap();
+        manager.cancel(second.id).unwrap();
+        wait(manager, second.id, ended);
+        wait(manager, first.id, ended);
+        assert_eq!(manager.load(), (0, 0, 1));
     }
 
     #[test]
