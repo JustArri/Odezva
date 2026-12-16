@@ -220,7 +220,25 @@ Each slice is checked in the GUI on two test projects, kept saved:
 Both have a field monitor of E over time across the domain, so the
 material's color can be compared with what the field does.
 
-## Later
+## Property variables
 
-- Property variables in color expressions (`$eps_r`, `$sigma`, …), so a
-  color can follow a property without repeating it.
+A color may use `$eps_r`, `$mu_r`, `$sigma` and `$sigma_m`, its material's
+own bulk properties, so it can follow a property without repeating it.
+
+The engine has no such variables. Instead, colors evaluate in a copy of the
+engine where each of them is replaced by `(…)`, the property's own source.
+The result is an ordinary expression in parameters, `$t` and `$x`, `$y`,
+`$z`. The model, the material info and the material map all take values from
+that copy, while clients still see the text as written. The copy is made
+only when some color uses a property variable.
+
+The variables are the bulk values in project units, without dispersion
+terms or a loss tangent. These are the values the expression gives, so a
+graded or switched property shows the way it was written.
+
+**CST** colors a material with one fixed color; property maps exist only as
+results, such as the material properties of the mesh. **COMSOL** colors
+plots of any expression, including material properties, but not the
+geometry itself. We color the geometry and the material map because they
+show what the solver will see before a run, and in 1D the map is the
+geometry view.

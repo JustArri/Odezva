@@ -22,6 +22,7 @@ use crate::{
     },
 };
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 
 mod color;
 pub mod loss_tangent;
@@ -341,16 +342,78 @@ impl Material {
         &self.preview_color
     }
 
-    fn info(&self, id: MaterialId, engine: &Engine) -> MaterialInfo {
+    /// `colors` is the engine colors evaluate in, see
+    /// [`Materials::color_engine`].
+    fn info(&self, id: MaterialId, engine: &Engine, colors: &Engine) -> MaterialInfo {
+        // Shown as written, valued as substituted.
+        let preview_color = self.preview_color.clone().map(&mut |spec, field| {
+            let mut info = field.info(spec, colors);
+            info.expression = field.source(engine).to_owned();
+            info
+        });
         MaterialInfo {
             id,
             name: self.name.clone(),
-            preview_color: field_infos(&self.preview_color, engine),
-            rgba: field_values(&self.preview_color.color, engine, angle_si).preview(),
+            preview_color,
+            rgba: field_values(&self.preview_color.color, colors, angle_si).preview(),
             builtin: self.builtin,
             kind: field_infos(&self.kind, engine),
         }
     }
+}
+
+/// The variables a preview color may use for its material's own bulk
+/// properties, each standing for the property's expression in project units.
+pub const PROPERTY_VARIABLES: [&str; 4] = ["$eps_r", "$mu_r", "$sigma", "$sigma_m"];
+
+/// The source of the property `name` stands for, in parentheses; `None` for
+/// a material without it.
+fn property_source(kind: &MaterialKind<ExprField>, name: &str, engine: &Engine) -> Option<String> {
+    let MaterialKind::Normal(normal) = kind else {
+        return None;
+    };
+    let field = match name {
+        "$eps_r" => normal.epsilon_r,
+        "$mu_r" => normal.mu_r,
+        "$sigma" => normal.sigma,
+        "$sigma_m" => normal.sigma_m,
+        _ => return None,
+    };
+    Some(format!("({})", field.source(engine)))
+}
+
+/// `source` with each property variable replaced by what `property` gives
+/// for it; `None` when it uses none. A variable `property` has nothing for
+/// stays, and fails to evaluate.
+fn substitute_properties(
+    source: &str,
+    property: impl Fn(&str) -> Option<String>,
+) -> Option<String> {
+    let mut out = String::with_capacity(source.len());
+    let mut rest = source;
+    let mut used = false;
+    while let Some(start) = rest.find('$') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        let end = after
+            .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .unwrap_or(after.len());
+        let name = &rest[start..start + 1 + end];
+        match PROPERTY_VARIABLES
+            .contains(&name)
+            .then(|| property(name))
+            .flatten()
+        {
+            Some(replacement) => {
+                out.push_str(&replacement);
+                used = true;
+            }
+            None => out.push_str(name),
+        }
+        rest = &after[end..];
+    }
+    out.push_str(rest);
+    used.then_some(out)
 }
 
 /// SI factors for color channels, which are dimensionless but for hue, an
@@ -438,13 +501,40 @@ impl Materials {
 
     /// All materials, in id order.
     pub fn infos(&self, engine: &Engine) -> Vec<MaterialInfo> {
+        let colors = self.color_engine(engine);
         self.iter()
-            .map(|(id, material)| material.info(id, engine))
+            .map(|(id, material)| material.info(id, engine, &colors))
             .collect()
     }
 
     pub fn info(&self, id: MaterialId, engine: &Engine) -> Option<MaterialInfo> {
-        Some(self.get(id)?.info(id, engine))
+        let colors = self.color_engine(engine);
+        Some(self.get(id)?.info(id, engine, &colors))
+    }
+
+    /// The engine preview colors are evaluated in: `engine` itself, or,
+    /// when a color uses a [property variable](PROPERTY_VARIABLES), a copy
+    /// with each such channel's source substituted.
+    pub fn color_engine<'a>(&self, engine: &'a Engine) -> Cow<'a, Engine> {
+        let mut substituted = Vec::new();
+        for (_, material) in self.iter() {
+            for (_, _, field) in material.preview_color.fields() {
+                let property = |name: &str| property_source(&material.kind, name, engine);
+                if let Some(source) = substitute_properties(field.source(engine), property) {
+                    substituted.push((field.expression_id(), source));
+                }
+            }
+        }
+        if substituted.is_empty() {
+            return Cow::Borrowed(engine);
+        }
+        let mut copy = engine.clone();
+        for (id, source) in substituted {
+            copy.set_expression(id, source)
+                .expect("color expression disappeared");
+        }
+        copy.evaluate_pending();
+        Cow::Owned(copy)
     }
 
     pub fn create(
