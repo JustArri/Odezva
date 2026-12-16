@@ -65,4 +65,5 @@
 - [Time-varying dispersion](design/time-varying-dispersion.md)
 - [Monitor quantities](design/monitor-quantities.md)
 - [Units rescale](design/units-rescale.md)
+- [Two polarizations in 1D](design/two-polarizations.md)
 - [Roadmap](design/roadmap.md)

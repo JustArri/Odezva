@@ -883,6 +883,12 @@ impl Run<'_> {
         (e[self.elements.list[index].node], -self.states[index].last)
     }
 
+    /// Whether the sheet `index` acts on this run's axis: a diode or a
+    /// source across it does not.
+    pub fn acts(&self, index: usize) -> bool {
+        self.signs[index] != 0.0
+    }
+
     /// An element's E and current one step back, for the energy balance.
     pub fn loss(&self, index: usize) -> (f64, f64) {
         self.states[index].lagged

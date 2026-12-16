@@ -4,7 +4,7 @@
 differences in time and space (FDTD) on a non-uniform Yee grid along z.
 
 It supports everything the project format has in 1D: all four boundaries,
-plane waves, waveguide and discrete ports, voltage and current sources, all signals and outputs, time- and space-varying
+plane waves (elliptical too), waveguide and discrete ports, voltage and current sources, all signals and outputs, time- and space-varying
 materials and Debye, Lorentz and Drude dispersion, electric and magnetic,
 and electric and magnetic loss tangents as their Debye terms.
 
@@ -125,8 +125,13 @@ below 0.95² of its sampled minimum, the job fails rather than go unstable.
 
 Each selected terminal (each plane wave, each port mode) is a separate run,
 unless the setup [solves them together](../project/setups.md#solving-excitations-together):
-then one run drives them all, each scaled and delayed, and all must lie
-along one polarization axis (one at 180° drives with the opposite sign).
+then one run drives them all, each scaled and delayed, at any polarization.
+A run holds E along the first drive's polarization, and when a drive
+needs it, along the axis across it too: the two are independent in
+isotropic media and step side by side ([design](../design/two-polarizations.md)).
+An elliptical plane wave is two drives, one per axis. Power a waveguide
+port's single mode does not take leaves through its face, and the energy
+balance counts it as radiated there.
 Plane waves and waveguide ports enter through a
 **total-field/scattered-field** plane just inside their face, with the PML
 behind it. A waveguide port mode launches a wave polarized at its angle, of

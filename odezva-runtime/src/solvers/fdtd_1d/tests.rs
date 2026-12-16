@@ -27,7 +27,7 @@ use crate::{
     },
     waveform::Waveform,
 };
-use std::f64::consts::PI;
+use std::f64::consts::{FRAC_PI_2, PI};
 
 const C_0: f64 = super::medium::C_0;
 const VACUUM: MaterialId = MaterialId(0);
@@ -3828,6 +3828,76 @@ fn two_ports_around_a_slab(second: Polarization) -> Project {
     project
 }
 
+/// The spectra of every probe, in the order they were made.
+fn probe_spectra(results: &Results<crate::jobs::results::Array>) -> Vec<(Vec<f64>, Vec<Complex>)> {
+    results
+        .outputs
+        .iter()
+        .filter_map(|result| match &result.data {
+            OutputData::TimeSignal(signal) => signal.spectrum.as_ref(),
+            _ => None,
+        })
+        .map(|spectrum| {
+            (
+                real(&spectrum.frequencies.data).to_vec(),
+                complex(&spectrum.values.data).to_vec(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_circular_wave_has_its_minor_axis_a_quarter_period_late_at_its_reference() {
+    let mut project = project("100");
+    let mut kind = wave_kind(Direction::PlusZ, Polarization::X, "1");
+    if let ExcitationKind::PlaneWave {
+        ellipticity,
+        reference_frequency,
+        ..
+    } = &mut kind
+    {
+        *ellipticity = Some("1".into());
+        *reference_frequency = Some("5".into());
+    }
+    project
+        .create_excitation(ExcitationInput {
+            name: "wave".into(),
+            signal: None,
+            kind,
+        })
+        .unwrap();
+    probe(&mut project, ProbeField::E, Component::X, "50");
+    probe(&mut project, ProbeField::E, Component::Y, "50");
+    energy_balance(&mut project);
+    let results = run(&mut project);
+    let spectra = probe_spectra(&results);
+    let (frequencies, x) = &spectra[0];
+    let (_, y) = &spectra[1];
+    // Right-handed about +z: y lags x by 90° · f / f_ref.
+    for (k, &frequency) in frequencies.iter().enumerate() {
+        if !(1e9..=10e9).contains(&frequency) {
+            continue;
+        }
+        let ratio = y[k] / x[k];
+        let phase = -FRAC_PI_2 * frequency / 5e9;
+        let expected = Complex::new(phase.cos(), phase.sin());
+        assert!(
+            (ratio - expected).abs() < 0.01,
+            "at {frequency} Hz: {ratio:?} for {expected:?}"
+        );
+    }
+    // Both axes bring power in, and it all leaves through the far face.
+    let balance = fractions(&results);
+    for (k, &frequency) in balance.frequencies.iter().enumerate() {
+        if !(1e9..=10e9).contains(&frequency) {
+            continue;
+        }
+        let out: f64 = balance.faces.iter().map(|(_, row)| row[k]).sum();
+        assert!((out - 1.0).abs() < 0.01, "at {frequency} Hz: {out}");
+    }
+    assert_eq!(balance.faces.len(), 2, "one row per face");
+}
+
 #[test]
 fn drives_together_superpose_in_a_linear_structure() {
     use crate::data::excitation::Terminal;
@@ -3890,16 +3960,25 @@ fn drives_together_superpose_in_a_linear_structure() {
 }
 
 #[test]
-fn drives_together_share_one_polarization_axis() {
+fn drives_together_at_crossed_polarizations_superpose() {
     let (p1, p2) = (ExcitationId(0), ExcitationId(1));
+    // Crossed ports drive the two axes: the x probe sees p1 alone, and the
+    // balance closes over both.
     let mut project = two_ports_around_a_slab(Polarization::Y);
-    let error = run_together(&mut project, &[(p1, 0, "1", "0"), (p2, 0, "1", "0")]).unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("'p1' drives at 0.0° and 'p2' at 90.0°"),
-        "{error}"
-    );
+    energy_balance(&mut project);
+    let crossed = run_together(&mut project, &[(p1, 0, "1", "0"), (p2, 0, "1", "0")]).unwrap();
+    let alone = run_together(&mut project, &[(p1, 0, "1", "0")]).unwrap();
+    let (_, crossed_x) = probe_spectrum(&crossed, None);
+    let (_, alone_x) = probe_spectrum(&alone, None);
+    let worst = crossed_x
+        .iter()
+        .zip(&alone_x)
+        .map(|(a, b)| (*a - *b).abs())
+        .fold(0.0, f64::max);
+    let peak = alone_x.iter().map(|value| value.abs()).fold(0.0, f64::max);
+    assert!(worst < 1e-9 * peak, "off by {worst} of {peak}");
+    let totals = fractions(&crossed).totals;
+    assert!(totals.residual.abs() < 0.01 * totals.injected, "{totals:?}");
 
     // A mode at 180° drives like one at 0° of the opposite amplitude.
     let spectrum = |angle: &str, amplitude: &str| {

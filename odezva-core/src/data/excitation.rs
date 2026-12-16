@@ -73,6 +73,17 @@ pub enum ExcitationKind<F> {
         direction: Direction<F>,
         polarization: Polarization<F>,
         amplitude: F,
+        /// The minor axis of E's ellipse over its major one, from −1 to 1:
+        /// 0 (or absent) is linear, ±1 circular. Positive turns E from the
+        /// polarization towards direction × polarization, right-handed by
+        /// IEEE. `amplitude` and `polarization` are the major axis.
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        ellipticity: Option<F>,
+        /// Where the minor axis is a quarter period behind, in the project's
+        /// frequency unit; absent means the middle of the frequencies of
+        /// interest. The wave is exactly elliptical there.
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        reference_frequency: Option<F>,
     },
     /// A waveguide port on a domain face with its modes, at least one.
     /// S-parameters are referred to `reference_impedance` (Ω); absent means
@@ -128,6 +139,10 @@ fn none<T>() -> Option<T> {
 }
 
 pub static AMPLITUDE: FieldSpec = FieldSpec::constant("amplitude", Quantity::ElectricField);
+pub static ELLIPTICITY: FieldSpec =
+    FieldSpec::constant("ellipticity", Quantity::Dimensionless).unit();
+pub static REFERENCE_FREQUENCY: FieldSpec =
+    FieldSpec::constant("reference_frequency", Quantity::Frequency).positive();
 pub static REFERENCE_IMPEDANCE: FieldSpec =
     FieldSpec::constant("reference_impedance", Quantity::Impedance).positive();
 pub static IMPEDANCE: FieldSpec = FieldSpec::constant("impedance", Quantity::Impedance).positive();
@@ -147,12 +162,29 @@ impl<F> FieldSet<F> for ExcitationKind<F> {
                 direction,
                 polarization,
                 amplitude,
-            } => vec![
-                ("direction.theta".to_owned(), &THETA, &direction.theta),
-                ("direction.phi".to_owned(), &PHI, &direction.phi),
-                ("polarization.angle".to_owned(), &ANGLE, &polarization.angle),
-                ("amplitude".to_owned(), &AMPLITUDE, amplitude),
-            ],
+                ellipticity,
+                reference_frequency,
+            } => {
+                let mut fields = vec![
+                    ("direction.theta".to_owned(), &THETA, &direction.theta),
+                    ("direction.phi".to_owned(), &PHI, &direction.phi),
+                    ("polarization.angle".to_owned(), &ANGLE, &polarization.angle),
+                    ("amplitude".to_owned(), &AMPLITUDE, amplitude),
+                ];
+                fields.extend(
+                    ellipticity
+                        .iter()
+                        .map(|value| ("ellipticity".to_owned(), &ELLIPTICITY, value)),
+                );
+                fields.extend(reference_frequency.iter().map(|value| {
+                    (
+                        "reference_frequency".to_owned(),
+                        &REFERENCE_FREQUENCY,
+                        value,
+                    )
+                }));
+                fields
+            }
             ExcitationKind::WaveguidePort {
                 modes,
                 reference_impedance,
@@ -219,6 +251,8 @@ impl<F> FieldSet<F> for ExcitationKind<F> {
                 direction,
                 polarization,
                 amplitude,
+                ellipticity,
+                reference_frequency,
             } => ExcitationKind::PlaneWave {
                 direction: Direction {
                     theta: f(&THETA, direction.theta),
@@ -228,6 +262,9 @@ impl<F> FieldSet<F> for ExcitationKind<F> {
                     angle: f(&ANGLE, polarization.angle),
                 },
                 amplitude: f(&AMPLITUDE, amplitude),
+                ellipticity: ellipticity.map(|value| f(&ELLIPTICITY, value)),
+                reference_frequency: reference_frequency
+                    .map(|value| f(&REFERENCE_FREQUENCY, value)),
             },
             ExcitationKind::WaveguidePort {
                 face,
@@ -453,6 +490,8 @@ impl ExcitationKind<String> {
                 angle: psi.to_owned(),
             },
             amplitude: amplitude.to_owned(),
+            ellipticity: None,
+            reference_frequency: None,
         }
     }
 }

@@ -1,13 +1,13 @@
 //! What the recording asks of the 1D FDTD: where its values are, and what
 //! they are at a step.
 //!
-//! The run is one scalar pair along its polarization p, so values are
+//! A run is one or two scalar pairs, each along an axis p, so values are
 //! expanded to Cartesian components here: E along p, H along ẑ × p.
 
 use super::{
-    Polarization, Port,
+    Polarization, Port, RunAxis,
     elements::{self, Elements},
-    general::{General, Point},
+    general::Point,
     grid::{End, Grid},
     medium::Materials,
 };
@@ -93,12 +93,18 @@ struct TapPoint {
     h: Stencil,
 }
 
-/// Where a wave leaves: the node it is taken at, and the polarization it
-/// is projected on (`None`: the run's own).
+/// Where a wave leaves: the node it is taken at, and what it is projected
+/// on: a port's polarization, or for a face one of the run's axes.
 struct ExitPoint {
     node: usize,
-    polarization: Option<Polarization>,
+    along: Along,
     eta: f64,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Along {
+    Polarization(Polarization),
+    Axis(usize),
 }
 
 /// A lossy scalar: E at a node, H at a cell, or a lumped element by its
@@ -117,7 +123,10 @@ pub(super) struct FdtdMesh<'a> {
     elements: &'a Elements,
     taps: Vec<Vec<TapPoint>>,
     exits: Vec<ExitPoint>,
-    pub lossy: Vec<LossPoint>,
+    /// Each lossy scalar, with the axis it is on.
+    pub lossy: Vec<(usize, LossPoint)>,
+    /// How many axes runs may have: 2 when a run drives along two.
+    axes: usize,
 }
 
 impl<'a> FdtdMesh<'a> {
@@ -126,12 +135,13 @@ impl<'a> FdtdMesh<'a> {
         materials: &'a Materials,
         ports: &'a [Port],
         elements: &'a Elements,
+        axes: usize,
     ) -> Self {
         let mut exits: Vec<ExitPoint> = ports
             .iter()
             .map(|port| ExitPoint {
                 node: port.node,
-                polarization: Some(port.polarization),
+                along: Along::Polarization(port.polarization),
                 eta: port.eta,
             })
             .collect();
@@ -139,12 +149,37 @@ impl<'a> FdtdMesh<'a> {
             (grid.first > 0, grid.first, grid.first),
             (grid.last + 1 < grid.nodes(), grid.last, grid.last - 1),
         ] {
-            if open && !ports.iter().any(|port| port.node == node) {
-                exits.push(ExitPoint {
-                    node,
-                    polarization: None,
-                    eta: grid.cells[cell].eta(),
-                });
+            if !open {
+                continue;
+            }
+            let here: Vec<&Port> = ports.iter().filter(|port| port.node == node).collect();
+            match here.first() {
+                // Power leaves along both axes; each is an exit.
+                None => {
+                    for axis in 0..axes {
+                        exits.push(ExitPoint {
+                            node,
+                            along: Along::Axis(axis),
+                            eta: grid.cells[cell].eta(),
+                        });
+                    }
+                }
+                // With two axes, what a port's modes do not take leaves
+                // through its face too.
+                Some(port) if axes == 2 => {
+                    let along = port.polarization;
+                    let spanned = here
+                        .iter()
+                        .any(|other| other.polarization.along(along).abs() < 1.0 - 1e-9);
+                    if !spanned {
+                        exits.push(ExitPoint {
+                            node,
+                            along: Along::Polarization(along.turned(std::f64::consts::FRAC_PI_2)),
+                            eta: port.eta,
+                        });
+                    }
+                }
+                Some(_) => {}
             }
         }
         Self {
@@ -155,6 +190,7 @@ impl<'a> FdtdMesh<'a> {
             taps: Vec::new(),
             exits,
             lossy: Vec::new(),
+            axes,
         }
     }
 
@@ -260,29 +296,33 @@ impl Mesh for FdtdMesh<'_> {
                 continue;
             }
             normalize(&mut shares);
-            self.lossy.push(LossPoint::Node(i));
-            lossy.push(Lossy {
-                magnetic: false,
-                volume,
-                shares,
-                conduction,
-                dispersive,
-                element: None,
-            });
+            for axis in 0..self.axes {
+                self.lossy.push((axis, LossPoint::Node(i)));
+                lossy.push(Lossy {
+                    magnetic: false,
+                    volume,
+                    shares: shares.clone(),
+                    conduction,
+                    dispersive,
+                    element: None,
+                });
+            }
         }
         for j in grid.first..grid.last {
             let material = &list[grid.cells[j].material];
             let (conduction, dispersive) = material.magnetic_losses();
             if conduction || dispersive {
-                self.lossy.push(LossPoint::Cell(j));
-                lossy.push(Lossy {
-                    magnetic: true,
-                    volume: grid.h[j],
-                    shares: vec![(ids[grid.cells[j].material], 1.0)],
-                    conduction,
-                    dispersive,
-                    element: None,
-                });
+                for axis in 0..self.axes {
+                    self.lossy.push((axis, LossPoint::Cell(j)));
+                    lossy.push(Lossy {
+                        magnetic: true,
+                        volume: grid.h[j],
+                        shares: vec![(ids[grid.cells[j].material], 1.0)],
+                        conduction,
+                        dispersive,
+                        element: None,
+                    });
+                }
             }
         }
         // A sheet: per unit area, its voltage E and its current.
@@ -290,15 +330,17 @@ impl Mesh for FdtdMesh<'_> {
             let elements::Owner::Element(id) = element.owner else {
                 continue;
             };
-            self.lossy.push(LossPoint::Element(k));
-            lossy.push(Lossy {
-                magnetic: false,
-                volume: 1.0,
-                shares: Vec::new(),
-                conduction: true,
-                dispersive: false,
-                element: Some(id),
-            });
+            for axis in 0..self.axes {
+                self.lossy.push((axis, LossPoint::Element(k)));
+                lossy.push(Lossy {
+                    magnetic: false,
+                    volume: 1.0,
+                    shares: Vec::new(),
+                    conduction: true,
+                    dispersive: false,
+                    element: Some(id),
+                });
+            }
         }
         lossy
     }
@@ -353,7 +395,6 @@ fn monitor_nodes(grid: &Grid, z: Option<(f64, f64)>) -> std::ops::RangeInclusive
 /// What a run's views share.
 pub(super) struct Viewer<'a> {
     pub mesh: &'a FdtdMesh<'a>,
-    pub polarization: Polarization,
     /// Per drive: the node its incident wave enters at, and its E there
     /// for a drive value of 1; 0 for an ideal source.
     pub incident: Vec<(usize, f64)>,
@@ -364,31 +405,25 @@ pub(super) struct Viewer<'a> {
 }
 
 impl Viewer<'_> {
-    /// The fields now, for the drives' values `drives`.
-    pub fn view<'v>(
-        &'v self,
-        e: &'v [f64],
-        h: &'v [f64],
-        sigma: &'v [f64],
-        general: &'v General,
-        lumped: &'v elements::Run<'v>,
-        drives: &[f64],
-    ) -> View<'v> {
+    /// The fields of `axes` now, for the drives' values `drives`.
+    pub fn view<'v>(&'v self, axes: &'v [RunAxis<'v>], drives: &[f64]) -> View<'v> {
         View {
             mesh: self.mesh,
-            e,
-            h,
-            sigma,
-            lumped,
-            polarization: self.polarization,
-            incident: self
-                .incident
+            axes,
+            incident: axes
                 .iter()
-                .zip(drives)
-                .map(|(&(node, amplitude), &value)| (node, amplitude * value))
+                .map(|axis| {
+                    self.incident
+                        .iter()
+                        .zip(drives)
+                        .zip(&axis.shares)
+                        .map(|((&(node, amplitude), &value), &share)| {
+                            (node, amplitude * value * share)
+                        })
+                        .collect()
+                })
                 .collect(),
             driven: &self.driven,
-            general,
             general_points: &self.general_points,
         }
     }
@@ -398,92 +433,125 @@ impl Viewer<'_> {
 /// t − dt/2 with the incident wave added in the scattered-field cell.
 pub(super) struct View<'a> {
     pub mesh: &'a FdtdMesh<'a>,
-    pub e: &'a [f64],
-    pub h: &'a [f64],
-    /// Each node's conductivity, without the PML's.
-    pub sigma: &'a [f64],
-    pub lumped: &'a elements::Run<'a>,
-    pub polarization: Polarization,
-    /// Per drive: the node its incident wave enters at, and its E there
-    /// now.
-    pub incident: Vec<(usize, f64)>,
+    pub axes: &'a [RunAxis<'a>],
+    /// Per axis, per drive: the node its incident wave enters at, and its
+    /// E there now along the axis.
+    pub incident: Vec<Vec<(usize, f64)>>,
     /// Per drive: its ideal source's sheet, among the elements.
     pub driven: &'a [Option<usize>],
-    pub general: &'a General,
     /// The general point of each lossy scalar, if it has one.
     pub general_points: &'a [Option<usize>],
 }
 
 impl Fields<f64> for View<'_> {
     fn sample(&self, tap: usize, frame: &mut Frame<f64>) {
-        let Polarization { cos, sin } = self.polarization;
-        let (grid, general) = (self.mesh.grid, self.general);
-        let d = |i: usize| {
-            general
-                .node(i)
-                .map_or(grid.node_eps[i] * self.e[i], Point::flux)
-        };
-        let p = |i: usize| general.node(i).map_or(0.0, Point::polarization);
-        let b = |j: usize| {
-            general
-                .cell(j)
-                .map_or(grid.cells[j].mu * self.h[j], Point::flux)
-        };
-        let m = |j: usize| general.cell(j).map_or(0.0, Point::polarization);
+        let grid = self.mesh.grid;
+        for index in 0..self.mesh.taps[tap].len() {
+            frame.e[index] = [0.0; 3];
+            frame.h[index] = [0.0; 3];
+            frame.d[index] = [0.0; 3];
+            frame.p[index] = [0.0; 3];
+            frame.b[index] = [0.0; 3];
+            frame.m[index] = [0.0; 3];
+        }
+        for axis in self.axes {
+            let general = &axis.general;
+            let Polarization { cos, sin } = axis.polarization;
+            let d = |i: usize| {
+                general
+                    .node(i)
+                    .map_or(grid.node_eps[i] * axis.e[i], Point::flux)
+            };
+            let p = |i: usize| general.node(i).map_or(0.0, Point::polarization);
+            let b = |j: usize| {
+                general
+                    .cell(j)
+                    .map_or(grid.cells[j].mu * axis.h[j], Point::flux)
+            };
+            let m = |j: usize| general.cell(j).map_or(0.0, Point::polarization);
+            let add_electric = |sum: &mut [f64; 3], value: f64| {
+                sum[0] += value * cos;
+                sum[1] += value * sin;
+            };
+            let add_magnetic = |sum: &mut [f64; 3], value: f64| {
+                sum[0] -= value * sin;
+                sum[1] += value * cos;
+            };
+            for (index, point) in self.mesh.taps[tap].iter().enumerate() {
+                add_electric(&mut frame.e[index], point.e.at(&axis.e));
+                add_magnetic(&mut frame.h[index], point.h.at(&axis.h));
+                add_electric(&mut frame.d[index], point.e.with(d));
+                add_electric(&mut frame.p[index], point.e.with(p));
+                add_magnetic(&mut frame.b[index], point.h.with(b));
+                add_magnetic(&mut frame.m[index], point.h.with(m));
+            }
+        }
+        // Conductivities are the same on both axes.
+        let axis = &self.axes[0];
         let sigma_m = |j: usize| {
-            general
+            axis.general
                 .cell(j)
                 .map_or(grid.cells[j].sigma_m, Point::conductivity)
         };
-        let electric = |value: f64| [value * cos, value * sin, 0.0];
-        let magnetic = |value: f64| [-value * sin, value * cos, 0.0];
         for (index, point) in self.mesh.taps[tap].iter().enumerate() {
-            frame.e[index] = electric(point.e.at(self.e));
-            frame.h[index] = magnetic(point.h.at(self.h));
-            frame.d[index] = electric(point.e.with(d));
-            frame.p[index] = electric(point.e.with(p));
-            frame.b[index] = magnetic(point.h.with(b));
-            frame.m[index] = magnetic(point.h.with(m));
-            frame.sigma[index] = point.e.at(self.sigma);
+            frame.sigma[index] = point.e.at(&axis.sigma);
             frame.sigma_m[index] = point.h.with(sigma_m);
         }
     }
 
     fn waves(&self, outgoing: &mut [f64]) {
         for (wave, exit) in outgoing.iter_mut().zip(&self.mesh.exits) {
-            let along = exit
-                .polarization
-                .map_or(1.0, |polarization| polarization.along(self.polarization));
-            let own: f64 = self
-                .incident
-                .iter()
-                .filter(|(node, _)| *node == exit.node)
-                .map(|(_, value)| value)
-                .sum();
-            *wave = along * (self.e[exit.node] - own) / exit.eta.sqrt();
+            *wave = 0.0;
+            for (index, axis) in self.axes.iter().enumerate() {
+                let along = match exit.along {
+                    Along::Polarization(polarization) => polarization.along(axis.polarization),
+                    Along::Axis(own) if own == index => 1.0,
+                    Along::Axis(_) => continue,
+                };
+                let own: f64 = self.incident[index]
+                    .iter()
+                    .filter(|(node, _)| *node == exit.node)
+                    .map(|(_, value)| value)
+                    .sum();
+                *wave += along * (axis.e[exit.node] - own) / exit.eta.sqrt();
+            }
         }
     }
 
     fn source(&self, drive: usize) -> Option<(f64, f64)> {
         let sheet = (*self.driven.get(drive)?)?;
-        Some(self.lumped.delivered(sheet, self.e))
+        let axis = self
+            .axes
+            .iter()
+            .find(|axis| axis.lumped.acts(sheet))
+            .unwrap_or(&self.axes[0]);
+        Some(axis.lumped.delivered(sheet, &axis.e))
     }
 
     fn losses(&self, losses: &mut [Loss<f64>]) {
         let grid = self.mesh.grid;
-        for ((loss, point), general) in losses
+        for ((loss, &(index, point)), general) in losses
             .iter_mut()
             .zip(&self.mesh.lossy)
             .zip(self.general_points)
         {
-            *loss = match *point {
+            // An axis the run does not drive has no field.
+            let Some(axis) = self.axes.get(index) else {
+                *loss = Loss {
+                    field: 0.0,
+                    current: 0.0,
+                    polarization: 0.0,
+                };
+                continue;
+            };
+            *loss = match point {
                 LossPoint::Node(i) => Loss {
-                    field: self.e[i],
-                    current: self.sigma[i] * self.e[i],
-                    polarization: general.map_or(0.0, |k| self.general.nodes[k].polarization()),
+                    field: axis.e[i],
+                    current: axis.sigma[i] * axis.e[i],
+                    polarization: general.map_or(0.0, |k| axis.general.nodes[k].polarization()),
                 },
                 LossPoint::Element(k) => {
-                    let (field, current) = self.lumped.loss(k);
+                    let (field, current) = axis.lumped.loss(k);
                     Loss {
                         field,
                         current,
@@ -493,14 +561,14 @@ impl Fields<f64> for View<'_> {
                 LossPoint::Cell(j) => {
                     let (sigma_m, polarization) = match general {
                         Some(k) => {
-                            let point = &self.general.cells[*k];
+                            let point = &axis.general.cells[*k];
                             (point.conductivity(), point.polarization())
                         }
                         None => (grid.cells[j].sigma_m, 0.0),
                     };
                     Loss {
-                        field: self.h[j],
-                        current: sigma_m * self.h[j],
+                        field: axis.h[j],
+                        current: sigma_m * axis.h[j],
                         polarization,
                     }
                 }

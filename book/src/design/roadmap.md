@@ -108,8 +108,8 @@ Left from the [conversion results](conversion.md):
 
 ## 5. Project model
 
-- **Excitations**: current sources, imported fields, elliptical
-  polarization (`ellipticity`). In 2D and 3D, plane waves at any angle,
+- **Excitations**: current sources, imported fields. Elliptical
+  polarization is done ([design](two-polarizations.md)). In 2D and 3D, plane waves at any angle,
   ports on a region of a face, and modes from a mode solver.
 - **Materials**: anisotropic (tensor properties), lossy metal (surface
   impedance), nonlinear, tabulated dispersion data.

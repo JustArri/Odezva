@@ -8,7 +8,8 @@ and current sources are ideal sources inside the domain.
 Excitation { name, signal, kind }
 
 kind
-├── plane_wave     { direction: { theta, phi }, polarization: { angle }, amplitude }
+├── plane_wave     { direction: { theta, phi }, polarization: { angle }, amplitude,
+│                    ellipticity?, reference_frequency? }
 ├── waveguide_port { face, modes: [mode], reference_impedance?, reference_plane? }
 ├── discrete_port  { position, modes: [mode], impedance? }
 ├── voltage_source { position, polarization: { angle }, pitch, voltage }
@@ -38,6 +39,23 @@ A uniform plane wave entering the domain.
 | `direction.phi` | degrees | Angle from +x towards +y |
 | `polarization.angle` | degrees | ψ: turns E from θ̂ towards φ̂ |
 | `amplitude` | constant, electric field unit (V/m by default) | The peak electric field |
+| `ellipticity` | constant from −1 to 1, optional | Minor over major axis of E's ellipse: 0 (or absent) linear, ±1 circular |
+| `reference_frequency` | constant above 0, frequency unit, optional | Where the wave is exactly elliptical; absent means the middle of the frequencies of interest |
+
+An **elliptical** wave has its major axis along ψ with `amplitude`, and its
+minor axis along k̂ × E with |ellipticity| times that. A positive
+ellipticity turns E from the major axis towards the minor one,
+right-handed about the direction of travel (IEEE). A pulse has no single
+phase, so the minor axis is a quarter period of `reference_frequency`
+late, or the major axis is for a negative ellipticity. At that frequency
+the wave is exactly elliptical; at f, the two axes are 90° · f / f_ref
+apart. CST makes its elliptical waves the same way.
+
+```json
+{ "type": "plane_wave", "direction": { "theta": "0", "phi": "0" },
+  "polarization": { "angle": "0" }, "amplitude": "1",
+  "ellipticity": "1", "reference_frequency": "5" }
+```
 
 E points along cos ψ θ̂ + sin ψ φ̂, where θ̂ and φ̂ are the spherical unit
 vectors of the direction, and H along k̂ × E. In 1D the wave travels along z,
