@@ -145,8 +145,9 @@ Left from the [conversion results](conversion.md):
 - **Sparser Fourier transforms**: done in the 1D FDTD, as a setting that
   samples every step, every n steps or as often as the run's highest
   frequency needs ([design](sparse-transforms.md)).
-- **Meshers** described like solvers, with settings, capabilities and a
-  mesh a client can ask a job for.
+- **Meshers**: done, described like solvers with settings and
+  capabilities, and a mesh a client asks for with a job spec, without
+  running ([design](meshers.md)).
 - **Capabilities per solver** in the GUI: each solver's own card lists
   what it supports, instead of one table with a column per solver, since
   solvers will be separate programs reporting their own.

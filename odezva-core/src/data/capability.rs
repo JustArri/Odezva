@@ -87,6 +87,50 @@ pub struct SolverInfo {
     /// What it can tell about its own runs, for setups to ask for.
     #[serde(default)]
     pub diagnostics: Vec<DiagnosticSpec>,
+
+    /// The id of the mesher it discretizes the structure with, if it has
+    /// one; its settings are among the solver's.
+    #[serde(default)]
+    pub mesher: Option<String>,
+}
+
+/// A mesher as it describes itself: what discretizes a structure for one or
+/// more solvers.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MesherInfo {
+    /// Stable identifier, such as `rectilinear_1d`; solvers name their
+    /// mesher by it.
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub description: String,
+    pub capabilities: MesherCapabilities,
+
+    /// The settings a setup gives it, in the order to show them. A solver
+    /// that meshes with it lists them among its own.
+    pub settings: Vec<SettingSpec>,
+}
+
+/// What a mesher can do.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MesherCapabilities {
+    pub dimensions: Vec<Dimension>,
+    pub cells: CellShape,
+    /// Cells of different sizes, each region as fine as its material needs.
+    pub graded: bool,
+    /// Object edges fall on mesh nodes rather than inside cells.
+    pub conforming: bool,
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CellShape {
+    /// Intervals, rectangles or bricks on lines along the axes.
+    Rectilinear,
+    Tetrahedral,
 }
 
 /// Data a solver can give about its own runs beyond the outputs: its mesh,

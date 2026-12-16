@@ -9,10 +9,12 @@
         OutputType,
         SignalType,
         type Capabilities,
+        type MesherInfo,
+        type SettingSpec,
         type SolverInfo
     } from '$lib/generated/runtime/models';
     import { runtime } from '$lib/state/connection.svelte';
-    import { solvers, solversLoaded } from '$lib/state/solvers.svelte';
+    import { mesherById, meshers, solvers, solversLoaded } from '$lib/state/solvers.svelte';
     import { describeKind, describeSiDefault } from '$lib/settings';
 
     type Row = { label: string; has: (capabilities: Capabilities) => boolean };
@@ -112,12 +114,59 @@
     ];
 
     const list = $derived(solvers());
+    const mesherList = $derived(meshers());
+
+    const dimensionLabels: Record<string, string> = { one: '1D', two: '2D', three: '3D' };
+    const cellLabels: Record<string, string> = {
+        rectilinear: 'Rectilinear cells',
+        tetrahedral: 'Tetrahedral cells'
+    };
+
+    /** What a mesher can do, as short phrases. */
+    function mesherTraits(mesher: MesherInfo): string[] {
+        const { capabilities } = mesher;
+        return [
+            capabilities.dimensions.map((d) => dimensionLabels[d] ?? d).join(', '),
+            cellLabels[capabilities.cells] ?? capabilities.cells,
+            capabilities.graded ? 'Graded: each region as fine as its material needs' : 'Uniform',
+            capabilities.conforming
+                ? 'Object edges on mesh nodes'
+                : 'Object edges may fall inside cells'
+        ];
+    }
     const columns = $derived(`minmax(14rem, 1fr) repeat(${list.length}, minmax(8rem, 12rem))`);
 </script>
 
 <svelte:head>
     <title>Solvers · Odezva</title>
 </svelte:head>
+
+{#snippet settingsTable(settings: SettingSpec[])}
+    <table class="mt-2 w-full text-xs">
+        <caption class="eyebrow mb-1 text-left">Settings</caption>
+        <tbody>
+            {#each settings as spec (spec.key)}
+                <tr class="border-line border-t" title={spec.description}>
+                    <td class="py-1 pr-2 align-top">
+                        <div>{spec.label}</div>
+                        <code class="text-faint">{spec.key}</code>
+                    </td>
+                    <td class="text-muted py-1 pr-2 align-top">
+                        {describeKind(spec)}
+                        {#if spec.when}
+                            <div class="text-faint">
+                                when {spec.when.key} is {spec.when.values.join(' or ')}
+                            </div>
+                        {/if}
+                    </td>
+                    <td class="py-1 text-right align-top tabular-nums">
+                        {describeSiDefault(spec)}
+                    </td>
+                </tr>
+            {/each}
+        </tbody>
+    </table>
+{/snippet}
 
 {#snippet mark(on: boolean, solver: SolverInfo, row: string)}
     <span
@@ -159,37 +208,58 @@
                             <code>{solver.id}</code>
                         </div>
                         <p class="mt-1 text-sm">{solver.description}</p>
+                        {#if solver.mesher}
+                            {@const mesher = mesherById(solver.mesher)}
+                            <p class="text-muted mt-1 text-xs">
+                                Its first settings are those of its mesher,
+                                <a class="hover:text-fg underline" href="#mesher-{solver.mesher}">
+                                    {mesher?.name ?? solver.mesher}
+                                </a>
+                            </p>
+                        {/if}
                         {#if solver.settings.length}
-                            <table class="mt-2 w-full text-xs">
-                                <caption class="eyebrow mb-1 text-left">Settings</caption>
-                                <tbody>
-                                    {#each solver.settings as spec (spec.key)}
-                                        <tr class="border-line border-t" title={spec.description}>
-                                            <td class="py-1 pr-2 align-top">
-                                                <div>{spec.label}</div>
-                                                <code class="text-faint">{spec.key}</code>
-                                            </td>
-                                            <td class="text-muted py-1 pr-2 align-top">
-                                                {describeKind(spec)}
-                                                {#if spec.when}
-                                                    <div class="text-faint">
-                                                        when {spec.when.key} is {spec.when.values.join(
-                                                            ' or '
-                                                        )}
-                                                    </div>
-                                                {/if}
-                                            </td>
-                                            <td class="py-1 text-right align-top tabular-nums">
-                                                {describeSiDefault(spec)}
-                                            </td>
-                                        </tr>
-                                    {/each}
-                                </tbody>
-                            </table>
+                            {@render settingsTable(solver.settings)}
                         {/if}
                     </article>
                 {/each}
             </section>
+
+            {#if mesherList.length}
+                <section class="grid gap-2" aria-label="Meshers">
+                    <h2 class="eyebrow">Meshers</h2>
+                    <div class="grid gap-3 sm:grid-cols-2">
+                        {#each mesherList as mesher (mesher.id)}
+                            <article
+                                id="mesher-{mesher.id}"
+                                class="border-line bg-panel grid content-start gap-1 rounded-md border p-4">
+                                <div class="flex items-baseline gap-2">
+                                    <h3 class="font-medium">{mesher.name}</h3>
+                                    <span class="text-faint text-xs">v{mesher.version}</span>
+                                </div>
+                                <div class="text-muted text-xs">
+                                    <code>{mesher.id}</code>
+                                    · used by {list
+                                        .filter((solver) => solver.mesher === mesher.id)
+                                        .map((solver) => solver.name)
+                                        .join(', ')}
+                                </div>
+                                <p class="mt-1 text-sm">{mesher.description}</p>
+                                <ul class="mt-1 grid gap-0.5 text-xs">
+                                    {#each mesherTraits(mesher) as trait (trait)}
+                                        <li class="flex items-center gap-1.5">
+                                            <Icon icon={check} class="text-ok size-3.5" />
+                                            {trait}
+                                        </li>
+                                    {/each}
+                                </ul>
+                                {#if mesher.settings.length}
+                                    {@render settingsTable(mesher.settings)}
+                                {/if}
+                            </article>
+                        {/each}
+                    </div>
+                </section>
+            {/if}
 
             <section class="grid gap-2" aria-label="Capabilities">
                 <h2 class="eyebrow">Capabilities</h2>

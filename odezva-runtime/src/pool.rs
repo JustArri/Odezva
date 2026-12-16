@@ -9,12 +9,18 @@ use crate::{
     jobs::{
         Combination, Job, JobId, JobSpec, JobState, Phase, Progress, SubmitError,
         combine::combine,
-        solver::{RunContext, Solver, check_supported, run_job},
+        solver::{JobError, Mesher, RunContext, Solver, check_supported, mesh_job, run_job},
         store::{JobStore, StoreError},
     },
 };
 use chrono::Utc;
-use odezva_core::data::{capability::SolverInfo, model::ModelIssue};
+use odezva_core::{
+    data::{
+        capability::{MesherInfo, SolverInfo},
+        model::ModelIssue,
+    },
+    jobs::results::{Array, DiagnosticResult},
+};
 use std::{
     collections::{HashMap, VecDeque},
     sync::{
@@ -37,6 +43,12 @@ pub enum JobsError {
 
     #[error("this service has no solver '{0}'")]
     NoSolver(String),
+
+    #[error("{0} has no mesher of its own")]
+    NoMesher(String),
+
+    #[error("meshing failed: {0}")]
+    Meshing(String),
 
     #[error("job {0} has not ended; cancel it first")]
     NotEnded(JobId),
@@ -126,6 +138,44 @@ impl JobManager {
 
     pub fn solvers(&self) -> &[SolverInfo] {
         &self.infos
+    }
+
+    /// The solvers' meshers, each once, in the order of their solvers.
+    pub fn meshers(&self) -> Vec<MesherInfo> {
+        let mut meshers: Vec<MesherInfo> = Vec::new();
+        for info in &self.infos {
+            if let Some(mesher) = self.solvers[&info.id].mesher() {
+                let mesher = mesher.info();
+                if meshers.iter().all(|known| known.id != mesher.id) {
+                    meshers.push(mesher);
+                }
+            }
+        }
+        meshers
+    }
+
+    /// The mesh a job of `spec` would run on, from its solver's mesher,
+    /// without queueing it.
+    pub fn mesh(&self, spec: &JobSpec) -> Result<DiagnosticResult<Array>, JobsError> {
+        let model = spec.build_model();
+        let setup = model
+            .setups
+            .iter()
+            .find(|setup| setup.id == spec.setup)
+            .ok_or(SubmitError::SetupNotFound(spec.setup))?;
+        let id = &setup.setup.solver;
+        let solver = self
+            .solvers
+            .get(id)
+            .ok_or_else(|| JobsError::NoSolver(id.clone()))?;
+        let info = solver.info();
+        let mesher: Arc<dyn Mesher> = solver
+            .mesher()
+            .ok_or_else(|| JobsError::NoMesher(info.name.clone()))?;
+        mesh_job(spec, &info, mesher.as_ref()).map_err(|error| match error {
+            JobError::Submit(error) => JobsError::Submit(error),
+            error => JobsError::Meshing(error.to_string()),
+        })
     }
 
     /// Checks a submitted spec, as the editor did, and queues a job for it.
@@ -835,5 +885,13 @@ mod tests {
             };
             assert!(error.starts_with("interrupted"), "{error}");
         }
+    }
+
+    #[test]
+    fn a_solver_without_a_mesher_meshes_nothing() {
+        let fixture = start(0);
+        assert!(fixture.manager.meshers().is_empty());
+        let error = fixture.manager.mesh(&spec(&project(), TD)).unwrap_err();
+        assert!(matches!(error, JobsError::NoMesher(_)), "{error}");
     }
 }

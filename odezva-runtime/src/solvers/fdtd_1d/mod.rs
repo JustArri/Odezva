@@ -33,7 +33,10 @@ mod tests;
 
 use crate::{
     data::{
-        capability::{Capabilities, ExcitationType, OutputType, SignalType, SolverInfo},
+        capability::{
+            Capabilities, CellShape, ExcitationType, MesherCapabilities, MesherInfo, OutputType,
+            SignalType, SolverInfo,
+        },
         domain::{Boundary, Dimension, Face},
         excitation::{ExcitationId, ExcitationKind, FieldData, Mode, Terminal, plane_wave_vectors},
         field::Quantity,
@@ -48,7 +51,7 @@ use crate::{
     jobs::{
         Phase, Progress,
         results::{Array, DiagnosticResult, Results},
-        solver::{RunContext, Solver, SolverError, SolverInput},
+        solver::{Mesher, RunContext, Solver, SolverError, SolverInput},
     },
     recording::{self, Incident, Plan, Times, spectral},
     waveform::Waveform,
@@ -155,7 +158,12 @@ impl Solver for Fdtd1d {
             },
             settings: settings(),
             diagnostics: [diagnose::specs(), recording::diagnostics()].concat(),
+            mesher: Some(MESHER.into()),
         }
+    }
+
+    fn mesher(&self) -> Option<std::sync::Arc<dyn Mesher>> {
+        Some(std::sync::Arc::new(Rectilinear1d))
     }
 
     fn run(
@@ -557,8 +565,42 @@ impl StopCriterion {
     }
 }
 
-/// What a setup can set, in the order the GUI shows it.
-fn settings() -> Vec<SettingSpec> {
+/// The id of the mesher the 1D FDTD meshes with.
+const MESHER: &str = "rectilinear_1d";
+
+/// Breakpoints at object edges, then uniform cells between them as fine as
+/// each material needs: what the 1D FDTD steps on.
+pub struct Rectilinear1d;
+
+impl Mesher for Rectilinear1d {
+    fn info(&self) -> MesherInfo {
+        MesherInfo {
+            id: MESHER.into(),
+            name: "1D rectilinear".into(),
+            version: env!("APP_VERSION").into(),
+            description: "Nodes at every object edge, merged when closer than the minimum cell \
+                size, and uniform cells between them no longer than the shortest wavelength in \
+                their material over the cells per wavelength. The time step follows from the \
+                smallest cell."
+                .into(),
+            capabilities: MesherCapabilities {
+                dimensions: vec![Dimension::One],
+                cells: CellShape::Rectilinear,
+                graded: true,
+                conforming: true,
+            },
+            settings: mesh_settings(),
+        }
+    }
+
+    fn mesh(&self, input: &SolverInput) -> Result<DiagnosticResult<Array>, SolverError> {
+        let problem = Problem::new(input).map_err(SolverError::Failed)?;
+        Ok(diagnose::mesh(&problem.grid, problem.max_frequency))
+    }
+}
+
+/// The mesher's settings, which the solver's start with.
+fn mesh_settings() -> Vec<SettingSpec> {
     vec![
         SettingSpec::number(
             "cells_per_wavelength",
@@ -576,6 +618,13 @@ fn settings() -> Vec<SettingSpec> {
             .min(0.0, false)
             .grouped("Mesh")
             .described("No cell is smaller than this; edges closer together are merged."),
+    ]
+}
+
+/// What a setup can set, in the order the GUI shows it.
+fn settings() -> Vec<SettingSpec> {
+    let mut settings = mesh_settings();
+    settings.extend([
         SettingSpec::choice(
             "stop",
             "Stop when",
@@ -688,7 +737,8 @@ fn settings() -> Vec<SettingSpec> {
                 "Steps between samples. The run fails if the sampling cannot resolve the \
                  highest frequency it transforms at.",
             ),
-    ]
+    ]);
+    settings
 }
 
 /// What automatic Fourier sampling resolves, as a multiple of the highest

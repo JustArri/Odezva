@@ -225,6 +225,7 @@ impl Solver for TestSolver {
                 "small",
                 "Each step of a run and how far along it was.",
             )],
+            mesher: None,
         }
     }
 
