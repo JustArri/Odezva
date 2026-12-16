@@ -289,6 +289,30 @@ impl TimeBalance {
     /// Takes the spectra at frequency `k` of the plan from `other`, a run
     /// of the same plan driven by another tone, if the balance is taken
     /// there. The totals stay this run's.
+    /// As [`super::TimeRun::join_imaginary`]: spectra join, and what
+    /// was absorbed and what crossed each line over the run add, since a
+    /// complex field's power is its real part's plus its imaginary part's.
+    pub fn join_imaginary(&mut self, other: &TimeBalance) {
+        let pairs = [
+            (&mut self.banks, &other.banks),
+            (&mut self.fluxes.banks, &other.fluxes.banks),
+        ];
+        for (mine, theirs) in pairs {
+            if let (Some(mine), Some(theirs)) = (mine, theirs) {
+                for (mine, theirs) in mine.iter_mut().zip(theirs) {
+                    mine.join_imaginary(theirs);
+                }
+            }
+        }
+        self.absorbed += other.absorbed;
+        for (mine, theirs) in self.fluxes.total.iter_mut().zip(&other.fluxes.total) {
+            *mine += theirs;
+        }
+        for (mine, theirs) in self.fluxes.incident.iter_mut().zip(&other.fluxes.incident) {
+            *mine += theirs;
+        }
+    }
+
     pub fn adopt(&mut self, other: &TimeBalance, k: usize) {
         let Some(k) = self.picks.iter().position(|&pick| pick == k) else {
             return;

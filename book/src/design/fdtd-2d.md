@@ -326,7 +326,10 @@ a release of the solver with its capabilities listing what it takes.
 3. **Periodic structures.** Bloch-periodic faces with a fixed transverse
    wavenumber, the angle per frequency, angle sweeps. Tests: a slab at
    oblique incidence in a periodic cell; a grating's diffraction orders
-   against rigorous coupled-wave analysis.
+   against rigorous coupled-wave analysis. *Done*
+   ([design](fdtd-2d-bloch.md)), but for the sweeps, which are one job
+   per angle until parameter sweeps come, and the grating, which is
+   checked by its power balance instead of RCWA.
 4. **Waveguide ports.** The 1D mode solver, mode injection and overlap,
    S-parameters, reference planes, the energy balance, extrapolation.
    Tests: slab waveguide modes against the analytic dispersion relation;

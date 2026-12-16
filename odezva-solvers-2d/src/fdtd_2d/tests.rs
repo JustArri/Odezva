@@ -2346,3 +2346,158 @@ fn tilted_walls_stay_stable_over_a_long_run() {
         );
     }
 }
+
+/// |R|² and |T|² of a lossless slab of `eps` and `thickness` m at
+/// `frequency`, for a wave at sin θ = `sine`, E along the slab (`te`) or
+/// in the plane of incidence.
+fn oblique_slab(frequency: f64, eps: f64, thickness: f64, sine: f64, te: bool) -> (f64, f64) {
+    let one = Complex::new(1.0, 0.0);
+    let cosine = (1.0 - sine * sine).sqrt();
+    let q = (eps - sine * sine).sqrt();
+    // The ratio of the slab's wave admittance along z to vacuum's.
+    let ratio = if te { q / cosine } else { eps / q * cosine };
+    let ratio = Complex::new(ratio, 0.0);
+    let r12 = (one - ratio) / (one + ratio);
+    let delta = 2.0 * PI * frequency / C_0 * thickness * q;
+    let phase = Complex::cis(-2.0 * delta);
+    let r = r12 * (one - phase) / (one - r12 * r12 * phase);
+    let r2 = r.abs().powi(2);
+    (r2, 1.0 - r2)
+}
+
+#[test]
+fn an_oblique_slab_in_a_bloch_cell_reflects_as_fresnel_says_at_each_frequencys_angle() {
+    // The wavenumber along x is kept at the center frequency, 6.5 GHz, at
+    // 20°: at f the wave crosses at sin θ = sin 20° · 6.5 GHz / f, from 34°
+    // at 4 GHz to 14° at 9 GHz.
+    for psi in ["90", "0"] {
+        let mut project = project_in("10", "100", Boundary::Periodic, Boundary::Open, ("4", "9"));
+        let slab = material(&mut project, "4", "0");
+        project
+            .create_object(ObjectInput::new(
+                "slab",
+                slab,
+                Shape::rectangle(("0", "40"), ("10", "50")),
+            ))
+            .unwrap();
+        plane_wave(&mut project, "20", psi);
+        energy_balance(&mut project);
+        let results = run(&mut project, "40");
+        assert!(
+            results
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("33.8° at 4.0000 GHz")),
+            "{:?}",
+            results.warnings
+        );
+        let balance = balance_of(&results);
+        let frequencies = real(&balance.frequencies.data);
+        let incident = real(&balance.incident.data);
+        let faces = &balance.face_names;
+        let face = |name: Face| {
+            row(
+                &balance.faces,
+                faces.iter().position(|f| *f == name).unwrap(),
+            )
+        };
+        let (reflected, transmitted) = (face(Face::ZMin), face(Face::ZMax));
+        let mut worst: f64 = 0.0;
+        for (k, &frequency) in frequencies.iter().enumerate() {
+            if !(4.2e9..=8.8e9).contains(&frequency) {
+                continue;
+            }
+            let sine = 20f64.to_radians().sin() * 6.5e9 / frequency;
+            let (r2, t2) = oblique_slab(frequency, 4.0, 10e-3, sine, psi == "90");
+            let (r, t) = (reflected[k] / incident[k], transmitted[k] / incident[k]);
+            worst = worst.max((r - r2).abs()).max((t - t2).abs());
+        }
+        assert!(worst < 0.008, "ψ {psi}: off by {worst}");
+    }
+}
+
+#[test]
+fn a_bloch_cell_with_guided_modes_below_its_cutoff_stays_stable() {
+    // At 30° the slab guides modes below the 3.25 GHz cutoff, evanescent
+    // in the PML, where they grew until the PML took a little matched
+    // loss. They ring for good, as they should, but do not grow.
+    let mut project = project_in("10", "100", Boundary::Periodic, Boundary::Open, ("4", "9"));
+    let slab = material(&mut project, "4", "0");
+    project
+        .create_object(ObjectInput::new(
+            "slab",
+            slab,
+            Shape::rectangle(("0", "40"), ("10", "50")),
+        ))
+        .unwrap();
+    plane_wave(&mut project, "30", "0");
+    probe(&mut project, ProbeField::E, Component::Z, ("5", "20"));
+    let results = run_setup(
+        &mut project,
+        SolverSetup::new("fdtd_2d")
+            .with("cells_per_wavelength", "40")
+            .with("min_cell_size", "0.01")
+            .with_choice("stop", "duration")
+            .with("duration", "200"),
+    )
+    .unwrap();
+    let (_, _, values) = signal(&results, 0);
+    let peak =
+        |range: std::ops::Range<usize>| values[range].iter().fold(0.0, |m: f64, v| m.max(v.abs()));
+    let n = values.len();
+    let (middle, end) = (peak(n * 4 / 10..n / 2), peak(n * 9 / 10..n));
+    assert!(n > 100_000, "only {n} steps");
+    assert!(end < 1.5 * middle, "grew from {middle} to {end}");
+}
+
+#[test]
+fn a_lossless_grating_in_a_bloch_cell_keeps_power_as_its_orders_open() {
+    // A 40 mm period opens the −1 order above about 5.3 GHz at 20°: what
+    // the faces take, every order of both, adds up to what comes in. Its
+    // guided-mode resonances ring long: the run goes to −80 dB.
+    for psi in ["90", "0"] {
+        let mut project = project_in("40", "100", Boundary::Periodic, Boundary::Open, ("4", "9"));
+        let teeth = material(&mut project, "4", "0");
+        project
+            .create_object(ObjectInput::new(
+                "tooth",
+                teeth,
+                Shape::rectangle(("10", "45"), ("30", "55")),
+            ))
+            .unwrap();
+        plane_wave(&mut project, "20", psi);
+        energy_balance(&mut project);
+        let results = run_setup(
+            &mut project,
+            SolverSetup::new("fdtd_2d")
+                .with("cells_per_wavelength", "25")
+                .with("min_cell_size", "0.01")
+                .with_choice("stop", "energy_decay")
+                .with("level_db", "-80"),
+        )
+        .unwrap();
+        let balance = balance_of(&results);
+        let frequencies = real(&balance.frequencies.data);
+        let incident = real(&balance.incident.data);
+        let faces = &balance.face_names;
+        let face = |name: Face| {
+            row(
+                &balance.faces,
+                faces.iter().position(|f| *f == name).unwrap(),
+            )
+        };
+        let (reflected, transmitted) = (face(Face::ZMin), face(Face::ZMax));
+        let residual = real(&balance.residual.data);
+        let mut worst: f64 = 0.0;
+        for (k, &frequency) in frequencies.iter().enumerate() {
+            if !(4.2e9..=8.8e9).contains(&frequency) {
+                continue;
+            }
+            let total = (reflected[k] + transmitted[k]) / incident[k];
+            worst = worst
+                .max((total - 1.0).abs())
+                .max((residual[k] / incident[k]).abs());
+        }
+        assert!(worst < 0.003, "ψ {psi}: power off by {worst}");
+    }
+}

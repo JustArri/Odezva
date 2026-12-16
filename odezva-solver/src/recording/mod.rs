@@ -779,6 +779,21 @@ impl TimeRun<'_> {
         }
     }
 
+    /// Joins `other`, a run of the same plan that stepped the imaginary
+    /// part of the complex field this one stepped the real part of, as
+    /// Bloch-periodic runs do: every transform becomes the complex
+    /// field's, and the energies over the run add. Time signals and
+    /// snapshots stay the real part.
+    pub fn join_imaginary(&mut self, other: &TimeRun) {
+        self.waves.join_imaginary(&other.waves);
+        for (mine, theirs) in self.outputs.iter_mut().zip(&other.outputs) {
+            mine.join_imaginary(theirs);
+        }
+        if let (Some(mine), Some(theirs)) = (&mut self.balance, &other.balance) {
+            mine.join_imaginary(theirs);
+        }
+    }
+
     /// The arithmetic one [`Self::settled`] takes, roughly.
     pub fn check_work(&self) -> f64 {
         self.recorded().len() as f64 * extrapolation::CHECK_WORK

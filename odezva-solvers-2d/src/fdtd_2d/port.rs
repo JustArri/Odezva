@@ -17,7 +17,7 @@ use super::{
     grid::{End, Line},
     medium::MU_0,
     modes::{self, LineMode, LineProblem},
-    source::{Aux, Corrections, Source, Tap},
+    source::{Aux, Corrections, Part, Source, Tap},
     space::{Component, Space},
 };
 use crate::{
@@ -1251,13 +1251,16 @@ impl PortIncident {
         if self.line.total(tap.component, tap.px, tap.pz) {
             0.0
         } else {
-            self.at(tap)
+            self.at(tap, Part::Real)
         }
     }
 }
 
 impl Source for PortIncident {
-    fn at(&self, tap: Tap) -> f64 {
+    fn at(&self, tap: Tap, part: Part) -> f64 {
+        if part == Part::Imaginary {
+            return 0.0;
+        }
         let electric = if tap.component == self.psi {
             true
         } else if tap.component == self.phi {

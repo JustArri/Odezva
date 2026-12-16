@@ -19,6 +19,9 @@ use std::sync::Mutex;
 pub(super) struct Fields {
     pub te: bool,
     pub tm: bool,
+    /// Whether periodic axes wrap here; a Bloch run wraps both parts
+    /// together instead.
+    pub wraps: bool,
     pub ey: Vec<f64>,
     pub hx: Vec<f64>,
     pub hz: Vec<f64>,
@@ -51,6 +54,7 @@ impl Fields {
         Self {
             te,
             tm,
+            wraps: true,
             ey: zeros(te),
             hx: zeros(te),
             hz: zeros(te),
@@ -160,7 +164,9 @@ impl Fields {
 
     /// E from t to t + dt, from H at t + dt/2; `general`'s points last.
     pub fn step_e(&mut self, space: &Space, general: &mut General) -> Result<(), String> {
-        self.wrap_h(space);
+        if self.wraps {
+            self.wrap_h(space);
+        }
         general.keep(space, self, true);
         let (nx, nz) = (space.x.len(), space.z.len());
         let sx = space.layout.sx;
@@ -209,7 +215,9 @@ impl Fields {
         });
         self.pml_e(space);
         general.step_e(space, self)?;
-        self.wrap_e(space);
+        if self.wraps {
+            self.wrap_e(space);
+        }
         Ok(())
     }
 

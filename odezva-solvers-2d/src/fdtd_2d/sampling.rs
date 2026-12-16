@@ -12,7 +12,7 @@ use super::{
     general::General,
     grid::End,
     port::{MEASURE_CELLS, PortIncident, Ports},
-    source::{Box2, Incident, Source, Tap},
+    source::{Box2, Incident, Part, Source, Tap},
     space::{Component, Lattice, Space, position, span},
     walls::WallState,
 };
@@ -450,6 +450,8 @@ pub(super) struct View<'a> {
     pub launched: &'a [PortIncident],
     pub general: &'a General,
     pub walls: &'a WallState,
+    /// The part of the complex field these fields hold.
+    pub part: Part,
 }
 
 /// A point whose loss the balance takes: a lossy material's, or a lossy
@@ -473,7 +475,10 @@ impl View<'_> {
             (0.0, 0.0, 0.0),
             |(field, flux, polarization), weight| {
                 let incident = weight.incident.map_or(0.0, |tap| {
-                    self.incident.iter().map(|wave| wave.at(tap)).sum::<f64>()
+                    self.incident
+                        .iter()
+                        .map(|wave| wave.at(tap, self.part))
+                        .sum::<f64>()
                         + self
                             .launched
                             .iter()
@@ -584,7 +589,12 @@ impl RecordedFields<f64> for View<'_> {
     }
 
     fn fluxes(&self, e: &mut [f64], h: &mut [f64], incident_e: &mut [f64], incident_h: &mut [f64]) {
-        let incident = |tap: Tap| self.incident.iter().map(|wave| wave.at(tap)).sum::<f64>();
+        let incident = |tap: Tap| {
+            self.incident
+                .iter()
+                .map(|wave| wave.at(tap, self.part))
+                .sum::<f64>()
+        };
         for (k, term) in self.mesh.fluxes.iter().enumerate() {
             let values = self.fields.component(term.e);
             e[k] = values.get(term.e_index).copied().unwrap_or(0.0);
