@@ -16,6 +16,8 @@ and electric and magnetic loss tangents as their Debye terms.
 | `min_cell_size` | Mesh | a length above 0 | 10 µm |
 | `stop` | Stop | `energy_decay` or `duration` | `energy_decay` |
 | `level_db` | Stop | a number below 0, in dB, when `stop` is `energy_decay` | −40 |
+| `extrapolate` | Stop | `off` or `on`, when `stop` is `energy_decay`: stop earlier once the extrapolated spectra settle ([extrapolation](../design/extrapolation.md)) | `off` |
+| `extrapolation_db` | Stop | a number below 0, in dB, when `extrapolate` is `on`: how much the extrapolated spectra may still change between checks, against their largest value (−40 dB is 1 %) | −40 |
 | `duration` | Stop | a time above 0, when `stop` is `duration` | 10 ns |
 | `frequency_points` | Results | a whole number from 1 to 1 000 000: frequencies of spectra and S-parameters over the project range | 1001 |
 | `materials_step` | Diagnostics | a time above 0: how often `materials_over_time` samples | 0.1 ns |
@@ -219,8 +221,21 @@ slabs match their reflection, transmission and absorption within 1 % at
 - `stop: duration` runs for `duration`.
 - `stop: energy_decay` checks the energy in the extent every 16 steps and stops
   once the signal has ended and the energy is `level_db` below its peak. It
-  gives up, with a warning in the log, at 100 × (signal length + one transit
-  of the domain). No run exceeds 20 million steps.
+  gives up, with a warning in the results, at 100 × (signal length + one
+  transit of the domain). No run exceeds 20 million steps.
+- With `extrapolate: on` it also checks, 25 periods of the highest
+  frequency after the drives end and then each time a quarter of the time
+  since has passed, the spectra of each port wave, source voltage and
+  current, and probe, completed from the modes they ring with and
+  divided by the excitation's spectrum as S-parameters are. Once none
+  moved more than `extrapolation_db` since the last check it stops, and
+  every spectrum of those signals gets the rest of its transform from
+  the modes in closed form.
+  Checks may take at most a tenth of the run's arithmetic, so in 1D, whose
+  steps are cheap, only long runs on fine meshes check at all. A run with a diode,
+  a material or an element that varies in time is not extrapolated, with
+  a warning; field monitors at frequencies and the power balance keep
+  their truncated transforms, with a warning.
 
 ## Diagnostics
 

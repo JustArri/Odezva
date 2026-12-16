@@ -156,8 +156,18 @@ fn monitor_in(
 
 /// When a test run stops, as written in the setup.
 enum StopCriterion {
-    EnergyDecay { level_db: String },
-    Duration { time: String },
+    EnergyDecay {
+        level_db: String,
+    },
+    /// Energy decay, or earlier once the signals are predicted to within
+    /// `error_db`.
+    Extrapolated {
+        level_db: String,
+        error_db: String,
+    },
+    Duration {
+        time: String,
+    },
 }
 
 fn run_with(
@@ -179,6 +189,11 @@ fn run_meshed(
         StopCriterion::EnergyDecay { level_db } => setup
             .with_choice("stop", "energy_decay")
             .with("level_db", &level_db),
+        StopCriterion::Extrapolated { level_db, error_db } => setup
+            .with_choice("stop", "energy_decay")
+            .with("level_db", &level_db)
+            .with_choice("extrapolate", "on")
+            .with("extrapolation_db", &error_db),
         StopCriterion::Duration { time } => setup
             .with_choice("stop", "duration")
             .with("duration", &time),
@@ -4521,6 +4536,154 @@ fn a_fabry_perot_slab_rings_at_its_modes_with_their_q() {
         );
         assert!((mode.q / q - 1.0).abs() < 1e-4, "{mode:?} not Q {q}");
     }
+}
+
+/// A Fabry–Pérot slab of ε_r = 100 between two ports, with a probe in it.
+fn ringing_slab() -> Project {
+    let mut project = project("60");
+    let slab = material(&mut project, "slab", normal("100"));
+    layers(
+        &mut project,
+        &[("slab", slab, "25", "35"), ("behind", VACUUM, "35", "60")],
+    );
+    port(&mut project, "p1", Face::ZMin, None);
+    port(&mut project, "p2", Face::ZMax, None);
+    probe(&mut project, ProbeField::E, Component::X, "27");
+    s_parameters(&mut project);
+    project
+}
+
+fn extrapolated(project: &mut Project) -> Results<crate::jobs::results::Array> {
+    super::CHECK_SHARE.with(|share| share.set(f64::INFINITY));
+    run_meshed(
+        project,
+        "60",
+        StopCriterion::Extrapolated {
+            level_db: "-100".into(),
+            error_db: "-60".into(),
+        },
+    )
+    .unwrap()
+}
+
+/// The first probe's time signal.
+fn probe_signal(
+    results: &Results<crate::jobs::results::Array>,
+) -> &crate::jobs::results::TimeSignal<crate::jobs::results::Array> {
+    results
+        .outputs
+        .iter()
+        .find_map(|result| match &result.data {
+            OutputData::TimeSignal(signal) => Some(signal),
+            _ => None,
+        })
+        .expect("a probe")
+}
+
+#[test]
+fn extrapolation_stops_a_ringing_run_early_with_the_same_spectra() {
+    let full = run_meshed(
+        &mut ringing_slab(),
+        "60",
+        StopCriterion::EnergyDecay {
+            level_db: "-100".into(),
+        },
+    )
+    .unwrap();
+    let short = extrapolated(&mut ringing_slab());
+    assert!(short.warnings.is_empty(), "{:?}", short.warnings);
+    let (full_probe, short_probe) = (probe_signal(&full), probe_signal(&short));
+    let (long, brief) = (full_probe.values.shape[0], short_probe.values.shape[0]);
+    assert!(brief * 3 < long, "stopped after {brief} of {long} samples");
+
+    let ((frequencies, expected), (_, found)) = (s_matrix(&full), s_matrix(&short));
+    let worst = expected
+        .iter()
+        .zip(&found)
+        .flat_map(|(a, b)| (0..2).flat_map(move |i| (0..2).map(move |j| (a[i][j] - b[i][j]).abs())))
+        .fold(0.0, f64::max);
+    assert!(
+        worst < 1e-4,
+        "S off by {worst} over {} frequencies",
+        frequencies.len()
+    );
+
+    let spectrum = |signal: &crate::jobs::results::TimeSignal<crate::jobs::results::Array>| {
+        complex(&signal.spectrum.as_ref().unwrap().values.data).to_vec()
+    };
+    let (a, b) = (spectrum(full_probe), spectrum(short_probe));
+    let largest = a.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+    let off = a
+        .iter()
+        .zip(&b)
+        .map(|(x, y)| (*x - *y).abs())
+        .fold(0.0, f64::max);
+    assert!(
+        off < 1e-4 * largest,
+        "probe spectrum off by {off} of {largest}"
+    );
+}
+
+#[test]
+fn checks_cost_at_most_their_share_so_a_short_run_goes_on() {
+    let stop = || StopCriterion::Extrapolated {
+        level_db: "-100".into(),
+        error_db: "-60".into(),
+    };
+    let checked = run_meshed(&mut ringing_slab(), "60", stop()).unwrap();
+    let full = run_meshed(
+        &mut ringing_slab(),
+        "60",
+        StopCriterion::EnergyDecay {
+            level_db: "-100".into(),
+        },
+    )
+    .unwrap();
+    let length = |results| probe_signal(results).values.shape[0];
+    assert_eq!(length(&checked), length(&full));
+}
+
+#[test]
+fn time_varying_structures_and_field_monitors_are_named_in_warnings() {
+    let mut monitored = ringing_slab();
+    monitor(&mut monitored, MonitorField::E, "5");
+    let results = extrapolated(&mut monitored);
+    assert!(
+        results
+            .warnings
+            .iter()
+            .any(|w| w.contains("fields are not extrapolated")),
+        "{:?}",
+        results.warnings
+    );
+
+    let mut project = project("60");
+    let slab = material(&mut project, "slab", normal("100"));
+    let varying = material(
+        &mut project,
+        "varying",
+        normal("1.5 + 0.5 * tanh(($t - 1) / 0.01)"),
+    );
+    layers(
+        &mut project,
+        &[
+            ("slab", slab, "25", "35"),
+            ("between", VACUUM, "35", "50"),
+            ("varying", varying, "50", "55"),
+            ("behind", VACUUM, "55", "60"),
+        ],
+    );
+    port(&mut project, "p1", Face::ZMin, None);
+    port(&mut project, "p2", Face::ZMax, None);
+    let results = extrapolated(&mut project);
+    assert!(
+        results
+            .warnings
+            .iter()
+            .any(|w| w.contains("not extrapolated")),
+        "{:?}",
+        results.warnings
+    );
 }
 
 #[test]

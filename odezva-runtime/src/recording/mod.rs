@@ -12,6 +12,7 @@
 //! that way and needs no division.
 
 mod balance;
+mod extrapolation;
 mod outputs;
 pub mod spectral;
 #[cfg(test)]
@@ -30,6 +31,7 @@ use crate::{
     },
     expressions::engine::ExpressionValue,
     jobs::{
+        resonances::Modes,
         results::{
             Array, ArrayData, Complex, ConversionData, DiagnosticResult, Grid, OutputResult,
         },
@@ -285,6 +287,8 @@ pub struct Run {
     pub diagnostics: Vec<DiagnosticResult<Array>>,
     /// The S-matrix column, if the run excites a port mode.
     pub column: Option<(Terminal, Column)>,
+    /// What the run left out or could not do, for the job's warnings.
+    pub warnings: Vec<String>,
 }
 
 impl<'a> Plan<'a> {
@@ -401,6 +405,7 @@ impl<'a> Plan<'a> {
                 .wants_balance()
                 .then(|| TimeBalance::new(&self.lossy, &self.frequencies, dt)),
             dt,
+            checks: None,
         }
     }
 
@@ -508,9 +513,173 @@ pub struct TimeRun<'a> {
     waves: TimeWaves,
     balance: Option<TimeBalance>,
     dt: f64,
+    /// The last check's modes and completed spectra, once extrapolating.
+    checks: Option<Checks>,
+}
+
+/// What the last settling check found, per kept signal.
+#[derive(Default)]
+struct Checks {
+    modes: Vec<Modes>,
+    /// `None` for a signal that had died out.
+    estimates: Vec<Option<Vec<Complex>>>,
 }
 
 impl TimeRun<'_> {
+    /// Keeps every signal from now on, so that the run can stop early and
+    /// be extrapolated.
+    pub fn extrapolating(mut self) -> Self {
+        self.waves.keep_histories();
+        self.checks = Some(Checks::default());
+        self
+    }
+
+    /// The highest frequency any transform is taken at, Hz.
+    fn top_frequency(&self) -> f64 {
+        self.plan
+            .frequencies
+            .iter()
+            .copied()
+            .chain(
+                self.plan
+                    .conversions
+                    .iter()
+                    .flat_map(|shifted| shifted.frequencies.iter().copied()),
+            )
+            .chain(self.outputs.iter().map(TimeOutput::top_frequency))
+            .chain(std::iter::once(self.waves.top_frequency()))
+            .fold(0.0, f64::max)
+    }
+
+    /// Each kept signal with its transform at the plan's frequencies: the
+    /// waves' and sources', then the probes'.
+    fn recorded(&self) -> Vec<(waves::Recorded<'_>, &spectral::Dft)> {
+        let mut signals: Vec<_> = self
+            .waves
+            .signals()
+            .into_iter()
+            .zip(self.waves.transforms())
+            .collect();
+        signals.extend(
+            self.outputs
+                .iter()
+                .filter_map(|output| Some((output.recorded()?, output.transform()?))),
+        );
+        signals
+    }
+
+    /// The arithmetic one [`Self::settled`] takes, roughly.
+    pub fn check_work(&self) -> f64 {
+        self.recorded().len() as f64 * extrapolation::CHECK_WORK
+    }
+
+    /// Fits the modes each kept signal rings with since `after` (s), when
+    /// the drives ended, and completes its spectrum with them. True once
+    /// every completed spectrum, divided by the reference signal's as
+    /// S-parameters are, moved less than `level` (of its largest value)
+    /// since the last check. Needs [`Self::extrapolating`].
+    pub fn settled(&mut self, after: f64, level: f64) -> bool {
+        let top = self.top_frequency();
+        let reference = self.waves.signal();
+        let mut modes = Vec::new();
+        let mut estimates = Vec::new();
+        let mut fitted = true;
+        for (signal, transform) in self.recorded() {
+            if extrapolation::decayed(&signal, after) {
+                modes.push(Modes::default());
+                estimates.push(None);
+                continue;
+            }
+            match extrapolation::modes(&signal, after, top) {
+                Ok(found) => {
+                    estimates.push(Some(extrapolation::estimate(transform, &found, reference)));
+                    modes.push(found);
+                }
+                Err(_) => {
+                    fitted = false;
+                    modes.push(Modes::default());
+                    estimates.push(None);
+                }
+            }
+        }
+        let Some(checks) = &mut self.checks else {
+            return false;
+        };
+        let settled = fitted
+            && !estimates.is_empty()
+            && estimates.len() == checks.estimates.len()
+            && estimates
+                .iter()
+                .zip(&checks.estimates)
+                .all(|(current, previous)| match (current, previous) {
+                    (None, _) => true,
+                    (Some(current), Some(previous)) => {
+                        extrapolation::change(previous, current) <= level
+                    }
+                    (Some(_), None) => false,
+                });
+        *checks = Checks { modes, estimates };
+        settled
+    }
+
+    /// Completes every transform the kept signals feed with what their
+    /// modes since `after` (s) would add after the last step. Returns
+    /// warnings for what cannot be completed.
+    pub fn extrapolate(&mut self, after: f64) -> Vec<String> {
+        let top = self.top_frequency();
+        let mut warnings = Vec::new();
+        // The last check's modes, fitted up to this step.
+        let checked = self.checks.take().map(|checks| checks.modes);
+        let mut all = match checked {
+            Some(modes) if modes.len() == self.recorded().len() => modes,
+            _ => self
+                .recorded()
+                .iter()
+                .map(|(signal, _)| {
+                    if extrapolation::decayed(signal, after) {
+                        return Modes::default();
+                    }
+                    extrapolation::modes(signal, after, top).unwrap_or_else(|error| {
+                        warnings.push(format!("a signal could not be extrapolated: {error}"));
+                        Modes::default()
+                    })
+                })
+                .collect(),
+        }
+        .into_iter();
+        let waves: Vec<_> = all.by_ref().take(self.waves.signals().len()).collect();
+        let probes: Vec<_> = self
+            .outputs
+            .iter()
+            .map(|output| {
+                output.transform()?;
+                output.recorded().and_then(|_| all.next())
+            })
+            .collect();
+        self.waves.extrapolate(self.plan, &waves);
+        for (output, modes) in self.outputs.iter_mut().zip(&probes) {
+            if let Some(modes) = modes {
+                output.extrapolate(modes);
+            }
+        }
+        for (output, recorded) in self.plan.input.model.outputs.iter().zip(&self.outputs) {
+            if recorded.transforms_fields() {
+                warnings.push(format!(
+                    "'{}' holds the field's transform up to the early stop: fields are not \
+                     extrapolated",
+                    output.name
+                ));
+            }
+        }
+        if self.balance.is_some() {
+            warnings.push(
+                "the power balance's spectra stop at the early stop: fields are not extrapolated"
+                    .into(),
+            );
+        }
+        warnings
+    }
+
     /// Records the fields after a step: E at `times.e`, H at `times.h`;
     /// `signal` is the reference signal and `drives` each drive's value
     /// (its signal times its amplitude, delayed), at E's time. Call it
@@ -591,6 +760,7 @@ impl TimeRun<'_> {
             column: column
                 .zip(self.terminal)
                 .map(|(column, terminal)| (terminal, column)),
+            warnings: Vec::new(),
         }
     }
 }
@@ -647,6 +817,7 @@ impl FrequencyRun<'_> {
             outputs,
             diagnostics: Vec::new(),
             column: self.waves.column().map(|column| (self.terminal, column)),
+            warnings: Vec::new(),
         }
     }
 }

@@ -13,6 +13,7 @@ use crate::{
     },
     jobs::{
         network::{renormalize, tdr_impedance},
+        resonances::Modes,
         results::{
             ActiveSParameters, Array, ArrayData, Complex, DiagnosticResult, OutputData,
             PortSignals, SMatrix,
@@ -264,6 +265,21 @@ pub(super) struct TimeWaves {
     port_signals: Option<PortSignalsDiagnostic>,
     /// One per port signals output, in the outputs' order.
     recordings: Vec<PortRecording>,
+    histories: Option<Histories>,
+}
+
+/// Each exit's outgoing wave and each source's voltage and current at
+/// every step, kept to extrapolate them.
+struct Histories {
+    outgoing: Vec<Vec<f64>>,
+    sources: Vec<Option<[Vec<f64>; 2]>>,
+}
+
+/// A recorded signal: its samples, the first one's time and the step, s.
+pub(super) struct Recorded<'a> {
+    pub values: &'a [f64],
+    pub start: f64,
+    pub step: f64,
 }
 
 impl TimeWaves {
@@ -314,6 +330,111 @@ impl TimeWaves {
                 }
             }),
             drives,
+            histories: None,
+        }
+    }
+
+    /// The highest frequency a port signals output transforms at, Hz.
+    pub fn top_frequency(&self) -> f64 {
+        self.recordings
+            .iter()
+            .flat_map(|recording| recording.frequencies.iter().copied())
+            .fold(0.0, f64::max)
+    }
+
+    /// Keeps the signals from now on, so that they can be extrapolated.
+    pub fn keep_histories(&mut self) {
+        self.histories = Some(Histories {
+            outgoing: vec![Vec::new(); self.dfts.len()],
+            sources: self
+                .drives
+                .iter()
+                .map(|driven| driven.delivered.as_ref().map(|_| [Vec::new(), Vec::new()]))
+                .collect(),
+        });
+    }
+
+    /// The kept signals: each exit's outgoing wave, then each source's
+    /// voltage and current.
+    pub fn signals(&self) -> Vec<Recorded<'_>> {
+        let Some(histories) = &self.histories else {
+            return Vec::new();
+        };
+        let mut signals: Vec<Recorded> = histories
+            .outgoing
+            .iter()
+            .map(|values| Recorded {
+                values,
+                start: 0.0,
+                step: self.dt,
+            })
+            .collect();
+        for [voltage, current] in histories.sources.iter().flatten() {
+            signals.push(Recorded {
+                values: voltage,
+                start: 0.0,
+                step: self.dt,
+            });
+            signals.push(Recorded {
+                values: current,
+                start: -self.dt / 2.0,
+                step: self.dt,
+            });
+        }
+        signals
+    }
+
+    /// The transform at the plan's frequencies of each kept signal, in the
+    /// order of [`Self::signals`].
+    pub fn transforms(&self) -> Vec<&Dft> {
+        let Some(histories) = &self.histories else {
+            return Vec::new();
+        };
+        let mut transforms: Vec<&Dft> = self.dfts.iter().take(histories.outgoing.len()).collect();
+        for driven in &self.drives {
+            if let Some(([voltage, current], _)) = &driven.delivered {
+                transforms.push(voltage);
+                transforms.push(current);
+            }
+        }
+        transforms
+    }
+
+    /// Completes every transform and energy fed by the kept signals with
+    /// `modes`, one per signal in the order of [`Self::signals`]: what they
+    /// would add from the last step on.
+    pub fn extrapolate(&mut self, plan: &Plan, modes: &[Modes]) {
+        let Some(histories) = &self.histories else {
+            return;
+        };
+        let exits = histories.outgoing.len();
+        let next = histories.outgoing.first().map_or(0, Vec::len) as f64 * self.dt;
+        for (index, model) in modes.iter().take(exits).enumerate() {
+            self.dfts[index].add_tail(model);
+            self.energies[index] += model.square_tail(next, self.dt) * self.dt;
+        }
+        for dfts in &mut self.conversions {
+            for ((index, _, _), dft) in plan.port_exits().zip(dfts.iter_mut()) {
+                dft.add_tail(&modes[index]);
+            }
+        }
+        for recording in &mut self.recordings {
+            for (i, port) in recording.ports.iter().enumerate() {
+                let [[_, ab], [_, bb]] = port.to_reference;
+                // The drives have ended: only b goes on.
+                recording.incident_dfts[i].add_tail(&modes[port.exit].scaled(ab));
+                recording.outgoing_dfts[i].add_tail(&modes[port.exit].scaled(bb));
+            }
+        }
+        let mut sources = modes[exits..].chunks(2);
+        for driven in &mut self.drives {
+            if let Some(([voltage, current], _)) = &mut driven.delivered
+                && let Some([v, i]) = sources.next()
+            {
+                voltage.add_tail(v);
+                current.add_tail(i);
+                self.injected += v.product_tail(i, next, next - self.dt / 2.0, self.dt) * self.dt;
+            }
         }
     }
 
@@ -323,6 +444,11 @@ impl TimeWaves {
         self.signal.add(signal);
         if !self.outgoing.is_empty() {
             fields.waves(&mut self.outgoing);
+        }
+        if let Some(histories) = &mut self.histories {
+            for (history, &b) in histories.outgoing.iter_mut().zip(&self.outgoing) {
+                history.push(b);
+            }
         }
         for (index, (driven, &value)) in self.drives.iter_mut().zip(values).enumerate() {
             driven.values.add(value);
@@ -335,6 +461,14 @@ impl TimeWaves {
                 *last = v;
                 voltage.add(v);
                 current.add(i);
+                if let Some(Some([voltages, currents])) = self
+                    .histories
+                    .as_mut()
+                    .map(|histories| histories.sources[index].as_mut())
+                {
+                    voltages.push(v);
+                    currents.push(i);
+                }
             }
             if let Some(series) = &mut driven.series {
                 series.push(driven.drive.incident.amplitude().0 * value);

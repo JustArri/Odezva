@@ -8,13 +8,17 @@
 use super::{
     Fields, Frame, Shifted, Times,
     spectral::{self, Dft},
+    waves::Recorded,
 };
 use crate::{
     data::output::{Component, MonitorField, OutputKind, ProbeField, Sampling},
     expressions::engine::ExpressionValue,
-    jobs::results::{
-        Array, ArrayData, Complex, FieldSeries, FieldSnapshot, Grid, OutputData, Spectrum,
-        TimeSignal,
+    jobs::{
+        resonances::Modes,
+        results::{
+            Array, ArrayData, Complex, FieldSeries, FieldSnapshot, Grid, OutputData, Spectrum,
+            TimeSignal,
+        },
     },
 };
 use std::f64::consts::PI;
@@ -69,6 +73,16 @@ impl Transform {
         self.dft
             .get_or_insert_with(|| Dft::new(frequencies, time, step))
             .add(value);
+    }
+
+    fn add_tail(&mut self, modes: &Modes) {
+        if let Some(dft) = &mut self.dft {
+            dft.add_tail(modes);
+        }
+    }
+
+    fn top(&self) -> f64 {
+        self.frequencies.iter().copied().fold(0.0, f64::max)
     }
 
     fn sums(&self) -> Vec<Complex> {
@@ -231,6 +245,76 @@ impl TimeOutput {
             | OutputKind::EnergyBalance {}
             | OutputKind::PortSignals { .. } => TimeOutput::Nothing,
         }
+    }
+
+    /// A probe's samples, which extrapolation may continue.
+    pub fn recorded(&self) -> Option<Recorded<'_>> {
+        match self {
+            TimeOutput::Probe {
+                start: Some(start),
+                step,
+                values,
+                ..
+            } => Some(Recorded {
+                values,
+                start: *start,
+                step: *step,
+            }),
+            _ => None,
+        }
+    }
+
+    /// The highest frequency a probe transforms at, Hz.
+    pub fn top_frequency(&self) -> f64 {
+        match self {
+            TimeOutput::Probe {
+                frequencies,
+                band,
+                conversion,
+                ..
+            } => frequencies
+                .iter()
+                .copied()
+                .chain(band.as_ref().map(Transform::top))
+                .chain(conversion.as_ref().map(|(_, transform)| transform.top()))
+                .fold(0.0, f64::max),
+            _ => 0.0,
+        }
+    }
+
+    /// Completes a probe's transforms with `modes` from its last sample on.
+    pub fn extrapolate(&mut self, modes: &Modes) {
+        if let TimeOutput::Probe {
+            dft,
+            band,
+            conversion,
+            ..
+        } = self
+        {
+            if let Some(dft) = dft {
+                dft.add_tail(modes);
+            }
+            if let Some(band) = band {
+                band.add_tail(modes);
+            }
+            if let Some((_, transform)) = conversion {
+                transform.add_tail(modes);
+            }
+        }
+    }
+
+    /// A probe's transform at the plan's frequencies, once it has samples.
+    pub fn transform(&self) -> Option<&Dft> {
+        match self {
+            TimeOutput::Probe { dft, .. } => dft.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// Whether it transforms whole fields, which extrapolation cannot
+    /// continue.
+    pub fn transforms_fields(&self) -> bool {
+        matches!(self, TimeOutput::Frequency { .. })
     }
 
     pub fn record(&mut self, fields: &impl Fields<f64>, times: Times, signal: f64, dt: f64) {

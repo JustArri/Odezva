@@ -72,8 +72,9 @@ What an RF user expects first; cheap once the ports exist.
   type that later spectral fits and eigenmode solvers will share.
 - **Plots of dispersive fits**: each loss tangent's Debye fit against the
   requested ε_r and tan δ.
-- **Extrapolating short runs** with an autoregressive filter, for slowly
-  decaying signals.
+- **Extrapolating short runs**: done (2026-12-16), as an early stop
+  that completes the spectra from the fitted modes
+  ([design](extrapolation.md)).
 
 Done: the S-matrix, group delay, VSWR, impedance and the Smith chart as
 views of complex results.
