@@ -136,3 +136,66 @@ export function snapMove(moving: Features[], still: Features[], tolerance: numbe
         }
     return best;
 }
+
+/**
+ * Where a side that moves only across itself, at `across` along axis
+ * `axis` and spanning `span` along the other, lines up with a still point
+ * within `tolerance`: the nearest such point, or null.
+ */
+export function snapSide(
+    across: number,
+    axis: 0 | 1,
+    span: [number, number],
+    still: Features[],
+    tolerance: number
+): XZ | null {
+    const other = axis === 0 ? 1 : 0;
+    const [lo, hi] = [Math.min(...span), Math.max(...span)];
+    let best: XZ | null = null;
+    let distance = tolerance;
+    for (const s of still)
+        for (const q of s.points) {
+            const d = Math.abs(q[axis] - across);
+            if (d <= distance && lo - tolerance <= q[other] && q[other] <= hi + tolerance) {
+                distance = d;
+                best = q;
+            }
+        }
+    return best;
+}
+
+/** The directions of a shape's straight edges and axes, as angles in [0, π). */
+export function directions(shape: Outline): number[] {
+    const angle = ([x, z]: XZ) => ((Math.atan2(z, x) % Math.PI) + Math.PI) % Math.PI;
+    if (shape.kind === 'polygon')
+        return closed(shape.points).map(([a, b]) => angle([b[0] - a[0], b[1] - a[1]]));
+    const { axes } = shape;
+    const along = (t: number): XZ => [
+        axes[0][0] * Math.cos(t) + axes[0][1] * Math.sin(t),
+        axes[1][0] * Math.cos(t) + axes[1][1] * Math.sin(t)
+    ];
+    const result = [angle(along(0)), angle(along(Math.PI / 2))];
+    if (shape.kind === 'ring' && shape.sector) {
+        const { start, sweep } = shape.sector;
+        result.push(angle(along(start)), angle(along(start + sweep)));
+    }
+    return result;
+}
+
+/**
+ * The smallest turn within `tolerance` (radians, counterclockwise) that
+ * makes a moving direction parallel or perpendicular to a still one.
+ */
+export function snapTurn(moving: number[], still: number[], tolerance: number): number | null {
+    const quarter = Math.PI / 2;
+    let best: number | null = null;
+    for (const m of moving)
+        for (const s of still) {
+            let d = (s - m) % quarter;
+            if (d > quarter / 2) d -= quarter;
+            else if (d < -quarter / 2) d += quarter;
+            if (Math.abs(d) <= tolerance && (best == null || Math.abs(d) < Math.abs(best)))
+                best = d;
+        }
+    return best;
+}

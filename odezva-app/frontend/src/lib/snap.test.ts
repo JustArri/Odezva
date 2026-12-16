@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { features, nearestOn, shifted, snapMove } from './snap';
+import { directions, features, nearestOn, shifted, snapMove, snapSide, snapTurn } from './snap';
 import type { Outline } from './shapes';
 import type { XZ } from './transform';
 
@@ -122,4 +122,26 @@ test('nearest points stay on the segment', () => {
     expect(close(nearestOn(segment, [1, 5]), [1, 0])).toBe(true);
     expect(close(nearestOn(segment, [-3, 1]), [0, 0])).toBe(true);
     expect(close(nearestOn(segment, [9, 1]), [2, 0])).toBe(true);
+});
+
+test('a side lines up with points beside it, not with far ones', () => {
+    const still = [features(box(5, 0, 6, 1))];
+    // The side at x = 4.9 spanning z 0…2 meets the left edge's points.
+    const hit = snapSide(4.9, 0, [0, 2], still, 0.2)!;
+    expect(hit[0]).toBe(5);
+    // Spanning z 3…4, no corner is beside it.
+    expect(snapSide(4.9, 0, [3, 4], still, 0.2)).toBe(null);
+});
+
+test('turns align edges parallel or perpendicular', () => {
+    const square = directions(box(0, 0, 1, 1));
+    expect(square.some((a) => Math.abs(a) < 1e-12)).toBe(true);
+    const tilt = Math.PI / 6;
+    // Edges at 30° and 120°: 2° more turn aligns 28° with 30°.
+    const turn = snapTurn([(28 * Math.PI) / 180], [tilt], (3 * Math.PI) / 180)!;
+    expect(Math.abs(turn - (2 * Math.PI) / 180) < 1e-12).toBe(true);
+    // 118° is 2° short of perpendicular to 30°.
+    const across = snapTurn([(118 * Math.PI) / 180], [tilt], (3 * Math.PI) / 180)!;
+    expect(Math.abs(across - (2 * Math.PI) / 180) < 1e-12).toBe(true);
+    expect(snapTurn([0.5], [tilt], 0.01)).toBe(null);
 });
