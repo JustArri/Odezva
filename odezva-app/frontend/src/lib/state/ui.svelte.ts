@@ -2,7 +2,7 @@
  * Layout choices shared across the app and remembered between visits: the
  * bottom panel's tab, whether it is open and its height, whether the
  * geometry strip is shown, the z range it shows per project, how fast
- * field series play, how each kind of complex chart is viewed, how the
+ * field series play, how many frames a period plays in, how each kind of complex chart is viewed, how the
  * structure shows over 2D field maps, and per project the 2D grid and the
  * mesh shown.
  */
@@ -15,6 +15,7 @@ interface Layout {
     geometryOpen: boolean;
     geometryRanges: Record<string, ViewRange>;
     playbackFps: number;
+    phaseFrames: number;
     sampledColors: boolean;
     structure: StructureSetting;
     complexViews: Record<string, string>;
@@ -60,6 +61,7 @@ const defaults: Layout = {
     geometryOpen: true,
     geometryRanges: {},
     playbackFps: 15,
+    phaseFrames: 36,
     sampledColors: true,
     structure: { show: true, opacity: 0.25 },
     complexViews: {},
@@ -147,6 +149,15 @@ export const ui = {
     },
     set playbackFps(fps: number) {
         state.playbackFps = fps;
+        remember();
+    },
+    /** How many frames the phase player shows a period in, 4 to 360. */
+    get phaseFrames() {
+        const count = Math.round(state.phaseFrames);
+        return Number.isFinite(count) && count >= 4 && count <= 360 ? count : defaults.phaseFrames;
+    },
+    set phaseFrames(count: number) {
+        state.phaseFrames = count;
         remember();
     },
     /**

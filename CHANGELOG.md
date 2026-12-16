@@ -6,6 +6,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 ### Added
+ - a frames-per-period setting for the phase player
  - a phase player that plays 2D frequency maps through one period
  - 2D field results as x–z maps, played over time for time monitors, with the structure drawn over them at a chosen opacity
  - a 2D FDTD solver (phase 1): graded rectilinear mesh with averaged materials, PEC, all four boundaries with CPML, plane waves at any in-plane angle, probes and monitors; the 2D canvas draws the mesh
