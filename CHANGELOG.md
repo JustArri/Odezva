@@ -6,6 +6,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 ### Added
+ - a 1D frequency-domain solver, fdfd_1d, exact for layered structures
  - remote workers, an odezva-worker binary the job service runs with --remote
  - meshers described like solvers, with a mesh preview before running
  - sparse Fourier sampling in the 1D FDTD, every n steps or automatic
