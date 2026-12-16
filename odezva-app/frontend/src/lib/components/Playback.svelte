@@ -8,19 +8,33 @@
         times,
         unit,
         axis = 't',
+        smoothing = false,
         index = $bindable(0)
     }: {
         /** The sample times (or other axis values), in display units. */
         times: ArrayLike<number>;
         unit: string;
         axis?: string;
+        /** Whether it offers to play between frames, `index` then fractional. */
+        smoothing?: boolean;
         index?: number;
     } = $props();
+
+    const smooth = $derived(smoothing && ui.playbackSmooth);
 
     const speeds = [1, 2, 5, 10, 15, 30, 60, 120];
 
     const count = $derived(times.length);
     const current = $derived(Math.min(Math.max(index, 0), Math.max(count - 1, 0)));
+    // The frame the label counts and the time between frames it shows.
+    const whole = $derived(Math.round(current));
+    const time = $derived.by(() => {
+        const low = Math.floor(current);
+        const fraction = current - low;
+        if (!count) return 0;
+        if (fraction <= 0 || low + 1 >= count) return times[low];
+        return times[low] + fraction * (times[low + 1] - times[low]);
+    });
 
     let playing = $state(false);
 
@@ -31,6 +45,16 @@
         const fps = ui.playbackFps;
         let start = performance.now();
         let from = current;
+        if (smooth) {
+            // Continuously, wrapping from the last frame to the first.
+            const span = count - 1;
+            let request = requestAnimationFrame(function step(now) {
+                index = (from + ((now - start) * fps) / 1000) % span;
+                request = requestAnimationFrame(step);
+            });
+            return () => cancelAnimationFrame(request);
+        }
+        from = Math.round(from);
         let request = requestAnimationFrame(function step(now) {
             const advanced = Math.floor(((now - start) * fps) / 1000);
             if (advanced > 0) {
@@ -83,12 +107,27 @@
             <option value={speed}>{speed} fps</option>
         {/each}
     </select>
+    {#if smoothing}
+        <label
+            class="flex shrink-0 items-center gap-1"
+            title="Blends the frames around each moment, for smooth motion between snapshots">
+            <input
+                type="checkbox"
+                checked={ui.playbackSmooth}
+                onchange={(event) => {
+                    ui.playbackSmooth = event.currentTarget.checked;
+                    if (!ui.playbackSmooth) index = Math.round(current);
+                }} />
+            Smooth
+        </label>
+    {/if}
     <input
         type="range"
         class="range min-w-0 flex-1"
         style:--fill="{count > 1 ? (current / (count - 1)) * 100 : 0}%"
         min="0"
         max={Math.max(count - 1, 0)}
+        step={smooth ? 'any' : 1}
         value={current}
         aria-label={axis}
         oninput={(event) => {
@@ -98,9 +137,9 @@
     <span
         class="shrink-0 text-right whitespace-nowrap tabular-nums"
         style:width
-        title={count ? `${axis} = ${times[current]} ${unit}` : undefined}>
-        {axis} = {count ? label(times[current]) : '—'}
+        title={count ? `${axis} = ${time} ${unit}` : undefined}>
+        {axis} = {count ? label(time) : '—'}
         {unit}
-        <span class="text-faint">({current + 1}/{count})</span>
+        <span class="text-faint">({whole + 1}/{count})</span>
     </span>
 </div>

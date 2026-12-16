@@ -17,6 +17,7 @@ interface Layout {
     geometryOpen: boolean;
     geometryRanges: Record<string, ViewRange>;
     playbackFps: number;
+    playbackSmooth: boolean;
     phaseFrames: number;
     sampledColors: boolean;
     structure: StructureSetting;
@@ -64,6 +65,7 @@ const defaults: Layout = {
     geometryOpen: true,
     geometryRanges: {},
     playbackFps: 15,
+    playbackSmooth: true,
     phaseFrames: 36,
     sampledColors: true,
     structure: { show: true, opacity: 0.25 },
@@ -153,6 +155,14 @@ export const ui = {
     },
     set playbackFps(fps: number) {
         state.playbackFps = fps;
+        remember();
+    },
+    /** Whether field series play blended between their frames. */
+    get playbackSmooth() {
+        return state.playbackSmooth ?? defaults.playbackSmooth;
+    },
+    set playbackSmooth(smooth: boolean) {
+        state.playbackSmooth = smooth;
         remember();
     },
     /** How many frames the phase player shows a period in, 4 to 360. */

@@ -3912,7 +3912,7 @@ mod tests {
                     at: Sampling::Times {
                         start: "0".into(),
                         end: Some("2".into()),
-                        step: "0.1".into(),
+                        step: Some("0.1".into()),
                     },
                     region: None,
                 },
@@ -3995,7 +3995,7 @@ mod tests {
                 at: Sampling::Times {
                     start: start.into(),
                     end: end.map(Into::into),
-                    step: "0.1".into(),
+                    step: Some("0.1".into()),
                 },
                 region: Some(Region::z("2", "4")),
             },

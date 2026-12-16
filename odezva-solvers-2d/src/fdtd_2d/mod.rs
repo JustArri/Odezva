@@ -256,6 +256,16 @@ impl Solver for Fdtd2d {
         )
         .map_err(SolverError::Failed)?;
         let plan = plan.sampling_every(every);
+        results
+            .warnings
+            .extend(plan.snapshot_notes(problem.space.dt));
+        if let Some(diagnostic) = results
+            .diagnostics
+            .iter_mut()
+            .find(|d| d.id == diagnose::MESH)
+        {
+            plan.describe_monitors(problem.space.dt, diagnostic);
+        }
         let plans = match problem.together(input).map_err(SolverError::Failed)? {
             Some(together) => vec![together],
             None => {
@@ -319,11 +329,23 @@ impl Mesher for Rectilinear2d {
 
     fn mesh(&self, input: &SolverInput) -> Result<DiagnosticResult<Array>, SolverError> {
         let problem = Problem::new(input, false).map_err(SolverError::Failed)?;
-        Ok(diagnose::mesh(
+        let mut diagnostic =
+            diagnose::mesh(&problem.space, &problem.materials, problem.max_frequency);
+        let axis = &problem.materials.axes[0];
+        let mut ids = vec![crate::data::material::MaterialId(0); axis.list.len()];
+        for (&id, &index) in &axis.ids {
+            ids[index] = id;
+        }
+        let mut mesh = GridMesh::new(
             &problem.space,
-            &problem.materials,
-            problem.max_frequency,
-        ))
+            problem.frame,
+            (&problem.ports, &problem.edges, problem.model),
+            ids,
+        );
+        Plan::new(input, &mut mesh, problem.frequencies.clone())
+            .map_err(SolverError::Failed)?
+            .describe_monitors(problem.space.dt, &mut diagnostic);
+        Ok(diagnostic)
     }
 }
 

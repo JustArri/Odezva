@@ -72,7 +72,7 @@ fn project() -> Project {
                 at: Sampling::Times {
                     start: "0".into(),
                     end: Some("1".into()),
-                    step: "0.25".into(),
+                    step: Some("0.25".into()),
                 },
                 region: None,
             },

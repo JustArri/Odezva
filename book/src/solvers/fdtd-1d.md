@@ -201,9 +201,14 @@ drive per polarization, its samples joined by Catmull–Rom cubics. See
 - **Frequency monitors** run a Fourier transform of the field (and of the
   signal) and divide.
   Power flow is ½ E × H\*, current density σE (a time-varying σ counts).
-- **Time monitors** take a snapshot at the first step at or after each
-  sample time, with H half a step later; without an end, until the run
-  stops. A series holds at most 100 million values.
+- **Time monitors** take a snapshot every n steps, n the whole number
+  nearest their step over the time step (at least 1); without an end,
+  until the run stops. E, current density and electric energy density are
+  at E's time, H and magnetic energy density at H's, half a step earlier.
+  Power flow and loss density, which need both, are at H's time with E
+  averaged over the two steps around it. A series holds at most 100
+  million values. The Mesh diagnostic and the mesh preview estimate, per
+  time monitor, its steps between snapshots, its points and its memory.
 
 ## S-parameters
 

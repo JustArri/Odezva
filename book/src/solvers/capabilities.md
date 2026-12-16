@@ -60,7 +60,9 @@ the solver's `mesh` diagnostic, with its arrays inline. For the 1D FDTD:
 
 A solver without a mesher answers `422 unsupported`; a structure the mesher
 cannot mesh, `409 not_runnable` with the reason. The setup page's
-**Preview mesh** shows the counts, cell sizes and time step from it.
+**Preview mesh** shows the counts, cell sizes and time step from it, and
+for each time monitor how often it takes a snapshot, its points and its
+memory.
 
 ## Capabilities
 

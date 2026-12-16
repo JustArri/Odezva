@@ -38,6 +38,42 @@ export function frameOf(array: NpyArray, index: number): NpyArray {
     };
 }
 
+/**
+ * A series at a fractional frame `position`, blended linearly between the
+ * two frames around it; a whole position is that frame itself.
+ */
+export function frameAtPosition(array: NpyArray, position: number): NpyArray {
+    const count = array.shape[0] ?? 0;
+    const low = Math.min(Math.max(Math.floor(position), 0), Math.max(count - 1, 0));
+    const fraction = position - low;
+    if (fraction <= 0 || low + 1 >= count) return frameOf(array, low);
+    const [a, b] = [frameOf(array, low).data, frameOf(array, low + 1).data];
+    const data = new Float64Array(a.length);
+    for (let i = 0; i < a.length; i++) data[i] = a[i] + fraction * (b[i] - a[i]);
+    return { shape: array.shape.slice(1), complex: array.complex, data };
+}
+
+/** Each field component a series has, at a fractional frame `position`. */
+export function framesAtPosition(
+    fields: Partial<Record<'x' | 'y' | 'z', NpyArray>>,
+    position: number
+): Partial<Record<'x' | 'y' | 'z', NpyArray>> {
+    const out: Partial<Record<'x' | 'y' | 'z', NpyArray>> = {};
+    for (const c of ['x', 'y', 'z'] as const) {
+        const field = fields[c];
+        if (field) out[c] = frameAtPosition(field, position);
+    }
+    return out;
+}
+
+/** The time at a fractional frame `position` of `times`. */
+export function timeAtPosition(times: ArrayLike<number>, position: number): number {
+    const low = Math.min(Math.max(Math.floor(position), 0), Math.max(times.length - 1, 0));
+    const fraction = position - low;
+    if (fraction <= 0 || low + 1 >= times.length) return times[low];
+    return times[low] + fraction * (times[low + 1] - times[low]);
+}
+
 /** Frame `index` of each field component a series has. */
 export function framesAt(
     fields: Partial<Record<'x' | 'y' | 'z', NpyArray>>,

@@ -20,7 +20,14 @@
     import { freshName } from '$lib/materials';
     import { toSource, withValue } from '$lib/source';
     import { constant, domainExtent } from '$lib/geometry';
-    import { formatNumber, frequencyUnits, lengthUnits, timeUnits } from '$lib/units';
+    import {
+        formatNumber,
+        frequencyScale,
+        frequencyUnits,
+        lengthUnits,
+        timeScale,
+        timeUnits
+    } from '$lib/units';
     import EntityList from './EntityList.svelte';
     import ExprInput from './ExprInput.svelte';
     import TextCell from './TextCell.svelte';
@@ -88,6 +95,15 @@
         return { min: { z: start }, max: { z: end } };
     }
 
+    /** The automatic snapshot step, to start a set one from: a twentieth of
+     * the period at the end of the frequencies of interest. */
+    function automaticStep(): string {
+        const end = constant(details.frequencies_of_interest.end.value);
+        if (end == null || end <= 0) return '0.01';
+        const seconds = 1 / (20 * end * frequencyScale[details.units.frequency]);
+        return formatNumber(seconds / timeScale[details.units.time]);
+    }
+
     /** From zero to twice the end of the frequencies of interest. */
     function bandDefaults() {
         const end = constant(details.frequencies_of_interest.end.value);
@@ -110,7 +126,9 @@
 
     function samplingDefaults(type: SamplingString['type']): SamplingString {
         if (type === 'frequency') return (defaults('field_monitor') as { at: SamplingString }).at;
-        return { type, start: '0', step: '0.01' };
+        // Without a step the solver takes 20 snapshots per period of the
+        // highest frequency of interest.
+        return { type, start: '0' };
     }
 
     function summary(entry: OutputInfo): string {
@@ -507,12 +525,41 @@
                                     </span>
                                 </div>
                             {/if}
-                            <ExprInput
-                                label="Step"
-                                unit={units.time}
-                                info={at.step}
-                                commit={(value) => patchKind(target, ['at', 'step'], value)} />
+                            {#if at.step}
+                                <ExprInput
+                                    label="Step"
+                                    unit={units.time}
+                                    info={at.step}
+                                    commit={(value) => patchKind(target, ['at', 'step'], value)} />
+                            {:else}
+                                <div class="flex flex-col gap-1">
+                                    <span class="label">Step</span>
+                                    <span class="text-muted py-1.5 text-sm">automatic</span>
+                                </div>
+                            {/if}
                         </div>
+                        <label class="flex items-center gap-2">
+                            <input
+                                type="checkbox"
+                                checked={at.step == null}
+                                onchange={(event) =>
+                                    run(() =>
+                                        patchKind(
+                                            target,
+                                            ['at', 'step'],
+                                            event.currentTarget.checked
+                                                ? undefined
+                                                : automaticStep()
+                                        )
+                                    )} />
+                            Automatic step
+                        </label>
+                        <p class="text-muted text-xs">
+                            Snapshots fall on the solver's time steps, a whole number of steps
+                            apart, the nearest to the step. An automatic step takes 20 per period of
+                            the highest frequency of interest. The setup's mesh preview says how
+                            often each monitor takes one and how much memory it needs.
+                        </p>
                         <label class="flex items-center gap-2">
                             <input
                                 type="checkbox"

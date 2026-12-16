@@ -71,6 +71,15 @@
         return `${formatNumber(value.value / scale)}${unit ? ` ${unit}` : ''}`;
     }
 
+    /** What each time monitor will take, as the solver estimates it. */
+    const monitors = $derived(
+        Object.entries(mesh?.values ?? {}).flatMap(([key, value]) =>
+            key.startsWith('monitor: ') && typeof value === 'string'
+                ? [[key.slice('monitor: '.length), value] as const]
+                : []
+        )
+    );
+
     /** The smallest and largest cell, in the project's length unit. */
     const sizes = $derived.by(() => {
         const array = mesh?.arrays['cell_size'];
@@ -111,6 +120,10 @@
             </dd>
             <dt class="text-muted">Time step</dt>
             <dd class="tabular-nums">{shown('dt')}</dd>
+            {#each monitors as [name, text] (name)}
+                <dt class="text-muted">{name}</dt>
+                <dd>{text}</dd>
+            {/each}
         </dl>
         <p class="text-faint text-xs">
             Ask a run for the Mesh diagnostic to plot cell sizes along z with its results.
