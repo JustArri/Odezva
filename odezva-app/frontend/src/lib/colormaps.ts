@@ -31,6 +31,11 @@ const BLUE_WHITE_RED = sampled(
     '053061 0e4179 175290 1f63a8 2a71b2 3480b9 3f8ec0 529dc8 6bacd1 84bcd9 9bc9e0 aed3e6 c2ddec d4e6f1 e0ecf3 ecf2f5 f7f6f6 f9eee7 fbe5d8 fddcc9 fbccb4 f8bb9e f5aa89 ee9677 e48066 db6b55 d05548 c53e3d ba2832 ab162a 930e26 7c0722 67001f'
 );
 
+// CST's ramps, with Rainbow its default: even steps through pure hues.
+const RAINBOW = ['#0000ff', '#00ffff', '#00ff00', '#ffff00', '#ff0000'];
+const FIRE = ['#00ffff', '#0000ff', '#ff00ff', '#ff0000', '#ffff00'];
+const INSPIRE = ['#00ff00', '#0000ff', '#ff00ff', '#ff0000', '#ffff00'];
+
 // The app's own ramps follow the theme: near zero toward the surface.
 const BLUE = {
     light: ['#f5f9fe', '#cce3fd', '#6aabf1', '#2370cd', '#0e3d7e'],
@@ -44,6 +49,9 @@ const BLUE_RED = {
 type Colormap = { name: string; kind: ColormapKind; light: string[]; dark?: string[] };
 
 export const colormaps = {
+    rainbow: { name: 'Rainbow', kind: 'sequential', light: RAINBOW },
+    fire: { name: 'Fire', kind: 'sequential', light: FIRE },
+    inspire: { name: 'Inspire', kind: 'sequential', light: INSPIRE },
     blue: { name: 'Blue (theme)', kind: 'sequential', ...BLUE },
     viridis: { name: 'Viridis', kind: 'sequential', light: VIRIDIS },
     magma: { name: 'Magma', kind: 'sequential', light: MAGMA },
@@ -59,9 +67,10 @@ export const colormaps = {
 
 export type ColormapId = keyof typeof colormaps;
 
+/** CST's default for every field plot. */
 export const DEFAULT_COLORMAPS: Record<ColormapKind, ColormapId> = {
-    sequential: 'blue',
-    diverging: 'blue_red'
+    sequential: 'rainbow',
+    diverging: 'rainbow'
 };
 
 export function isColormap(value: unknown): value is ColormapId {

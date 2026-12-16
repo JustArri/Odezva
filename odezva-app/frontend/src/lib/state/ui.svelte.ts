@@ -188,7 +188,7 @@ export const ui = {
         state.structure = setting;
         remember();
     },
-    /** The color map of 2D field maps of a kind: signed values take a diverging one. */
+    /** The color map of 2D field maps of a kind; signed values and magnitudes each keep their own. */
     fieldColormap(kind: ColormapKind): ColormapId {
         const id = state.fieldColormaps?.[kind];
         return isColormap(id) ? id : DEFAULT_COLORMAPS[kind];

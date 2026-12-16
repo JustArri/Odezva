@@ -127,6 +127,7 @@ test('every map runs from its first color to its last', () => {
     }
     expect(colormapColor(0, 'viridis', false).join()).toBe('68,1,84');
     expect(colormapColor(1, 'viridis', true).join()).toBe('253,231,37');
+    expect(colormapColor(0.5, 'rainbow', false).join()).toBe('0,255,0');
 });
 
 test('rasterized maps put x to the right and z up', () => {
