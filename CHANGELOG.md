@@ -6,6 +6,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 ### Added
+ - Bloch-periodic cells in the 2D FDTD for plane waves crossing periodic faces at an angle
  - conformal perfect conductors and lossy metal in the 2D FDTD
  - 2D port tests: a step between slab widths, reference planes, a Bragg mirror and a ring resonator
  - 2D FDTD energy balance with cross sections, port signals and extrapolation
