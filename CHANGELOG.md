@@ -6,6 +6,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 ### Added
+ - conformal perfect conductors and lossy metal in the 2D FDTD
  - 2D port tests: a step between slab widths, reference planes, a Bragg mirror and a ring resonator
  - 2D FDTD energy balance with cross sections, port signals and extrapolation
  - Color maps for 2D field plots: CST's Rainbow (the default), Fire and Inspire, Viridis, Magma, Inferno, Plasma, Cividis, Turbo, Gray, Blue–white–red and Cool–warm, chosen apart for signed values and magnitudes
