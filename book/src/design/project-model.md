@@ -568,8 +568,6 @@ the store, worker pool and endpoints in `odezva-runtime`, and the 1D
 solvers in `odezva-solvers-1d` (see "1D time-domain solver"), each a
 program the job service runs per job ([solver programs](solver-binaries.md)).
 A setup naming a solver the service does not host answers 501.
-`odezva-runtime --test-solver` also hosts the two test solvers
-(`test_time_domain`, `test_frequency_domain`).
 
 ### Jobs
 
@@ -657,7 +655,9 @@ point. `run_job(spec, solver, context)` does steps 1–3.
 
 `TestSolver` (`jobs::test_solver`) has no physics: it writes results of the
 right shapes and units (a Gaussian pulse at probes, zeros elsewhere), reports
-progress and can be slowed down, for testing everything around solvers.
+progress and can be slowed down, for testing everything around solvers. It
+exists only in tests: other crates' tests get it with `odezva-solver`'s
+`testing` feature, and no job service hosts it.
 
 The app runs a local worker pool: a FIFO queue, one job at a time by default
 (`--workers`; solvers parallelise internally), on worker threads. Queued and

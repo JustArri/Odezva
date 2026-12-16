@@ -116,9 +116,11 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
  - Setups name their solver
 
 ### Removed
+ - the test solvers, their odezva-test-solver program and the --test-solver options
  - API test crate
 
 ### Fixed
+ - expanding a solver card no longer shifts the page sideways
  - a second scrollbar on the Solvers page
  - Jobs no longer show as outdated after their project is saved and reopened unchanged.
  - Field series playback no longer shifts the layout as the time label changes

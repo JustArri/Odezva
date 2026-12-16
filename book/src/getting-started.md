@@ -14,9 +14,8 @@ It builds and runs the editor on port 8081 and the job service on port
 8082, and starts the GUI's development server on port 5173. Open
 <http://localhost:5173>. Ctrl+C stops all three.
 
-The script's job service also hosts the
-[test solvers](solvers/test-solver.md), which return placeholder results
-quickly; `scripts/dev.sh --no-test-solver` leaves them out.
+The script builds the solver programs too, and the job service hosts
+them from beside itself (see [solver programs](services.md#solver-programs)).
 
 Without the script, run each yourself:
 

@@ -28,7 +28,6 @@
 - [Solvers and capabilities](solvers/capabilities.md)
 - [1D FDTD](solvers/fdtd-1d.md)
 - [1D FDFD](solvers/fdfd-1d.md)
-- [Test solver](solvers/test-solver.md)
 
 # Running and results
 

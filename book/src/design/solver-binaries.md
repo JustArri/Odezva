@@ -10,7 +10,7 @@ Solvers page already assume.
 | Crate | What it holds |
 |---|---|
 | `odezva-core` | Project, model, job types, results, `.npy` |
-| `odezva-solver` | The `Solver` and `Mesher` traits, recording outputs from fields, combining finished runs, the test solvers, the process protocol on both sides, and `serve::main`; the `odezva-test-solver` program |
+| `odezva-solver` | The `Solver` and `Mesher` traits, recording outputs from fields, combining finished runs, the process protocol on both sides, and `serve::main`; a test solver for tests only, behind its `testing` feature |
 | `odezva-solvers-1d` | The 1D FDTD and FDFD, sharing grid, mesher and sampling; the programs `odezva-fdtd-1d` and `odezva-fdfd-1d` |
 | `odezva-runtime` | Queue, store, HTTP API and events; hosts solver programs |
 
@@ -22,8 +22,8 @@ fn main() -> ExitCode {
 }
 ```
 
-`serve::main_with` takes options of the program's own, as
-`odezva-test-solver --step-ms` does. The FDTD and FDFD share one crate,
+`serve::main_with` takes options of the program's own besides the
+protocol's. The FDTD and FDFD share one crate,
 since the FDFD reuses the FDTD's problem setup, grid and sampling, but
 build to two programs, so each can be replaced, versioned or run elsewhere
 on its own.
@@ -56,9 +56,8 @@ earlier ones:
 1. `odezva-fdtd-1d` and `odezva-fdfd-1d` from its own directory, unless
    `--no-default-solvers`; a missing one is a warning, not an error, so a
    job service can run with just some solvers;
-2. `odezva-test-solver --step-ms <ms>` with `--test-solver`;
-3. each `--solver <command>`, its arrays as files;
-4. each `--remote <command>`, its arrays inline.
+2. each `--solver <command>`, its arrays as files;
+3. each `--remote <command>`, its arrays inline.
 
 Programs are found beside the job service rather than on `PATH`, so that a
 build or an install of the whole workspace is consistent: a runtime never
@@ -94,15 +93,16 @@ picks up another version's solver by accident. `--solver` names any other.
 
 ## Tests
 
-- The test solver through its program gives results and final progress
-  equal to the same solver in process, and its arrays, written with
-  `--data`, are the same files byte for byte as in-process ones.
-- Cancelling a slowed-down test job through its program ends it as
+- `odezva-fdtd-1d` and `odezva-fdfd-1d` describe their solvers and mesher
+  exactly as in process, each one solver; their results and final progress
+  are identical to in-process runs.
+- The FDFD program's arrays, written with `--data`, are the same files byte
+  for byte as an in-process run's.
+- Cancelling a millisecond-long FDTD job through its program ends it as
   cancelled within two seconds; a spec naming a solver the program lacks
   fails, naming it.
-- `odezva-fdtd-1d` and `odezva-fdfd-1d` describe their solvers and mesher
-  exactly as in process, each one solver; their results are identical to
-  in-process runs; the FDFD program writes its arrays where it is told.
+- These first ran on an `odezva-test-solver` program, removed once the
+  real programs covered them.
 - In the GUI, through a job service with no solver code of its own, FDTD
   and FDFD jobs of the "Claude sparse transforms" project give results
   identical to the in-process runs before.

@@ -55,8 +55,6 @@ unreachable and red when neither is.
 | `--bind <addr>` | all | Address and port to listen on |
 | `--openapi <file>` | editor, runtime | Write the OpenAPI document and exit |
 | `--workers <n>` | runtime | Jobs that run at once (default 1; solvers parallelise internally) |
-| `--test-solver` | runtime | Also host the two [test solvers](solvers/test-solver.md), from `odezva-test-solver` |
-| `--test-solver-step-ms <ms>` | runtime | Slow the test solver down (`--step-ms` of `odezva-test-solver`) |
 | `--no-default-solvers` | runtime | Host only the solvers given with `--solver` and `--remote` |
 | `--solver <command>` | runtime | Host a [solver program](#solver-programs)'s solvers, its arrays written into the job's directory; repeatable |
 | `--remote <command>` | runtime | The same for a command that runs elsewhere, its arrays sent back inline; repeatable |
@@ -71,7 +69,6 @@ each job runs in a process of it:
 |---|---|
 | `odezva-fdtd-1d` | `fdtd_1d` |
 | `odezva-fdfd-1d` | `fdfd_1d` |
-| `odezva-test-solver` | `test_time_domain`, `test_frequency_domain` |
 
 By default the job service hosts the first two from its own directory, so
 build the whole workspace (`cargo build --workspace`, or `scripts/dev.sh`)

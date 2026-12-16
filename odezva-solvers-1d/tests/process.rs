@@ -12,6 +12,7 @@ use odezva_core::data::{
     units::{Interval, Units},
 };
 use odezva_solver::{
+    files::write_results,
     jobs::{
         JobSpec,
         solver::{RunContext, Solver, mesh_job, run_job, run_job_into},
@@ -19,12 +20,17 @@ use odezva_solver::{
     worker::{Arrays, process_solvers},
 };
 use odezva_solvers_1d::fdtd_1d::{Fdfd1d, Fdtd1d};
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 const FDTD: SetupId = SetupId(0);
 const FDFD: SetupId = SetupId(1);
+const LONG: SetupId = SetupId(2);
 
-/// A slab with a port and a probe; a 1D FDTD setup and a 1D FDFD one.
+/// A slab with a port and a probe; a 1D FDTD setup, a 1D FDFD one, and an
+/// FDTD one that runs for a millisecond.
 fn spec(setup: SetupId) -> JobSpec {
     let mut project = Project::new(
         "worker".into(),
@@ -59,11 +65,18 @@ fn spec(setup: SetupId) -> JobSpec {
             },
         })
         .unwrap();
-    for (name, solver) in [("fdtd", "fdtd_1d"), ("fdfd", "fdfd_1d")] {
+    let long = SolverSetup::new("fdtd_1d")
+        .with_choice("stop", "duration")
+        .with("duration", "1e6");
+    for (name, setup) in [
+        ("fdtd", SolverSetup::new("fdtd_1d")),
+        ("fdfd", SolverSetup::new("fdfd_1d")),
+        ("long", long),
+    ] {
         project
             .create_setup(SetupInput {
                 name: name.into(),
-                setup: SolverSetup::new(solver),
+                setup,
             })
             .unwrap();
     }
@@ -126,29 +139,75 @@ fn programs_solve_as_the_solvers_in_process() {
         (FDFD, fdfd(Arrays::Inline), &Fdfd1d),
     ] {
         let spec = spec(setup);
-        let remote = run_job(&spec, solver.as_ref(), &mut RunContext::detached()).unwrap();
-        let here = run_job(&spec, local, &mut RunContext::detached()).unwrap();
+        let run = |solver: &dyn Solver| {
+            let mut progress = Vec::new();
+            let mut context = RunContext::new(Arc::default(), |p| progress.push(p.clone()));
+            let results = run_job(&spec, solver, &mut context).unwrap();
+            drop(context);
+            (results, progress)
+        };
+        let ((remote, remote_progress), (here, local_progress)) =
+            (run(solver.as_ref()), run(local));
         assert_eq!(remote, here);
+        assert_eq!(remote_progress.last(), local_progress.last());
     }
 }
 
 #[test]
-fn a_program_writes_its_arrays_into_the_directory_given() {
+fn a_program_writes_the_arrays_an_in_process_run_would() {
     let spec = spec(FDFD);
-    let dir = std::env::temp_dir().join(format!("odezva-fdfd-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("odezva-fdfd-{}", std::process::id()));
+    let (here, there) = (root.join("here"), root.join("there"));
+    let local = run_job(&spec, &Fdfd1d, &mut RunContext::detached()).unwrap();
+    let expected = write_results(&here, local).unwrap();
     let index = run_job_into(
         &spec,
         fdfd(Arrays::Files).as_ref(),
         &mut RunContext::detached(),
-        &dir,
+        &there,
     )
     .unwrap();
-    let probe = &index.outputs[0];
-    for (_, array) in probe.data.arrays() {
-        let path = dir
-            .join(probe.output.to_string())
-            .join(format!("{}.npy", array.dataset));
-        assert!(path.is_file(), "{}", path.display());
+    assert_eq!(index, expected);
+    let mut files = 0;
+    for output in &index.outputs {
+        let dir = output.output.to_string();
+        for (_, array) in output.data.arrays() {
+            let name = format!("{}.npy", array.dataset);
+            let read = |base: &std::path::Path| std::fs::read(base.join(&dir).join(&name)).unwrap();
+            assert_eq!(read(&there), read(&here), "{name}");
+            files += 1;
+        }
     }
-    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(files > 0);
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn cancelling_stops_the_program() {
+    let spec = spec(LONG);
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let flag = cancelled.clone();
+    let mut context = RunContext::new(cancelled, move |_| flag.store(true, Ordering::Relaxed));
+    let started = std::time::Instant::now();
+    let error = run_job(&spec, fdtd(Arrays::Files).as_ref(), &mut context).unwrap_err();
+    assert!(error.is_cancelled(), "{error}");
+    assert!(started.elapsed().as_secs_f64() < 2.0);
+}
+
+#[test]
+fn a_program_without_the_solver_fails_the_job() {
+    let mut spec = spec(FDTD);
+    spec.project = serde_json::from_value({
+        let mut value = serde_json::to_value(&spec.project).unwrap();
+        value["setups"]["0"]["setup"]["solver"] = "nowhere".into();
+        value
+    })
+    .unwrap();
+    let error = run_job(
+        &spec,
+        fdtd(Arrays::Inline).as_ref(),
+        &mut RunContext::detached(),
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("nowhere"), "{error}");
 }

@@ -11,3 +11,6 @@ clap = { version = "4.6.1", features = ["derive"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 odezva-core = { path = "../odezva-core" }
+
+[features]
+testing = []

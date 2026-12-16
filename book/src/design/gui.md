@@ -149,8 +149,8 @@ how to make one, and the Rust build still succeeds.
 
 Development: `scripts/dev.sh` runs the editor, the job service and
 `bun run dev` together, with prefixed output; Ctrl+C stops all three, and
-when one exits the others stop too (`--test-solver` for the runtime's test
-solver; `EDITOR_BIND`, `RUNTIME_BIND` and `GUI_PORT` for other addresses).
+when one exits the others stop too (`EDITOR_BIND`, `RUNTIME_BIND` and
+`GUI_PORT` for other addresses).
 Separately: run the services (`cargo run -p odezva-editor`, port 8081;
 `cargo run -p odezva-runtime`, port 8082) and `bun run dev` in
 `odezva-app/frontend` (port 5173), or `bun run build` and run the app
