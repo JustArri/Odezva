@@ -1,0 +1,177 @@
+<script lang="ts">
+    import { fitAspect, mapRange, nearest, rampGradient, rasterize, ticks } from '$lib/fieldMap';
+    import { formatNumber } from '$lib/units';
+
+    let {
+        x,
+        z,
+        values,
+        diverging,
+        lengthUnit,
+        valueName,
+        valueUnit,
+        maxHeight = 480
+    }: {
+        /** Ascending node coordinates, in display units. */
+        x: ArrayLike<number>;
+        z: ArrayLike<number>;
+        /** `[nx, nz]` values, x outer. */
+        values: ArrayLike<number>;
+        /** Signed values, colored about zero. */
+        diverging: boolean;
+        lengthUnit: string;
+        /** What the values are, such as `Re y`. */
+        valueName: string;
+        valueUnit: string;
+        maxHeight?: number;
+    } = $props();
+
+    const xLabel = $derived(`x (${lengthUnit})`);
+    const zLabel = $derived(`z (${lengthUnit})`);
+    const margin = { left: 56, right: 12, top: 8, bottom: 40 };
+    const barWidth = 64;
+
+    let containerWidth = $state(0);
+    let canvas = $state<HTMLCanvasElement>();
+
+    let dark = $state(false);
+    $effect(() => {
+        const root = document.documentElement;
+        dark = root.classList.contains('dark');
+        const observer = new MutationObserver(() => (dark = root.classList.contains('dark')));
+        observer.observe(root, { attributes: true, attributeFilter: ['class'] });
+        return () => observer.disconnect();
+    });
+
+    const xMin = $derived(x[0]);
+    const xMax = $derived(x[x.length - 1]);
+    const zMin = $derived(z[0]);
+    const zMax = $derived(z[z.length - 1]);
+    const box = $derived(
+        fitAspect(
+            xMax - xMin,
+            zMax - zMin,
+            Math.max(120, containerWidth - margin.left - margin.right - barWidth),
+            maxHeight
+        )
+    );
+    const range = $derived(mapRange(values, diverging));
+
+    $effect(() => {
+        if (!canvas) return;
+        const ratio = Math.min(window.devicePixelRatio || 1, 2);
+        const width = Math.round(box.width * ratio);
+        const height = Math.round(box.height * ratio);
+        canvas.width = width;
+        canvas.height = height;
+        const pixels = rasterize(values, x, z, width, height, range, diverging, dark);
+        canvas.getContext('2d')?.putImageData(new ImageData(pixels, width, height), 0, 0);
+    });
+
+    const xTicks = $derived(ticks(xMin, xMax, Math.max(2, Math.round(box.width / 90))));
+    const zTicks = $derived(ticks(zMin, zMax, Math.max(2, Math.round(box.height / 60))));
+    const barTicks = $derived(ticks(range[0], range[1], 4));
+    const px = (value: number) => ((value - xMin) / (xMax - xMin || 1)) * box.width;
+    const pz = (value: number) => box.height - ((value - zMin) / (zMax - zMin || 1)) * box.height;
+    const pBar = (value: number) =>
+        box.height - ((value - range[0]) / (range[1] - range[0] || 1)) * box.height;
+
+    let hover = $state<{ i: number; k: number } | null>(null);
+
+    function onMove(event: PointerEvent) {
+        const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
+        const fx = (event.clientX - rect.left) / rect.width;
+        const fz = 1 - (event.clientY - rect.top) / rect.height;
+        hover = {
+            i: nearest(x, xMin + fx * (xMax - xMin)),
+            k: nearest(z, zMin + fz * (zMax - zMin))
+        };
+    }
+</script>
+
+<div class="grid gap-1 [contain:inline-size]" bind:clientWidth={containerWidth}>
+    <div
+        class="relative"
+        style:height="{box.height + margin.top + margin.bottom}px"
+        style:width="{margin.left + box.width + margin.right + barWidth}px">
+        <canvas
+            bind:this={canvas}
+            class="absolute cursor-crosshair"
+            style:left="{margin.left}px"
+            style:top="{margin.top}px"
+            style:width="{box.width}px"
+            style:height="{box.height}px"
+            style:image-rendering="pixelated"
+            aria-label="{valueName} over x and z"
+            onpointermove={onMove}
+            onpointerleave={() => (hover = null)}>
+        </canvas>
+        <svg
+            class="pointer-events-none absolute inset-0 overflow-visible text-[11px]"
+            width={margin.left + box.width + margin.right + barWidth}
+            height={box.height + margin.top + margin.bottom}>
+            <g transform="translate({margin.left} {margin.top})" class="fill-muted stroke-muted">
+                <rect
+                    width={box.width}
+                    height={box.height}
+                    fill="none"
+                    class="stroke-line-strong" />
+                {#each xTicks as t (t)}
+                    <line x1={px(t)} x2={px(t)} y1={box.height} y2={box.height + 4} />
+                    <text x={px(t)} y={box.height + 16} text-anchor="middle" stroke="none">
+                        {formatNumber(t)}
+                    </text>
+                {/each}
+                {#each zTicks as t (t)}
+                    <line x1={-4} x2={0} y1={pz(t)} y2={pz(t)} />
+                    <text x={-7} y={pz(t)} dy="0.32em" text-anchor="end" stroke="none">
+                        {formatNumber(t)}
+                    </text>
+                {/each}
+                <text x={box.width / 2} y={box.height + 34} text-anchor="middle" stroke="none">
+                    {xLabel}
+                </text>
+                <text
+                    transform="translate({-margin.left + 10} {box.height / 2}) rotate(-90)"
+                    text-anchor="middle"
+                    stroke="none">
+                    {zLabel}
+                </text>
+                {#if hover}
+                    <circle
+                        cx={px(x[hover.i])}
+                        cy={pz(z[hover.k])}
+                        r="4"
+                        fill="none"
+                        class="stroke-fg"
+                        stroke-width="1.5" />
+                {/if}
+                <g transform="translate({box.width + 16} 0)">
+                    {#each barTicks as t (t)}
+                        <line x1={12} x2={16} y1={pBar(t)} y2={pBar(t)} />
+                        <text x={19} y={pBar(t)} dy="0.32em" stroke="none">{formatNumber(t)}</text>
+                    {/each}
+                </g>
+            </g>
+        </svg>
+        <div
+            class="border-line-strong absolute border"
+            style:left="{margin.left + box.width + 16}px"
+            style:top="{margin.top}px"
+            style:width="12px"
+            style:height="{box.height}px"
+            style:background={rampGradient(diverging, dark)}>
+        </div>
+    </div>
+    <p class="text-muted h-4 text-xs tabular-nums" aria-live="polite">
+        {#if hover}
+            x = {formatNumber(x[hover.i])}
+            {lengthUnit}, z = {formatNumber(z[hover.k])}
+            {lengthUnit}: {valueName} = {formatNumber(values[hover.i * z.length + hover.k])}
+            {valueUnit}
+        {:else}
+            {valueName} from {formatNumber(range[0])} to {formatNumber(range[1])}
+            {valueUnit}
+        {/if}
+    </p>
+</div>

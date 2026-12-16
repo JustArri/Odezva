@@ -40,6 +40,14 @@
     import Playback from './Playback.svelte';
     import Plot, { type PlotBackdrop, type PlotBand, type PlotSeries } from './Plot.svelte';
     import ComplexChart, { type ComplexCurve } from './ComplexChart.svelte';
+    import FieldMap from './FieldMap.svelte';
+    import {
+        fieldSymbol,
+        isMap2d,
+        mapValues,
+        type MapComponent,
+        type MapPart
+    } from '$lib/fieldMap';
     import { generalViews, scatteringViews, series as complexSeries } from '$lib/complexViews';
 
     let {
@@ -291,6 +299,17 @@
         component && components.includes(component) ? component : (components[0] ?? 'x')
     );
 
+    // A 2D snapshot's map: a component or the magnitude, and its part.
+    let mapComponent = $state<MapComponent | null>(null);
+    let mapPart = $state<MapPart>('re');
+    const mapShown = $derived<MapComponent>(
+        mapComponent === 'magnitude' || (mapComponent && components.includes(mapComponent))
+            ? mapComponent
+            : shown
+    );
+    const mapPartShown = $derived<MapPart>(mapShown === 'magnitude' ? 'abs' : mapPart);
+    const partNames = { re: 'Re', im: 'Im', abs: '|·|' } as const;
+
     // The field series' frame shown.
     let frame = $state(0);
 
@@ -299,6 +318,7 @@
             ? result.data.x.unit
             : ''
     );
+    const magnitudeName = $derived(`|${fieldSymbol(fieldLabel)}|`);
 
     // S-matrix entries shown, as [row, column], by default port 1 excited;
     // active S-parameters shown, as their port.
@@ -503,6 +523,27 @@
             timeScale={units.time.scale}
             timeUnit={units.time.name}
             band={frequencyBand} />
+    {:else if result.data.type === 'field_snapshot' && isMap2d(arrays)}
+        {@const data = result.data}
+        {@const name =
+            mapShown === 'magnitude' ? magnitudeName : `${partNames[mapPartShown]} ${mapShown}`}
+        <div class="grid gap-1">
+            <div class="flex flex-wrap items-center gap-3">
+                <h4 class="eyebrow">
+                    Field at {formatNumber(data.frequency / units.frequency.scale)}
+                    {units.frequency.name}
+                </h4>
+                {@render mapPicker()}
+            </div>
+            <FieldMap
+                x={scaled(arrays['grid.x'], units.length.scale)}
+                z={scaled(arrays['grid.z'], units.length.scale)}
+                values={mapValues(arrays, mapShown, mapPartShown)}
+                diverging={mapPartShown !== 'abs'}
+                lengthUnit={units.length.name}
+                valueName={name}
+                valueUnit={fieldLabel || '1'} />
+        </div>
     {:else if result.data.type === 'field_snapshot'}
         {@const data = result.data}
         {@const field = arrays[shown]}
@@ -1272,6 +1313,38 @@
                 aria-pressed={shown === c}
                 onclick={() => (component = c)}>
                 {c}
+            </button>
+        {/each}
+    </div>
+{/snippet}
+
+{#snippet mapPicker()}
+    <div class="ml-auto flex gap-1 text-xs" role="group" aria-label="Field component">
+        {#each [...components, 'magnitude' as const] as c (c)}
+            <button
+                type="button"
+                class={[
+                    'rounded-md px-2 py-0.5',
+                    mapShown === c ? 'bg-accent-soft text-accent' : 'text-muted hover:bg-hover'
+                ]}
+                aria-pressed={mapShown === c}
+                onclick={() => (mapComponent = c)}>
+                {c === 'magnitude' ? magnitudeName : c}
+            </button>
+        {/each}
+    </div>
+    <div class="flex gap-1 text-xs" role="group" aria-label="Part of the complex value">
+        {#each ['re', 'im', 'abs'] as const as p (p)}
+            <button
+                type="button"
+                class={[
+                    'rounded-md px-2 py-0.5 disabled:opacity-40',
+                    mapPartShown === p ? 'bg-accent-soft text-accent' : 'text-muted hover:bg-hover'
+                ]}
+                aria-pressed={mapPartShown === p}
+                disabled={mapShown === 'magnitude' && p !== 'abs'}
+                onclick={() => (mapPart = p)}>
+                {partNames[p]}
             </button>
         {/each}
     </div>
