@@ -144,7 +144,10 @@
                     { name: 'outgoing', ref: data.outgoing },
                     { name: 'frequencies', ref: data.frequencies },
                     { name: 'incident_spectrum', ref: data.incident_spectrum },
-                    { name: 'outgoing_spectrum', ref: data.outgoing_spectrum }
+                    { name: 'outgoing_spectrum', ref: data.outgoing_spectrum },
+                    ...(data.tdr_impedance
+                        ? [{ name: 'tdr_impedance', ref: data.tdr_impedance }]
+                        : [])
                 ];
             case 'active_s_parameters':
                 return [
@@ -785,6 +788,37 @@
                 spectrum: what a nonlinear or time-varying structure sends to DC, harmonics and
                 sidebands shows here.
             </p>
+            {#if arrays.tdr_impedance}
+                {@const profile = arrays.tdr_impedance}
+                {@const profiled = ports
+                    .map((_, i) => i)
+                    .filter((i) => column(profile, i, count).some((z) => Number.isFinite(z)))}
+                <div class="grid gap-1">
+                    <h4 class="eyebrow">TDR impedance</h4>
+                    <Plot
+                        {x}
+                        series={profiled.flatMap((i) => [
+                            {
+                                label: `Z${i + 1} (Ω)`,
+                                values: column(profile, i, count)
+                            },
+                            {
+                                label: `R${i + 1} (Ω)`,
+                                values: new Float64Array(times).fill(data.reference_impedances[i]),
+                                dash: true
+                            }
+                        ])}
+                        xLabel="t ({units.time.name})"
+                        yLabel="Ω" />
+                </div>
+                <p class="text-muted text-xs">
+                    The impedance a step sees at each port driven with DC content, ∫V / ∫I over the
+                    round-trip time: matched where it stays at the reference impedance (dashed),
+                    higher at a series inductance or a narrower line, lower at a shunt capacitance
+                    or a denser medium. The step’s rise time is the signal’s, 0.876 / f_max for a
+                    Gaussian pulse from 0 Hz.
+                </p>
+            {/if}
         </div>
     {:else if result.data.type === 'active_s_parameters'}
         {@const data = result.data}

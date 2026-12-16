@@ -206,6 +206,11 @@ DC, to harmonics and to sidebands.
 - The spectra are X(f) = Σ x(t) e^{−j2πft} Δt, √(W/m²)·s in 1D. A tone of
   amplitude A over a time T gives |X| ≈ A T/2.
 - It gives one result per run, like a probe; a joint run gives one.
+- **TDR**: for each port mode driven with DC content, such as by a
+  [Gaussian pulse](signals.md) from 0 Hz, the impedance profile
+  Z(t) = R (A + B)/(A − B), A and B the running integrals of a and b:
+  what a step sees at the port over the round-trip time. Its rise time is
+  the signal's, 0.876 / f_max. See the [design](../design/tdr.md).
 - A band beyond the frequencies of interest makes the mesh finer.
 - It needs the `port_signals` output [capability](../solvers/capabilities.md):
   only time-domain solvers have the signals. See the

@@ -6,6 +6,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 ### Added
+ - TDR impedance profiles in port signals of ports driven with DC content
  - Touchstone export of S, Z and Y matrices, version 1 and 2.0
  - Z and Y matrices and S renormalized to other reference impedances, from a finished S-matrix
  - port signals output with incident and outgoing port waves over time and their absolute spectra

@@ -12,7 +12,7 @@ use crate::{
         output::OutputKind,
     },
     jobs::{
-        network::renormalize,
+        network::{renormalize, tdr_impedance},
         results::{
             ActiveSParameters, Array, ArrayData, Complex, DiagnosticResult, OutputData,
             PortSignals, SMatrix,
@@ -219,18 +219,32 @@ impl PortRecording {
                 ArrayData::Complex(values),
             )
         };
+        let reference_impedances: Vec<f64> = self.ports.iter().map(|port| port.reference).collect();
+        let incident = interleave(&self.incident);
+        let outgoing = interleave(&self.outgoing);
         OutputData::PortSignals(PortSignals {
             terminals: self.ports.iter().map(|port| port.terminal).collect(),
-            reference_impedances: self.ports.iter().map(|port| port.reference).collect(),
+            tdr_impedance: tdr_array(&incident, &outgoing, &reference_impedances),
+            reference_impedances,
             start: 0.0,
             step: dt,
-            incident: interleave(&self.incident),
-            outgoing: interleave(&self.outgoing),
+            incident,
+            outgoing,
             frequencies: Array::real("Hz", self.frequencies.clone()),
             incident_spectrum: spectra(&self.incident_dfts),
             outgoing_spectrum: spectra(&self.outgoing_dfts),
         })
     }
+}
+
+/// The TDR impedance profile of port waves `[times, terminals]`; see
+/// [`tdr_impedance`].
+pub fn tdr_array(incident: &Array, outgoing: &Array, reference: &[f64]) -> Option<Array> {
+    let (ArrayData::Real(a), ArrayData::Real(b)) = (&incident.data, &outgoing.data) else {
+        return None;
+    };
+    tdr_impedance(a, b, reference)
+        .map(|profile| Array::new(incident.shape.clone(), "Ω", ArrayData::Real(profile)))
 }
 
 pub(super) struct TimeWaves {

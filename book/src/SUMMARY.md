@@ -57,4 +57,5 @@
 - [Port signals](design/port-signals.md)
 - [Z and Y matrices, and renormalizing S](design/network-parameters.md)
 - [Touchstone export](design/touchstone.md)
+- [TDR](design/tdr.md)
 - [Roadmap](design/roadmap.md)
