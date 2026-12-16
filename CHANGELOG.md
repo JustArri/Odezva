@@ -6,6 +6,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 ### Added
+ - Z and Y matrices and S renormalized to other reference impedances, from a finished S-matrix
  - port signals output with incident and outgoing port waves over time and their absolute spectra
  - reference planes for waveguide ports
  - linear combination of a finished job's runs, as a job of its own
