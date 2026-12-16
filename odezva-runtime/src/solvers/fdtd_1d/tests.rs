@@ -2668,6 +2668,118 @@ fn a_sheet_between_two_ports_has_the_analytic_s_parameters() {
 }
 
 #[test]
+fn a_touchstone_block_acts_as_the_circuit_it_was_measured_from() {
+    use crate::data::touchstone_block::{BlockParameter, TouchstoneBlock};
+    let eta_0 = super::medium::MU_0 * C_0;
+    // (topology, Ω, H, F, as what): a lossy capacitor as S, a series
+    // resonator as Z, a parallel tank as Y.
+    let cases = [
+        (
+            Topology::Parallel,
+            Some(200.0),
+            None,
+            Some(0.05e-12),
+            BlockParameter::S,
+        ),
+        (
+            Topology::Series,
+            Some(50.0),
+            Some(10e-9),
+            Some(0.1e-12),
+            BlockParameter::Z,
+        ),
+        (
+            Topology::Parallel,
+            Some(500.0),
+            Some(20e-9),
+            Some(0.05e-12),
+            BlockParameter::Y,
+        ),
+    ];
+    for (topology, r, l, c, parameter) in cases {
+        let frequencies: Vec<f64> = (0..200)
+            .map(|k| 0.1e9 * 300f64.powf(k as f64 / 199.0))
+            .collect();
+        let values = frequencies
+            .iter()
+            .map(|&f| {
+                let y = admittance(topology, r, l, c, f);
+                let one = Complex::new(1.0, 0.0);
+                match parameter {
+                    BlockParameter::Y => y,
+                    BlockParameter::Z => one / y,
+                    BlockParameter::S => {
+                        let y = y * Complex::new(50.0, 0.0);
+                        (one - y) / (one + y)
+                    }
+                }
+            })
+            .collect();
+        let mut project = project("100");
+        element(
+            &mut project,
+            "block",
+            "50",
+            Circuit::Touchstone(Box::new(TouchstoneBlock {
+                parameter,
+                reference_impedance: 50.0,
+                frequencies,
+                values,
+                max_order: 10,
+                error_limit: 1e-4,
+                source: None,
+            })),
+        );
+        port(&mut project, "p1", Face::ZMin, None);
+        port(&mut project, "p2", Face::ZMax, None);
+        s_parameters(&mut project);
+        project
+            .create_output(OutputInput {
+                name: "balance".into(),
+                kind: OutputKind::EnergyBalance {},
+            })
+            .unwrap();
+        let order = project.update_model().elements[0]
+            .block_fit
+            .as_ref()
+            .unwrap()
+            .order;
+        assert!(order <= 2, "{topology:?} as {parameter:?}: order {order}");
+        let results = run(&mut project);
+        let (frequencies, matrices) = s_matrix(&results);
+        let worst = frequencies
+            .iter()
+            .zip(&matrices)
+            .map(|(&f, s)| {
+                let y = admittance(topology, r, l, c, f) * eta_0;
+                let two = Complex::new(2.0, 0.0);
+                let p = Complex::cis(-2.0 * PI * f * 0.05 / C_0);
+                let s11 = Complex::ZERO - y / (two + y) * p * p;
+                let s21 = two / (two + y) * p * p;
+                [(s[0][0] - s11).abs(), (s[1][0] - s21).abs()]
+                    .into_iter()
+                    .fold(0.0, f64::max)
+            })
+            .fold(0.0, f64::max);
+        assert!(
+            worst < 0.01,
+            "{topology:?} as {parameter:?}: off by {worst}"
+        );
+        // A block counts what C does not hold as heat, so its books close
+        // once it has let go.
+        for output in &results.outputs {
+            if let OutputData::EnergyBalance(balance) = &output.data {
+                let totals = balance.totals.as_ref().unwrap();
+                assert!(
+                    totals.residual.abs() < 5e-3 * totals.injected,
+                    "{topology:?}: {totals:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn a_salisbury_screen_absorbs_its_frequency() {
     // A sheet of η₀ a quarter wavelength at 5 GHz (15 mm) in front of an
     // electric wall.

@@ -112,6 +112,7 @@ impl Solver for Fdtd1d {
                 lossy_metal: true,
                 nonlinear_materials: true,
                 dispersion_tables: true,
+                touchstone_blocks: true,
                 output_bands: true,
                 conversion: true,
                 lumped_elements: true,

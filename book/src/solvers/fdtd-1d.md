@@ -6,8 +6,9 @@ differences in time and space (FDTD) on a non-uniform Yee grid along z.
 It supports everything the project format has in 1D: all four boundaries,
 plane waves (elliptical too), waveguide and discrete ports, voltage and current sources, current densities, field sources, all signals and outputs, time- and space-varying
 materials and Debye, Lorentz and Drude dispersion, electric and magnetic,
-electric and magnetic loss tangents as their Debye terms, and dispersion
-tables as their fitted poles.
+electric and magnetic loss tangents as their Debye terms, dispersion
+tables as their fitted poles, and one-port Touchstone blocks as sheets of
+their fitted admittance.
 
 ## Settings
 

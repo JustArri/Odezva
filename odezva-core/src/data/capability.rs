@@ -42,6 +42,9 @@ pub struct Capabilities {
     /// Dispersion tables, by their fitted poles.
     #[serde(default)]
     pub dispersion_tables: bool,
+    /// Touchstone blocks, by their fitted admittance.
+    #[serde(default)]
+    pub touchstone_blocks: bool,
     /// Absolute spectra over an output's own band.
     #[serde(default)]
     pub output_bands: bool,

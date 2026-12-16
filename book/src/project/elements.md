@@ -1,8 +1,9 @@
 # Lumped elements
 
 A lumped element is a circuit at one place in the domain: a resistor, an
-inductor and a capacitor, in series or in parallel, or a diode (`elements`
-in projects and models). Elements hold no material and fill no volume.
+inductor and a capacitor, in series or in parallel, a diode, or a one-port
+from a Touchstone file (`elements` in projects and models). Elements hold
+no material and fill no volume.
 
 ```
 Element { name, position, circuit }
@@ -15,6 +16,8 @@ circuit
             series_resistance?, junction_capacitance?, junction_potential?,
             grading_coefficient?, depletion_coefficient?, transit_time?,
             breakdown_voltage?, breakdown_current? }
+└── touchstone { parameter, reference_impedance?, frequencies, values,
+                 max_order?, error_limit?, source? }
 ```
 
 ```json
@@ -142,6 +145,38 @@ A diode is nonlinear: its S-parameters depend on how strongly the ports
 drive it. Probes and their [absolute spectra](outputs.md#absolute-spectra)
 show the harmonics it makes.
 
+## Touchstone blocks
+
+A `touchstone` element is a one-port given by its S, Y or Z at
+frequencies, as a `.s1p`, `.y1p` or `.z1p` file holds them, fitted to a
+passive admittance Y = G + jωC + Σ r/(jω − p):
+
+```json
+{ "name": "load", "position": { "z": "50" },
+  "circuit": { "type": "touchstone", "parameter": "s", "reference_impedance": 50,
+    "frequencies": [1e9, 2e9, 3e9],
+    "values": [{ "re": 0.2, "im": -0.1 }, { "re": 0.15, "im": -0.3 }, { "re": 0.1, "im": -0.45 }] } }
+```
+
+- Its data are plain numbers in SI, not expressions: `frequencies` in Hz,
+  increasing; `values` complex, one per frequency, S referred to
+  `reference_impedance` (Ω, 50), Y in S or Z in Ω. `source` names where
+  they came from and is only shown. Data of the wrong shape, or a short
+  circuit, are refused (400).
+- The fit uses the lowest order whose RMS error in S is within
+  `error_limit` (0.01), up to `max_order` (10, at most 40), a pole pair
+  counting twice; past that, the best found. The model lists it with the
+  element as `block_fit`: `{ conductance, capacitance, poles: [{ pole,
+  residue }], order, error }` in SI and rad/s. A fit that fails is
+  `out_of_range`.
+- The fit never gives energy (Re Y ≥ 0, C ≥ 0), and outside the data's
+  band it is an extrapolation.
+- In 1D the block is a sheet with Y per square, J = Y E, as an RLC
+  element is.
+- Solvers need the `touchstone_blocks` capability. In the GUI, the
+  **Touchstone block** kind loads a file, version 1 or 2.0, in MA, DB or
+  RI. See [the design](../design/touchstone-blocks.md).
+
 ## Results
 
 The [energy balance](outputs.md#energy-balance) lists the elements beside
@@ -149,7 +184,8 @@ the materials, and its totals count them: their resistances in `absorbed`,
 the energy their inductances and capacitances hold in `stored`, and what
 their time variation did in `modulation`. A diode's junction and series
 resistance count in `absorbed`, the energy its junction charge holds in
-`stored`.
+`stored`. A Touchstone block counts what its C does not hold as
+`absorbed`, so its books close once it has let go.
 
 ## Editing
 

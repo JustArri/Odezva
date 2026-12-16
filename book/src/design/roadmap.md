@@ -119,12 +119,9 @@ Left from the [conversion results](conversion.md):
   ([design](lossy-metal.md)) and instantaneous χ⁽²⁾ and χ⁽³⁾
   ([design](nonlinear-materials.md)) are done; a full tensor waits for 2D,
   dispersive Kerr and Raman responses can follow.
-- **Touchstone blocks**: an `.sNp` file as an element, built with
-  tabulated dispersion, since both need one vector-fitting module: a
-  rational fit with passivity enforced, stepped as one auxiliary state
-  per pole. In 1D a one-port is a sheet with Y(ω) from the file. The
-  project carries the file's data, since projects are sent as
-  snapshots.
+- **Touchstone blocks**: done for one-ports ([design](touchstone-blocks.md)),
+  sharing the vector fitting of dispersion tables. Multiport blocks come
+  with ports on element terminals and with 2D.
 - **Circuits**: a netlist of our own (R, L, C, coupled inductors,
   sources, controlled sources, diodes) solved by modified nodal analysis
   with the trapezoidal rule, its ports on element terminals. Each step

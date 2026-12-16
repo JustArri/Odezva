@@ -3155,6 +3155,7 @@ mod tests {
             lossy_metal: false,
             nonlinear_materials: false,
             dispersion_tables: false,
+            touchstone_blocks: false,
             output_bands: false,
             conversion: false,
             lumped_elements: false,

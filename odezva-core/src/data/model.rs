@@ -25,6 +25,7 @@ use crate::{
         project::{FREQUENCY_END, FREQUENCY_START, ProjectDefinition},
         setup::{Drive, SetupId, SolverSetup},
         signal::{SignalId, SignalKind, Signals},
+        touchstone_block::BlockFit,
         units::{FrequencyUnit, Interval, Units},
     },
     expressions::engine::{Engine, ExpressionErrorKind, ExpressionValue},
@@ -286,6 +287,9 @@ pub struct ModelElement {
     pub name: String,
     pub position: Point<ExpressionValue>,
     pub circuit: Circuit<ExpressionValue>,
+    /// A Touchstone block's admittance, when it could be fitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block_fit: Option<BlockFit>,
 }
 
 /// A signal with its fields in SI units.
@@ -1829,6 +1833,12 @@ fn check_capabilities(
             );
         } else if element.circuit.is_diode() && !capabilities.diodes {
             unsupported(target, None, format!("diodes ('{}')", element.name));
+        } else if element.circuit.is_touchstone() && !capabilities.touchstone_blocks {
+            unsupported(
+                target,
+                None,
+                format!("Touchstone blocks ('{}')", element.name),
+            );
         }
     }
 
@@ -1899,19 +1909,35 @@ fn build_elements(
     si: impl Fn(Quantity) -> Real + Copy,
     issues: &mut Vec<ModelIssue>,
 ) -> Vec<ModelElement> {
-    let model: Vec<_> = elements
-        .iter()
-        .map(|(id, element)| ModelElement {
+    let mut model = Vec::new();
+    for (id, element) in elements.iter() {
+        let target = IssueTarget::Element { id };
+        let circuit = field_values(element.circuit(), engine, si);
+        let block_fit = match &circuit {
+            Circuit::Touchstone(block) => match block.fit() {
+                Ok(fit) => Some(fit),
+                Err(error) => {
+                    issues.push(ModelIssue {
+                        target,
+                        field: Some("circuit".into()),
+                        code: IssueCode::OutOfRange,
+                        message: format!("element '{}': {error}", element.name()),
+                    });
+                    None
+                }
+            },
+            _ => None,
+        };
+        let built = ModelElement {
             id,
             name: element.name().to_owned(),
             position: field_values(element.position(), engine, si),
-            circuit: field_values(element.circuit(), engine, si),
-        })
-        .collect();
-    for element in &model {
-        let target = IssueTarget::Element { id: element.id };
-        check_fields(target, "position.", &element.position, issues);
-        check_fields(target, "circuit.", &element.circuit, issues);
+            circuit,
+            block_fit,
+        };
+        check_fields(target, "position.", &built.position, issues);
+        check_fields(target, "circuit.", &built.circuit, issues);
+        model.push(built);
     }
     model
 }
