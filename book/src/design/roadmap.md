@@ -70,8 +70,9 @@ What an RF user expects first; cheap once the ports exist.
 - **Q factor and resonance frequency**: done (2026-12-16), as
   [resonances](resonances.md) fitted to stored time signals, in a result
   type that later spectral fits and eigenmode solvers will share.
-- **Plots of dispersive fits**: each loss tangent's Debye fit against the
-  requested ε_r and tan δ.
+- **Plots of dispersive fits**: done (2026-12-16), as every material's
+  response over frequency beside its loss tangent's model and given values
+  ([design](dispersion-plots.md)).
 - **Extrapolating short runs**: done (2026-12-16), as an early stop
   that completes the spectra from the fitted modes
   ([design](extrapolation.md)).

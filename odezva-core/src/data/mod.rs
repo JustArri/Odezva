@@ -10,6 +10,7 @@ pub mod field;
 pub mod geometry;
 pub mod material;
 pub mod material_map;
+pub mod material_response;
 pub mod model;
 pub mod object;
 pub mod output;

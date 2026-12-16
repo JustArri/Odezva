@@ -33,6 +33,7 @@
     import ExprInput from './ExprInput.svelte';
     import TextCell from './TextCell.svelte';
     import DispersionTerms from './DispersionTerms.svelte';
+    import MaterialResponse from './MaterialResponse.svelte';
     import { constant } from '$lib/geometry';
     import { formatNumber, frequencyUnits, unitOf } from '$lib/units';
 
@@ -362,6 +363,11 @@
                                     })} />
                         {/if}
                     {/each}
+                    <MaterialResponse
+                        projectId={store.id}
+                        materialId={target.id}
+                        revision={details.revision}
+                        units={details.units} />
                 {/if}
 
                 <section class="grid gap-3">
