@@ -6,6 +6,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 ### Added
+ - field sources that launch fields imported from another job or tool
  - current density excitations over a region, varying in space
  - instantaneous nonlinear materials (χ⁽²⁾ and Kerr χ⁽³⁾)
  - lossy metal materials, solved by their surface impedance
