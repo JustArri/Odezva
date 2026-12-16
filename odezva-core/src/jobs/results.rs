@@ -5,7 +5,11 @@
 //! data, [`ArrayRef`] names a stored dataset (see the job service's store).
 
 use crate::data::{
-    domain::Face, element::ElementId, excitation::Terminal, material::MaterialId, output::OutputId,
+    domain::Face,
+    element::ElementId,
+    excitation::{ExcitationId, Terminal},
+    material::MaterialId,
+    output::OutputId,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -521,6 +525,23 @@ pub struct EnergyBalance<A> {
     /// Only in runs with elements.
     #[serde(default = "none", skip_serializing_if = "Option::is_none")]
     pub elements: Option<A>,
+    /// The ports whose stretch of the faces is measured by its flux, in
+    /// the order of `other_modes`' rows.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub other_mode_ports: Vec<ExcitationId>,
+    /// `[ports, frequencies]`: the power each port takes away in modes it
+    /// does not list, or as radiation that is not guided. Only where ports
+    /// are measured by their flux (2D).
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub other_modes: Option<A>,
+    /// `[frequencies]`: the scattered field's power out of the domain. Only
+    /// in runs a plane wave drives through a total-field box (2D).
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub scattered: Option<A>,
+    /// `[frequencies]`, W/m²: the plane wave's intensity, so that a power
+    /// over it is a cross section. Only with `scattered`.
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub intensity: Option<A>,
     /// `[frequencies]`: what the other terms do not account for; small in
     /// a converged run of time-invariant materials.
     pub residual: A,
@@ -698,6 +719,14 @@ impl<A> OutputData<A> {
                         .as_ref()
                         .map(|elements| ("elements", elements)),
                 );
+                // In the order `map` takes them.
+                for (name, values) in [
+                    ("other_modes", &data.other_modes),
+                    ("scattered", &data.scattered),
+                    ("intensity", &data.intensity),
+                ] {
+                    arrays.extend(values.as_ref().map(|values| (name, values)));
+                }
                 arrays.push(("residual", &data.residual));
                 arrays.extend(
                     data.radiation_efficiency
@@ -836,6 +865,19 @@ impl<A> OutputData<A> {
                 elements: data
                     .elements
                     .map(|elements| f("elements", elements))
+                    .transpose()?,
+                other_mode_ports: data.other_mode_ports,
+                other_modes: data
+                    .other_modes
+                    .map(|values| f("other_modes", values))
+                    .transpose()?,
+                scattered: data
+                    .scattered
+                    .map(|values| f("scattered", values))
+                    .transpose()?,
+                intensity: data
+                    .intensity
+                    .map(|values| f("intensity", values))
                     .transpose()?,
                 residual: f("residual", data.residual)?,
                 radiation_efficiency: data
@@ -1054,6 +1096,45 @@ mod tests {
         })
         .unwrap();
         assert_eq!(listed.len(), 8);
+        assert_eq!(listed, visited);
+        assert!(listed.iter().all(|(name, unit)| name == unit));
+    }
+
+    #[test]
+    fn energy_balances_list_every_array_in_the_order_map_visits_them() {
+        let array = |name: &str| Array::real(name, vec![]);
+        let data = OutputData::EnergyBalance(EnergyBalance {
+            frequencies: array("frequencies"),
+            incident: array("incident"),
+            port_terminals: vec![],
+            ports: array("ports"),
+            face_names: vec![],
+            faces: array("faces"),
+            material_ids: vec![],
+            materials: array("materials"),
+            element_ids: vec![],
+            elements: Some(array("elements")),
+            other_mode_ports: vec![],
+            other_modes: Some(array("other_modes")),
+            scattered: Some(array("scattered")),
+            intensity: Some(array("intensity")),
+            residual: array("residual"),
+            radiation_efficiency: Some(array("radiation_efficiency")),
+            total_efficiency: Some(array("total_efficiency")),
+            totals: None,
+        });
+        let listed: Vec<(&str, String)> = data
+            .arrays()
+            .into_iter()
+            .map(|(name, array)| (name, array.unit.clone()))
+            .collect();
+        let mut visited = Vec::new();
+        data.map(|name, array: Array| {
+            visited.push((name, array.unit));
+            Ok::<_, ()>(())
+        })
+        .unwrap();
+        assert_eq!(listed.len(), 12);
         assert_eq!(listed, visited);
         assert!(listed.iter().all(|(name, unit)| name == unit));
     }

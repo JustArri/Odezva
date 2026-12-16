@@ -34,7 +34,7 @@ use crate::{
 /// Cells from the face to the TF/SF line: the plane waves' box edge.
 const LAUNCH_CELLS: usize = 2;
 /// Cells from the face to the measuring line.
-const MEASURE_CELLS: usize = 3;
+pub(super) const MEASURE_CELLS: usize = 3;
 /// The largest share of a mode's power in the outer tenth of a line with
 /// walls that are not the grid's own.
 const EDGE_SHARE: f64 = 0.01;
@@ -560,6 +560,17 @@ impl PortLine {
     }
 
     /// Whether (tangent p) lies on the port's line.
+    /// Whether the port's stretch of its face holds tangent node `i` (a
+    /// node) or tangent cell `i` (not a node).
+    pub fn holds(&self, node: bool, i: usize) -> bool {
+        self.periodic
+            || if node {
+                (self.nodes.0..=self.nodes.1).contains(&i)
+            } else {
+                (self.nodes.0..self.nodes.1).contains(&i)
+            }
+    }
+
     fn covers(&self, tangent: usize) -> bool {
         self.periodic || (self.nodes.0 + 1..=self.nodes.1 + 1).contains(&tangent)
     }

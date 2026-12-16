@@ -73,6 +73,7 @@
 - [2D FDTD](design/fdtd-2d.md)
 - [2D FDTD materials](design/fdtd-2d-materials.md)
 - [2D FDTD ports](design/fdtd-2d-ports.md)
+- [2D FDTD energy balance](design/fdtd-2d-energy-balance.md)
 - [Arrays](design/arrays.md)
 - [1D frequency domain](design/fdfd-1d.md)
 - [TDR](design/tdr.md)

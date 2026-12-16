@@ -223,6 +223,9 @@
                     { name: 'faces', ref: data.faces },
                     { name: 'materials', ref: data.materials },
                     ...(data.elements ? [{ name: 'elements', ref: data.elements }] : []),
+                    ...(data.other_modes ? [{ name: 'other_modes', ref: data.other_modes }] : []),
+                    ...(data.scattered ? [{ name: 'scattered', ref: data.scattered }] : []),
+                    ...(data.intensity ? [{ name: 'intensity', ref: data.intensity }] : []),
                     { name: 'residual', ref: data.residual },
                     ...(data.radiation_efficiency
                         ? [{ name: 'radiation_efficiency', ref: data.radiation_efficiency }]
@@ -1392,6 +1395,10 @@
                         label: `to ${terminalLabel(details, port)}`,
                         values: shown(row(arrays!.ports, i, count))
                     })),
+                    ...(data.other_mode_ports ?? []).map((port, i) => ({
+                        label: `to ${details.excitations.find((entry) => entry.id === port)?.name ?? `excitation ${port}`}, other modes`,
+                        values: shown(row(arrays!.other_modes, i, count))
+                    })),
                     ...data.face_names.map((face, i) => ({
                         label: `out through ${face.replace('_', '-')}`,
                         values: shown(row(arrays!.faces, i, count))
@@ -1430,6 +1437,38 @@
                     bands={frequencyBand
                         ? [{ ...frequencyBand, color: 'rgb(127 127 127 / 0.12)' }]
                         : []} />
+            {/if}
+            {#if arrays.scattered && arrays.intensity}
+                {@const intensity = arrays.intensity.data}
+                {@const absorbed = Float64Array.from({ length: count }, (_, k) =>
+                    data.material_ids.reduce(
+                        (sum, _material, i) => sum + arrays!.materials.data[i * count + k],
+                        0
+                    )
+                )}
+                {@const width = (values: Float64Array) =>
+                    values.map((value, k) => value / intensity[k] / units.length.scale)}
+                <h4 class="eyebrow">Cross sections</h4>
+                <Plot
+                    x={scaled(arrays.frequencies, units.frequency.scale)}
+                    series={[
+                        { label: 'scattering', values: width(arrays.scattered.data) },
+                        { label: 'absorption', values: width(absorbed) },
+                        {
+                            label: 'extinction',
+                            values: width(
+                                arrays.scattered.data.map((value, k) => value + absorbed[k])
+                            )
+                        }
+                    ] satisfies PlotSeries[]}
+                    xLabel="f ({units.frequency.name})"
+                    yLabel={units.length.name}
+                    bands={frequencyBand
+                        ? [{ ...frequencyBand, color: 'rgb(127 127 127 / 0.12)' }]
+                        : []} />
+                <p class="text-muted text-xs">
+                    Powers over the plane wave’s intensity: widths per unit length along y.
+                </p>
             {/if}
             {#if data.totals}
                 {@const totals = data.totals}

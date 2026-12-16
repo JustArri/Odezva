@@ -321,6 +321,8 @@ fn lagrange(nodes: &[f64], x: f64) -> Vec<f64> {
 struct Histories {
     outgoing: Vec<Vec<f64>>,
     sources: Vec<Option<[Vec<f64>; 2]>>,
+    /// Each basis's overlaps: E's per node, then H's.
+    bases: Vec<Vec<f64>>,
 }
 
 /// A recorded signal: its samples, the first one's time and the step, s.
@@ -504,11 +506,12 @@ impl TimeWaves {
                 .iter()
                 .map(|driven| driven.delivered.as_ref().map(|_| [Vec::new(), Vec::new()]))
                 .collect(),
+            bases: vec![Vec::new(); self.bases.iter().map(|basis| 2 * basis.nodes.len()).sum()],
         });
     }
 
     /// The kept signals: each exit's outgoing wave, then each source's
-    /// voltage and current.
+    /// voltage and current, then each basis's overlaps.
     pub fn signals(&self) -> Vec<Recorded<'_>> {
         let Some(histories) = &self.histories else {
             return Vec::new();
@@ -534,6 +537,21 @@ impl TimeWaves {
                 step: self.dt,
             });
         }
+        let mut overlaps = histories.bases.iter();
+        for basis in &self.bases {
+            for (count, start) in [
+                (basis.nodes.len(), 0.0),
+                (basis.nodes.len(), -self.dt / 2.0),
+            ] {
+                for values in overlaps.by_ref().take(count) {
+                    signals.push(Recorded {
+                        values,
+                        start,
+                        step: self.dt,
+                    });
+                }
+            }
+        }
         signals
     }
 
@@ -549,6 +567,9 @@ impl TimeWaves {
                 transforms.push(voltage);
                 transforms.push(current);
             }
+        }
+        for basis in &self.bases {
+            transforms.extend(basis.electric.iter().chain(&basis.magnetic));
         }
         transforms
     }
@@ -579,7 +600,19 @@ impl TimeWaves {
                 recording.outgoing_dfts[i].add_tail(&modes[port.exit].scaled(bb));
             }
         }
-        let mut sources = modes[exits..].chunks(2);
+        let sources = 2 * histories.sources.iter().flatten().count();
+        let mut overlaps = modes[exits + sources..].iter();
+        for basis in &mut self.bases {
+            for (dft, model) in basis
+                .electric
+                .iter_mut()
+                .chain(&mut basis.magnetic)
+                .zip(overlaps.by_ref())
+            {
+                dft.add_tail(model);
+            }
+        }
+        let mut sources = modes[exits..exits + sources].chunks(2);
         for driven in &mut self.drives {
             if let Some(([voltage, current], _)) = &mut driven.delivered
                 && let Some([v, i]) = sources.next()
@@ -618,6 +651,20 @@ impl TimeWaves {
         if let Some(histories) = &mut self.histories {
             for (history, &b) in histories.outgoing.iter_mut().zip(&self.outgoing) {
                 history.push(b);
+            }
+            let (electric, magnetic) = &self.overlaps;
+            let (mut at, mut kept) = (0, histories.bases.iter_mut());
+            for basis in &self.bases {
+                let count = basis.nodes.len();
+                for &value in electric[at..at + count]
+                    .iter()
+                    .chain(&magnetic[at..at + count])
+                {
+                    if let Some(history) = kept.next() {
+                        history.push(value);
+                    }
+                }
+                at += count;
             }
         }
         for (index, (driven, &value)) in self.drives.iter_mut().zip(values).enumerate() {

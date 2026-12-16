@@ -10,8 +10,9 @@ as the 1D FDTD takes them (conductivities, dispersion, loss tangents,
 tables, variation in space and time, diagonal anisotropy, χ⁽²⁾ and χ⁽³⁾)
 except lossy metal, perfect conductors, all four boundaries, plane waves
 at any angle in the x–z plane through open faces, probes and field
-monitors, the energy-decay and duration stops, and waveguide ports with
-their S-parameters. Lossy metal, Bloch-periodic faces and elements come
+monitors, the energy-decay and duration stops with extrapolation,
+waveguide ports with their S-parameters and port signals, and the energy
+balance with cross sections. Lossy metal, Bloch-periodic faces and elements come
 in later phases; until then a run that needs them fails and says so.
 
 ## Settings
@@ -25,8 +26,11 @@ in later phases; until then a run that needs them fails and says so.
 | `pml_cells` | Boundaries | a whole number from 4 to 100: cells of PML outside each open face | 12 |
 | `stop` | Stop | `energy_decay` or `duration` | `energy_decay` |
 | `level_db` | Stop | a number below 0, in dB, when `stop` is `energy_decay` | −40 |
+| `extrapolate` | Stop | `off` or `on`, when `stop` is `energy_decay`: stop once the spectra, completed from the modes their signals ring with, settle | `off` |
+| `extrapolation_db` | Stop | a number below 0, in dB, with `extrapolate` on: how little the completed spectra may still change between checks | −40 |
 | `duration` | Stop | a time above 0, when `stop` is `duration` | 10 ns |
 | `frequency_points` | Results | a whole number from 1 to 1 000 000 | 1001 |
+| `balance_points` | Results | a whole number from 1 to 1001: most frequencies the energy balance is taken at, every k-th of the frequency points | 101 |
 | `fourier_sampling` | Results | `every_step`, `auto` or `every` ([sparse transforms](../design/sparse-transforms.md)) | `every_step` |
 | `fourier_every` | Results | a whole number from 1, with `every` | 4 |
 | `port_mode_frequency` | Ports | a frequency within the frequencies of interest, where ports solve the modes they launch; 0 is their middle | 0 |
@@ -215,6 +219,25 @@ phase, and a parallel-plate line's TE mode cut off below its cutoff.
   whose materials pump energy in may not decay and stops at its limit.
 - The `energy` diagnostic gives the energy per meter in the extent over
   time.
+- **Energy balance** ([design](../design/fdtd-2d-energy-balance.md)): the
+  Poynting flux through a contour one cell inside the open faces gives
+  each face's and each port's power; lossy materials give what they
+  absorb. A port's `other_modes` row is its flux less its listed modes'
+  power. With a plane wave, `scattered` is the scattered field's power
+  out of the contour and `intensity` the wave's, so the scattering,
+  absorption and extinction cross sections (widths, per meter along y)
+  follow; a face's row is the total field's flux plus the incident power
+  entering through it, so in an open domain a side face can be negative
+  where the scattered wave interferes with the incident one. A port's
+  incident power is what its launch puts in, measured by the flux across
+  the port inside the launch, so what the profile launches beyond the
+  listed mode is counted.
+- **Port signals** are each port's incident wave and the outgoing wave of
+  the profile at the mode frequency, every step.
+- **Extrapolation** keeps, besides the ports' outgoing waves and the
+  probes, every mode profile's overlaps, so the S-parameters of ports
+  that measure with several profiles are completed too. Field monitors
+  and the energy balance keep what they had at the stop and say so.
 - The `materials` diagnostic gives, per field component on its own
   lattice with the PML, the relative ε (μ) and conductivity at t = 0
   (averaged where materials meet), whether the point is held at 0 in a
