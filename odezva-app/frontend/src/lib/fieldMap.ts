@@ -93,6 +93,41 @@ export function mapValues(
     return out;
 }
 
+/**
+ * The field at phase `degrees` of its period, Re{c·e^{jφ}} of each phasor c
+ * (the solver's transforms are Σ x e^{−jωt}, so φ = ωt); the magnitude is
+ * that of the whole vector at that instant. φ = 0° gives the real part,
+ * φ = −90° the imaginary one.
+ */
+export function phaseValues(
+    fields: Partial<Record<'x' | 'y' | 'z', NpyArray>>,
+    component: MapComponent,
+    degrees: number
+): Float64Array {
+    const angle = (degrees * Math.PI) / 180;
+    const [cos, sin] = [Math.cos(angle), Math.sin(angle)];
+    const at = (field: NpyArray, i: number) =>
+        field.complex ? field.data[2 * i] * cos - field.data[2 * i + 1] * sin : field.data[i] * cos;
+    const size = (field: NpyArray) => field.data.length / (field.complex ? 2 : 1);
+    if (component === 'magnitude') {
+        const present = (['x', 'y', 'z'] as const).flatMap((c) => (fields[c] ? [fields[c]] : []));
+        const out = new Float64Array(present[0] ? size(present[0]) : 0);
+        for (const field of present)
+            for (let i = 0; i < out.length; i++) out[i] += at(field, i) ** 2;
+        return out.map(Math.sqrt);
+    }
+    const field = fields[component];
+    if (!field) return new Float64Array();
+    const out = new Float64Array(size(field));
+    for (let i = 0; i < out.length; i++) out[i] = at(field, i);
+    return out;
+}
+
+/** The phases of a period's frames, in degrees: `count` steps from 0°, 360° left out as it is 0° again. */
+export function phases(count: number): Float64Array {
+    return Float64Array.from({ length: count }, (_, k) => (360 * k) / count);
+}
+
 /** The color range of a map: from zero for |·|, symmetric about zero otherwise. */
 export function mapRange(values: ArrayLike<number>, diverging: boolean): [number, number] {
     let max = 0;

@@ -49,6 +49,8 @@
         frameOf,
         framesAt,
         isMap2d,
+        phases,
+        phaseValues,
         mapRange,
         signed,
         mapValues,
@@ -385,12 +387,23 @@
 
     // A 2D snapshot's map: a component or the magnitude, and its part.
     let mapComponent = $state<MapComponent | null>(null);
-    let mapPart = $state<MapPart>('re');
+    let mapPart = $state<MapPart | 'phase'>('re');
     const mapShown = $derived<MapComponent>(
         mapComponent && mapChoices.includes(mapComponent) ? mapComponent : shown
     );
-    const mapPartShown = $derived<MapPart>(mapShown === 'magnitude' ? 'abs' : mapPart);
-    const partNames = { re: 'Re', im: 'Im', abs: '|·|' } as const;
+    // The magnitude has no real or imaginary part, but has a value at each phase.
+    const mapPartShown = $derived<MapPart | 'phase'>(
+        mapShown === 'magnitude' && mapPart !== 'phase' ? 'abs' : mapPart
+    );
+    const partNames = { re: 'Re', im: 'Im', abs: '|·|', phase: 'Phase' } as const;
+
+    // One period of a snapshot, as the field goes through it: Re{c·e^{jφ}} at each phase.
+    const phaseFrames = phases(36);
+    let phaseFrame = $state(0);
+    const phaseRange = $derived.by<[number, number] | null>(() => {
+        if (!arrays || result.data.type !== 'field_snapshot' || !isMap2d(arrays)) return null;
+        return mapRange(mapValues(arrays, mapShown, 'abs'), mapShown !== 'magnitude');
+    });
 
     // A 2D series' colors span all its frames, so they hold still as it plays.
     const seriesRange = $derived.by<[number, number] | null>(() => {
@@ -614,10 +627,13 @@
             band={frequencyBand} />
     {:else if result.data.type === 'field_snapshot' && isMap2d(arrays)}
         {@const data = result.data}
+        {@const phase = phaseFrames[Math.min(phaseFrame, phaseFrames.length - 1)]}
         {@const name =
             mapShown === 'magnitude'
                 ? magnitudeName
-                : `${partNames[mapPartShown]} ${componentName(mapShown)}`}
+                : mapPartShown === 'phase'
+                  ? componentName(mapShown)
+                  : `${partNames[mapPartShown]} ${componentName(mapShown)}`}
         <div class="grid gap-1">
             <div class="flex flex-wrap items-center gap-3">
                 <h4 class="eyebrow">
@@ -626,14 +642,32 @@
                 </h4>
                 {@render mapPicker(true)}
             </div>
-            {@render map2d(
-                arrays,
-                mapValues(arrays, mapShown, mapPartShown),
-                mapPartShown !== 'abs',
-                name,
-                fieldLabel || '1',
-                null
-            )}
+            {#if mapPartShown === 'phase'}
+                {@const period = 1 / data.frequency}
+                {@render map2d(
+                    arrays,
+                    phaseValues(arrays, mapShown, phase),
+                    mapShown !== 'magnitude',
+                    `${name} at φ = ${phase}°`,
+                    fieldLabel || '1',
+                    phaseRange
+                )}
+                <Playback times={phaseFrames} unit="°" axis="φ" bind:index={phaseFrame} />
+                <p class="text-muted text-xs tabular-nums">
+                    t = {formatNumber(((phase / 360) * period) / units.time.scale)}
+                    {units.time.name} of a period of {formatNumber(period / units.time.scale)}
+                    {units.time.name}
+                </p>
+            {:else}
+                {@render map2d(
+                    arrays,
+                    mapValues(arrays, mapShown, mapPartShown),
+                    mapPartShown !== 'abs',
+                    name,
+                    fieldLabel || '1',
+                    null
+                )}
+            {/if}
         </div>
     {:else if result.data.type === 'field_snapshot'}
         {@const data = result.data}
@@ -1489,7 +1523,7 @@
     </div>
     {#if parts}
         <div class="flex gap-1 text-xs" role="group" aria-label="Part of the complex value">
-            {#each ['re', 'im', 'abs'] as const as p (p)}
+            {#each ['re', 'im', 'abs', 'phase'] as const as p (p)}
                 <button
                     type="button"
                     class={[
@@ -1499,7 +1533,10 @@
                             : 'text-muted hover:bg-hover'
                     ]}
                     aria-pressed={mapPartShown === p}
-                    disabled={mapShown === 'magnitude' && p !== 'abs'}
+                    disabled={mapShown === 'magnitude' && p !== 'abs' && p !== 'phase'}
+                    title={p === 'phase'
+                        ? 'Play the field through one period, Re{c·e^{jφ}}'
+                        : undefined}
                     onclick={() => (mapPart = p)}>
                     {partNames[p]}
                 </button>

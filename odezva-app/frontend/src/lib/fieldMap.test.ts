@@ -5,6 +5,8 @@ import {
     fitAspect,
     frameOf,
     isMap2d,
+    phases,
+    phaseValues,
     mapRange,
     mapValues,
     nearest,
@@ -156,4 +158,20 @@ test('a series on an x–z grid is a map of frames', () => {
 test('signed values are found', () => {
     expect(signed([0, 1, 2])).toBe(false);
     expect(signed([0, -1e-9])).toBe(true);
+});
+
+test('a phase frame is Re{c·e^{jφ}}', () => {
+    const field: NpyArray = { shape: [1, 2], complex: true, data: Float64Array.from([1, 2, 3, 4]) };
+    const round = (values: Float64Array) => Array.from(values, (v) => Math.round(v * 1e9) / 1e9);
+    expect(round(phaseValues({ y: field }, 'y', 0)).join()).toBe('1,3');
+    expect(round(phaseValues({ y: field }, 'y', -90)).join()).toBe('2,4');
+    expect(round(phaseValues({ y: field }, 'y', 180)).join()).toBe('-1,-3');
+    // A circularly polarized field keeps its magnitude through the period.
+    const x: NpyArray = { shape: [1, 1], complex: true, data: Float64Array.from([1, 0]) };
+    const z: NpyArray = { shape: [1, 1], complex: true, data: Float64Array.from([0, 1]) };
+    expect(round(phaseValues({ x, z }, 'magnitude', 37)).join()).toBe('1');
+});
+
+test('the phases of a period leave out 360°', () => {
+    expect(Array.from(phases(4)).join()).toBe('0,90,180,270');
 });
