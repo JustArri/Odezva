@@ -336,6 +336,14 @@ impl Corrections {
             .map(|correction| correction.source)
     }
 
+    /// Every point a correction changes: its component and index.
+    pub fn targets(&self) -> impl Iterator<Item = (Component, usize)> + '_ {
+        self.e
+            .iter()
+            .chain(&self.h)
+            .map(|correction| (correction.target, correction.index))
+    }
+
     pub fn apply_h(&self, fields: &mut Fields, incident: &[Incident]) {
         apply(&self.h, fields, incident);
     }

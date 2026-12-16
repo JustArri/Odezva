@@ -6,7 +6,12 @@
 //! The CPML then corrects the points inside the PML. A system a run does
 //! not need keeps empty arrays and costs nothing.
 
-use super::space::{Component, Lattice, Space, System, span};
+use super::{
+    general::General,
+    space::{Component, Lattice, Space, System, span},
+};
+use odezva_fdtd::pool::Pool;
+use std::sync::Mutex;
 
 /// The fields of both systems, and the CPML's auxiliary terms.
 #[derive(Debug, Clone, Default)]
@@ -31,8 +36,12 @@ pub(super) struct Fields {
     psi_hyz: Vec<f64>,
 }
 
-/// Grids smaller than this step on one thread: spawning costs more.
-const THREADED_POINTS: usize = 40_000;
+/// Stretches of rows per thread.
+const TASKS_PER_THREAD: usize = 8;
+
+/// Grids smaller than this step on one thread, whatever the setting:
+/// handing out the work costs more.
+const THREADED_POINTS: usize = 4_000;
 
 impl Fields {
     pub fn new(space: &Space, te: bool, tm: bool) -> Self {
@@ -87,8 +96,9 @@ impl Fields {
         }
     }
 
-    /// H from t − dt/2 to t + dt/2, from E at t.
-    pub fn step_h(&mut self, space: &Space) {
+    /// H from t − dt/2 to t + dt/2, from E at t; `general`'s points last.
+    pub fn step_h(&mut self, space: &Space, general: &mut General) -> Result<(), String> {
+        general.keep(space, self, false);
         let (nx, nz) = (space.x.len(), space.z.len());
         let sx = space.layout.sx;
         let rows = 1..nz + 1;
@@ -107,7 +117,7 @@ impl Fields {
         if tm {
             outputs.push(&mut self.hy);
         }
-        in_rows(outputs, sx, rows, threads, |q, row| {
+        in_rows(&space.pool, outputs, sx, rows, threads, |q, row| {
             let mut row = row.into_iter();
             if te {
                 let hx = row.next().expect("Hₓ's row");
@@ -136,11 +146,13 @@ impl Fields {
             }
         });
         self.pml_h(space);
+        general.step_h(space, self)
     }
 
-    /// E from t to t + dt, from H at t + dt/2.
-    pub fn step_e(&mut self, space: &Space) {
+    /// E from t to t + dt, from H at t + dt/2; `general`'s points last.
+    pub fn step_e(&mut self, space: &Space, general: &mut General) -> Result<(), String> {
         self.wrap_h(space);
+        general.keep(space, self, true);
         let (nx, nz) = (space.x.len(), space.z.len());
         let sx = space.layout.sx;
         let rows = 1..nz + 1;
@@ -159,7 +171,7 @@ impl Fields {
             outputs.push(&mut self.ex);
             outputs.push(&mut self.ez);
         }
-        in_rows(outputs, sx, rows, threads, |q, row| {
+        in_rows(&space.pool, outputs, sx, rows, threads, |q, row| {
             let mut row = row.into_iter();
             let izn = izn[q];
             if te {
@@ -187,7 +199,9 @@ impl Fields {
             }
         });
         self.pml_e(space);
+        general.step_e(space, self)?;
         self.wrap_e(space);
+        Ok(())
     }
 
     /// The CPML's correction of H inside the PML.
@@ -347,8 +361,9 @@ impl Fields {
     }
 
     /// The electromagnetic energy in the extent per unit length along y,
-    /// J/m, with H half a step from E.
-    pub fn energy(&self, space: &Space) -> f64 {
+    /// J/m, with H half a step from E: general points with their values as
+    /// they are now, and the energy of nonlinear ones.
+    pub fn energy(&self, space: &Space, general: &General) -> f64 {
         let mut total = 0.0;
         for component in Component::ALL {
             let values = self.component(component);
@@ -360,6 +375,7 @@ impl Fields {
             let wz = Space::weights(&space.z, lz);
             let seen = space.seen(component);
             let mut sum = 0.0;
+            let mut nonlinear = 0.0;
             for q in span(lz, space.z.len()) {
                 if wz[q] == 0.0 {
                     continue;
@@ -367,26 +383,35 @@ impl Fields {
                 for p in span(lx, space.x.len()) {
                     let i = space.layout.at(p, q);
                     let value = values[i];
-                    sum += seen.value[i] * value * value * wx[p] * wz[q];
+                    let area = wx[p] * wz[q];
+                    let absolute = match general.at(component, i) {
+                        Some(point) => {
+                            nonlinear += point.nonlinear_energy(value) * area;
+                            point.vacuum * point.relative
+                        }
+                        None => seen.value[i],
+                    };
+                    sum += absolute * value * value * area;
                 }
             }
-            total += sum / 2.0;
+            total += sum / 2.0 + nonlinear;
         }
         total
     }
 }
 
-fn threads(space: &Space) -> usize {
+pub(super) fn threads(space: &Space) -> usize {
     if space.points() < THREADED_POINTS {
         1
     } else {
-        space.threads
+        space.pool.threads()
     }
 }
 
 /// Runs `update` for every row q in `rows`, with each output's row q
-/// (indexed by p), splitting the rows among `threads`.
+/// (indexed by p), splitting the rows among `threads` of `pool`.
 fn in_rows<F>(
+    pool: &Pool,
     outputs: Vec<&mut Vec<f64>>,
     sx: usize,
     rows: std::ops::Range<usize>,
@@ -399,16 +424,19 @@ fn in_rows<F>(
         return;
     }
     let count = rows.len();
-    let threads = threads.clamp(1, count.max(1));
-    // Each output from its first row, cut into one stretch per thread.
-    let mut stretches: Vec<Vec<&mut [f64]>> = (0..threads).map(|_| Vec::new()).collect();
-    let starts: Vec<usize> = (0..threads)
-        .map(|k| rows.start + k * count / threads)
-        .collect();
+    // Several stretches per thread, taken as threads free up: cores differ
+    // in speed, and equal shares would wait for the slowest.
+    let tasks = match threads {
+        0 | 1 => 1,
+        threads => (threads * TASKS_PER_THREAD).clamp(1, count.max(1)),
+    };
+    // Each output from its first row, cut into one stretch per task.
+    let mut stretches: Vec<Vec<&mut [f64]>> = (0..tasks).map(|_| Vec::new()).collect();
+    let starts: Vec<usize> = (0..tasks).map(|k| rows.start + k * count / tasks).collect();
     for output in outputs {
         let mut rest = &mut output[rows.start * sx..rows.end * sx];
-        for k in 0..threads {
-            let end = rows.start + (k + 1) * count / threads;
+        for k in 0..tasks {
+            let end = rows.start + (k + 1) * count / tasks;
             let (head, tail) = rest.split_at_mut((end - starts[k]) * sx);
             stretches[k].push(head);
             rest = tail;
@@ -428,15 +456,20 @@ fn in_rows<F>(
             update(q, row);
         }
     };
-    if threads == 1 {
+    if tasks == 1 {
         let stretch = stretches.pop().expect("one stretch");
         run(starts[0], stretch);
         return;
     }
-    std::thread::scope(|scope| {
-        for (start, stretch) in starts.into_iter().zip(stretches) {
-            let run = &run;
-            scope.spawn(move || run(start, stretch));
-        }
+    // Each task takes its own stretch once.
+    let stretches: Vec<Mutex<Option<Vec<&mut [f64]>>>> =
+        stretches.into_iter().map(|s| Mutex::new(Some(s))).collect();
+    pool.run(tasks, &|k| {
+        let stretch = stretches[k]
+            .lock()
+            .expect("a stretch")
+            .take()
+            .expect("a stretch per task");
+        run(starts[k], stretch);
     });
 }

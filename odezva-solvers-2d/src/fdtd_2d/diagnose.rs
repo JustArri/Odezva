@@ -1,16 +1,22 @@
-//! What the 2D FDTD can tell about its own runs: the mesh and how the
-//! energy decayed.
+//! What the 2D FDTD can tell about its own runs: the mesh, the materials
+//! each component sees and how the energy decayed.
 
 use super::{
-    medium::{C_0, Materials},
-    space::Space,
+    fields::Fields,
+    general::General,
+    medium::{C_0, EPS_0, MU_0, Materials},
+    space::{Component, Space, position, span},
 };
 use crate::{
     data::{capability::DiagnosticSpec, excitation::Terminal},
-    jobs::results::{Array, ArrayData, DiagnosticResult},
+    jobs::{
+        results::{Array, ArrayData, DiagnosticResult},
+        solver::SolverInput,
+    },
 };
 
 pub(super) const MESH: &str = "mesh";
+pub(super) const MATERIALS: &str = "materials";
 pub(super) const ENERGY: &str = "energy";
 
 pub(super) fn specs() -> Vec<DiagnosticSpec> {
@@ -22,6 +28,16 @@ pub(super) fn specs() -> Vec<DiagnosticSpec> {
             "small",
             "The mesh lines along x and z, cell sizes, cells per wavelength at the highest \
              frequency, and the time step.",
+        ),
+        DiagnosticSpec::new(
+            MATERIALS,
+            "Materials",
+            false,
+            "three values per point of each component",
+            "Per field component on its own lattice: the relative permittivity (permeability \
+             for H) and conductivity it sees at t = 0, averaged over its cell where materials \
+             meet, whether it is held at 0 inside a conductor, and whether it takes the general \
+             update of varying, dispersive or nonlinear materials.",
         ),
         DiagnosticSpec::new(
             ENERGY,
@@ -49,8 +65,11 @@ pub(super) fn mesh(
     let mut fewest = f64::INFINITY;
     for i in 0..cx {
         for k in 0..cz {
-            let medium = &materials.list[materials.at(x.clamp(cell_x[i]), z.clamp(cell_z[k]))];
-            let index = medium.index();
+            let medium = &materials.media[materials.at(x.clamp(cell_x[i]), z.clamp(cell_z[k]))];
+            if medium.pec {
+                continue;
+            }
+            let index = medium.max_index;
             if index <= 0.0 {
                 continue;
             }
@@ -88,6 +107,57 @@ pub(super) fn mesh(
             Array::new(vec![cx, cz], "", ArrayData::Real(per_wavelength)),
             &["cell_x", "cell_z"],
         )
+}
+
+/// Per component, on its lattice with the PML: ε_r or μ_r, σ or σ_m,
+/// held at 0, general.
+pub(super) fn materials(
+    input: &SolverInput,
+    space: &Space,
+    materials: &Materials,
+) -> Result<DiagnosticResult<Array>, String> {
+    let fields = Fields::new(space, true, true);
+    let general = General::new(input, space, materials, &fields)?;
+    let (nx, nz) = (space.x.len(), space.z.len());
+    let mut result = DiagnosticResult::new(MATERIALS, "Materials", None);
+    for component in Component::ALL {
+        let name = format!("{component:?}").to_lowercase();
+        let (lx, lz) = component.lattice();
+        let xs: Vec<f64> = span(lx, nx).map(|p| position(&space.x, lx, p)).collect();
+        let zs: Vec<f64> = span(lz, nz).map(|q| position(&space.z, lz, q)).collect();
+        let seen = space.seen(component);
+        let (vacuum, relative, conductivity, unit) = match component.electric() {
+            true => (EPS_0, "eps_r", "sigma", "S/m"),
+            false => (MU_0, "mu_r", "sigma_m", "Ω/m"),
+        };
+        let count = xs.len() * zs.len();
+        let (mut values, mut sigmas) = (Vec::with_capacity(count), Vec::with_capacity(count));
+        let (mut held, mut generals) = (Vec::with_capacity(count), Vec::with_capacity(count));
+        // x outer, z inner, as the other 2D arrays.
+        for p in span(lx, nx) {
+            for q in span(lz, nz) {
+                let i = space.layout.at(p, q);
+                let point = general.at(component, i);
+                values.push(point.map_or(seen.value[i] / vacuum, |point| point.relative));
+                sigmas.push(point.map_or(seen.sigma[i], |point| point.conductivity()));
+                held.push(f64::from(seen.fixed[i]));
+                generals.push(f64::from(point.is_some()));
+            }
+        }
+        let (x, z) = (format!("x_{name}"), format!("z_{name}"));
+        let shape = vec![xs.len(), zs.len()];
+        let axes = [x.as_str(), z.as_str()];
+        let grid =
+            |unit: &str, values: Vec<f64>| Array::new(shape.clone(), unit, ArrayData::Real(values));
+        result = result
+            .array(&x, Array::real("m", xs), &[])
+            .array(&z, Array::real("m", zs), &[])
+            .array(&format!("{relative}_{name}"), grid("", values), &axes)
+            .array(&format!("{conductivity}_{name}"), grid(unit, sigmas), &axes)
+            .array(&format!("held_{name}"), grid("", held), &axes)
+            .array(&format!("general_{name}"), grid("", generals), &axes);
+    }
+    Ok(result)
 }
 
 #[derive(Default)]

@@ -1,0 +1,8 @@
+[package]
+name = "odezva-fdtd"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+odezva-core = { path = "../odezva-core" }
+odezva-solver = { path = "../odezva-solver" }

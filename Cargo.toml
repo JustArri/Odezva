@@ -1,6 +1,6 @@
 [workspace]
 members = [
-    "odezva-core", "odezva-editor", "odezva-runtime", "odezva-solver", "odezva-solvers-1d", "odezva-solvers-2d", "odezva-app", "expr-test", "odezva-migrations-derive",
+    "odezva-core", "odezva-editor", "odezva-runtime", "odezva-solver", "odezva-solvers-1d", "odezva-solvers-2d", "odezva-fdtd", "odezva-app", "expr-test", "odezva-migrations-derive",
 ]
 resolver = "2"
 

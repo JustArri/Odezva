@@ -6,6 +6,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 ### Added
+ - The 2D FDTD takes materials that vary in space and time, dispersion, loss tangents, tables, diagonal anisotropy and χ⁽²⁾/χ⁽³⁾ nonlinearity, with a materials diagnostic; its loops share a thread pool and pick their thread count by grid size
  - a frames-per-period setting for the phase player
  - a phase player that plays 2D frequency maps through one period
  - 2D field results as x–z maps, played over time for time monitors, with the structure drawn over them at a chosen opacity

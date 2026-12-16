@@ -15,6 +15,7 @@
 
 mod diagnose;
 mod fields;
+mod general;
 mod grid;
 mod medium;
 mod sampling;
@@ -49,11 +50,12 @@ use crate::{
     waveform::Waveform,
 };
 use fields::Fields;
+use general::General;
 use grid::{End, Line, LineSettings, Target, mesh_lines};
-use medium::{C_0, Materials};
+use medium::{C_0, EPS_0, MU_0, Materials};
 use sampling::{GridMesh, View};
 use source::{Aux, Box2, Corrections, Incident, Wave, matched_spacing};
-use space::{Space, SpaceSettings};
+use space::{Component, Space, SpaceSettings};
 use std::collections::HashMap;
 
 /// Steps between energy checks of the energy-decay criterion.
@@ -67,6 +69,10 @@ const MAX_STEPS: usize = 20_000_000;
 const MAX_TIME_FACTOR: f64 = 100.0;
 /// The time step as a share of the stable one.
 const COURANT: f64 = 0.95;
+/// Materials that vary in time are sampled over this many transits of the
+/// domain's diagonal, after twice the longest signal, when the run stops on
+/// energy decay.
+const SAMPLED_TRANSITS: f64 = 50.0;
 
 pub struct Fdtd2d;
 
@@ -86,14 +92,14 @@ impl Solver for Fdtd2d {
                 .into(),
             capabilities: Capabilities {
                 dimensions: vec![Dimension::Two],
-                time_varying_materials: false,
-                space_varying_materials: false,
-                dispersion: false,
-                loss_tangent: false,
-                anisotropic_materials: false,
+                time_varying_materials: true,
+                space_varying_materials: true,
+                dispersion: true,
+                loss_tangent: true,
+                anisotropic_materials: true,
                 lossy_metal: false,
-                nonlinear_materials: false,
-                dispersion_tables: false,
+                nonlinear_materials: true,
+                dispersion_tables: true,
                 touchstone_blocks: false,
                 circuits: false,
                 output_bands: true,
@@ -157,6 +163,12 @@ impl Solver for Fdtd2d {
                 &problem.materials,
                 problem.max_frequency,
             ));
+        }
+        if input.wants(diagnose::MATERIALS) {
+            results.diagnostics.push(
+                diagnose::materials(input, &problem.space, &problem.materials)
+                    .map_err(SolverError::Failed)?,
+            );
         }
         let mut mesh = GridMesh::new(&problem.space, problem.frame);
         let plan = Plan::new(input, &mut mesh, problem.frequencies.clone())
@@ -344,7 +356,10 @@ fn settings() -> Vec<SettingSpec> {
             .min(0.0, true)
             .max(1024.0, true)
             .grouped("Performance")
-            .described("Threads the update uses; 0 uses every core."),
+            .described(
+                "Threads the update uses; 0 picks by the grid: one per 16 384 points, at most \
+                 half the hardware threads.",
+            ),
     ]);
     settings
 }
@@ -445,6 +460,7 @@ impl<'a> Problem<'a> {
             "the end of the frequencies of interest",
         )?;
         let mut max_frequency = end;
+        let mut longest_signal: f64 = 0.0;
         let selected = input.setup.setup.excitations().unwrap_or_default();
         for excitation in model
             .excitations
@@ -459,7 +475,17 @@ impl<'a> Problem<'a> {
             {
                 max_frequency = max_frequency.max(band.end);
             }
+            longest_signal = longest_signal
+                .max(Waveform::of_model(input.project, model, excitation.signal)?.end());
         }
+        // Drives start late by their delays.
+        longest_signal += input
+            .setup
+            .setup
+            .drives()
+            .iter()
+            .filter_map(|drive| drive.delay.as_ref()?.constant())
+            .fold(0.0, f64::max);
         if let Some(reach) = model.output_reach() {
             max_frequency = max_frequency.max(reach);
         }
@@ -467,14 +493,27 @@ impl<'a> Problem<'a> {
             return Err("the highest frequency must be positive".into());
         }
 
-        let materials = Materials::new(model)?;
+        let duration = match stop {
+            StopCriterion::Duration { time } => time,
+            StopCriterion::EnergyDecay { .. } => {
+                let diagonal = (extent_x.1 - extent_x.0).hypot(extent_z.1 - extent_z.0);
+                2.0 * longest_signal + SAMPLED_TRANSITS * diagonal / C_0
+            }
+        };
+        let materials = Materials::new(
+            input,
+            model,
+            [extent_x.0, extent_z.0, extent_x.1, extent_z.1],
+            duration,
+            max_frequency,
+        )?;
         let cells_per_wavelength = settings.number("cells_per_wavelength");
         let line_settings = LineSettings {
             min_cell_size: settings.number("min_cell_size"),
             max_grading: settings.number("max_grading"),
         };
         let size_for = |index: f64| C_0 / (max_frequency * index) / cells_per_wavelength;
-        let background = &materials.list[materials.background];
+        let background = &materials.media[materials.background];
         let lines = |axis: usize, (start, end): (f64, f64)| {
             let mut breakpoints = Vec::new();
             let mut targets = vec![Target {
@@ -483,7 +522,7 @@ impl<'a> Problem<'a> {
                 size: if background.pec {
                     f64::INFINITY
                 } else {
-                    size_for(background.index())
+                    size_for(background.max_index)
                 },
             }];
             for (outline, bounds, material) in &materials.objects {
@@ -492,12 +531,12 @@ impl<'a> Problem<'a> {
                 if let Outline::Polygon(points) = outline {
                     breakpoints.extend(points.iter().map(|point| point[axis]));
                 }
-                let medium = &materials.list[*material];
+                let medium = &materials.media[*material];
                 if !medium.pec {
                     targets.push(Target {
                         start: bounds[axis].max(start),
                         end: bounds[axis + 2].min(end),
-                        size: size_for(medium.index()),
+                        size: size_for(medium.max_index),
                     });
                 }
             }
@@ -519,8 +558,8 @@ impl<'a> Problem<'a> {
         let x = Line::new(&lines_x, x_ends.map(End::from), pml);
         let z = Line::new(&lines_z, z_ends.map(End::from), pml);
         let threads = match settings.integer("threads") {
-            0 => std::thread::available_parallelism().map_or(1, |n| n.get()),
-            n => n.max(1) as usize,
+            0 => None,
+            n => Some(n.max(1) as usize),
         };
         let space_settings = SpaceSettings {
             subpixel: settings.integer("subpixel").max(1) as usize,
@@ -533,7 +572,8 @@ impl<'a> Problem<'a> {
                 max_frequency / 1000.0
             },
         };
-        let space = Space::new(x, z, &materials, &space_settings, COURANT, None)?;
+        let space = Space::new(input, x, z, &materials, &space_settings, COURANT, None)?;
+        space.open_faces_plain(&materials)?;
         let open = |end: End| end == End::Open;
         let frame = Box2::new(&space, [space.x.ends.map(open), space.z.ends.map(open)]);
         Ok(Self {
@@ -699,7 +739,8 @@ impl<'a> Problem<'a> {
                     return Err(format!(
                         "plane waves enter through a box two cells inside the open faces, which \
                          crosses materials '{}' and '{}'; pad the open faces with one material, more than two cells deep",
-                        self.materials.list[other].name, self.materials.list[material].name
+                        self.materials.material(other).name,
+                        self.materials.material(material).name
                     ));
                 }
                 Some(_) => {}
@@ -707,7 +748,7 @@ impl<'a> Problem<'a> {
         }
         let material =
             found.ok_or("a plane wave needs an open face to enter through; the domain has none")?;
-        let medium = &self.materials.list[material];
+        let medium = self.materials.material(material);
         if medium.pec {
             return Err(format!(
                 "plane waves enter through material '{}', a conductor; pad the open faces with \
@@ -715,7 +756,16 @@ impl<'a> Problem<'a> {
                 medium.name
             ));
         }
-        Ok((medium.eps, medium.mu))
+        if !self.materials.plain(material) {
+            return Err(format!(
+                "plane waves enter through material '{}', which must be constant, isotropic, \
+                 linear and not dispersive there: pad the open faces with such a material, more \
+                 than two cells deep",
+                medium.name
+            ));
+        }
+        let value = |property: &medium::Property| property.value(None, 0);
+        Ok((value(&medium.eps_r) * EPS_0, value(&medium.mu_r) * MU_0))
     }
 
     /// The typical cell along each axis inside the extent: the median.
@@ -751,6 +801,39 @@ impl<'a> Problem<'a> {
         let mut fields = Fields::new(space, te, tm);
         let corrections = Corrections::new(space, &fields, &self.frame);
         let (eps, mu) = self.edge_medium(&corrections).map_err(failed)?;
+        let mut general = General::new(input, space, &self.materials, &fields).map_err(failed)?;
+        if te && tm && general.nonlinear() {
+            return Err(failed(
+                "a nonlinear material's |E| would couple E along y with E in the plane, which \
+                 the 2D FDTD steps apart: drive E along y or in the plane, not both"
+                    .into(),
+            ));
+        }
+        // The box's edges take the incident wave of a plain material, and
+        // outside it the grid holds the scattered field alone.
+        let sx = space.layout.sx;
+        let outside = |component: Component, point: &odezva_fdtd::point::Point| {
+            self.frame.has_edges()
+                && !self
+                    .frame
+                    .total(component, point.index % sx, point.index / sx)
+        };
+        for component in Component::ALL {
+            let points = general.points(component);
+            let edge = corrections
+                .targets()
+                .filter(|&(target, _)| target == component)
+                .find_map(|(_, index)| points.iter().find(|p| p.index == index));
+            if let Some(point) = edge.or_else(|| points.iter().find(|p| outside(component, p))) {
+                let (material, _) = point.sides[0];
+                return Err(failed(format!(
+                    "material '{}' reaches the box two cells inside the open faces that plane \
+                     waves enter through; varying, dispersive and nonlinear materials must stay \
+                     inside it",
+                    self.materials.material(material).name
+                )));
+            }
+        }
         let speed = 1.0 / (eps * mu).sqrt();
         let eta = (mu / eps).sqrt();
         let cells = self.typical_cells();
@@ -821,7 +904,7 @@ impl<'a> Problem<'a> {
             .fold(0.0, f64::max);
         let slowest = self
             .materials
-            .list
+            .media
             .iter()
             .filter(|medium| !medium.pec)
             .map(|medium| medium.speed())
@@ -856,6 +939,7 @@ impl<'a> Problem<'a> {
                 mesh,
                 fields: &fields,
                 incident: &incident,
+                general: &general,
             },
             Times {
                 e: 0.0,
@@ -877,12 +961,18 @@ impl<'a> Problem<'a> {
             let half = t + dt / 2.0;
             let time = t + dt;
 
-            fields.step_h(space);
+            general
+                .half_step(space, &self.materials, half)
+                .map_err(failed)?;
+            fields.step_h(space, &mut general).map_err(failed)?;
             corrections.apply_h(&mut fields, &incident);
             for wave in &mut incident {
                 wave.aux.step_h();
             }
-            fields.step_e(space);
+            general
+                .whole_step(space, &self.materials, time)
+                .map_err(failed)?;
+            fields.step_e(space, &mut general).map_err(failed)?;
             corrections.apply_e(&mut fields, &incident);
             let next = values(&mut drivers, time, true).map_err(failed)?;
             for (wave, value) in incident.iter_mut().zip(&next) {
@@ -895,6 +985,7 @@ impl<'a> Problem<'a> {
                     mesh,
                     fields: &fields,
                     incident: &incident,
+                    general: &general,
                 },
                 Times { e: time, h: half },
                 reference.value(time).map_err(failed)?,
@@ -902,7 +993,7 @@ impl<'a> Problem<'a> {
             );
 
             if (decay.is_some() || energy_series.is_some()) && n % ENERGY_INTERVAL == 0 {
-                let energy = fields.energy(space);
+                let energy = fields.energy(space, &general);
                 peak_energy = peak_energy.max(energy);
                 energy_db = 10.0 * (energy / peak_energy).log10();
                 if let Some(series) = &mut energy_series {
@@ -961,7 +1052,7 @@ impl<'a> Problem<'a> {
             };
             diagnostics.push(series.finish(terminal, stop, taken));
         }
-        let stored = fields.energy(space);
+        let stored = fields.energy(space, &general);
         let mut recorded = run.finish(stored, 0.0, 0.0);
         recorded.warnings = warnings;
         Ok((recorded, diagnostics))
