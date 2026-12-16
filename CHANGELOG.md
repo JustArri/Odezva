@@ -6,6 +6,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 ### Added
+ - Geometry tree: objects and groups with transforms (translate, rotate, scale about a pivot); 2D canvas workspace with move, rotate and scale gizmos; polygon points pasted and copied as text
  - 2D projects in the x–z plane with x faces, box, polygon, circle, ellipse and ring shapes with rotation, priority overlaps and a 2D geometry view
  - Several job services: each reports its load at /api/status, --runtime is repeatable in the app, and runs go to the least busy service or one picked by hand
  - a 1D frequency-domain solver, fdfd_1d, exact for layered structures
