@@ -10,6 +10,8 @@
         lengthUnit,
         valueName,
         valueUnit,
+        structure = [],
+        structureOpacity = 0.25,
         maxHeight = 480
     }: {
         /** Ascending node coordinates, in display units. */
@@ -23,6 +25,10 @@
         /** What the values are, such as `Re y`. */
         valueName: string;
         valueUnit: string;
+        /** Objects drawn over the field: SVG paths in display units with y = −z, as the canvas draws them. */
+        structure?: { name: string; path: string; matrix: string; fill: string }[];
+        /** How opaque the objects' fill is, 0–1; their outlines always show. */
+        structureOpacity?: number;
         maxHeight?: number;
     } = $props();
 
@@ -76,6 +82,12 @@
     const pBar = (value: number) =>
         box.height - ((value - range[0]) / (range[1] - range[0] || 1)) * box.height;
 
+    // World to pixels: x right, z up, at the map's equal scale.
+    const scale = $derived(box.width / (xMax - xMin || 1));
+    const world = $derived(
+        `translate(${-xMin * scale} ${box.height + zMin * scale}) scale(${scale})`
+    );
+
     let hover = $state<{ i: number; k: number } | null>(null);
 
     function onMove(event: PointerEvent) {
@@ -111,6 +123,25 @@
             width={margin.left + box.width + margin.right + barWidth}
             height={box.height + margin.top + margin.bottom}>
             <g transform="translate({margin.left} {margin.top})" class="fill-muted stroke-muted">
+                {#if structure.length}
+                    <svg width={box.width} height={box.height} overflow="hidden">
+                        <g transform={world}>
+                            {#each structure as object, index (index)}
+                                <g transform={object.matrix}>
+                                    <path
+                                        d={object.path}
+                                        fill={object.fill}
+                                        fill-opacity={structureOpacity}
+                                        fill-rule="evenodd"
+                                        class="stroke-fg"
+                                        stroke-opacity="0.7"
+                                        stroke-width="1"
+                                        vector-effect="non-scaling-stroke" />
+                                </g>
+                            {/each}
+                        </g>
+                    </svg>
+                {/if}
                 <rect
                     width={box.width}
                     height={box.height}

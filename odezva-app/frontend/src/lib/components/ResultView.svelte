@@ -14,6 +14,8 @@
     import { ui } from '$lib/state/ui.svelte';
     import { errorMessage } from '$lib/api/fetch';
     import { constant, objectSpans } from '$lib/geometry';
+    import { drawOrder, outline, outlinePath } from '$lib/shapes';
+    import { objectWorld, svgMatrix } from '$lib/transform';
     import { cssColor } from '$lib/materials';
     import {
         complexPart,
@@ -247,6 +249,26 @@
             const material = details.materials.find((m) => m.id === object?.material);
             return { start: span.start, end: span.end, color: cssColor(material, 0.14) };
         })
+    );
+
+    // Objects over 2D field maps, drawn as the canvas draws them.
+    const structure = $derived(
+        details.domain.dimension === 'two'
+            ? drawOrder(details).flatMap((object) => {
+                  const form = outline(object.shape);
+                  const world = objectWorld(details, object);
+                  if (!form || !world) return [];
+                  const material = details.materials.find((m) => m.id === object.material);
+                  return [
+                      {
+                          name: object.name,
+                          path: outlinePath(form),
+                          matrix: svgMatrix(world),
+                          fill: cssColor(material)
+                      }
+                  ];
+              })
+            : []
     );
 
     // The material map of the job's snapshot, drawn behind fields; for a
@@ -546,6 +568,9 @@
                 </h4>
                 {@render mapPicker()}
             </div>
+            {#if structure.length}
+                {@render structureControls()}
+            {/if}
             <FieldMap
                 x={scaled(arrays['grid.x'], units.length.scale)}
                 z={scaled(arrays['grid.z'], units.length.scale)}
@@ -553,7 +578,9 @@
                 diverging={mapPartShown !== 'abs'}
                 lengthUnit={units.length.name}
                 valueName={name}
-                valueUnit={fieldLabel || '1'} />
+                valueUnit={fieldLabel || '1'}
+                structure={ui.structure.show ? structure : []}
+                structureOpacity={ui.structure.opacity} />
         </div>
     {:else if result.data.type === 'field_snapshot'}
         {@const data = result.data}
@@ -1372,4 +1399,37 @@
 {#snippet componentLabel(c: string)}
     <!-- prettier-ignore -->
     <span>{symbol}<sub>{c}</sub></span>
+{/snippet}
+
+{#snippet structureControls()}
+    <div class="text-muted flex items-center gap-3 text-xs">
+        <label class="flex items-center gap-1.5" title="Draw the project's objects over the field">
+            <input
+                type="checkbox"
+                class="accent-(--c-accent)"
+                checked={ui.structure.show}
+                onchange={(event) =>
+                    (ui.structure = { ...ui.structure, show: event.currentTarget.checked })} />
+            Structure
+        </label>
+        <label
+            class={['flex items-center gap-1.5', !ui.structure.show && 'opacity-40']}
+            title="How opaque the objects' fill is; their outlines always show">
+            Fill
+            <input
+                type="range"
+                class="w-24 accent-(--c-accent)"
+                min="0"
+                max="1"
+                step="0.05"
+                disabled={!ui.structure.show}
+                value={ui.structure.opacity}
+                oninput={(event) =>
+                    (ui.structure = {
+                        ...ui.structure,
+                        opacity: event.currentTarget.valueAsNumber
+                    })} />
+            <span class="w-8 tabular-nums">{Math.round(ui.structure.opacity * 100)} %</span>
+        </label>
+    </div>
 {/snippet}
