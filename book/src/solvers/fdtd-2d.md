@@ -1,0 +1,129 @@
+# 2D FDTD
+
+`fdtd_2d`, the 2D time-domain solver. It solves Maxwell's equations by
+finite differences in time and space (FDTD) on a graded rectilinear Yee
+grid in the x–z plane, nothing varying along y. It is a program of its
+own, `odezva-fdtd-2d`, that the job service starts per job.
+
+This is phase 1 of its [design](../design/fdtd-2d.md): constant, isotropic
+materials with conductivities, perfect conductors, all four boundaries,
+plane waves at any angle in the x–z plane through open faces, probes and
+field monitors, and the energy-decay and duration stops. Dispersive,
+varying, anisotropic, nonlinear and lossy-metal materials, Bloch-periodic
+faces, ports and elements come in later phases; until then a run that
+needs them fails and says so.
+
+## Settings
+
+| Key | Group | Takes | Default |
+|---|---|---|---|
+| `cells_per_wavelength` | Mesh | a number above 0 | 20 |
+| `min_cell_size` | Mesh | a length above 0 | 10 µm |
+| `max_grading` | Mesh | a number from 1 to 4: how much larger a cell may be than its neighbor | 1.5 |
+| `subpixel` | Mesh | a whole number from 1 to 32: samples per axis over each cell where materials meet; 1 takes the material at each field's point (staircasing) | 8 |
+| `pml_cells` | Boundaries | a whole number from 4 to 100: cells of PML outside each open face | 12 |
+| `stop` | Stop | `energy_decay` or `duration` | `energy_decay` |
+| `level_db` | Stop | a number below 0, in dB, when `stop` is `energy_decay` | −40 |
+| `duration` | Stop | a time above 0, when `stop` is `duration` | 10 ns |
+| `frequency_points` | Results | a whole number from 1 to 1 000 000 | 1001 |
+| `fourier_sampling` | Results | `every_step`, `auto` or `every` ([sparse transforms](../design/sparse-transforms.md)) | `every_step` |
+| `fourier_every` | Results | a whole number from 1, with `every` | 4 |
+| `threads` | Performance | a whole number, 0 for every core: threads the update splits its rows over, on grids of 40 000 points or more | 0 |
+
+## Fields
+
+The fields split into two systems that never meet in isotropic media:
+**TE_y** (E_y, H_x, H_z) and **TM_y** (H_y, E_x, E_z). A run steps only the
+systems its plane waves need: E along y is TE_y alone, E in the plane
+TM_y alone, any other polarization both. On the Yee grid E_y sits on the
+nodes, E_x and H_z between nodes along x, E_z and H_x between nodes along
+z, and H_y at cell centers; E at whole steps, H half a step later.
+
+## Mesh
+
+The mesher is `rectilinear_2d`, whose settings are the Mesh group's;
+`POST /api/jobs/mesh` gives its mesh without running, and the 2D canvas
+draws it (the grid button): its lines, the PML around the extent, and
+cells with fewer than 20 cells per wavelength in yellow, fewer than 10 in
+red.
+
+1. **Breakpoints** along each axis at every object's bounding box and
+   every polygon corner, merged when closer than `min_cell_size`.
+2. Each material asks for cells no longer than its shortest wavelength
+   over `cells_per_wavelength` across its bounding box, at the highest
+   frequency (as in the [1D FDTD](fdtd-1d.md#mesh)); the background asks
+   for it everywhere.
+3. Away from a fine region the allowed size grows by `max_grading` − 1
+   per unit of distance, and lines sit where the integral of 1/size
+   reaches whole numbers between breakpoints, so neighboring cells differ
+   by about `max_grading` at most.
+4. Open faces add `pml_cells` cells the size of the last one.
+
+## Materials
+
+Every component sees its material **averaged over its dual cell** (the
+area its update stands for), so curved and slanted interfaces converge as
+the mesh refines rather than staircase:
+
+- A dual cell touching no object's bounding box takes the background; one
+  touching some is sampled on a 3 × 3 grid, and if that finds two
+  materials, on `subpixel` × `subpixel` points.
+- E_y and H_y, along the interfaces, take the mean ε (μ). In-plane
+  components take the anisotropic average along the interface's normal
+  n, estimated from the samples: 1/ε = (u·n)² ⟨1/ε⟩ + (1 − (u·n)²)/⟨ε⟩
+  for a component along u. Conductivities take the mean.
+- A perfect conductor holds E = 0 where an E component's point is inside
+  it; elsewhere its samples are left out of the average.
+- Outside the extent the material at its edge continues into the PML.
+
+On a dielectric cylinder (ε_r = 4, radius 10 mm, 3 GHz) the field matches
+the 2D Mie series within 0.69 %, 0.14 % and 0.064 % at 10, 20 and 40 cells
+per wavelength with averaging; staircased it stays near 1.5 % until the
+cylinder happens to fit the cells.
+
+## Time step
+
+0.95 of the stability limit, from the largest Gershgorin row sum of each
+system's update operator with its materials, cells and PML. On a uniform
+grid in vacuum that is the 2D Courant limit.
+
+## Boundaries
+
+| Boundary | Implementation |
+|---|---|
+| `open` | `pml_cells` cells of convolutional PML (cubic σ, a frequency shift of a tenth of the lowest frequency of interest), backed by an electric wall |
+| `electric` | Tangential E = 0 on the face |
+| `magnetic` | Tangential H = 0 on the face |
+| `periodic` | The grid wraps around; a plane wave may only travel along it |
+
+What comes back from the PML of a plane wave at 0°, 30° and 60° stays
+below 10⁻⁶ of the incident field.
+
+## Plane waves
+
+A plane wave's direction must lie in the x–z plane (φ of 0° or 180°) and
+enter through open faces. It enters through a **total-field/scattered-
+field box** two cells inside every open face, unbounded along walls and
+periodic axes. The incident field on the box comes from a 1D grid along
+the wave's direction whose spacing is chosen so its phase velocity at the
+center of the frequencies of interest matches the 2D grid's along that
+direction; it starts where the wave reaches the extent's first corner and
+ends in a matched layer. That corner is where the signal's phase is
+referred to.
+
+The box's edges must lie in one dielectric: pad the open faces with one
+material, more than two cells deep. A plane wave crossing periodic faces
+at an angle needs Bloch-periodic faces, which come in phase 3.
+
+## Outputs
+
+- **Probes** interpolate each component bilinearly from its own lattice
+  at the probe's point. Outside the total-field box they add the incident
+  field, so probes and monitors always see the total field.
+- **Monitors** take the extent's nodes inside their region, x first; a
+  region thinner than a cell takes the nearest line of nodes.
+- Frequency and time monitors, and probes' spectra, work as in the
+  [1D FDTD](fdtd-1d.md#outputs). Power and energy densities are per meter
+  along y (W/m, J/m).
+- The `energy` diagnostic gives the energy per meter in the extent over
+  time.

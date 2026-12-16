@@ -146,7 +146,15 @@
 
     const add = () =>
         run(async () => {
-            const solver = solvers()[0]?.id ?? 'fdtd_1d';
+            // The first solver that solves the project's dimension.
+            const dimension = store.details?.domain.dimension;
+            const all = solvers();
+            const solver =
+                (
+                    all.find((info) =>
+                        dimension ? info.capabilities.dimensions.includes(dimension) : false
+                    ) ?? all[0]
+                )?.id ?? 'fdtd_1d';
             const created = await edits.setups.create(store, {
                 name: freshName('setup', setups),
                 setup: { solver, settings: {} }

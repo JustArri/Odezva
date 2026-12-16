@@ -313,6 +313,10 @@ a release of the solver with its capabilities listing what it takes.
    slab at oblique incidence against Fresnel; scattering from a
    dielectric cylinder against the Mie series in 2D; the convergence
    order of a cylinder's resonance with and without averaging.
+   *Done* ([solver](../solvers/fdtd-2d.md)). The oblique slab moved to
+   phase 3, since a slab across an open domain crosses the total-field
+   box; the convergence test measures the cylinder's scattered field
+   rather than a resonance.
 2. **Materials.** Dispersion, time- and space-varying materials,
    nonlinear materials, diagonal anisotropy, loss tangents, tables:
    everything the shared `medium` gives. Tests: the 1D slab tests as 2D

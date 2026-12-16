@@ -28,6 +28,7 @@
 - [Solvers and capabilities](solvers/capabilities.md)
 - [1D FDTD](solvers/fdtd-1d.md)
 - [1D FDFD](solvers/fdfd-1d.md)
+- [2D FDTD](solvers/fdtd-2d.md)
 
 # Running and results
 

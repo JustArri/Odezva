@@ -95,3 +95,63 @@ export function drawnNodes(nodes: number[], pixels: number, gap = 3): number[] {
         if (!result.length || (node - result[result.length - 1]) * pixels >= gap) result.push(node);
     return result;
 }
+
+/** Cells of one resolution below fine, in one column, merged to draw as one. */
+export type CellPatch = {
+    x: [number, number];
+    z: [number, number];
+    resolution: Resolution;
+};
+
+/**
+ * A 2D mesh in project length units: the lines along x and z, the extent
+ * the PMLs sit outside of, and the cells too coarse to be fine.
+ */
+export type MeshView2d = {
+    x: number[];
+    z: number[];
+    extentX: [number, number];
+    extentZ: [number, number];
+    cells: [number, number];
+    sizes: [number, number];
+    fewest: number;
+    patches: CellPatch[];
+};
+
+/** Condenses a 2D mesher's answer, in meters, to what the canvas draws. */
+export function meshView2d(mesh: DiagnosticResultArray, metersPerUnit: number): MeshView2d {
+    const x = reals(mesh, 'x').map((value) => value / metersPerUnit);
+    const z = reals(mesh, 'z').map((value) => value / metersPerUnit);
+    const sizes = [...reals(mesh, 'cell_size_x'), ...reals(mesh, 'cell_size_z')].map(
+        (h) => h / metersPerUnit
+    );
+    const per = reals(mesh, 'cells_per_wavelength');
+    const [cx, cz] = [x.length - 1, z.length - 1];
+    const patches: CellPatch[] = [];
+    for (let i = 0; i < cx; i++) {
+        let open: CellPatch | null = null;
+        for (let k = 0; k < cz; k++) {
+            const kind = resolution(per[i * cz + k]);
+            if (kind === 'fine') {
+                open = null;
+                continue;
+            }
+            if (open && open.resolution === kind) open.z[1] = z[k + 1];
+            else {
+                open = { x: [x[i], x[i + 1]], z: [z[k], z[k + 1]], resolution: kind };
+                patches.push(open);
+            }
+        }
+    }
+    const scaled = (name: string) => number(mesh, name) / metersPerUnit;
+    return {
+        x,
+        z,
+        extentX: [scaled('extent_x_start'), scaled('extent_x_end')],
+        extentZ: [scaled('extent_start'), scaled('extent_end')],
+        cells: [cx, cz],
+        sizes: [Math.min(...sizes), Math.max(...sizes)],
+        fewest: number(mesh, 'fewest_cells_per_wavelength'),
+        patches
+    };
+}

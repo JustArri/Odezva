@@ -15,7 +15,7 @@ use tracing::{error, info, warn};
 const VERSION: &str = env!("APP_VERSION");
 
 /// The solver programs built with this one, hosted from beside it.
-const DEFAULT_SOLVERS: &[&str] = &["odezva-fdtd-1d", "odezva-fdfd-1d"];
+const DEFAULT_SOLVERS: &[&str] = &["odezva-fdtd-1d", "odezva-fdfd-1d", "odezva-fdtd-2d"];
 
 /// The program `name` in this one's directory, as a shell word; `None`, with
 /// a warning, when it is not there.

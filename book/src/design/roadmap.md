@@ -170,7 +170,10 @@ Left from the [conversion results](conversion.md):
   shapes and the list's order for overlaps ([design](project-2d.md)). Elements and point
   sources in 2D wait for the 2D solver.
 - **2D and 3D** time-domain solvers: the 2D FDTD is designed
-  ([design](fdtd-2d.md)), in five phases.
+  ([design](fdtd-2d.md)), in five phases. Phase 1 is done: constant
+  materials averaged over each cell, PEC, all four boundaries, CPML, plane
+  waves at any in-plane angle, probes and monitors, and the mesh on the 2D
+  canvas ([solver](../solvers/fdtd-2d.md)).
 
 ## 7. Later, with 2D and 3D
 

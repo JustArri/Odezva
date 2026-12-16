@@ -13,6 +13,7 @@
     import gridIcon from '@iconify-icons/lucide/grid-3x3';
     import gridSnapIcon from '@iconify-icons/lucide/grid-2x2-check';
     import magnet from '@iconify-icons/lucide/magnet';
+    import gridLinesIcon from '@iconify-icons/lucide/grid-lines';
     import type {
         Boundary,
         Face,
@@ -65,6 +66,9 @@
     import { formatNumber, lengthUnits } from '$lib/units';
     import { select, selectGroup, selectedGroup, selectedId } from '$lib/selection';
     import { ui, type CanvasGrid } from '$lib/state/ui.svelte';
+    import { drawnNodes, meshView2d } from '$lib/meshView';
+    import { loadMesh } from '$lib/state/meshLoader.svelte';
+    import MeshPicker from './MeshPicker.svelte';
 
     let { store }: { store: ProjectStore } = $props();
 
@@ -86,6 +90,14 @@
     let height = $state(500);
     let error = $state<string | null>(null);
     let cursor = $state<XZ | null>(null);
+
+    // The mesh a setup's mesher makes of the last built model, drawn over
+    // the geometry while the model is up to date.
+    const meshes = loadMesh(() => store, meshView2d);
+    const mesh = $derived(meshes.mesh);
+    /** Three significant digits: enough to compare meshes while tuning. */
+    const short = (value: number) => formatNumber(Number(value.toPrecision(3)));
+    const patchStyle = { fine: '', coarse: 'fill-warn/25', poor: 'fill-danger/30' };
 
     // ---- The view: a center in project units and pixels per unit, z up.
 
@@ -1008,6 +1020,43 @@
             {/each}
         </g>
 
+        {#if mesh}
+            {@const [x0, x1] = [mesh.x[0], mesh.x[mesh.x.length - 1]]}
+            {@const [z0, z1] = [mesh.z[0], mesh.z[mesh.z.length - 1]]}
+            {@const [ex, ez] = [mesh.extentX, mesh.extentZ]}
+            <g pointer-events="none">
+                <!-- The PML around the extent. -->
+                {#each [[x0, ex[0], z0, z1], [ex[1], x1, z0, z1], [ex[0], ex[1], z0, ez[0]], [ex[0], ex[1], ez[1], z1]] as [a, b, c, d], index (index)}
+                    {#if b > a && d > c}
+                        <rect
+                            x={px(a)}
+                            y={pz(d)}
+                            width={(b - a) * v.scale}
+                            height={(d - c) * v.scale}
+                            class="fill-warn/10" />
+                    {/if}
+                {/each}
+                {#each mesh.patches as patch, index (index)}
+                    <rect
+                        x={px(patch.x[0])}
+                        y={pz(patch.z[1])}
+                        width={(patch.x[1] - patch.x[0]) * v.scale}
+                        height={(patch.z[1] - patch.z[0]) * v.scale}
+                        class={patchStyle[patch.resolution]} />
+                {/each}
+                <path
+                    d={drawnNodes(mesh.x, v.scale)
+                        .map((x) => `M${px(x)} ${pz(z1)}V${pz(z0)}`)
+                        .join('') +
+                        drawnNodes(mesh.z, v.scale)
+                            .map((z) => `M${px(x0)} ${pz(z)}H${px(x1)}`)
+                            .join('')}
+                    class="stroke-fg/30"
+                    stroke-width="1"
+                    fill="none" />
+            </g>
+        {/if}
+
         {#if extent}
             {#each faceKeys as face (face)}
                 {@const boundary = details.domain.boundaries[face] ?? 'open'}
@@ -1237,6 +1286,23 @@
             onclick={() => setGrid({ snapObjects: !gridSettings.snapObjects })}>
             <Icon icon={magnet} class="size-3.5" />
         </button>
+        <button
+            type="button"
+            class={[
+                'btn btn-ghost btn-sm bg-panel/80 size-7 px-0',
+                meshes.setting.show && 'text-accent'
+            ]}
+            title={!details.setups.length
+                ? 'Add a setup to see the mesh its mesher makes'
+                : meshes.setting.show
+                  ? 'Hide the mesh'
+                  : 'Show the mesh a setup’s mesher makes of the model: yellow cells are coarse, red ones poor'}
+            aria-label="Mesh"
+            aria-pressed={meshes.setting.show}
+            disabled={!details.setups.length}
+            onclick={meshes.toggle}>
+            <Icon icon={gridLinesIcon} class="size-3.5" />
+        </button>
         {#if selectedObject || selectedGroupInfo}
             <button
                 type="button"
@@ -1290,6 +1356,15 @@
                 browser.
             </p>
         </div>
+    {/if}
+
+    {#if meshes.setting.show && meshes.setupId != null}
+        <MeshPicker
+            {store}
+            loader={meshes}
+            summary={mesh
+                ? `${mesh.cells[0]} × ${mesh.cells[1]} cells, ${short(mesh.sizes[0])}–${short(mesh.sizes[1])} ${unit} · fewest ${short(mesh.fewest)} per wavelength`
+                : null} />
     {/if}
 
     {#if inGeometry && (selectedObject || selectedGroupInfo) && width > 640}
