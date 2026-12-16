@@ -30,6 +30,8 @@ edges. Current densities and field sources are 1D only.
 | `level_db` | Stop | a number below 0, in dB, when `stop` is `energy_decay` | −40 |
 | `extrapolate` | Stop | `off` or `on`, when `stop` is `energy_decay`: stop once the spectra, completed from the modes their signals ring with, settle | `off` |
 | `extrapolation_db` | Stop | a number below 0, in dB, with `extrapolate` on: how little the completed spectra may still change between checks | −40 |
+| `time_limit` | Stop | `automatic` or `set`, when `stop` is `energy_decay`: when a run whose energy has not decayed ends; automatic is 100 × (signal length + one transit of the domain) | `automatic` |
+| `max_time` | Stop | a time above 0, when `time_limit` is `set` | 100 ns |
 | `duration` | Stop | a time above 0, when `stop` is `duration` | 10 ns |
 | `frequency_points` | Results | a whole number from 1 to 1 000 000 | 1001 |
 | `balance_points` | Results | a whole number from 1 to 1001: most frequencies the energy balance is taken at, every k-th of the frequency points | 101 |
@@ -146,6 +148,14 @@ the smallest ε (μ) its materials reach over space, the run's time and the
 axes, and the step also stays below the highest natural frequency of
 their terms. During the run a general point checks that its values stay
 where the step holds, and stops the run saying where if not.
+
+## Stopping
+
+As the [1D FDTD's](fdtd-1d.md#stopping): the energy decay ends at its
+level, at settled extrapolated spectra, or at its time limit; the
+duration at its time. A run that ends with more than −40 dB of its peak
+energy left, not extrapolated, warns that its spectra are of a truncated
+signal, and the Results page shows the job's warnings above its results.
 
 ## Boundaries
 

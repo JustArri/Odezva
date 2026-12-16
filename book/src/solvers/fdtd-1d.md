@@ -20,6 +20,8 @@ their fitted admittance, and circuits as sheets of their netlist.
 | `level_db` | Stop | a number below 0, in dB, when `stop` is `energy_decay` | −40 |
 | `extrapolate` | Stop | `off` or `on`, when `stop` is `energy_decay`: stop earlier once the extrapolated spectra settle ([extrapolation](../design/extrapolation.md)) | `off` |
 | `extrapolation_db` | Stop | a number below 0, in dB, when `extrapolate` is `on`: how much the extrapolated spectra may still change between checks, against their largest value (−40 dB is 1 %) | −40 |
+| `time_limit` | Stop | `automatic` or `set`, when `stop` is `energy_decay`: when a run whose energy has not decayed ends; automatic is 100 × (signal length + one transit of the domain) | `automatic` |
+| `max_time` | Stop | a time above 0, when `time_limit` is `set` | 100 ns |
 | `duration` | Stop | a time above 0, when `stop` is `duration` | 10 ns |
 | `excitation` | Results | `broadband` or `tone_sweep`: one run per frequency, each driven by a narrow Gaussian there, keeping only its frequency, so conversion orders never overlap ([tone sweeps](../design/tone-sweeps.md)) | `broadband` |
 | `tones` | Results | a whole number from 2 to 10 000, with `tone_sweep`: runs per excitation, spread over the frequencies of interest in place of `frequency_points` | 21 |
@@ -266,8 +268,15 @@ slabs match their reflection, transmission and absorption within 1 % at
 - `stop: duration` runs for `duration`.
 - `stop: energy_decay` checks the energy in the extent every 16 steps and stops
   once the signal has ended and the energy is `level_db` below its peak. It
-  gives up, with a warning in the results, at 100 × (signal length + one
-  transit of the domain). No run exceeds 20 million steps.
+  gives up, with a warning in the results, at its time limit: 100 ×
+  (signal length + one transit of the domain), or `max_time`. No run
+  exceeds 20 million steps.
+- A run that ends with the field still holding more than −40 dB of its
+  peak energy, at its duration or its time limit and not extrapolated,
+  warns that its spectra are of a truncated signal: above −20 dB they are
+  unreliable near resonances, below it sharp resonances come out broadened
+  and rippled. A run at its time limit below −40 dB says only that it fell
+  short of its level.
 - With `extrapolate: on` it also checks, 25 periods of the highest
   frequency after the drives end and then each time a quarter of the time
   since has passed, the spectra of each port wave, source voltage and

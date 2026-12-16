@@ -61,7 +61,7 @@ pub use frequency::Fdfd1d;
 use general::General;
 use grid::{End, Grid, Layout, MeshSettings};
 use medium::{C_0, Material, Materials, Medium, SPACE_SAMPLES};
-use odezva_fdtd::elements::Elements;
+use odezva_fdtd::{elements::Elements, stop};
 use sampling::{Driven, FdtdMesh, LossPoint, Viewer};
 use std::{collections::HashMap, f64::consts::FRAC_PI_2};
 
@@ -71,9 +71,6 @@ const ENERGY_INTERVAL: usize = 16;
 const PROGRESS_INTERVAL: usize = 1000;
 /// A run never takes more steps than this.
 const MAX_STEPS: usize = 20_000_000;
-/// An energy-decay run stops at this many times the time the signal and one
-/// transit of the domain take, decayed or not.
-const MAX_TIME_FACTOR: f64 = 100.0;
 
 /// The share of a run's arithmetic its extrapolation checks may take.
 #[cfg(not(test))]
@@ -548,9 +545,11 @@ enum StopCriterion {
     /// When the energy in the domain has decayed by `level_db` (negative)
     /// from its peak, or earlier once the extrapolated spectra move less
     /// than `extrapolate` (an amplitude ratio) between checks.
+    /// `time_limit` is the longest the run may take, if set.
     EnergyDecay {
         level_db: f64,
         extrapolate: Option<f64>,
+        time_limit: Option<f64>,
     },
     /// After a fixed simulated time.
     Duration { time: f64 },
@@ -570,6 +569,7 @@ impl StopCriterion {
                 level_db: settings.number("level_db"),
                 extrapolate: (settings.choice("extrapolate") == "on")
                     .then(|| settings.number("extrapolation_db")),
+                time_limit: odezva_fdtd::stop::time_limit(settings),
             },
         }
     }
@@ -676,6 +676,9 @@ fn settings() -> Vec<SettingSpec> {
             "How little the completed spectra may still change between two checks, against \
              their largest value: −40 dB is 1 %.",
         ),
+    ]);
+    settings.extend(stop::time_limit_settings());
+    settings.extend([
         SettingSpec::number("duration", "Duration", Quantity::Time, 10e-9)
             .min(0.0, false)
             .when("stop", &["duration"])
@@ -1587,8 +1590,12 @@ impl<'a> Problem<'a> {
         let transit = (grid.x[grid.last] - grid.x[grid.first]) / slowest;
         let (end_time, decay) = match self.stop {
             StopCriterion::Duration { time } => (time, None),
-            StopCriterion::EnergyDecay { level_db, .. } => (
-                MAX_TIME_FACTOR * (signal_end + transit),
+            StopCriterion::EnergyDecay {
+                level_db,
+                time_limit,
+                ..
+            } => (
+                time_limit.unwrap_or(stop::AUTOMATIC_FACTOR * (signal_end + transit)),
                 Some(10f64.powf(level_db / 10.0)),
             ),
         };
@@ -1688,7 +1695,8 @@ impl<'a> Problem<'a> {
                 axis.restore(&drivers, scattered);
             }
 
-            if (decay.is_some() || energy_series.is_some()) && n % ENERGY_INTERVAL == 0 {
+            // Always, for the warning about energy left at the end.
+            if n % ENERGY_INTERVAL == 0 {
                 let energy: f64 = axes.iter().map(RunAxis::energy).sum();
                 peak_energy = peak_energy.max(energy);
                 energy_db = 10.0 * (energy / peak_energy).log10();
@@ -1742,10 +1750,14 @@ impl<'a> Problem<'a> {
                 });
             }
         }
-        if decay.is_some() && !decayed && !extrapolated {
-            warnings.push(format!(
-                "{run_name}: the energy reached only {energy_db:.1} dB before the time limit"
-            ));
+        if !decayed && !extrapolated {
+            let ended = match decay {
+                Some(_) => stop::Ended::TimeLimit,
+                None => stop::Ended::Duration,
+            };
+            if let Some(warning) = stop::leftover(energy_db, ended) {
+                warnings.push(format!("{run_name}: {warning}"));
+            }
         }
         if extrapolated {
             for warning in run.extrapolate(signal_end) {

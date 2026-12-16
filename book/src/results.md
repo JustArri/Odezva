@@ -41,8 +41,9 @@ have one result for the whole run (`terminal` is null).
   pulse.
 - Phasors follow x(t) = Re(X e^{jωt}).
 - `warnings` names what a job left out and why, such as the outputs a
-  [combination](jobs.md#combining-runs) cannot form, a run that stopped
-  at its time limit, or what an [extrapolated](design/extrapolation.md)
+  [combination](jobs.md#combining-runs) cannot form, a run that ended
+  with energy left in the domain, so that its spectra are of a truncated
+  signal, or what an [extrapolated](design/extrapolation.md)
   run could not complete.
 - S-parameters are over the project's frequencies of interest, sampled by the
   setup's frequency points.

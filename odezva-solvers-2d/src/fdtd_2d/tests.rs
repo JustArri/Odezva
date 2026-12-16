@@ -2750,3 +2750,54 @@ fn a_diode_across_a_plate_line_rectifies() {
         "passed {high} forward and {low} backward"
     );
 }
+
+#[test]
+fn runs_that_end_before_the_field_rings_down_warn_of_truncated_spectra() {
+    let mut project = plate_line();
+    let base = || {
+        SolverSetup::new("fdtd_2d")
+            .with("cells_per_wavelength", "20")
+            .with("min_cell_size", "0.01")
+    };
+
+    // Stopped while the pulse is still in the line.
+    let short = run_setup(
+        &mut project,
+        base()
+            .with_choice("stop", "duration")
+            .with("duration", "0.1"),
+    )
+    .unwrap();
+    assert!(
+        !short.warnings.is_empty()
+            && short
+                .warnings
+                .iter()
+                .all(|warning| warning.contains("truncated") && warning.contains("duration")),
+        "{:?}",
+        short.warnings
+    );
+
+    // A set time limit ends a run whose level it cannot reach.
+    let limited = run_setup(
+        &mut project,
+        base()
+            .with_choice("stop", "energy_decay")
+            .with("level_db", "-300")
+            .with_choice("time_limit", "set")
+            .with("max_time", "0.3")
+            .with_diagnostic("energy"),
+    )
+    .unwrap();
+    assert!(
+        limited
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("time limit")),
+        "{:?}",
+        limited.warnings
+    );
+    let time = real(&limited.diagnostics[0].arrays["time"].array.data);
+    let last = *time.last().unwrap();
+    assert!(last <= 0.3e-9 && last > 0.2e-9, "ended at {last} s");
+}

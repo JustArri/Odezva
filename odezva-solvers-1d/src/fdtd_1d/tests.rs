@@ -6704,3 +6704,65 @@ fn a_setup_without_a_slab_runs_as_a_project_without_it() {
     assert_eq!(signal(&left_out, 0), signal(&deleted, 0));
     assert_ne!(signal(&with_slab, 0), signal(&deleted, 0));
 }
+
+#[test]
+fn runs_that_end_before_the_field_rings_down_warn_of_truncated_spectra() {
+    let mut project = slab_between_ports(40.0, 30.0);
+    let base = || {
+        SolverSetup::new("fdtd_1d")
+            .with("cells_per_wavelength", "20")
+            .with("min_cell_size", "0.01")
+    };
+
+    // Stopped while the pulse is still in the domain.
+    let short = run_setup(
+        &mut project,
+        base()
+            .with_choice("stop", "duration")
+            .with("duration", "0.2"),
+    )
+    .unwrap();
+    assert_eq!(short.warnings.len(), 2, "{:?}", short.warnings);
+    assert!(
+        short
+            .warnings
+            .iter()
+            .all(|warning| warning.contains("truncated") && warning.contains("duration")),
+        "{:?}",
+        short.warnings
+    );
+
+    // A set time limit ends a run whose level it cannot reach, and says so.
+    let limited = run_setup(
+        &mut project,
+        base()
+            .with_choice("stop", "energy_decay")
+            .with("level_db", "-300")
+            .with_choice("time_limit", "set")
+            .with("max_time", "0.5")
+            .with_diagnostic("energy"),
+    )
+    .unwrap();
+    assert!(
+        limited
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("time limit")),
+        "{:?}",
+        limited.warnings
+    );
+    let time = real(&limited.diagnostics[0].arrays["time"].array.data);
+    let last = *time.last().unwrap();
+    assert!(last <= 0.5e-9 && last > 0.4e-9, "ended at {last} s");
+
+    // A run that rings down says nothing.
+    let decayed = run_meshed(
+        &mut project,
+        "20",
+        StopCriterion::EnergyDecay {
+            level_db: "-50".into(),
+        },
+    )
+    .unwrap();
+    assert!(decayed.warnings.is_empty(), "{:?}", decayed.warnings);
+}
