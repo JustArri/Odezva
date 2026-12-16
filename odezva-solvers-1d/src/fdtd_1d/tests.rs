@@ -6671,3 +6671,34 @@ fn the_frequency_domain_solver_reflects_plane_waves_off_walls_with_their_sign() 
         assert!(ey.iter().all(|value| *value == Complex::ZERO));
     }
 }
+
+#[test]
+fn a_setup_without_a_slab_runs_as_a_project_without_it() {
+    let build = || {
+        let mut project = project("100");
+        let dense = material(&mut project, "dense", normal("4"));
+        let slab = project
+            .create_object(ObjectInput::new("slab", dense, Shape::interval("40", "50")))
+            .unwrap();
+        plane_wave(&mut project, Direction::PlusZ, Polarization::X);
+        probe(&mut project, ProbeField::E, Component::X, "20");
+        (project, slab)
+    };
+    let setup = || {
+        SolverSetup::new("fdtd_1d")
+            .with("cells_per_wavelength", "30")
+            .with("min_cell_size", "0.01")
+    };
+
+    let (mut variant, slab) = build();
+    let mut leaving_out = setup();
+    leaving_out.disabled.objects.push(slab);
+    let left_out = run_setup(&mut variant, leaving_out).unwrap();
+    let with_slab = run_setup(&mut variant, setup()).unwrap();
+    let (mut without, slab) = build();
+    without.delete_object(slab).unwrap();
+    let deleted = run_setup(&mut without, setup()).unwrap();
+
+    assert_eq!(signal(&left_out, 0), signal(&deleted, 0));
+    assert_ne!(signal(&with_slab, 0), signal(&deleted, 0));
+}

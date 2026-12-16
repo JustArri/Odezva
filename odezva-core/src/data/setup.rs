@@ -14,11 +14,15 @@
 use crate::{
     data::{
         collection::{Collection, Entity, entity_id},
+        element::ElementId,
         excitation::{ExcitationId, Terminal},
         field::{
             ExprField, ExprInfo, FieldSet, FieldSpec, Quantity, check_fields, create_fields,
             delete_fields, field_ids, field_infos, replace_fields,
         },
+        group::GroupId,
+        object::ObjectId,
+        output::OutputId,
         project::ProjectError,
         signal::SignalId,
     },
@@ -59,6 +63,112 @@ pub struct SolverSetup<F> {
     /// The solver's diagnostics to produce, by id; none when absent.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub diagnostics: Vec<String>,
+
+    /// The project's entities this setup leaves out of its model.
+    #[serde(default, skip_serializing_if = "Disabled::is_empty")]
+    pub disabled: Disabled,
+}
+
+/// Entities a setup leaves out, by kind: its model is built as if they
+/// were not in the project. A group takes everything in it along.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Disabled {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<GroupId>,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub objects: Vec<ObjectId>,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub elements: Vec<ElementId>,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excitations: Vec<ExcitationId>,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outputs: Vec<OutputId>,
+}
+
+/// One entity a setup can leave out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Switchable {
+    Group(GroupId),
+    Object(ObjectId),
+    Element(ElementId),
+    Excitation(ExcitationId),
+    Output(OutputId),
+}
+
+impl Disabled {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn contains(&self, entity: Switchable) -> bool {
+        match entity {
+            Switchable::Group(id) => self.groups.contains(&id),
+            Switchable::Object(id) => self.objects.contains(&id),
+            Switchable::Element(id) => self.elements.contains(&id),
+            Switchable::Excitation(id) => self.excitations.contains(&id),
+            Switchable::Output(id) => self.outputs.contains(&id),
+        }
+    }
+
+    /// Removes `entity` from its list; whether it was there.
+    pub fn forget(&mut self, entity: Switchable) -> bool {
+        fn remove<T: PartialEq>(list: &mut Vec<T>, id: T) -> bool {
+            let before = list.len();
+            list.retain(|item| *item != id);
+            list.len() != before
+        }
+        match entity {
+            Switchable::Group(id) => remove(&mut self.groups, id),
+            Switchable::Object(id) => remove(&mut self.objects, id),
+            Switchable::Element(id) => remove(&mut self.elements, id),
+            Switchable::Excitation(id) => remove(&mut self.excitations, id),
+            Switchable::Output(id) => remove(&mut self.outputs, id),
+        }
+    }
+
+    /// Every entity listed, in the lists' order.
+    pub fn entities(&self) -> Vec<Switchable> {
+        let groups = self.groups.iter().copied().map(Switchable::Group);
+        let objects = self.objects.iter().copied().map(Switchable::Object);
+        let elements = self.elements.iter().copied().map(Switchable::Element);
+        let excitations = self.excitations.iter().copied().map(Switchable::Excitation);
+        let outputs = self.outputs.iter().copied().map(Switchable::Output);
+        groups
+            .chain(objects)
+            .chain(elements)
+            .chain(excitations)
+            .chain(outputs)
+            .collect()
+    }
+}
+
+impl Switchable {
+    /// The list it belongs in, as the API names it.
+    pub fn list(self) -> &'static str {
+        match self {
+            Switchable::Group(_) => "groups",
+            Switchable::Object(_) => "objects",
+            Switchable::Element(_) => "elements",
+            Switchable::Excitation(_) => "excitations",
+            Switchable::Output(_) => "outputs",
+        }
+    }
+
+    fn id(self) -> String {
+        match self {
+            Switchable::Group(id) => id.to_string(),
+            Switchable::Object(id) => id.to_string(),
+            Switchable::Element(id) => id.to_string(),
+            Switchable::Excitation(id) => id.to_string(),
+            Switchable::Output(id) => id.to_string(),
+        }
+    }
 }
 
 /// Terminals driven together in one run. Its spectra are divided by the
@@ -192,6 +302,7 @@ impl<F> FieldSet<F> for SolverSetup<F> {
                 reference_signal: simultaneous.reference_signal,
             }),
             diagnostics: self.diagnostics,
+            disabled: self.disabled,
         }
     }
 }
@@ -240,9 +351,29 @@ impl<F> SolverSetup<F> {
                 "'{key}' is not a setting key: use lowercase letters, digits and underscores"
             )));
         }
-        match self.diagnostics.iter().find(|id| !is_key(id)) {
-            Some(id) => Err(ProjectError::InvalidSetup(format!(
+        if let Some(id) = self.diagnostics.iter().find(|id| !is_key(id)) {
+            return Err(ProjectError::InvalidSetup(format!(
                 "'{id}' is not a diagnostic id: use lowercase letters, digits and underscores"
+            )));
+        }
+        let entities = self.disabled.entities();
+        match (1..entities.len()).find(|&i| entities[..i].contains(&entities[i])) {
+            Some(i) => Err(ProjectError::InvalidSetup(format!(
+                "disabled.{} lists {} twice",
+                entities[i].list(),
+                entities[i].id()
+            ))),
+            None => Ok(()),
+        }
+    }
+
+    /// Checks that every entity the setup leaves out exists.
+    pub fn check_disabled(&self, exists: impl Fn(Switchable) -> bool) -> Result<(), ProjectError> {
+        match self.disabled.entities().into_iter().find(|&e| !exists(e)) {
+            Some(missing) => Err(ProjectError::InvalidSetup(format!(
+                "disabled.{} lists {}, which does not exist",
+                missing.list(),
+                missing.id()
             ))),
             None => Ok(()),
         }
@@ -259,6 +390,7 @@ impl SolverSetup<String> {
             excitations: None,
             simultaneous: None,
             diagnostics: Vec::new(),
+            disabled: Disabled::default(),
         }
     }
 
@@ -408,6 +540,38 @@ impl Setups {
             .filter(|(_, setup)| setup.setup.named_excitations().contains(&excitation))
             .map(|(_, setup)| setup.name.clone())
             .collect()
+    }
+
+    /// The setups that leave out `entity`, in id order.
+    pub fn leaving_out(&self, entity: Switchable) -> Vec<SetupId> {
+        self.iter()
+            .filter(|(_, setup)| setup.setup.disabled.contains(entity))
+            .map(|(id, _)| id)
+            .collect()
+    }
+
+    /// Removes `entity` from every setup's disabled lists, as when it is
+    /// deleted.
+    pub(crate) fn forget(&mut self, entity: Switchable) {
+        for id in self.leaving_out(entity) {
+            let setup = self.items.get_mut(id).expect("listed");
+            setup.setup.disabled.forget(entity);
+        }
+    }
+
+    /// Empties every setup's list of objects, as when the geometry is
+    /// replaced and the ids name new objects.
+    pub(crate) fn forget_objects(&mut self) {
+        let ids: Vec<_> = self.items.iter().map(|(id, _)| id).collect();
+        for id in ids {
+            self.items
+                .get_mut(id)
+                .expect("listed")
+                .setup
+                .disabled
+                .objects
+                .clear();
+        }
     }
 
     /// Names of the setups that refer their spectra to `signal`.

@@ -40,6 +40,7 @@
     import { formatNumber, lengthUnits } from '$lib/units';
     import ExprInput from './ExprInput.svelte';
     import TextCell from './TextCell.svelte';
+    import { setupsLeavingOut } from '$lib/leaveOut';
 
     let { store }: { store: ProjectStore } = $props();
 
@@ -218,6 +219,17 @@
     }
 </script>
 
+{#snippet leftOut(setups: string[])}
+    {#if setups.length}
+        <span
+            class="text-faint shrink-0 text-xs"
+            title="Left out by {setups.map((name) => `‘${name}’`).join(', ')}">
+            off in {setups.length}
+            {setups.length === 1 ? 'setup' : 'setups'}
+        </span>
+    {/if}
+{/snippet}
+
 {#snippet dropLine(row: Row)}
     {#if drop?.row === row && drop.place !== 'into'}
         <!-- Indented to the depth the entry lands at. -->
@@ -358,6 +370,9 @@
                         </button>
                         <Icon icon={shapes} class="text-muted size-3.5 shrink-0" />
                         <span class="truncate" class:text-muted={!entry.enabled}>{entry.name}</span>
+                        {@render leftOut(
+                            setupsLeavingOut(details, 'groups', entry.id, entry.parent)
+                        )}
                         <span class="text-muted ml-auto text-xs">
                             {entry.enabled ? row.size : 'disabled'}
                         </span>
@@ -391,6 +406,9 @@
                             <span class="truncate" class:text-muted={!entry.enabled}>
                                 {entry.name}
                             </span>
+                            {@render leftOut(
+                                setupsLeavingOut(details, 'objects', entry.id, entry.parent)
+                            )}
                             {#if !entry.enabled}
                                 <span class="text-muted ml-auto text-xs">disabled</span>
                             {/if}

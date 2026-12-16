@@ -47,10 +47,16 @@ export class ProjectStore {
      */
     issues = $derived.by((): Issue[] => {
         if (!this.model) return [];
+        const general = this.model.issues.map((issue) => JSON.stringify(issue));
+        // A setup's own model repeats the project's issues it still has.
+        const own = (issue: ModelIssue) => !general.includes(JSON.stringify(issue));
         return [
             ...this.model.issues,
             ...this.model.setup_issues.flatMap((entry) =>
-                entry.issues.map((issue) => ({ ...issue, setup: entry.setup }))
+                [...entry.issues, ...(entry.model_issues ?? []).filter(own)].map((issue) => ({
+                    ...issue,
+                    setup: entry.setup
+                }))
             ),
             ...(this.model.warnings ?? []).map((issue) => ({ ...issue, warning: true }))
         ];

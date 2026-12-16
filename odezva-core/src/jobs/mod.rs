@@ -64,7 +64,7 @@ impl JobSpec {
         setup: SetupId,
         project_id: Option<ProjectId>,
     ) -> Result<Self, SubmitError> {
-        let model = Model::build(1, project.definition());
+        let model = Model::build_for(1, project.definition(), setup);
         check_runnable(&model, setup)?;
         // The saved form is the snapshot; a round trip also validates it.
         let snapshot = serde_json::to_value(project)
@@ -77,14 +77,15 @@ impl JobSpec {
         })
     }
 
-    /// Builds the snapshot's model, unchecked.
+    /// Builds the model the setup runs on, unchecked: without what it
+    /// leaves out.
     pub fn build_model(&self) -> Model {
-        Model::build(1, self.project.definition())
+        Model::build_for(1, self.project.definition(), self.setup)
     }
 
-    /// Builds the snapshot's model and checks the setup again.
+    /// Builds the model the setup runs on and checks the setup again.
     pub fn model(&self) -> Result<Model, SubmitError> {
-        let model = Model::build(1, self.project.definition());
+        let model = self.build_model();
         check_runnable(&model, self.setup)?;
         Ok(model)
     }
@@ -111,6 +112,7 @@ impl JobSpec {
             .and_then(serde_json::from_value)
             .map_err(|error| SubmitError::Snapshot(error.to_string()))?;
         let mut setup = SolverSetup::new(&source.solver);
+        setup.disabled = source.disabled.clone();
         setup.simultaneous = Some(Simultaneous {
             drives: combination.drives.clone(),
             reference_signal: combination.reference_signal,
@@ -134,7 +136,7 @@ impl JobSpec {
                     error.to_string(),
                 )],
             })?;
-        let model = Model::build(1, project.definition());
+        let model = Model::build_for(1, project.definition(), id);
         let mut issues: Vec<ModelIssue> = model
             .setup_issues
             .iter()
@@ -211,7 +213,12 @@ fn check_runnable(model: &Model, setup: SetupId) -> Result<(), SubmitError> {
         return Ok(());
     }
     Err(SubmitError::NotRunnable {
-        issues: model.issues.iter().chain(&report.issues).cloned().collect(),
+        issues: model
+            .general_issues(report)
+            .iter()
+            .chain(&report.issues)
+            .cloned()
+            .collect(),
     })
 }
 

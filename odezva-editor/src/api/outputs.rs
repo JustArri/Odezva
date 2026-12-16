@@ -1,4 +1,7 @@
-use super::{ApiError, ApiResult, ProjectPath, get_project, project_error};
+use super::{
+    ApiError, ApiResult, ProjectPath, get_project, project_error,
+    setups::{leaving_out, publish_touched},
+};
 use crate::{app_state::AppState, events::ProjectChangeKind};
 use axum::{
     Json,
@@ -10,6 +13,7 @@ use odezva_core::{
     data::{
         output::{OutputId, OutputInfo, OutputInput, OutputPatch},
         project::{Project, ProjectId},
+        setup::Switchable,
     },
 };
 use serde::Deserialize;
@@ -166,7 +170,9 @@ async fn delete_output(
 ) -> ApiResult<StatusCode> {
     let project = get_project(&state, project_id).await?;
     let mut project = project.write().await;
+    let touched = leaving_out(&project, |entity| entity == Switchable::Output(output_id));
     project.delete_output(output_id).map_err(project_error)?;
     publish(&state, project_id, &project, Vec::new(), vec![output_id]);
+    publish_touched(&state, project_id, &project, touched);
     Ok(StatusCode::NO_CONTENT)
 }

@@ -486,6 +486,7 @@ mod tests {
                 excitations: Some(vec![]),
                 simultaneous: None,
                 diagnostics: Vec::new(),
+                disabled: Default::default(),
             },
         }
     }

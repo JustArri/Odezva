@@ -1,4 +1,7 @@
-use super::{ApiError, ApiResult, ProjectPath, get_project, project_error};
+use super::{
+    ApiError, ApiResult, ProjectPath, get_project, project_error,
+    setups::{leaving_out, publish_touched},
+};
 use crate::{app_state::AppState, events::ProjectChangeKind};
 use axum::{
     Json,
@@ -10,6 +13,7 @@ use odezva_core::{
     data::{
         excitation::{ExcitationId, ExcitationInfo, ExcitationInput, ExcitationPatch},
         project::{Project, ProjectId},
+        setup::Switchable,
     },
 };
 use serde::Deserialize;
@@ -170,6 +174,9 @@ async fn delete_excitation(
 ) -> ApiResult<StatusCode> {
     let project = get_project(&state, project_id).await?;
     let mut project = project.write().await;
+    let touched = leaving_out(&project, |entity| {
+        entity == Switchable::Excitation(excitation_id)
+    });
     project
         .delete_excitation(excitation_id)
         .map_err(project_error)?;
@@ -180,5 +187,6 @@ async fn delete_excitation(
         Vec::new(),
         vec![excitation_id],
     );
+    publish_touched(&state, project_id, &project, touched);
     Ok(StatusCode::NO_CONTENT)
 }

@@ -52,7 +52,9 @@ shape
   gives them back the same way.
 - `enabled` is true when absent. A **disabled** object stays in the project
   but not in the model: it does not count for the extent, and solvers never
-  see it. Use it to try a variant without deleting anything.
+  see it. Use it to try a variant without deleting anything; to keep
+  several variants side by side, let setups
+  [leave objects out](setups.md#leaving-entities-out) instead.
 - The material must exist (400 otherwise). Deleting a material an object
   uses is refused.
 - Gaps between objects are filled with the domain's background material.

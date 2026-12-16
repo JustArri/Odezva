@@ -57,6 +57,7 @@
 - [Efficiencies](design/efficiencies.md)
 - [Diodes](design/diodes.md)
 - [Solving excitations together](design/simultaneous.md)
+- [Leaving entities out of a setup](design/setup-disable.md)
 - [Reference planes](design/reference-planes.md)
 - [Port signals](design/port-signals.md)
 - [Z and Y matrices, and renormalizing S](design/network-parameters.md)

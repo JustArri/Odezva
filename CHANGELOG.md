@@ -6,6 +6,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 ### Added
+ - setups that leave out objects, groups, elements, excitations or outputs, so one project holds several variants
  - The 2D FDTD takes materials that vary in space and time, dispersion, loss tangents, tables, diagonal anisotropy and χ⁽²⁾/χ⁽³⁾ nonlinearity, with a materials diagnostic; its loops share a thread pool and pick their thread count by grid size
  - a frames-per-period setting for the phase player
  - a phase player that plays 2D frequency maps through one period

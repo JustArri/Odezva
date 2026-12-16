@@ -3,6 +3,8 @@ declare module 'bun:test' {
     interface Matchers {
         toBe(expected: unknown): void;
         toBeCloseTo(expected: number, digits?: number): void;
+        toEqual(expected: unknown): void;
+        toBeUndefined(): void;
     }
 
     export function test(name: string, run: () => void): void;
