@@ -46,15 +46,6 @@ impl Materials {
             AxisMaterials::new(input, model, Axis::Y)?,
             AxisMaterials::new(input, model, Axis::Z)?,
         ];
-        for material in &axes[0].list {
-            if material.metal.is_some() {
-                return Err(format!(
-                    "material '{}' is a lossy metal, which the 2D FDTD does not support yet: its \
-                     surface impedance needs conductors that are not staircased",
-                    material.name
-                ));
-            }
-        }
         let index = |id| axes[0].index(id);
         let background = index(model.domain.background)?;
         let mut objects = Vec::with_capacity(model.geometry.len());

@@ -9,6 +9,7 @@
 use super::{
     general::General,
     space::{Component, Lattice, Space, System, span},
+    walls::WallState,
 };
 use odezva_fdtd::pool::Pool;
 use std::sync::Mutex;
@@ -96,9 +97,16 @@ impl Fields {
         }
     }
 
-    /// H from t − dt/2 to t + dt/2, from E at t; `general`'s points last.
-    pub fn step_h(&mut self, space: &Space, general: &mut General) -> Result<(), String> {
+    /// H from t − dt/2 to t + dt/2, from E at t; conductors' walls, then
+    /// `general`'s points, last.
+    pub fn step_h(
+        &mut self,
+        space: &Space,
+        general: &mut General,
+        walls: &mut WallState,
+    ) -> Result<(), String> {
         general.keep(space, self, false);
+        space.walls.keep(walls, self);
         let (nx, nz) = (space.x.len(), space.z.len());
         let sx = space.layout.sx;
         let rows = 1..nz + 1;
@@ -146,6 +154,7 @@ impl Fields {
             }
         });
         self.pml_h(space);
+        space.walls.apply(walls, self);
         general.step_h(space, self)
     }
 

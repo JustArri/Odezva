@@ -7,12 +7,12 @@ own, `odezva-fdtd-2d`, that the job service starts per job.
 
 This is phases 1, 2 and 4 of its [design](../design/fdtd-2d.md): materials
 as the 1D FDTD takes them (conductivities, dispersion, loss tangents,
-tables, variation in space and time, diagonal anisotropy, χ⁽²⁾ and χ⁽³⁾)
-except lossy metal, perfect conductors, all four boundaries, plane waves
+tables, variation in space and time, diagonal anisotropy, χ⁽²⁾ and χ⁽³⁾),
+conformal perfect conductors and lossy metal, all four boundaries, plane waves
 at any angle in the x–z plane through open faces, probes and field
 monitors, the energy-decay and duration stops with extrapolation,
 waveguide ports with their S-parameters and port signals, and the energy
-balance with cross sections. Lossy metal, Bloch-periodic faces and elements come
+balance with cross sections. Bloch-periodic faces and elements come
 in later phases; until then a run that needs them fails and says so.
 
 ## Settings
@@ -87,7 +87,16 @@ the mesh refines rather than staircase:
   n, estimated from the samples: 1/ε = (u·n)² ⟨1/ε⟩ + (1 − (u·n)²)/⟨ε⟩
   for a component along u. Conductivities take the mean.
 - A perfect conductor holds E = 0 where an E component's point is inside
-  it; elsewhere its samples are left out of the average.
+  it; elsewhere its samples are left out of the average. Its walls are
+  [conformal](../design/fdtd-2d-conductors.md): an H_y cell the wall cuts
+  steps by the open lengths of its edges over its open area, and an H_x
+  or H_z edge it cuts takes E_y's difference to the wall over the
+  distance to it, floored where needed to keep the time step. With
+  `subpixel` at 1 the walls are a staircase.
+- A lossy metal is a perfect conductor whose walls carry its surface
+  impedance, fitted as in 1D, on the cut H points; its balance row is
+  what the walls take. A wall may not cut a varying, dispersive or
+  nonlinear material's point.
 - Outside the extent the material at its edge continues into the PML.
 - A component along x sees ε_xx, μ_xx and their conductivities, one
   along y the yy entries, one along z the zz ones (diagonal

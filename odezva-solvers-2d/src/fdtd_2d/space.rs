@@ -19,6 +19,7 @@
 use super::{
     grid::{End, Layout, Line},
     medium::{EPS_0, MU_0, Materials},
+    walls::Walls,
 };
 use crate::jobs::solver::SolverInput;
 use odezva_fdtd::pool::Pool;
@@ -97,6 +98,10 @@ pub(super) enum System {
     /// E in the plane: Hᵧ, Eₓ, E_z.
     Tm,
 }
+
+/// Samples along an in-plane E edge that may be partly outside a
+/// conductor, as the walls take them.
+const EDGE_SAMPLES: usize = 32;
 
 /// Points per thread when the thread count is automatic.
 const POINTS_PER_THREAD: usize = 16_384;
@@ -210,6 +215,9 @@ pub(super) struct SpaceSettings {
     /// The frequency below which the PML's shift lets waves through
     /// less absorbed, Hz.
     pub pml_shift_frequency: f64,
+    /// The highest frequency of the run, Hz: lossy metals' impedances are
+    /// fitted up to it.
+    pub max_frequency: f64,
 }
 
 /// The grid with what every component sees, its time step and its PML.
@@ -233,6 +241,8 @@ pub(super) struct Space {
     pub pml_z: Pml,
     /// The threads the update splits its loops over.
     pub pool: Pool,
+    /// Where conductors' walls cut H.
+    pub walls: Walls,
 }
 
 impl Space {
@@ -266,6 +276,7 @@ impl Space {
             pml_x: Pml::default(),
             pml_z: Pml::default(),
             pool: Pool::new(threads),
+            walls: Walls::default(),
         };
         for component in Component::ALL {
             let (seen, sites, lossy) =
@@ -280,6 +291,12 @@ impl Space {
             None => courant * space.stable_dt()?,
         };
         space.coefficients();
+        space.walls = Walls::new(
+            &mut space,
+            materials,
+            settings.subpixel > 1,
+            settings.max_frequency,
+        )?;
         space.pml_x = pml(&space.x, space.dt, settings.pml_shift_frequency);
         space.pml_z = pml(&space.z, space.dt, settings.pml_shift_frequency);
         Ok(space)
@@ -350,8 +367,32 @@ impl Space {
                     // A coarse look first: most dual cells hold one material.
                     let coarse = samples(x0, x1, z0, z1, 3);
                     let one = coarse.iter().all(|&(x, z)| at(x, z) == center);
-                    if electric && pec(center) {
+                    // An in-plane E edge partly outside a conductor stands
+                    // for its open part.
+                    let open_edge = || -> Option<usize> {
+                        let (from, to) = match component {
+                            Component::Ex => ((x0, zc), (x1, zc)),
+                            Component::Ez => ((xc, z0), (xc, z1)),
+                            _ => return None,
+                        };
+                        (0..EDGE_SAMPLES)
+                            .map(|k| {
+                                let t = (k as f64 + 0.5) / EDGE_SAMPLES as f64;
+                                at(from.0 + t * (to.0 - from.0), from.1 + t * (to.1 - from.1))
+                            })
+                            .find(|&material| !pec(material))
+                    };
+                    let edge = if electric && pec(center) && subpixel > 1 {
+                        open_edge()
+                    } else {
+                        None
+                    };
+                    if electric && pec(center) && edge.is_none() {
                         Fill::Conductor
+                    } else if let Some(material) = edge
+                        && one
+                    {
+                        Fill::One(material)
                     } else if one || subpixel <= 1 {
                         Fill::One(center)
                     } else {
@@ -372,10 +413,10 @@ impl Space {
                         for sample in &mut points {
                             sample.weight /= total;
                         }
-                        if points.is_empty() {
-                            Fill::Conductor
-                        } else {
-                            Fill::Mixed(points)
+                        match (points.is_empty(), edge) {
+                            (true, Some(material)) => Fill::One(material),
+                            (true, None) => Fill::Conductor,
+                            _ => Fill::Mixed(points),
                         }
                     }
                 };
