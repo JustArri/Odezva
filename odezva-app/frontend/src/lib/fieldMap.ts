@@ -27,9 +27,9 @@ export function isMap2d(arrays: Record<string, NpyArray>): boolean {
     );
 }
 
-/** The letter of a field by its unit: E for V/m, H for A/m. */
+/** The letter of a field by its unit when nothing else names it: E for V/m, H for A/m. */
 export function fieldSymbol(unit: string): string {
-    return unit === 'V/m' ? 'E' : unit === 'A/m' ? 'H' : 'F';
+    return unit === 'V/m' ? 'E' : unit === 'A/m' ? 'H' : '';
 }
 
 /**

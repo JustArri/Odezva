@@ -24,7 +24,8 @@
         scaled
     } from '$lib/results';
     import type { TouchstoneFormat } from '$lib/generated/runtime/models';
-    import type { Parameter } from '$lib/outputs';
+    import { fieldSymbols, type Parameter } from '$lib/outputs';
+    import type { MonitorField } from '$lib/generated/runtime/models';
     import type { ProjectStore } from '$lib/state/project.svelte';
     import {
         formatNumber,
@@ -55,6 +56,7 @@
         job,
         result,
         parameters = [],
+        field = null,
         snapshotUnits = null
     }: {
         store: ProjectStore;
@@ -62,6 +64,8 @@
         result: OutputResultArrayRef;
         /** The output's parameters in the job's snapshot. */
         parameters?: Parameter[];
+        /** The field a monitor recorded, if the job's snapshot has the monitor. */
+        field?: MonitorField | null;
         /** The units of the job's snapshot, which map queries are in. */
         snapshotUnits?: Units | null;
     } = $props();
@@ -299,17 +303,6 @@
         component && components.includes(component) ? component : (components[0] ?? 'x')
     );
 
-    // A 2D snapshot's map: a component or the magnitude, and its part.
-    let mapComponent = $state<MapComponent | null>(null);
-    let mapPart = $state<MapPart>('re');
-    const mapShown = $derived<MapComponent>(
-        mapComponent === 'magnitude' || (mapComponent && components.includes(mapComponent))
-            ? mapComponent
-            : shown
-    );
-    const mapPartShown = $derived<MapPart>(mapShown === 'magnitude' ? 'abs' : mapPart);
-    const partNames = { re: 'Re', im: 'Im', abs: '|·|' } as const;
-
     // The field series' frame shown.
     let frame = $state(0);
 
@@ -318,7 +311,23 @@
             ? result.data.x.unit
             : ''
     );
-    const magnitudeName = $derived(`|${fieldSymbol(fieldLabel)}|`);
+    // Components are named by their field's letter: Ex, Ey, Ez.
+    const symbol = $derived((field && fieldSymbols[field]) || fieldSymbol(fieldLabel));
+    const componentName = (c: string) => `${symbol}${c}`;
+    const magnitudeName = $derived(symbol ? `|${symbol}|` : 'Magnitude');
+    // The magnitude of the vector differs from a component's only with two or more.
+    const mapChoices = $derived<MapComponent[]>(
+        components.length > 1 ? [...components, 'magnitude'] : [...components]
+    );
+
+    // A 2D snapshot's map: a component or the magnitude, and its part.
+    let mapComponent = $state<MapComponent | null>(null);
+    let mapPart = $state<MapPart>('re');
+    const mapShown = $derived<MapComponent>(
+        mapComponent && mapChoices.includes(mapComponent) ? mapComponent : shown
+    );
+    const mapPartShown = $derived<MapPart>(mapShown === 'magnitude' ? 'abs' : mapPart);
+    const partNames = { re: 'Re', im: 'Im', abs: '|·|' } as const;
 
     // S-matrix entries shown, as [row, column], by default port 1 excited;
     // active S-parameters shown, as their port.
@@ -526,7 +535,9 @@
     {:else if result.data.type === 'field_snapshot' && isMap2d(arrays)}
         {@const data = result.data}
         {@const name =
-            mapShown === 'magnitude' ? magnitudeName : `${partNames[mapPartShown]} ${mapShown}`}
+            mapShown === 'magnitude'
+                ? magnitudeName
+                : `${partNames[mapPartShown]} ${componentName(mapShown)}`}
         <div class="grid gap-1">
             <div class="flex flex-wrap items-center gap-3">
                 <h4 class="eyebrow">
@@ -558,9 +569,17 @@
             <Plot
                 x={scaled(arrays['grid.z'], units.length.scale)}
                 series={[
-                    { label: `|${shown}|`, values: complexPart(field, 'abs') },
-                    { label: `Re ${shown}`, values: complexPart(field, 're'), dash: true },
-                    { label: `Im ${shown}`, values: complexPart(field, 'im'), dash: true }
+                    { label: `|${componentName(shown)}|`, values: complexPart(field, 'abs') },
+                    {
+                        label: `Re ${componentName(shown)}`,
+                        values: complexPart(field, 're'),
+                        dash: true
+                    },
+                    {
+                        label: `Im ${componentName(shown)}`,
+                        values: complexPart(field, 'im'),
+                        dash: true
+                    }
                 ] satisfies PlotSeries[]}
                 xLabel="z ({units.length.name})"
                 yLabel={fieldLabel || '1'}
@@ -582,7 +601,7 @@
                 x={scaled(arrays['grid.z'], units.length.scale)}
                 series={[
                     {
-                        label: shown,
+                        label: componentName(shown),
                         values: field.data.subarray(index * points, (index + 1) * points)
                     }
                 ]}
@@ -1312,7 +1331,7 @@
                 ]}
                 aria-pressed={shown === c}
                 onclick={() => (component = c)}>
-                {c}
+                {@render componentLabel(c)}
             </button>
         {/each}
     </div>
@@ -1320,7 +1339,7 @@
 
 {#snippet mapPicker()}
     <div class="ml-auto flex gap-1 text-xs" role="group" aria-label="Field component">
-        {#each [...components, 'magnitude' as const] as c (c)}
+        {#each mapChoices as c (c)}
             <button
                 type="button"
                 class={[
@@ -1329,7 +1348,7 @@
                 ]}
                 aria-pressed={mapShown === c}
                 onclick={() => (mapComponent = c)}>
-                {c === 'magnitude' ? magnitudeName : c}
+                {#if c === 'magnitude'}{magnitudeName}{:else}{@render componentLabel(c)}{/if}
             </button>
         {/each}
     </div>
@@ -1348,4 +1367,9 @@
             </button>
         {/each}
     </div>
+{/snippet}
+
+{#snippet componentLabel(c: string)}
+    <!-- prettier-ignore -->
+    <span>{symbol}<sub>{c}</sub></span>
 {/snippet}

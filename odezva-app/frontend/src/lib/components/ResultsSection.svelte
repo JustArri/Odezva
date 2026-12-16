@@ -100,8 +100,15 @@
     const result = $derived(
         diagnostic ? null : (results?.outputs[resultIndex] ?? results?.outputs[0] ?? null)
     );
+    const snapshotOutput = $derived(
+        snapshot?.outputs.find((entry) => entry.id === result?.output) ?? null
+    );
+    // The field a monitor recorded, which names its components.
+    const field = $derived(
+        snapshotOutput?.kind.type === 'field_monitor' ? snapshotOutput.kind.field : null
+    );
     const parameters = $derived.by(() => {
-        const output = snapshot?.outputs.find((entry) => entry.id === result?.output);
+        const output = snapshotOutput;
         return output && snapshot
             ? outputParameters(output.kind, snapshot.units, snapshot.excitations)
             : [];
@@ -222,6 +229,7 @@
                             {job}
                             {result}
                             {parameters}
+                            {field}
                             snapshotUnits={snapshot?.units} />
                     {/key}
                 {/if}

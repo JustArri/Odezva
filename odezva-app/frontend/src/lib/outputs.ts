@@ -18,6 +18,14 @@ export const monitorFields: Record<MonitorField, string> = {
     power_loss_density: 'Power loss density'
 };
 
+/** The letter of each vector field monitors record, which names its components: Eᵧ, Sₓ. */
+export const fieldSymbols: Partial<Record<MonitorField, string>> = {
+    e: 'E',
+    h: 'H',
+    power_flow: 'S',
+    current_density: 'J'
+};
+
 export interface Parameter {
     label: string;
     value: string;

@@ -133,5 +133,5 @@ test('ticks are round and inside the range', () => {
 test('fields are named by their unit', () => {
     expect(fieldSymbol('V/m')).toBe('E');
     expect(fieldSymbol('A/m')).toBe('H');
-    expect(fieldSymbol('W/m²')).toBe('F');
+    expect(fieldSymbol('W/m²')).toBe('');
 });
