@@ -71,6 +71,8 @@ pub(super) struct Point {
     oscillators: Vec<Oscillator>,
     /// Whether a term's values vary.
     varying_terms: bool,
+    /// χ⁽²⁾ and χ⁽³⁾ of a node, weighted by its sides.
+    nonlinear: (f64, f64),
 }
 
 impl Point {
@@ -144,6 +146,16 @@ impl Point {
         }
         let varying_terms = debye.iter().any(|term| term.term.is_varying())
             || oscillators.iter().any(|term| term.term.is_varying());
+        let nonlinear = if electric {
+            sides
+                .iter()
+                .fold((0.0, 0.0), |(chi2, chi3), &(material, weight)| {
+                    let (two, three) = materials.list[material].nonlinear;
+                    (chi2 + weight * two, chi3 + weight * three)
+                })
+        } else {
+            (0.0, 0.0)
+        };
         Self {
             index,
             sides,
@@ -158,7 +170,15 @@ impl Point {
             debye,
             oscillators,
             varying_terms,
+            nonlinear,
         }
+    }
+
+    /// The energy its nonlinear polarization holds at `field`, J/m³:
+    /// ∫E d(ε₀χ⁽²⁾E² + ε₀χ⁽³⁾E³).
+    pub fn nonlinear_energy(&self, field: f64) -> f64 {
+        let (chi2, chi3) = self.nonlinear;
+        self.vacuum * (2.0 / 3.0 * chi2 * field.powi(3) + 0.75 * chi3 * field.powi(4))
     }
 
     /// New coefficients for the varying terms, from `runtime`.
@@ -185,8 +205,9 @@ impl Point {
     }
 
     /// Advances the point: `delta` is dt times the curl (with its sign),
-    /// `old` the field before. Returns the new field.
-    pub fn step(&mut self, old: f64, delta: f64, dt: f64) -> f64 {
+    /// `old` the field before. Returns the new field; fails when a
+    /// nonlinear point's incremental permittivity leaves the stable range.
+    pub fn step(&mut self, old: f64, delta: f64, dt: f64) -> Result<f64, String> {
         let flux = self.flux + delta;
         let half_loss = dt * self.conductivity / 2.0;
         let mut numerator = flux - half_loss * old;
@@ -201,14 +222,51 @@ impl Point {
             term.p = next;
             numerator -= next;
         }
-        let new = numerator / denominator;
+        let new = if self.nonlinear == (0.0, 0.0) {
+            numerator / denominator
+        } else {
+            self.solve_nonlinear(numerator, denominator)?
+        };
         self.flux = flux - half_loss * (new + old);
         for term in &mut self.debye {
             term.p = term.alpha * term.p + term.beta * (new + old);
         }
-        new
+        Ok(new)
+    }
+
+    /// E with `denominator` E + ε₀(χ⁽²⁾E² + χ⁽³⁾E³) = `numerator`, by
+    /// Newton's method from the linear solution.
+    fn solve_nonlinear(&self, numerator: f64, denominator: f64) -> Result<f64, String> {
+        let (chi2, chi3) = (
+            self.vacuum * self.nonlinear.0,
+            self.vacuum * self.nonlinear.1,
+        );
+        let slope = |e: f64| denominator + 2.0 * chi2 * e + 3.0 * chi3 * e * e;
+        let mut e = numerator / denominator;
+        for _ in 0..NEWTON_STEPS {
+            let residual = denominator * e + chi2 * e * e + chi3 * e * e * e - numerator;
+            let step = residual / slope(e);
+            e -= step;
+            if step.abs() <= 1e-12 * e.abs().max(f64::MIN_POSITIVE) {
+                break;
+            }
+        }
+        // The incremental permittivity dD/dE sets the time step's limit.
+        let relative = (slope(e) - (denominator - self.vacuum * self.relative)) / self.vacuum;
+        let lowest = STABLE_FRACTION * self.min_relative;
+        if relative.is_nan() || relative < lowest || !e.is_finite() {
+            return Err(format!(
+                "the field {e:.4e} V/m drove a nonlinear material's incremental relative \
+                 permittivity to {relative:.4}, below the lowest the time step allows \
+                 ({lowest:.4}); lower the excitation or the susceptibilities"
+            ));
+        }
+        Ok(e)
     }
 }
+
+/// Newton iterations for a nonlinear point's field.
+const NEWTON_STEPS: usize = 30;
 
 impl Debye {
     /// The coefficients for `values`, a Debye term's.
@@ -438,12 +496,13 @@ impl General {
 
     /// Computes the new H of the general cells from E and the old H; call
     /// before the ordinary update overwrites H, then [`Self::store_h`].
-    pub fn step_h(&mut self, grid: &Grid, e: &[f64], h: &[f64]) {
+    pub fn step_h(&mut self, grid: &Grid, e: &[f64], h: &[f64]) -> Result<(), String> {
         for point in &mut self.cells {
             let j = point.index;
             let delta = -grid.dt * (e[j + 1] - e[j]) / grid.h[j];
-            point.next = point.step(h[j], delta, grid.dt);
+            point.next = point.step(h[j], delta, grid.dt)?;
         }
+        Ok(())
     }
 
     pub fn store_h(&self, h: &mut [f64]) {
@@ -454,7 +513,7 @@ impl General {
 
     /// Computes the new E of the general nodes from H and the old E; call
     /// before the ordinary update overwrites E, then [`Self::store_e`].
-    pub fn step_e(&mut self, grid: &Grid, e: &[f64], h: &[f64]) {
+    pub fn step_e(&mut self, grid: &Grid, e: &[f64], h: &[f64]) -> Result<(), String> {
         let cells = h.len();
         for point in &mut self.nodes {
             let i = point.index;
@@ -465,8 +524,19 @@ impl General {
                 _ => h[i - 1],
             };
             let delta = -grid.dt * (right - left) / grid.dual[i];
-            point.next = point.step(e[i], delta, grid.dt);
+            point.next = point.step(e[i], delta, grid.dt)?;
         }
+        Ok(())
+    }
+
+    /// The energy the nodes' nonlinear polarization holds, J/m².
+    pub fn nonlinear_energy(&self, grid: &Grid, e: &[f64]) -> f64 {
+        self.nodes
+            .iter()
+            .filter(|point| point.nonlinear != (0.0, 0.0))
+            .filter(|point| (grid.first..=grid.last).contains(&point.index))
+            .map(|point| point.nonlinear_energy(e[point.index]) * grid.dual[point.index])
+            .sum()
     }
 
     pub fn store_e(&self, e: &mut [f64]) {

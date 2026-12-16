@@ -202,6 +202,18 @@
 
     const axes = ['x', 'y', 'z'] as const;
 
+    /** Turns nonlinear terms on, with a weak Kerr term, or off. */
+    function setNonlinear(target: MaterialInfo, on: boolean) {
+        return patchKind(target, (source) => {
+            source.nonlinear = on ? { chi3: '1e-20' } : null;
+        });
+    }
+
+    const nonlinearTerms = [
+        { key: 'chi2', label: 'Second order χ⁽²⁾', unit: 'm/V', initial: '1e-12' },
+        { key: 'chi3', label: 'Third order (Kerr) χ⁽³⁾', unit: 'm²/V²', initial: '1e-20' }
+    ] as const;
+
     /** Turns per-axis values on, with none set yet, or off. */
     function setAnisotropic(target: MaterialInfo, on: boolean) {
         return patchKind(target, (source) => {
@@ -398,6 +410,41 @@
                                                     axisSource[property.key] = expression;
                                                 })} />
                                     {/each}
+                                {/each}
+                            </div>
+                        {/if}
+                    </section>
+                    <section class="grid gap-3">
+                        <label class="flex items-center gap-1.5">
+                            <input
+                                type="checkbox"
+                                class="accent-(--c-accent)"
+                                checked={!!kind.nonlinear}
+                                onchange={(event) =>
+                                    setNonlinear(target, event.currentTarget.checked)} />
+                            <span class="eyebrow">Nonlinear</span>
+                        </label>
+                        {#if kind.nonlinear}
+                            {@const nonlinear = kind.nonlinear}
+                            <p class="text-muted">
+                                D gains ε₀(χ⁽²⁾E² + χ⁽³⁾E³) along E, instantly: harmonics,
+                                self-phase modulation, a field-dependent index. Both are constants
+                                in SI. Runs with it are nonlinear, so they cannot be combined, and
+                                an energy balance holds only over the whole run.
+                            </p>
+                            <div class="grid grid-cols-2 gap-3">
+                                {#each nonlinearTerms as term (term.key)}
+                                    <OptionalExpr
+                                        label={term.label}
+                                        unit={term.unit}
+                                        info={nonlinear[term.key] ?? undefined}
+                                        fallback="none"
+                                        initial={term.initial}
+                                        clearLabel="Unset"
+                                        commit={(expression) =>
+                                            patchKind(target, (source) => {
+                                                source.nonlinear![term.key] = expression;
+                                            })} />
                                 {/each}
                             </div>
                         {/if}

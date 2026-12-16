@@ -65,7 +65,7 @@ on a non-uniform grid each region runs near its own limit.
 | `magnetic` | H = 0 at the face |
 | `periodic` | The grid wraps around |
 
-An open face needs a **constant, non-dispersive, isotropic material** at the
+An open face needs a **constant, linear, non-dispersive, isotropic material** at the
 face, because the PML and the source plane assume one. Otherwise the job
 fails and asks for padding of another material.
 
@@ -78,6 +78,10 @@ fails and asks for padding of another material.
   stays continuous, as physics requires: a pulse in a medium whose ε_r jumps
   from 1 to 4 splits into a forward wave of 0.375 and a backward one of
   −0.125.
+- **Nonlinear** points join the general update and recover E from D by
+  Newton's method; their incremental permittivity must stay above what
+  the time step allows. They need one polarization
+  ([design](../design/nonlinear-materials.md)).
 - **Lossy metal** is a perfect conductor inside; each face toward another
   material is a one-sided node with a sheet of its fitted surface
   admittance, whose heat is the metal's balance row
@@ -321,4 +325,6 @@ The solver's tests compare it with analytic solutions:
   ε, μ and σ within 1 %, a wave at 45° is exactly the half-sum of the two,
   and its balance closes within 1 % with one row per face;
 - a lossy metal (σ = 10³ S/m, and 10⁴ S/m with μ_r = 50) reflects
-  |Γ|² = |(Z_s − η₀)/(Z_s + η₀)|² and absorbs the rest within 0.5 %.
+  |Γ|² = |(Z_s − η₀)/(Z_s + η₀)|² and absorbs the rest within 0.5 %;
+- weak χ⁽²⁾ and χ⁽³⁾ slabs generate −(L/2c) d/dt(χE^n) within 1 %, and
+  their books close to 10⁻³.

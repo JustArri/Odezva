@@ -24,8 +24,9 @@ kind
     ├── magnetic_dispersion   list of dispersion terms
     ├── loss_tangent?         { tan_delta, frequency }
     ├── magnetic_loss_tangent?  the same, for μ
-    └── anisotropy?           { x?, y?, z? }, each with any of the four
-                              bulk properties
+    ├── anisotropy?           { x?, y?, z? }, each with any of the four
+    │                         bulk properties
+    └── nonlinear?            { chi2?, chi3? } in SI, constants
 ```
 
 ## Built-in materials
@@ -259,6 +260,22 @@ properties vary in space or time has no curve, and `warnings` says why.
 PEC is refused. The GUI draws it as the material's **Response**: real
 parts and loss (tan δ or the imaginary part), the fit solid, the model
 dashed, the given values as markers. See [the design](../design/dispersion-plots.md).
+
+## Nonlinear
+
+`nonlinear` adds an instantaneous polarization ε₀(χ⁽²⁾E² + χ⁽³⁾E³) along E:
+`chi2` in m/V, `chi3` in m²/V², SI whatever the project's units, and
+constant.
+
+```json
+{ "type": "normal", "epsilon_r": "2.2", "mu_r": "1", "sigma": "0", "sigma_m": "0",
+  "nonlinear": { "chi2": "1e-12", "chi3": "2e-22" } }
+```
+
+A model with one is nonlinear: its runs are not combined linearly or
+extrapolated, and energy balances hold over the whole run only. Solvers
+need the `nonlinear_materials` [capability](../solvers/capabilities.md).
+See [the design](../design/nonlinear-materials.md).
 
 ## Lossy metal
 

@@ -88,7 +88,26 @@ pub struct NormalMaterial<F> {
     /// is isotropic. Dispersion terms and loss tangents stay isotropic.
     #[serde(default = "none", skip_serializing_if = "Option::is_none")]
     pub anisotropy: Option<Anisotropy<F>>,
+    /// An instantaneous nonlinear polarization added to D.
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub nonlinear: Option<Nonlinear<F>>,
 }
+
+/// D gains ε₀(χ⁽²⁾ E² + χ⁽³⁾ E³) along E: second-order and Kerr
+/// nonlinearity, instantaneous and isotropic. Both in SI, m/V and m²/V²,
+/// and constant.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Nonlinear<F> {
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub chi2: Option<F>,
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub chi3: Option<F>,
+}
+
+static CHI2: FieldSpec = FieldSpec::constant("chi2", Quantity::Dimensionless);
+static CHI3: FieldSpec = FieldSpec::constant("chi3", Quantity::Dimensionless);
 
 fn none<T>() -> Option<T> {
     None
@@ -284,6 +303,16 @@ impl<F> FieldSet<F> for NormalMaterial<F> {
                 );
             }
         }
+        if let Some(nonlinear) = &self.nonlinear {
+            for (name, spec, value) in [
+                ("chi2", &CHI2, &nonlinear.chi2),
+                ("chi3", &CHI3, &nonlinear.chi3),
+            ] {
+                if let Some(value) = value {
+                    fields.push((format!("nonlinear.{name}"), spec, value));
+                }
+            }
+        }
         if let Some(anisotropy) = &self.anisotropy {
             for (axis, values) in [
                 ("x", &anisotropy.x),
@@ -325,6 +354,10 @@ impl<F> FieldSet<F> for NormalMaterial<F> {
             magnetic_loss_tangent: self
                 .magnetic_loss_tangent
                 .map(|loss_tangent| loss_tangent.map(f)),
+            nonlinear: self.nonlinear.map(|nonlinear| Nonlinear {
+                chi2: nonlinear.chi2.map(|value| f(&CHI2, value)),
+                chi3: nonlinear.chi3.map(|value| f(&CHI3, value)),
+            }),
             anisotropy: self.anisotropy.map(|anisotropy| {
                 let mut axis = |values: AxisProperties<F>| AxisProperties {
                     epsilon_r: values.epsilon_r.map(|value| f(&EPSILON_R, value)),
@@ -578,6 +611,7 @@ impl Materials {
             loss_tangent: None,
             magnetic_loss_tangent: None,
             anisotropy: None,
+            nonlinear: None,
         });
         let mut materials = Self::default();
         let mut changes = ChangeSet::default();

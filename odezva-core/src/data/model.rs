@@ -423,10 +423,24 @@ impl Model {
     /// What `setup` uses that a solver with `capabilities` does not support;
     /// `None` when there is no such setup. `solver` names it in the messages.
     /// Why runs of this model cannot be combined linearly: time-varying
-    /// materials break time-shift invariance, and diodes break linearity.
+    /// materials break time-shift invariance, and diodes and nonlinear
+    /// materials break linearity.
     pub fn nonlinear(&self) -> Vec<ModelIssue> {
         let mut issues = Vec::new();
         for material in &self.materials {
+            if let MaterialKind::Normal(normal) = &material.kind
+                && normal.nonlinear.is_some()
+            {
+                issues.push(ModelIssue {
+                    target: IssueTarget::Material { id: material.id },
+                    field: Some("nonlinear".into()),
+                    code: IssueCode::Unsupported,
+                    message: format!(
+                        "'{}' is nonlinear, so runs cannot be combined linearly",
+                        material.name
+                    ),
+                });
+            }
             let varying = material.kind.fields().into_iter().find(|(_, _, value)| {
                 matches!(value, ExpressionValue::Varying { variables, .. } if variables.time)
             });
@@ -1607,6 +1621,13 @@ fn check_capabilities(
                     target,
                     None,
                     format!("dispersive materials ('{}')", material.name),
+                );
+            }
+            if normal.nonlinear.is_some() && !capabilities.nonlinear_materials {
+                unsupported(
+                    target,
+                    Some("nonlinear"),
+                    format!("nonlinear materials ('{}')", material.name),
                 );
             }
             if normal.is_anisotropic() && !capabilities.anisotropic_materials {

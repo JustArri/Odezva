@@ -111,9 +111,11 @@ Left from the [conversion results](conversion.md):
 - **Excitations**: current sources, imported fields. Elliptical
   polarization is done ([design](two-polarizations.md)). In 2D and 3D, plane waves at any angle,
   ports on a region of a face, and modes from a mode solver.
-- **Materials**: nonlinear, tabulated dispersion data. Diagonal
-  anisotropy ([design](anisotropic-materials.md)) and lossy metal
-  ([design](lossy-metal.md)) are done; a full tensor waits for 2D.
+- **Materials**: tabulated dispersion data. Diagonal anisotropy
+  ([design](anisotropic-materials.md)), lossy metal
+  ([design](lossy-metal.md)) and instantaneous χ⁽²⁾ and χ⁽³⁾
+  ([design](nonlinear-materials.md)) are done; a full tensor waits for 2D,
+  dispersive Kerr and Raman responses can follow.
 - **Touchstone blocks**: an `.sNp` file as an element, built with
   tabulated dispersion, since both need one vector-fitting module: a
   rational fit with passivity enforced, stepped as one auxiliary state

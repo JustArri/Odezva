@@ -54,7 +54,7 @@ use crate::{
 use elements::Elements;
 use general::General;
 use grid::{End, Grid, Layout, MeshSettings};
-use medium::{C_0, Materials, Medium};
+use medium::{C_0, Material, Materials, Medium};
 use sampling::{FdtdMesh, LossPoint, Viewer};
 use std::{collections::HashMap, f64::consts::FRAC_PI_2};
 
@@ -108,6 +108,7 @@ impl Solver for Fdtd1d {
                 loss_tangent: true,
                 anisotropic_materials: true,
                 lossy_metal: true,
+                nonlinear_materials: true,
                 output_bands: true,
                 conversion: true,
                 lumped_elements: true,
@@ -343,7 +344,7 @@ impl<'a> RunAxis<'a> {
             if time_varying {
                 *modulation += general.modulation(grid, h, false);
             }
-            general.step_h(grid, e, h);
+            general.step_h(grid, e, h)?;
         }
         for j in 0..h.len() {
             h[j] = grid.da[j] * h[j] - grid.db[j] * (e[j + 1] - e[j]);
@@ -383,7 +384,7 @@ impl<'a> RunAxis<'a> {
             if time_varying {
                 *modulation += general.modulation(grid, e, true);
             }
-            general.step_e(grid, e, h);
+            general.step_e(grid, e, h)?;
         }
         let (nodes, cells) = (e.len(), h.len());
         for i in 1..nodes - 1 {
@@ -852,7 +853,8 @@ impl<'a> Problem<'a> {
             if open && (material.general_electric() || material.general_magnetic()) {
                 return Err(format!(
                     "material '{}' touches the open face {face}, which needs a constant, \
-                     non-dispersive material; add padding of another background or an object",
+                     linear, non-dispersive material; add padding of another background or an \
+                     object",
                     material.name
                 ));
             }
@@ -1169,6 +1171,13 @@ impl<'a> Problem<'a> {
         } else {
             vec![polarization]
         };
+        if polarizations.len() == 2 && self.materials.list.iter().any(Material::is_nonlinear) {
+            return Err(failed(
+                "nonlinear materials couple the two polarizations, which the 1D FDTD solves \
+                 apart; drive one polarization only"
+                    .into(),
+            ));
+        }
         let mut reference =
             Waveform::of_model(input.project, self.model, run_plan.reference).map_err(failed)?;
         if let Some((start, end)) = tone {
@@ -1198,13 +1207,19 @@ impl<'a> Problem<'a> {
             None => "the simultaneous run".to_owned(),
         };
         let mut warnings = Vec::new();
+        if self.materials.list.iter().any(Material::is_nonlinear) {
+            warnings.push(format!(
+                "{run_name}: nonlinear materials move energy between frequencies, so energy \
+                 balances hold over the whole run, not frequency by frequency"
+            ));
+        }
         let extrapolation = match self.stop {
             StopCriterion::EnergyDecay {
                 extrapolate: Some(db),
                 ..
             } => {
                 let reason = if !self.model.nonlinear().is_empty() {
-                    Some("it has diodes or materials that vary in time")
+                    Some("it has diodes, nonlinear materials or materials that vary in time")
                 } else if self.elements.time_varying() {
                     Some("an element's value varies in time")
                 } else {
@@ -1534,7 +1549,7 @@ fn energy(grid: &Grid, general: &General, e: &[f64], h: &[f64]) -> f64 {
         .filter(|&(j, _)| (grid.first..grid.last).contains(&j))
         .map(|(j, mu)| (mu - grid.cells[j].mu) * h[j] * h[j] * grid.h[j])
         .sum();
-    (electric + magnetic + nodes + cells) / 2.0
+    (electric + magnetic + nodes + cells) / 2.0 + general.nonlinear_energy(grid, e)
 }
 
 /// How a run's wave comes in: through a one-sided total-field/scattered-
