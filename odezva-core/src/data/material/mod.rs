@@ -85,8 +85,11 @@ fn none<T>() -> Option<T> {
     None
 }
 
-/// One term of a dispersive response. All fields must be constant.
-/// Frequencies are ordinary frequencies (Hz in SI), not angular ones.
+/// One term of a dispersive response. Frequencies are ordinary
+/// frequencies (Hz in SI), not angular ones. Fields may vary in time and
+/// space, as ε_r may: the term then follows its equation of motion with the
+/// values of the moment, its polarization and that polarization's rate of change
+/// continuous across a change.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -116,16 +119,16 @@ pub static MU_R: FieldSpec = property("mu_r", Quantity::Dimensionless).positive(
 pub static SIGMA: FieldSpec = property("sigma", Quantity::Conductivity).non_negative();
 pub static SIGMA_M: FieldSpec = property("sigma_m", Quantity::MagneticConductivity).non_negative();
 
-static DELTA: FieldSpec = FieldSpec::constant("delta", Quantity::Dimensionless);
-static RELAXATION_TIME: FieldSpec =
-    FieldSpec::constant("relaxation_time", Quantity::Time).positive();
+static DELTA: FieldSpec = property("delta", Quantity::Dimensionless);
+static RELAXATION_TIME: FieldSpec = property("relaxation_time", Quantity::Time).positive();
 static RESONANCE_FREQUENCY: FieldSpec =
-    FieldSpec::constant("resonance_frequency", Quantity::Frequency).positive();
-static DAMPING: FieldSpec = FieldSpec::constant("damping", Quantity::Frequency).non_negative();
+    property("resonance_frequency", Quantity::Frequency).positive();
+static DAMPING: FieldSpec = property("damping", Quantity::Frequency).non_negative();
+// 0 is no plasma, so a plasma can switch on.
 static PLASMA_FREQUENCY: FieldSpec =
-    FieldSpec::constant("plasma_frequency", Quantity::Frequency).positive();
+    property("plasma_frequency", Quantity::Frequency).non_negative();
 static COLLISION_FREQUENCY: FieldSpec =
-    FieldSpec::constant("collision_frequency", Quantity::Frequency).non_negative();
+    property("collision_frequency", Quantity::Frequency).non_negative();
 
 impl<F> FieldSet<F> for MaterialKind<F> {
     type With<G> = MaterialKind<G>;

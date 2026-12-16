@@ -49,7 +49,8 @@ pub(super) struct Medium {
     pub sigma_m: f64,
     /// A perfect electric conductor: E = 0 inside.
     pub pec: bool,
-    /// The largest |n| over space, time and the band.
+    /// The largest (f / f_max)·|n(f)| over space, time and the band: the
+    /// band's top frequency divided by it is the shortest wavelength.
     pub max_index: f64,
     /// The square of the highest natural frequency dispersion adds, rad²/s²:
     /// it limits the time step.
@@ -114,18 +115,84 @@ impl Property {
     }
 }
 
-/// A dispersion term with angular frequencies, rad/s.
+/// A dispersion term with angular frequencies, rad/s: its values, or with
+/// [`Property`] values that may vary.
 #[derive(Debug, Clone, Copy)]
-pub(super) enum Term {
+pub(super) enum Term<P = f64> {
     /// Δ / (1 + jωτ).
-    Debye { delta: f64, tau: f64 },
+    Debye { delta: P, tau: P },
     /// Δ ω₀² / (ω₀² − ω² + jωγ).
-    Lorentz { delta: f64, omega: f64, gamma: f64 },
+    Lorentz { delta: P, omega: P, gamma: P },
     /// −ωₚ² / (ω² − jωγ).
-    Drude { omega: f64, gamma: f64 },
+    Drude { omega: P, gamma: P },
+}
+
+impl Term<Property> {
+    /// The values at runtime coordinate `point`.
+    pub fn at(&self, runtime: Option<&ExpressionRuntime>, point: usize) -> Term {
+        let value = |property: &Property| property.value(runtime, point);
+        match self {
+            Term::Debye { delta, tau } => Term::Debye {
+                delta: value(delta),
+                tau: value(tau),
+            },
+            Term::Lorentz {
+                delta,
+                omega,
+                gamma,
+            } => Term::Lorentz {
+                delta: value(delta),
+                omega: value(omega),
+                gamma: value(gamma),
+            },
+            Term::Drude { omega, gamma } => Term::Drude {
+                omega: value(omega),
+                gamma: value(gamma),
+            },
+        }
+    }
+
+    pub fn is_varying(&self) -> bool {
+        match self {
+            Term::Debye { delta, tau } => delta.is_varying() || tau.is_varying(),
+            Term::Lorentz {
+                delta,
+                omega,
+                gamma,
+            } => delta.is_varying() || omega.is_varying() || gamma.is_varying(),
+            Term::Drude { omega, gamma } => omega.is_varying() || gamma.is_varying(),
+        }
+    }
 }
 
 impl Term {
+    /// Why these values cannot run, if they cannot.
+    pub fn invalid(&self) -> Option<String> {
+        let positive = |name: &str, value: f64| {
+            (value.is_nan() || value <= 0.0 || value.is_infinite())
+                .then(|| format!("{name} of {value}, not positive"))
+        };
+        let non_negative = |name: &str, value: f64| {
+            (value.is_nan() || value < 0.0 || value.is_infinite())
+                .then(|| format!("{name} of {value}, negative"))
+        };
+        let finite = |value: f64| (!value.is_finite()).then(|| format!("a Δ of {value}"));
+        match *self {
+            Term::Debye { delta, tau } => {
+                finite(delta).or_else(|| positive("a relaxation time", tau))
+            }
+            Term::Lorentz {
+                delta,
+                omega,
+                gamma,
+            } => finite(delta)
+                .or_else(|| positive("a resonance frequency", omega))
+                .or_else(|| non_negative("a damping", gamma)),
+            Term::Drude { omega, gamma } => non_negative("a plasma frequency", omega)
+                .or_else(|| non_negative("a collision frequency", gamma)),
+        }
+    }
+
     /// The relative susceptibility at angular frequency `w`.
     pub fn chi(&self, w: f64) -> Complex {
         let one = Complex::new(1.0, 0.0);
@@ -150,7 +217,9 @@ impl Term {
     pub fn natural_frequency(&self, relative: f64) -> f64 {
         match *self {
             Term::Debye { .. } => 0.0,
-            Term::Lorentz { delta, omega, .. } => omega * ((relative + delta) / relative).sqrt(),
+            Term::Lorentz { delta, omega, .. } => {
+                omega * ((relative + delta) / relative).max(0.0).sqrt()
+            }
             Term::Drude { omega, .. } => omega / relative.sqrt(),
         }
     }
@@ -163,8 +232,8 @@ pub(super) struct Material {
     pub mu_r: Property,
     pub sigma: Property,
     pub sigma_m: Property,
-    pub electric: Vec<Term>,
-    pub magnetic: Vec<Term>,
+    pub electric: Vec<Term<Property>>,
+    pub magnetic: Vec<Term<Property>>,
     /// Whether a property depends on `$t`.
     pub time_varying: bool,
 }
@@ -283,14 +352,86 @@ impl Materials {
             let mut mu_r = property(mu_r, &defined.mu_r, Quantity::Dimensionless)?;
             let sigma = property(sigma, &defined.sigma, Quantity::Conductivity)?;
             let sigma_m = property(sigma_m, &defined.sigma_m, Quantity::MagneticConductivity)?;
-            let terms = |terms: &[DispersionTerm<ExpressionValue>]| {
-                terms
-                    .iter()
-                    .map(|term| term_of(term, &material.name))
-                    .collect::<Result<Vec<_>, String>>()
-            };
-            let mut electric = terms(electric_dispersion)?;
-            let mut magnetic = terms(magnetic_dispersion)?;
+            let mut electric = Vec::new();
+            let mut magnetic = Vec::new();
+            for (terms, defined, list) in [
+                (
+                    electric_dispersion,
+                    &defined.electric_dispersion,
+                    &mut electric,
+                ),
+                (
+                    magnetic_dispersion,
+                    &defined.magnetic_dispersion,
+                    &mut magnetic,
+                ),
+            ] {
+                if terms.len() != defined.len() {
+                    return Err(format!("material '{}' changed its terms", material.name));
+                }
+                for (term, fields) in terms.iter().zip(defined) {
+                    // Frequencies run angular.
+                    let angular = |property| match property {
+                        Property::Constant(value) => Property::Constant(2.0 * PI * value),
+                        Property::Varying { output, scale } => Property::Varying {
+                            output,
+                            scale: 2.0 * PI * scale,
+                        },
+                    };
+                    let term = match (term, fields) {
+                        (
+                            DispersionTerm::Debye {
+                                delta,
+                                relaxation_time,
+                            },
+                            DispersionTerm::Debye {
+                                delta: delta_field,
+                                relaxation_time: tau_field,
+                            },
+                        ) => Term::Debye {
+                            delta: property(delta, delta_field, Quantity::Dimensionless)?,
+                            tau: property(relaxation_time, tau_field, Quantity::Time)?,
+                        },
+                        (
+                            DispersionTerm::Lorentz {
+                                delta,
+                                resonance_frequency,
+                                damping,
+                            },
+                            DispersionTerm::Lorentz {
+                                delta: delta_field,
+                                resonance_frequency: omega_field,
+                                damping: gamma_field,
+                            },
+                        ) => Term::Lorentz {
+                            delta: property(delta, delta_field, Quantity::Dimensionless)?,
+                            omega: property(resonance_frequency, omega_field, Quantity::Frequency)
+                                .map(angular)?,
+                            gamma: property(damping, gamma_field, Quantity::Frequency)
+                                .map(angular)?,
+                        },
+                        (
+                            DispersionTerm::Drude {
+                                plasma_frequency,
+                                collision_frequency,
+                            },
+                            DispersionTerm::Drude {
+                                plasma_frequency: omega_field,
+                                collision_frequency: gamma_field,
+                            },
+                        ) => Term::Drude {
+                            omega: property(plasma_frequency, omega_field, Quantity::Frequency)
+                                .map(angular)?,
+                            gamma: property(collision_frequency, gamma_field, Quantity::Frequency)
+                                .map(angular)?,
+                        },
+                        _ => {
+                            return Err(format!("material '{}' changed its terms", material.name));
+                        }
+                    };
+                    list.push(term);
+                }
+            }
             // A loss tangent runs as the value at infinite frequency and the
             // model's Debye terms.
             for (loss, fit, relative, list) in [
@@ -318,8 +459,8 @@ impl Materials {
                 })?;
                 *relative = Property::Constant(fit.infinite);
                 list.extend(fit.terms.iter().map(|term| Term::Debye {
-                    delta: term.delta,
-                    tau: term.relaxation_time,
+                    delta: Property::Constant(term.delta),
+                    tau: Property::Constant(term.relaxation_time),
                 }));
             }
             list.push(Material {
@@ -441,6 +582,34 @@ impl Materials {
                         ));
                     }
                     extremes.add(eps_r, mu_r);
+                    let terms = |terms: &[Term<Property>]| {
+                        terms
+                            .iter()
+                            .map(|term| {
+                                let term = term.at(runtime.as_ref(), point);
+                                match term.invalid() {
+                                    Some(why) => Err(format!(
+                                        "material '{}' has a dispersion term with {why} {}",
+                                        material.name,
+                                        at()
+                                    )),
+                                    None => Ok(term),
+                                }
+                            })
+                            .collect::<Result<Vec<_>, String>>()
+                    };
+                    let (electric, magnetic) =
+                        (terms(&material.electric)?, terms(&material.magnetic)?);
+                    extremes.natural = extremes
+                        .natural
+                        .max(natural(&electric, eps_r) + natural(&magnetic, mu_r));
+                    extremes.index = extremes.index.max(max_index(
+                        &electric,
+                        &magnetic,
+                        eps_r,
+                        mu_r,
+                        max_frequency,
+                    ));
                     if index == 0 && extremes.sigma.is_none() {
                         extremes.sigma = Some((sigma, sigma_m));
                     }
@@ -473,9 +642,8 @@ impl Materials {
                     sigma,
                     sigma_m,
                     pec: false,
-                    max_index: max_index(material, &extremes, max_frequency),
-                    natural: natural(&material.electric, extremes.eps_min)
-                        + natural(&material.magnetic, extremes.mu_min),
+                    max_index: extremes.index,
+                    natural: extremes.natural,
                     material: index,
                 }
             })
@@ -490,6 +658,10 @@ struct Extremes {
     mu_min: f64,
     mu_max: f64,
     sigma: Option<(f64, f64)>,
+    /// The largest sum of squared natural frequencies, (rad/s)².
+    natural: f64,
+    /// The largest (f / f_max)·|n(f)| over the band.
+    index: f64,
 }
 
 impl Default for Extremes {
@@ -500,6 +672,8 @@ impl Default for Extremes {
             mu_min: f64::INFINITY,
             mu_max: 0.0,
             sigma: None,
+            natural: 0.0,
+            index: 0.0,
         }
     }
 }
@@ -520,58 +694,32 @@ fn natural(terms: &[Term], relative: f64) -> f64 {
         .sum()
 }
 
-/// The largest |n| = |√(ε μ)| over the band, with dispersion, for the
-/// largest sampled ε_r and μ_r.
-fn max_index(material: &Material, extremes: &Extremes, max_frequency: f64) -> f64 {
-    let static_index = (extremes.eps_max * extremes.mu_max).sqrt();
-    if material.electric.is_empty() && material.magnetic.is_empty() {
+/// The index that sizes cells at one sample: the largest (f / f_max)·|n(f)|
+/// over the band, with dispersion, so that the shortest wavelength (or
+/// decay length) c / (f |n|) anywhere in the band gets its cells. A plasma
+/// has a large |n| far below its plasma frequency, but its fields there
+/// vary no faster than at the band's top.
+fn max_index(
+    electric: &[Term],
+    magnetic: &[Term],
+    eps_r: f64,
+    mu_r: f64,
+    max_frequency: f64,
+) -> f64 {
+    let static_index = (eps_r * mu_r).sqrt();
+    if electric.is_empty() && magnetic.is_empty() {
         return static_index;
     }
     (1..=FREQUENCY_SAMPLES)
         .map(|n| {
-            let w = 2.0 * PI * max_frequency * n as f64 / FREQUENCY_SAMPLES as f64;
+            let fraction = n as f64 / FREQUENCY_SAMPLES as f64;
+            let w = 2.0 * PI * max_frequency * fraction;
             let sum = |relative: f64, terms: &[Term]| {
                 terms
                     .iter()
                     .fold(Complex::new(relative, 0.0), |sum, term| sum + term.chi(w))
             };
-            let product = sum(extremes.eps_max, &material.electric)
-                * sum(extremes.mu_max, &material.magnetic);
-            product.abs().sqrt()
+            fraction * (sum(eps_r, electric) * sum(mu_r, magnetic)).abs().sqrt()
         })
         .fold(static_index, f64::max)
-}
-
-fn term_of(term: &DispersionTerm<ExpressionValue>, material: &str) -> Result<Term, String> {
-    let value = |value: &ExpressionValue| {
-        value
-            .constant()
-            .ok_or_else(|| format!("material '{material}' has a dispersion term without a value"))
-    };
-    let angular = |value: f64| 2.0 * PI * value;
-    Ok(match term {
-        DispersionTerm::Debye {
-            delta,
-            relaxation_time,
-        } => Term::Debye {
-            delta: value(delta)?,
-            tau: value(relaxation_time)?,
-        },
-        DispersionTerm::Lorentz {
-            delta,
-            resonance_frequency,
-            damping,
-        } => Term::Lorentz {
-            delta: value(delta)?,
-            omega: angular(value(resonance_frequency)?),
-            gamma: angular(value(damping)?),
-        },
-        DispersionTerm::Drude {
-            plasma_frequency,
-            collision_frequency,
-        } => Term::Drude {
-            omega: angular(value(plasma_frequency)?),
-            gamma: angular(value(collision_frequency)?),
-        },
-    })
 }

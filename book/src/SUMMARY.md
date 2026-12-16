@@ -62,4 +62,5 @@
 - [Extrapolating short runs](design/extrapolation.md)
 - [Plots of dispersive fits](design/dispersion-plots.md)
 - [Tone sweeps](design/tone-sweeps.md)
+- [Time-varying dispersion](design/time-varying-dispersion.md)
 - [Roadmap](design/roadmap.md)

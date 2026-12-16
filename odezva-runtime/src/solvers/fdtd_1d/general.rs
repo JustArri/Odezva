@@ -13,10 +13,15 @@
 //! Debye terms use the trapezoid rule (`P⁺ = α P + β (E⁺ + E)`), Lorentz
 //! and Drude terms the central difference with the old field. The magnetic
 //! side is the same with B, H, μ and magnetization.
+//!
+//! A term whose values vary takes new coefficients with the conductivity,
+//! half a step from the field: its polarization and that polarization's
+//! rate of change carry over, so it follows its equation of motion with the
+//! values of the moment.
 
 use super::{
     grid::{End, Grid},
-    medium::{EPS_0, MU_0, Materials, Term},
+    medium::{EPS_0, MU_0, Materials, Property, Term},
 };
 use crate::{expressions::runtime::ExpressionRuntime, jobs::solver::SolverInput};
 
@@ -25,6 +30,9 @@ use crate::{expressions::runtime::ExpressionRuntime, jobs::solver::SolverInput};
 const STABLE_FRACTION: f64 = 0.9025;
 
 struct Debye {
+    term: Term<Property>,
+    /// The share of the point the term's material fills.
+    weight: f64,
     alpha: f64,
     beta: f64,
     p: f64,
@@ -32,6 +40,8 @@ struct Debye {
 
 /// A Lorentz or Drude term: `P⁺ = a P + b P⁻ + c F`.
 struct Oscillator {
+    term: Term<Property>,
+    weight: f64,
     a: f64,
     b: f64,
     c: f64,
@@ -59,6 +69,8 @@ pub(super) struct Point {
     next: f64,
     debye: Vec<Debye>,
     oscillators: Vec<Oscillator>,
+    /// Whether a term's values vary.
+    varying_terms: bool,
 }
 
 impl Point {
@@ -93,32 +105,40 @@ impl Point {
             } else {
                 &material.magnetic
             };
-            for term in terms {
-                match *term {
-                    Term::Debye { delta, tau } => debye.push(Debye {
-                        alpha: (2.0 * tau - dt) / (2.0 * tau + dt),
-                        beta: vacuum * delta * weight * dt / (2.0 * tau + dt),
+            for &term in terms {
+                match term {
+                    Term::Debye { .. } => debye.push(Debye {
+                        term,
+                        weight,
+                        alpha: 0.0,
+                        beta: 0.0,
                         p: 0.0,
                     }),
-                    Term::Lorentz {
-                        delta,
-                        omega,
-                        gamma,
-                    } => oscillators.push(Oscillator::new(
-                        dt,
-                        omega,
-                        gamma,
-                        vacuum * weight * delta * omega * omega,
-                    )),
-                    Term::Drude { omega, gamma } => oscillators.push(Oscillator::new(
-                        dt,
-                        0.0,
-                        gamma,
-                        vacuum * weight * omega * omega,
-                    )),
+                    Term::Lorentz { .. } | Term::Drude { .. } => oscillators.push(Oscillator {
+                        term,
+                        weight,
+                        a: 0.0,
+                        b: 0.0,
+                        c: 0.0,
+                        p: 0.0,
+                        previous: 0.0,
+                    }),
                 }
             }
         }
+        // Constant terms once; varying ones when evaluated.
+        for term in &mut debye {
+            if !term.term.is_varying() {
+                term.set(term.term.at(None, 0), vacuum, dt);
+            }
+        }
+        for term in &mut oscillators {
+            if !term.term.is_varying() {
+                term.set(term.term.at(None, 0), vacuum, dt);
+            }
+        }
+        let varying_terms = debye.iter().any(|term| term.term.is_varying())
+            || oscillators.iter().any(|term| term.term.is_varying());
         Self {
             index,
             sides,
@@ -132,7 +152,31 @@ impl Point {
             next: 0.0,
             debye,
             oscillators,
+            varying_terms,
         }
+    }
+
+    /// New coefficients for the varying terms, from `runtime`.
+    fn set_terms(&mut self, runtime: Option<&ExpressionRuntime>, dt: f64) -> Result<(), String> {
+        let (point, vacuum) = (self.coordinate, self.vacuum);
+        let values = |term: &Term<Property>| {
+            let values = term.at(runtime, point);
+            match values.invalid() {
+                Some(why) => Err(format!("a dispersion term has {why}")),
+                None => Ok(values),
+            }
+        };
+        for term in self.debye.iter_mut().filter(|term| term.term.is_varying()) {
+            term.set(values(&term.term)?, vacuum, dt);
+        }
+        for term in self
+            .oscillators
+            .iter_mut()
+            .filter(|term| term.term.is_varying())
+        {
+            term.set(values(&term.term)?, vacuum, dt);
+        }
+        Ok(())
     }
 
     /// Advances the point: `delta` is dt times the curl (with its sign),
@@ -161,17 +205,34 @@ impl Point {
     }
 }
 
+impl Debye {
+    /// The coefficients for `values`, a Debye term's.
+    fn set(&mut self, values: Term, vacuum: f64, dt: f64) {
+        let Term::Debye { delta, tau } = values else {
+            return;
+        };
+        self.alpha = (2.0 * tau - dt) / (2.0 * tau + dt);
+        self.beta = vacuum * delta * self.weight * dt / (2.0 * tau + dt);
+    }
+}
+
 impl Oscillator {
-    /// For `P'' + γ P' + ω₀² P = source F`.
-    fn new(dt: f64, omega: f64, gamma: f64, source: f64) -> Self {
+    /// The coefficients for `values`, a Lorentz or Drude term's: of
+    /// `P'' + γ P' + ω₀² P = source F`.
+    fn set(&mut self, values: Term, vacuum: f64, dt: f64) {
+        let (omega, gamma, source) = match values {
+            Term::Lorentz {
+                delta,
+                omega,
+                gamma,
+            } => (omega, gamma, vacuum * self.weight * delta * omega * omega),
+            Term::Drude { omega, gamma } => (0.0, gamma, vacuum * self.weight * omega * omega),
+            Term::Debye { .. } => return,
+        };
         let c1 = 1.0 / (dt * dt) + gamma / (2.0 * dt);
-        Self {
-            a: (2.0 / (dt * dt) - omega * omega) / c1,
-            b: -(1.0 / (dt * dt) - gamma / (2.0 * dt)) / c1,
-            c: source / c1,
-            p: 0.0,
-            previous: 0.0,
-        }
+        self.a = (2.0 / (dt * dt) - omega * omega) / c1;
+        self.b = -(1.0 / (dt * dt) - gamma / (2.0 * dt)) / c1;
+        self.c = source / c1;
     }
 }
 
@@ -189,6 +250,7 @@ pub(super) struct General {
     /// Runtime coordinates, m.
     positions: Vec<f64>,
     time_varying: bool,
+    dt: f64,
 }
 
 impl General {
@@ -258,6 +320,7 @@ impl General {
             runtime,
             positions,
             time_varying: materials.time_varying(),
+            dt: grid.dt,
         };
         // Constant and space-only values once; time-varying ones are updated
         // every step.
@@ -342,6 +405,12 @@ impl General {
                             return Err(format!("a conductivity is {value} {}", at()));
                         }
                         point.conductivity = value;
+                        if point.varying_terms {
+                            let at = at();
+                            point
+                                .set_terms(runtime, self.dt)
+                                .map_err(|error| format!("{error} {at}"))?;
+                        }
                     }
                 }
             }

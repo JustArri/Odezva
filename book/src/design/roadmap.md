@@ -93,8 +93,8 @@ Left from the [conversion results](conversion.md):
   so it comes as a post-processing request later.
 - **Energy spectra per frequency**: done (2026-12-16), as each port
   wave's energy spectral density in [port signals](port-signals.md).
-- **Time-varying dispersion terms**: Debye and Lorentz terms whose
-  parameters vary in time.
+- **Time-varying dispersion terms**: done (2026-12-16); every term field
+  may vary in time and space ([design](time-varying-dispersion.md)).
 
 ## 4. Fields
 

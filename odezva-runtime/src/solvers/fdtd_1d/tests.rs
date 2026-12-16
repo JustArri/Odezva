@@ -207,6 +207,13 @@ fn run_meshed(
             .with_choice("excitation", "tone_sweep")
             .with("tones", &tones),
     };
+    run_setup(project, setup)
+}
+
+fn run_setup(
+    project: &mut Project,
+    setup: SolverSetup<String>,
+) -> Result<Results<crate::jobs::results::Array>, JobError> {
     let setup = project
         .create_setup(SetupInput {
             name: format!("td {}", project.revision()),
@@ -2085,6 +2092,163 @@ fn a_modulated_sheet_between_ports_has_the_conversion_matrix() {
         }
     }
     assert!(worst < 0.01, "off by {worst}");
+}
+
+#[test]
+fn varying_terms_that_keep_their_values_run_as_constant_ones() {
+    use crate::data::material::DispersionTerm;
+    let run = |varying: &str| {
+        let mut project = project("100");
+        let field = |value: &str| format!("{value}{varying}");
+        let slab = material(
+            &mut project,
+            "slab",
+            NormalMaterial {
+                electric_dispersion: vec![
+                    DispersionTerm::Debye {
+                        delta: field("2"),
+                        relaxation_time: field("0.05"),
+                    },
+                    DispersionTerm::Lorentz {
+                        delta: field("1.5"),
+                        resonance_frequency: field("6"),
+                        damping: field("0.5"),
+                    },
+                ],
+                magnetic_dispersion: vec![DispersionTerm::Drude {
+                    plasma_frequency: field("2"),
+                    collision_frequency: field("1"),
+                }],
+                ..normal("2")
+            },
+        );
+        layers(
+            &mut project,
+            &[("slab", slab, "40", "60"), ("after", VACUUM, "60", "100")],
+        );
+        plane_wave(&mut project, Direction::PlusZ, Polarization::X);
+        project
+            .create_output(OutputInput {
+                name: "behind".into(),
+                kind: OutputKind::FieldProbe {
+                    field: ProbeField::E,
+                    component: Component::X,
+                    position: Point::z("80".into()),
+                    band: None,
+                    conversion: None,
+                },
+            })
+            .unwrap();
+        let results = run_with(&mut project, StopCriterion::Duration { time: "3".into() }).unwrap();
+        signal(&results, 0).2
+    };
+    let (constant, varying) = (run(""), run(" + 0 * $t"));
+    assert_eq!(constant.len(), varying.len());
+    let peak = constant.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+    assert!(peak > 0.1);
+    for (a, b) in constant.iter().zip(&varying) {
+        assert!((a - b).abs() < 1e-12 * peak, "{a} against {b}");
+    }
+}
+
+#[test]
+fn a_plasma_switched_on_around_a_wave_raises_its_frequency() {
+    // Flash ionization: a plasma of f_p = 8 GHz appears at 4 ns while a
+    // 5.5–6.5 GHz pulse is inside. The wave keeps its wavelength, so its
+    // frequency rises to √(f² + f_p²), 10 GHz at 6 GHz.
+    let mut project = project_in("3000", "5.5", "6.5");
+    let plasma = material(
+        &mut project,
+        "plasma",
+        NormalMaterial {
+            electric_dispersion: vec![crate::data::material::DispersionTerm::Drude {
+                plasma_frequency: "4 * (1 + tanh(($t - 4) / 0.005))".into(),
+                collision_frequency: "0".into(),
+            }],
+            ..normal("1")
+        },
+    );
+    layers(
+        &mut project,
+        &[
+            ("plasma", plasma, "100", "2900"),
+            ("exit", VACUUM, "2900", "3000"),
+        ],
+    );
+    plane_wave(&mut project, Direction::PlusZ, Polarization::X);
+    project
+        .create_output(OutputInput {
+            name: "behind".into(),
+            kind: OutputKind::FieldProbe {
+                field: ProbeField::E,
+                component: Component::X,
+                position: Point::z("2950".into()),
+                band: Some(Band {
+                    start: "0".into(),
+                    end: "12".into(),
+                }),
+                conversion: None,
+            },
+        })
+        .unwrap();
+    let results = run_with(&mut project, StopCriterion::Duration { time: "26".into() }).unwrap();
+
+    let OutputData::TimeSignal(probe) = &results.outputs[0].data else {
+        panic!("time signal expected");
+    };
+    let band = probe.band.as_ref().expect("a band spectrum");
+    let frequencies = real(&band.frequencies.data);
+    let (peak, _) =
+        frequencies
+            .iter()
+            .zip(complex(&band.values.data))
+            .fold((0.0, 0.0), |best, (&f, value)| {
+                if value.abs() > best.1 {
+                    (f, value.abs())
+                } else {
+                    best
+                }
+            });
+    assert!((peak / 10e9 - 1.0).abs() < 0.02, "peak at {peak} Hz");
+}
+
+#[test]
+fn a_plasma_switched_on_takes_its_energy_in_the_totals() {
+    // A 4–8 GHz pulse is inside a 400 mm slab when its plasma appears:
+    // the electrons born there keep part of the wave's energy, which counts
+    // as the plasma's, and the totals add up with it.
+    let mut project = project_in("600", "4", "8");
+    let plasma = material(
+        &mut project,
+        "plasma",
+        NormalMaterial {
+            electric_dispersion: vec![crate::data::material::DispersionTerm::Drude {
+                plasma_frequency: "4 * (1 + tanh(($t - 1.9) / 0.005))".into(),
+                collision_frequency: "0".into(),
+            }],
+            ..normal("1")
+        },
+    );
+    layers(
+        &mut project,
+        &[
+            ("plasma", plasma, "100", "500"),
+            ("exit", VACUUM, "500", "600"),
+        ],
+    );
+    plane_wave(&mut project, Direction::PlusZ, Polarization::X);
+    energy_balance(&mut project);
+    let setup = SolverSetup::new("fdtd_1d")
+        .with("cells_per_wavelength", "30")
+        .with("min_cell_size", "0.01")
+        .with("frequency_points", "21")
+        .with_choice("stop", "duration")
+        .with("duration", "12");
+    let results = run_setup(&mut project, setup).unwrap();
+    let totals = fractions(&results).totals;
+    assert_eq!(totals.modulation, 0.0);
+    assert!(totals.absorbed > 0.01 * totals.injected, "{totals:?}");
+    assert!(totals.residual.abs() < 0.02 * totals.injected, "{totals:?}");
 }
 
 #[test]
