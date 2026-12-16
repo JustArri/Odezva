@@ -1,9 +1,8 @@
 <script lang="ts">
     import Icon from '@iconify/svelte';
     import plus from '@iconify-icons/lucide/plus';
-    import folderPlus from '@iconify-icons/lucide/folder-plus';
     import chevron from '@iconify-icons/lucide/chevron-right';
-    import folder from '@iconify-icons/lucide/folder';
+    import shapes from '@iconify-icons/lucide/shapes';
     import arrowUp from '@iconify-icons/lucide/arrow-up';
     import arrowDown from '@iconify-icons/lucide/arrow-down';
     import * as edits from '$lib/edits';
@@ -302,7 +301,12 @@
                 title={parent == null ? 'Add a group' : 'Add a group inside the group'}
                 aria-label="Add a group"
                 onclick={addGroup}>
-                <Icon icon={folderPlus} class="size-3.5" />
+                <span class="relative">
+                    <Icon icon={shapes} class="size-3.5" />
+                    <Icon
+                        icon={plus}
+                        class="bg-panel absolute -right-1.5 -bottom-1 size-2.5 rounded-full" />
+                </span>
             </button>
         </div>
         <ul
@@ -352,7 +356,7 @@
                                     !collapsed.has(entry.id) && 'rotate-90'
                                 ]} />
                         </button>
-                        <Icon icon={folder} class="text-muted size-3.5 shrink-0" />
+                        <Icon icon={shapes} class="text-muted size-3.5 shrink-0" />
                         <span class="truncate" class:text-muted={!entry.enabled}>{entry.name}</span>
                         <span class="text-muted ml-auto text-xs">
                             {entry.enabled ? row.size : 'disabled'}
