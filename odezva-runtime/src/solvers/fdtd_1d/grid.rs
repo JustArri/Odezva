@@ -83,10 +83,12 @@ pub(super) struct Grid {
 }
 
 impl Grid {
+    /// The grid of `layout`, its time step at most `dt` when given.
     pub fn build(
         layout: &Layout,
         mesh: &MeshSettings,
         boundaries: (Boundary, Boundary),
+        dt: Option<f64>,
     ) -> Result<Self, String> {
         let (mut x, mut cells) = mesh_extent(layout, mesh);
         let low_pml = boundaries.0 == Boundary::Open;
@@ -197,7 +199,8 @@ impl Grid {
         if max_row == 0.0 {
             return Err("the whole domain is a perfect conductor".into());
         }
-        let dt = COURANT * 2.0 / max_row.sqrt();
+        let stable = COURANT * 2.0 / max_row.sqrt();
+        let dt = dt.map_or(stable, |dt| dt.min(stable));
 
         let mut ca = vec![0.0; nodes];
         let mut cb = vec![0.0; nodes];

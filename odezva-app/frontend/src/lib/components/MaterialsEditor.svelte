@@ -31,6 +31,7 @@
     } from '$lib/materials';
     import EntityList from './EntityList.svelte';
     import ExprInput from './ExprInput.svelte';
+    import OptionalExpr from './OptionalExpr.svelte';
     import TextCell from './TextCell.svelte';
     import DispersionTerms from './DispersionTerms.svelte';
     import MaterialResponse from './MaterialResponse.svelte';
@@ -194,6 +195,15 @@
         return side && kind[side.loss] ? `${property.label} at f` : property.label;
     }
 
+    const axes = ['x', 'y', 'z'] as const;
+
+    /** Turns per-axis values on, with none set yet, or off. */
+    function setAnisotropic(target: MaterialInfo, on: boolean) {
+        return patchKind(target, (source) => {
+            source.anisotropy = on ? { x: {}, y: {}, z: {} } : null;
+        });
+    }
+
     const properties = $derived([
         { key: 'epsilon_r', label: 'Relative permittivity εr', unit: '' },
         { key: 'mu_r', label: 'Relative permeability μr', unit: '' },
@@ -312,6 +322,46 @@
                                         })} />
                             {/each}
                         </div>
+                    </section>
+                    <section class="grid gap-3">
+                        <label class="flex items-center gap-1.5">
+                            <input
+                                type="checkbox"
+                                class="accent-(--c-accent)"
+                                checked={!!kind.anisotropy}
+                                onchange={(event) =>
+                                    setAnisotropic(target, event.currentTarget.checked)} />
+                            <span class="eyebrow">Anisotropic</span>
+                        </label>
+                        {#if kind.anisotropy}
+                            {@const anisotropy = kind.anisotropy}
+                            <p class="text-muted">
+                                Values along the coordinate axes, for a crystal aligned with them: a
+                                diagonal tensor. Each one left unset is the value above. E along an
+                                axis sees that axis's εr and σ; H along it, its μr and σm. In 1D
+                                along z, a wave sees x and y, so z only matters to solvers in more
+                                dimensions. Dispersion terms and loss tangents stay isotropic.
+                            </p>
+                            <div class="grid grid-cols-3 gap-3">
+                                {#each properties as property (property.key)}
+                                    {#each axes as axis (axis)}
+                                        <OptionalExpr
+                                            label={`${property.label.split(' ').at(-1)} along ${axis}`}
+                                            unit={property.unit}
+                                            info={anisotropy[axis]?.[property.key]}
+                                            fallback={`as above, ${kind[property.key].expression}`}
+                                            initial={kind[property.key].expression}
+                                            clearLabel="Unset"
+                                            commit={(expression) =>
+                                                patchKind(target, (source) => {
+                                                    const axisSource = (source.anisotropy![axis] ??=
+                                                        {});
+                                                    axisSource[property.key] = expression;
+                                                })} />
+                                    {/each}
+                                {/each}
+                            </div>
+                        {/if}
                     </section>
                     {#each lossSides as side (side.loss)}
                         {@const loss = kind[side.loss]}

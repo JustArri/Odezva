@@ -26,6 +26,7 @@ fn normal(epsilon_r: &str, sigma: &str) -> NormalMaterial<String> {
         magnetic_dispersion: Vec::new(),
         loss_tangent: None,
         magnetic_loss_tangent: None,
+        anisotropy: None,
     }
 }
 

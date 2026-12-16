@@ -1240,6 +1240,7 @@ mod tests {
             magnetic_dispersion: Vec::new(),
             loss_tangent: None,
             magnetic_loss_tangent: None,
+            anisotropy: None,
         }
     }
 
@@ -3060,6 +3061,7 @@ mod tests {
             space_varying_materials: false,
             dispersion: false,
             loss_tangent: false,
+            anisotropic_materials: false,
             output_bands: false,
             conversion: false,
             lumped_elements: false,

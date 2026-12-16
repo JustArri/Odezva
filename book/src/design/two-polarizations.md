@@ -7,7 +7,8 @@ which needs everything in the run to lie along one axis. Two things don't:
 - an **elliptically polarized** plane wave, whose E turns in the x–y plane;
 - excitations **solved together** at different angles.
 
-A third, anisotropic materials, will need it too.
+A third, [anisotropic materials](anisotropic-materials.md), fixes the two
+systems to x and y.
 
 ## The solver
 

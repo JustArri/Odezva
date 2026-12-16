@@ -36,6 +36,7 @@ use crate::{
         excitation::{ExcitationId, ExcitationKind, Mode, Terminal, plane_wave_vectors},
         field::Quantity,
         geometry::Axis,
+        material::MaterialKind,
         model::{Model, ModelExcitation},
         object::Shape,
         setting::{SettingSpec, Settings},
@@ -53,7 +54,7 @@ use crate::{
 use elements::Elements;
 use general::General;
 use grid::{End, Grid, Layout, MeshSettings};
-use medium::{C_0, Materials};
+use medium::{C_0, Materials, Medium};
 use sampling::{FdtdMesh, LossPoint, Viewer};
 use std::{collections::HashMap, f64::consts::FRAC_PI_2};
 
@@ -105,6 +106,7 @@ impl Solver for Fdtd1d {
                 space_varying_materials: true,
                 dispersion: true,
                 loss_tangent: true,
+                anisotropic_materials: true,
                 output_bands: true,
                 conversion: true,
                 lumped_elements: true,
@@ -168,7 +170,13 @@ impl Solver for Fdtd1d {
         let axes = problem.axes(input).map_err(SolverError::Failed)?;
         let mut mesh = FdtdMesh::new(
             &problem.grid,
-            &problem.materials,
+            [
+                &problem.materials,
+                problem
+                    .cross
+                    .as_ref()
+                    .map_or(&problem.materials, |(cross, _)| cross),
+            ],
             &problem.ports,
             &problem.elements,
             axes,
@@ -250,6 +258,10 @@ fn needs_two_axes(drivers: &[Driver]) -> bool {
 /// ẑ × it. In isotropic media the two are independent, so each steps on its
 /// own with its own share of each drive.
 struct RunAxis<'a> {
+    /// Its own: the same mesh and step, with what anisotropic materials
+    /// show a field along it.
+    grid: &'a Grid,
+    materials: &'a Materials,
     /// Each driver's share along it: cos of the angle between them for a
     /// wave or a port; 1 for an ideal source, whose sheet has its own sign.
     shares: Vec<f64>,
@@ -269,10 +281,14 @@ impl<'a> RunAxis<'a> {
         input: &SolverInput,
         problem: &'a Problem,
         drivers: &[Driver],
-        polarization: Polarization,
+        (index, polarization): (usize, Polarization),
     ) -> Result<Self, String> {
-        let grid = &problem.grid;
-        let general = General::new(input, grid, &problem.materials)?;
+        // With anisotropic materials the second axis is y, with its own.
+        let (grid, materials) = match (&problem.cross, index) {
+            (Some((materials, grid)), 1) => (grid, materials),
+            _ => (&problem.grid, &problem.materials),
+        };
+        let general = General::new(input, grid, materials)?;
         let lumped = problem
             .elements
             .run(input, (polarization.cos, polarization.sin))?;
@@ -290,6 +306,8 @@ impl<'a> RunAxis<'a> {
             sigma[i] = value;
         }
         Ok(Self {
+            grid,
+            materials,
             shares,
             general,
             lumped,
@@ -304,14 +322,14 @@ impl<'a> RunAxis<'a> {
     /// H to `half`, from E: each drive's value now is `now`.
     fn step_h(
         &mut self,
-        grid: &Grid,
-        materials: &Materials,
         drivers: &[Driver],
         now: &[f64],
         half: f64,
         time_varying: bool,
     ) -> Result<(), String> {
         let Self {
+            grid,
+            materials,
             e,
             h,
             general,
@@ -341,14 +359,14 @@ impl<'a> RunAxis<'a> {
     #[allow(clippy::too_many_arguments)]
     fn step_e(
         &mut self,
-        grid: &Grid,
-        materials: &Materials,
         drivers: &[Driver],
         (now, next, halves): (&[f64], &[f64], &[f64]),
         time: f64,
         (time_varying, elements): (bool, bool),
     ) -> Result<(), String> {
         let Self {
+            grid,
+            materials,
             e,
             h,
             general,
@@ -441,13 +459,13 @@ impl<'a> RunAxis<'a> {
     }
 
     /// The energy its fields hold, J/m².
-    fn energy_fields(&self, grid: &Grid) -> f64 {
-        energy(grid, &self.general, &self.e, &self.h)
+    fn energy_fields(&self) -> f64 {
+        energy(self.grid, &self.general, &self.e, &self.h)
     }
 
     /// The energy its fields and elements hold, J/m².
-    fn energy(&self, grid: &Grid) -> f64 {
-        self.energy_fields(grid) + self.lumped.energy(&self.e)
+    fn energy(&self) -> f64 {
+        self.energy_fields() + self.lumped.energy(&self.e)
     }
 }
 
@@ -616,9 +634,14 @@ const SAMPLED_TRANSITS: f64 = 50.0;
 /// criterion.
 struct Problem<'a> {
     model: &'a Model,
+    /// As E along x sees them, or along any axis when no material is
+    /// anisotropic.
     materials: Materials,
     elements: Elements,
     grid: Grid,
+    /// With anisotropic materials, the materials and grid E along y sees,
+    /// on the same mesh and time step; runs then hold x and y.
+    cross: Option<(Materials, Grid)>,
     stop: StopCriterion,
     /// That the mesh resolves, Hz.
     max_frequency: f64,
@@ -717,7 +740,14 @@ impl<'a> Problem<'a> {
         }
 
         // Sample every material over the space it fills.
-        let materials = Materials::new(input, model)?;
+        let materials = Materials::new(input, model, Axis::X)?;
+        let anisotropic = model.materials.iter().any(|material| match &material.kind {
+            MaterialKind::Normal(normal) => normal.is_anisotropic(),
+            MaterialKind::Pec => false,
+        });
+        let cross_materials = anisotropic
+            .then(|| Materials::new(input, model, Axis::Y))
+            .transpose()?;
         let mut regions = vec![Vec::new(); materials.list.len()];
         regions[materials.index(model.domain.background)?].push((extent.start, extent.end));
         let mut objects = Vec::new();
@@ -740,28 +770,64 @@ impl<'a> Problem<'a> {
                 2.0 * longest_signal + SAMPLED_TRANSITS * (extent.end - extent.start) / C_0
             }
         };
-        let media = materials.media(input, &regions, duration, max_frequency)?;
-        let objects: Vec<_> = objects
-            .into_iter()
-            .map(|(start, end, material)| (start, end, media[material]))
-            .collect();
+        let mut media = materials.media(input, &regions, duration, max_frequency)?;
+        let mut cross_media = match &cross_materials {
+            Some(cross) => Some(cross.media(input, &regions, duration, max_frequency)?),
+            None => None,
+        };
+        // Both axes share a mesh: the slower medium sizes it.
+        if let Some(cross) = &mut cross_media {
+            for (along_x, along_y) in media.iter_mut().zip(cross.iter_mut()) {
+                let index = along_x.max_index.max(along_y.max_index);
+                let natural = along_x.natural.max(along_y.natural);
+                for medium in [along_x, along_y] {
+                    medium.max_index = index;
+                    medium.natural = natural;
+                }
+            }
+        }
 
         let mut elements = Elements::new(input, model)?;
-        let grid = Grid::build(
-            &Layout {
-                start: extent.start,
-                end: extent.end,
-                objects: &objects,
-                sheets: &elements.positions(),
-                background: media[materials.index(model.domain.background)?],
-            },
-            &MeshSettings {
-                cells_per_wavelength: settings.number("cells_per_wavelength"),
-                min_cell_size: settings.number("min_cell_size"),
-                max_frequency,
-            },
-            (model.domain.boundaries.z_min, model.domain.boundaries.z_max),
-        )?;
+        let sheets = elements.positions();
+        let mesh_settings = MeshSettings {
+            cells_per_wavelength: settings.number("cells_per_wavelength"),
+            min_cell_size: settings.number("min_cell_size"),
+            max_frequency,
+        };
+        let boundaries = (model.domain.boundaries.z_min, model.domain.boundaries.z_max);
+        let background = materials.index(model.domain.background)?;
+        let build = |media: &[Medium], dt: Option<f64>| {
+            let objects: Vec<_> = objects
+                .iter()
+                .map(|&(start, end, material)| (start, end, media[material]))
+                .collect();
+            Grid::build(
+                &Layout {
+                    start: extent.start,
+                    end: extent.end,
+                    objects: &objects,
+                    sheets: &sheets,
+                    background: media[background],
+                },
+                &mesh_settings,
+                boundaries,
+                dt,
+            )
+        };
+        let mut grid = build(&media, None)?;
+        let cross = match (cross_materials, &cross_media) {
+            (Some(cross_materials), Some(cross_media)) => {
+                let mut cross_grid = build(cross_media, None)?;
+                // One time step for both: the shorter.
+                if cross_grid.dt < grid.dt {
+                    grid = build(&media, Some(cross_grid.dt))?;
+                } else if grid.dt < cross_grid.dt {
+                    cross_grid = build(cross_media, Some(grid.dt))?;
+                }
+                Some((cross_materials, cross_grid))
+            }
+            _ => None,
+        };
 
         // The PML and the sources assume a constant medium at open faces.
         let faces = [
@@ -770,6 +836,18 @@ impl<'a> Problem<'a> {
         ];
         for (open, cell, face) in faces {
             let material = &materials.list[grid.cells[cell].material];
+            // The list keeps the model's order.
+            if open
+                && let MaterialKind::Normal(normal) =
+                    &model.materials[grid.cells[cell].material].kind
+                && normal.is_anisotropic()
+            {
+                return Err(format!(
+                    "material '{}' is anisotropic and touches the open face {face}, whose \
+                     waves need one impedance; add padding of another background or an object",
+                    material.name
+                ));
+            }
             if open && (material.general_electric() || material.general_magnetic()) {
                 return Err(format!(
                     "material '{}' touches the open face {face}, which needs a constant, \
@@ -783,7 +861,13 @@ impl<'a> Problem<'a> {
             [i.checked_sub(1), (i < grid.h.len()).then_some(i)]
                 .into_iter()
                 .flatten()
-                .any(|j| materials.list[grid.cells[j].material].general_electric())
+                .any(|j| {
+                    let index = grid.cells[j].material;
+                    materials.list[index].general_electric()
+                        || cross
+                            .as_ref()
+                            .is_some_and(|(cross, _)| cross.list[index].general_electric())
+                })
         };
         elements.attach(&grid, general_node)?;
         let frequencies = spectral::linspace(
@@ -848,6 +932,7 @@ impl<'a> Problem<'a> {
             materials,
             elements,
             grid,
+            cross,
             stop,
             max_frequency,
             frequencies,
@@ -904,6 +989,9 @@ impl<'a> Problem<'a> {
 
     /// How many axes the setup's runs need: 2 when one drives along two.
     fn axes(&self, input: &SolverInput) -> Result<usize, String> {
+        if self.cross.is_some() {
+            return Ok(2);
+        }
         let plans = match self.together(input)? {
             Some(together) => vec![together],
             None => {
@@ -1056,8 +1144,11 @@ impl<'a> Problem<'a> {
             .ok_or_else(|| failed("a run needs a drive".into()))?
             .source
             .polarization;
-        // The second axis only when a drive reaches it.
-        let polarizations: Vec<Polarization> = if needs_two_axes(&drivers) {
+        // The second axis only when a drive reaches it; x and y with
+        // anisotropic materials, which see each differently.
+        let polarizations: Vec<Polarization> = if self.cross.is_some() {
+            vec![Polarization::new(0.0), Polarization::new(FRAC_PI_2)]
+        } else if needs_two_axes(&drivers) {
             vec![polarization, polarization.turned(FRAC_PI_2)]
         } else {
             vec![polarization]
@@ -1120,7 +1211,9 @@ impl<'a> Problem<'a> {
         let materials = &self.materials;
         let mut axes = polarizations
             .iter()
-            .map(|&along| RunAxis::new(input, self, &drivers, along))
+            .copied()
+            .enumerate()
+            .map(|along| RunAxis::new(input, self, &drivers, along))
             .collect::<Result<Vec<_>, String>>()
             .map_err(failed)?;
         let dt = grid.dt;
@@ -1222,7 +1315,11 @@ impl<'a> Problem<'a> {
 
         let mut decayed = false;
         let mut taken = steps;
-        let time_varying = materials.time_varying();
+        let time_varying = materials.time_varying()
+            || self
+                .cross
+                .as_ref()
+                .is_some_and(|(cross, _)| cross.time_varying());
         let elements = !self.elements.is_empty();
         for n in 0..steps {
             let t = n as f64 * dt;
@@ -1239,7 +1336,7 @@ impl<'a> Problem<'a> {
                 .map_err(failed)?;
             let mut scattered = Vec::with_capacity(axes.len());
             for axis in &mut axes {
-                axis.step_h(grid, materials, &drivers, &now, half, time_varying)
+                axis.step_h(&drivers, &now, half, time_varying)
                     .map_err(failed)?;
                 scattered.push(axis.scattered(&drivers));
             }
@@ -1250,8 +1347,6 @@ impl<'a> Problem<'a> {
             let next = values(&mut drivers, time).map_err(failed)?;
             for axis in &mut axes {
                 axis.step_e(
-                    grid,
-                    materials,
                     &drivers,
                     (&now, &next, &halves),
                     time,
@@ -1281,7 +1376,7 @@ impl<'a> Problem<'a> {
             }
 
             if (decay.is_some() || energy_series.is_some()) && n % ENERGY_INTERVAL == 0 {
-                let energy: f64 = axes.iter().map(|axis| axis.energy(grid)).sum();
+                let energy: f64 = axes.iter().map(RunAxis::energy).sum();
                 peak_energy = peak_energy.max(energy);
                 energy_db = 10.0 * (energy / peak_energy).log10();
                 if let Some(series) = &mut energy_series {
@@ -1355,7 +1450,7 @@ impl<'a> Problem<'a> {
         let (mut stored, mut modulation, mut dissipated) = (0.0, 0.0, 0.0);
         for axis in &axes {
             let books = axis.lumped.totals(&axis.e);
-            stored += axis.energy_fields(grid) + books.stored;
+            stored += axis.energy_fields() + books.stored;
             modulation += axis.modulation + books.modulation;
             dissipated += books.dissipated;
         }

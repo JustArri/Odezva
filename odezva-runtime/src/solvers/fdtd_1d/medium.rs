@@ -8,6 +8,7 @@
 use crate::{
     data::{
         field::Quantity,
+        geometry::Axis,
         material::{DispersionTerm, MaterialId, MaterialKind, NormalMaterial},
         model::Model,
     },
@@ -283,7 +284,9 @@ pub(super) struct Materials {
 }
 
 impl Materials {
-    pub fn new(input: &SolverInput, model: &Model) -> Result<Self, String> {
+    /// The materials as a field with E along `e` sees them: x or y, which
+    /// differ only for anisotropic materials.
+    pub fn new(input: &SolverInput, model: &Model, e: Axis) -> Result<Self, String> {
         let units = input.project.units();
         let definitions = &input.project.definition().materials();
         let mut expressions: Vec<ExpressionId> = Vec::new();
@@ -339,19 +342,17 @@ impl Materials {
                 }
             };
             let NormalMaterial {
-                epsilon_r,
-                mu_r,
-                sigma,
-                sigma_m,
                 electric_dispersion,
                 magnetic_dispersion,
                 loss_tangent,
                 magnetic_loss_tangent,
+                ..
             } = normal;
-            let mut eps_r = property(epsilon_r, &defined.epsilon_r, Quantity::Dimensionless)?;
-            let mut mu_r = property(mu_r, &defined.mu_r, Quantity::Dimensionless)?;
-            let sigma = property(sigma, &defined.sigma, Quantity::Conductivity)?;
-            let sigma_m = property(sigma_m, &defined.sigma_m, Quantity::MagneticConductivity)?;
+            let (value, field) = (normal.along(e), defined.along(e));
+            let mut eps_r = property(value.epsilon_r, field.epsilon_r, Quantity::Dimensionless)?;
+            let mut mu_r = property(value.mu_r, field.mu_r, Quantity::Dimensionless)?;
+            let sigma = property(value.sigma, field.sigma, Quantity::Conductivity)?;
+            let sigma_m = property(value.sigma_m, field.sigma_m, Quantity::MagneticConductivity)?;
             let mut electric = Vec::new();
             let mut magnetic = Vec::new();
             for (terms, defined, list) in [
