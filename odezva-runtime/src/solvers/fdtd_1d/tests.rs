@@ -168,6 +168,10 @@ enum StopCriterion {
     Duration {
         time: String,
     },
+    /// Energy decay to −60 dB, with a tone sweep of `tones` runs.
+    ToneSweep {
+        tones: String,
+    },
 }
 
 fn run_with(
@@ -197,6 +201,11 @@ fn run_meshed(
         StopCriterion::Duration { time } => setup
             .with_choice("stop", "duration")
             .with("duration", &time),
+        StopCriterion::ToneSweep { tones } => setup
+            .with_choice("stop", "energy_decay")
+            .with("level_db", "-60")
+            .with_choice("excitation", "tone_sweep")
+            .with("tones", &tones),
     };
     let setup = project
         .create_setup(SetupInput {
@@ -1992,6 +2001,47 @@ fn a_modulated_sheet_radiates_the_first_order_sidebands_to_a_probe() {
         }
     }
     assert!(worst < 0.01, "off by {worst}");
+}
+
+#[test]
+fn a_tone_sweep_separates_orders_a_wide_signal_would_overlap() {
+    // 3–7 GHz is four times wider than the 1 GHz modulation: one pulse
+    // would mix every order, but one tone per frequency keeps them apart.
+    let mut project = project_in("100", "3", "7");
+    let expected = modulated_sheet(&mut project);
+    plane_wave(&mut project, Direction::PlusZ, Polarization::X);
+    project
+        .create_output(OutputInput {
+            name: "behind".into(),
+            kind: OutputKind::FieldProbe {
+                field: ProbeField::E,
+                component: Component::X,
+                position: Point::z("80".into()),
+                band: None,
+                conversion: first_orders(),
+            },
+        })
+        .unwrap();
+    let results = run_with(&mut project, StopCriterion::ToneSweep { tones: "5".into() }).unwrap();
+
+    let OutputData::TimeSignal(probe) = &results.outputs[0].data else {
+        panic!("time signal expected");
+    };
+    let conversion = probe.conversion.as_ref().expect("a conversion");
+    let frequencies = real(&conversion.frequencies.data);
+    assert_eq!(frequencies, [3e9, 4e9, 5e9, 6e9, 7e9]);
+    let values = complex(&conversion.values.data);
+    let mut worst: f64 = 0.0;
+    for (k, &f) in frequencies.iter().enumerate() {
+        let at = |order: usize| values[order * frequencies.len() + k].abs();
+        assert!((at(1) - 1.0).abs() < 0.01, "|H₀| {} at {f}", at(1));
+        for (row, order) in [(0, -1), (2, 1)] {
+            worst = worst.max((at(row) / expected(f, order) - 1.0).abs());
+        }
+    }
+    assert!(worst < 0.02, "off by {worst}");
+    let spectrum = complex(&probe.spectrum.as_ref().unwrap().values.data);
+    assert!(spectrum.iter().all(|h| (h.abs() - 1.0).abs() < 0.01));
 }
 
 #[test]

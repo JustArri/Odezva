@@ -348,6 +348,29 @@ fn settings() -> Vec<SettingSpec> {
         .min(0.0, false)
         .grouped("Diagnostics")
         .described("How often the materials-over-time diagnostic samples the material properties."),
+        SettingSpec::choice(
+            "excitation",
+            "Excitation",
+            &[
+                ("broadband", "The excitations' signals"),
+                ("tone_sweep", "A tone per frequency"),
+            ],
+        )
+        .grouped("Results")
+        .described(
+            "A tone sweep drives one run per frequency with a narrow Gaussian there, instead of \
+             the excitations' signals, and keeps only that frequency of each run: conversion \
+             orders cannot overlap however wide the frequencies of interest are.",
+        ),
+        SettingSpec::integer("tones", "Tones", 21)
+            .min(2.0, true)
+            .max(10_000.0, true)
+            .when("excitation", &["tone_sweep"])
+            .grouped("Results")
+            .described(
+                "Runs per excitation, at frequencies spread evenly over the frequencies of \
+                 interest; they replace the frequency points.",
+            ),
         SettingSpec::integer("frequency_points", "Frequency points", 1001)
             .min(1.0, true)
             .max(1_000_000.0, true)
@@ -383,6 +406,8 @@ struct Problem<'a> {
     max_frequency: f64,
     /// Of probe spectra and S-parameters, Hz.
     frequencies: Vec<f64>,
+    /// With a tone sweep, each tone's half band, Hz.
+    tone_half_band: Option<f64>,
     /// Every port mode.
     ports: Vec<Port>,
 }
@@ -422,6 +447,40 @@ impl<'a> Problem<'a> {
             }
             longest_signal = longest_signal
                 .max(Waveform::of_model(input.project, model, excitation.signal)?.end());
+        }
+        // A tone sweep drives each run with a Gaussian narrower than the
+        // modulation, so the orders stay apart: a quarter of the lowest
+        // modulation frequency either side, or half the tones' spacing.
+        let (start, end) = (
+            constant(
+                &model.frequencies_of_interest.start,
+                "the start of the frequencies of interest",
+            )?,
+            constant(
+                &model.frequencies_of_interest.end,
+                "the end of the frequencies of interest",
+            )?,
+        );
+        let tones = (settings.choice("excitation") == "tone_sweep")
+            .then(|| settings.integer("tones").max(2) as usize);
+        let tone_half_band = tones.map(|tones| {
+            let modulation = model
+                .outputs
+                .iter()
+                .filter_map(|output| output.kind.spectral().1?.modulation_frequency.constant())
+                .filter(|&f| f > 0.0)
+                .fold(f64::INFINITY, f64::min);
+            let spacing = (end - start) / (tones - 1) as f64;
+            let half = (modulation / 4.0).min(spacing / 2.0);
+            if half > 0.0 { half } else { modulation / 4.0 }
+        });
+        if let Some(half) = tone_half_band {
+            if !(half.is_finite() && half > 0.0) {
+                return Err("a tone sweep needs frequencies of interest wider than 0".into());
+            }
+            max_frequency = max_frequency.max(end + half);
+            longest_signal =
+                longest_signal.max(Waveform::gaussian(start - half, start + half).end());
         }
         // Drives start late by their delays.
         longest_signal += input
@@ -510,15 +569,9 @@ impl<'a> Problem<'a> {
         };
         elements.attach(&grid, general_node)?;
         let frequencies = spectral::linspace(
-            constant(
-                &model.frequencies_of_interest.start,
-                "the start of the frequencies of interest",
-            )?,
-            constant(
-                &model.frequencies_of_interest.end,
-                "the end of the frequencies of interest",
-            )?,
-            settings.integer("frequency_points") as usize,
+            start,
+            end,
+            tones.unwrap_or(settings.integer("frequency_points") as usize),
         );
         let mut ports = Vec::new();
         for excitation in &model.excitations {
@@ -580,6 +633,7 @@ impl<'a> Problem<'a> {
             stop,
             max_frequency,
             frequencies,
+            tone_half_band,
             ports,
         })
     }
@@ -640,15 +694,63 @@ impl<'a> Problem<'a> {
 
     /// Solves a run and returns what the recording made of it, and the
     /// solver's own diagnostics.
-    fn solve(
+    /// Runs `run_plan` once, or with a tone sweep once per frequency, each
+    /// run giving its own frequency's transforms.
+    fn solve<'p>(
         &self,
         input: &SolverInput,
-        plan: &Plan,
+        plan: &'p Plan<'p>,
         mesh: &FdtdMesh,
         run_plan: &RunPlan,
         first: bool,
         context: &mut RunContext,
     ) -> Result<(recording::Run, Vec<DiagnosticResult<Array>>), SolverError> {
+        let Some(half) = self.tone_half_band else {
+            return Ok(self
+                .step(input, plan, mesh, run_plan, first, None, context)?
+                .finish());
+        };
+        let mut swept: Option<Stepped> = None;
+        for (k, &frequency) in self.frequencies.iter().enumerate() {
+            let tone = (frequency - half, frequency + half);
+            let stepped = self.step(
+                input,
+                plan,
+                mesh,
+                run_plan,
+                first && k == 0,
+                Some(tone),
+                context,
+            )?;
+            match &mut swept {
+                None => swept = Some(stepped),
+                Some(base) => {
+                    base.run.adopt(&stepped.run, k);
+                    for warning in stepped.warnings {
+                        if !base.warnings.contains(&warning) {
+                            base.warnings.push(warning);
+                        }
+                    }
+                }
+            }
+        }
+        let swept = swept.ok_or_else(|| SolverError::Failed("a sweep needs tones".into()))?;
+        Ok(swept.finish())
+    }
+
+    /// Steps one run to its stop, driven by its signals or, with `tone`,
+    /// by a Gaussian over that band (Hz).
+    #[allow(clippy::too_many_arguments)]
+    fn step<'p>(
+        &self,
+        input: &SolverInput,
+        plan: &'p Plan<'p>,
+        mesh: &FdtdMesh,
+        run_plan: &RunPlan,
+        first: bool,
+        tone: Option<(f64, f64)>,
+        context: &mut RunContext,
+    ) -> Result<Stepped<'p>, SolverError> {
         let grid = &self.grid;
         let failed = SolverError::Failed;
         let mut drivers = run_plan
@@ -684,6 +786,12 @@ impl<'a> Problem<'a> {
         }
         let mut reference =
             Waveform::of_model(input.project, self.model, run_plan.reference).map_err(failed)?;
+        if let Some((start, end)) = tone {
+            for driver in &mut drivers {
+                driver.waveform = Waveform::gaussian(start, end);
+            }
+            reference = Waveform::gaussian(start, end);
+        }
         // Progress is worded in the project's time unit.
         let time_unit = input.project.units().time;
         let (time_scale, time_symbol) = (time_unit.si_factor(), time_unit.symbol());
@@ -1027,12 +1135,6 @@ impl<'a> Problem<'a> {
             ..Progress::new(Phase::PostProcessing)
         });
         let books = lumped.totals(&e);
-        let mut recorded = run.finish(
-            energy(grid, &general, &e, &h) + books.stored,
-            modulation + books.modulation,
-            books.dissipated,
-        );
-
         let mut diagnostics = Vec::new();
         if let Some(series) = material_series {
             diagnostics.push(series.finish(grid));
@@ -1046,8 +1148,35 @@ impl<'a> Problem<'a> {
             };
             diagnostics.push(series.finish(terminal, stop, taken));
         }
-        recorded.warnings = warnings;
-        Ok((recorded, diagnostics))
+        Ok(Stepped {
+            run,
+            stored: energy(grid, &general, &e, &h) + books.stored,
+            modulation: modulation + books.modulation,
+            dissipated: books.dissipated,
+            diagnostics,
+            warnings,
+        })
+    }
+}
+
+/// A run stepped to its stop, before its results are taken.
+struct Stepped<'a> {
+    run: recording::TimeRun<'a>,
+    /// The energy books at the stop, J/m².
+    stored: f64,
+    modulation: f64,
+    dissipated: f64,
+    diagnostics: Vec<DiagnosticResult<Array>>,
+    warnings: Vec<String>,
+}
+
+impl Stepped<'_> {
+    fn finish(self) -> (recording::Run, Vec<DiagnosticResult<Array>>) {
+        let mut recorded = self
+            .run
+            .finish(self.stored, self.modulation, self.dissipated);
+        recorded.warnings = self.warnings;
+        (recorded, self.diagnostics)
     }
 }
 

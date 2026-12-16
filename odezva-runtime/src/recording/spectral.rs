@@ -78,6 +78,15 @@ impl Dft {
         }
     }
 
+    /// Takes the sums at input frequency `k` of `count` from `other`, a
+    /// transform of another run: at index `k` itself, or at every shifted
+    /// copy `n·count + k` of a conversion's order-major frequencies.
+    pub fn adopt(&mut self, other: &Dft, k: usize, count: usize) {
+        for index in (k..self.sums.len()).step_by(count.max(1)) {
+            self.sums[index] = other.sums[index];
+        }
+    }
+
     /// What the signal would still add after its last sample, were it
     /// `modes` from then on.
     pub fn tail(&self, modes: &Modes) -> Vec<Complex> {
@@ -146,6 +155,12 @@ impl DftBank {
     /// Series `s`'s sum at frequency `k`.
     pub fn sum(&self, k: usize, s: usize) -> Complex {
         self.sums[k * self.series + s]
+    }
+
+    /// Takes every series' sum at frequency `k` from `other`.
+    pub fn adopt(&mut self, other: &DftBank, k: usize) {
+        let range = k * self.series..(k + 1) * self.series;
+        self.sums[range.clone()].copy_from_slice(&other.sums[range]);
     }
 }
 

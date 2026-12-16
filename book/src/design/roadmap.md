@@ -85,9 +85,12 @@ views of complex results.
 Left from the [conversion results](conversion.md):
 
 - **Tone sweeps** over several runs, for signals as wide as f_m or wider,
-  where the orders overlap (`sidebands_overlap`).
+  where the orders overlap (`sidebands_overlap`): done (2026-12-16), as a
+  setup setting ([design](tone-sweeps.md)).
 - **Renormalizing conversion matrices** to the reference impedances; they
-  are referred to each port's own wave impedance today.
+  are referred to each port's own wave impedance today. It needs a sweep
+  whose tones are commensurate with f_m (see [tone sweeps](tone-sweeps.md)),
+  so it comes as a post-processing request later.
 - **Energy spectra per frequency**; the absolute spectra of the port waves
   are done, as [port signals](port-signals.md).
 - **Time-varying dispersion terms**: Debye and Lorentz terms whose

@@ -158,6 +158,16 @@ pub(super) struct TimeBalance {
 }
 
 impl TimeBalance {
+    /// Takes the spectra at frequency `k` from `other`, a run of the same
+    /// plan driven by another tone. The totals stay this run's.
+    pub fn adopt(&mut self, other: &TimeBalance, k: usize) {
+        if let (Some(mine), Some(theirs)) = (&mut self.banks, &other.banks) {
+            for (mine, theirs) in mine.iter_mut().zip(theirs) {
+                mine.adopt(theirs, k);
+            }
+        }
+    }
+
     pub fn new(lossy: &[Lossy], frequencies: &[f64], dt: f64) -> Self {
         let mut counts = [0, 0];
         let series = lossy
