@@ -51,6 +51,13 @@
   selected object.
 - Only plain numbers move. An end written as `30 + d` cannot be dragged; edit
   the expression instead.
+- **Mesh:** the mesh button draws the mesh a setup's mesher makes of the
+  updated model: a line at every node, the PMLs shaded outside the
+  domain, and a strip under the objects coloring each cell by its cells
+  per wavelength (green 20 or more, amber 10 to 20, red fewer). Above the
+  view it names the setup (a picker when there are several) and sums the
+  mesh up: cells, cell sizes and the fewest cells per wavelength. It needs
+  a job service, and an updated model after an edit.
 - **Colors:** while the model is up to date, the view draws the
   [material map](project/materials.md#the-material-map): each material in
   its color as the model samples it, so a color that varies along z shows

@@ -2,7 +2,8 @@
  * Layout choices shared across the app and remembered between visits: the
  * bottom panel's tab, whether it is open and its height, whether the
  * geometry strip is shown, the z range it shows per project, how fast
- * field series play, and how each kind of complex chart is viewed.
+ * field series play, how each kind of complex chart is viewed, and per
+ * project the 2D grid and the mesh shown.
  */
 type BottomTab = 'issues' | 'jobs' | 'parameters';
 
@@ -16,7 +17,11 @@ interface Layout {
     sampledColors: boolean;
     complexViews: Record<string, string>;
     canvasGrids: Record<string, CanvasGrid>;
+    meshViews: Record<string, MeshSetting>;
 }
+
+/** Whether a project's view draws a setup's mesh, and which setup's (`null`: the first). */
+export type MeshSetting = { show: boolean; setup: number | null };
 
 /**
  * The 2D canvas grid of a project: its spacing in project length units
@@ -52,7 +57,8 @@ const defaults: Layout = {
     playbackFps: 15,
     sampledColors: true,
     complexViews: {},
-    canvasGrids: {}
+    canvasGrids: {},
+    meshViews: {}
 };
 
 function stored(): Layout {
@@ -67,6 +73,9 @@ function stored(): Layout {
         }
         if (!layout.canvasGrids || typeof layout.canvasGrids !== 'object') {
             layout.canvasGrids = {};
+        }
+        if (!layout.meshViews || typeof layout.meshViews !== 'object') {
+            layout.meshViews = {};
         }
         return layout;
     } catch {
@@ -164,6 +173,17 @@ export const ui = {
         const step = grid.step != null && grid.step > 0 ? grid.step : null;
         const minor = Math.min(20, Math.max(1, Math.round(grid.minor) || 1));
         state.canvasGrids[projectId] = { ...grid, step, minor };
+        remember();
+    },
+    meshSetting(projectId: string): MeshSetting {
+        const stored: Partial<MeshSetting> = state.meshViews[projectId] ?? {};
+        return {
+            show: stored.show === true,
+            setup: typeof stored.setup === 'number' ? stored.setup : null
+        };
+    },
+    setMeshSetting(projectId: string, setting: MeshSetting) {
+        state.meshViews[projectId] = setting;
         remember();
     }
 };
