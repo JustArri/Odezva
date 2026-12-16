@@ -92,6 +92,10 @@
                 {
                     gaussian: 'Gaussian',
                     modulated_gaussian: 'Modulated Gaussian',
+                    gaussian_pulse: 'Gaussian pulse',
+                    ricker: 'Ricker wavelet',
+                    tone_burst: 'Tone burst',
+                    sine: 'Sine',
                     expression: 'Expression'
                 },
                 (c) => c.signals
@@ -106,7 +110,8 @@
                     field_monitor_frequency: 'Field monitor at a frequency',
                     field_monitor_times: 'Field monitor at times',
                     s_parameters: 'S-parameters',
-                    energy_balance: 'Energy balance'
+                    energy_balance: 'Energy balance',
+                    port_signals: 'Port signals'
                 },
                 (c) => c.outputs
             )
@@ -134,7 +139,15 @@
                 : 'Object edges may fall inside cells'
         ];
     }
-    const columns = $derived(`minmax(14rem, 1fr) repeat(${list.length}, minmax(8rem, 12rem))`);
+
+    /** A group's rows the solver supports, and those it does not. */
+    function split(group: Group, capabilities: Capabilities): [string[], string[]] {
+        const rows = group.rows;
+        return [
+            rows.filter((row) => row.has(capabilities)).map((row) => row.label),
+            rows.filter((row) => !row.has(capabilities)).map((row) => row.label)
+        ];
+    }
 </script>
 
 <svelte:head>
@@ -168,13 +181,35 @@
     </table>
 {/snippet}
 
-{#snippet mark(on: boolean, solver: SolverInfo, row: string)}
-    <span
-        class={['flex justify-center', on ? 'text-ok' : 'text-faint']}
-        title="{solver.name} {on ? 'supports' : 'does not support'} {row.toLowerCase()}">
-        <Icon icon={on ? check : minus} class="size-4" />
-        <span class="sr-only">{on ? 'yes' : 'no'}</span>
-    </span>
+{#snippet capabilityList(solver: SolverInfo)}
+    <section class="grid content-start gap-2" aria-label="{solver.name} capabilities">
+        <h3 class="eyebrow">Capabilities</h3>
+        {#each groups as group (group.title)}
+            {@const [has, lacks] = split(group, solver.capabilities)}
+            <div class="grid gap-0.5 text-xs">
+                <div class="text-faint text-[11px] font-medium tracking-wide uppercase">
+                    {group.title}
+                </div>
+                <ul class="grid gap-0.5">
+                    {#each has as label (label)}
+                        <li class="flex items-center gap-1.5">
+                            <Icon icon={check} class="text-ok size-3.5 shrink-0" />
+                            {label}
+                        </li>
+                    {/each}
+                    {#if lacks.length}
+                        <li class="text-faint flex items-start gap-1.5">
+                            <Icon icon={minus} class="mt-px size-3.5 shrink-0" />
+                            <span>
+                                <span class="sr-only">Not supported:</span>
+                                {lacks.join(', ')}
+                            </span>
+                        </li>
+                    {/if}
+                </ul>
+            </div>
+        {/each}
+    </section>
 {/snippet}
 
 <div class="overflow-auto">
@@ -184,8 +219,8 @@
             <p class="text-muted mt-1 text-xs">
                 Run by the job service at {runtime.url}{runtime.serverVersion
                     ? ` · v${runtime.serverVersion}`
-                    : ''}. Each solver reports what it supports; a job that uses anything else is
-                refused.
+                    : ''}. Each solver reports what it supports on its own card; a job that uses
+                anything else is refused.
             </p>
         </div>
 
@@ -196,9 +231,10 @@
         {:else if !list.length}
             <p class="text-muted text-sm">The job service has no solvers.</p>
         {:else}
-            <section class="grid gap-3 sm:grid-cols-2">
+            <section class="grid gap-3">
                 {#each list as solver (solver.id)}
                     <article
+                        id="solver-{solver.id}"
                         class="border-line bg-panel grid content-start gap-1 rounded-md border p-4">
                         <div class="flex items-baseline gap-2">
                             <h2 class="font-medium">{solver.name}</h2>
@@ -217,9 +253,12 @@
                                 </a>
                             </p>
                         {/if}
-                        {#if solver.settings.length}
-                            {@render settingsTable(solver.settings)}
-                        {/if}
+                        <div class="mt-2 grid gap-6 md:grid-cols-[minmax(12rem,1fr)_2fr]">
+                            {@render capabilityList(solver)}
+                            {#if solver.settings.length}
+                                <div>{@render settingsTable(solver.settings)}</div>
+                            {/if}
+                        </div>
                     </article>
                 {/each}
             </section>
@@ -260,45 +299,6 @@
                     </div>
                 </section>
             {/if}
-
-            <section class="grid gap-2" aria-label="Capabilities">
-                <h2 class="eyebrow">Capabilities</h2>
-                <div class="border-line overflow-x-auto rounded-md border" role="table">
-                    <div
-                        class="bg-raised border-line grid items-end border-b px-3 py-2 text-xs font-medium"
-                        style:grid-template-columns={columns}
-                        role="row">
-                        <span role="columnheader"></span>
-                        {#each list as solver (solver.id)}
-                            <span class="text-center" role="columnheader">{solver.name}</span>
-                        {/each}
-                    </div>
-                    {#each groups as group (group.title)}
-                        <div
-                            class="text-faint border-line border-b px-3 pt-3 pb-1 text-[11px] font-medium tracking-wide uppercase"
-                            role="row">
-                            <span role="rowheader">{group.title}</span>
-                        </div>
-                        {#each group.rows as row (row.label)}
-                            <div
-                                class="hover:bg-hover grid items-center px-3 py-1.5 text-sm"
-                                style:grid-template-columns={columns}
-                                role="row">
-                                <span role="rowheader">{row.label}</span>
-                                {#each list as solver (solver.id)}
-                                    <span role="cell">
-                                        {@render mark(
-                                            row.has(solver.capabilities),
-                                            solver,
-                                            row.label
-                                        )}
-                                    </span>
-                                {/each}
-                            </div>
-                        {/each}
-                    {/each}
-                </div>
-            </section>
         {/if}
     </div>
 </div>
