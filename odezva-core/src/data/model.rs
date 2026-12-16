@@ -1026,6 +1026,20 @@ fn build_excitations(
             });
         };
 
+        if let ExcitationKind::FieldSource { direction, .. } = &kind
+            && let Some(theta) = direction.theta.constant()
+            && theta.abs() >= ANGLE_TOLERANCE
+            && (theta - PI).abs() >= ANGLE_TOLERANCE
+        {
+            issue(
+                "direction.theta",
+                IssueCode::DimensionMismatch,
+                format!(
+                    "1D field sources launch along z: theta must be 0° or 180°, not {}°",
+                    degrees(theta)
+                ),
+            );
+        }
         if let ExcitationKind::PlaneWave { direction, .. } = &kind
             && let Some(theta) = direction.theta.constant()
         {
@@ -1084,7 +1098,8 @@ fn build_excitations(
             ExcitationKind::PlaneWave { .. }
             | ExcitationKind::VoltageSource { .. }
             | ExcitationKind::CurrentSource { .. }
-            | ExcitationKind::CurrentDensity { .. } => None,
+            | ExcitationKind::CurrentDensity { .. }
+            | ExcitationKind::FieldSource { .. } => None,
         };
         if let Some(place) = place {
             // Modes in one place must be perpendicular, so each receives
@@ -1815,6 +1830,7 @@ fn check_sheets(
             ExcitationKind::DiscretePort { .. } => "discrete port",
             ExcitationKind::VoltageSource { .. } => "voltage source",
             ExcitationKind::CurrentSource { .. } => "current source",
+            ExcitationKind::FieldSource { .. } => "field source",
             _ => return None,
         };
         Some((

@@ -51,6 +51,7 @@
 - [Discrete ports](design/discrete-ports.md)
 - [Voltage and current sources](design/sources.md)
 - [Current densities](design/current-densities.md)
+- [Field sources](design/field-sources.md)
 - [Efficiencies](design/efficiencies.md)
 - [Diodes](design/diodes.md)
 - [Solving excitations together](design/simultaneous.md)

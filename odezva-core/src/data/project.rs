@@ -3235,6 +3235,70 @@ mod tests {
     }
 
     #[test]
+    fn field_sources_are_placed_like_sources_and_launch_along_z() {
+        use crate::data::{
+            excitation::{Direction, ExcitationInput, ExcitationKind, FieldData},
+            geometry::Point,
+        };
+        let mut project = project();
+        add(&mut project, "0", "10");
+        let kind = |z: &str, theta: &str| ExcitationKind::FieldSource {
+            position: Point::z(z.to_owned()),
+            direction: Direction {
+                theta: theta.to_owned(),
+                phi: "0".to_owned(),
+            },
+            data: FieldData {
+                start: 0.0,
+                step: 1e-12,
+                e: vec![[1.0, 0.0], [0.5, 0.0]],
+                h: vec![[0.0, 0.002], [0.0, 0.001]],
+            },
+        };
+        let mut create = |name: &str, kind| {
+            project
+                .create_excitation(ExcitationInput {
+                    name: name.into(),
+                    signal: None,
+                    kind,
+                })
+                .unwrap()
+        };
+        let good = create("imported", kind("4", "180"));
+        let sideways = create("sideways", kind("6", "90"));
+        let outside = create("far", kind("12", "0"));
+        let model = project.update_model();
+        let issues: Vec<_> = model
+            .issues
+            .iter()
+            .map(|issue| (issue.target, issue.field.as_deref(), issue.code))
+            .collect();
+        let target = |id| IssueTarget::Excitation { id };
+        assert_eq!(
+            issues,
+            [
+                (
+                    target(sideways),
+                    Some("direction.theta"),
+                    IssueCode::DimensionMismatch
+                ),
+                (target(outside), Some("position"), IssueCode::OutsideDomain),
+            ],
+            "{:?}",
+            model.issues
+        );
+        assert_eq!(model.terminals(&[good]).len(), 1);
+        let json = serde_json::to_value(kind("4", "0")).unwrap();
+        assert_eq!(
+            json["data"],
+            serde_json::json!({
+                "start": 0.0, "step": 1e-12,
+                "e": [[1.0, 0.0], [0.5, 0.0]], "h": [[0.0, 0.002], [0.0, 0.001]]
+            })
+        );
+    }
+
+    #[test]
     fn diodes_are_checked_and_reach_the_model_in_si() {
         use crate::data::element::{Diode, DiodeBias};
         let mut project = project();

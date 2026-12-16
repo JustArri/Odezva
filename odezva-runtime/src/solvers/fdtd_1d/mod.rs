@@ -34,7 +34,7 @@ use crate::{
     data::{
         capability::{Capabilities, ExcitationType, OutputType, SignalType, SolverInfo},
         domain::{Boundary, Dimension, Face},
-        excitation::{ExcitationId, ExcitationKind, Mode, Terminal, plane_wave_vectors},
+        excitation::{ExcitationId, ExcitationKind, FieldData, Mode, Terminal, plane_wave_vectors},
         field::Quantity,
         geometry::Axis,
         material::{MaterialId, MaterialKind},
@@ -129,6 +129,7 @@ impl Solver for Fdtd1d {
                     VoltageSource,
                     CurrentSource,
                     CurrentDensity,
+                    FieldSource,
                 ],
                 signals: vec![
                     Gaussian,
@@ -824,6 +825,15 @@ impl<'a> Problem<'a> {
         let mut densities = Densities::new(model)?;
         let mut sheets = elements.positions();
         sheets.extend(densities.positions());
+        // Field sources' planes.
+        for excitation in &model.excitations {
+            if let ExcitationKind::FieldSource { position, .. } = &excitation.kind {
+                sheets.push(constant(
+                    position.z.as_ref().ok_or("a field source needs z")?,
+                    "a field source's z",
+                )?);
+            }
+        }
         let mesh_settings = MeshSettings {
             cells_per_wavelength: settings.number("cells_per_wavelength"),
             min_cell_size: settings.number("min_cell_size"),
@@ -889,6 +899,33 @@ impl<'a> Problem<'a> {
                      linear, non-dispersive material; add padding of another background or an \
                      object",
                     material.name
+                ));
+            }
+        }
+        // A field source's plane needs a medium its wave crosses unchanged.
+        for excitation in &model.excitations {
+            let ExcitationKind::FieldSource { position, .. } = &excitation.kind else {
+                continue;
+            };
+            let z = constant(
+                position.z.as_ref().ok_or("a field source needs z")?,
+                "a field source's z",
+            )?;
+            let Some(cell) = (0..grid.h.len()).find(|&j| grid.x[j] <= z && z <= grid.x[j + 1])
+            else {
+                continue;
+            };
+            let index = grid.cells[cell].material;
+            let material = &materials.list[index];
+            let anisotropic = matches!(
+                &model.materials[index].kind,
+                MaterialKind::Normal(normal) if normal.is_anisotropic()
+            );
+            if material.general_electric() || material.general_magnetic() || anisotropic {
+                return Err(format!(
+                    "field source '{}' lies in material '{}', which needs a constant, linear, \
+                     non-dispersive, isotropic material around it",
+                    excitation.name, material.name
                 ));
             }
         }
@@ -964,7 +1001,8 @@ impl<'a> Problem<'a> {
                 ExcitationKind::PlaneWave { .. }
                 | ExcitationKind::VoltageSource { .. }
                 | ExcitationKind::CurrentSource { .. }
-                | ExcitationKind::CurrentDensity { .. } => continue,
+                | ExcitationKind::CurrentDensity { .. }
+                | ExcitationKind::FieldSource { .. } => continue,
             };
             for (index, Mode::Tem { polarization }) in excitation.kind.modes().iter().enumerate() {
                 ports.push(Port {
@@ -1073,6 +1111,10 @@ impl<'a> Problem<'a> {
         for drive in &run_plan.drives {
             let mut major = Driver::new(input, self, drive)?;
             let excitation = self.excitation(drive.terminal.excitation)?;
+            if let ExcitationKind::FieldSource { data, .. } = &excitation.kind {
+                drivers.extend(self.field_drivers(input, drive, data)?);
+                continue;
+            }
             let ExcitationKind::PlaneWave {
                 ellipticity: Some(ellipticity),
                 reference_frequency,
@@ -1119,6 +1161,55 @@ impl<'a> Problem<'a> {
             }
             drivers.push(major);
             drivers.push(minor);
+        }
+        Ok(drivers)
+    }
+
+    /// A field source's drivers, one per polarization its data carries: the
+    /// wave along its direction, (E_x + d η H_y)/2 and (E_y − d η H_x)/2.
+    fn field_drivers(
+        &self,
+        input: &SolverInput,
+        drive: &DriveSpec,
+        data: &FieldData,
+    ) -> Result<Vec<Driver>, String> {
+        let mut drivers = Vec::new();
+        for (axis, angle) in [(0, 0.0), (1, FRAC_PI_2)] {
+            let mut driver = Driver::new(input, self, drive)?;
+            let (eta, d) = (
+                driver.source.eta,
+                driver
+                    .source
+                    .plane
+                    .as_ref()
+                    .map_or(1.0, |plane| plane.direction),
+            );
+            let values: Vec<f64> = data
+                .e
+                .iter()
+                .zip(&data.h)
+                .map(|(e, h)| match axis {
+                    0 => (e[0] + d * eta * h[1]) / 2.0,
+                    _ => (e[1] - d * eta * h[0]) / 2.0,
+                })
+                .collect();
+            if axis == 1 && values.iter().all(|&value| value == 0.0) {
+                continue;
+            }
+            driver.source.polarization = Polarization::new(angle);
+            driver.waveform = Waveform::Samples {
+                start: data.start,
+                step: data.step,
+                values,
+            };
+            drivers.push(driver);
+        }
+        // Without E_x or H_y it drives y alone.
+        if drivers.len() == 2
+            && let Waveform::Samples { values, .. } = &drivers[0].waveform
+            && values.iter().all(|&value| value == 0.0)
+        {
+            drivers.remove(0);
         }
         Ok(drivers)
     }
@@ -1771,6 +1862,50 @@ impl Source {
                     plane: None,
                     sheet: Some(sheet),
                     ideal: Some((constant(peak, "the source's amplitude")?, unit)),
+                    density: None,
+                });
+            }
+            ExcitationKind::FieldSource {
+                position,
+                direction,
+                ..
+            } => {
+                let z = constant(
+                    position.z.as_ref().ok_or("a field source needs z")?,
+                    "a field source's z",
+                )?;
+                let node = (grid.first..=grid.last)
+                    .min_by(|&a, &b| (grid.x[a] - z).abs().total_cmp(&(grid.x[b] - z).abs()))
+                    .ok_or("the grid has no nodes")?;
+                if node == grid.first || node == grid.last {
+                    return Err("a field source must lie inside the domain".into());
+                }
+                let forward = constant(&direction.theta, "the direction")?.cos() > 0.0;
+                // Both sides of the plane are one plain medium, which the
+                // incident wave crosses unchanged.
+                let (before, after) = (grid.cells[node - 1], grid.cells[node]);
+                if before.material != after.material || before.pec || before.metal {
+                    return Err(
+                        "a field source must lie inside one material, not on its face".into(),
+                    );
+                }
+                let (cell, sign) = if forward {
+                    (node - 1, 1.0)
+                } else {
+                    (node, -1.0)
+                };
+                return Ok(Self {
+                    node,
+                    amplitude: 1.0,
+                    eta: after.eta(),
+                    polarization: Polarization::new(0.0),
+                    plane: Some(Plane {
+                        cell,
+                        direction: sign,
+                        lead: grid.h[cell] / (2.0 * after.speed()),
+                    }),
+                    sheet: None,
+                    ideal: None,
                     density: None,
                 });
             }

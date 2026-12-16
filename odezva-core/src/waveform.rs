@@ -90,6 +90,13 @@ pub enum Waveform {
         /// Project time units per second.
         scale: f64,
     },
+    /// Samples every `step` from `start` (s), joined by Catmull–Rom cubics
+    /// and zero outside them, as imported fields drive.
+    Samples {
+        start: f64,
+        step: f64,
+        values: Vec<f64>,
+    },
 }
 
 impl Waveform {
@@ -219,6 +226,11 @@ impl Waveform {
             Waveform::Gaussian { delay, .. } | Waveform::Ricker { delay, .. } => 2.0 * delay,
             Waveform::ToneBurst { length, .. } => *length,
             Waveform::Sine { duration, .. } | Waveform::Expression { duration, .. } => *duration,
+            Waveform::Samples {
+                start,
+                step,
+                values,
+            } => start + step * values.len().saturating_sub(1) as f64,
         }
     }
 
@@ -277,8 +289,36 @@ impl Waveform {
                     None => Err("a signal could not be evaluated".into()),
                 }
             }
+            Waveform::Samples {
+                start,
+                step,
+                values,
+            } => Ok(interpolate(values, (time - *start) / *step)),
         }
     }
+}
+
+/// `values` at the fractional index `at` by Catmull–Rom cubics, the ends
+/// continued by zeros: 0 beyond them.
+fn interpolate(values: &[f64], at: f64) -> f64 {
+    let last = values.len() as f64 - 1.0;
+    if !(at >= 0.0 && at <= last) {
+        return 0.0;
+    }
+    let index = (at.floor() as usize).min(values.len().saturating_sub(2));
+    let t = at - index as f64;
+    let sample = |i: isize| {
+        usize::try_from(i)
+            .ok()
+            .and_then(|i| values.get(i))
+            .copied()
+            .unwrap_or(0.0)
+    };
+    let i = index as isize;
+    let (p0, p1, p2, p3) = (sample(i - 1), sample(i), sample(i + 1), sample(i + 2));
+    p1 + 0.5
+        * t
+        * (p2 - p0 + t * (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3 + t * (3.0 * (p1 - p2) + p3 - p0)))
 }
 
 /// A signal sampled for display: the waveform over its duration and the
@@ -334,7 +374,7 @@ impl SignalPreview {
             Waveform::Sine {
                 frequency, ramp, ..
             } => frequency + 4.0 / ramp,
-            Waveform::Expression { .. } => {
+            Waveform::Expression { .. } | Waveform::Samples { .. } => {
                 let range = project.frequencies_of_interest();
                 range
                     .end
@@ -535,5 +575,26 @@ mod tests {
             .unwrap();
         let error = SignalPreview::of_project(&project, id, 10).unwrap_err();
         assert!(error.contains("frequencies of interest"), "{error}");
+    }
+
+    #[test]
+    fn samples_pass_through_their_points_and_follow_cubics_between() {
+        let cubic = |t: f64| 0.3 * t * t * t - t * t + 2.0;
+        let mut waveform = Waveform::Samples {
+            start: 1.0,
+            step: 0.5,
+            values: (0..9).map(|n| cubic(n as f64)).collect(),
+        };
+        assert_eq!(waveform.end(), 5.0);
+        for n in 0..9 {
+            let time = 1.0 + 0.5 * n as f64;
+            assert!((waveform.value(time).unwrap() - cubic(n as f64)).abs() < 1e-12);
+        }
+        // Away from the ends, Catmull–Rom follows a cubic to within its
+        // third difference.
+        let between = waveform.value(1.0 + 0.5 * 3.5).unwrap();
+        assert!((between - cubic(3.5)).abs() < 0.05, "{between}");
+        assert_eq!(waveform.value(0.9).unwrap(), 0.0);
+        assert_eq!(waveform.value(5.1).unwrap(), 0.0);
     }
 }

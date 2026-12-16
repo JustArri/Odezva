@@ -4,7 +4,7 @@
 differences in time and space (FDTD) on a non-uniform Yee grid along z.
 
 It supports everything the project format has in 1D: all four boundaries,
-plane waves (elliptical too), waveguide and discrete ports, voltage and current sources, current densities, all signals and outputs, time- and space-varying
+plane waves (elliptical too), waveguide and discrete ports, voltage and current sources, current densities, field sources, all signals and outputs, time- and space-varying
 materials and Debye, Lorentz and Drude dispersion, electric and magnetic,
 and electric and magnetic loss tangents as their Debye terms.
 
@@ -166,6 +166,11 @@ A **current density** gives each node in its region the current of its
 dual cell there, K = ∫ J dz, added to the curl of H averaged over the step;
 in general nodes it enters D's update, so it may sit in any material. See
 [Current densities](../design/current-densities.md).
+
+A **field source** is a total-field/scattered-field plane inside the
+domain, launching the wave its data carries along its direction, one
+drive per polarization, its samples joined by Catmull–Rom cubics. See
+[Field sources](../design/field-sources.md).
 
 ## Outputs
 
