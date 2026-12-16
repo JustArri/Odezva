@@ -126,6 +126,32 @@ pub struct Exit {
     pub cutoff: f64,
 }
 
+/// Where an energy balance measures the power leaving the domain where
+/// leaving is not one wave: part of a closed line (a surface in 3D) just
+/// inside the open faces, outside every total-field region, so its fields
+/// are scattered ones. Each term is one product of an E and an H component
+/// at a point, and the power through it is `weight · e · h`, its sign and
+/// length (area) included.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FluxLine {
+    pub owner: FluxOwner,
+    pub weights: Vec<f64>,
+}
+
+/// What a flux line's power belongs to.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum FluxOwner {
+    /// An open face, the stretches ports take excepted.
+    Face(Face),
+    /// A port's stretch of the faces: what leaves it in modes it does not
+    /// list.
+    Port(ExcitationId),
+    /// A line across a port inside its launch, counted inward: with what
+    /// leaves through the port, the power its launch puts in when it drives
+    /// the run.
+    Launch(ExcitationId),
+}
+
 /// A scalar where a material takes energy from the field: one component of
 /// E at a point (electric) or of H (magnetic), standing for `volume` of the
 /// domain (m in 1D, m² in 2D, m³ in 3D). For a lumped element, `element`
@@ -165,6 +191,13 @@ pub trait Mesh {
     /// Where materials can take energy from the field; asked only for an
     /// energy balance.
     fn lossy(&mut self) -> Vec<Lossy>;
+
+    /// Where an energy balance measures what leaves through open faces and
+    /// ports by its flux, in [`Fields::fluxes`]' order; asked only for an
+    /// energy balance. Empty where every exit is one wave, as in 1D.
+    fn fluxes(&mut self) -> Vec<FluxLine> {
+        Vec::new()
+    }
 }
 
 /// The fields, Cartesian in SI units, and the conductivities, at a tap's
@@ -228,6 +261,12 @@ pub trait Fields<T> {
     /// At each lossy scalar, in the order of [`Mesh::lossy`].
     fn losses(&self, losses: &mut [Loss<T>]);
 
+    /// At each term of every flux line, in [`Mesh::fluxes`]' order: the
+    /// grid's E (at E's time) and H (at H's time), and the incident wave's
+    /// E and H there at the same times, 0 where no wave enters through a
+    /// total-field box.
+    fn fluxes(&self, _e: &mut [T], _h: &mut [T], _incident_e: &mut [T], _incident_h: &mut [T]) {}
+
     /// At each exit with basis frequencies, in exit order, at each of
     /// them: E's overlap with the mode's H there (`electric`, at E's time)
     /// and the mode's E's overlap with H (`magnetic`, at H's time), scaled
@@ -290,6 +329,9 @@ pub struct Plan<'a> {
     taps: Vec<Option<(usize, Grid<Array>)>>,
     exits: Vec<Exit>,
     lossy: Vec<Lossy>,
+    fluxes: Vec<FluxLine>,
+    /// Every how many of `frequencies` the energy balance is taken at.
+    balance_stride: usize,
     /// The conversions of S-parameters, in the order of the outputs.
     conversions: Vec<Shifted>,
     /// Every how many steps the running transforms take a sample.
@@ -431,9 +473,30 @@ impl<'a> Plan<'a> {
             taps,
             exits: mesh.exits(),
             lossy: if balance { mesh.lossy() } else { Vec::new() },
+            fluxes: if balance { mesh.fluxes() } else { Vec::new() },
+            balance_stride: 1,
             conversions,
             every: 1,
         })
+    }
+
+    /// The same plan with energy balances taken at no more than `points`
+    /// of its frequencies, every k-th from the first.
+    pub fn balance_points(mut self, points: usize) -> Self {
+        self.balance_stride = self.frequencies.len().div_ceil(points.max(1)).max(1);
+        self
+    }
+
+    /// The indices of the frequencies energy balances are taken at.
+    fn balance_indices(&self) -> Vec<usize> {
+        (0..self.frequencies.len())
+            .step_by(self.balance_stride)
+            .collect()
+    }
+
+    /// The flux terms `Fields::fluxes` fills.
+    pub fn flux_terms(&self) -> usize {
+        self.fluxes.iter().map(|line| line.weights.len()).sum()
     }
 
     /// The same plan with running transforms taking every `every`-th step.
@@ -538,7 +601,7 @@ impl<'a> Plan<'a> {
             waves: TimeWaves::new(self, drives, dt),
             balance: self
                 .wants_balance()
-                .then(|| TimeBalance::new(&self.lossy, &self.frequencies, dt, self.every)),
+                .then(|| TimeBalance::new(self, dt, self.every)),
             dt,
             checks: None,
         }

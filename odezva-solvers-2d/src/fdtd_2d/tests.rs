@@ -1392,3 +1392,388 @@ fn port_modes_are_surveyed_without_running_whatever_the_port_lists() {
     let error = run_job(&spec, &Fdtd2d, &mut RunContext::detached()).unwrap_err();
     assert!(error.to_string().contains("has no TE_y mode 7"), "{error}");
 }
+
+fn energy_balance(project: &mut Project) {
+    project
+        .create_output(OutputInput {
+            name: "balance".into(),
+            kind: OutputKind::EnergyBalance {},
+        })
+        .unwrap();
+}
+
+fn balance_of(results: &Results<Array>) -> &crate::jobs::results::EnergyBalance<Array> {
+    results
+        .outputs
+        .iter()
+        .find_map(|result| match &result.data {
+            OutputData::EnergyBalance(balance) => Some(balance),
+            _ => None,
+        })
+        .expect("an energy balance")
+}
+
+/// Row `row` of a `[rows, frequencies]` table.
+fn row(table: &Array, row: usize) -> Vec<f64> {
+    let count = table.shape[1];
+    real(&table.data)[row * count..(row + 1) * count].to_vec()
+}
+
+/// A slab's reflection and transmission at normal incidence, e^{jωt}.
+fn slab_rt(frequency: f64, eps: Complex, thickness: f64) -> (Complex, Complex) {
+    let one = Complex::new(1.0, 0.0);
+    let n = sqrt(eps);
+    let r12 = (one - n) / (one + n);
+    let delta = n * (2.0 * PI * frequency / C_0 * thickness);
+    let phase = Complex::cis(-2.0 * delta.re) * (2.0 * delta.im).exp();
+    let half = Complex::cis(-delta.re) * delta.im.exp();
+    let denominator = one - r12 * r12 * phase;
+    (
+        r12 * (one - phase) / denominator,
+        (one - r12 * r12) * half / denominator,
+    )
+}
+
+#[test]
+fn a_lossy_slab_balances_as_the_analytic_slab() {
+    for psi in ["90", "0"] {
+        let mut project = project("10", "100", Boundary::Periodic, Boundary::Open);
+        let slab = material(&mut project, "4", "0.2");
+        project
+            .create_object(ObjectInput::new(
+                "slab",
+                slab,
+                Shape::rectangle(("0", "40"), ("10", "50")),
+            ))
+            .unwrap();
+        plane_wave(&mut project, "0", psi);
+        energy_balance(&mut project);
+        let results = run(&mut project, "60");
+        let balance = balance_of(&results);
+        let frequencies = real(&balance.frequencies.data);
+        let incident = real(&balance.incident.data);
+        let faces = &balance.face_names;
+        let reflected = row(
+            &balance.faces,
+            faces.iter().position(|f| *f == Face::ZMin).unwrap(),
+        );
+        let transmitted = row(
+            &balance.faces,
+            faces.iter().position(|f| *f == Face::ZMax).unwrap(),
+        );
+        let absorbed = row(&balance.materials, 0);
+        let residual = real(&balance.residual.data);
+        let mut worst: f64 = 0.0;
+        for (k, &frequency) in frequencies.iter().enumerate() {
+            if !(2e9..=9e9).contains(&frequency) {
+                continue;
+            }
+            let omega = 2.0 * PI * frequency;
+            let eps = Complex::new(4.0, -0.2 / (omega * super::medium::EPS_0));
+            let (r, t) = slab_rt(frequency, eps, 10e-3);
+            let (r2, t2) = (r.abs().powi(2), t.abs().powi(2));
+            let share = |power: f64| power / incident[k];
+            worst = worst
+                .max((share(reflected[k]) - r2).abs())
+                .max((share(transmitted[k]) - t2).abs())
+                .max((share(absorbed[k]) - (1.0 - r2 - t2)).abs())
+                .max(share(residual[k]).abs());
+        }
+        assert!(worst < 0.01, "ψ {psi}: the balance is off by {worst}");
+        let totals = balance.totals.as_ref().unwrap();
+        assert!(
+            totals.residual.abs() < 0.01 * totals.injected,
+            "ψ {psi}: totals {totals:?}"
+        );
+    }
+}
+
+#[test]
+fn a_plane_wave_through_an_empty_open_domain_leaves_as_it_came() {
+    for psi in ["90", "0"] {
+        let mut project = project("40", "40", Boundary::Open, Boundary::Open);
+        plane_wave(&mut project, "30", psi);
+        energy_balance(&mut project);
+        let results = run(&mut project, "20");
+        let balance = balance_of(&results);
+        let incident = real(&balance.incident.data);
+        let residual = real(&balance.residual.data);
+        let scattered = real(&balance.scattered.as_ref().unwrap().data);
+        let intensity = real(&balance.intensity.as_ref().unwrap().data);
+        let frequencies = real(&balance.frequencies.data);
+        for k in 0..incident.len() {
+            if !(2e9..=9e9).contains(&frequencies[k]) {
+                continue;
+            }
+            assert!(
+                residual[k].abs() < 1e-3 * incident[k],
+                "ψ {psi}: residual {} of {}",
+                residual[k],
+                incident[k]
+            );
+            assert!(
+                scattered[k].abs() < 1e-3 * incident[k],
+                "ψ {psi}: scattered {} of {}",
+                scattered[k],
+                incident[k]
+            );
+            // The aperture the wave crosses: 40 mm across x and z seen at
+            // 30°, less the flux lines' cell inside each face.
+            let aperture = incident[k] / intensity[k];
+            let full = 0.04 * (30f64.to_radians().cos() + 30f64.to_radians().sin());
+            assert!(
+                aperture < full && aperture > 0.9 * full,
+                "ψ {psi}: aperture {aperture} m of {full}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_straight_guide_balances_its_listed_mode() {
+    for system in [System::TeY, System::TmY] {
+        let mut project = project_in("40", "60", Boundary::Open, Boundary::Open, ("7", "10"));
+        let core = material(&mut project, "10", "0");
+        project
+            .create_object(ObjectInput::new(
+                "core",
+                core,
+                Shape::rectangle(("16", "0"), ("24", "60")),
+            ))
+            .unwrap();
+        eigen_port(&mut project, "in", Face::ZMin, &[(system, 1)], None);
+        eigen_port(&mut project, "out", Face::ZMax, &[(system, 1)], None);
+        energy_balance(&mut project);
+        let results = run_setup(
+            &mut project,
+            SolverSetup::new("fdtd_2d")
+                .with("cells_per_wavelength", "20")
+                .with("min_cell_size", "0.01")
+                .with_choice("stop", "energy_decay")
+                .with("level_db", "-60"),
+        )
+        .unwrap();
+        let balance = balance_of(&results);
+        let incident = real(&balance.incident.data);
+        let through = row(&balance.ports, 1);
+        let others = balance.other_modes.as_ref().expect("other modes");
+        let residual = real(&balance.residual.data);
+        for k in 0..incident.len() {
+            let share = |power: f64| power / incident[k];
+            // What the launch puts in beyond the listed mode leaves through
+            // the driven port (backward) and elsewhere (forward).
+            assert!(
+                share(through[k]) > 0.95 && share(through[k]) < 1.002,
+                "{system:?}: through {}",
+                share(through[k])
+            );
+            let driven = row(others, 0)[k];
+            assert!(
+                share(driven) > -2e-3,
+                "{system:?}: driven other modes {driven}"
+            );
+            assert!(
+                share(residual[k]).abs() < 5e-3,
+                "{system:?}: residual {}",
+                share(residual[k])
+            );
+        }
+        // One profile launched across the band: purest at the mode
+        // frequency, in the middle.
+        let middle = incident.len() / 2;
+        assert!(
+            1.0 - through[middle] / incident[middle] < 2e-3,
+            "{system:?}: impurity at the mode frequency {}",
+            1.0 - through[middle] / incident[middle]
+        );
+    }
+}
+
+/// The scattering width of a cylinder along y of relative permittivity
+/// `epsilon_r` and `radius` m, for a plane wave with E along y, m: from the
+/// scattered wave's coefficients, (4/k) Σ |aₙ|² over n from −∞ to ∞, which
+/// the optical theorem's −(4/k) Re Σ aₙ equals for a lossless one.
+fn cylinder_width(frequency: f64, epsilon_r: f64, radius: f64) -> f64 {
+    const TERMS: usize = 24;
+    let k0 = 2.0 * PI * frequency / C_0;
+    let k1 = k0 * epsilon_r.sqrt();
+    let j = |n: i32, x: f64| bessel_j(n, x);
+    let dj = |n: i32, x: f64| (j(n - 1, x) - j(n + 1, x)) / 2.0;
+    let y0 = bessel_y(TERMS + 2, k0 * radius);
+    let (mut squares, mut sum) = (0.0, 0.0);
+    for n in 0..TERMS as i32 {
+        let h0 = Complex::new(j(n, k0 * radius), -y0[n as usize]);
+        let below = if n == 0 { -y0[1] } else { y0[n as usize - 1] };
+        let dh0 = Complex::new(dj(n, k0 * radius), -(below - y0[n as usize + 1]) / 2.0);
+        let (j0, dj0) = (j(n, k0 * radius), dj(n, k0 * radius));
+        let (j1, dj1) = (j(n, k1 * radius), dj(n, k1 * radius));
+        let a =
+            Complex::new(k1 * dj1 * j0 - k0 * dj0 * j1, 0.0) / (dh0 * (k0 * j1) - h0 * (k1 * dj1));
+        let weight = if n == 0 { 1.0 } else { 2.0 };
+        squares += weight * a.abs().powi(2);
+        sum += weight * a.re;
+    }
+    let (scattering, extinction) = (4.0 / k0 * squares, -4.0 / k0 * sum);
+    assert!(
+        (scattering - extinction).abs() < 1e-6 * scattering,
+        "the series disagrees with itself: {scattering} and {extinction}"
+    );
+    scattering
+}
+
+#[test]
+fn a_dielectric_cylinder_scatters_the_width_the_series_says() {
+    let mut project = project("100", "100", Boundary::Open, Boundary::Open);
+    let rod = material(&mut project, "4", "0");
+    project
+        .create_object(ObjectInput::new(
+            "rod",
+            rod,
+            Shape::Circle {
+                center: Point::xz("50".into(), "50".into()),
+                radius: "10".into(),
+            },
+        ))
+        .unwrap();
+    plane_wave(&mut project, "0", "90");
+    energy_balance(&mut project);
+    let results = run_setup(
+        &mut project,
+        SolverSetup::new("fdtd_2d")
+            .with("cells_per_wavelength", "30")
+            .with("min_cell_size", "0.01")
+            .with("balance_points", "11")
+            .with_choice("stop", "energy_decay")
+            .with("level_db", "-60"),
+    )
+    .unwrap();
+    let balance = balance_of(&results);
+    let frequencies = real(&balance.frequencies.data);
+    assert_eq!(frequencies.len(), 11);
+    let scattered = real(&balance.scattered.as_ref().unwrap().data);
+    let intensity = real(&balance.intensity.as_ref().unwrap().data);
+    let incident = real(&balance.incident.data);
+    let residual = real(&balance.residual.data);
+    for (k, &frequency) in frequencies.iter().enumerate() {
+        if !(2e9..=9e9).contains(&frequency) {
+            continue;
+        }
+        let width = scattered[k] / intensity[k];
+        let expected = cylinder_width(frequency, 4.0, 10e-3);
+        assert!(
+            (width / expected - 1.0).abs() < 0.02,
+            "at {frequency} Hz: a width of {width} m, not {expected}"
+        );
+        assert!(
+            residual[k].abs() < 2e-3 * incident[k],
+            "at {frequency} Hz: residual {} of {}",
+            residual[k],
+            incident[k]
+        );
+    }
+}
+
+/// A parallel-plate line, walls 20 mm apart, 1–6 GHz, its TEM mode
+/// through a slab of εr 100 that rings, with a probe in the slab.
+fn ringing_line() -> Project {
+    let mut project = project_in("20", "60", Boundary::Electric, Boundary::Open, ("1", "6"));
+    let slab = material(&mut project, "100", "0");
+    project
+        .create_object(ObjectInput::new(
+            "slab",
+            slab,
+            Shape::rectangle(("0", "25"), ("20", "35")),
+        ))
+        .unwrap();
+    eigen_port(&mut project, "in", Face::ZMin, &[(System::TmY, 1)], None);
+    eigen_port(&mut project, "out", Face::ZMax, &[(System::TmY, 1)], None);
+    probe(&mut project, ProbeField::E, Component::X, ("10", "27"));
+    s_parameters(&mut project);
+    project
+}
+
+fn cavity_run(extrapolate: bool) -> Results<Array> {
+    super::CHECK_SHARE.with(|share| share.set(f64::INFINITY));
+    let setup = SolverSetup::new("fdtd_2d")
+        .with("cells_per_wavelength", "15")
+        .with("min_cell_size", "0.01")
+        .with_choice("stop", "energy_decay")
+        .with("level_db", "-100");
+    let setup = if extrapolate {
+        setup
+            .with_choice("extrapolate", "on")
+            .with("extrapolation_db", "-60")
+    } else {
+        setup
+    };
+    run_setup(&mut ringing_line(), setup).unwrap()
+}
+
+#[test]
+fn extrapolation_stops_a_ringing_line_early_with_the_same_spectra() {
+    let (full, short) = (cavity_run(false), cavity_run(true));
+    assert!(short.warnings.is_empty(), "{:?}", short.warnings);
+    let (long, brief) = (signal(&full, 0).2.len(), signal(&short, 0).2.len());
+    assert!(brief * 2 < long, "stopped after {brief} of {long} samples");
+    let ((_, n, expected), (_, _, found)) = (s_matrix(&full), s_matrix(&short));
+    assert_eq!(n, 2);
+    let worst = expected
+        .iter()
+        .zip(&found)
+        .map(|(a, b)| (*a - *b).abs())
+        .fold(0.0, f64::max);
+    assert!(worst < 2e-3, "the S-parameters moved by {worst}");
+}
+
+#[test]
+fn port_signals_follow_the_mode_through_a_matched_line() {
+    // The TEM line between walls passes the wave unchanged: what leaves
+    // the far port is what came in, a little under 60 mm later, since the
+    // ports measure a few cells inside their faces.
+    let mut project = project_in("20", "60", Boundary::Electric, Boundary::Open, ("1", "6"));
+    eigen_port(&mut project, "in", Face::ZMin, &[(System::TmY, 1)], None);
+    eigen_port(&mut project, "out", Face::ZMax, &[(System::TmY, 1)], None);
+    let results = run_setup(
+        &mut project,
+        SolverSetup::new("fdtd_2d")
+            .with("cells_per_wavelength", "20")
+            .with("min_cell_size", "0.01")
+            .with_choice("stop", "energy_decay")
+            .with("level_db", "-60")
+            .with_diagnostic("port_signals"),
+    )
+    .unwrap();
+    let signals = results
+        .diagnostics
+        .iter()
+        .filter(|result| result.id == "port_signals")
+        .collect::<Vec<_>>();
+    assert_eq!(signals.len(), 2, "one per driving port");
+    let arrays = &signals[0].arrays;
+    let array = |name: &str| real(&arrays[name].array.data).to_vec();
+    let (time, incident) = (array("time"), array("incident"));
+    let keys: Vec<_> = arrays.keys().collect();
+    let through = keys
+        .iter()
+        .filter(|key| key.starts_with("outgoing."))
+        .map(|key| array(key))
+        .max_by(|a, b| {
+            let peak = |v: &Vec<f64>| v.iter().fold(0.0f64, |m, x| m.max(x.abs()));
+            peak(a).total_cmp(&peak(b))
+        })
+        .unwrap();
+    let peak_at = |values: &[f64]| {
+        (0..values.len())
+            .max_by(|&a, &b| values[a].abs().total_cmp(&values[b].abs()))
+            .unwrap()
+    };
+    let (a, b) = (peak_at(&incident), peak_at(&through));
+    let delay = time[b] - time[a];
+    let expected = 0.06 / C_0;
+    assert!(
+        delay > 0.75 * expected && delay < expected,
+        "the peak arrives after {delay} s, not {expected}"
+    );
+    let ratio = through[b].abs() / incident[a].abs();
+    assert!((ratio - 1.0).abs() < 0.02, "the peak's ratio is {ratio}");
+}

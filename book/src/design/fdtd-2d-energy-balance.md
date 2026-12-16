@@ -1,6 +1,7 @@
 # 2D FDTD energy balance
 
-Status: agreed on 2026-12-16 (built autonomously at the user's request);
+Status: agreed on 2026-12-16 and built the same day (autonomously, at
+the user's request);
 the rest of phase 4 of the [2D FDTD](fdtd-2d.md#phases), after its
 [ports](fdtd-2d-ports.md).
 
@@ -70,6 +71,24 @@ there is everything that goes out of the port, and the listed modes'
 share of it is ½|b|² each. Evanescent modes carry no power, so the rest is
 the other modes' and radiation's.
 
+**What a port brings in.** A port launches one profile, the mode
+frequency's, across the band; away from that frequency the profile is not
+quite the mode, and the difference goes into other modes and radiation.
+Taking ½|a|² as incident would leave that power in the residual (3 % of
+it in TM_y at the edges of a 7–10 GHz band, in the tests). So when a port
+drives the run, `incident` is what its launch puts in: the flux across
+the port three cells inside its face (where it measures, past the launch)
+counted inward, plus what leaves through its stretch of the contour. The
+listed mode's ½|a|² is then at most `incident`, and the balance closes
+within 0.5 %.
+
+**Side faces.** A face's row is the total field's flux plus the incident
+power that enters through it. In an open domain the incident wave runs
+along the side faces, and where the scattered wave interferes with it the
+total flux there can be negative; the rows still sum to what the
+scatterer does not absorb. `scattered` is the clean measure of what is
+scattered.
+
 ## Totals
 
 As in 1D: injected, ports (listed and other modes), radiated (faces),
@@ -95,8 +114,10 @@ mode frequency, as the ports design said: a is the launch, b the
 outgoing overlap with that profile. Their spectra are the S-parameters'
 a and b near the mode frequency only, which the result says. Extrapolation
 fits those series as in 1D; where a port measures with several profiles,
-the run stops early only when every profile's series has settled, so the
-fitted modes cover what the S-parameters are taken from.
+every profile's E and H overlaps are kept and fitted as series of their
+own, the run stops early only when all of them have settled, and each
+overlap's transform is completed, so the S-parameters taken from them
+are too.
 
 ## Recording, shared with 3D
 
@@ -109,16 +130,24 @@ transforms them and sums the fluxes; it does not know the dimension, so
 
 ## Tests
 
-- **Vacuum**: a plane wave through an empty periodic cell and an empty
-  open domain: faces take all, residual below 10⁻³.
+- **Vacuum**: a plane wave at 30° through an empty open domain: the
+  scattered power and the residual below 10⁻³ of the incident.
 - **Lossy slab** in a periodic cell, both systems: reflected, transmitted
-  and absorbed against the slab formula within 1 %.
-- **Lossy cylinder**: absorption and scattering cross sections against
-  the Mie series within 2 %; extinction from the balance against the
-  optical theorem's.
-- **Port runs**: the straight slab guide's balance closes with the
-  listed mode taking all; a slab step's other-modes row takes what its
-  listed modes miss, and the sum closes within 1 %.
+  and absorbed against the slab formula within 1 %, and the totals'
+  residual below 1 % of injected. (A lossy cylinder's absorption against
+  the series is left for later; the slab checks the absorbed row.)
+- **Dielectric cylinder**: the scattering width against the series
+  within 2 %, the series checked against the optical theorem; the
+  residual below 2·10⁻³.
+- **Port runs**: the straight slab guide's balance closes within 0.5 %
+  in both systems, the listed mode taking all but what the one launched
+  profile puts elsewhere (below 0.2 % at the mode frequency); the slab
+  step comes with the port tests.
+- **Extrapolation**: a parallel-plate line through a ringing slab of
+  εr 100 stops after two checks with S-parameters within 2·10⁻³ of the
+  full run's.
+- **Port signals**: a matched line's outgoing peak equals the incident
+  one, delayed by the transit between the measurement lines.
 - **Totals**: injected = ports + radiated + absorbed + stored + residual,
   residual below 1 % of injected.
 

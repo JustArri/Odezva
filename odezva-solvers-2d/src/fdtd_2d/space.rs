@@ -152,6 +152,21 @@ pub(super) struct Site {
     pub position: [f64; 2],
 }
 
+/// A point whose material can take energy from the field, for the energy
+/// balance.
+#[derive(Debug, Clone)]
+pub(super) struct LossSite {
+    pub index: usize,
+    /// Its p along x and z.
+    pub p: [usize; 2],
+    /// The lossy materials of its dual cell with their shares, summing to 1.
+    pub shares: Vec<(usize, f64)>,
+    /// Whether it carries a conduction current.
+    pub conduction: bool,
+    /// Whether it has a dispersive polarization.
+    pub dispersive: bool,
+}
+
 /// What a component's dual cell holds.
 enum Fill {
     One(usize),
@@ -196,6 +211,8 @@ pub(super) struct Space {
     pub seen: [Seen; 6],
     /// Per [`Component::index`], the points that take the general update.
     pub sites: [Vec<Site>; 6],
+    /// Per [`Component::index`], the points whose materials are lossy.
+    pub lossy: [Vec<LossSite>; 6],
     pub dt: f64,
     /// 1 / dual length at node p, 1 / size at cell p, along x and z.
     pub ixn: Vec<f64>,
@@ -234,15 +251,18 @@ impl Space {
             layout,
             seen: Default::default(),
             sites: Default::default(),
+            lossy: Default::default(),
             dt: 0.0,
             pml_x: Pml::default(),
             pml_z: Pml::default(),
             pool: Pool::new(threads),
         };
         for component in Component::ALL {
-            let (seen, sites) = space.average(input, materials, component, settings.subpixel)?;
+            let (seen, sites, lossy) =
+                space.average(input, materials, component, settings.subpixel)?;
             space.seen[component.index()] = seen;
             space.sites[component.index()] = sites;
+            space.lossy[component.index()] = lossy;
         }
         space.walls();
         space.dt = match dt {
@@ -263,12 +283,21 @@ impl Space {
         materials: &Materials,
         component: Component,
         subpixel: usize,
-    ) -> Result<(Seen, Vec<Site>), String> {
+    ) -> Result<(Seen, Vec<Site>, Vec<LossSite>), String> {
         let (lx, lz) = component.lattice();
         let (nx, nz) = (self.x.len(), self.z.len());
         let size = self.layout.size();
         let electric = component.electric();
         let axis = materials.along(component);
+        // (conduction, dispersive) of each material on this side.
+        let losses = |material: usize| {
+            let material = &axis.list[material];
+            if electric {
+                material.electric_losses()
+            } else {
+                material.magnetic_losses()
+            }
+        };
         let vacuum = if electric { EPS_0 } else { MU_0 };
         let properties = |material: usize| {
             let material = &axis.list[material];
@@ -330,7 +359,7 @@ impl Space {
                         }
                     }
                 };
-                fills.push((self.layout.at(px, pz), [xc, zc], fill));
+                fills.push((self.layout.at(px, pz), [px, pz], [xc, zc], fill));
             }
         }
 
@@ -338,7 +367,7 @@ impl Space {
         // sampled. Positions are clamped to the extent, so the PML
         // continues them outward.
         let mut positions = Vec::new();
-        for (_, [xc, zc], fill) in &fills {
+        for (_, _, [xc, zc], fill) in &fills {
             match fill {
                 Fill::One(material) if varying(*material) => positions.push([*xc, *zc]),
                 // A cell with a general material takes no values here.
@@ -404,7 +433,47 @@ impl Space {
             b: vec![0.0; size],
         };
         let mut sites = Vec::new();
-        for (index, center, fill) in fills {
+        let mut lossy = Vec::new();
+        for (index, p, center, fill) in fills {
+            // The lossy materials of the dual cell, by how much of it each
+            // fills.
+            let mut shares: Vec<(usize, f64)> = Vec::new();
+            match &fill {
+                Fill::Conductor => {}
+                Fill::One(material) => shares.push((*material, 1.0)),
+                Fill::Mixed(points) => {
+                    for &(_, _, material) in points {
+                        match shares.iter_mut().find(|(m, _)| *m == material) {
+                            Some((_, weight)) => *weight += 1.0,
+                            None => shares.push((material, 1.0)),
+                        }
+                    }
+                }
+            }
+            shares.retain(|&(material, _)| {
+                let (conduction, dispersive) = losses(material);
+                conduction || dispersive
+            });
+            if !shares.is_empty() {
+                let total: f64 = shares.iter().map(|(_, weight)| weight).sum();
+                for (_, weight) in &mut shares {
+                    *weight /= total;
+                }
+                let (conduction, dispersive) =
+                    shares
+                        .iter()
+                        .fold((false, false), |(c, d), &(material, _)| {
+                            let (conduction, dispersive) = losses(material);
+                            (c || conduction, d || dispersive)
+                        });
+                lossy.push(LossSite {
+                    index,
+                    p,
+                    shares,
+                    conduction,
+                    dispersive,
+                });
+            }
             let (value, sigma, fixed) = match fill {
                 Fill::Conductor => (vacuum, 0.0, true),
                 Fill::One(material) if general(material) => {
@@ -452,7 +521,7 @@ impl Space {
             seen.sigma[index] = sigma;
             seen.fixed[index] = fixed;
         }
-        Ok((seen, sites))
+        Ok((seen, sites, lossy))
     }
 
     /// Tangential E on electric walls, and the PML's backing walls, is
