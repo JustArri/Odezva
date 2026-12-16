@@ -6,6 +6,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 ### Added
+ - Time monitors snap to whole time steps, take power at one instant, default to an automatic step, are estimated in the mesh preview, and play smoothly between frames
  - Warnings about energy left in the domain when an FDTD run ends, shown on the Results page, and a max_time setting for the energy-decay stop
  - A design proposal for accelerated solvers, a GPU 3D FDTD beside the plain one
  - Lumped elements, diodes, Touchstone blocks, circuits, discrete ports and sources on edges in the 2D FDTD
