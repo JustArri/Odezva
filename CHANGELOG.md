@@ -6,6 +6,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 ### Added
+ - electric and magnetic energy density and power loss density monitors
  - time- and space-varying dispersion terms
  - energy spectra per frequency of the port waves
  - tone sweeps, one run per frequency, for conversions wider than the modulation

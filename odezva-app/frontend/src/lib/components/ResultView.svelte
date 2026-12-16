@@ -133,6 +133,14 @@
                     { name: 'y', ref: data.y },
                     { name: 'z', ref: data.z }
                 ];
+            case 'scalar_snapshot':
+                return [...gridRefs(data.grid), { name: 'values', ref: data.values }];
+            case 'scalar_series':
+                return [
+                    { name: 'times', ref: data.times },
+                    ...gridRefs(data.grid),
+                    { name: 'values', ref: data.values }
+                ];
             case 's_matrix':
                 return [
                     { name: 'frequencies', ref: data.frequencies },
@@ -238,7 +246,7 @@
         map = null;
         if (!ui.sampledColors || !loaded) return;
         let query: MapQuery = {};
-        if (data.type === 'field_series') {
+        if (data.type === 'field_series' || data.type === 'scalar_series') {
             if (!snapshotUnits) return;
             const times = loaded.times.data;
             const scale = timeScale[snapshotUnits.time];
@@ -249,7 +257,7 @@
                     frames: Math.min(times.length, 1000)
                 };
             }
-        } else if (data.type !== 'field_snapshot') return;
+        } else if (data.type !== 'field_snapshot' && data.type !== 'scalar_snapshot') return;
         let current = true;
         loadJobMap(job.id, query)
             .then((loaded) => {
@@ -540,6 +548,48 @@
                 xLabel="z ({units.length.name})"
                 yLabel={fieldLabel || '1'}
                 yRange={[-top, top]}
+                bands={map ? [] : geometry}
+                backdrop={backdrop(times.data[index])} />
+            <Playback
+                times={scaled(times, units.time.scale)}
+                unit={units.time.name}
+                bind:index={frame} />
+        </div>
+    {:else if result.data.type === 'scalar_snapshot'}
+        {@const data = result.data}
+        <div class="grid gap-1">
+            <h4 class="eyebrow">
+                Averaged at {formatNumber(data.frequency / units.frequency.scale)}
+                {units.frequency.name}
+            </h4>
+            <Plot
+                x={scaled(arrays['grid.z'], units.length.scale)}
+                series={[{ label: data.values.unit, values: arrays.values.data }]}
+                xLabel="z ({units.length.name})"
+                yLabel={data.values.unit}
+                bands={map ? [] : geometry}
+                backdrop={backdrop()} />
+        </div>
+    {:else if result.data.type === 'scalar_series'}
+        {@const data = result.data}
+        {@const times = arrays.times}
+        {@const values = arrays.values}
+        {@const points = arrays['grid.z'].data.length}
+        {@const index = Math.min(frame, times.data.length - 1)}
+        {@const top = peak(values) * 1.05 || 1}
+        <div class="grid gap-1">
+            <h4 class="eyebrow">Over time</h4>
+            <Plot
+                x={scaled(arrays['grid.z'], units.length.scale)}
+                series={[
+                    {
+                        label: data.values.unit,
+                        values: values.data.subarray(index * points, (index + 1) * points)
+                    }
+                ]}
+                xLabel="z ({units.length.name})"
+                yLabel={data.values.unit}
+                yRange={[0, top]}
                 bands={map ? [] : geometry}
                 backdrop={backdrop(times.data[index])} />
             <Playback

@@ -12,7 +12,10 @@ export const monitorFields: Record<MonitorField, string> = {
     e: 'E',
     h: 'H',
     power_flow: 'Power flow S',
-    current_density: 'Current density J'
+    current_density: 'Current density J',
+    electric_energy_density: 'Electric energy density',
+    magnetic_energy_density: 'Magnetic energy density',
+    power_loss_density: 'Power loss density'
 };
 
 export interface Parameter {

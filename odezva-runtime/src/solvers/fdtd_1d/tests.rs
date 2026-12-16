@@ -531,6 +531,157 @@ fn power_flow_is_the_incident_power() {
     }
 }
 
+/// A scalar snapshot's `(z, values)`.
+fn scalar(results: &Results<crate::jobs::results::Array>, index: usize) -> (Vec<f64>, Vec<f64>) {
+    let OutputData::ScalarSnapshot(snapshot) = &results.outputs[index].data else {
+        panic!("scalar snapshot expected");
+    };
+    let Grid::Rectilinear { z: Some(z), .. } = &snapshot.grid else {
+        panic!("a grid along z expected");
+    };
+    (real(&z.data).to_vec(), real(&snapshot.values.data).to_vec())
+}
+
+#[test]
+fn a_wave_in_vacuum_holds_equal_electric_and_magnetic_energy() {
+    let mut project = project("100");
+    plane_wave(&mut project, Direction::PlusZ, Polarization::Y);
+    monitor(&mut project, MonitorField::ElectricEnergyDensity, "5");
+    monitor(&mut project, MonitorField::MagneticEnergyDensity, "5");
+    let results = run(&mut project);
+    // ¼ ε₀ |E|² and ¼ μ₀ |H|² for a 1 V/m wave.
+    let quarter = super::medium::EPS_0 / 4.0;
+    for index in 0..2 {
+        for value in scalar(&results, index).1 {
+            assert!((value / quarter - 1.0).abs() < 0.01, "{value}");
+        }
+    }
+}
+
+#[test]
+fn the_loss_density_adds_up_to_what_a_slab_absorbs() {
+    use crate::data::material::DispersionTerm;
+    let mut project = project("100");
+    let slab = material(
+        &mut project,
+        "slab",
+        NormalMaterial {
+            sigma: "0.05".into(),
+            sigma_m: "1000".into(),
+            electric_dispersion: vec![DispersionTerm::Debye {
+                delta: "3".into(),
+                relaxation_time: "0.02".into(),
+            }],
+            magnetic_dispersion: vec![DispersionTerm::Lorentz {
+                delta: "0.5".into(),
+                resonance_frequency: "8".into(),
+                damping: "2".into(),
+            }],
+            ..normal("2")
+        },
+    );
+    layers(
+        &mut project,
+        &[("slab", slab, "40", "60"), ("after", VACUUM, "60", "100")],
+    );
+    plane_wave(&mut project, Direction::PlusZ, Polarization::X);
+    energy_balance(&mut project);
+    // The balance's frequency 444 of 1001 over 1–10 GHz.
+    let k = 444;
+    let frequency = 1.0 + 9.0 * k as f64 / 1000.0;
+    monitor_in(
+        &mut project,
+        MonitorField::PowerLossDensity,
+        &frequency.to_string(),
+        Some(Region::z("40", "60")),
+    );
+    let results = run_meshed(
+        &mut project,
+        "60",
+        StopCriterion::EnergyDecay {
+            level_db: "-80".into(),
+        },
+    )
+    .unwrap();
+    let balance = fractions(&results);
+    assert!((balance.frequencies[k] / 1e9 - frequency).abs() < 1e-9);
+    let absorbed = balance.materials[0].1[k];
+    assert!(absorbed > 0.05, "absorbs {absorbed}");
+    let (z, density) = scalar(&results, 1);
+    assert!((z[0] - 0.04).abs() < 1e-9 && (z[z.len() - 1] - 0.06).abs() < 1e-9);
+    let total: f64 = z
+        .windows(2)
+        .zip(density.windows(2))
+        .map(|(z, p)| (z[1] - z[0]) * (p[0] + p[1]) / 2.0)
+        .sum();
+    // Per incident ½ |E|² / η₀.
+    let incident = 0.5 / (super::medium::MU_0 * C_0);
+    let fraction = total / incident;
+    assert!(
+        (fraction / absorbed - 1.0).abs() < 0.02,
+        "{fraction} against {absorbed}"
+    );
+}
+
+#[test]
+fn densities_over_time_are_half_e_d_and_the_conduction_loss() {
+    let mut project = project("100");
+    let glass = material(
+        &mut project,
+        "glass",
+        NormalMaterial {
+            sigma: "0.1".into(),
+            ..normal("4")
+        },
+    );
+    layers(
+        &mut project,
+        &[("glass", glass, "40", "60"), ("after", VACUUM, "60", "100")],
+    );
+    plane_wave(&mut project, Direction::PlusZ, Polarization::X);
+    for field in [
+        MonitorField::E,
+        MonitorField::ElectricEnergyDensity,
+        MonitorField::PowerLossDensity,
+    ] {
+        project
+            .create_output(OutputInput {
+                name: format!("{field:?}"),
+                kind: OutputKind::FieldMonitor {
+                    field,
+                    at: Sampling::Times {
+                        start: "0".into(),
+                        end: Some("1".into()),
+                        step: "0.05".into(),
+                    },
+                    region: Some(Region::z("45", "55")),
+                },
+            })
+            .unwrap();
+    }
+    let results = run_with(&mut project, StopCriterion::Duration { time: "1".into() }).unwrap();
+    let OutputData::FieldSeries(field) = &results.outputs[0].data else {
+        panic!("a field series expected");
+    };
+    let scalar = |index: usize| {
+        let OutputData::ScalarSeries(series) = &results.outputs[index].data else {
+            panic!("a scalar series expected");
+        };
+        real(&series.values.data).to_vec()
+    };
+    let (e, w, p) = (real(&field.x.data), scalar(1), scalar(2));
+    assert_eq!((e.len(), p.len()), (w.len(), w.len()));
+    let eps = 4.0 * super::medium::EPS_0;
+    assert!(w.iter().any(|&w| w > 0.0));
+    for ((e, w), p) in e.iter().zip(w).zip(p) {
+        assert!(
+            (w - 0.5 * eps * e * e).abs() <= 1e-9 * eps,
+            "{w} against {e}"
+        );
+        assert!((p - 0.1 * e * e).abs() <= 1e-12, "{p} against {e}");
+    }
+}
+
 #[test]
 fn a_port_launches_one_watt_per_square_meter() {
     let mut project = project("100");

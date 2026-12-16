@@ -99,7 +99,10 @@ Left from the [conversion results](conversion.md):
 ## 4. Fields
 
 - More monitor quantities: power loss density, electric and magnetic
-  energy density, surface current on metals.
+  energy density: done (2026-12-16), see
+  [monitor quantities](monitor-quantities.md). Surface current on metals
+  comes with 2D: in 1D it is the H beside the conductor, which H monitors
+  show already.
 - Voltage and current monitors (E along a path, H around a loop), from 2D
   on.
 

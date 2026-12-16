@@ -7,7 +7,7 @@
 use super::{
     Polarization, Port,
     elements::{self, Elements},
-    general::General,
+    general::{General, Point},
     grid::{End, Grid},
     medium::Materials,
 };
@@ -67,6 +67,15 @@ impl Stencil {
             (Some(only), None) if grid.high != End::Magnetic => Stencil::One(only),
             (None, Some(only)) if grid.low != End::Magnetic => Stencil::One(only),
             _ => Stencil::Zero,
+        }
+    }
+
+    /// The value of `value`, a function of the node or cell index.
+    fn with(self, value: impl Fn(usize) -> f64) -> f64 {
+        match self {
+            Stencil::Zero => 0.0,
+            Stencil::One(i) => value(i),
+            Stencil::Two(a, wa, b, wb) => value(a) * wa + value(b) * wb,
         }
     }
 
@@ -408,11 +417,35 @@ pub(super) struct View<'a> {
 impl Fields<f64> for View<'_> {
     fn sample(&self, tap: usize, frame: &mut Frame<f64>) {
         let Polarization { cos, sin } = self.polarization;
+        let (grid, general) = (self.mesh.grid, self.general);
+        let d = |i: usize| {
+            general
+                .node(i)
+                .map_or(grid.node_eps[i] * self.e[i], Point::flux)
+        };
+        let p = |i: usize| general.node(i).map_or(0.0, Point::polarization);
+        let b = |j: usize| {
+            general
+                .cell(j)
+                .map_or(grid.cells[j].mu * self.h[j], Point::flux)
+        };
+        let m = |j: usize| general.cell(j).map_or(0.0, Point::polarization);
+        let sigma_m = |j: usize| {
+            general
+                .cell(j)
+                .map_or(grid.cells[j].sigma_m, Point::conductivity)
+        };
+        let electric = |value: f64| [value * cos, value * sin, 0.0];
+        let magnetic = |value: f64| [-value * sin, value * cos, 0.0];
         for (index, point) in self.mesh.taps[tap].iter().enumerate() {
-            let (e, h) = (point.e.at(self.e), point.h.at(self.h));
-            frame.e[index] = [e * cos, e * sin, 0.0];
-            frame.h[index] = [-h * sin, h * cos, 0.0];
+            frame.e[index] = electric(point.e.at(self.e));
+            frame.h[index] = magnetic(point.h.at(self.h));
+            frame.d[index] = electric(point.e.with(d));
+            frame.p[index] = electric(point.e.with(p));
+            frame.b[index] = magnetic(point.h.with(b));
+            frame.m[index] = magnetic(point.h.with(m));
             frame.sigma[index] = point.e.at(self.sigma);
+            frame.sigma_m[index] = point.h.with(sigma_m);
         }
     }
 
