@@ -192,6 +192,12 @@ with a color bar and the value under the mouse below it:
 - A frequency monitor's phasors show as their real part, imaginary part
   or modulus. Signed values take a blue–red scale about zero, moduli a
   blue one from zero.
+- **Phase** plays a frequency monitor through one period: each of 36
+  frames, 10° apart, shows the field at that instant, Re{c·e^{jφ}} of
+  each phasor c, so the real part is φ = 0° and the imaginary part
+  φ = −90°. The color scale holds the peak over the period, and the time
+  of the frame within it shows below. With the magnitude chosen, it
+  plays the length of the vector at each instant.
 - A time monitor plays its frames with the same player as in 1D, on one
   color scale for the whole run, so frames compare.
 - Energy and loss densities show as maps too.
