@@ -27,6 +27,7 @@
 
 - [Solvers and capabilities](solvers/capabilities.md)
 - [1D FDTD](solvers/fdtd-1d.md)
+- [1D FDFD](solvers/fdfd-1d.md)
 - [Test solver](solvers/test-solver.md)
 
 # Running and results
@@ -65,6 +66,7 @@
 - [Sparse transforms](design/sparse-transforms.md)
 - [Meshers](design/meshers.md)
 - [Workers](design/workers.md)
+- [1D frequency domain](design/fdfd-1d.md)
 - [TDR](design/tdr.md)
 - [Resonances](design/resonances.md)
 - [Extrapolating short runs](design/extrapolation.md)

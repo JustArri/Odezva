@@ -8,5 +8,5 @@ use std::sync::Arc;
 
 /// Every solver this build includes.
 pub fn available() -> Vec<Arc<dyn Solver>> {
-    vec![Arc::new(fdtd_1d::Fdtd1d)]
+    vec![Arc::new(fdtd_1d::Fdtd1d), Arc::new(fdtd_1d::Fdfd1d)]
 }

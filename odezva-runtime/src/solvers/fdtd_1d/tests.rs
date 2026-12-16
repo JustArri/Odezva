@@ -6502,3 +6502,176 @@ fn the_mesher_gives_the_mesh_a_run_steps_on() {
     };
     assert!(cells(&mesh.values) > 25.0);
 }
+
+fn run_fdfd(
+    project: &mut Project,
+    cells_per_wavelength: &str,
+) -> Result<Results<crate::jobs::results::Array>, JobError> {
+    let setup = project
+        .create_setup(SetupInput {
+            name: format!("fd {}", project.revision()),
+            setup: SolverSetup::new("fdfd_1d")
+                .with("cells_per_wavelength", cells_per_wavelength)
+                .with("min_cell_size", "0.01")
+                .with("frequency_points", "201"),
+        })
+        .unwrap();
+    let spec = JobSpec::new(project, setup, None).unwrap();
+    run_job(&spec, &super::Fdfd1d, &mut RunContext::detached())
+}
+
+/// A lossy Debye slab at 40–50 mm between ports at 0 and 100 mm, and its
+/// relative permittivity.
+fn lossy_debye_slab(project: &mut Project) -> impl Fn(f64) -> Complex + use<> {
+    use crate::data::material::DispersionTerm;
+    let mut slab = normal("2");
+    slab.sigma = "0.05".into();
+    slab.electric_dispersion = vec![DispersionTerm::Debye {
+        delta: "3".into(),
+        relaxation_time: "0.02".into(),
+    }];
+    let slab = material(project, "slab", slab);
+    layers(
+        project,
+        &[("slab", slab, "40", "50"), ("behind", VACUUM, "50", "100")],
+    );
+    port(project, "p1", Face::ZMin, None);
+    port(project, "p2", Face::ZMax, None);
+    s_parameters(project);
+    let tau = 0.02e-9;
+    move |f: f64| {
+        let w = 2.0 * PI * f;
+        Complex::new(2.0, -0.05 / (w * 8.854_187_812_8e-12))
+            + Complex::new(3.0, 0.0) / Complex::new(1.0, w * tau)
+    }
+}
+
+/// The worst difference from the analytic S-matrix of the slab.
+fn slab_error(results: &Results<crate::jobs::results::Array>, eps: impl Fn(f64) -> Complex) -> f64 {
+    let (frequencies, matrices) = s_matrix(results);
+    let (one, mu) = (Complex::new(1.0, 0.0), Complex::new(1.0, 0.0));
+    frequencies
+        .iter()
+        .zip(&matrices)
+        .map(|(&f, s)| {
+            let eps = eps(f);
+            let s11 = slab_field(f, eps, mu, 40e-3, 50e-3, 0.0) - one;
+            let s22 = slab_field(f, eps, mu, 50e-3, 60e-3, 0.0) - one;
+            let s21 = slab_field(f, eps, mu, 40e-3, 50e-3, 100e-3 + 1e-12);
+            [
+                (s[0][0] - s11).abs(),
+                (s[1][1] - s22).abs(),
+                (s[1][0] - s21).abs(),
+                (s[0][1] - s21).abs(),
+            ]
+            .into_iter()
+            .fold(0.0, f64::max)
+        })
+        .fold(0.0, f64::max)
+}
+
+#[test]
+fn the_frequency_domain_solver_has_the_analytic_s_parameters_of_a_lossy_dispersive_slab() {
+    let mut project = project("100");
+    let eps = lossy_debye_slab(&mut project);
+    // Each cell's stencil is exact: no grid dispersion, coarse or fine.
+    for cells_per_wavelength in ["10", "45"] {
+        let worst = slab_error(&run_fdfd(&mut project, cells_per_wavelength).unwrap(), &eps);
+        assert!(worst < 1e-8, "{cells_per_wavelength}: off by {worst}");
+    }
+}
+
+#[test]
+fn the_frequency_and_time_domain_solvers_agree() {
+    let mut project = project("100");
+    let _ = lossy_debye_slab(&mut project);
+    let fd = run_fdfd(&mut project, "45").unwrap();
+    let td = run_meshed(
+        &mut project,
+        "45",
+        StopCriterion::EnergyDecay {
+            level_db: "-80".into(),
+        },
+    )
+    .unwrap();
+    let ((f_fd, s_fd), (f_td, s_td)) = (s_matrix(&fd), s_matrix(&td));
+    let mut worst: f64 = 0.0;
+    for (f, s) in f_fd.iter().zip(&s_fd) {
+        let k = f_td
+            .iter()
+            .position(|g| (g - f).abs() < 1.0)
+            .expect("shared frequencies");
+        for (a, b) in s.iter().flatten().zip(s_td[k].iter().flatten()) {
+            worst = worst.max((*a - *b).abs());
+        }
+    }
+    assert!(worst < 5e-3, "off by {worst}");
+}
+
+#[test]
+fn the_frequency_domain_balance_closes() {
+    let mut project = project("100");
+    let _ = lossy_debye_slab(&mut project);
+    energy_balance(&mut project);
+    let results = run_fdfd(&mut project, "30").unwrap();
+    let balance = results
+        .outputs
+        .iter()
+        .find_map(|result| match &result.data {
+            OutputData::EnergyBalance(balance) => Some(balance),
+            _ => None,
+        })
+        .expect("an energy balance");
+    let incident = real(&balance.incident.data);
+    let worst = real(&balance.residual.data)
+        .iter()
+        .zip(incident)
+        .map(|(r, i)| (r / i).abs())
+        .fold(0.0, f64::max);
+    let absorbed = real(&balance.materials.data)
+        .iter()
+        .zip(incident.iter().cycle())
+        .map(|(m, i)| m / i)
+        .fold(0.0, f64::max);
+    assert!(absorbed > 0.05, "the slab absorbs {absorbed}");
+    // The fields are exact; what the slab absorbs is summed over node and
+    // cell samples, off by about (kh)²/100.
+    assert!(worst < 2e-3, "residual {worst}");
+}
+
+#[test]
+fn the_frequency_domain_solver_refuses_what_it_cannot_solve() {
+    let mut project = project("100");
+    let slab = material(&mut project, "slab", normal("4 + 0 * $t"));
+    layers(
+        &mut project,
+        &[("slab", slab, "40", "50"), ("behind", VACUUM, "50", "100")],
+    );
+    port(&mut project, "p1", Face::ZMin, None);
+    s_parameters(&mut project);
+    let error = run_fdfd(&mut project, "20").unwrap_err();
+    assert!(format!("{error}").contains("1D FDFD"), "{error}");
+}
+
+#[test]
+fn the_frequency_domain_solver_reflects_plane_waves_off_walls_with_their_sign() {
+    for (wall, sign) in [(Boundary::Electric, -1.0), (Boundary::Magnetic, 1.0)] {
+        let mut project = project("100");
+        boundaries(&mut project, Boundary::Open, wall);
+        plane_wave(&mut project, Direction::PlusZ, Polarization::X);
+        monitor(&mut project, MonitorField::E, "5");
+        let results = run_fdfd(&mut project, "30").unwrap();
+        let (positions, [ex, ey, _]) = snapshot(&results, 0);
+        let k = 2.0 * PI * 5e9 / C_0;
+        let worst = positions
+            .iter()
+            .zip(&ex)
+            .map(|(z, value)| {
+                let expected = Complex::cis(-k * z) + Complex::cis(-k * (0.2 - z)) * sign;
+                (*value - expected).abs()
+            })
+            .fold(0.0, f64::max);
+        assert!(worst < 0.01, "{wall:?}: off by {worst}");
+        assert!(ey.iter().all(|value| *value == Complex::ZERO));
+    }
+}
