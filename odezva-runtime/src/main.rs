@@ -55,18 +55,6 @@ struct Args {
     #[arg(long, default_value_t = 1)]
     workers: usize,
 
-    /// Also host the test solvers (`test_time_domain`,
-    /// `test_frequency_domain`) of `odezva-test-solver` beside this program;
-    /// they have no physics and write placeholder results. For development
-    /// only.
-    #[arg(long)]
-    test_solver: bool,
-
-    /// Milliseconds the test solver sleeps per step (10 steps per
-    /// excitation), to watch progress and cancellation.
-    #[arg(long, default_value_t = 0, requires = "test_solver")]
-    test_solver_step_ms: u64,
-
     /// Host only the solvers given with `--solver` and `--remote`, not the
     /// solver programs beside this one.
     #[arg(long)]
@@ -116,15 +104,6 @@ async fn main() {
     let mut commands = Vec::new();
     if !args.no_default_solvers {
         commands.extend(DEFAULT_SOLVERS.iter().filter_map(|name| beside(name)));
-    }
-    if args.test_solver {
-        info!("Hosting the test solvers too: their results are placeholders");
-        match beside("odezva-test-solver") {
-            Some(command) => {
-                commands.push(format!("{command} --step-ms {}", args.test_solver_step_ms));
-            }
-            None => std::process::exit(1),
-        }
     }
     let mut hosted: Vec<(String, Arrays)> = commands
         .into_iter()

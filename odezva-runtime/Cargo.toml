@@ -23,3 +23,6 @@ chrono = { version = "0.4", features = ["serde"] }
 directories = "6"
 odezva-core = { path = "../odezva-core", features = ["openapi"] }
 odezva-solver = { path = "../odezva-solver" }
+
+[dev-dependencies]
+odezva-solver = { path = "../odezva-solver", features = ["testing"] }
