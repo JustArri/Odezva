@@ -69,6 +69,7 @@
 - [Workers](design/workers.md)
 - [Solver programs](design/solver-binaries.md)
 - [Several job services](design/job-services.md)
+- [Acceleration](design/acceleration.md)
 - [2D projects](design/project-2d.md)
 - [2D FDTD](design/fdtd-2d.md)
 - [2D FDTD materials](design/fdtd-2d-materials.md)
