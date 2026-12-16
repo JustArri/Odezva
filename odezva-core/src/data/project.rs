@@ -1829,12 +1829,16 @@ mod tests {
             delta: "$t".into(),
             relaxation_time: "1".into(),
         });
+        dispersive.loss_tangent = Some(LossTangent {
+            tan_delta: "$t".into(),
+            frequency: "1".into(),
+        });
         let error = project
             .create_material(material_input("bad", dispersive))
             .unwrap_err();
         assert!(matches!(
             &error,
-            ProjectError::Field(error) if error.field == "electric_dispersion[0].delta"
+            ProjectError::Field(error) if error.field == "loss_tangent.tan_delta"
         ));
         assert_eq!(project.expressions().expressions().count(), baseline);
 

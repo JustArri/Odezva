@@ -133,8 +133,11 @@ behind field results, at the field's time. Its palette toggle (or
 
 Dispersion terms add frequency-dependent susceptibilities to ε (electric) or
 μ (magnetic). `epsilon_r` (`mu_r`) is then the value at infinite frequency.
-Every term is constant, and its frequencies are ordinary frequencies in the
-project's frequency unit (not angular frequencies).
+Its frequencies are ordinary frequencies in the project's frequency unit
+(not angular frequencies). A term's fields may vary in time and space, as
+`epsilon_r` may ([time-varying dispersion](../design/time-varying-dispersion.md)):
+a plasma switched on, a resonance tuned over time, a graded relaxation
+time.
 
 | Term | Fields | Susceptibility χ(f) |
 |---|---|---|
@@ -142,9 +145,10 @@ project's frequency unit (not angular frequencies).
 | `lorentz` | `delta`, `resonance_frequency`, `damping` | Δ f₀² / (f₀² − f² + j f γ) |
 | `drude` | `plasma_frequency`, `collision_frequency` | −f_p² / (f² − j f ν) |
 
-So ε_r(f) = ε∞ + Σ χ(f). Relaxation times, resonance and plasma
-frequencies must be positive; damping and collision frequencies not
-negative. (The exact sign conventions follow the time dependence
+So ε_r(f) = ε∞ + Σ χ(f). Relaxation times and resonance frequencies must
+be positive; plasma, damping and collision frequencies not negative (a
+plasma frequency of 0 is no plasma, so a plasma can switch on). A varying
+term is checked where and when the solver samples it. (The exact sign conventions follow the time dependence
 e^{jωt}.)
 
 A gold-like Drude metal in GHz:

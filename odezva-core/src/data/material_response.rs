@@ -350,7 +350,8 @@ impl<'a> Side<'a> {
                 Some(term) => susceptibilities.push(term),
                 None => {
                     warnings.push(format!(
-                        "a {name} dispersion term has a field that varies or has no value"
+                        "one of {name}'s dispersion terms varies or has no value, so {name} \
+                         has no single response"
                     ));
                     return (None, None);
                 }

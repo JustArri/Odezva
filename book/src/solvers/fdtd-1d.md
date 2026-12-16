@@ -44,7 +44,9 @@ step later (the Yee scheme).
    used signal's band end, a probe's band end, or the end of the
    frequencies of interest plus a conversion's furthest order, whichever is
    highest) and the material's largest refractive index (with dispersion,
-   over the band).
+   over the band, weighted by f / f_max: the shortest wavelength c / (f |n|)
+   in the band sets the cells, so a plasma's large |n| far below its plasma
+   frequency does not).
 3. A node on an interface uses the average ε and σ of the cells beside it.
 
 ## Time step
