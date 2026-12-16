@@ -131,10 +131,13 @@ just not runnable with that solver.
 ## In the GUI
 
 The Solvers page (the chip icon in the top bar) gives each hosted solver a
-card of its own: its description, its mesher, what it supports by group
+card of its own. Closed, as all start, a card shows the solver's name,
+version, id, dimensions, how many excitation and output types it takes,
+and its description; **Expand all** opens every card, and a link to
+`#solver-<id>` or `#mesher-<id>` opens that one. Open, it shows its mesher, what it supports by group
 (dimensions, boundaries, materials, elements, excitations, signals,
 outputs), with what it lacks listed faintly under each group, and its
 settings. There is no table comparing solvers: each is a separate program
 reporting its own capabilities, and a column per solver would not scale.
-Meshers have cards of their own below. Each setup shows which solver runs
+Meshers have cards of their own below, closed the same way. Each setup shows which solver runs
 it, or warns that the job service has no solver with its id.
