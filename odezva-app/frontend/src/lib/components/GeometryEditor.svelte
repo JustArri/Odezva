@@ -136,16 +136,18 @@
         object ? { kind: 'object', id: object.id } : group ? { kind: 'group', id: group.id } : null
     );
 
-    const dropStyles = {
-        before: 'border-t-accent',
-        after: 'border-b-accent',
-        into: 'ring-accent ring-1'
-    };
-
     /** Where a dragged row would go: before or after a row, or into a group. */
     type Drop = { row: Row; place: 'before' | 'after' | 'into' };
     let dragged = $state<Node | null>(null);
-    let drop = $state<Drop | null>(null);
+    /** Below an open group's own row, which comes right before its first entry. */
+    const opensInto = (target: Drop) =>
+        target.place === 'after' &&
+        target.row.kind === 'group' &&
+        !collapsed.has(target.row.item.id) &&
+        children(details, target.row.item.id).length > 0;
+
+    // Raw: a deep proxy of the row would never equal the row itself.
+    let drop = $state.raw<Drop | null>(null);
 
     function dragOver(event: DragEvent, row: Row) {
         if (!dragged || same(dragged, nodeOf(row))) return;
@@ -168,6 +170,7 @@
         drop = null;
         if (!node || !target) return;
         if (target.place === 'into') return move(node, target.row.item.id, null);
+        if (opensInto(target)) return move(node, target.row.item.id, 0);
         const parentId = target.row.item.parent ?? null;
         const others = children(details, parentId).filter(
             (child) => !same({ kind: child.kind, id: child.item.id }, node)
@@ -194,6 +197,22 @@
         else select(store.id, 'geometry', next.item.id);
     }
 </script>
+
+{#snippet dropLine(row: Row)}
+    {#if drop?.row === row && drop.place !== 'into'}
+        <!-- Indented to the depth the entry lands at. -->
+        <span
+            class={[
+                'bg-accent pointer-events-none absolute right-0 h-0.5 rounded-full',
+                drop.place === 'before' ? '-top-px' : '-bottom-px'
+            ]}
+            style:left="{0.25 + row.depth + (opensInto(drop) ? 1 : 0)}rem">
+            <span
+                class="border-accent bg-panel absolute -top-[3px] -left-1 size-2 rounded-full border-2">
+            </span>
+        </span>
+    {/if}
+{/snippet}
 
 {#snippet order(node: { kind: 'group' | 'object'; id: number })}
     <div class="flex flex-col gap-1">
@@ -268,7 +287,11 @@
             role="listbox"
             aria-label="Geometry"
             tabindex="0"
-            onkeydown={keydown}>
+            onkeydown={keydown}
+            ondragleave={(event) => {
+                const into = event.relatedTarget as Element | null;
+                if (!into || !event.currentTarget.contains(into)) drop = null;
+            }}>
             {#each rows as row (`${row.kind}-${row.item.id}`)}
                 {#if row.kind === 'group'}
                     {@const entry = row.item}
@@ -281,9 +304,9 @@
                         ondragover={(event) => dragOver(event, row)}
                         ondrop={dropOn}
                         class={[
-                            'mx-2 flex cursor-pointer items-center gap-1 rounded-md border-y-2 border-transparent py-1 pr-2.5 transition-colors',
+                            'relative mx-2 flex cursor-pointer items-center gap-1 rounded-md py-1.5 pr-2.5 transition-colors',
                             entry.id === group?.id ? 'selected-row' : 'hover:bg-row',
-                            drop?.row === row && dropStyles[drop.place]
+                            drop?.row === row && drop.place === 'into' && 'ring-accent ring-1'
                         ]}
                         style:padding-left="{0.25 + row.depth}rem"
                         onclick={() => selectGroup(store.id, entry.id)}
@@ -308,6 +331,7 @@
                         <span class="text-muted ml-auto text-xs">
                             {entry.enabled ? row.size : 'disabled'}
                         </span>
+                        {@render dropLine(row)}
                     </li>
                 {:else}
                     {@const entry = row.item}
@@ -321,9 +345,9 @@
                         ondragover={(event) => dragOver(event, row)}
                         ondrop={dropOn}
                         class={[
-                            'mx-2 cursor-pointer rounded-md border-y-2 border-transparent py-1 pr-2.5 transition-colors',
+                            'relative mx-2 cursor-pointer rounded-md py-1.5 pr-2.5 transition-colors',
                             entry.id === object?.id ? 'selected-row' : 'hover:bg-row',
-                            drop?.row === row && dropStyles[drop.place]
+                            drop?.row === row && drop.place === 'into' && 'ring-accent ring-1'
                         ]}
                         style:padding-left="{0.625 + row.depth + (row.depth ? 0.5 : 0)}rem"
                         onclick={() => select(store.id, 'geometry', entry.id)}
@@ -343,6 +367,7 @@
                         <div class="text-muted truncate pl-5 text-xs tabular-nums">
                             {material?.name ?? '?'} · {bounds(entry)}
                         </div>
+                        {@render dropLine(row)}
                     </li>
                 {/if}
             {:else}
