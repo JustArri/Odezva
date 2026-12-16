@@ -77,7 +77,11 @@ the mesh refines rather than staircase:
 
 - A dual cell touching no object's bounding box takes the background; one
   touching some is sampled on a 3 × 3 grid, and if that finds two
-  materials, on `subpixel` × `subpixel` points.
+  materials, on `subpixel` × `subpixel` points, each weighed by its share
+  of the cell. Along an axis where the point is a node, each half of the
+  dual cell gets half the samples: objects' edges are mesh lines, so a
+  face on a node splits its dual cell exactly however unequal the halves
+  of a graded mesh are.
 - E_y and H_y, along the interfaces, take the mean ε (μ). In-plane
   components take the anisotropic average along the interface's normal
   n, estimated from the samples: 1/ε = (u·n)² ⟨1/ε⟩ + (1 − (u·n)²)/⟨ε⟩
@@ -200,7 +204,16 @@ grid propagates, not the continuum's.
 Tests: the modes of a parallel-plate line and of a dielectric slab
 against their closed forms, a periodic cell's Floquet pair, the TE and
 TM modes of a slab guide passing it with |S₁₁| below 10⁻³ and the solved
-phase, and a parallel-plate line's TE mode cut off below its cutoff.
+phase, a parallel-plate line's TE mode cut off below its cutoff, a step
+between two slab widths whose listed modes, other modes and radiation
+add up to the incident power within 1 %, reference planes moved 5 mm in
+at each end of a 70 mm guide matching a 60 mm guide within 5·10⁻³, a
+Bragg mirror in a periodic cell against its layers' transfer matrices
+(within 0.019 at 60 cells per wavelength and 0.0073 at 120, at the steep
+band edges), and a ring resonator beside a bus, whose |S₂₁| dips sit at
+the resonances a probe in the ring rings with (within 0.2 %), as wide as
+their decay says (within 10 %), a free spectral range apart that the
+bus's group index gives to within 10 % (the bend lengthens the path).
 
 ## Outputs
 

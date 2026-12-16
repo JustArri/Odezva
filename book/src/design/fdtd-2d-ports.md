@@ -284,6 +284,14 @@ Added to `fdtd_2d`, group Ports:
   its group index, and the resonances' Q from the [resonance
   fit](resonances.md) against S₂₁'s dips.
 
+Built on 2026-12-16 with these changes: the Bragg mirror is checked
+against its layers' transfer matrices, which the 1D FDTD matches too; the
+ring's dips are checked against the resonances a probe in the ring fits,
+since a bend's n_eff is not the straight guide's (the free spectral range
+comes within 10 % of the straight bus's group index). The Bragg test
+found that a graded mesh's unequal half cells made the fill fractions of
+faces on nodes off by up to 1/16; each half is now sampled on its own.
+
 ## Where we differ
 
 - **CST** solves port modes with a 2D eigensolver on the port plane in

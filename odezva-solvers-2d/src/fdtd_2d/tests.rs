@@ -1777,3 +1777,335 @@ fn port_signals_follow_the_mode_through_a_matched_line() {
     let ratio = through[b].abs() / incident[a].abs();
     assert!((ratio - 1.0).abs() < 0.02, "the peak's ratio is {ratio}");
 }
+
+/// A slab guide of εr 10 along z, its core `width` mm wide about x = 20,
+/// from z = `start` to `end` mm.
+fn core(project: &mut Project, material: MaterialId, width: f64, (start, end): (&str, &str)) {
+    let (low, high) = (20.0 - width / 2.0, 20.0 + width / 2.0);
+    project
+        .create_object(ObjectInput::new(
+            format!("core {start}–{end}"),
+            material,
+            Shape::rectangle((&*low.to_string(), start), (&*high.to_string(), end)),
+        ))
+        .unwrap();
+}
+
+#[test]
+fn a_step_between_two_slab_widths_conserves_power() {
+    let mut project = project_in("40", "60", Boundary::Open, Boundary::Open, ("7", "10"));
+    let material = material(&mut project, "10", "0");
+    core(&mut project, material, 8.0, ("0", "30"));
+    core(&mut project, material, 2.0, ("30", "60"));
+    eigen_port(&mut project, "in", Face::ZMin, &[(System::TeY, 1)], None);
+    eigen_port(&mut project, "out", Face::ZMax, &[(System::TeY, 1)], None);
+    s_parameters(&mut project);
+    energy_balance(&mut project);
+    let results = run_setup(
+        &mut project,
+        SolverSetup::new("fdtd_2d")
+            .with("cells_per_wavelength", "20")
+            .with("min_cell_size", "0.01")
+            .with("balance_points", "1001")
+            .with_choice("stop", "energy_decay")
+            .with("level_db", "-60"),
+    )
+    .unwrap();
+    let (frequencies, n, s) = s_matrix(&results);
+    let balance = balance_of(&results);
+    assert_eq!(real(&balance.frequencies.data), &frequencies[..]);
+    let incident = real(&balance.incident.data);
+    let others = balance.other_modes.as_ref().unwrap();
+    let faces = &balance.faces;
+    let residual = real(&balance.residual.data);
+    let mut lost: f64 = 0.0;
+    for k in 0..frequencies.len() {
+        // Driven from port 1: what the listed modes take, against what
+        // the balance says leaves elsewhere.
+        let at = |i: usize| s[(k * n + i) * n].abs().powi(2);
+        let listed = at(0) + at(1);
+        let elsewhere = (0..2).map(|port| row(others, port)[k]).sum::<f64>()
+            + (0..faces.shape[0])
+                .map(|face| row(faces, face)[k])
+                .sum::<f64>();
+        lost = lost.max(1.0 - listed);
+        assert!(
+            listed < 1.002,
+            "at {} Hz: |S11|² + |S21|² = {listed}",
+            frequencies[k]
+        );
+        assert!(
+            (listed + elsewhere / incident[k] - 1.0).abs() < 0.01,
+            "at {} Hz: {listed} listed, {} elsewhere",
+            frequencies[k],
+            elsewhere / incident[k]
+        );
+        assert!(residual[k].abs() < 0.005 * incident[k]);
+    }
+    // The narrower core holds its mode less tightly: the step radiates.
+    assert!(lost > 0.01, "the step loses only {lost}");
+}
+
+#[test]
+fn moving_the_reference_planes_matches_a_shorter_guide() {
+    let guide = |length: &str, plane: Option<&str>| {
+        let mut project = project_in("40", length, Boundary::Open, Boundary::Open, ("7", "10"));
+        let material = material(&mut project, "10", "0");
+        core(&mut project, material, 8.0, ("0", length));
+        for (name, face) in [("in", Face::ZMin), ("out", Face::ZMax)] {
+            project
+                .create_excitation(ExcitationInput {
+                    name: name.into(),
+                    signal: None,
+                    kind: ExcitationKind::WaveguidePort {
+                        face,
+                        region: None,
+                        modes: vec![Mode::Eigenmode {
+                            system: System::TeY,
+                            number: 1,
+                        }],
+                        reference_impedance: None,
+                        reference_plane: plane.map(Into::into),
+                    },
+                })
+                .unwrap();
+        }
+        s_parameters(&mut project);
+        run(&mut project, "20")
+    };
+    // 5 mm inward at each end of 70 mm: 60 mm between the planes.
+    let (moved, short) = (guide("70", Some("-5")), guide("60", None));
+    let ((frequencies, n, moved), (_, _, short)) = (s_matrix(&moved), s_matrix(&short));
+    let worst = (0..frequencies.len())
+        .map(|k| (moved[k * n * n + 2] - short[k * n * n + 2]).abs())
+        .fold(0.0, f64::max);
+    assert!(worst < 5e-3, "S21 differs by up to {worst}");
+}
+
+/// The reflection and transmission of layers (εr, thickness m) between
+/// vacuum on both sides at normal incidence, by transfer matrices.
+fn layers_rt(frequency: f64, layers: &[(f64, f64)]) -> (Complex, Complex) {
+    let k0 = 2.0 * PI * frequency / C_0;
+    let one = Complex::new(1.0, 0.0);
+    // The matrix taking (E, ηH) at the far side to the near side.
+    let mut m = [[one, Complex::ZERO], [Complex::ZERO, one]];
+    for &(epsilon, thickness) in layers {
+        let n = epsilon.sqrt();
+        let delta = k0 * n * thickness;
+        let (c, s) = (
+            Complex::new(delta.cos(), 0.0),
+            Complex::new(0.0, delta.sin()),
+        );
+        let layer = [[c, s * (1.0 / n)], [s * n, c]];
+        m = [
+            [
+                m[0][0] * layer[0][0] + m[0][1] * layer[1][0],
+                m[0][0] * layer[0][1] + m[0][1] * layer[1][1],
+            ],
+            [
+                m[1][0] * layer[0][0] + m[1][1] * layer[1][0],
+                m[1][0] * layer[0][1] + m[1][1] * layer[1][1],
+            ],
+        ];
+    }
+    let denominator = m[0][0] + m[0][1] + m[1][0] + m[1][1];
+    (
+        (m[0][0] + m[0][1] - m[1][0] - m[1][1]) / denominator,
+        Complex::new(2.0, 0.0) / denominator,
+    )
+}
+
+/// The largest difference between S of a Bragg mirror in a periodic cell
+/// at `cells` per wavelength and its layers' transfer matrices.
+fn bragg_error(cells: &str) -> f64 {
+    // Five pairs of εr 4 and 1, a quarter wave at 7.5 GHz each, between
+    // ports on the faces of a periodic cell: its Floquet order 0 is the
+    // 1D line.
+    let quarter = |epsilon: f64| C_0 / 7.5e9 / 4.0 / epsilon.sqrt() * 1e3;
+    let (high, low) = (quarter(4.0), quarter(1.0));
+    let mut project = project_in("5", "100", Boundary::Periodic, Boundary::Open, ("5", "10"));
+    let dense = material(&mut project, "4", "0");
+    let mut z = 20.0;
+    let mut layers = Vec::new();
+    for pair in 0..5 {
+        project
+            .create_object(ObjectInput::new(
+                format!("layer {pair}"),
+                dense,
+                Shape::rectangle(("0", &*z.to_string()), ("5", &*(z + high).to_string())),
+            ))
+            .unwrap();
+        layers.push((4.0, high * 1e-3));
+        layers.push((1.0, low * 1e-3));
+        z += high + low;
+    }
+    layers.pop();
+    let end = (z - low) * 1e-3;
+    eigen_port(&mut project, "in", Face::ZMin, &[(System::TeY, 1)], None);
+    eigen_port(&mut project, "out", Face::ZMax, &[(System::TeY, 1)], None);
+    s_parameters(&mut project);
+    let results = run_setup(
+        &mut project,
+        SolverSetup::new("fdtd_2d")
+            .with("cells_per_wavelength", cells)
+            .with("min_cell_size", "0.01")
+            .with_choice("stop", "energy_decay")
+            .with("level_db", "-60"),
+    )
+    .unwrap();
+    let (frequencies, n, s) = s_matrix(&results);
+    let mut worst: f64 = 0.0;
+    for (k, &frequency) in frequencies.iter().enumerate() {
+        // Referred to the faces: the layers start 20 mm in and end
+        // 100 mm − `end` before the far face.
+        let (r, t) = layers_rt(frequency, &layers);
+        let k0 = 2.0 * PI * frequency / C_0;
+        let r = r * Complex::cis(-2.0 * k0 * 0.02);
+        let t = t * Complex::cis(-k0 * (0.02 + 0.1 - end));
+        worst = worst
+            .max((s[k * n * n] - r).abs())
+            .max((s[k * n * n + 2] - t).abs());
+    }
+    worst
+}
+
+#[test]
+fn a_bragg_mirror_in_a_periodic_cell_converges_to_its_layers() {
+    // The band edges are steep, so errors show there most. The layers'
+    // faces are mesh lines on a graded mesh, where a node's dual cell has
+    // unequal halves: sampled as one, its fill was off by up to 1/16 and
+    // the error 0.10 at 60 cells; each half sampled on its own, 0.019.
+    let (coarse, fine) = (bragg_error("60"), bragg_error("120"));
+    assert!(
+        coarse < 0.025,
+        "S differs from the layers' by up to {coarse}"
+    );
+    assert!(fine < 0.01, "S differs from the layers' by up to {fine}");
+}
+
+#[test]
+fn a_ring_resonator_rings_where_its_guide_says() {
+    // A ring of εr 12, 3.5 mm wide about a 14.25 mm radius, 0.75 mm from a
+    // bus of the same width; 8–12 GHz, where both carry one TE_y mode.
+    let mut project = project_in("90", "70", Boundary::Open, Boundary::Open, ("8", "12"));
+    let core = material(&mut project, "12", "0");
+    project
+        .create_object(ObjectInput::new(
+            "bus",
+            core,
+            Shape::rectangle(("25", "0"), ("28.5", "70")),
+        ))
+        .unwrap();
+    project
+        .create_object(ObjectInput::new(
+            "ring",
+            core,
+            Shape::Ring {
+                center: Point::xz("45.25".into(), "35".into()),
+                inner_radius: "12.5".into(),
+                outer_radius: "16".into(),
+                start_angle: None,
+                end_angle: None,
+            },
+        ))
+        .unwrap();
+    eigen_port(&mut project, "in", Face::ZMin, &[(System::TeY, 1)], None);
+    eigen_port(&mut project, "out", Face::ZMax, &[(System::TeY, 1)], None);
+    probe(&mut project, ProbeField::E, Component::Y, ("59.5", "35"));
+    s_parameters(&mut project);
+    // The ring rings long: the spectra are completed from its modes.
+    super::CHECK_SHARE.with(|share| share.set(f64::INFINITY));
+    let results = run_setup(
+        &mut project,
+        SolverSetup::new("fdtd_2d")
+            .with("cells_per_wavelength", "20")
+            .with("min_cell_size", "0.01")
+            .with_choice("stop", "energy_decay")
+            .with("level_db", "-80")
+            .with_choice("extrapolate", "on")
+            .with("extrapolation_db", "-60")
+            .with_diagnostic("ports"),
+    )
+    .unwrap();
+    assert!(results.warnings.is_empty(), "{:?}", results.warnings);
+    let (frequencies, n, s) = s_matrix(&results);
+    let beta = port_beta(&results, 0, 0);
+    let through: Vec<f64> = (0..frequencies.len())
+        .map(|k| s[(k * n + 1) * n].abs().powi(2))
+        .collect();
+    // The dips of |S21|² deeper than 1 %, each with its width at half its
+    // depth.
+    let mut dips = Vec::new();
+    for k in 1..frequencies.len() - 1 {
+        if through[k] < through[k - 1] && through[k] <= through[k + 1] && through[k] < 0.99 {
+            let half = (1.0 + through[k]) / 2.0;
+            let edge = |direction: isize| {
+                let mut j = k as isize;
+                while j > 0 && (j as usize) < frequencies.len() - 1 && through[j as usize] < half {
+                    j += direction;
+                }
+                frequencies[j as usize]
+            };
+            dips.push((frequencies[k], edge(1) - edge(-1)));
+        }
+    }
+    // The ring's own resonances, from the probe in it after the pulse.
+    let (_, step, values) = signal(&results, 1);
+    let band = crate::jobs::resonances::Span {
+        start: 8e9,
+        end: 12e9,
+    };
+    let rings = crate::jobs::resonances::fit_time_signal(&values, 0.0, step, band, 3e-9).unwrap();
+    let strongest = rings
+        .resonances
+        .iter()
+        .filter_map(|ring| ring.amplitude)
+        .fold(0.0, f64::max);
+    let rings: Vec<_> = rings
+        .resonances
+        .iter()
+        .filter(|ring| ring.amplitude.unwrap() > 0.01 * strongest)
+        .collect();
+    assert!(dips.len() >= 3, "dips {dips:?}");
+    // Each dip is a resonance of the ring, as wide as its decay says.
+    for &(frequency, width) in &dips {
+        let ring = rings
+            .iter()
+            .min_by(|a, b| {
+                (a.frequency - frequency)
+                    .abs()
+                    .total_cmp(&(b.frequency - frequency).abs())
+            })
+            .unwrap();
+        assert!(
+            (ring.frequency / frequency - 1.0).abs() < 2e-3,
+            "a dip at {frequency} Hz, the nearest resonance at {}",
+            ring.frequency
+        );
+        let expected = ring.frequency / ring.q;
+        assert!(
+            (width / expected - 1.0).abs() < 0.1,
+            "the dip at {frequency} Hz is {width} Hz wide, its resonance {expected} Hz"
+        );
+    }
+    // Neighbors lie a free spectral range c/(n_g L) apart, n_g the bus's
+    // group index from its solved β(f), L the ring's center line. The bend
+    // pushes the mode outward and lengthens its path, by about 5 % here.
+    let group = |f: f64| {
+        let k = frequencies
+            .iter()
+            .position(|&g| g >= f)
+            .unwrap()
+            .clamp(1, frequencies.len() - 2);
+        C_0 * (beta[k + 1] - beta[k - 1]) / (2.0 * PI * (frequencies[k + 1] - frequencies[k - 1]))
+    };
+    for pair in rings.windows(2) {
+        let middle = (pair[0].frequency + pair[1].frequency) / 2.0;
+        let expected = C_0 / (group(middle) * 2.0 * PI * 14.25e-3);
+        let range = pair[1].frequency - pair[0].frequency;
+        assert!(
+            range < expected && range > 0.9 * expected,
+            "neighbors {range} Hz apart, the straight guide says {expected}"
+        );
+    }
+}
