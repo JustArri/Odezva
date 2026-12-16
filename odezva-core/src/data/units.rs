@@ -210,7 +210,7 @@ impl Units {
             Quantity::MagneticConductivity => self.magnetic_conductivity.si_factor(),
             Quantity::ElectricField => self.electric_field.si_factor(),
             Quantity::Conductance => self.conductance.si_factor(),
-            Quantity::Dimensionless | Quantity::Temperature => 1.0,
+            Quantity::Dimensionless | Quantity::Temperature | Quantity::CurrentDensity => 1.0,
             Quantity::Angle => std::f64::consts::PI / 180.0,
         }
     }

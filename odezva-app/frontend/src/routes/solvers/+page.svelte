@@ -64,7 +64,8 @@
                         waveguide_port: 'Waveguide port',
                         discrete_port: 'Discrete port',
                         voltage_source: 'Voltage source',
-                        current_source: 'Current source'
+                        current_source: 'Current source',
+                        current_density: 'Current density'
                     },
                     (c) => c.excitations
                 ),

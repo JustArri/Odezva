@@ -21,6 +21,7 @@ const siUnits: Record<Quantity, string> = {
     capacitance: 'F',
     voltage: 'V',
     current: 'A',
+    current_density: 'A/m²',
     conductance: 'S',
     temperature: 'K'
 };

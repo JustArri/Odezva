@@ -740,6 +740,7 @@ impl Model {
         let model_excitations = build_excitations(excitations, boundaries, engine, si, &mut issues);
         let model_elements = build_elements(elements, engine, si, &mut issues);
         check_sheets(&model_elements, &model_excitations, extent, &mut issues);
+        check_current_densities(&model_excitations, extent, &mut issues);
         let model_outputs =
             build_outputs(outputs, &model_excitations, extent, engine, si, &mut issues);
         let model_signals =
@@ -1082,7 +1083,8 @@ fn build_excitations(
             ExcitationKind::DiscretePort { .. } => Some(Place::Port(id)),
             ExcitationKind::PlaneWave { .. }
             | ExcitationKind::VoltageSource { .. }
-            | ExcitationKind::CurrentSource { .. } => None,
+            | ExcitationKind::CurrentSource { .. }
+            | ExcitationKind::CurrentDensity { .. } => None,
         };
         if let Some(place) = place {
             // Modes in one place must be perpendicular, so each receives
@@ -1492,6 +1494,50 @@ fn build_outputs(
         });
     }
     model
+}
+
+/// Checks that each current density's region has a length along every
+/// axis and lies in the domain.
+fn check_current_densities(
+    excitations: &[ModelExcitation],
+    extent: Option<Bounds>,
+    issues: &mut Vec<ModelIssue>,
+) {
+    for excitation in excitations {
+        let ExcitationKind::CurrentDensity { region, .. } = &excitation.kind else {
+            continue;
+        };
+        let Some(bounds) = constant_bounds(&region.min, &region.max) else {
+            continue;
+        };
+        let mut issue = |field: Option<&str>, code, message: String| {
+            issues.push(ModelIssue {
+                target: IssueTarget::Excitation { id: excitation.id },
+                field: field.map(str::to_owned),
+                code,
+                message,
+            });
+        };
+        let flat = Axis::ALL.into_iter().find(|&axis| {
+            bounds
+                .along(axis)
+                .is_some_and(|range| range.end == range.start)
+        });
+        if let Some(axis) = flat {
+            issue(
+                Some(&format!("region.max.{}", axis.name())),
+                IssueCode::InvalidInterval,
+                format!(
+                    "current density '{}' has no length along {}: a current on a plane is a \
+                     current source",
+                    excitation.name,
+                    axis.name()
+                ),
+            );
+            continue;
+        }
+        check_region(&bounds, extent, &mut issue);
+    }
 }
 
 /// Checks a monitor's region: no axis may end before it starts (a flat

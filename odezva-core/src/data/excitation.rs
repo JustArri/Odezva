@@ -7,7 +7,8 @@
 //! is a source with an internal impedance at a point inside the domain, a
 //! sheet across it in 1D. Each port mode is a terminal of the S-matrix.
 //! Voltage and current sources are ideal sources inside the domain: they
-//! drive, but are not ports and have no S-parameters.
+//! drive, but are not ports and have no S-parameters. A current density
+//! drives a current spread over a region, its density varying in space.
 
 use crate::{
     data::{
@@ -18,13 +19,13 @@ use crate::{
             ExprField, ExprInfo, FieldSet, FieldSpec, Quantity, check_fields, create_fields,
             delete_fields, field_ids, field_infos, field_specs, replace_fields,
         },
-        geometry::Point,
+        geometry::{Point, Region},
         project::ProjectError,
         signal::SignalId,
     },
     expressions::{
         ExpressionId,
-        engine::{ChangeSet, Engine},
+        engine::{ChangeSet, Engine, VariableDependencies},
     },
 };
 use serde::{Deserialize, Serialize};
@@ -131,6 +132,14 @@ pub enum ExcitationKind<F> {
         pitch: F,
         current: F,
     },
+    /// An impressed current density in `region`, inside the domain, along
+    /// `polarization`: `density` (A/m², SI) at the signal's peak, which may
+    /// vary with `$x`, `$y` and `$z`. Idle, it is not there.
+    CurrentDensity {
+        region: Region<F>,
+        polarization: Polarization<F>,
+        density: F,
+    },
 }
 
 /// `None`, without the `Default` bound `#[serde(default)]` puts on `F`.
@@ -152,6 +161,11 @@ pub static PHI: FieldSpec = FieldSpec::constant("phi", Quantity::Angle);
 pub static ANGLE: FieldSpec = FieldSpec::constant("angle", Quantity::Angle);
 pub static VOLTAGE: FieldSpec = FieldSpec::constant("voltage", Quantity::Voltage);
 pub static CURRENT: FieldSpec = FieldSpec::constant("current", Quantity::Current);
+pub static DENSITY: FieldSpec = FieldSpec::varying(
+    "density",
+    Quantity::CurrentDensity,
+    VariableDependencies::SPACE,
+);
 
 impl<F> FieldSet<F> for ExcitationKind<F> {
     type With<G> = ExcitationKind<G>;
@@ -242,6 +256,18 @@ impl<F> FieldSet<F> for ExcitationKind<F> {
                 pitch,
                 ("current", &CURRENT, current),
             ),
+            ExcitationKind::CurrentDensity {
+                region,
+                polarization,
+                density,
+            } => {
+                let mut fields = region.prefixed_fields("region.");
+                fields.extend([
+                    ("polarization.angle".to_owned(), &ANGLE, &polarization.angle),
+                    ("density".to_owned(), &DENSITY, density),
+                ]);
+                fields
+            }
         }
     }
 
@@ -312,6 +338,17 @@ impl<F> FieldSet<F> for ExcitationKind<F> {
                 },
                 pitch: f(&PITCH, pitch),
                 current: f(&CURRENT, current),
+            },
+            ExcitationKind::CurrentDensity {
+                region,
+                polarization,
+                density,
+            } => ExcitationKind::CurrentDensity {
+                region: region.map(f),
+                polarization: Polarization {
+                    angle: f(&ANGLE, polarization.angle),
+                },
+                density: f(&DENSITY, density),
             },
         }
     }
@@ -395,7 +432,9 @@ impl<F> ExcitationKind<F> {
             ExcitationKind::DiscretePort { position, .. }
             | ExcitationKind::VoltageSource { position, .. }
             | ExcitationKind::CurrentSource { position, .. } => Some(position),
-            ExcitationKind::PlaneWave { .. } | ExcitationKind::WaveguidePort { .. } => None,
+            ExcitationKind::PlaneWave { .. }
+            | ExcitationKind::WaveguidePort { .. }
+            | ExcitationKind::CurrentDensity { .. } => None,
         }
     }
 
@@ -410,6 +449,11 @@ impl<F> ExcitationKind<F> {
         if let Some(position) = self.position() {
             position
                 .check_axes(dimension, "position")
+                .map_err(ProjectError::DimensionMismatch)?;
+        }
+        if let ExcitationKind::CurrentDensity { region, .. } = self {
+            region
+                .check_axes(dimension, "region")
                 .map_err(ProjectError::DimensionMismatch)?;
         }
         Ok(())
@@ -475,6 +519,17 @@ impl ExcitationKind<String> {
             },
             pitch: pitch.to_owned(),
             current: current.to_owned(),
+        }
+    }
+
+    /// A current density from `min` to `max` along z, along x.
+    pub fn current_density_z(min: &str, max: &str, density: &str) -> Self {
+        ExcitationKind::CurrentDensity {
+            region: Region::z(min, max),
+            polarization: Polarization {
+                angle: "0".to_owned(),
+            },
+            density: density.to_owned(),
         }
     }
 

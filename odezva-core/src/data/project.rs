@@ -216,6 +216,10 @@ impl ProjectDefinition {
         &self.elements
     }
 
+    pub fn excitations(&self) -> &Excitations {
+        &self.excitations
+    }
+
     /// Expressions owned by project sections, with the owning section's name.
     /// Every section with expression fields must list its fields here.
     fn owned_expressions(&self) -> impl Iterator<Item = (ExpressionId, &'static str)> + '_ {
@@ -3160,6 +3164,72 @@ mod tests {
             serde_json::json!({
                 "type": "voltage_source", "position": { "z": "3" },
                 "polarization": { "angle": "0" }, "pitch": "1", "voltage": "1"
+            })
+        );
+    }
+
+    #[test]
+    fn current_densities_need_a_region_inside_the_domain_and_space_only() {
+        use crate::data::excitation::{ExcitationInput, ExcitationKind};
+        let mut project = project();
+        add(&mut project, "0", "10");
+        let mut create = |name: &str, kind| {
+            project
+                .create_excitation(ExcitationInput {
+                    name: name.into(),
+                    signal: None,
+                    kind,
+                })
+                .unwrap()
+        };
+        let good = create(
+            "profile",
+            ExcitationKind::current_density_z("2", "4", "1e3 * cos($z)"),
+        );
+        let flat = create("flat", ExcitationKind::current_density_z("5", "5", "1"));
+        let outside = create("far", ExcitationKind::current_density_z("8", "12", "1"));
+        let model = project.update_model();
+        let issues: Vec<_> = model
+            .issues
+            .iter()
+            .map(|issue| (issue.target, issue.field.as_deref(), issue.code))
+            .collect();
+        let target = |id| IssueTarget::Excitation { id };
+        assert_eq!(
+            issues,
+            [
+                (
+                    target(flat),
+                    Some("region.max.z"),
+                    IssueCode::InvalidInterval
+                ),
+                (target(outside), Some("region"), IssueCode::OutsideDomain),
+            ],
+            "{:?}",
+            model.issues
+        );
+        assert_eq!(model.terminals(&[good]).len(), 1);
+
+        // The density may vary in space, not in time.
+        let error = project
+            .create_excitation(ExcitationInput {
+                name: "pulsing".into(),
+                signal: None,
+                kind: ExcitationKind::current_density_z("2", "4", "sin($t)"),
+            })
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("density may not use $t"),
+            "{error}"
+        );
+
+        let json = serde_json::to_value(ExcitationKind::current_density_z("2", "4", "1")).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "type": "current_density",
+                "region": { "min": { "z": "2" }, "max": { "z": "4" } },
+                "polarization": { "angle": "0" }, "density": "1"
             })
         );
     }

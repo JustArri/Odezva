@@ -19,6 +19,7 @@
 //! ones the general update in [`general`]. Lumped elements are sheets at
 //! nodes, solved with them in [`elements`].
 
+mod currents;
 mod diagnose;
 mod diode;
 mod elements;
@@ -51,11 +52,12 @@ use crate::{
     recording::{self, Incident, Plan, Times, spectral},
     waveform::Waveform,
 };
+use currents::Densities;
 use elements::Elements;
 use general::General;
 use grid::{End, Grid, Layout, MeshSettings};
 use medium::{C_0, Material, Materials, Medium};
-use sampling::{FdtdMesh, LossPoint, Viewer};
+use sampling::{Driven, FdtdMesh, LossPoint, Viewer};
 use std::{collections::HashMap, f64::consts::FRAC_PI_2};
 
 /// Steps between energy checks of the energy-decay criterion.
@@ -126,6 +128,7 @@ impl Solver for Fdtd1d {
                     DiscretePort,
                     VoltageSource,
                     CurrentSource,
+                    CurrentDensity,
                 ],
                 signals: vec![
                     Gaussian,
@@ -265,10 +268,14 @@ struct RunAxis<'a> {
     grid: &'a Grid,
     materials: &'a Materials,
     /// Each driver's share along it: cos of the angle between them for a
-    /// wave or a port; 1 for an ideal source, whose sheet has its own sign.
+    /// wave, a port or a current density; 1 for an ideal source, whose sheet
+    /// has its own sign.
     shares: Vec<f64>,
     general: General,
     lumped: elements::Run<'a>,
+    densities: &'a Densities,
+    /// Each driver's value at the last half step, for its current density.
+    currents: Vec<f64>,
     e: Vec<f64>,
     h: Vec<f64>,
     /// Each node's conductivity, for the current density.
@@ -297,8 +304,8 @@ impl<'a> RunAxis<'a> {
         let shares = drivers
             .iter()
             .map(|driver| match driver.source.ideal {
-                Some(_) => 1.0,
-                None => driver.source.polarization.along(polarization),
+                Some(_) if driver.source.density.is_none() => 1.0,
+                _ => driver.source.polarization.along(polarization),
             })
             .collect();
         let mut sigma: Vec<f64> = (0..grid.nodes())
@@ -313,6 +320,8 @@ impl<'a> RunAxis<'a> {
             shares,
             general,
             lumped,
+            densities: &problem.densities,
+            currents: vec![0.0; drivers.len()],
             e: vec![0.0; grid.nodes()],
             h: vec![0.0; grid.h.len()],
             sigma,
@@ -373,22 +382,43 @@ impl<'a> RunAxis<'a> {
             h,
             general,
             lumped,
+            densities,
+            currents,
             sigma,
             modulation,
             shares,
             ..
         } = self;
         let before = lumped.before(e);
+        // Each current density's K at the half step, A/m, as the mean of
+        // its drive now and next.
+        let mut impressed = None;
+        for (index, (driver, &share)) in drivers.iter().zip(shares.iter()).enumerate() {
+            let Some(density) = driver.source.density else {
+                continue;
+            };
+            let value = (now[index] + next[index]) / 2.0;
+            currents[index] = value;
+            let k = impressed.get_or_insert_with(|| vec![0.0; e.len()]);
+            for &(i, peak) in &densities.list[density].nodes {
+                k[i] += share * value * peak;
+            }
+        }
         if !general.is_empty() {
             general.whole_step(materials, time)?;
             if time_varying {
                 *modulation += general.modulation(grid, e, true);
             }
-            general.step_e(grid, e, h)?;
+            general.step_e(grid, e, h, impressed.as_deref())?;
         }
         let (nodes, cells) = (e.len(), h.len());
         for i in 1..nodes - 1 {
             e[i] = grid.ca[i] * e[i] - grid.cb[i] * (h[i] - h[i - 1]);
+        }
+        if let Some(k) = &impressed {
+            for (i, &k) in k.iter().enumerate().filter(|&(_, &k)| k != 0.0) {
+                e[i] -= grid.cb[i] * k;
+            }
         }
         let left = match grid.low {
             End::Periodic => h[cells - 1],
@@ -640,6 +670,7 @@ struct Problem<'a> {
     /// anisotropic.
     materials: Materials,
     elements: Elements,
+    densities: Densities,
     grid: Grid,
     /// With anisotropic materials, the materials and grid E along y sees,
     /// on the same mesh and time step; runs then hold x and y.
@@ -790,7 +821,9 @@ impl<'a> Problem<'a> {
         }
 
         let mut elements = Elements::new(input, model)?;
-        let sheets = elements.positions();
+        let mut densities = Densities::new(model)?;
+        let mut sheets = elements.positions();
+        sheets.extend(densities.positions());
         let mesh_settings = MeshSettings {
             cells_per_wavelength: settings.number("cells_per_wavelength"),
             min_cell_size: settings.number("min_cell_size"),
@@ -888,6 +921,7 @@ impl<'a> Problem<'a> {
             max_frequency,
         );
         elements.attach(&grid, general_node)?;
+        densities.attach(input, model, &grid)?;
         let frequencies = spectral::linspace(
             start,
             end,
@@ -929,7 +963,8 @@ impl<'a> Problem<'a> {
                 }
                 ExcitationKind::PlaneWave { .. }
                 | ExcitationKind::VoltageSource { .. }
-                | ExcitationKind::CurrentSource { .. } => continue,
+                | ExcitationKind::CurrentSource { .. }
+                | ExcitationKind::CurrentDensity { .. } => continue,
             };
             for (index, Mode::Tem { polarization }) in excitation.kind.modes().iter().enumerate() {
                 ports.push(Port {
@@ -949,6 +984,7 @@ impl<'a> Problem<'a> {
             model,
             materials,
             elements,
+            densities,
             grid,
             cross,
             stop,
@@ -1277,7 +1313,13 @@ impl<'a> Problem<'a> {
                 .collect(),
             driven: drivers
                 .iter()
-                .map(|driver| driver.source.ideal.and(driver.source.sheet))
+                .map(
+                    |driver| match (driver.source.ideal, driver.source.density) {
+                        (Some(_), Some(density)) => Some(Driven::Density(density)),
+                        (Some(_), None) => driver.source.sheet.map(Driven::Sheet),
+                        _ => None,
+                    },
+                )
                 .collect(),
             general_points,
         };
@@ -1570,6 +1612,8 @@ struct Source {
     sheet: Option<usize>,
     /// An ideal source's peak value and unit.
     ideal: Option<(f64, &'static str)>,
+    /// The driven current density, among the problem's.
+    density: Option<usize>,
 }
 
 /// What a run drives: one terminal alone, or several together.
@@ -1613,7 +1657,7 @@ impl Driver {
             name: excitation.name.clone(),
             source: Source::new(
                 &problem.grid,
-                &problem.elements,
+                (&problem.elements, &problem.densities),
                 id,
                 &excitation.kind,
                 drive.terminal.mode,
@@ -1661,7 +1705,7 @@ impl Source {
     /// The source of `mode` of an excitation (0 for a plane wave).
     fn new(
         grid: &Grid,
-        elements: &Elements,
+        (elements, densities): (&Elements, &Densities),
         id: ExcitationId,
         kind: &ExcitationKind<ExpressionValue>,
         mode: usize,
@@ -1709,6 +1753,7 @@ impl Source {
                     plane: None,
                     sheet: Some(sheet),
                     ideal: None,
+                    density: None,
                 });
             }
             ExcitationKind::VoltageSource { voltage: peak, .. }
@@ -1726,6 +1771,23 @@ impl Source {
                     plane: None,
                     sheet: Some(sheet),
                     ideal: Some((constant(peak, "the source's amplitude")?, unit)),
+                    density: None,
+                });
+            }
+            ExcitationKind::CurrentDensity { .. } => {
+                let index = densities
+                    .index(id)
+                    .ok_or("a current density without its nodes")?;
+                let density = &densities.list[index];
+                return Ok(Self {
+                    node: density.nodes[0].0,
+                    amplitude: 0.0,
+                    eta: 1.0,
+                    polarization: Polarization::new(density.angle),
+                    plane: None,
+                    sheet: None,
+                    ideal: Some((density.total, "A/m")),
+                    density: Some(index),
                 });
             }
         };
@@ -1753,6 +1815,7 @@ impl Source {
             }),
             sheet: None,
             ideal: None,
+            density: None,
         })
     }
 

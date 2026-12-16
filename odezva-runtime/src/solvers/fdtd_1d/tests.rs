@@ -5666,3 +5666,135 @@ fn a_strong_field_that_breaks_the_time_step_is_refused() {
         "{error}"
     );
 }
+
+#[test]
+fn a_thin_current_density_drives_like_a_current_source() {
+    // 1 mm of J = −1000 A/m² at 40 mm carries K = −1 A/m, as a current
+    // source of 1 mA at a pitch of 1 mm: E = (I/p) η₀/2 both ways.
+    let eta_0 = super::medium::MU_0 * C_0;
+    let mut project = project("100");
+    source(
+        &mut project,
+        "density",
+        ExcitationKind::current_density_z("39.5", "40.5", "-1000"),
+    );
+    probe(&mut project, ProbeField::E, Component::X, "10");
+    probe(&mut project, ProbeField::E, Component::X, "80");
+    energy_balance(&mut project);
+    let results = run(&mut project);
+    for (index, distance) in [(0, 30e-3), (1, 40e-3)] {
+        let error = off_by(&results, index, eta_0 / 2.0, distance / C_0);
+        assert!(error < 0.01, "E {distance} m away is off by {error}");
+    }
+    let totals = fractions(&results).totals;
+    assert!(totals.injected > 0.0, "{totals:?}");
+    assert!(
+        totals.residual.abs() < 0.005 * totals.injected,
+        "{totals:?}"
+    );
+}
+
+#[test]
+fn a_current_density_radiates_the_sum_of_its_slices() {
+    // J(z) over 20–50 mm, uniform or rising along z: each slice dz sends
+    // −(η₀/2) J dz s(t − |z_p − z|/c) both ways.
+    let eta_0 = super::medium::MU_0 * C_0;
+    for (density, profile) in [
+        ("1000", (|_: f64| 1000.0) as fn(f64) -> f64),
+        ("2000 * ($z - 20) / 30", |z: f64| {
+            2000.0 * (z * 1e3 - 20.0) / 30.0
+        }),
+    ] {
+        let mut project = project("100");
+        source(
+            &mut project,
+            "density",
+            ExcitationKind::current_density_z("20", "50", density),
+        );
+        probe(&mut project, ProbeField::E, Component::X, "10");
+        probe(&mut project, ProbeField::E, Component::X, "80");
+        energy_balance(&mut project);
+        let results = run(&mut project);
+        for (index, z_p) in [(0, 10e-3), (1, 80e-3)] {
+            let (start, step, values) = signal(&results, index);
+            let mut pulse = gaussian();
+            let slices = 600;
+            let dz = 30e-3 / slices as f64;
+            let expected = |t: f64, pulse: &mut dyn FnMut(f64) -> f64| {
+                (0..slices)
+                    .map(|k| {
+                        let z = 20e-3 + (k as f64 + 0.5) * dz;
+                        -eta_0 / 2.0 * profile(z) * dz * pulse(t - (z_p - z).abs() / C_0)
+                    })
+                    .sum::<f64>()
+            };
+            let peak = values
+                .iter()
+                .fold(0.0, |peak: f64, value| peak.max(value.abs()));
+            let error = values
+                .iter()
+                .enumerate()
+                .map(|(n, value)| (value - expected(start + n as f64 * step, &mut pulse)).abs())
+                .fold(0.0, f64::max)
+                / peak;
+            assert!(error < 0.01, "{density} at {z_p}: off by {error} of {peak}");
+        }
+        // At 10 GHz the region is a wavelength long and radiates little:
+        // the rows are measured against the most it delivers.
+        let data = balance_data(&results);
+        let incident = real(&data.incident.data);
+        let most = incident
+            .iter()
+            .fold(0.0, |most: f64, &value| most.max(value));
+        for residual in real(&data.residual.data) {
+            assert!(
+                residual.abs() < 0.01 * most,
+                "{density}: {residual} of {most}"
+            );
+        }
+        let totals = fractions(&results).totals;
+        assert!(
+            totals.residual.abs() < 0.005 * totals.injected,
+            "{density}: {totals:?}"
+        );
+    }
+}
+
+#[test]
+fn a_current_density_in_a_lossy_dispersive_slab_balances() {
+    // Inside a Debye slab the impressed current enters the general update;
+    // what it delivers leaves through the faces or is absorbed.
+    use crate::data::material::DispersionTerm;
+    let mut project = project("100");
+    let slab = material(
+        &mut project,
+        "slab",
+        NormalMaterial {
+            sigma: "0.05".into(),
+            electric_dispersion: vec![DispersionTerm::Debye {
+                delta: "3".into(),
+                relaxation_time: "0.02".into(),
+            }],
+            ..normal("2")
+        },
+    );
+    layers(
+        &mut project,
+        &[("slab", slab, "30", "70"), ("after", VACUUM, "70", "100")],
+    );
+    source(
+        &mut project,
+        "density",
+        ExcitationKind::current_density_z("45", "55", "1000"),
+    );
+    energy_balance(&mut project);
+    let results = run(&mut project);
+    let balance = fractions(&results);
+    let absorbed: f64 = balance.materials.iter().map(|(_, row)| row[0]).sum();
+    assert!(absorbed > 0.0, "{absorbed}");
+    let totals = balance.totals;
+    assert!(
+        totals.residual.abs() < 0.005 * totals.injected,
+        "{totals:?}"
+    );
+}
