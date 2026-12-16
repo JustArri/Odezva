@@ -59,7 +59,12 @@ fn project_in(length: &str, start: &str, end: &str) -> Project {
 fn boundaries(project: &mut Project, z_min: Boundary, z_max: Boundary) {
     project
         .update_domain(DomainPatch {
-            boundaries: Some(Faces { z_min, z_max }),
+            boundaries: Some(Faces {
+                x_min: None,
+                x_max: None,
+                z_min,
+                z_max,
+            }),
             ..Default::default()
         })
         .unwrap();
@@ -423,24 +428,19 @@ fn slabs_reflect_and_transmit_as_the_analytic_solution_says() {
                 }),
             })
             .unwrap();
-        // Objects may not overlap: vacuum, slab, vacuum.
+        // The slab wins over the vacuum objects around it, the later one
+        // included, by its priority.
         project
-            .update_object(
-                crate::data::object::ObjectId(0),
-                crate::data::object::ObjectPatch {
-                    shape: Some(Shape::interval("0", "40")),
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-        project
-            .create_object(ObjectInput::new("slab", slab, Shape::interval("40", "50")))
+            .create_object(ObjectInput {
+                priority: 1,
+                ..ObjectInput::new("slab", slab, Shape::interval("40", "50"))
+            })
             .unwrap();
         project
             .create_object(ObjectInput::new(
-                "behind",
+                "over",
                 VACUUM,
-                Shape::interval("50", "100"),
+                Shape::interval("30", "60"),
             ))
             .unwrap();
         plane_wave(&mut project, Direction::PlusZ, Polarization::X);

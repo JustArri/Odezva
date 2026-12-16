@@ -37,7 +37,8 @@
 ## Editing in the 1D view
 
 - **Drag an object** to move it. By default drags are free: the object slides
-  over others (overlaps are then an issue to fix).
+  over others. Where objects overlap, the higher priority wins, then the
+  later object.
 - **Drag an edge** to move one end of one object.
 - **Hold Ctrl** to align: positions snap to other objects' ends (within a
   few pixels) or to a grid, touching objects stay together, and drags stop
@@ -61,6 +62,19 @@
   put it until *Reset view* frames the domain again.
 - A **disabled** object (the Enabled box in its form) is not drawn; the
   object list marks it "disabled".
+
+## The 2D view
+
+2D projects show the x–z plane instead, x to the right and z up, at equal
+scales. It draws the domain with its padding, the objects' bounding box
+(dashed), the objects in their material colors from the lowest priority
+to the highest, so what wins is on top, each face's boundary, ports on
+their faces and plane waves as arrows along their direction. Clicking an
+object selects it; + adds a rectangle right of the others. Shapes are
+edited in the object's form: the shape type (another type keeps the
+place and size), its fields, a polygon's points and the rotation. Objects
+with a priority show it in the list (▲1). Dragging in the 2D view comes
+later.
 
 ## Undo and redo
 

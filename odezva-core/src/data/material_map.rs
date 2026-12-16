@@ -9,10 +9,11 @@ use crate::{
     data::{
         domain::Dimension,
         field::{FieldSet, Quantity},
+        geometry::Point,
         material::{MaterialColor, MaterialId, wraps},
         model::{IssueCode, IssueTarget, Model, ModelIssue},
-        object::Shape,
         project::Project,
+        shapes::{Outline, constant_shape},
     },
     expressions::{
         engine::ExpressionValue,
@@ -185,19 +186,18 @@ pub fn material_map(
     })
 }
 
-/// The material the solvers see at `z`: the last enabled object there, by
-/// id, else the background. Overlaps are a model issue already.
+/// The material the solvers see at `z`: the last enabled object there in
+/// the model's order (by priority, then id), else the background.
 fn material_at(model: &Model, z: Real) -> MaterialId {
+    let point = Point::z(z);
     model
         .geometry
         .iter()
         .rev()
         .find(|object| {
-            let Shape::Box { min, max } = &object.shape;
-            let bound = |point: &crate::data::geometry::Point<ExpressionValue>| {
-                point.z.as_ref().and_then(ExpressionValue::constant)
-            };
-            matches!((bound(min), bound(max)), (Some(min), Some(max)) if min <= z && z <= max)
+            constant_shape(&object.shape)
+                .and_then(|shape| Outline::new(&shape, Dimension::One).ok())
+                .is_some_and(|outline| outline.contains(&point))
         })
         .map_or(model.domain.background, |object| object.material)
 }
@@ -403,7 +403,7 @@ mod tests {
             ColorInput, ColorScale, MaterialColor as ColorInfo, MaterialInput, MaterialKind,
             NormalMaterial, PreviewColorInput,
         },
-        object::ObjectInput,
+        object::{ObjectInput, Shape},
         units::{Interval, Units},
     };
 

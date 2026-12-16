@@ -905,10 +905,11 @@ pub(super) fn active(
     ))
 }
 
-/// The unit of a power wave: √W per unit area in 1D.
+/// The unit of a power wave: √W per unit area in 1D, per unit length in 2D.
 pub fn wave_unit(dimension: crate::data::domain::Dimension) -> &'static str {
     match dimension {
         crate::data::domain::Dimension::One => "√(W/m²)",
+        crate::data::domain::Dimension::Two => "√(W/m)",
     }
 }
 

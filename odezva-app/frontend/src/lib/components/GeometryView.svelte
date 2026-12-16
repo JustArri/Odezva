@@ -636,7 +636,7 @@
     /** Excitations at their faces, stacked when several share one. */
     const sources = $derived.by(() => {
         if (!extent) return [];
-        const counts = { z_min: 0, z_max: 0 };
+        const counts = { x_min: 0, x_max: 0, z_min: 0, z_max: 0 };
         return details.excitations.flatMap((excitation) => {
             const kind = excitation.kind;
             if (!(kind.type === 'waveguide_port' || kind.type === 'plane_wave')) return [];

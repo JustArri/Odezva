@@ -66,8 +66,9 @@ cannot mesh, `409 not_runnable` with the reason. The setup page's
 
 | Capability | Meaning |
 |---|---|
-| `dimensions` | Project dimensions it handles (`one`; later `two`, `three`) |
+| `dimensions` | Project dimensions it handles (`one`, `two`; later `three`) |
 | `boundaries` | Boundary conditions it implements |
+| `shapes` | Shape types it fills (`box`, `polygon`, `circle`, `ellipse`, `ring`); boxes only when absent |
 | `time_varying_materials` | Material properties that use `$t` |
 | `space_varying_materials` | Material properties that use `$x`, `$y` or `$z` |
 | `dispersion` | Debye, Lorentz and Drude terms |
@@ -135,7 +136,7 @@ card of its own. Closed, as all start, a card shows the solver's name,
 version, id, dimensions, how many excitation and output types it takes,
 and its description; **Expand all** opens every card, and a link to
 `#solver-<id>` or `#mesher-<id>` opens that one. Open, it shows its mesher, what it supports by group
-(dimensions, boundaries, materials, elements, excitations, signals,
+(dimensions, shapes, boundaries, materials, elements, excitations, signals,
 outputs), with what it lacks listed faintly under each group, and its
 settings. There is no table comparing solvers: each is a separate program
 reporting its own capabilities, and a column per solver would not scale.

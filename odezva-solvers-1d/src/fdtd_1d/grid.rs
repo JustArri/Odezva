@@ -34,7 +34,8 @@ pub(super) enum End {
 pub(super) struct Layout<'a> {
     pub start: f64,
     pub end: f64,
-    /// `(start, end, medium)` of each object, in any order.
+    /// `(start, end, medium)` of each object, in the model's order: the last
+    /// that contains a point wins it.
     pub objects: &'a [(f64, f64, Medium)],
     /// Lumped elements' positions, which need nodes.
     pub sheets: &'a [f64],
@@ -45,6 +46,7 @@ impl Layout<'_> {
     fn medium_at(&self, z: f64) -> Medium {
         self.objects
             .iter()
+            .rev()
             .find(|(start, end, _)| *start <= z && z <= *end)
             .map_or(self.background, |(_, _, medium)| *medium)
     }

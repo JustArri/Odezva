@@ -3,6 +3,7 @@ import { objects, type Target } from '$lib/edits';
 import { grouped } from '$lib/state/history.svelte';
 import { interval, objectSpans, zRange } from '$lib/geometry';
 import { freshName } from '$lib/materials';
+import { extent2d, shapeIn } from '$lib/shapes';
 import { ask } from '$lib/state/dialog.svelte';
 import { formatNumber } from '$lib/units';
 
@@ -16,6 +17,19 @@ export function defaultMaterial(details: ProjectDetails): number {
 }
 
 export async function appendObject(target: Target, details: ProjectDetails): Promise<number> {
+    if (details.domain.dimension === 'two') {
+        // To the right of what is there, as tall as it.
+        const extent = extent2d(details);
+        const [x0, z0, z1] = extent
+            ? [extent.box.x[1], extent.box.z[0], extent.box.z[1]]
+            : [0, 0, 10];
+        const width = extent ? Math.max(extent.box.x[1] - extent.box.x[0], z1 - z0) / 2 : 10;
+        return objects.create(target, {
+            name: freshName('object', details.geometry),
+            material: defaultMaterial(details),
+            shape: shapeIn('box', [x0, x0 + width], [z0, z1])
+        });
+    }
     const spans = objectSpans(details);
     const last = spans.reduce<(typeof spans)[number] | null>(
         (best, span) => (!best || span.end > best.end ? span : best),

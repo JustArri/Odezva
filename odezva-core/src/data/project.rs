@@ -127,6 +127,9 @@ pub enum ProjectError {
     #[error("{0}")]
     InvalidElement(String),
 
+    #[error("{0}")]
+    InvalidShape(String),
+
     #[error(transparent)]
     Field(#[from] FieldError),
 
@@ -255,6 +258,7 @@ impl ProjectDefinition {
         check_name(&self.name).map_err(|error| error.to_string())?;
 
         self.materials.validate()?;
+        self.domain.validate()?;
         self.geometry.validate(self.domain.dimension())?;
         self.elements.validate(self.domain.dimension())?;
         self.signals.validate()?;
@@ -1230,7 +1234,9 @@ mod tests {
     }
 
     fn end(object: &ModelObject) -> Option<Real> {
-        let Shape::Box { max, .. } = &object.shape;
+        let Shape::Box { max, .. } = &object.shape else {
+            unreachable!()
+        };
         max.z.as_ref()?.constant()
     }
 
@@ -1357,7 +1363,9 @@ mod tests {
             .geometry()
             .iter()
             .map(|object| {
-                let Shape::Box { max, .. } = &object.shape;
+                let Shape::Box { max, .. } = &object.shape else {
+                    unreachable!()
+                };
                 max.z.as_ref().unwrap().expression.clone()
             })
             .collect();
@@ -1446,7 +1454,8 @@ mod tests {
         let varying = add(&mut project, "0", "1 + v");
         let reversed = add(&mut project, "3", "2");
         add(&mut project, "10", "20");
-        let overlapping = add(&mut project, "15", "25");
+        // Overlaps are no issue: the later object wins.
+        add(&mut project, "15", "25");
         let broken = add(&mut project, "missing", "1");
 
         let model = project.update_model();
@@ -1469,7 +1478,6 @@ mod tests {
                 (layer(varying), Some("max.z"), IssueCode::VariableNotAllowed),
                 (layer(reversed), None, IssueCode::InvalidInterval),
                 (layer(broken), Some("min.z"), IssueCode::Unevaluable),
-                (layer(overlapping), None, IssueCode::Overlap),
             ]
         );
     }
@@ -1478,6 +1486,7 @@ mod tests {
     fn shapes_and_positions_take_the_axes_of_the_dimension() {
         let mut project = project();
         let flat = Shape::Box {
+            rotation: None,
             min: Point {
                 x: Some("0".into()),
                 ..Point::z("0".into())
@@ -1497,6 +1506,7 @@ mod tests {
                 id,
                 ObjectPatch {
                     shape: Some(Shape::Box {
+                        rotation: None,
                         min: Point::z("0".into()),
                         max: Point {
                             x: None,
@@ -1526,14 +1536,7 @@ mod tests {
         let mut project = project();
         let kept = add(&mut project, "0", "1");
         let off = add(&mut project, "0.5", "2");
-        let overlap = |project: &mut Project| {
-            project
-                .update_model()
-                .issues
-                .iter()
-                .any(|issue| issue.code == IssueCode::Overlap)
-        };
-        assert!(overlap(&mut project));
+        assert_eq!(project.update_model().geometry.len(), 2);
 
         let disable = ObjectPatch {
             enabled: Some(false),
@@ -2427,6 +2430,8 @@ mod tests {
         project
             .update_domain(DomainPatch {
                 padding: Some(Faces {
+                    x_min: None,
+                    x_max: None,
                     z_min: "0.5".into(),
                     z_max: "2".into(),
                 }),
@@ -2461,10 +2466,14 @@ mod tests {
         project
             .update_domain(DomainPatch {
                 padding: Some(Faces {
+                    x_min: None,
+                    x_max: None,
                     z_min: "-1".into(),
                     z_max: "0".into(),
                 }),
                 boundaries: Some(Faces {
+                    x_min: None,
+                    x_max: None,
                     z_min: Boundary::Periodic,
                     z_max: Boundary::Electric,
                 }),
@@ -2648,6 +2657,8 @@ mod tests {
         project
             .update_domain(DomainPatch {
                 boundaries: Some(Faces {
+                    x_min: None,
+                    x_max: None,
                     z_min: Boundary::Electric,
                     z_max: Boundary::Open,
                 }),
@@ -3163,6 +3174,7 @@ mod tests {
             diodes: false,
             simultaneous: false,
             boundaries: vec![crate::data::domain::Boundary::Open],
+            shapes: vec![crate::data::object::ShapeKind::Box],
             excitations: vec![
                 crate::data::capability::ExcitationType::WaveguidePort,
                 crate::data::capability::ExcitationType::VoltageSource,
@@ -4000,5 +4012,374 @@ mod tests {
         let json = serde_json::to_string(&project).unwrap();
         let loaded: Project = serde_json::from_str(&json).unwrap();
         assert_eq!(loaded.setups(), project.setups());
+    }
+
+    fn project_2d() -> Project {
+        Project::new(
+            "flat".into(),
+            Dimension::Two,
+            Units::default(),
+            Interval::new("1".into(), "2".into()),
+        )
+        .unwrap()
+    }
+
+    fn issue_codes(project: &mut Project) -> Vec<(IssueTarget, IssueCode)> {
+        project
+            .update_model()
+            .issues
+            .iter()
+            .map(|issue| (issue.target, issue.code))
+            .collect()
+    }
+
+    #[test]
+    fn two_dimensional_domains_have_x_faces_and_pad_them() {
+        let mut project = project_2d();
+        let domain = project.domain();
+        assert_eq!(domain.dimension, Dimension::Two);
+        assert_eq!(
+            domain.boundaries,
+            Faces::all(Dimension::Two, Boundary::Open)
+        );
+        assert!(domain.padding.x_min.is_some() && domain.padding.x_max.is_some());
+
+        project
+            .create_object(ObjectInput::new(
+                "disk",
+                VACUUM,
+                Shape::Circle {
+                    center: Point::xz("1".into(), "2".into()),
+                    radius: "1".into(),
+                },
+            ))
+            .unwrap();
+        project
+            .update_domain(DomainPatch {
+                padding: Some(Faces {
+                    x_min: Some("1".into()),
+                    x_max: Some("2".into()),
+                    z_min: "3".into(),
+                    z_max: "4".into(),
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+        let model = project.update_model();
+        assert!(model.is_valid(), "{:?}", model.issues);
+        let extent = model.domain.extent.unwrap();
+        let along = |axis| extent.along(axis).map(|range| (range.start, range.end));
+        let (x, z) = (along(Axis::X).unwrap(), along(Axis::Z).unwrap());
+        assert!((x.0 + 1e-3).abs() < 1e-12 && (x.1 - 4e-3).abs() < 1e-12);
+        assert!((z.0 + 2e-3).abs() < 1e-12 && (z.1 - 7e-3).abs() < 1e-12);
+
+        // Padding without the x faces is refused; 1D refuses x faces.
+        let error = project
+            .update_domain(DomainPatch {
+                padding: Some(Faces::both("1".into())),
+                ..Default::default()
+            })
+            .unwrap_err();
+        assert_eq!(error.to_string(), "padding needs x_min and x_max");
+        let mut flat = super::tests::project();
+        let error = flat
+            .update_domain(DomainPatch {
+                boundaries: Some(Faces::all(Dimension::Two, Boundary::Open)),
+                ..Default::default()
+            })
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "boundaries gives x faces, which 1D projects do not have"
+        );
+
+        // A periodic x face needs its partner.
+        project
+            .update_domain(DomainPatch {
+                boundaries: Some(Faces {
+                    x_min: Some(Boundary::Periodic),
+                    ..Faces::all(Dimension::Two, Boundary::Open)
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(
+            issue_codes(&mut project),
+            [(IssueTarget::Domain, IssueCode::BoundaryMismatch)]
+        );
+
+        // Saved and loaded, the x faces stay.
+        let json = serde_json::to_string(&project).unwrap();
+        let loaded: Project = serde_json::from_str(&json).unwrap();
+        assert_eq!(loaded.domain(), project.domain());
+    }
+
+    #[test]
+    fn one_dimensional_projects_keep_boxes_without_rotation() {
+        let mut project = project();
+        let circle = Shape::Circle {
+            center: Point::z("0".into()),
+            radius: "1".into(),
+        };
+        assert_eq!(
+            project
+                .create_object(ObjectInput::new("c", VACUUM, circle))
+                .unwrap_err()
+                .to_string(),
+            "circle shapes need a 2D project; 1D has boxes only"
+        );
+        let Shape::Box { min, max, .. } = Shape::interval("0", "1") else {
+            unreachable!()
+        };
+        let turned = Shape::Box {
+            min,
+            max,
+            rotation: Some("10".into()),
+        };
+        assert!(matches!(
+            project.create_object(ObjectInput::new("t", VACUUM, turned)),
+            Err(ProjectError::DimensionMismatch(_))
+        ));
+        assert!(matches!(
+            project.create_excitation(port("side", Face::XMin)),
+            Err(ProjectError::DimensionMismatch(_))
+        ));
+        // The JSON of a 1D project does not change: no x faces, no
+        // rotation, no priority.
+        add(&mut project, "0", "1");
+        let json = serde_json::to_value(&project).unwrap().to_string();
+        assert!(!json.contains("x_min") && !json.contains("rotation"));
+        assert!(!json.contains("priority"));
+    }
+
+    #[test]
+    fn shapes_are_checked_in_the_model() {
+        let mut project = project_2d();
+        let crossed = project
+            .create_object(ObjectInput::new(
+                "bow tie",
+                VACUUM,
+                Shape::Polygon {
+                    points: [("0", "0"), ("2", "2"), ("2", "0"), ("0", "1")]
+                        .map(|(x, z)| Point::xz(x.into(), z.into()))
+                        .to_vec(),
+                    rotation: None,
+                },
+            ))
+            .unwrap();
+        let ring = project
+            .create_object(ObjectInput::new(
+                "ring",
+                VACUUM,
+                Shape::Ring {
+                    center: Point::xz("0".into(), "0".into()),
+                    inner_radius: "2".into(),
+                    outer_radius: "1".into(),
+                    start_angle: None,
+                    end_angle: None,
+                },
+            ))
+            .unwrap();
+        let empty = project
+            .create_object(ObjectInput::new(
+                "empty",
+                VACUUM,
+                Shape::rectangle(("0", "0"), ("0", "1")),
+            ))
+            .unwrap();
+        let object = |id| IssueTarget::Object { id };
+        assert_eq!(
+            issue_codes(&mut project),
+            [
+                (object(crossed), IssueCode::InvalidShape),
+                (object(ring), IssueCode::InvalidShape),
+                (object(empty), IssueCode::InvalidInterval),
+            ]
+        );
+
+        // Requests that fields cannot check are refused at once.
+        let two_points = Shape::Polygon {
+            points: vec![Point::xz("0".into(), "0".into()); 2],
+            rotation: None,
+        };
+        assert!(matches!(
+            project.create_object(ObjectInput::new("line", VACUUM, two_points)),
+            Err(ProjectError::InvalidShape(_))
+        ));
+        let half_sector = Shape::Ring {
+            center: Point::xz("0".into(), "0".into()),
+            inner_radius: "0".into(),
+            outer_radius: "1".into(),
+            start_angle: Some("0".into()),
+            end_angle: None,
+        };
+        assert!(matches!(
+            project.create_object(ObjectInput::new("half", VACUUM, half_sector)),
+            Err(ProjectError::InvalidShape(_))
+        ));
+    }
+
+    #[test]
+    fn the_model_lists_objects_by_priority_then_id() {
+        let mut project = project_2d();
+        let square = |name: &str, priority| ObjectInput {
+            priority,
+            ..ObjectInput::new(name, VACUUM, Shape::rectangle(("0", "0"), ("1", "1")))
+        };
+        let hole = project.create_object(square("hole", 1)).unwrap();
+        let base = project.create_object(square("base", 0)).unwrap();
+        let top = project.create_object(square("top", 1)).unwrap();
+        let order = |project: &mut Project| -> Vec<ObjectId> {
+            let model = project.update_model();
+            assert!(model.is_valid(), "{:?}", model.issues);
+            model.geometry.iter().map(|object| object.id).collect()
+        };
+        assert_eq!(order(&mut project), [base, hole, top]);
+
+        project
+            .update_object(
+                base,
+                ObjectPatch {
+                    priority: Some(2),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(order(&mut project), [hole, top, base]);
+        assert_eq!(project.object(base).unwrap().priority, 2);
+    }
+
+    #[test]
+    fn plane_waves_travel_in_the_xz_plane_in_2d() {
+        let mut project = project_2d();
+        project
+            .create_object(ObjectInput::new(
+                "slab",
+                VACUUM,
+                Shape::rectangle(("0", "0"), ("1", "1")),
+            ))
+            .unwrap();
+        let wave = |theta: &str, phi: &str| {
+            let mut kind = ExcitationKind::plane_wave_z(true, "0", "1");
+            let ExcitationKind::PlaneWave { direction, .. } = &mut kind else {
+                unreachable!()
+            };
+            direction.theta = theta.into();
+            direction.phi = phi.into();
+            kind
+        };
+        let oblique = project
+            .create_excitation(ExcitationInput {
+                name: "oblique".into(),
+                signal: None,
+                kind: wave("30", "180"),
+            })
+            .unwrap();
+        assert!(issue_codes(&mut project).is_empty());
+
+        // Coming from +x and from below, it enters through x_max and z_min.
+        project
+            .update_domain(DomainPatch {
+                boundaries: Some(Faces {
+                    x_max: Some(Boundary::Electric),
+                    ..Faces::all(Dimension::Two, Boundary::Open)
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+        let wave_target = IssueTarget::Excitation { id: oblique };
+        assert_eq!(
+            issue_codes(&mut project),
+            [(wave_target, IssueCode::BoundaryMismatch)]
+        );
+        project
+            .update_domain(DomainPatch {
+                boundaries: Some(Faces {
+                    x_min: Some(Boundary::Electric),
+                    ..Faces::all(Dimension::Two, Boundary::Open)
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(issue_codes(&mut project).is_empty());
+
+        // A cell periodic along x is the usual setup for oblique incidence;
+        // periodic along z as well, the wave enters through no face.
+        let periodic_x = Faces {
+            x_min: Some(Boundary::Periodic),
+            x_max: Some(Boundary::Periodic),
+            ..Faces::all(Dimension::Two, Boundary::Open)
+        };
+        project
+            .update_domain(DomainPatch {
+                boundaries: Some(periodic_x),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(issue_codes(&mut project).is_empty());
+        project
+            .update_domain(DomainPatch {
+                boundaries: Some(Faces::all(Dimension::Two, Boundary::Periodic)),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(
+            issue_codes(&mut project),
+            [(wave_target, IssueCode::BoundaryMismatch)]
+        );
+        project
+            .update_domain(DomainPatch {
+                boundaries: Some(Faces::all(Dimension::Two, Boundary::Open)),
+                ..Default::default()
+            })
+            .unwrap();
+
+        project
+            .update_excitation(
+                oblique,
+                ExcitationPatch {
+                    kind: Some(wave("30", "90")),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let model = project.update_model();
+        assert_eq!(model.issues.len(), 1);
+        assert_eq!(
+            model.issues[0].message,
+            "2D plane waves travel in the x–z plane: phi must be 0° or 180°, not 90°"
+        );
+    }
+
+    #[test]
+    fn two_dimensional_projects_have_no_elements_or_point_sources_yet() {
+        let mut project = project_2d();
+        project
+            .create_object(ObjectInput::new(
+                "slab",
+                VACUUM,
+                Shape::rectangle(("0", "0"), ("1", "1")),
+            ))
+            .unwrap();
+        let resistor = project
+            .create_element(ElementInput {
+                name: "r".into(),
+                position: Point::xz("0.5".into(), "0.5".into()),
+                circuit: Circuit::resistor("50"),
+            })
+            .unwrap();
+        let side = project.create_excitation(port("side", Face::XMin)).unwrap();
+        let codes = issue_codes(&mut project);
+        assert_eq!(
+            codes,
+            [(
+                IssueTarget::Element { id: resistor },
+                IssueCode::DimensionMismatch
+            )]
+        );
+        assert!(!codes.contains(&(
+            IssueTarget::Excitation { id: side },
+            IssueCode::DimensionMismatch
+        )));
     }
 }

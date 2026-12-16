@@ -135,8 +135,10 @@
 
     <span
         class="text-faint rounded border border-current/30 px-1 text-[10px] font-medium"
-        title="One-dimensional project · revision {details.revision}">
-        1D
+        title="{details.domain.dimension === 'two'
+            ? 'Two-dimensional'
+            : 'One-dimensional'} project · revision {details.revision}">
+        {details.domain.dimension === 'two' ? '2D' : '1D'}
     </span>
     {#if showsGeometry(page.params.section)}
         <button

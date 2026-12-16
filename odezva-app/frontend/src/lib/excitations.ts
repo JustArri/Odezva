@@ -6,7 +6,12 @@ import type {
 } from '$lib/generated/editor/models';
 import type { Terminal } from '$lib/generated/runtime/models';
 
-export const faces: Record<Face, string> = { z_min: 'z min', z_max: 'z max' };
+export const faces: Record<Face, string> = {
+    x_min: 'x min',
+    x_max: 'x max',
+    z_min: 'z min',
+    z_max: 'z max'
+};
 
 /** An angle field's value: editor fields are in project units, degrees for angles. */
 const degrees = (value: ExpressionValue): number | null =>

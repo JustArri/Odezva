@@ -126,8 +126,10 @@ Left from the [conversion results](conversion.md):
   our own solved by modified nodal analysis inside the field's step, from
   its DC operating point. Multipin circuits, with ports on element
   terminals, come with 2D; a SPICE importer can map onto the netlist.
-- **Geometry**: polygons and circles in 2D; cylinders, spheres,
-  extrusions, Booleans and imports in 3D.
+- **Geometry**: 2D shapes done (box, polygon, circle, ellipse, ring and
+  arc, with rotation), and overlaps resolve by priority
+  ([design](project-2d.md)); cylinders, spheres, extrusions, Booleans and
+  imports in 3D.
 - **Units**: done, as a rescale action that rewrites every field to keep its
   value ([design](units-rescale.md)).
 - **Colors**: done, as property variables in color expressions (`$eps_r`,
@@ -164,6 +166,9 @@ Left from the [conversion results](conversion.md):
   of several machines' job services, or on one picked by hand, each
   reporting its queue and its machine's load
   ([design](job-services.md)).
+- **2D project model**: done; projects in the x–z plane with x faces, 2D
+  shapes and priorities ([design](project-2d.md)). Elements and point
+  sources in 2D wait for the 2D solver.
 - **2D and 3D** time-domain solvers.
 
 ## 7. Later, with 2D and 3D

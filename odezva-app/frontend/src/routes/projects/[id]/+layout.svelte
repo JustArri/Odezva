@@ -7,6 +7,7 @@
     import ProjectBar from '$lib/components/ProjectBar.svelte';
     import { provideProject } from '$lib/state/context';
     import GeometryView from '$lib/components/GeometryView.svelte';
+    import GeometryView2D from '$lib/components/GeometryView2D.svelte';
     import { showsGeometry } from '$lib/sections';
     import { ui } from '$lib/state/ui.svelte';
 
@@ -29,7 +30,11 @@
         <div class="flex min-w-0 flex-1 flex-col">
             <ProjectBar {store} />
             {#if showsGeometry(page.params.section) && ui.geometryOpen}
-                <GeometryView {store} />
+                {#if store.details.domain.dimension === 'two'}
+                    <GeometryView2D {store} />
+                {:else}
+                    <GeometryView {store} />
+                {/if}
             {/if}
             <div class="min-h-0 flex-1 overflow-auto">
                 {@render children()}

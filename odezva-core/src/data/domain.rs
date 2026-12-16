@@ -2,7 +2,8 @@
 //! boundaries.
 //!
 //! The domain's extent is the objects' bounding box plus padding. In 1D the
-//! domain is a segment of the z axis with two faces, z-min and z-max.
+//! domain is a segment of the z axis with two faces, z-min and z-max; 2D
+//! adds x-min and x-max.
 
 use crate::{
     data::{
@@ -10,6 +11,7 @@ use crate::{
             ExprField, ExprInfo, FieldSet, FieldSpec, Quantity, check_fields, create_fields,
             field_ids, field_infos, field_specs, replace_fields,
         },
+        geometry::Axis,
         material::{BuiltinMaterial, MaterialId, Materials},
         project::ProjectError,
     },
@@ -20,8 +22,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 
-/// The project's dimension, fixed at creation. 2D and 3D come with their
-/// shapes.
+/// The project's dimension, fixed at creation. 3D comes with its shapes.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -29,6 +30,8 @@ pub enum Dimension {
     /// Along z; objects are intervals and fields are transverse.
     #[default]
     One,
+    /// The x–z plane; everything is invariant along y.
+    Two,
 }
 
 /// What happens to fields at a domain face.
@@ -51,6 +54,8 @@ pub enum Boundary {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Face {
+    XMin,
+    XMax,
     ZMin,
     ZMax,
 }
@@ -58,8 +63,31 @@ pub enum Face {
 impl Face {
     pub fn name(self) -> &'static str {
         match self {
+            Face::XMin => "x_min",
+            Face::XMax => "x_max",
             Face::ZMin => "z_min",
             Face::ZMax => "z_max",
+        }
+    }
+
+    /// The axis the face is normal to.
+    pub fn axis(self) -> Axis {
+        match self {
+            Face::XMin | Face::XMax => Axis::X,
+            Face::ZMin | Face::ZMax => Axis::Z,
+        }
+    }
+
+    /// Whether the face is at the low end of its axis.
+    pub fn is_min(self) -> bool {
+        matches!(self, Face::XMin | Face::ZMin)
+    }
+
+    /// The faces of `dimension`, in x, z order, min before max.
+    pub fn of(dimension: Dimension) -> &'static [Face] {
+        match dimension {
+            Dimension::One => &[Face::ZMin, Face::ZMax],
+            Dimension::Two => &[Face::XMin, Face::XMax, Face::ZMin, Face::ZMax],
         }
     }
 }
@@ -76,37 +104,92 @@ impl Boundary {
     }
 }
 
-/// One value per domain face. 1D domains have the faces z-min and z-max.
+/// One value per domain face: z-min and z-max in 1D, and x-min and x-max
+/// too in 2D. Faces the dimension does not have are absent.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Faces<T> {
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub x_min: Option<T>,
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub x_max: Option<T>,
     pub z_min: T,
     pub z_max: T,
 }
 
+/// `None`, without the `Default` bound `#[serde(default)]` puts on `T`.
+fn none<T>() -> Option<T> {
+    None
+}
+
 impl<T> Faces<T> {
+    /// `value` on both z faces, as 1D domains have.
     pub fn both(value: T) -> Self
     where
         T: Clone,
     {
         Self {
+            x_min: None,
+            x_max: None,
             z_min: value.clone(),
             z_max: value,
         }
     }
 
-    pub fn get(&self, face: Face) -> &T {
-        match face {
-            Face::ZMin => &self.z_min,
-            Face::ZMax => &self.z_max,
+    /// `value` on every face of `dimension`.
+    pub fn all(dimension: Dimension, value: T) -> Self
+    where
+        T: Clone,
+    {
+        let x = (dimension == Dimension::Two).then(|| value.clone());
+        Self {
+            x_min: x.clone(),
+            x_max: x,
+            z_min: value.clone(),
+            z_max: value,
         }
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = (&'static str, &T)> {
-        [("z_min", &self.z_min), ("z_max", &self.z_max)].into_iter()
+    /// The face's value, if the faces have it.
+    pub fn get(&self, face: Face) -> Option<&T> {
+        match face {
+            Face::XMin => self.x_min.as_ref(),
+            Face::XMax => self.x_max.as_ref(),
+            Face::ZMin => Some(&self.z_min),
+            Face::ZMax => Some(&self.z_max),
+        }
+    }
+
+    /// The faces given, with their values.
+    pub fn iter(&self) -> impl Iterator<Item = (Face, &T)> {
+        [
+            (Face::XMin, self.x_min.as_ref()),
+            (Face::XMax, self.x_max.as_ref()),
+            (Face::ZMin, Some(&self.z_min)),
+            (Face::ZMax, Some(&self.z_max)),
+        ]
+        .into_iter()
+        .filter_map(|(face, value)| Some((face, value?)))
+    }
+
+    /// Checks that exactly the faces of `dimension` are given; the error
+    /// says what is wrong, for `what` ("padding").
+    pub fn check_faces(&self, dimension: Dimension, what: &str) -> Result<(), String> {
+        let wanted = dimension == Dimension::Two;
+        match (wanted, self.x_min.is_some() && self.x_max.is_some()) {
+            (true, false) => Err(format!("{what} needs x_min and x_max")),
+            (false, _) if self.x_min.is_some() || self.x_max.is_some() => Err(format!(
+                "{what} gives x faces, which {} projects do not have",
+                dimension.label()
+            )),
+            _ => Ok(()),
+        }
     }
 }
 
+pub static PADDING_X_MIN: FieldSpec = FieldSpec::constant("x_min", Quantity::Length).non_negative();
+pub static PADDING_X_MAX: FieldSpec = FieldSpec::constant("x_max", Quantity::Length).non_negative();
 pub static PADDING_Z_MIN: FieldSpec = FieldSpec::constant("z_min", Quantity::Length).non_negative();
 pub static PADDING_Z_MAX: FieldSpec = FieldSpec::constant("z_max", Quantity::Length).non_negative();
 
@@ -115,14 +198,21 @@ impl<F> FieldSet<F> for Faces<F> {
     type With<G> = Faces<G>;
 
     fn fields(&self) -> Vec<(String, &'static FieldSpec, &F)> {
-        vec![
-            ("z_min".to_owned(), &PADDING_Z_MIN, &self.z_min),
-            ("z_max".to_owned(), &PADDING_Z_MAX, &self.z_max),
+        [
+            (&PADDING_X_MIN, self.x_min.as_ref()),
+            (&PADDING_X_MAX, self.x_max.as_ref()),
+            (&PADDING_Z_MIN, Some(&self.z_min)),
+            (&PADDING_Z_MAX, Some(&self.z_max)),
         ]
+        .into_iter()
+        .filter_map(|(spec, value)| Some((spec.name.to_owned(), spec, value?)))
+        .collect()
     }
 
     fn map<G>(self, f: &mut impl FnMut(&'static FieldSpec, F) -> G) -> Faces<G> {
         Faces {
+            x_min: self.x_min.map(|value| f(&PADDING_X_MIN, value)),
+            x_max: self.x_max.map(|value| f(&PADDING_X_MAX, value)),
             z_min: f(&PADDING_Z_MIN, self.z_min),
             z_max: f(&PADDING_Z_MAX, self.z_max),
         }
@@ -170,13 +260,13 @@ impl Domain {
             .find_builtin(BuiltinMaterial::Vacuum)
             .expect("projects have Vacuum");
         let (padding, changes) =
-            create_fields(Faces::both("0".to_owned()), engine).expect("constant padding");
+            create_fields(Faces::all(dimension, "0".to_owned()), engine).expect("constant padding");
         (
             Self {
                 dimension,
                 background,
                 padding,
-                boundaries: Faces::both(Boundary::Open),
+                boundaries: Faces::all(dimension, Boundary::Open),
             },
             changes,
         )
@@ -220,6 +310,16 @@ impl Domain {
             return Err(ProjectError::UnknownMaterial(background));
         }
         if let Some(padding) = &patch.padding {
+            padding
+                .check_faces(self.dimension, "padding")
+                .map_err(ProjectError::DimensionMismatch)?;
+        }
+        if let Some(boundaries) = &patch.boundaries {
+            boundaries
+                .check_faces(self.dimension, "boundaries")
+                .map_err(ProjectError::DimensionMismatch)?;
+        }
+        if let Some(padding) = &patch.padding {
             check_fields(padding).map_err(|error| {
                 let path = format!("padding.{}", error.field);
                 error.at(path)
@@ -240,6 +340,12 @@ impl Domain {
 
     pub(crate) fn expression_ids(&self) -> Vec<ExpressionId> {
         field_ids(&self.padding)
+    }
+
+    /// Checks a loaded domain: its faces are those of its dimension.
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        self.padding.check_faces(self.dimension, "padding")?;
+        self.boundaries.check_faces(self.dimension, "boundaries")
     }
 
     /// Every field with its spec.

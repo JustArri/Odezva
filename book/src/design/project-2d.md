@@ -1,0 +1,137 @@
+# 2D projects
+
+Status: agreed on 2026-12-16; the project model comes first, the 2D solver
+after it.
+
+2D extends the format that 1D, 2D and 3D share (see
+[the project model](project-model.md#dimensions-one-format-for-1d-2d-and-3d)):
+the x–z plane, `Point` and `Box` with active axes only, faces that grow,
+ports as faces with modes, monitor regions and results on a grid. This page
+covers what only 2D needs: shapes, how overlapping objects resolve, the x
+faces, and what 2D does not have yet.
+
+## What 2D is for
+
+A 2D project is invariant along y: every object is an infinitely long
+cylinder of its cross-section. That is exact for structures uniform in one
+direction and a fast first look at others:
+
+- photonics: slab waveguides, ring resonators, photonic crystals, gratings;
+- time-varying and modulated structures with lateral detail: modulated
+  gratings and metasurface unit cells under oblique incidence;
+- scattering from long cylinders, parallel-plate and slab lines.
+
+It also rehearses 3D: shapes, meshing, corners of absorbing boundaries,
+oblique sources and field monitors on regions, at a fraction of the cost.
+Quantities that would be infinite along y are per unit length in y (power
+in W/m, for example); S-parameters, which are ratios, are not.
+
+## Shapes
+
+```
+Shape
+├── Box      { min, max, rotation? }                    a rectangle
+├── Polygon  { points: [Point], rotation? }             at least 3 points
+├── Circle   { center, radius }
+├── Ellipse  { center, radii: { x, z }, rotation? }
+└── Ring     { center, inner_radius, outer_radius,
+               start_angle?, end_angle? }               an annulus or a sector of one
+```
+
+- Lengths are constant length expressions, angles constant angle
+  expressions in degrees, as everywhere.
+- **Rotation** turns a shape about its own center, counterclockwise as the
+  view shows it (x to the right, z up): +x turns towards +z. The center is
+  the box's middle, the polygon's centroid (of its area), or the ellipse's
+  center. A circle needs none and a ring has its angles.
+- **Ring angles** are measured the same way, from +x towards +z. Both are
+  given or neither; without them the ring is whole. The sector runs
+  counterclockwise from `start_angle` to `end_angle`; a sweep of 0° or 360°
+  or more is the whole ring. `inner_radius` 0 makes a disk or a pie slice.
+- Polygon points are in order around it, either way round; the last
+  connects to the first. A polygon whose edges cross is an issue
+  (`invalid_shape`), as are zero radii, an inner radius not below the
+  outer, and zero area.
+- In 1D only `Box` without rotation exists: other shapes and `rotation` are
+  `dimension_mismatch`.
+- Solvers list the shape types they take (`shapes` in their capabilities),
+  so a solver can refuse curved shapes, for example. A solver that has
+  none of a project's shapes refuses it as it refuses other unsupported
+  features.
+
+**CST** builds 2D-like structures from 3D primitives (brick, cylinder,
+extruded polygon, torus) and rotates them through transformations kept in
+the history tree. We put rotation on the shape itself, so a project stays
+a flat list that scripts and agents can read without replaying a history.
+Booleans arrive with the geometry tree, as planned; a ring is then also a
+circle minus a circle, but the ring shape stays, being the common case.
+
+## Overlapping objects
+
+Each object gets a `priority`, an integer, 0 by default. Where objects
+overlap, the higher priority wins; among equal priorities, the object
+created later (the higher id) wins. The rule is the same in every
+dimension: 1D overlaps are no longer an issue.
+
+- A hole is an object of the background material with a higher priority
+  than what it cuts.
+- Layers stack by priority without moving objects in the list, which keeps
+  ids and scripts stable.
+- The model lists objects from the lowest priority to the highest, so
+  every consumer resolves a point by the **last** object that contains it.
+
+**CST** reports each overlap and asks for a boolean, except that metal
+wins over other materials by itself. **Meep** lets the later object win;
+**Lumerical** and **openEMS** give each object a priority (Lumerical's mesh
+order, lowest winning). We take the priority, highest winning as in
+openEMS, since a list order alone would need an API to move objects, and
+asking for a boolean per overlap does not suit scripts. Metal winning by
+itself, as in CST, is not built in: a metal object gets its priority like
+any other, so nothing happens that the project does not say.
+
+## Domain
+
+- `Faces` gains `x_min` and `x_max` in 2D, for padding and boundaries; 1D
+  projects keep only `z_min` and `z_max` in the file and the API.
+- Periodic faces pair per axis: `x_min` with `x_max`, `z_min` with `z_max`.
+- The extent is the objects' bounding box, rotated shapes and curves
+  included, plus the padding on each face.
+
+## Excitations
+
+- **Plane waves** travel in the x–z plane: φ is 0° or 180°
+  (`dimension_mismatch` otherwise), θ any angle. They enter through the
+  faces they travel away from, which must be open: at an oblique angle
+  both an x face and a z face. Along a periodic axis a wave enters through
+  no face: the cell repeats there, and the solver applies the phase of the
+  angle across it (Bloch-periodic boundaries). This is the usual setup for
+  gratings and photonic crystals under oblique incidence, so it is no
+  issue; a wave along periodic axes only, entering through no face, is
+  (`boundary_mismatch`). CST's unit cell boundaries with a plane wave at a
+  scan angle work the same way.
+- **Waveguide ports** take a whole face. Polarization angles on a face are
+  measured from its first tangent axis towards its second, in the order
+  x → y → z → x: on z faces 0° is E along x and 90° along y, as in 1D; on
+  x faces 0° is E along y and 90° along z. A port on part of a face (its
+  `region`) comes with the 2D solver.
+
+## Not in 2D yet
+
+Lumped elements, discrete ports, current densities and field sources are
+placed at a point that, in 1D, stands for a plane across the domain. What
+they are in 2D (a line along y, or a segment in the plane, per unit length
+in y) is decided with the 2D solver. Until then a 2D project that has one
+is a `dimension_mismatch` issue. The material map, which samples the 1D
+geometry strip's colors, is 1D only as well.
+
+## Decisions
+
+Agreed on 2026-12-16:
+
+- 2D is worth having for photonics and modulated structures, and as a
+  rehearsal for 3D.
+- Overlaps resolve by an integer `priority`, the later object winning
+  among equals, in every dimension.
+- 2D shapes: box, polygon, circle, ellipse and ring (with sectors), and
+  rotation on box, polygon and ellipse.
+- Elements and discrete ports wait for the 2D solver.

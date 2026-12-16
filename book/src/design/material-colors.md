@@ -119,7 +119,8 @@ MaterialMap {
 - **The whole domain, not each object**: the background, padding and
   disabled objects resolve as the solvers' meshers resolve them, so the
   view shows what will be simulated, not what the outlines suggest.
-  Overlapping objects are already an issue; the map draws the later one.
+  Where objects overlap, the map draws the one the solvers use: the
+  higher priority, then the later object.
 - **Sample points** are the centers of a uniform grid over the domain's
   extent, padding included, fixed by the editor per dimension:
 
