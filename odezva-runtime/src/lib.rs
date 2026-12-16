@@ -5,8 +5,6 @@ pub mod api;
 pub mod events;
 pub mod jobs;
 pub mod pool;
-pub mod recording;
-pub mod solvers;
-pub mod worker;
 
-use odezva_core::{APP_ID, data, expressions, waveform};
+use odezva_core::{APP_ID, data};
+pub use odezva_solver::{files, recording, worker};

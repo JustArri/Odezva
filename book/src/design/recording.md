@@ -1,6 +1,6 @@
 # Recording outputs
 
-Status: agreed and implemented (2026-12-15) in `odezva-runtime/src/recording`.
+Status: agreed and implemented (2026-12-15) in `odezva-solver/src/recording`.
 The 1D FDTD and the test solver record through it; their results did not
 change (the FDTD's matched the old code to 10⁻¹⁴). The only change to the
 project format is the new `energy_balance` output.

@@ -1,5 +1,10 @@
 # Workers
 
+Since [solver programs](solver-binaries.md), `odezva-worker` is gone: every
+solver is a program speaking this protocol, `--remote` hosts one on another
+machine, and `--solver` one on this machine. The rest of this page is the
+design as it was made.
+
 A job service runs jobs on worker threads of its own process. Remote
 workers let it run them elsewhere: on a bigger machine, a cluster node, or
 simply in another process, so that a solver that crashes or leaks takes
@@ -51,9 +56,9 @@ authentication is involved: whatever starts the command carries the job.
   still be added later on top of the same `run` protocol.
 - **JSON lines** with results inline. Serde's exact float parsing
   (`float_roundtrip`) makes results cross bit for bit: a job run through a
-  worker equals one run in process. Large field series make this slow; the
-  extraction of solvers into their own binaries will write bulk arrays as
-  files in the job directory instead, keeping JSON lines for events.
+  worker equals one run in process. Large field series make this slow, so
+  a program on the job service's machine now writes its arrays as files in
+  the job directory instead ([solver programs](solver-binaries.md)).
 - **End of input cancels.** If the job service stops or an SSH connection
   drops, the worker sees its input close and cancels, so no orphaned run
   keeps a remote machine busy.

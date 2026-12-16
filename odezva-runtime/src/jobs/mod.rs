@@ -1,12 +1,9 @@
-//! Running jobs: the solver interface, the job store and the test solver,
-//! on top of the shared job types of `odezva_core::jobs`.
+//! The job store, on top of the solver interface and job types of
+//! `odezva_solver::jobs`.
 
-pub use odezva_core::jobs::*;
+pub use odezva_solver::jobs::*;
 
-pub mod combine;
-pub mod solver;
 pub mod store;
-pub mod test_solver;
 
 #[cfg(test)]
 mod tests;

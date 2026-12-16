@@ -66,6 +66,7 @@
 - [Sparse transforms](design/sparse-transforms.md)
 - [Meshers](design/meshers.md)
 - [Workers](design/workers.md)
+- [Solver programs](design/solver-binaries.md)
 - [1D frequency domain](design/fdfd-1d.md)
 - [TDR](design/tdr.md)
 - [Resonances](design/resonances.md)

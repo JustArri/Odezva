@@ -157,6 +157,9 @@ Left from the [conversion results](conversion.md):
 - **A frequency-domain solver**: done in 1D, `fdfd_1d`, on the FDTD's
   grid with each cell's exact stencil, so layered structures come out
   exactly ([design](fdfd-1d.md)).
+- **Solver programs**: done; each solver is a program of its own, run per
+  job over stdio, writing its arrays straight into the job's directory, and
+  the job service links no solver ([design](solver-binaries.md)).
 - **2D and 3D** time-domain solvers.
 
 ## 7. Later, with 2D and 3D

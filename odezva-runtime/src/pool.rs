@@ -9,7 +9,7 @@ use crate::{
     jobs::{
         Combination, Job, JobId, JobSpec, JobState, Phase, Progress, SubmitError,
         combine::combine,
-        solver::{JobError, Mesher, RunContext, Solver, check_supported, mesh_job, run_job},
+        solver::{JobError, Mesher, RunContext, Solver, check_supported, mesh_job, run_job_into},
         store::{JobStore, StoreError},
     },
 };
@@ -441,7 +441,25 @@ impl JobManager {
                     ));
                 }
             },
-            None => run_job(&spec, solver.as_ref(), &mut context),
+            None => {
+                let dir = match self.store.data_dir(job.id) {
+                    Ok(dir) => dir,
+                    Err(error) => {
+                        return Outcome::Failed(format!("loading the job failed: {error}"));
+                    }
+                };
+                // The solver writes the arrays where the store keeps them.
+                return match run_job_into(&spec, solver.as_ref(), &mut context, &dir) {
+                    Ok(index) => match self.store.save_index(job.id, &index) {
+                        Ok(()) => Outcome::Finished,
+                        Err(error) => {
+                            Outcome::Failed(format!("saving the results failed: {error}"))
+                        }
+                    },
+                    Err(error) if error.is_cancelled() => Outcome::Cancelled,
+                    Err(error) => Outcome::Failed(error.to_string()),
+                };
+            }
         };
         match outcome {
             Ok(results) => match self.store.save_results(job.id, results) {

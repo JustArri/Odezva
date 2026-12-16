@@ -20,9 +20,7 @@ use crate::{
         network::{NetworkParameters, convert},
         npy,
         resonances::{Resonances, Span, fit_time_signal},
-        results::{
-            Array, ArrayData, ArrayRef, Complex, OutputData, Results, SMatrix, dataset_name,
-        },
+        results::{Array, ArrayData, ArrayRef, Complex, OutputData, Results, SMatrix},
         touchstone::{Touchstone, TouchstoneOptions, TouchstoneVersion},
     },
 };
@@ -177,54 +175,24 @@ impl JobStore {
         id: JobId,
         results: Results<Array>,
     ) -> Result<Results<ArrayRef>, StoreError> {
+        let index = crate::files::write_results(&self.data_dir(id)?, results)?;
+        self.save_index(id, &index)?;
+        Ok(index)
+    }
+
+    /// Where a job's arrays go, laid out as [`crate::files`] writes them.
+    pub fn data_dir(&self, id: JobId) -> Result<PathBuf, StoreError> {
         let dir = self.dir(id);
         if !dir.is_dir() {
             return Err(StoreError::JobNotFound(id));
         }
-        let data_dir = dir.join("data");
-        if data_dir.exists() {
-            fs::remove_dir_all(&data_dir)?;
-        }
+        Ok(dir.join("data"))
+    }
 
-        let mut outputs = Vec::with_capacity(results.outputs.len());
-        for result in results.outputs {
-            let output_dir = data_dir.join(result.output.to_string());
-            fs::create_dir_all(&output_dir)?;
-            let datasets: Vec<String> = result
-                .data
-                .arrays()
-                .into_iter()
-                .map(|(name, _)| result.dataset(name))
-                .collect();
-            let mut datasets = datasets.into_iter();
-            let data = result.data.map(|_, array: Array| {
-                let dataset = datasets.next().expect("one dataset per array");
-                write_array(&output_dir, dataset, array)
-            })?;
-            outputs.push(crate::jobs::results::OutputResult {
-                output: result.output,
-                name: result.name,
-                terminal: result.terminal,
-                data,
-            });
-        }
-        let mut diagnostics = Vec::with_capacity(results.diagnostics.len());
-        for result in results.diagnostics {
-            let diagnostic_dir = data_dir.join("diagnostics").join(&result.id);
-            fs::create_dir_all(&diagnostic_dir)?;
-            let terminal = result.terminal;
-            diagnostics.push(result.map(|name, array| {
-                write_array(&diagnostic_dir, dataset_name(terminal, name), array)
-            })?);
-        }
-
-        let index = Results {
-            outputs,
-            diagnostics,
-            warnings: results.warnings,
-        };
-        write_json(&dir.join("results.json"), &index)?;
-        Ok(index)
+    /// Writes the index of results whose arrays are already in
+    /// [`JobStore::data_dir`].
+    pub fn save_index(&self, id: JobId, index: &Results<ArrayRef>) -> Result<(), StoreError> {
+        write_json(&self.dir(id).join("results.json"), index)
     }
 
     /// The results index of a job.
@@ -664,19 +632,6 @@ impl JobStore {
         fs::remove_dir_all(dir)?;
         Ok(())
     }
-}
-
-/// Writes `array` as `<dir>/<dataset>.npy` and returns its index entry.
-fn write_array(dir: &Path, dataset: String, array: Array) -> Result<ArrayRef, StoreError> {
-    let mut file = BufWriter::new(File::create(dir.join(format!("{dataset}.npy")))?);
-    npy::write(&mut file, &array.shape, &array.data)?;
-    file.flush()?;
-    Ok(ArrayRef {
-        dataset,
-        dtype: array.data.dtype(),
-        shape: array.shape,
-        unit: array.unit,
-    })
 }
 
 fn not_found(error: StoreError, id: JobId) -> StoreError {

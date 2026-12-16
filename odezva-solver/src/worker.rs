@@ -1,7 +1,8 @@
-//! Workers in processes of their own: the `odezva-worker` side, which runs
+//! Solvers in processes of their own: the solver program's side, which runs
 //! a job spec read on stdin and writes what happens as JSON lines, and the
-//! runtime side, which hosts a worker command's solvers as if they were its
-//! own. The command may run anywhere, such as `ssh host odezva-worker`.
+//! job service's side, which hosts a solver command's solvers as if they
+//! were its own. The command may run anywhere, such as `ssh host
+//! odezva-fdtd-1d`.
 //!
 //! The protocol, one JSON value per line:
 //!
@@ -9,13 +10,17 @@
 //!   meshers' descriptions as one array.
 //! - `<command> run` reads a [`JobSpec`] line, then answers
 //!   [`WorkerEvent`]s, the last being `finished`, `failed` or `cancelled`.
-//!   A `cancel` line, or the end of its input, cancels the job.
+//!   A `cancel` line, or the end of its input, cancels the job. With
+//!   `--data <dir>` it writes the arrays under `dir` instead, as
+//!   [`crate::files`] lays them out, and ends with `stored` and their index.
 //! - `<command> mesh` reads a [`JobSpec`] line and answers a [`MeshAnswer`].
 
 use crate::jobs::{
     JobSpec, Progress,
-    results::{Array, DiagnosticResult, Results},
-    solver::{Mesher, RunContext, Solver, SolverError, SolverInput, mesh_job, run_job},
+    results::{Array, ArrayRef, DiagnosticResult, Results},
+    solver::{
+        Mesher, RunContext, Solver, SolverError, SolverInput, mesh_job, run_job, run_job_into,
+    },
 };
 use odezva_core::data::{
     capability::{MesherInfo, SolverInfo},
@@ -25,6 +30,7 @@ use odezva_core::data::{
 use serde::{Deserialize, Serialize};
 use std::{
     io::{BufRead, BufReader, Write},
+    path::Path,
     process::{Child, ChildStdin, Command, Stdio},
     sync::{
         Arc,
@@ -38,9 +44,19 @@ use std::{
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum WorkerEvent {
-    Progress { progress: Progress },
-    Finished { results: Box<Results<Array>> },
-    Failed { error: String },
+    Progress {
+        progress: Progress,
+    },
+    Finished {
+        results: Box<Results<Array>>,
+    },
+    /// Finished, with the arrays written under the `--data` directory.
+    Stored {
+        results: Box<Results<ArrayRef>>,
+    },
+    Failed {
+        error: String,
+    },
     Cancelled,
 }
 
@@ -66,12 +82,14 @@ const CANCEL: &str = "cancel";
 // The worker side
 
 /// Runs the spec on the first line of `input` with the one of `solvers` its
-/// setup names, writing events to `output`. Later lines are read while it
-/// runs: `cancel`, or the end of the input, cancels it.
+/// setup names, writing events to `output`, and the arrays under `data` if
+/// given. Later lines are read while it runs: `cancel`, or the end of the
+/// input, cancels it.
 pub fn serve_run(
     solvers: &[Arc<dyn Solver>],
     input: impl BufRead + Send + 'static,
     output: &mut impl Write,
+    data: Option<&Path>,
 ) -> std::io::Result<()> {
     let mut lines = input.lines();
     let spec = match lines.next().transpose()? {
@@ -94,7 +112,7 @@ pub fn serve_run(
                 }
                 flag.store(true, Ordering::Relaxed);
             });
-            run_spec(solvers, &spec, cancelled, output)
+            run_spec(solvers, &spec, cancelled, output, data)
         }
     };
     write_line(output, &event)
@@ -105,6 +123,7 @@ fn run_spec(
     spec: &JobSpec,
     cancelled: Arc<AtomicBool>,
     output: &mut impl Write,
+    data: Option<&Path>,
 ) -> WorkerEvent {
     let Some(solver) = spec_solver(solvers, spec) else {
         return WorkerEvent::Failed {
@@ -120,7 +139,16 @@ fn run_spec(
             let mut context = RunContext::new(cancelled, move |progress: &Progress| {
                 let _ = sender.send(progress.clone());
             });
-            run_job(spec, solver.as_ref(), &mut context)
+            let finished = |results| WorkerEvent::Finished {
+                results: Box::new(results),
+            };
+            let stored = |results| WorkerEvent::Stored {
+                results: Box::new(results),
+            };
+            match data {
+                None => run_job(spec, solver.as_ref(), &mut context).map(finished),
+                Some(dir) => run_job_into(spec, solver.as_ref(), &mut context, dir).map(stored),
+            }
         });
         for progress in receiver {
             let _ = write_line(output, &WorkerEvent::Progress { progress });
@@ -128,9 +156,7 @@ fn run_spec(
         run.join().expect("the solver panicked")
     });
     match result {
-        Ok(results) => WorkerEvent::Finished {
-            results: Box::new(results),
-        },
+        Ok(event) => event,
         Err(error) if error.is_cancelled() => WorkerEvent::Cancelled,
         Err(error) => WorkerEvent::Failed {
             error: error.to_string(),
@@ -183,8 +209,18 @@ fn write_line(output: &mut impl Write, value: &impl Serialize) -> std::io::Resul
 //--------------------------------------------------------------------------------------------------
 // The runtime side
 
-/// The solvers of a worker command, each run in a process of its own.
-pub fn remote_solvers(command: &str) -> Result<Vec<Arc<dyn Solver>>, String> {
+/// How a process solver's arrays come back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Arrays {
+    /// As `.npy` files it writes into the job's directory: for a command
+    /// on this machine.
+    Files,
+    /// Inline in its JSON: for a command elsewhere, such as over SSH.
+    Inline,
+}
+
+/// The solvers of a solver command, each job run in a process of its own.
+pub fn process_solvers(command: &str, arrays: Arrays) -> Result<Vec<Arc<dyn Solver>>, String> {
     let solvers: Vec<SolverInfo> = query(command, "solvers")?;
     let meshers: Vec<MesherInfo> = query(command, "meshers")?;
     Ok(solvers
@@ -199,6 +235,7 @@ pub fn remote_solvers(command: &str) -> Result<Vec<Arc<dyn Solver>>, String> {
                 command: command.into(),
                 info,
                 mesher,
+                arrays,
             }) as Arc<dyn Solver>
         })
         .collect())
@@ -232,6 +269,7 @@ pub struct ProcessSolver {
     command: String,
     info: SolverInfo,
     mesher: Option<MesherInfo>,
+    arrays: Arrays,
 }
 
 /// How often a running job's process is checked for a cancel.
@@ -261,17 +299,16 @@ fn failed(message: String) -> SolverError {
     SolverError::Failed(message)
 }
 
-impl Solver for ProcessSolver {
-    fn info(&self) -> SolverInfo {
-        self.info.clone()
-    }
+/// A finished run's results.
+enum Done {
+    Inline(Results<Array>),
+    Stored(Results<ArrayRef>),
+}
 
-    fn run(
-        &self,
-        input: &SolverInput,
-        context: &mut RunContext,
-    ) -> Result<Results<Array>, SolverError> {
-        let mut child = self.start("run", input)?;
+impl ProcessSolver {
+    /// Relays a running process's progress until it ends, telling it to
+    /// cancel when `context` is.
+    fn follow(&self, mut child: Child, context: &mut RunContext) -> Result<Done, SolverError> {
         let stdout = child.stdout.take().expect("piped");
         let mut stdin: Option<ChildStdin> = child.stdin.take();
         let (sender, receiver) = mpsc::channel();
@@ -294,7 +331,7 @@ impl Solver for ProcessSolver {
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     break Err(failed(format!(
-                        "the worker ended without a result: {}",
+                        "the solver process ended without a result: {}",
                         child
                             .wait()
                             .map_or_else(|error| error.to_string(), |status| status.to_string())
@@ -303,15 +340,61 @@ impl Solver for ProcessSolver {
             };
             match serde_json::from_str::<WorkerEvent>(&line) {
                 Ok(WorkerEvent::Progress { progress }) => context.report(progress),
-                Ok(WorkerEvent::Finished { results }) => break Ok(*results),
+                Ok(WorkerEvent::Finished { results }) => break Ok(Done::Inline(*results)),
+                Ok(WorkerEvent::Stored { results }) => break Ok(Done::Stored(*results)),
                 Ok(WorkerEvent::Failed { error }) => break Err(failed(error)),
                 Ok(WorkerEvent::Cancelled) => break Err(SolverError::Cancelled),
-                Err(error) => break Err(failed(format!("the worker said '{line}': {error}"))),
+                Err(error) => {
+                    break Err(failed(format!("the solver process said '{line}': {error}")));
+                }
             }
         };
         drop(stdin);
         let _ = child.wait();
         outcome
+    }
+}
+
+/// `path` as one shell word.
+fn quote(path: &Path) -> String {
+    format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"))
+}
+
+impl Solver for ProcessSolver {
+    fn info(&self) -> SolverInfo {
+        self.info.clone()
+    }
+
+    fn run(
+        &self,
+        input: &SolverInput,
+        context: &mut RunContext,
+    ) -> Result<Results<Array>, SolverError> {
+        match self.follow(self.start("run", input)?, context)? {
+            Done::Inline(results) => Ok(results),
+            Done::Stored(_) => Err(failed(
+                "the solver stored results it was not asked to".into(),
+            )),
+        }
+    }
+
+    fn run_into(
+        &self,
+        input: &SolverInput,
+        context: &mut RunContext,
+        dir: &Path,
+    ) -> Result<Results<ArrayRef>, SolverError> {
+        if self.arrays == Arrays::Inline {
+            let results = self.run(input, context)?;
+            return crate::files::write_results(dir, results)
+                .map_err(|error| failed(format!("writing the results failed: {error}")));
+        }
+        let subcommand = format!("run --data {}", quote(dir));
+        match self.follow(self.start(&subcommand, input)?, context)? {
+            Done::Stored(index) => Ok(index),
+            Done::Inline(results) => crate::files::write_results(dir, results)
+                .map_err(|error| failed(format!("writing the results failed: {error}"))),
+        }
     }
 
     fn mesher(&self) -> Option<Arc<dyn Mesher>> {
@@ -341,6 +424,7 @@ impl Mesher for ProcessMesher {
             command: self.command.clone(),
             info: self.solver.clone(),
             mesher: None,
+            arrays: Arrays::Inline,
         };
         let mut child = solver.start("mesh", input)?;
         drop(child.stdin.take());
