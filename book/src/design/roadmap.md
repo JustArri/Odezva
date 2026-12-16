@@ -186,7 +186,20 @@ Left from the [conversion results](conversion.md):
   ([design](fdtd-2d-elements.md)). The 2D FDTD is complete but for
   voltage and current monitors.
 
-## 7. Later, with 2D and 3D
+## 7. After the 3D FDTD
+
+- **A bug-finding pass** over the whole program, services, solvers and
+  GUI, before more features.
+- **The new project form**: its frequency fields sit out of line with the
+  fields around them.
+- **Project organization**: sections or folders for saved projects, and
+  each project's creation and last-modified dates, shown in the list and
+  sortable.
+- **Geometry tags**: objects carry tags, and operations take them as
+  well as single objects, such as enabling or disabling every object of
+  a tag, or a setup leaving out the objects of a tag.
+
+## 8. Later, with 2D and 3D
 
 - **Far field**: patterns, directivity, gain, realized gain, axial ratio,
   beamwidth and side lobes; radar cross section for plane waves.

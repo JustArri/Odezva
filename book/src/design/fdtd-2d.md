@@ -92,7 +92,7 @@ outlines' `contains` and the tree's order, last object in front.
 - **Constant, non-dispersive** components use fixed coefficients, stored
   as small tables indexed by a per-component material index, so the
   update loops over flat arrays with no branching per cell (see
-  [GPU-ready solvers](roadmap.md#7-later-with-2d-and-3d)).
+  [GPU-ready solvers](roadmap.md#8-later-with-2d-and-3d)).
 - **Varying, dispersive and nonlinear** components keep the 1D FDTD's
   general update, D and B advanced and E and H recovered, as lists of
   the components that need it, stepped after the fixed-coefficient loop.
