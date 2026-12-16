@@ -35,7 +35,7 @@ GET /api/jobs/{job}/results/{output}/network?parameters=s&reference_impedances=5
 | Query | Values |
 |---|---|
 | `parameters` | `s` (default), `z` or `y` |
-| `reference_impedances` | for `s` only: Ω, one per terminal in the S-matrix's order, comma-separated, each positive (absent: the result's own) |
+| `reference_impedances` | for `s` only: Ω, comma-separated, each positive: one per terminal in the S-matrix's order, or one for all (absent: the result's own) |
 
 It answers one array `[frequency, i, j]`, complex, like the S-matrix's
 `values`: JSON by default, the `.npy` file with
@@ -111,8 +111,8 @@ complex views (magnitude, phase, real and imaginary parts).
 
 ## Later
 
-- **Touchstone export** reads the same request, so a file can be written
-  against any reference impedances.
+- **Touchstone export**: done, as the [touchstone request](touchstone.md)
+  on the same stored S-matrix.
 - Renormalizing **conversion matrices** and **active S-parameters**.
 - **Complex reference impedances**, with a choice of power or
   pseudo-waves.

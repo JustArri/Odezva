@@ -5,6 +5,7 @@ use super::{
     solver::{JobError, RunContext, run_job},
     store::{JobStore, Owner, StoreError},
     test_solver::{TestKind, TestSolver},
+    touchstone::{TouchstoneFormat, TouchstoneOptions, TouchstoneVersion},
 };
 use crate::data::{
     domain::{Dimension, Face},
@@ -16,7 +17,7 @@ use crate::data::{
     output::{Component, MonitorField, OutputInput, OutputKind, ProbeField, Sampling},
     project::Project,
     setup::{SetupId, SetupInput, SetupPatch, SolverSetup},
-    units::{Interval, Units},
+    units::{FrequencyUnit, Interval, Units},
 };
 use std::{
     sync::{
@@ -380,13 +381,13 @@ fn the_store_keeps_jobs_and_results() {
         assert!((renormalized[3 * i] - Complex::new(expected, 0.0)).abs() < 1e-9);
     }
     for (parameters, impedances) in [
-        (NetworkParameters::S, &[50.0][..]),
+        (NetworkParameters::S, &[50.0, 75.0, 100.0][..]),
         (NetworkParameters::S, &[50.0, -1.0][..]),
         (NetworkParameters::Z, &to[..]),
     ] {
         assert!(matches!(
             store.network(job.id, s.output, parameters, Some(impedances)),
-            Err(StoreError::InvalidImpedances(_))
+            Err(StoreError::Invalid(_))
         ));
     }
     assert!(matches!(
@@ -433,5 +434,127 @@ fn the_store_keeps_jobs_and_results() {
     store.delete(job.id).unwrap();
     assert!(matches!(store.job(job.id), Err(StoreError::JobNotFound(_))));
     assert_eq!(store.jobs().unwrap().len(), 1);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn s_matrices_export_as_touchstone_files() {
+    let root = std::env::temp_dir().join(format!("odezva-jobs-{}", uuid::Uuid::new_v4()));
+    let store = JobStore::open(&root).unwrap();
+    let spec = JobSpec::new(&project(), TD, None).unwrap();
+    let job = Job::queued(&spec).unwrap();
+    store.create(&job, &spec).unwrap();
+    let results = run_job(
+        &spec,
+        &TestSolver::new(TestKind::TimeDomain),
+        &mut RunContext::detached(),
+    )
+    .unwrap();
+    let index = store.save_results(job.id, results).unwrap();
+    let s = &index.outputs[4];
+    let OutputData::SMatrix(matrix) = &s.data else {
+        panic!("an S-matrix expected");
+    };
+    let eta = matrix.reference_impedances[0];
+    let export =
+        |options: TouchstoneOptions| store.touchstone(job.id, s.output, &options, "Odezva");
+    let data = |text: &str| -> Vec<Vec<f64>> {
+        text.lines()
+            .filter(|line| !line.starts_with(['!', '#', '[']))
+            .map(|line| {
+                line.split_whitespace()
+                    .map(|w| w.parse().unwrap())
+                    .collect()
+            })
+            .collect()
+    };
+
+    // Matched loads against both ports' own impedance: version 1.
+    let (name, text) = export(TouchstoneOptions::default()).unwrap();
+    assert_eq!(name, "S.s2p");
+    for line in [
+        "! Odezva",
+        "! Output: S, job",
+        "! Port 1: p1",
+        "! Port 2: p2",
+        "# GHz S MA R 376.7303137",
+    ] {
+        assert!(text.contains(line), "{line} missing from\n{text}");
+    }
+    let rows = data(&text);
+    assert_eq!(rows.len(), 1001);
+    assert_eq!(rows[0][1..], [0.0; 8]);
+
+    // Against 50 and 75 Ω: version 2.0, each port reflecting (η − R)/(η + R).
+    let (name, text) = export(TouchstoneOptions {
+        format: TouchstoneFormat::Ri,
+        reference_impedances: Some(vec![50.0, 75.0]),
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(name, "S.ts");
+    assert!(text.contains("[Reference] 50 75") && text.contains("[Two-Port Data Order] 21_12"));
+    let first = &data(&text)[0];
+    assert!((first[1] - (eta - 50.0) / (eta + 50.0)).abs() < 1e-9);
+    assert!((first[7] - (eta - 75.0) / (eta + 75.0)).abs() < 1e-9);
+
+    // Z in Ω in version 2.0, normalized by R in version 1.
+    let (name, text) = export(TouchstoneOptions {
+        parameters: NetworkParameters::Z,
+        format: TouchstoneFormat::Ri,
+        frequency_unit: Some(FrequencyUnit::Megahertz),
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(name, "S.ts");
+    assert!(text.contains("# MHz Z RI") && !text.contains("[Reference]"));
+    assert!((data(&text)[0][1] - eta).abs() < 1e-6);
+    let (name, text) = export(TouchstoneOptions {
+        parameters: NetworkParameters::Z,
+        format: TouchstoneFormat::Ri,
+        version: Some(TouchstoneVersion::One),
+        reference_impedances: Some(vec![50.0]),
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(name, "S.z2p");
+    assert!(text.contains("# GHz Z RI R 50"));
+    assert!((data(&text)[0][1] - eta / 50.0).abs() < 1e-9);
+
+    for options in [
+        TouchstoneOptions {
+            version: Some(TouchstoneVersion::One),
+            reference_impedances: Some(vec![50.0, 75.0]),
+            ..Default::default()
+        },
+        TouchstoneOptions {
+            parameters: NetworkParameters::Y,
+            reference_impedances: Some(vec![50.0]),
+            ..Default::default()
+        },
+        TouchstoneOptions {
+            frequency_unit: Some(FrequencyUnit::Terahertz),
+            ..Default::default()
+        },
+        TouchstoneOptions {
+            reference_impedances: Some(vec![50.0, 75.0, 100.0]),
+            ..Default::default()
+        },
+    ] {
+        assert!(
+            matches!(export(options.clone()), Err(StoreError::Invalid(_))),
+            "{options:?}"
+        );
+    }
+    let probe = &index.outputs[2];
+    assert!(matches!(
+        store.touchstone(
+            job.id,
+            probe.output,
+            &TouchstoneOptions::default(),
+            "Odezva"
+        ),
+        Err(StoreError::NoSMatrix { .. })
+    ));
     std::fs::remove_dir_all(root).unwrap();
 }

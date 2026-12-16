@@ -15,7 +15,15 @@
     import { errorMessage } from '$lib/api/fetch';
     import { constant, objectSpans } from '$lib/geometry';
     import { cssColor } from '$lib/materials';
-    import { complexPart, loadArray, loadNetwork, peak, scaled } from '$lib/results';
+    import {
+        complexPart,
+        downloadTouchstone,
+        loadArray,
+        loadNetwork,
+        peak,
+        scaled
+    } from '$lib/results';
+    import type { TouchstoneFormat } from '$lib/generated/runtime/models';
     import type { Parameter } from '$lib/outputs';
     import type { ProjectStore } from '$lib/state/project.svelte';
     import {
@@ -342,6 +350,25 @@
         };
     });
 
+    // The Touchstone export's number format, and its failure.
+    let touchstoneFormat = $state<TouchstoneFormat>('ma');
+    let exportError = $state<string | null>(null);
+
+    async function exportTouchstone() {
+        exportError = null;
+        try {
+            await downloadTouchstone(
+                job.id,
+                result.output,
+                network,
+                touchstoneFormat,
+                target ?? undefined
+            );
+        } catch (error) {
+            exportError = errorMessage(error);
+        }
+    }
+
     function setImpedance(defaults: number[], index: number, text: string) {
         const value = Number(text);
         if (!(Number.isFinite(value) && value > 0)) return;
@@ -532,7 +559,30 @@
                         The admittance matrix, S: Iᵢ = Σⱼ Yᵢⱼ Vⱼ.
                     {/if}
                 </span>
+                <div class="ml-auto flex items-center gap-1">
+                    <select
+                        class="control py-0.5 text-xs"
+                        aria-label="Touchstone number format"
+                        title="How the file writes each entry"
+                        bind:value={touchstoneFormat}>
+                        <option value="ma">Magnitude, angle</option>
+                        <option value="db">dB, angle</option>
+                        <option value="ri">Real, imaginary</option>
+                    </select>
+                    <button
+                        type="button"
+                        class="btn btn-secondary btn-sm"
+                        title={network === 's'
+                            ? `Download S as a Touchstone file: version 1 (.s${count}p) where one reference impedance serves every port, else 2.0 (.ts)`
+                            : `Download ${networkNames[network]} as a Touchstone 2.0 file (.ts), in ${network === 'z' ? 'Ω' : 'S'}`}
+                        onclick={exportTouchstone}>
+                        Touchstone
+                    </button>
+                </div>
             </div>
+            {#if exportError}
+                <p class="text-danger text-xs">{exportError}</p>
+            {/if}
             {#if networkError}
                 <p class="text-danger">{networkError}</p>
             {:else if !values}

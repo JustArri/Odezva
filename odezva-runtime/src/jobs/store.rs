@@ -14,18 +14,21 @@
 
 use crate::{
     APP_ID,
-    data::output::OutputId,
+    data::{excitation::ExcitationKind, output::OutputId, units::FrequencyUnit},
     jobs::{
         Job, JobId, JobSpec, JobState,
         network::{NetworkParameters, convert},
         npy,
-        results::{Array, ArrayData, ArrayRef, OutputData, Results, dataset_name},
+        results::{
+            Array, ArrayData, ArrayRef, Complex, OutputData, Results, SMatrix, dataset_name,
+        },
+        touchstone::{Touchstone, TouchstoneOptions, TouchstoneVersion},
     },
 };
 use chrono::Utc;
 use directories::ProjectDirs;
 use std::{
-    fmt,
+    fmt::{self, Write as _},
     fs::{self, File},
     io::{self, BufReader, BufWriter, Write},
     path::{Path, PathBuf},
@@ -65,8 +68,10 @@ pub enum StoreError {
     #[error("output {output} of job {job} has no S-matrix")]
     NoSMatrix { job: JobId, output: OutputId },
 
+    /// A request the result cannot answer, such as reference impedances
+    /// that do not fit it.
     #[error("{0}")]
-    InvalidImpedances(String),
+    Invalid(String),
 
     #[error(transparent)]
     Json(#[from] serde_json::Error),
@@ -306,9 +311,35 @@ impl JobStore {
         })
     }
 
+    /// Output `output`'s S-matrix with its arrays loaded.
+    fn s_matrix(&self, id: JobId, output: OutputId) -> Result<StoredSMatrix, StoreError> {
+        let missing = || StoreError::NoSMatrix { job: id, output };
+        let index = self.results(id)?;
+        let matrix = index
+            .outputs
+            .into_iter()
+            .filter(|result| result.output == output)
+            .find_map(|result| match result.data {
+                OutputData::SMatrix(matrix) => Some(matrix),
+                _ => None,
+            })
+            .ok_or_else(missing)?;
+        let owner = Owner::Output(output);
+        let values = self.dataset(id, &owner, &matrix.values.dataset)?;
+        let frequencies = self.dataset(id, &owner, &matrix.frequencies.dataset)?;
+        match (values.data, frequencies.data) {
+            (ArrayData::Complex(values), ArrayData::Real(frequencies)) => Ok(StoredSMatrix {
+                matrix,
+                values,
+                frequencies,
+            }),
+            _ => Err(missing()),
+        }
+    }
+
     /// Output `output`'s S-matrix in the form `parameters`, `[frequencies,
     /// terminals, terminals]`; for S, renormalized to `reference_impedances`
-    /// (Ω, one per terminal) when given.
+    /// (Ω, one per terminal or one for all) when given.
     pub fn network(
         &self,
         id: JobId,
@@ -316,55 +347,170 @@ impl JobStore {
         parameters: NetworkParameters,
         reference_impedances: Option<&[f64]>,
     ) -> Result<Array, StoreError> {
-        let missing = StoreError::NoSMatrix { job: id, output };
-        let index = self.results(id)?;
-        let Some(matrix) = index
-            .outputs
-            .iter()
-            .filter(|result| result.output == output)
-            .find_map(|result| match &result.data {
-                OutputData::SMatrix(matrix) => Some(matrix),
-                _ => None,
-            })
-        else {
-            return Err(missing);
-        };
-        if let Some(impedances) = reference_impedances {
-            if parameters != NetworkParameters::S {
-                return Err(StoreError::InvalidImpedances(
-                    "reference impedances apply to S-parameters only; Z and Y do not depend \
-                     on them"
+        let StoredSMatrix {
+            matrix,
+            values,
+            frequencies,
+        } = self.s_matrix(id, output)?;
+        let count = matrix.terminals.len();
+        let to = impedances(reference_impedances, count)?;
+        if to.is_some() && parameters != NetworkParameters::S {
+            return Err(StoreError::Invalid(
+                "reference impedances apply to S-parameters only; Z and Y do not depend on them"
+                    .to_owned(),
+            ));
+        }
+        let converted = convert(
+            &values,
+            &matrix.reference_impedances,
+            parameters,
+            to.as_deref(),
+        );
+        Ok(Array::new(
+            vec![frequencies.len(), count, count],
+            parameters.unit(),
+            ArrayData::Complex(converted),
+        ))
+    }
+
+    /// Output `output`'s S-matrix as a Touchstone file: its file name and
+    /// its text. `program` heads the comments.
+    pub fn touchstone(
+        &self,
+        id: JobId,
+        output: OutputId,
+        options: &TouchstoneOptions,
+        program: &str,
+    ) -> Result<(String, String), StoreError> {
+        let StoredSMatrix {
+            matrix,
+            values,
+            frequencies,
+        } = self.s_matrix(id, output)?;
+        let spec = self.spec(id)?;
+        let count = matrix.terminals.len();
+        let given = impedances(options.reference_impedances.as_deref(), count)?;
+        let common = |references: &[f64]| references.windows(2).all(|pair| pair[0] == pair[1]);
+        let parameters = options.parameters;
+        let (version, references, values) = if parameters == NetworkParameters::S {
+            let references = given.unwrap_or_else(|| matrix.reference_impedances.clone());
+            let version = options.version.unwrap_or(if common(&references) {
+                TouchstoneVersion::One
+            } else {
+                TouchstoneVersion::Two
+            });
+            if version == TouchstoneVersion::One && !common(&references) {
+                return Err(StoreError::Invalid(
+                    "a version 1 file has one reference impedance for every port; give one in \
+                     reference_impedances, or ask for version 2"
                         .to_owned(),
                 ));
             }
-            let count = matrix.terminals.len();
-            if impedances.len() != count {
-                return Err(StoreError::InvalidImpedances(format!(
-                    "{} reference impedances for {count} terminals",
-                    impedances.len()
-                )));
-            }
-            if let Some(bad) = impedances.iter().find(|r| !(r.is_finite() && **r > 0.0)) {
-                return Err(StoreError::InvalidImpedances(format!(
-                    "reference impedance {bad} is not a positive number"
-                )));
-            }
-        }
-        let owner = Owner::Output(output);
-        let s = self.dataset(id, &owner, &matrix.values.dataset)?;
-        let ArrayData::Complex(values) = &s.data else {
-            return Err(missing);
+            let to = (references != matrix.reference_impedances).then_some(&references[..]);
+            let values = convert(&values, &matrix.reference_impedances, parameters, to);
+            (version, references, values)
+        } else {
+            let version = options.version.unwrap_or(TouchstoneVersion::Two);
+            let references = match (version, given) {
+                (TouchstoneVersion::Two, Some(_)) => {
+                    return Err(StoreError::Invalid(
+                        "version 2 stores Z and Y in Ω and S, without a reference impedance"
+                            .to_owned(),
+                    ));
+                }
+                (TouchstoneVersion::One, Some(given)) if !common(&given) => {
+                    return Err(StoreError::Invalid(
+                        "Z and Y in version 1 are normalized by one impedance for every port"
+                            .to_owned(),
+                    ));
+                }
+                (_, Some(given)) => given,
+                (_, None) => vec![50.0; count],
+            };
+            let values = convert(&values, &matrix.reference_impedances, parameters, None);
+            (version, references, values)
         };
-        let converted = convert(
-            values,
-            &matrix.reference_impedances,
+        let project_unit = spec.project.units().frequency;
+        let unit = match options.frequency_unit {
+            Some(FrequencyUnit::Terahertz) => {
+                return Err(StoreError::Invalid(
+                    "Touchstone files have no THz; use Hz, kHz, MHz or GHz".to_owned(),
+                ));
+            }
+            Some(unit) => unit,
+            None if project_unit == FrequencyUnit::Terahertz => FrequencyUnit::Gigahertz,
+            None => project_unit,
+        };
+
+        let outputs = spec.project.outputs();
+        let name = outputs
+            .iter()
+            .find(|entry| entry.id == output)
+            .map_or_else(|| format!("output {output}"), |entry| entry.name.clone());
+        let mut comments = vec![
+            program.to_owned(),
+            format!("Project: {}", spec.project.name()),
+            format!("Output: {name}, job {id}"),
+        ];
+        if parameters == NetworkParameters::S {
+            let list: Vec<String> = references.iter().map(|r| format!("{r} Ω")).collect();
+            comments.push(format!("Reference impedances: {}", list.join(", ")));
+        }
+        let excitations = spec.project.excitations();
+        let length = spec.project.units().length.symbol();
+        for (index, terminal) in matrix.terminals.iter().enumerate() {
+            let excitation = excitations.iter().find(|e| e.id == terminal.excitation);
+            let mut line = format!(
+                "Port {}: {}",
+                index + 1,
+                excitation.map_or_else(
+                    || format!("excitation {}", terminal.excitation.0),
+                    |e| e.name.clone()
+                )
+            );
+            let (modes, plane) = match excitation.map(|e| &e.kind) {
+                Some(ExcitationKind::WaveguidePort {
+                    modes,
+                    reference_plane,
+                    ..
+                }) => (modes.len(), reference_plane.as_ref()),
+                Some(ExcitationKind::DiscretePort { modes, .. }) => (modes.len(), None),
+                _ => (1, None),
+            };
+            if modes > 1 {
+                let _ = write!(line, " mode {}", terminal.mode + 1);
+            }
+            if let Some(plane) = plane {
+                let _ = write!(line, ", reference plane {} {length}", plane.expression);
+            }
+            comments.push(line);
+        }
+
+        let touchstone = Touchstone {
             parameters,
-            reference_impedances,
-        );
-        Ok(Array::new(
-            s.shape,
-            parameters.unit(),
-            ArrayData::Complex(converted),
+            format: options.format,
+            version,
+            unit,
+            frequencies: &frequencies,
+            values: &values,
+            references: &references,
+            comments: &comments,
+        };
+        let stem: String = name
+            .chars()
+            .map(|c| match c {
+                'a'..='z' | 'A'..='Z' | '0'..='9' | '-' | '_' | '.' => c,
+                _ => '_',
+            })
+            .collect();
+        let stem = if stem.is_empty() {
+            "network".to_owned()
+        } else {
+            stem
+        };
+        Ok((
+            format!("{stem}.{}", touchstone.extension()),
+            touchstone.write(),
         ))
     }
 
@@ -435,4 +581,35 @@ fn write_json(path: &Path, value: &impl serde::Serialize) -> Result<(), StoreErr
 
 fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, StoreError> {
     Ok(serde_json::from_reader(BufReader::new(File::open(path)?))?)
+}
+
+struct StoredSMatrix {
+    matrix: SMatrix<ArrayRef>,
+    values: Vec<Complex>,
+    /// Hz.
+    frequencies: Vec<f64>,
+}
+
+/// `given` checked against `count` terminals; one value stands for every
+/// terminal.
+fn impedances(given: Option<&[f64]>, count: usize) -> Result<Option<Vec<f64>>, StoreError> {
+    let Some(given) = given else {
+        return Ok(None);
+    };
+    let impedances = match given.len() {
+        1 => vec![given[0]; count],
+        n if n == count => given.to_vec(),
+        n => {
+            return Err(StoreError::Invalid(format!(
+                "{n} reference impedances for {count} terminals; give one per terminal or one \
+                 for all"
+            )));
+        }
+    };
+    if let Some(bad) = impedances.iter().find(|r| !(r.is_finite() && **r > 0.0)) {
+        return Err(StoreError::Invalid(format!(
+            "reference impedance {bad} is not a positive number"
+        )));
+    }
+    Ok(Some(impedances))
 }
