@@ -447,7 +447,7 @@ Implemented:
   position is a `Point` of constant lengths, `{ z }` in 1D. A `z` component in 1D is a
   `dimension_mismatch` issue (1D fields are transverse), and a position
   outside the domain extent is `outside_domain`.
-- `field_monitor { field: e | h | power_flow | current_density, at }` with
+- `field_monitor { field: e | h | power_flow | current_density | electric_energy_density | magnetic_energy_density | power_loss_density, at }` with
   `at` either `frequency { frequency }` or `times { start, end?, step }`
   (no end: until the run stops); all constant. A monitor ending before it starts is `invalid_interval`.
   `region { min, max }` is optional (absent: the whole domain); a region

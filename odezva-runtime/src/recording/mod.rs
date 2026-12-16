@@ -115,21 +115,39 @@ pub trait Mesh {
     fn lossy(&mut self) -> Vec<Lossy>;
 }
 
-/// E and H, Cartesian in SI units, and the conductivity, at a tap's points.
+/// The fields, Cartesian in SI units, and the conductivities, at a tap's
+/// points. D and P are at E's time, B and μ₀M at H's. A solver that does not
+/// fill a quantity leaves it 0.
 #[derive(Debug, Clone, Default)]
 pub struct Frame<T> {
     pub e: Vec<[T; 3]>,
     pub h: Vec<[T; 3]>,
+    /// D, C/m²: ε∞E and the polarization of dispersion terms.
+    pub d: Vec<[T; 3]>,
+    /// B, T.
+    pub b: Vec<[T; 3]>,
+    /// The polarization of dispersion terms, C/m².
+    pub p: Vec<[T; 3]>,
+    /// The magnetic polarization of dispersion terms, μ₀M, T.
+    pub m: Vec<[T; 3]>,
     /// S/m.
     pub sigma: Vec<f64>,
+    /// Ω/m.
+    pub sigma_m: Vec<f64>,
 }
 
 impl<T: Copy + Default> Frame<T> {
     fn new(points: usize) -> Self {
+        let zero = || vec![[T::default(); 3]; points];
         Self {
-            e: vec![[T::default(); 3]; points],
-            h: vec![[T::default(); 3]; points],
+            e: zero(),
+            h: zero(),
+            d: zero(),
+            b: zero(),
+            p: zero(),
+            m: zero(),
             sigma: vec![0.0; points],
+            sigma_m: vec![0.0; points],
         }
     }
 }

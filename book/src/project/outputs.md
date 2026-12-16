@@ -48,7 +48,7 @@ A field over the domain, or over a region of it.
 
 | Field | Values |
 |---|---|
-| `field` | `e`, `h`, `power_flow`, `current_density` |
+| `field` | `e`, `h`, `power_flow`, `current_density`, `electric_energy_density`, `magnetic_energy_density`, `power_loss_density` |
 | `at` | `frequency { frequency }`: the steady-state phasor at one frequency |
 |  | `times { start, end?, step }`: snapshots at those times; without `end`, until the run stops |
 | `region` | optional `{ min, max }`, two points of constant lengths: the box it records; absent, the whole domain |
@@ -70,6 +70,18 @@ A field over the domain, or over a region of it.
 - **Power flow** is the Poynting vector's z component: ½ Re(E × H\*) for a
   frequency monitor, E × H in time.
 - **Current density** is σE, the conduction current.
+- **Electric** and **magnetic energy density** are ½ E·D and ½ H·B in time,
+  ¼ Re(E·D\*) and ¼ Re(H·B\*) averaged over a period at a frequency, in
+  J/m³. D and B hold the polarization of dispersion terms.
+- **Power loss density** at a frequency is ½ Re(J·E\* + J_m·H\*), averaged
+  over a period in W/m³, with J = σE + jωP and J_m = σ_m H + jωμ₀M: every
+  loss, conductive and dispersive. In time it is σE² + σ_m H², the
+  conduction losses only, since a polarization gives back part of what it
+  takes within a period.
+- The densities are scalars: their results are `ScalarSnapshot` and
+  `ScalarSeries`. They are quadratic in the fields, so a combination of
+  runs cannot sum them, as it cannot the power flow
+  ([monitor quantities](../design/monitor-quantities.md)).
 
 At a **frequency**, the result is the complex phasor of the steady state the
 structure would reach if the signal were replaced by cos(2πft) of the same

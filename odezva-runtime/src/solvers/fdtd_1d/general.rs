@@ -79,6 +79,11 @@ impl Point {
         self.conductivity
     }
 
+    /// D at a node, B at a cell, at the field's time.
+    pub fn flux(&self) -> f64 {
+        self.flux
+    }
+
     /// The polarization of its dispersion terms, C/m² at a node (P), T at a
     /// cell (μ₀M), at the field's time.
     pub fn polarization(&self) -> f64 {
@@ -251,6 +256,9 @@ pub(super) struct General {
     positions: Vec<f64>,
     time_varying: bool,
     dt: f64,
+    /// Each node's point in `nodes`, and each cell's in `cells`.
+    node_points: Vec<Option<usize>>,
+    cell_points: Vec<Option<usize>>,
 }
 
 impl General {
@@ -314,7 +322,17 @@ impl General {
         } else {
             materials.runtime(input, positions.iter().copied())?
         };
+        let mut node_points = vec![None; grid.nodes()];
+        for (k, point) in nodes.iter().enumerate() {
+            node_points[point.index] = Some(k);
+        }
+        let mut cell_points = vec![None; cell_count];
+        for (k, point) in cells.iter().enumerate() {
+            cell_points[point.index] = Some(k);
+        }
         let mut general = Self {
+            node_points,
+            cell_points,
             nodes,
             cells,
             runtime,
@@ -495,6 +513,16 @@ impl General {
             self.nodes.iter().map(absolute),
             self.cells.iter().map(absolute),
         )
+    }
+
+    /// Node `i`'s point, if it has one.
+    pub fn node(&self, i: usize) -> Option<&Point> {
+        self.node_points[i].map(|k| &self.nodes[k])
+    }
+
+    /// Cell `j`'s point, if it has one.
+    pub fn cell(&self, j: usize) -> Option<&Point> {
+        self.cell_points[j].map(|k| &self.cells[k])
     }
 
     pub fn is_empty(&self) -> bool {

@@ -63,6 +63,16 @@ pub enum MonitorField {
     PowerFlow,
     /// Conduction current density, A/m².
     CurrentDensity,
+    /// ½ E·D over time, ¼ Re(E·D*) averaged at a frequency, J/m³: D holds
+    /// the polarization of dispersion terms too.
+    ElectricEnergyDensity,
+    /// ½ H·B over time, ¼ Re(H·B*) averaged at a frequency, J/m³.
+    MagneticEnergyDensity,
+    /// ½ Re(J·E* + J_m·H*) averaged at a frequency, W/m³: J = σE + jωP the
+    /// conduction and polarization currents, J_m the magnetic ones, so every
+    /// loss counts. Over time σE² + σ_m H², the conduction losses only: a
+    /// polarization gives back part of what it takes within a period.
+    PowerLossDensity,
 }
 
 impl MonitorField {
@@ -73,7 +83,25 @@ impl MonitorField {
             MonitorField::H => "A/m",
             MonitorField::PowerFlow => "W/m^2",
             MonitorField::CurrentDensity => "A/m^2",
+            MonitorField::ElectricEnergyDensity | MonitorField::MagneticEnergyDensity => "J/m^3",
+            MonitorField::PowerLossDensity => "W/m^3",
         }
+    }
+
+    /// Whether it is a scalar, not a vector.
+    pub fn is_scalar(self) -> bool {
+        matches!(
+            self,
+            MonitorField::ElectricEnergyDensity
+                | MonitorField::MagneticEnergyDensity
+                | MonitorField::PowerLossDensity
+        )
+    }
+
+    /// Whether it is quadratic in the fields, so runs cannot be summed into
+    /// it.
+    pub fn is_quadratic(self) -> bool {
+        self.is_scalar() || self == MonitorField::PowerFlow
     }
 }
 

@@ -169,6 +169,8 @@
         spectrum: 'spectrum',
         field_snapshot: 'field at a frequency',
         field_series: 'field over time',
+        scalar_snapshot: 'density at a frequency',
+        scalar_series: 'density over time',
         s_matrix: 'S-matrix',
         active_s_parameters: 'active S-parameters',
         port_signals: 'port signals',

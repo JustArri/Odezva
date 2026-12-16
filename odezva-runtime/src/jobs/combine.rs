@@ -330,8 +330,13 @@ fn combine_data(
                 z: component(|snapshot| &snapshot.z)?,
             })))
         }
-        OutputData::FieldSeries(_) => Ok(Err(
+        OutputData::FieldSeries(_) | OutputData::ScalarSeries(_) => Ok(Err(
             "field series are sampled too sparsely to delay; combine a joint run's instead".into(),
+        )),
+        OutputData::ScalarSnapshot(_) => Ok(Err(
+            "an energy or loss density is quadratic in the fields; solve the drives together \
+             for one"
+                .into(),
         )),
         OutputData::EnergyBalance(_) => Ok(Err(
             "an energy balance is quadratic in the fields; solve the drives together for one"

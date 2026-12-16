@@ -358,6 +358,29 @@ pub struct FieldSeries<A> {
     pub z: A,
 }
 
+/// A scalar quantity at one frequency, such as an energy density averaged
+/// over a period.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScalarSnapshot<A> {
+    /// Hz.
+    pub frequency: f64,
+    pub grid: Grid<A>,
+    /// The grid's shape, real.
+    pub values: A,
+}
+
+/// A scalar quantity at sampled times.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScalarSeries<A> {
+    /// `[times]`, s.
+    pub times: A,
+    pub grid: Grid<A>,
+    /// `[times, …the grid's shape]`, real.
+    pub values: A,
+}
+
 /// The S-matrix over the project's frequencies of interest.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -568,6 +591,8 @@ pub enum OutputData<A> {
     Spectrum(Spectrum<A>),
     FieldSnapshot(FieldSnapshot<A>),
     FieldSeries(FieldSeries<A>),
+    ScalarSnapshot(ScalarSnapshot<A>),
+    ScalarSeries(ScalarSeries<A>),
     SMatrix(SMatrix<A>),
     ActiveSParameters(ActiveSParameters<A>),
     EnergyBalance(EnergyBalance<A>),
@@ -604,6 +629,17 @@ impl<A> OutputData<A> {
                 let mut arrays = vec![("times", &data.times)];
                 arrays.extend(data.grid.arrays());
                 arrays.extend([("x", &data.x), ("y", &data.y), ("z", &data.z)]);
+                arrays
+            }
+            OutputData::ScalarSnapshot(data) => {
+                let mut arrays = data.grid.arrays();
+                arrays.push(("values", &data.values));
+                arrays
+            }
+            OutputData::ScalarSeries(data) => {
+                let mut arrays = vec![("times", &data.times)];
+                arrays.extend(data.grid.arrays());
+                arrays.push(("values", &data.values));
                 arrays
             }
             OutputData::SMatrix(data) => {
@@ -720,6 +756,16 @@ impl<A> OutputData<A> {
                 x: f("x", data.x)?,
                 y: f("y", data.y)?,
                 z: f("z", data.z)?,
+            }),
+            OutputData::ScalarSnapshot(data) => OutputData::ScalarSnapshot(ScalarSnapshot {
+                frequency: data.frequency,
+                grid: data.grid.map(&mut f)?,
+                values: f("values", data.values)?,
+            }),
+            OutputData::ScalarSeries(data) => OutputData::ScalarSeries(ScalarSeries {
+                times: f("times", data.times)?,
+                grid: data.grid.map(&mut f)?,
+                values: f("values", data.values)?,
             }),
             OutputData::SMatrix(data) => OutputData::SMatrix(SMatrix {
                 terminals: data.terminals,

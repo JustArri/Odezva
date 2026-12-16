@@ -16,8 +16,8 @@ use crate::{
     jobs::{
         resonances::Modes,
         results::{
-            Array, ArrayData, Complex, FieldSeries, FieldSnapshot, Grid, OutputData, Spectrum,
-            TimeSignal,
+            Array, ArrayData, Complex, FieldSeries, FieldSnapshot, Grid, OutputData, ScalarSeries,
+            ScalarSnapshot, Spectrum, TimeSignal,
         },
     },
 };
@@ -93,18 +93,123 @@ impl Transform {
     }
 }
 
-/// What a frequency monitor needs transformed.
-#[derive(Debug, Clone, Copy)]
-struct Needs {
-    e: bool,
-    h: bool,
+/// The phasors of every quantity at one point, as a frame holds them, with
+/// the conduction currents σE and σ_m H.
+#[derive(Debug, Clone, Copy, Default)]
+struct Phasors {
+    e: [Complex; 3],
+    h: [Complex; 3],
+    d: [Complex; 3],
+    b: [Complex; 3],
+    p: [Complex; 3],
+    m: [Complex; 3],
+    current: [Complex; 3],
+    magnetic_current: [Complex; 3],
 }
 
-impl Needs {
-    fn of(field: MonitorField) -> Self {
+impl Phasors {
+    fn of(frame: &Frame<Complex>, i: usize) -> Self {
         Self {
-            e: field != MonitorField::H,
-            h: matches!(field, MonitorField::H | MonitorField::PowerFlow),
+            e: frame.e[i],
+            h: frame.h[i],
+            d: frame.d[i],
+            b: frame.b[i],
+            p: frame.p[i],
+            m: frame.m[i],
+            current: frame.e[i].map(|value| value * frame.sigma[i]),
+            magnetic_current: frame.h[i].map(|value| value * frame.sigma_m[i]),
+        }
+    }
+}
+
+/// Running transforms of what a frequency monitor needs, per point: only
+/// those its quantity uses are kept.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Sums {
+    /// At E's time: E, D, P and σE.
+    electric: [Vec<[Complex; 3]>; 4],
+    /// At H's time: H, B, μ₀M and σ_m H.
+    magnetic: [Vec<[Complex; 3]>; 4],
+}
+
+impl Sums {
+    fn new(field: MonitorField, points: usize) -> Self {
+        // E, D, P, σE and H, B, μ₀M, σ_m H.
+        let (electric, magnetic): ([bool; 4], [bool; 4]) = match field {
+            MonitorField::E => ([true, false, false, false], [false; 4]),
+            MonitorField::H => ([false; 4], [true, false, false, false]),
+            MonitorField::PowerFlow => ([true, false, false, false], [true, false, false, false]),
+            MonitorField::CurrentDensity => ([false, false, false, true], [false; 4]),
+            MonitorField::ElectricEnergyDensity => ([true, true, false, false], [false; 4]),
+            MonitorField::MagneticEnergyDensity => ([false; 4], [true, true, false, false]),
+            MonitorField::PowerLossDensity => {
+                ([true, false, true, true], [true, false, true, true])
+            }
+        };
+        let sums = |needed: bool| vec![[Complex::ZERO; 3]; if needed { points } else { 0 }];
+        Self {
+            electric: electric.map(sums),
+            magnetic: magnetic.map(sums),
+        }
+    }
+
+    /// Adds a frame sampled at E's time and H's, with their phases.
+    fn add(&mut self, frame: &Frame<f64>, electric: Complex, magnetic: Complex) {
+        let add = |sums: &mut Vec<[Complex; 3]>,
+                   values: &mut dyn Iterator<Item = [f64; 3]>,
+                   phase: Complex| {
+            for (sum, value) in sums.iter_mut().zip(values) {
+                for (sum, value) in sum.iter_mut().zip(value) {
+                    *sum += phase * value;
+                }
+            }
+        };
+        let [e, d, p, current] = &mut self.electric;
+        add(e, &mut frame.e.iter().copied(), electric);
+        add(d, &mut frame.d.iter().copied(), electric);
+        add(p, &mut frame.p.iter().copied(), electric);
+        // σE itself, so a conductivity that changes in time is accounted for.
+        add(
+            current,
+            &mut frame
+                .e
+                .iter()
+                .zip(&frame.sigma)
+                .map(|(e, sigma)| e.map(|value| value * sigma)),
+            electric,
+        );
+        let [h, b, m, magnetic_current] = &mut self.magnetic;
+        add(h, &mut frame.h.iter().copied(), magnetic);
+        add(b, &mut frame.b.iter().copied(), magnetic);
+        add(m, &mut frame.m.iter().copied(), magnetic);
+        add(
+            magnetic_current,
+            &mut frame
+                .h
+                .iter()
+                .zip(&frame.sigma_m)
+                .map(|(h, sigma)| h.map(|value| value * sigma)),
+            magnetic,
+        );
+    }
+
+    /// The phasors at point `i`, divided by `spectrum`.
+    fn at(&self, i: usize, spectrum: Complex) -> Phasors {
+        let at = |sums: &Vec<[Complex; 3]>| {
+            sums.get(i)
+                .map_or([Complex::ZERO; 3], |sum| sum.map(|value| value / spectrum))
+        };
+        let [e, d, p, current] = &self.electric;
+        let [h, b, m, magnetic_current] = &self.magnetic;
+        Phasors {
+            e: at(e),
+            h: at(h),
+            d: at(d),
+            b: at(b),
+            p: at(p),
+            m: at(m),
+            current: at(current),
+            magnetic_current: at(magnetic_current),
         }
     }
 }
@@ -133,9 +238,7 @@ pub(super) enum TimeOutput {
         grid: Grid<Array>,
         frame: Frame<f64>,
         frequency: f64,
-        /// Of E, or of σE for the current density.
-        e: Vec<[Complex; 3]>,
-        h: Vec<[Complex; 3]>,
+        sums: Sums,
         spectrum: Complex,
     },
     Times {
@@ -190,14 +293,12 @@ impl TimeOutput {
             (
                 TimeOutput::Frequency {
                     frequency,
-                    e,
-                    h,
+                    sums,
                     spectrum,
                     ..
                 },
                 TimeOutput::Frequency {
-                    e: their_e,
-                    h: their_h,
+                    sums: their_sums,
                     spectrum: their_spectrum,
                     ..
                 },
@@ -209,8 +310,7 @@ impl TimeOutput {
                     .min_by(|a, b| distance(a.1).total_cmp(&distance(b.1)))
                     .map(|(index, _)| index);
                 if nearest == Some(k) {
-                    e.clone_from(their_e);
-                    h.clone_from(their_h);
+                    sums.clone_from(their_sums);
                     *spectrum = *their_spectrum;
                 }
             }
@@ -268,20 +368,15 @@ impl TimeOutput {
                 field,
                 at: Sampling::Frequency { frequency },
                 ..
-            } => {
-                let needs = Needs::of(*field);
-                let sums = |needed: bool| vec![[Complex::ZERO; 3]; if needed { points } else { 0 }];
-                TimeOutput::Frequency {
-                    field: *field,
-                    tap: *tap,
-                    grid: grid.clone(),
-                    frame: Frame::new(points),
-                    frequency: constant(frequency),
-                    e: sums(needs.e),
-                    h: sums(needs.h),
-                    spectrum: Complex::ZERO,
-                }
-            }
+            } => TimeOutput::Frequency {
+                field: *field,
+                tap: *tap,
+                grid: grid.clone(),
+                frame: Frame::new(points),
+                frequency: constant(frequency),
+                sums: Sums::new(*field, points),
+                spectrum: Complex::ZERO,
+            },
             OutputKind::FieldMonitor {
                 field,
                 at: Sampling::Times { start, end, step },
@@ -412,35 +507,17 @@ impl TimeOutput {
                 }
             }
             TimeOutput::Frequency {
-                field,
                 tap,
                 frame,
                 frequency,
-                e,
-                h,
+                sums,
                 spectrum,
                 ..
             } => {
                 fields.sample(*tap, frame);
                 let angular = -2.0 * PI * *frequency;
                 let phase = Complex::cis(angular * times.e);
-                // The current density's transform is taken of σE itself, so
-                // a conductivity that changes in time is accounted for.
-                let current = *field == MonitorField::CurrentDensity;
-                for ((sum, value), sigma) in e.iter_mut().zip(&frame.e).zip(&frame.sigma) {
-                    let scale = if current { *sigma } else { 1.0 };
-                    for (sum, value) in sum.iter_mut().zip(value) {
-                        *sum += phase * (*value * scale);
-                    }
-                }
-                if !h.is_empty() {
-                    let phase = Complex::cis(angular * times.h);
-                    for (sum, value) in h.iter_mut().zip(&frame.h) {
-                        for (sum, value) in sum.iter_mut().zip(value) {
-                            *sum += phase * *value;
-                        }
-                    }
-                }
+                sums.add(frame, phase, Complex::cis(angular * times.h));
                 *spectrum += phase * signal;
             }
             TimeOutput::Times {
@@ -469,8 +546,13 @@ impl TimeOutput {
                         sampled = true;
                     }
                     taken.push(times.e);
-                    for ((e, h), sigma) in frame.e.iter().zip(&frame.h).zip(&frame.sigma) {
-                        let values = instantaneous(*field, *e, *h, *sigma);
+                    let rows = if field.is_scalar() {
+                        &mut rows[..1]
+                    } else {
+                        &mut rows[..]
+                    };
+                    for i in 0..frame.e.len() {
+                        let values = instantaneous(*field, frame, i);
                         for (row, value) in rows.iter_mut().zip(values) {
                             row.push(value);
                         }
@@ -527,20 +609,12 @@ impl TimeOutput {
                 field,
                 grid,
                 frequency,
-                e,
-                h,
+                sums,
                 spectrum,
                 ..
             } => {
                 let points = grid_points(&grid);
-                let at = |sums: &[[Complex; 3]], i: usize| {
-                    sums.get(i)
-                        .map_or([Complex::ZERO; 3], |sum| sum.map(|value| value / spectrum))
-                };
-                let phasors = (0..points).map(|i| {
-                    // The E sums already hold σE for the current density.
-                    phasor(field, at(&e, i), at(&h, i), 1.0)
-                });
+                let phasors = (0..points).map(|i| sums.at(i, spectrum));
                 snapshot(field, frequency, grid, phasors)
             }
             TimeOutput::Times {
@@ -551,8 +625,16 @@ impl TimeOutput {
                 ..
             } => {
                 let shape = [vec![times.len()], grid_shape(&grid)].concat();
-                let [x, y, z] =
-                    rows.map(|row| Array::new(shape.clone(), field.unit(), ArrayData::Real(row)));
+                let array = |row| Array::new(shape.clone(), field.unit(), ArrayData::Real(row));
+                if field.is_scalar() {
+                    let [values, ..] = rows;
+                    return Some(OutputData::ScalarSeries(ScalarSeries {
+                        times: Array::real("s", times),
+                        grid,
+                        values: array(values),
+                    }));
+                }
+                let [x, y, z] = rows.map(array);
                 OutputData::FieldSeries(FieldSeries {
                     times: Array::real("s", times),
                     grid,
@@ -681,8 +763,7 @@ impl FrequencyOutput {
                 solved: true,
                 ..
             } => {
-                let phasors = (0..frame.e.len())
-                    .map(|i| phasor(field, frame.e[i], frame.h[i], frame.sigma[i]));
+                let phasors = (0..frame.e.len()).map(|i| Phasors::of(&frame, i));
                 snapshot(field, frequency, grid, phasors)
             }
             _ => return None,
@@ -694,12 +775,21 @@ fn snapshot(
     field: MonitorField,
     frequency: f64,
     grid: Grid<Array>,
-    phasors: impl Iterator<Item = [Complex; 3]>,
+    phasors: impl Iterator<Item = Phasors>,
 ) -> OutputData<Array> {
     let shape = grid_shape(&grid);
+    let angular = 2.0 * PI * frequency;
+    if field.is_scalar() {
+        let values = phasors.map(|at| average(field, &at, angular)).collect();
+        return OutputData::ScalarSnapshot(ScalarSnapshot {
+            frequency,
+            grid,
+            values: Array::new(shape, field.unit(), ArrayData::Real(values)),
+        });
+    }
     let mut columns: [Vec<Complex>; 3] = Default::default();
-    for values in phasors {
-        for (column, value) in columns.iter_mut().zip(values) {
+    for at in phasors {
+        for (column, value) in columns.iter_mut().zip(phasor(field, &at)) {
             column.push(value);
         }
     }
@@ -714,35 +804,71 @@ fn snapshot(
     })
 }
 
-/// A monitored quantity from E, H and σ at a point, at one time.
-fn instantaneous(field: MonitorField, e: [f64; 3], h: [f64; 3], sigma: f64) -> [f64; 3] {
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a.iter().zip(b).map(|(a, b)| a * b).sum()
+}
+
+/// Re(a·b*).
+fn real_dot(a: [Complex; 3], b: [Complex; 3]) -> f64 {
+    a.iter().zip(b).map(|(a, b)| (*a * b.conj()).re).sum()
+}
+
+/// A monitored quantity at point `i` of `frame`, at one time: a vector, or
+/// a scalar in its first component.
+fn instantaneous(field: MonitorField, frame: &Frame<f64>, i: usize) -> [f64; 3] {
+    let (e, h) = (frame.e[i], frame.h[i]);
     match field {
         MonitorField::E => e,
         MonitorField::H => h,
-        MonitorField::CurrentDensity => e.map(|value| sigma * value),
+        MonitorField::CurrentDensity => e.map(|value| frame.sigma[i] * value),
         MonitorField::PowerFlow => [
             e[1] * h[2] - e[2] * h[1],
             e[2] * h[0] - e[0] * h[2],
             e[0] * h[1] - e[1] * h[0],
         ],
+        MonitorField::ElectricEnergyDensity => [0.5 * dot(e, frame.d[i]), 0.0, 0.0],
+        MonitorField::MagneticEnergyDensity => [0.5 * dot(h, frame.b[i]), 0.0, 0.0],
+        // The conduction losses: a polarization gives back part of what it
+        // takes within a period.
+        MonitorField::PowerLossDensity => [
+            frame.sigma[i] * dot(e, e) + frame.sigma_m[i] * dot(h, h),
+            0.0,
+            0.0,
+        ],
     }
 }
 
-/// The phasor form of [`instantaneous`]; the power flow is the complex
-/// Poynting vector ½ E × H*.
-fn phasor(field: MonitorField, e: [Complex; 3], h: [Complex; 3], sigma: f64) -> [Complex; 3] {
+/// The phasor of a vector quantity; the power flow is the complex Poynting
+/// vector ½ E × H*.
+fn phasor(field: MonitorField, at: &Phasors) -> [Complex; 3] {
     match field {
-        MonitorField::E => e,
-        MonitorField::H => h,
-        MonitorField::CurrentDensity => e.map(|value| value * sigma),
+        MonitorField::H => at.h,
+        MonitorField::CurrentDensity => at.current,
         MonitorField::PowerFlow => {
-            let h = h.map(Complex::conj);
+            let (e, h) = (at.e, at.h.map(Complex::conj));
             [
                 (e[1] * h[2] - e[2] * h[1]) * 0.5,
                 (e[2] * h[0] - e[0] * h[2]) * 0.5,
                 (e[0] * h[1] - e[1] * h[0]) * 0.5,
             ]
         }
+        _ => at.e,
+    }
+}
+
+/// The average over a period of a scalar quantity, at angular frequency
+/// `angular`. The polarization currents are jωP and jωμ₀M.
+fn average(field: MonitorField, at: &Phasors, angular: f64) -> f64 {
+    let rate = |values: [Complex; 3]| values.map(|value| value * Complex::new(0.0, angular));
+    let sum = |a: [Complex; 3], b: [Complex; 3]| [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+    match field {
+        MonitorField::ElectricEnergyDensity => 0.25 * real_dot(at.e, at.d),
+        MonitorField::MagneticEnergyDensity => 0.25 * real_dot(at.h, at.b),
+        MonitorField::PowerLossDensity => {
+            0.5 * real_dot(sum(at.current, rate(at.p)), at.e)
+                + 0.5 * real_dot(sum(at.magnetic_current, rate(at.m)), at.h)
+        }
+        _ => f64::NAN,
     }
 }
 
