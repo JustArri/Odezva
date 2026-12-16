@@ -175,11 +175,17 @@
             {:else if jobs.length === 0}
                 <p class="text-muted">No jobs for this project yet.</p>
             {:else}
-                <table class="w-full text-left">
+                <!-- Fixed widths, so a job starting or finishing moves no column. -->
+                <table class="w-full table-fixed text-left">
+                    <colgroup>
+                        <col />
+                        <col class="w-[22rem]" />
+                        <col class="w-40" />
+                    </colgroup>
                     <tbody>
                         {#each jobs as job (job.id)}
                             <tr class="border-line border-b last:border-0">
-                                <td class="py-1 pr-4 whitespace-nowrap">
+                                <td class="truncate py-1 pr-4">
                                     <a
                                         href="/projects/{projectId}/jobs?id={job.id}"
                                         class="hover:underline">
@@ -201,7 +207,9 @@
                                         </span>
                                     {/if}
                                 </td>
-                                <td class="py-1 pr-4"><JobState state={job.state} /></td>
+                                <td class="overflow-hidden py-1 pr-4">
+                                    <JobState state={job.state} />
+                                </td>
                                 <td
                                     class="text-faint py-1 text-right font-mono text-xs whitespace-nowrap">
                                     {formatDateTime(job.submitted_at)}
