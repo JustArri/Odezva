@@ -1596,6 +1596,9 @@ fn check_capabilities(
                 );
             }
         }
+        if matches!(material.kind, MaterialKind::LossyMetal(_)) && !capabilities.lossy_metal {
+            unsupported(target, None, format!("lossy metal ('{}')", material.name));
+        }
         if let MaterialKind::Normal(normal) = &material.kind {
             if !(normal.electric_dispersion.is_empty() && normal.magnetic_dispersion.is_empty())
                 && !capabilities.dispersion

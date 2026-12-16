@@ -78,6 +78,11 @@ fails and asks for padding of another material.
   stays continuous, as physics requires: a pulse in a medium whose ε_r jumps
   from 1 to 4 splits into a forward wave of 0.375 and a backward one of
   −0.125.
+- **Lossy metal** is a perfect conductor inside; each face toward another
+  material is a one-sided node with a sheet of its fitted surface
+  admittance, whose heat is the metal's balance row
+  ([design](../design/lossy-metal.md)). A face cannot share its node with
+  a varying or dispersive material or a lumped element.
 - **Anisotropic** materials fix the run's two systems to x and y, each with
   its own coefficients on a shared mesh and time step: E along x sees ε_xx,
   σ_xx, μ_yy and σm_yy, E along y the others
@@ -314,4 +319,6 @@ The solver's tests compare it with analytic solutions:
   |S|²;
 - each axis of an anisotropic slab matches the analytic slab of its own
   ε, μ and σ within 1 %, a wave at 45° is exactly the half-sum of the two,
-  and its balance closes within 1 % with one row per face.
+  and its balance closes within 1 % with one row per face;
+- a lossy metal (σ = 10³ S/m, and 10⁴ S/m with μ_r = 50) reflects
+  |Γ|² = |(Z_s − η₀)/(Z_s + η₀)|² and absorbs the rest within 0.5 %.

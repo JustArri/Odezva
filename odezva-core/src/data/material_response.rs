@@ -105,7 +105,7 @@ pub struct MaterialResponse {
 pub enum ResponseError {
     #[error("no material {0}")]
     NotFound(MaterialId),
-    #[error("PEC has no permittivity or permeability")]
+    #[error("a perfect conductor or lossy metal has no bulk permittivity or permeability")]
     Pec,
     #[error("the range must be finite and increasing, from above 0")]
     Range,

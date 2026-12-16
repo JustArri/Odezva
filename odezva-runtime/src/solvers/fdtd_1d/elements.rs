@@ -20,6 +20,10 @@
 //! first is a short along its direction and the second open. What they
 //! deliver is the run's incoming power, not an element's.
 //!
+//! A lossy metal's face is a sheet too: its surface admittance as series
+//! R–L branches in parallel, each with its own current. Their heat is the
+//! metal's, so the balance gives it the material's row.
+//!
 //! A diode sheet is a square array of diodes of period p along a direction
 //! in the plane: each sees V = ±E·p and carries ±J·p, the sign by its
 //! direction against the run's polarization. Its junction voltage solves
@@ -37,6 +41,10 @@ use crate::{
         element::{Circuit, DIODE_PARAMETERS, DiodeBias, ElementId, Topology},
         excitation::{ExcitationId, ExcitationKind},
         field::{ExprField, Quantity},
+        material::{
+            MaterialId,
+            lossy_metal::{self, Branch},
+        },
         model::Model,
     },
     expressions::{
@@ -53,6 +61,8 @@ pub(super) enum Owner {
     Element(ElementId),
     Port(ExcitationId),
     Source(ExcitationId),
+    /// The face of a lossy metal.
+    Surface(MaterialId),
 }
 
 /// An element or a discrete port as the solver sees it.
@@ -76,6 +86,7 @@ enum Kind {
     },
     Diode(Box<DiodeSheet>),
     Source(SourceSheet),
+    Surface(Vec<Branch>),
 }
 
 /// A sheet of ideal sources.
@@ -106,6 +117,7 @@ impl Lumped {
     fn what(&self) -> String {
         let noun = match (&self.owner, &self.kind) {
             (Owner::Element(_), _) => "element",
+            (Owner::Surface(_), _) => "lossy metal",
             (Owner::Port(_), _) => "discrete port",
             (Owner::Source(_), Kind::Source(SourceSheet { voltage: true, .. })) => "voltage source",
             (Owner::Source(_), _) => "current source",
@@ -122,6 +134,10 @@ impl Lumped {
 
 /// A discrete port's impedance when the project gives none, Ω.
 const DEFAULT_IMPEDANCE: f64 = 50.0;
+
+/// The lowest frequency a lossy metal's surface admittance is fitted
+/// from, as a fraction of the highest.
+const SURFACE_BAND: f64 = 1e-4;
 
 /// A sheet's values at one time.
 #[derive(Debug, Clone, Copy)]
@@ -415,12 +431,68 @@ impl Elements {
         self.list.iter().map(|element| element.z).collect()
     }
 
+    /// Adds a surface sheet on every node where a lossy metal meets
+    /// another material, fitted up to `max_frequency` (Hz). `metal` gives a
+    /// material index's id, name, σ (S/m) and μ_r when it is a lossy metal.
+    /// Call before [`Elements::attach`], which checks their nodes with the
+    /// rest.
+    pub fn add_surfaces(
+        &mut self,
+        grid: &Grid,
+        metal: impl Fn(usize) -> Option<(MaterialId, String, f64, f64)>,
+        max_frequency: f64,
+    ) {
+        for i in grid.first..=grid.last {
+            if grid.node_pec[i] {
+                continue;
+            }
+            let sides = [i.checked_sub(1), (i < grid.h.len()).then_some(i)];
+            let Some((id, name, sigma, mu_r)) = sides
+                .into_iter()
+                .flatten()
+                .find_map(|j| metal(grid.cells[j].material))
+            else {
+                continue;
+            };
+            self.list.push(Lumped {
+                owner: Owner::Surface(id),
+                name,
+                z: grid.x[i],
+                node: i,
+                kind: Kind::Surface(lossy_metal::fit(
+                    sigma,
+                    mu_r,
+                    max_frequency * SURFACE_BAND,
+                    max_frequency,
+                )),
+            });
+        }
+    }
+
     /// Puts each element on the node nearest its position, which the mesh
     /// made a breakpoint, and checks the node can take it: not a perfect
     /// conductor, and of a constant, non-dispersive material.
     pub fn attach(&mut self, grid: &Grid, general: impl Fn(usize) -> bool) -> Result<(), String> {
         let mut used: Vec<usize> = Vec::new();
         for element in &mut self.list {
+            if let Owner::Surface(_) = element.owner {
+                if general(element.node) {
+                    return Err(format!(
+                        "{} meets a time-varying, space-varying or dispersive material, \
+                         which its 1D FDTD surface cannot share a node with; put a constant \
+                         material between them",
+                        element.what()
+                    ));
+                }
+                if used.contains(&element.node) {
+                    return Err(format!(
+                        "{} has an element or port on its face; move it off the metal",
+                        element.what()
+                    ));
+                }
+                used.push(element.node);
+                continue;
+            }
             let node = (grid.first..=grid.last)
                 .min_by(|&a, &b| {
                     (grid.x[a] - element.z)
@@ -478,7 +550,7 @@ impl Elements {
             .iter()
             .map(|element| {
                 let (angle, noun) = match &element.kind {
-                    Kind::Rlc { .. } => return Ok(1.0),
+                    Kind::Rlc { .. } | Kind::Surface(_) => return Ok(1.0),
                     Kind::Diode(sheet) => (sheet.angle, "diode"),
                     Kind::Source(sheet) => (sheet.angle, "source"),
                 };
@@ -501,6 +573,14 @@ impl Elements {
         let mut run = Run {
             elements: self,
             runtime,
+            branches: self
+                .list
+                .iter()
+                .map(|element| match &element.kind {
+                    Kind::Surface(branches) => vec![0.0; branches.len()],
+                    _ => Vec::new(),
+                })
+                .collect(),
             signs,
             operating: vec![0.0; self.list.len()],
             values: Vec::new(),
@@ -559,6 +639,8 @@ struct State {
 pub(super) struct Run<'a> {
     elements: &'a Elements,
     runtime: Option<ExpressionRuntime>,
+    /// Per sheet: a surface's branch currents, A/m.
+    branches: Vec<Vec<f64>>,
     /// Per sheet: a diode's V over E·p, ±1 along the run's polarization, 0
     /// across it; 1 for the rest.
     signs: Vec<f64>,
@@ -601,7 +683,7 @@ impl Run<'_> {
                 };
                 let positive = |value: f64| value > 0.0;
                 match &element.kind {
-                    Kind::Source(_) => Ok(Values::Rlc(RlcValues::default())),
+                    Kind::Source(_) | Kind::Surface(_) => Ok(Values::Rlc(RlcValues::default())),
                     Kind::Rlc {
                         resistance,
                         inductance,
@@ -787,6 +869,32 @@ impl Run<'_> {
                         (e1, diode + (c1 * e1 - c0 * e0) / dt)
                     }
                 }
+                (Kind::Surface(branches), _, _) => {
+                    // Each branch as a series R–L: L I⁺ − L I =
+                    // Δt [Ē − R (I⁺ + I)/2], so Ī = α E⁺ + β summed.
+                    let currents = &mut self.branches[index];
+                    let (mut alpha, mut beta) = (0.0, 0.0);
+                    for (branch, &i0) in branches.iter().zip(currents.iter()) {
+                        let k = branch.inductance + dt * branch.resistance / 2.0;
+                        let a = branch.inductance * i0 + dt * e0 / 2.0
+                            - dt * branch.resistance * i0 / 2.0;
+                        alpha += dt / (4.0 * k);
+                        beta += (a / k + i0) / 2.0;
+                    }
+                    let e1 = (free - cb * beta) / (1.0 + cb * alpha);
+                    let mut current = 0.0;
+                    for (branch, i) in branches.iter().zip(currents.iter_mut()) {
+                        let k = branch.inductance + dt * branch.resistance / 2.0;
+                        let a = branch.inductance * *i + dt * e0 / 2.0
+                            - dt * branch.resistance * *i / 2.0;
+                        let i1 = (a + dt * e1 / 2.0) / k;
+                        let mean = (i1 + *i) / 2.0;
+                        state.dissipated += dt * branch.resistance * mean * mean;
+                        current += mean;
+                        *i = i1;
+                    }
+                    (e1, current)
+                }
                 (Kind::Source(sheet), _, _) => {
                     let sign = self.signs[index];
                     let driven = drive
@@ -857,6 +965,11 @@ impl Run<'_> {
                     + diode.parallel_capacitance * v * v / 2.0
             }
             (Kind::Source(_), _) => 0.0,
+            (Kind::Surface(branches), _) => branches
+                .iter()
+                .zip(&self.branches[index])
+                .map(|(branch, i)| branch.inductance * i * i / 2.0)
+                .sum(),
             _ => unreachable!("a sheet's values match its kind"),
         }
     }
@@ -905,7 +1018,11 @@ impl Run<'_> {
             let stored = self.stored(k, e);
             totals.dissipated += state.dissipated;
             totals.stored += stored;
-            totals.modulation += state.dissipated + stored - state.delivered;
+            // A surface's values never change: its books close exactly, up
+            // to rounding.
+            if !matches!(self.elements.list[k].kind, Kind::Surface(_)) {
+                totals.modulation += state.dissipated + stored - state.delivered;
+            }
         }
         totals
     }

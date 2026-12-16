@@ -81,14 +81,19 @@
         return patch(target.id, { kind });
     }
 
-    async function setType(target: MaterialInfo, type: 'normal' | 'pec') {
+    type KindType = MaterialInfo['kind']['type'];
+
+    async function setType(target: MaterialInfo, type: KindType) {
         error = null;
         try {
             await patch(target.id, {
                 kind:
                     type === 'pec'
                         ? { type: 'pec' }
-                        : { type: 'normal', epsilon_r: '1', mu_r: '1', sigma: '0', sigma_m: '0' }
+                        : type === 'lossy_metal'
+                          ? // Copper, as a start.
+                            { type: 'lossy_metal', sigma: '5.8e7', mu_r: '1' }
+                          : { type: 'normal', epsilon_r: '1', mu_r: '1', sigma: '0', sigma_m: '0' }
             });
         } catch (failure) {
             error = errorMessage(failure);
@@ -265,8 +270,9 @@
                                 class="control"
                                 value={target.kind.type}
                                 onchange={(event) =>
-                                    setType(target, event.currentTarget.value as 'normal' | 'pec')}>
+                                    setType(target, event.currentTarget.value as KindType)}>
                                 <option value="normal">Dielectric / magnetic</option>
+                                <option value="lossy_metal">Lossy metal</option>
                                 <option value="pec">Perfect electric conductor</option>
                             </select>
                         </label>
@@ -300,6 +306,39 @@
                         A perfect electric conductor: the tangential electric field is zero inside
                         it.
                     </p>
+                {:else if target.kind.type === 'lossy_metal'}
+                    {@const metal = target.kind}
+                    <section class="grid gap-3">
+                        <p class="text-muted">
+                            A good conductor seen through its surface impedance Zs = √(jωμ/σ): the
+                            field inside is not solved, so the metal needs no mesh, but it must be
+                            thicker than a few skin depths. Both values are constants.
+                        </p>
+                        <div class="grid grid-cols-2 gap-3">
+                            <ExprInput
+                                label="Conductivity σ"
+                                unit={unitOf(details.units, 'conductivity').symbol}
+                                info={metal.sigma}
+                                commit={(expression) =>
+                                    patch(target.id, {
+                                        kind: {
+                                            ...kindSource(target.kind),
+                                            sigma: expression
+                                        } as MaterialKindString
+                                    })} />
+                            <ExprInput
+                                label="Relative permeability μr"
+                                unit=""
+                                info={metal.mu_r}
+                                commit={(expression) =>
+                                    patch(target.id, {
+                                        kind: {
+                                            ...kindSource(target.kind),
+                                            mu_r: expression
+                                        } as MaterialKindString
+                                    })} />
+                        </div>
+                    </section>
                 {:else if !target.builtin}
                     {@const kind = target.kind}
                     <section class="grid gap-3">

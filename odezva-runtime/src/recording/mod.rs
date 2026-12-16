@@ -96,6 +96,10 @@ pub struct Lossy {
     pub dispersive: bool,
     /// The lumped element it is, if one.
     pub element: Option<ElementId>,
+    /// Whether the solver's books count its energy, as they do an
+    /// element's or a lossy metal surface's; else the recording sums its
+    /// work over time.
+    pub booked: bool,
 }
 
 /// What a solver's mesh offers the recording. Asked once per job, after

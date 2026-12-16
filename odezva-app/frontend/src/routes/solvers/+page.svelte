@@ -49,7 +49,8 @@
                 { label: 'Varying in space ($x, $y, $z)', has: (c) => c.space_varying_materials },
                 { label: 'Dispersion (Debye, Lorentz, Drude)', has: (c) => c.dispersion },
                 { label: 'Loss tangent', has: (c) => c.loss_tangent },
-                { label: 'Anisotropic', has: (c) => !!c.anisotropic_materials }
+                { label: 'Anisotropic', has: (c) => !!c.anisotropic_materials },
+                { label: 'Lossy metal', has: (c) => !!c.lossy_metal }
             ]
         },
         {
