@@ -6,6 +6,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 ### Added
+ - Ctrl snaps the scale handles and the rotate knob to other objects and the grid.
  - Snapping moves to other objects' corners and edges on Ctrl, with buttons for grid and object snapping
  - Configurable 2D canvas grid: spacing, minor lines, show and snap per project
  - Geometry tree: objects and groups with transforms (translate, rotate, scale about a pivot); 2D canvas workspace with move, rotate and scale gizmos; polygon points pasted and copied as text

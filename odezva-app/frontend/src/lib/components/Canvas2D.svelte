@@ -34,7 +34,16 @@
         worldOutline,
         type Bounds
     } from '$lib/shapes';
-    import { features, shifted, snapMove, type Features, type Snap } from '$lib/snap';
+    import {
+        directions,
+        features,
+        shifted,
+        snapMove,
+        snapSide,
+        snapTurn,
+        type Features,
+        type Snap
+    } from '$lib/snap';
     import {
         affineOf,
         ancestors,
@@ -265,16 +274,28 @@
               values: TransformValues;
               handle?: Handle;
               moved: boolean;
-              /** What moves and what it may snap to, in place when the drag began. */
-              snapping?: { moving: Features[]; still: Features[] };
+              /**
+               * What moves and what it may snap to, in place when the drag
+               * began: features, the directions of their edges and axes, and
+               * for scaling the still features in the frame scale acts in.
+               */
+              snapping?: {
+                  moving: Features[];
+                  still: Features[];
+                  turning: number[];
+                  lines: number[];
+                  frame?: Features[];
+              };
           };
     /** Where the drag snapped to an object, to mark it. */
     let snapMark = $state<Snap | null>(null);
 
-    /** The features of what a node moves, and of every other drawn object. */
+    /** The features and directions of what a node moves, and of every other drawn object. */
     function snapFeatures(target: Node) {
         const moving: Features[] = [];
         const still: Features[] = [];
+        const turning: number[] = [];
+        const lines: number[] = [];
         for (const object of drawOrder(details)) {
             const shape = worldOutline(details, object);
             if (!shape) continue;
@@ -283,8 +304,9 @@
                     ? object.id === target.id
                     : isInside(details, object.parent, target.id);
             (moves ? moving : still).push(features(shape));
+            (moves ? turning : lines).push(...directions(shape));
         }
-        return { moving, still };
+        return { moving, still, turning, lines };
     }
     let drag = $state<Drag | null>(null);
     let svg = $state<SVGSVGElement>();
@@ -413,38 +435,102 @@
             const sign = determinant(drag.node.parent) < 0 ? -1 : 1;
             let rotate = start.rotate + sign * degrees(angle(m) - angle(drag.start));
             if (event.shiftKey) rotate = Math.round(rotate / 15) * 15;
+            else if (snapping(event) && (gridSettings.snapObjects || gridSettings.snapGrid)) {
+                // Edges and axes turn parallel or perpendicular to others' or to the grid's.
+                drag.snapping ??= snapFeatures(drag.node);
+                const { turning, lines } = drag.snapping;
+                const still = [
+                    ...(gridSettings.snapObjects ? lines : []),
+                    ...(gridSettings.snapGrid ? [0] : [])
+                ];
+                const turned = (sign * (rotate - start.rotate) * Math.PI) / 180;
+                // SNAP_PIXELS where the pointer is.
+                const reach = Math.max(Math.hypot(m[0] - q[0], m[1] - q[1]) * v.scale, 20);
+                const delta = snapTurn(
+                    turning.map((a) => a + turned),
+                    still,
+                    SNAP_PIXELS / reach
+                );
+                if (delta != null) {
+                    rotate += sign * degrees(delta);
+                    exact = true;
+                }
+            }
             rotate = ((((rotate + 180) % 360) + 360) % 360) - 180;
             values = { ...start, rotate };
         } else if (drag.handle) {
-            // The pointer in the frame scale acts in: unturned, about the pivot.
-            const local = apply(back, m);
+            const { handle, node: target } = drag;
+            // The frame scale acts in (u): unturned, about the pivot.
             const [s, c] = [
                 Math.sin((start.rotate * Math.PI) / 180),
                 Math.cos((start.rotate * Math.PI) / 180)
             ];
-            const [dx, dz] = [
-                local[0] - start.translate[0] - start.origin[0],
-                local[1] - start.translate[1] - start.origin[1]
+            const pivot: XZ = [
+                start.translate[0] + start.origin[0],
+                start.translate[1] + start.origin[1]
             ];
-            const u: XZ = [c * dx + s * dz, -s * dx + c * dz];
-            const h: XZ = [
-                drag.handle.at[0] - start.origin[0],
-                drag.handle.at[1] - start.origin[1]
-            ];
-            let scale: XZ = [...start.scale];
-            if (event.shiftKey) {
-                const scaled: XZ = [h[0] * start.scale[0], h[1] * start.scale[1]];
-                const norm = scaled[0] ** 2 + scaled[1] ** 2;
-                if (norm > 1e-12) {
+            const toU = (p: XZ): XZ => {
+                const local = apply(back, p);
+                const [dx, dz] = [local[0] - pivot[0], local[1] - pivot[1]];
+                return [c * dx + s * dz, -s * dx + c * dz];
+            };
+            const fromU = ([a, b]: XZ): XZ =>
+                apply(target.parent, [pivot[0] + c * a - s * b, pivot[1] + s * a + c * b]);
+            const h: XZ = [handle.at[0] - start.origin[0], handle.at[1] - start.origin[1]];
+            /** The scale that takes the handle to `u`, or as near as its axes allow. */
+            const scaleFor = (u: XZ): XZ => {
+                const scale: XZ = [...start.scale];
+                if (event.shiftKey) {
+                    const scaled: XZ = [h[0] * start.scale[0], h[1] * start.scale[1]];
+                    const norm = scaled[0] ** 2 + scaled[1] ** 2;
+                    if (norm <= 1e-12) return scale;
                     const k = (u[0] * scaled[0] + u[1] * scaled[1]) / norm;
-                    scale = [start.scale[0] * k, start.scale[1] * k];
+                    return [start.scale[0] * k, start.scale[1] * k];
                 }
-            } else {
-                if (drag.handle.sx && Math.abs(h[0]) > 1e-12) scale[0] = u[0] / h[0];
-                if (drag.handle.sz && Math.abs(h[1]) > 1e-12) scale[1] = u[1] / h[1];
+                if (handle.sx && Math.abs(h[0]) > 1e-12) scale[0] = u[0] / h[0];
+                if (handle.sz && Math.abs(h[1]) > 1e-12) scale[1] = u[1] / h[1];
+                return scale;
+            };
+            let scale = scaleFor(toU(m));
+            if (snapping(event)) {
+                const at: XZ = [h[0] * scale[0], h[1] * scale[1]];
+                let goal: XZ | null = null;
+                // Objects first: a corner lands on a point or an edge; a side lines up with a point.
+                if (gridSettings.snapObjects) {
+                    drag.snapping ??= snapFeatures(target);
+                    const frame = (drag.snapping.frame ??= drag.snapping.still.map((f) => ({
+                        points: f.points.map(toU),
+                        edges: f.edges.map(([a, b]) => [toU(a), toU(b)] as [XZ, XZ])
+                    })));
+                    const unit = applyLinear(back, [1, 0]);
+                    const tolerance = (SNAP_PIXELS / v.scale) * Math.hypot(unit[0], unit[1]);
+                    if (handle.sx && handle.sz) {
+                        const hit = snapMove([{ points: [at], edges: [] }], frame, tolerance);
+                        if (hit) {
+                            goal = [at[0] + hit.shift[0], at[1] + hit.shift[1]];
+                            snapMark = { ...hit, at: fromU(goal) };
+                        }
+                    } else {
+                        const axis = handle.sx ? 0 : 1;
+                        const across = axis === 0 ? 1 : 0;
+                        const sides = across === 0 ? target.bounds.x : target.bounds.z;
+                        const span = sides.map(
+                            (side) => (side - start.origin[across]) * scale[across]
+                        ) as [number, number];
+                        const point = snapSide(at[axis], axis, span, frame, tolerance);
+                        if (point) {
+                            goal = axis === 0 ? [point[0], at[1]] : [at[0], point[1]];
+                            snapMark = { shift: [0, 0], at: fromU(point), kind: 'point' };
+                        }
+                    }
+                }
+                if (!goal && gridSettings.snapGrid)
+                    goal = toU(fromU(at).map((t) => Math.round(t / snapStep) * snapStep) as XZ);
+                if (goal) {
+                    scale = scaleFor(goal);
+                    exact = true;
+                }
             }
-            if (snapping(event) && gridSettings.snapGrid)
-                scale = scale.map((f) => Math.round(f * 20) / 20) as XZ;
             scale = scale.map((f) => (Math.abs(f) < 1e-3 ? (f < 0 ? -1e-3 : 1e-3) : f)) as XZ;
             values = { ...start, scale };
         }
@@ -466,8 +552,9 @@
         return {
             translate: exact ? values.translate : (values.translate.map(length) as XZ),
             origin: values.origin.map(length) as XZ,
-            rotate: Number(values.rotate.toFixed(2)),
-            scale: values.scale.map((f) => Number(f.toFixed(4))) as XZ
+            // Snapped turns and scales stay as exact as they snapped.
+            rotate: Number(exact ? values.rotate.toPrecision(10) : values.rotate.toFixed(2)),
+            scale: values.scale.map((f) => Number(exact ? f.toPrecision(10) : f.toFixed(4))) as XZ
         };
     }
 
@@ -1135,7 +1222,7 @@
     {#if inGeometry && (selectedObject || selectedGroupInfo) && width > 640}
         <div class="text-faint pointer-events-none absolute top-2 left-2 text-[11px]">
             Drag to move · handles scale (Shift: in proportion) · the knob rotates (Shift: 15°) ·
-            Ctrl snaps · Esc cancels
+            Ctrl snaps moves, handles and turns · Esc cancels
         </div>
     {/if}
 

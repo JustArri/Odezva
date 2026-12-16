@@ -87,7 +87,8 @@ each face's boundary, ports on their faces and plane waves as arrows.
 - **Gizmos**: the selected object or group shows its frame. Drag inside it
   to move, a square handle to scale about the pivot (Shift keeps the
   proportions), the round knob to rotate about the pivot (Shift: 15°
-  steps). Ctrl snaps (see below); Escape cancels. The cross marks the pivot; a first rotation or scale puts an
+  steps). Ctrl snaps moves, handles and turns (see below); Escape
+  cancels. The cross marks the pivot; a first rotation or scale puts an
   unset pivot in the middle. Pressing an object inside the selected group
   moves the whole group.
 - Gizmos edit the transform (see
@@ -111,8 +112,14 @@ each face's boundary, ports on their faces and plane waves as arrows.
     Point snaps are exact; edge snaps are exact across the edge and
     rounded along it. Curves snap to their drawn outline, close to but
     not exactly on the curve. A moved group snaps by everything in it.
-  - *Grid*: moves go to the finest grid lines shown, and scaling to steps
-    of 0.05. With both on, a near object wins over the grid.
+    A corner handle goes onto another object's point or edge the same
+    way, exactly; a side handle lines its side up with a point beside it.
+    A turn makes a straight edge or an ellipse's axis of what turns
+    parallel or perpendicular to one of another object, within 8 px at
+    the pointer.
+  - *Grid*: moves and handles go to the finest grid lines shown, and
+    turns align edges and axes with the grid's. With both on, a near
+    object wins over the grid. Shift's 15° steps win over both.
 - The mouse wheel zooms about the pointer; dragging empty space (or with
   the middle button) pans; a click on empty space clears the selection.
   The fit button frames the domain, and the view follows the window until
