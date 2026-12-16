@@ -14,8 +14,14 @@
         type SettingSpec,
         type SolverInfo
     } from '$lib/generated/runtime/models';
-    import { runtime } from '$lib/state/connection.svelte';
-    import { mesherById, meshers, solvers, solversLoaded } from '$lib/state/solvers.svelte';
+    import { jobServices, serviceLabel } from '$lib/state/jobServices.svelte';
+    import {
+        mesherById,
+        meshers,
+        solverHosts,
+        solvers,
+        solversLoaded
+    } from '$lib/state/solvers.svelte';
     import { describeKind, describeSiDefault } from '$lib/settings';
     import { onMount } from 'svelte';
 
@@ -121,6 +127,10 @@
     ];
 
     const list = $derived(solvers());
+    const services = $derived(jobServices());
+    const allOffline = $derived(
+        services.every((service) => service.connection.status === 'offline')
+    );
     const mesherList = $derived(meshers());
 
     const dimensionLabels: Record<string, string> = { one: '1D', two: '2D', three: '3D' };
@@ -250,10 +260,13 @@
             <div class="flex-1">
                 <h1 class="text-lg font-semibold">Solvers</h1>
                 <p class="text-muted mt-1 text-xs">
-                    Run by the job service at {runtime.url}{runtime.serverVersion
-                        ? ` · v${runtime.serverVersion}`
-                        : ''}. Each solver reports what it supports on its own card; a job that uses
-                    anything else is refused.
+                    Run by {services.length === 1
+                        ? `the job service ${serviceLabel(services[0].url)}`
+                        : `${services.length} job services`}
+                    (see
+                    <a class="hover:text-fg underline" href="/settings#job-services">Settings</a>
+                    ). Each solver reports what it supports on its own card; a job that uses anything
+                    else is refused.
                 </p>
             </div>
             {#if list.length}
@@ -263,12 +276,14 @@
             {/if}
         </div>
 
-        {#if runtime.status === 'offline' && !solversLoaded()}
-            <p class="text-warn text-sm">The job service is unreachable.</p>
+        {#if !services.length}
+            <p class="text-warn text-sm">No job service is configured.</p>
+        {:else if allOffline && !solversLoaded()}
+            <p class="text-warn text-sm">No job service is reachable.</p>
         {:else if !solversLoaded()}
             <p class="text-muted text-sm">Loading…</p>
         {:else if !list.length}
-            <p class="text-muted text-sm">The job service has no solvers.</p>
+            <p class="text-muted text-sm">The job services have no solvers.</p>
         {:else}
             <section class="grid gap-3" aria-label="Solvers">
                 {#each list as solver (solver.id)}
@@ -291,6 +306,11 @@
                                 </span>
                             </div>
                             <p class="pl-6 text-sm">{solver.description}</p>
+                            {#if services.length > 1}
+                                <p class="text-muted pl-6 text-xs">
+                                    On {solverHosts(solver.id).map(serviceLabel).join(', ')}
+                                </p>
+                            {/if}
                         </summary>
                         <div class="grid gap-1 px-4 pb-4 pl-10">
                             {#if solver.mesher}

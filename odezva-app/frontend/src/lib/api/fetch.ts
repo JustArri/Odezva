@@ -1,5 +1,11 @@
 import type { ErrorCode } from '$lib/generated/editor/models';
-import { loadServices, serviceNames, serviceUrl, type Service } from './services';
+import {
+    editorServiceUrl,
+    loadServices,
+    runtimeTarget,
+    serviceNames,
+    type Service
+} from './services';
 
 /** An error answer of the API: its status, code and the server's message. */
 export class ApiError extends Error {
@@ -21,8 +27,10 @@ export class ApiError extends Error {
 
 /** A service could not be reached at all. */
 export class OfflineError extends Error {
-    constructor(service: Service, cause: unknown) {
-        super(`The ${serviceNames[service]} is not reachable`, { cause });
+    constructor(service: Service, cause: unknown, url?: string) {
+        super(`The ${serviceNames[service]}${url ? ` at ${url}` : ''} is not reachable`, {
+            cause
+        });
         this.name = 'OfflineError';
     }
 }
@@ -49,12 +57,13 @@ function messageOf(body: unknown, status: number, statusText: string): string {
  */
 async function serviceFetch<T>(service: Service, url: string, options?: RequestInit): Promise<T> {
     await loadServices();
+    const base = service === 'editor' ? editorServiceUrl() : runtimeTarget(url, options);
     let response: Response;
     try {
-        response = await fetch(serviceUrl(service) + url, options);
+        response = await fetch(base + url, options);
     } catch (error) {
         if (error instanceof DOMException && error.name === 'AbortError') throw error;
-        throw new OfflineError(service, error);
+        throw new OfflineError(service, error, service === 'runtime' ? base : undefined);
     }
     const text = [204, 205, 304].includes(response.status) ? '' : await response.text();
     const body = parse(text, response.headers.get('content-type'));

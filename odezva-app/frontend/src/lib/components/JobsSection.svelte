@@ -23,12 +23,14 @@
         rerunJob,
         RunRefused,
         runSetup,
-        shortId
+        shortId,
+        jobServiceName
     } from '$lib/state/jobs.svelte';
     import { ask } from '$lib/state/dialog.svelte';
     import type { ProjectStore } from '$lib/state/project.svelte';
     import { formatAgo, formatDateTime, formatDuration, now } from '$lib/time.svelte';
     import { solverName } from '$lib/state/solvers.svelte';
+    import { jobServices } from '$lib/state/jobServices.svelte';
     import JobState from './JobState.svelte';
     import { SvelteSet } from 'svelte/reactivity';
 
@@ -385,6 +387,9 @@
                                     {:else}
                                         {solverName(job.solver)}
                                     {/if}
+                                    {#if jobServices().length > 1}
+                                        · {jobServiceName(job)}
+                                    {/if}
                                 </div>
                             </td>
                             <td class="px-2 py-1.5"><JobState state={job.state} compact /></td>
@@ -472,6 +477,8 @@
                     <p class="text-danger whitespace-pre-line">{state.error}</p>
                 {/if}
                 <dl class="grid grid-cols-[8rem_1fr] gap-y-1 text-xs">
+                    <dt class="text-muted">Job service</dt>
+                    <dd>{jobServiceName(job)}</dd>
                     <dt class="text-muted">Queued</dt>
                     <dd class="font-mono text-xs">{formatDateTime(job.submitted_at)}</dd>
                     {#if 'started_at' in state}

@@ -1,7 +1,8 @@
 <script lang="ts">
     import '@fontsource-variable/inter';
     import '../app.css';
-    import { startConnections } from '$lib/state/connection.svelte';
+    import { editor } from '$lib/state/connection.svelte';
+    import { startJobServices } from '$lib/state/jobServices.svelte';
     import { openProjects } from '$lib/state/projects.svelte';
     import '$lib/state/jobs.svelte';
     import '$lib/state/solvers.svelte';
@@ -14,7 +15,8 @@
 
     let { children } = $props();
 
-    startConnections();
+    editor.start();
+    void startJobServices();
 
     /**
      * Unsaved edits stay open in the editor service, but leaving loses the

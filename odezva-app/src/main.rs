@@ -27,16 +27,18 @@ struct Args {
     #[arg(long, value_name = "URL")]
     editor: Option<String>,
 
-    /// The job service's URL; by default the GUI's host on port 8082.
+    /// A job service's URL; by default the GUI's host on port 8082. Give it
+    /// once per job service: the GUI runs each job on one of them, the least
+    /// busy or the one picked, and people can add more in its settings.
     #[arg(long, value_name = "URL")]
-    runtime: Option<String>,
+    runtime: Vec<String>,
 }
 
-/// Where the GUI finds the services; `null` for the default.
+/// Where the GUI finds the services; `null` or empty for the defaults.
 #[derive(Clone, Serialize)]
 struct Config {
     editor: Option<String>,
-    runtime: Option<String>,
+    runtimes: Vec<String>,
 }
 
 #[tokio::main]
@@ -54,7 +56,11 @@ async fn main() {
 
     let config = Config {
         editor: args.editor.map(|url| url.trim_end_matches('/').to_owned()),
-        runtime: args.runtime.map(|url| url.trim_end_matches('/').to_owned()),
+        runtimes: args
+            .runtime
+            .iter()
+            .map(|url| url.trim_end_matches('/').to_owned())
+            .collect(),
     };
     let router = Router::new()
         .route("/config.json", get(move || async move { Json(config) }))

@@ -38,15 +38,38 @@ matching solver, and keeps the job and its results on disk. It knows nothing
 about open projects; it could run on another machine.
 
 It also lists the solvers it hosts, with what each supports (see
-[Solvers and capabilities](solvers/capabilities.md)).
+[Solvers and capabilities](solvers/capabilities.md)), and reports how busy
+it is at `/api/status`. Several job services can run side by side, each on
+its own machine (see [below](#several-job-services)).
 
 ## The GUI
 
-Connects to both services separately. It finds them through `/config.json`,
-which `odezva-app` serves from its `--editor` and `--runtime` options; by
-default each is the GUI's own host on its default port. The dot in the top
-bar is green when both services are connected, orange when one is
-unreachable and red when neither is.
+Connects to the editor and to each job service separately. It finds them
+through `/config.json`, which `odezva-app` serves from its `--editor` and
+`--runtime` options; by default each is the GUI's own host on its default
+port. The dot in the top bar is green when every service is connected,
+orange when some are unreachable and red when none is reachable.
+
+## Several job services
+
+Jobs can run on several machines, each with a job service of its own.
+Give `odezva-app` one `--runtime` per service:
+
+```sh
+odezva-app --runtime http://compute-1:8082 --runtime http://compute-2:8082
+```
+
+The GUI shows the jobs of all of them in one list, and sends each run to
+the connected service that hosts the setup's solver and is least busy, or
+to the one picked from the menu beside **Run**. Results stay on the
+service that ran the job, and the GUI fetches them from there. The
+Settings page can add, remove and rename services in the browser, and
+switch the run to ask every time.
+
+Each job service tells how busy it is at `GET /api/status`: its name, its
+worker slots, its running and queued jobs, and its machine's CPU cores,
+load and free memory. A script choosing among services can use the same
+figures. See the [design](design/job-services.md).
 
 ## Options
 
@@ -55,10 +78,12 @@ unreachable and red when neither is.
 | `--bind <addr>` | all | Address and port to listen on |
 | `--openapi <file>` | editor, runtime | Write the OpenAPI document and exit |
 | `--workers <n>` | runtime | Jobs that run at once (default 1; solvers parallelise internally) |
+| `--name <name>` | runtime | Its name in `/api/status` (default: the host name) |
 | `--no-default-solvers` | runtime | Host only the solvers given with `--solver` and `--remote` |
 | `--solver <command>` | runtime | Host a [solver program](#solver-programs)'s solvers, its arrays written into the job's directory; repeatable |
 | `--remote <command>` | runtime | The same for a command that runs elsewhere, its arrays sent back inline; repeatable |
-| `--editor <url>`, `--runtime <url>` | app | Where the GUI finds the services |
+| `--editor <url>` | app | Where the GUI finds the project editor |
+| `--runtime <url>` | app | A job service the GUI uses; repeatable |
 
 ## Solver programs
 

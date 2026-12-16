@@ -3,7 +3,7 @@ import * as runtimeApi from '$lib/generated/runtime/api';
 import type { Notification as EditorNotification } from '$lib/generated/editor/models';
 import type { Notification as RuntimeNotification } from '$lib/generated/runtime/models';
 import { events } from '$lib/api/events';
-import { loadServices, serviceUrl, type Service } from '$lib/api/services';
+import { editorServiceUrl, loadServices, on, type Service } from '$lib/api/services';
 
 /** How often a service is asked again while it is unreachable, ms. */
 const RETRY_INTERVAL = 3000;
@@ -13,14 +13,17 @@ export type ConnectionStatus = 'connecting' | 'online' | 'offline';
 type Resync = () => Promise<unknown> | unknown;
 
 /** The connection to one service: its status, version and events. */
-class Connection<N> {
+export class Connection<N> {
     #state = $state({ status: 'connecting' as ConnectionStatus, version: null as string | null });
     #handlers = new Set<(notification: N) => void>();
     #resyncs = new Set<Resync>();
     #started = false;
+    #stopped = false;
+    #abort: AbortController | null = null;
 
     constructor(
         readonly service: Service,
+        private readonly base: () => string,
         private readonly version: () => Promise<{ data: unknown }>
     ) {}
 
@@ -33,7 +36,7 @@ class Connection<N> {
     }
 
     get url(): string {
-        return serviceUrl(this.service);
+        return this.base();
     }
 
     /** Calls `handler` with every event. Returns the unsubscribe function. */
@@ -57,15 +60,21 @@ class Connection<N> {
         void this.#run();
     }
 
+    /** Closes the connection for good, as when a job service is removed. */
+    stop() {
+        this.#stopped = true;
+        this.#abort?.abort();
+    }
+
     async #run() {
         await loadServices();
-        while (true) {
+        while (!this.#stopped) {
             try {
                 this.#state.version = (await this.version()).data as string;
-                const abort = new AbortController();
+                this.#abort = new AbortController();
                 for await (const notification of events<N>(
                     `${this.url}/api/events`,
-                    abort.signal
+                    this.#abort.signal
                 )) {
                     if (notification === null) {
                         this.#state.status = 'online';
@@ -75,19 +84,28 @@ class Connection<N> {
                     }
                 }
             } catch (error) {
-                console.warn(`Odezva ${this.service} connection lost`, error);
+                if (!this.#stopped) console.warn(`Odezva ${this.url} connection lost`, error);
             }
+            if (this.#stopped) return;
             this.#state.status = 'offline';
             await new Promise((resolve) => setTimeout(resolve, RETRY_INTERVAL));
         }
     }
 }
 
-export const editor = new Connection<EditorNotification>('editor', editorApi.version);
-export const runtime = new Connection<RuntimeNotification>('runtime', runtimeApi.version);
+export type RuntimeConnection = Connection<RuntimeNotification>;
 
-/** Keeps the connections to both services, from the root layout. Idempotent. */
-export function startConnections() {
-    editor.start();
-    runtime.start();
+export const editor = new Connection<EditorNotification>(
+    'editor',
+    editorServiceUrl,
+    editorApi.version
+);
+
+/** A connection to the job service at `url`. */
+export function runtimeConnection(url: string): RuntimeConnection {
+    return new Connection<RuntimeNotification>(
+        'runtime',
+        () => url,
+        () => runtimeApi.version(on(url))
+    );
 }

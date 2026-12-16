@@ -1,6 +1,6 @@
 import { ApiError, OfflineError } from '$lib/api/fetch';
 import { parseNpy, type NpyArray } from '$lib/api/npy';
-import { serviceUrl } from '$lib/api/services';
+import { jobServiceUrl } from '$lib/api/services';
 import type {
     ArrayRef,
     JobId,
@@ -18,7 +18,7 @@ export function datasetUrl(job: JobId, owner: Owner, dataset: string): string {
         typeof owner === 'number'
             ? `results/${owner}`
             : `diagnostics/${encodeURIComponent(owner.diagnostic)}`;
-    return `${serviceUrl('runtime')}/api/jobs/${job}/${path}/${encodeURIComponent(dataset)}`;
+    return `${jobServiceUrl(job)}/api/jobs/${job}/${path}/${encodeURIComponent(dataset)}`;
 }
 
 // Results never change once written, so arrays are cached for the session,
@@ -61,7 +61,7 @@ export function loadNetwork(
 ): Promise<NpyArray> {
     const query = new URLSearchParams({ parameters });
     if (impedances) query.set('reference_impedances', impedances.join(','));
-    return cached(`${serviceUrl('runtime')}/api/jobs/${job}/results/${output}/network?${query}`);
+    return cached(`${jobServiceUrl(job)}/api/jobs/${job}/results/${output}/network?${query}`);
 }
 
 function cached(url: string): Promise<NpyArray> {
@@ -96,7 +96,7 @@ export async function loadResonances(
     if (query.column) params.set('column', String(query.column));
     if (query.bandStart != null) params.set('band_start', String(query.bandStart));
     if (query.bandEnd != null) params.set('band_end', String(query.bandEnd));
-    const url = `${serviceUrl('runtime')}/api/jobs/${job}/results/${output}/resonances?${params}`;
+    const url = `${jobServiceUrl(job)}/api/jobs/${job}/results/${output}/resonances?${params}`;
     let response: Response;
     try {
         response = await fetch(url);
@@ -127,7 +127,7 @@ export async function downloadTouchstone(
 ) {
     const query = new URLSearchParams({ parameters, format });
     if (impedances) query.set('reference_impedances', impedances.join(','));
-    const url = `${serviceUrl('runtime')}/api/jobs/${job}/results/${output}/touchstone?${query}`;
+    const url = `${jobServiceUrl(job)}/api/jobs/${job}/results/${output}/touchstone?${query}`;
     let response: Response;
     try {
         response = await fetch(url);

@@ -11,11 +11,25 @@ import type {
     Phase,
     Progress
 } from '$lib/generated/runtime/models';
-import { runtime } from './connection.svelte';
+import { forgetJob, jobHome, on, setJobHome } from '$lib/api/services';
+import {
+    jobService,
+    onJobServiceNotification,
+    onJobServiceRemoved,
+    onJobServiceResync,
+    pickJobService,
+    serviceLabel
+} from './jobServices.svelte';
 import { openProject } from './projects.svelte';
+import { hostsSolver } from './solvers.svelte';
 
-/** Every job the job service keeps, newest first. */
+/** Every job the job services keep, newest first. */
 const jobs = $state<Job[]>([]);
+
+/** The URL of the job service a job runs on. */
+export function jobServiceOf(job: Job): string | undefined {
+    return jobHome(job.id);
+}
 
 export function allJobs(): Job[] {
     return jobs;
@@ -50,25 +64,39 @@ export function isOutdated(job: Job): boolean | null {
     return project ? project.fingerprint !== job.fingerprint : null;
 }
 
-async function refresh() {
-    const { data } = ok(await api.listJobs());
-    jobs.splice(0, jobs.length, ...data);
+function newestFirst(a: Job, b: Job): number {
+    return b.submitted_at.localeCompare(a.submitted_at);
 }
 
-runtime.onResync(refresh);
+/** Replaces the jobs of the service at `url` with `fresh`. */
+function replaceJobs(url: string, fresh: Job[]) {
+    const kept = jobs.filter((job) => jobHome(job.id) !== url);
+    for (const job of fresh) setJobHome(job.id, url);
+    jobs.splice(0, jobs.length, ...[...kept, ...fresh].sort(newestFirst));
+}
+
+onJobServiceResync(async (service) => {
+    replaceJobs(service.url, ok(await api.listJobs(undefined, on(service.url))).data);
+});
+
+onJobServiceRemoved((service) => {
+    for (const job of jobs.filter((job) => jobHome(job.id) === service.url)) forgetJob(job.id);
+    replaceJobs(service.url, []);
+});
 
 function setProgress(id: JobId, progress: Progress) {
     const job = jobs.find((job) => job.id === id);
     if (job?.state.type === 'running') job.state.progress = progress;
 }
 
-runtime.onNotification((notification) => {
+onJobServiceNotification((service, notification) => {
     switch (notification.type) {
         case 'JobProgress':
             setProgress(notification.data.job_id, notification.data.progress);
             break;
         case 'Job': {
             const job = notification.data;
+            setJobHome(job.id, service.url);
             const index = jobs.findIndex((known) => known.id === job.id);
             if (index >= 0) jobs[index] = { ...jobs[index], ...job };
             else jobs.unshift({ ...job });
@@ -93,14 +121,42 @@ export class RunRefused extends Error {
     }
 }
 
+/** The solver a spec's setup names. */
+function specSolver(spec: JobSpec): string | undefined {
+    const setups = (
+        spec.project as unknown as { setups?: Record<string, { setup?: { solver?: string } }> }
+    ).setups;
+    return setups?.[String(spec.setup)]?.setup?.solver;
+}
+
+/**
+ * The job service to send `spec` to: `chosen`, else the least busy of the
+ * connected ones that host its solver.
+ */
+function target(spec: JobSpec, chosen?: string): string {
+    if (chosen) return chosen;
+    const solver = specSolver(spec);
+    const picked = pickJobService((url) => solver != null && hostsSolver(url, solver));
+    if (!picked) {
+        throw new Error(
+            solver ? `No connected job service runs '${solver}'` : 'The setup names no solver'
+        );
+    }
+    return picked.url;
+}
+
 /**
  * Runs a setup: takes the project's spec from the editor and submits it to
- * the job service. Throws `RunRefused` with the issues when it cannot run.
+ * `service`, or to the least busy job service that hosts its solver.
+ * Throws `RunRefused` with the issues when it cannot run.
  */
-export async function runSetup(project: ProjectId, setup: SetupId): Promise<Job> {
+export async function runSetup(project: ProjectId, setup: SetupId, service?: string): Promise<Job> {
     try {
         const spec = ok(await editorApi.jobSpec(project, setup)).data as JobSpec;
-        return ok(await api.submitJob(spec)).data;
+        const url = target(spec, service);
+        const job = ok(await api.submitJob(spec, on(url))).data;
+        setJobHome(job.id, url);
+        return job;
     } catch (error) {
         if (error instanceof ApiError && error.code === 'not_runnable') {
             const body = error.body as ErrorBody;
@@ -117,7 +173,10 @@ export async function runSetup(project: ProjectId, setup: SetupId): Promise<Job>
 export async function checkSetup(project: ProjectId, setup: SetupId): Promise<ModelIssue[] | null> {
     try {
         const spec = ok(await editorApi.jobSpec(project, setup)).data as JobSpec;
-        return ok(await api.checkJob(spec)).data;
+        const solver = specSolver(spec);
+        const host = pickJobService((url) => solver != null && hostsSolver(url, solver));
+        if (!host) return null;
+        return ok(await api.checkJob(spec, on(host.url))).data;
     } catch (error) {
         if (error instanceof ApiError && ['not_runnable', 'no_solver'].includes(error.code ?? '')) {
             return null;
@@ -132,15 +191,19 @@ export async function meshSetup(
     setup: SetupId
 ): Promise<DiagnosticResultArray> {
     const spec = ok(await editorApi.jobSpec(project, setup)).data as JobSpec;
-    return ok(await api.meshJob(spec)).data;
+    return ok(await api.meshJob(spec, on(target(spec)))).data;
 }
 
 export async function cancelJob(id: JobId) {
     await api.cancelJob(id);
 }
 
+/** Runs a job's snapshot again, on the job service that has it. */
 export async function rerunJob(id: JobId): Promise<Job> {
-    return ok(await api.rerunJob(id)).data;
+    const job = ok(await api.rerunJob(id)).data;
+    const home = jobHome(id);
+    if (home) setJobHome(job.id, home);
+    return job;
 }
 
 /**
@@ -149,7 +212,10 @@ export async function rerunJob(id: JobId): Promise<Job> {
  */
 export async function combineJob(id: JobId, body: CombineBody): Promise<Job> {
     try {
-        return ok(await api.combineJob(id, body)).data;
+        const job = ok(await api.combineJob(id, body)).data;
+        const home = jobHome(id);
+        if (home) setJobHome(job.id, home);
+        return job;
     } catch (error) {
         if (error instanceof ApiError && error.code === 'not_runnable') {
             const errorBody = error.body as ErrorBody;
@@ -164,6 +230,14 @@ export async function deleteJob(id: JobId) {
 }
 
 export { errorMessage };
+
+/** The name of the job service a job runs on, for people. */
+export function jobServiceName(job: Job): string {
+    const url = jobHome(job.id);
+    return url ? serviceLabel(url) : 'unknown job service';
+}
+
+export { jobService };
 
 export function shortId(id: string): string {
     return id.slice(0, 8);

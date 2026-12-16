@@ -3,6 +3,7 @@ use odezva_runtime::{
     api::{self, RuntimeState},
     jobs::{solver::Solver, store::JobStore},
     pool::JobManager,
+    status,
     worker::{self, Arrays},
 };
 use std::{path::PathBuf, sync::Arc};
@@ -50,6 +51,11 @@ struct Args {
     /// Address to serve the API on.
     #[arg(long, default_value = "0.0.0.0:8082")]
     bind: String,
+
+    /// This service's name in its status, for people choosing among several
+    /// job services; the machine's host name by default.
+    #[arg(long)]
+    name: Option<String>,
 
     /// Jobs running at once.
     #[arg(long, default_value_t = 1)]
@@ -147,6 +153,11 @@ async fn main() {
         stop: stop.clone(),
         notifications,
         jobs: jobs.clone(),
+        name: args
+            .name
+            .or_else(status::host_name)
+            .unwrap_or_else(|| "job service".into())
+            .into(),
     };
 
     let router = api::router()
