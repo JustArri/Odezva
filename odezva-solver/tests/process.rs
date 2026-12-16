@@ -1,4 +1,5 @@
-//! The worker binary and the runtime's process solvers, end to end.
+//! Solver programs and the job service's process solvers, end to end, with
+//! the test solvers.
 
 use odezva_core::data::{
     domain::{Dimension, Face},
@@ -11,14 +12,14 @@ use odezva_core::data::{
     setup::{SetupId, SetupInput, SolverSetup},
     units::{Interval, Units},
 };
-use odezva_runtime::{
+use odezva_solver::{
+    files::write_results,
     jobs::{
         JobSpec,
-        solver::{RunContext, Solver, mesh_job, run_job},
+        solver::{RunContext, Solver, run_job, run_job_into},
         test_solver::{TestKind, TestSolver},
     },
-    solvers::fdtd_1d::Fdtd1d,
-    worker::remote_solvers,
+    worker::{Arrays, process_solvers},
 };
 use std::sync::{
     Arc,
@@ -26,16 +27,12 @@ use std::sync::{
 };
 
 const TD: SetupId = SetupId(0);
-const FDTD: SetupId = SetupId(1);
 
 fn command(extra: &str) -> String {
-    format!(
-        "{} --test-solver {extra}",
-        env!("CARGO_BIN_EXE_odezva-worker")
-    )
+    format!("{} {extra}", env!("CARGO_BIN_EXE_odezva-test-solver"))
 }
 
-/// A slab with a port and a probe; a test-solver setup and a 1D FDTD one.
+/// A slab with a port and a probe, and a test-solver setup.
 fn spec(setup: SetupId) -> JobSpec {
     let mut project = Project::new(
         "worker".into(),
@@ -70,14 +67,12 @@ fn spec(setup: SetupId) -> JobSpec {
             },
         })
         .unwrap();
-    for (name, solver) in [("td", "test_time_domain"), ("fdtd", "fdtd_1d")] {
-        project
-            .create_setup(SetupInput {
-                name: name.into(),
-                setup: SolverSetup::new(solver),
-            })
-            .unwrap();
-    }
+    project
+        .create_setup(SetupInput {
+            name: "td".into(),
+            setup: SolverSetup::new("test_time_domain"),
+        })
+        .unwrap();
     JobSpec {
         project: serde_json::from_value(serde_json::to_value(&project).unwrap()).unwrap(),
         setup,
@@ -85,26 +80,16 @@ fn spec(setup: SetupId) -> JobSpec {
     }
 }
 
-fn remote(extra: &str, id: &str) -> Arc<dyn Solver> {
-    remote_solvers(&command(extra))
+fn process(extra: &str, arrays: Arrays) -> Arc<dyn Solver> {
+    process_solvers(&command(extra), arrays)
         .unwrap()
         .into_iter()
-        .find(|solver| solver.info().id == id)
-        .expect("the worker hosts it")
+        .find(|solver| solver.info().id == "test_time_domain")
+        .expect("the program hosts it")
 }
 
 #[test]
-fn a_worker_describes_its_solvers_as_the_runtime_does() {
-    let solver = remote("", "fdtd_1d");
-    assert_eq!(solver.info(), Fdtd1d.info());
-    assert_eq!(
-        solver.mesher().map(|mesher| mesher.info()),
-        Fdtd1d.mesher().map(|mesher| mesher.info())
-    );
-}
-
-#[test]
-fn a_job_in_a_worker_gives_the_results_and_progress_of_one_in_process() {
+fn a_job_in_a_process_gives_the_results_and_progress_of_one_in_process() {
     let spec = spec(TD);
     let run = |solver: &dyn Solver| {
         let mut progress = Vec::new();
@@ -114,28 +99,48 @@ fn a_job_in_a_worker_gives_the_results_and_progress_of_one_in_process() {
         (results, progress)
     };
     let (local, local_progress) = run(&TestSolver::new(TestKind::TimeDomain));
-    let (remote, remote_progress) = run(remote("", "test_time_domain").as_ref());
+    let (remote, remote_progress) = run(process("", Arrays::Inline).as_ref());
     assert_eq!(remote, local);
     assert!(remote_progress.len() >= local_progress.len() - 1);
     assert_eq!(remote_progress.last(), local_progress.last());
 }
 
 #[test]
-fn a_worker_meshes_as_the_mesher_in_process() {
-    let spec = spec(FDTD);
-    let solver = remote("", "fdtd_1d");
-    let mesh = mesh_job(&spec, &solver.info(), solver.mesher().unwrap().as_ref()).unwrap();
-    let local = mesh_job(&spec, &Fdtd1d.info(), Fdtd1d.mesher().unwrap().as_ref()).unwrap();
-    assert_eq!(mesh, local);
+fn a_process_writes_the_arrays_an_in_process_run_would() {
+    let spec = spec(TD);
+    let root = std::env::temp_dir().join(format!("odezva-process-{}", std::process::id()));
+    let (here, there) = (root.join("here"), root.join("there"));
+    let local = run_job(
+        &spec,
+        &TestSolver::new(TestKind::TimeDomain),
+        &mut RunContext::detached(),
+    )
+    .unwrap();
+    let expected = write_results(&here, local).unwrap();
+    let solver = process("", Arrays::Files);
+    let index = run_job_into(&spec, solver.as_ref(), &mut RunContext::detached(), &there).unwrap();
+    assert_eq!(index, expected);
+    let mut files = 0;
+    for output in &index.outputs {
+        let dir = output.output.to_string();
+        for (_, array) in output.data.arrays() {
+            let name = format!("{}.npy", array.dataset);
+            let read = |base: &std::path::Path| std::fs::read(base.join(&dir).join(&name)).unwrap();
+            assert_eq!(read(&there), read(&here), "{name}");
+            files += 1;
+        }
+    }
+    assert!(files > 0);
+    std::fs::remove_dir_all(&root).unwrap();
 }
 
 #[test]
-fn cancelling_stops_the_worker() {
+fn cancelling_stops_the_process() {
     let spec = spec(TD);
     let cancelled = Arc::new(AtomicBool::new(false));
     let flag = cancelled.clone();
     let mut context = RunContext::new(cancelled, move |_| flag.store(true, Ordering::Relaxed));
-    let solver = remote("--test-solver-step-ms 200", "test_time_domain");
+    let solver = process("--step-ms 200", Arrays::Files);
     let started = std::time::Instant::now();
     let error = run_job(&spec, solver.as_ref(), &mut context).unwrap_err();
     assert!(error.is_cancelled(), "{error}");
@@ -143,7 +148,7 @@ fn cancelling_stops_the_worker() {
 }
 
 #[test]
-fn a_worker_without_the_solver_fails_the_job() {
+fn a_process_without_the_solver_fails_the_job() {
     let mut spec = spec(TD);
     spec.project = serde_json::from_value({
         let mut value = serde_json::to_value(&spec.project).unwrap();
@@ -151,7 +156,7 @@ fn a_worker_without_the_solver_fails_the_job() {
         value
     })
     .unwrap();
-    let solver = remote("", "test_time_domain");
+    let solver = process("", Arrays::Inline);
     let error = run_job(&spec, solver.as_ref(), &mut RunContext::detached()).unwrap_err();
     assert!(error.to_string().contains("nowhere"), "{error}");
 }

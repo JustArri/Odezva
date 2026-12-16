@@ -1,21 +1,40 @@
 use clap::{ArgAction, Parser};
 use odezva_runtime::{
     api::{self, RuntimeState},
-    jobs::{
-        solver::Solver,
-        store::JobStore,
-        test_solver::{TestKind, TestSolver},
-    },
+    jobs::{solver::Solver, store::JobStore},
     pool::JobManager,
-    solvers, worker,
+    worker::{self, Arrays},
 };
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{path::PathBuf, sync::Arc};
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 use tower_http::{compression::CompressionLayer, cors::CorsLayer};
-use tracing::{error, info};
+use tracing::{error, info, warn};
 
 const VERSION: &str = env!("APP_VERSION");
+
+/// The solver programs built with this one, hosted from beside it.
+const DEFAULT_SOLVERS: &[&str] = &["odezva-fdtd-1d", "odezva-fdfd-1d"];
+
+/// The program `name` in this one's directory, as a shell word; `None`, with
+/// a warning, when it is not there.
+fn beside(name: &str) -> Option<String> {
+    let path = std::env::current_exe()
+        .ok()?
+        .parent()?
+        .join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+    if !path.is_file() {
+        warn!(
+            "{} not found: build it with `cargo build --workspace`, or name solvers with --solver",
+            path.display()
+        );
+        return None;
+    }
+    Some(format!(
+        "'{}'",
+        path.to_string_lossy().replace('\'', "'\\''")
+    ))
+}
 
 #[derive(Parser, Debug)]
 #[command(
@@ -37,8 +56,9 @@ struct Args {
     workers: usize,
 
     /// Also host the test solvers (`test_time_domain`,
-    /// `test_frequency_domain`); they have no physics and write placeholder
-    /// results. For development only.
+    /// `test_frequency_domain`) of `odezva-test-solver` beside this program;
+    /// they have no physics and write placeholder results. For development
+    /// only.
     #[arg(long)]
     test_solver: bool,
 
@@ -47,10 +67,21 @@ struct Args {
     #[arg(long, default_value_t = 0, requires = "test_solver")]
     test_solver_step_ms: u64,
 
-    /// A worker command whose solvers this service hosts, each job in a
-    /// process of its own, such as `odezva-worker` or `ssh host
-    /// odezva-worker`; run by the shell. A solver it has replaces a built-in
-    /// one with the same id. May be given more than once.
+    /// Host only the solvers given with `--solver` and `--remote`, not the
+    /// solver programs beside this one.
+    #[arg(long)]
+    no_default_solvers: bool,
+
+    /// A solver program on this machine whose solvers this service hosts,
+    /// each job in a process of its own that writes its arrays straight into
+    /// the job's directory; run by the shell, so it may carry options. A
+    /// solver it has replaces one with the same id given before. May be
+    /// given more than once.
+    #[arg(long, value_name = "COMMAND")]
+    solver: Vec<String>,
+
+    /// Like `--solver`, for a command that runs elsewhere, such as `ssh host
+    /// odezva-fdtd-1d`: its arrays come back inline over stdio.
     #[arg(long, value_name = "COMMAND")]
     remote: Vec<String>,
 
@@ -82,31 +113,51 @@ async fn main() {
     info!("** Odezva runtime version: {VERSION} **");
 
     let store = JobStore::open_default().expect("failed to open the jobs directory");
-    let mut solvers = solvers::available();
+    let mut commands = Vec::new();
+    if !args.no_default_solvers {
+        commands.extend(DEFAULT_SOLVERS.iter().filter_map(|name| beside(name)));
+    }
     if args.test_solver {
         info!("Hosting the test solvers too: their results are placeholders");
-        let delay = Duration::from_millis(args.test_solver_step_ms);
-        solvers.extend(
-            TestKind::ALL.into_iter().map(|kind| {
-                Arc::new(TestSolver::new(kind).with_step_delay(delay)) as Arc<dyn Solver>
-            }),
-        );
+        match beside("odezva-test-solver") {
+            Some(command) => {
+                commands.push(format!("{command} --step-ms {}", args.test_solver_step_ms));
+            }
+            None => std::process::exit(1),
+        }
     }
-
-    for command in &args.remote {
-        let remote = match worker::remote_solvers(command) {
-            Ok(remote) => remote,
+    let mut hosted: Vec<(String, Arrays)> = commands
+        .into_iter()
+        .map(|command| (command, Arrays::Files))
+        .collect();
+    hosted.extend(
+        args.solver
+            .into_iter()
+            .map(|command| (command, Arrays::Files)),
+    );
+    hosted.extend(
+        args.remote
+            .into_iter()
+            .map(|command| (command, Arrays::Inline)),
+    );
+    let mut solvers: Vec<Arc<dyn Solver>> = Vec::new();
+    for (command, arrays) in &hosted {
+        let found = match worker::process_solvers(command, *arrays) {
+            Ok(found) => found,
             Err(error) => {
                 error!("{error}");
                 std::process::exit(1);
             }
         };
-        for solver in remote {
+        for solver in found {
             let id = solver.info().id;
-            info!("Hosting '{id}' through '{command}'");
-            solvers.retain(|own| own.info().id != id);
+            info!("Hosting '{id}' through {command}");
+            solvers.retain(|known| known.info().id != id);
             solvers.push(solver);
         }
+    }
+    if solvers.is_empty() {
+        warn!("Hosting no solvers: jobs will be refused");
     }
 
     let stop = CancellationToken::new();

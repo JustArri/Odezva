@@ -873,6 +873,7 @@ dependencies = [
  "directories",
  "futures-util",
  "odezva-core",
+ "odezva-solver",
  "serde",
  "serde_json",
  "thiserror",
@@ -885,6 +886,29 @@ dependencies = [
  "utoipa-axum",
  "utoipa-scalar",
  "uuid",
+]
+
+[[package]]
+name = "odezva-solver"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "odezva-core",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "odezva-solvers-1d"
+version = "0.1.0"
+dependencies = [
+ "odezva-core",
+ "odezva-solver",
+ "serde_json",
+ "tracing",
 ]
 
 [[package]]

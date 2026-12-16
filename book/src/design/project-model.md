@@ -563,10 +563,12 @@ running it.
 ## Jobs, workers and results
 
 Status: implemented (steps 8–10): the shared types in `odezva-core/src/jobs`,
-the solver interface, store, worker pool and endpoints in `odezva-runtime`,
-the 1D time-domain solver in `odezva-runtime/src/solvers/fdtd_1d` (see "1D
-time-domain solver"). A setup naming a solver the service does not host
-answers 501. `odezva-runtime --test-solver` also hosts the two test solvers
+the solver interface, recording and process protocol in `odezva-solver`,
+the store, worker pool and endpoints in `odezva-runtime`, and the 1D
+solvers in `odezva-solvers-1d` (see "1D time-domain solver"), each a
+program the job service runs per job ([solver programs](solver-binaries.md)).
+A setup naming a solver the service does not host answers 501.
+`odezva-runtime --test-solver` also hosts the two test solvers
 (`test_time_domain`, `test_frequency_domain`).
 
 ### Jobs
@@ -664,10 +666,10 @@ change, not on every progress report. The `queued` event is sent before a
 worker can start the job, so events always arrive in state order. Cancelling a
 queued job removes it; cancelling a running one sets its flag, and the job
 ends as `Cancelled` with no results. Stopping the app fails queued and running
-jobs as interrupted; a crash leaves them for the next start to fail. A
-remote worker (`odezva-worker`, see [workers](workers.md)) receives the same
-`JobSpec` on stdin and sends back the same events as JSON lines; nothing
-else changes.
+jobs as interrupted; a crash leaves them for the next start to fail. Every
+job runs in a process of its solver's program
+([solver programs](solver-binaries.md)), on this machine or another, which
+receives the `JobSpec` on stdin and sends back the events as JSON lines.
 
 ### Excitations in a run
 
@@ -787,7 +789,7 @@ Agreed on 2026-12-14:
 
 ## 1D time-domain solver
 
-`odezva-runtime/src/solvers/fdtd_1d` (`fdtd_1d`, "1D FDTD"). FDTD on a
+`odezva-solvers-1d/src/fdtd_1d` (`fdtd_1d`, "1D FDTD"). FDTD on a
 non-uniform Yee grid along z. Settings: `cells_per_wavelength`,
 `min_cell_size` (Mesh), `stop` (`energy_decay` with `level_db`, or
 `duration` with `duration`), `frequency_points` (Results).
@@ -1272,8 +1274,8 @@ regions, plane waves in the x–z plane, the 2D geometry view and its
 material map. Solvers refuse 2D through their capabilities until one runs
 it.
 
-Later: remote workers (an `odezva-worker` binary reading a `JobSpec`), a
-frequency-domain solver, 2D and 3D solvers.
+Since then: solver programs reading a `JobSpec` on stdin, here or over
+SSH, and a 1D frequency-domain solver. Later: 2D and 3D solvers.
 
 ## Decisions
 

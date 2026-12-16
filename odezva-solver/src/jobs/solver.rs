@@ -14,12 +14,15 @@ use crate::{
     },
     jobs::{
         JobSpec, Phase, Progress, SubmitError,
-        results::{Array, DiagnosticResult, Results},
+        results::{Array, ArrayRef, DiagnosticResult, Results},
     },
 };
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
+use std::{
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 /// What a solver gets: the snapshot's model, already checked for the setup,
@@ -114,6 +117,20 @@ pub trait Solver: Send + Sync {
         input: &SolverInput,
         context: &mut RunContext,
     ) -> Result<Results<Array>, SolverError>;
+
+    /// Runs as [`Solver::run`] does, with every array written under `dir`
+    /// as [`crate::files`] lays them out; returns the index. A solver in
+    /// another process writes them there itself.
+    fn run_into(
+        &self,
+        input: &SolverInput,
+        context: &mut RunContext,
+        dir: &Path,
+    ) -> Result<Results<ArrayRef>, SolverError> {
+        let results = self.run(input, context)?;
+        crate::files::write_results(dir, results)
+            .map_err(|error| SolverError::Failed(format!("writing the results failed: {error}")))
+    }
 
     /// The mesher it discretizes the structure with, if it has one.
     fn mesher(&self) -> Option<Arc<dyn Mesher>> {
@@ -211,6 +228,29 @@ pub fn run_job(
     solver: &dyn Solver,
     context: &mut RunContext,
 ) -> Result<Results<Array>, JobError> {
+    with_input(spec, solver, context, |input, context| {
+        solver.run(input, context)
+    })
+}
+
+/// Runs a job as [`run_job`] does, with its arrays written under `dir`.
+pub fn run_job_into(
+    spec: &JobSpec,
+    solver: &dyn Solver,
+    context: &mut RunContext,
+    dir: &Path,
+) -> Result<Results<ArrayRef>, JobError> {
+    with_input(spec, solver, context, |input, context| {
+        solver.run_into(input, context, dir)
+    })
+}
+
+fn with_input<T>(
+    spec: &JobSpec,
+    solver: &dyn Solver,
+    context: &mut RunContext,
+    run: impl FnOnce(&SolverInput, &mut RunContext) -> Result<T, SolverError>,
+) -> Result<T, JobError> {
     context.report(Progress::new(Phase::Preparing));
     let model = spec.model()?;
     let setup = model
@@ -233,5 +273,5 @@ pub fn run_job(
         setup,
         settings: &settings,
     };
-    Ok(solver.run(&input, context)?)
+    Ok(run(&input, context)?)
 }
