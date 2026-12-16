@@ -15,7 +15,18 @@ interface Layout {
     playbackFps: number;
     sampledColors: boolean;
     complexViews: Record<string, string>;
+    canvasGrids: Record<string, CanvasGrid>;
 }
+
+/**
+ * The 2D canvas grid of a project: its spacing in project length units
+ * (`null`: chosen from the zoom), how many parts minor lines divide it in
+ * (1: none), whether it is drawn, and whether drags snap to it without
+ * Ctrl (Ctrl then drags freely).
+ */
+export type CanvasGrid = { step: number | null; minor: number; show: boolean; snap: boolean };
+
+export const DEFAULT_GRID: CanvasGrid = { step: null, minor: 5, show: true, snap: false };
 
 export type ViewRange = { start: number; end: number };
 
@@ -28,7 +39,8 @@ const defaults: Layout = {
     geometryRanges: {},
     playbackFps: 15,
     sampledColors: true,
-    complexViews: {}
+    complexViews: {},
+    canvasGrids: {}
 };
 
 function stored(): Layout {
@@ -40,6 +52,9 @@ function stored(): Layout {
         }
         if (!layout.complexViews || typeof layout.complexViews !== 'object') {
             layout.complexViews = {};
+        }
+        if (!layout.canvasGrids || typeof layout.canvasGrids !== 'object') {
+            layout.canvasGrids = {};
         }
         return layout;
     } catch {
@@ -124,6 +139,15 @@ export const ui = {
     },
     setComplexView(kind: string, view: string) {
         state.complexViews[kind] = view;
+        remember();
+    },
+    canvasGrid(projectId: string): CanvasGrid {
+        return { ...DEFAULT_GRID, ...state.canvasGrids[projectId] };
+    },
+    setCanvasGrid(projectId: string, grid: CanvasGrid) {
+        const step = grid.step != null && grid.step > 0 ? grid.step : null;
+        const minor = Math.min(20, Math.max(1, Math.round(grid.minor) || 1));
+        state.canvasGrids[projectId] = { ...grid, step, minor };
         remember();
     }
 };

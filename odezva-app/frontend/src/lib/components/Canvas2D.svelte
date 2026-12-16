@@ -10,6 +10,7 @@
     import plus from '@iconify-icons/lucide/plus';
     import trash from '@iconify-icons/lucide/trash-2';
     import scan from '@iconify-icons/lucide/scan';
+    import gridIcon from '@iconify-icons/lucide/grid-3x3';
     import type {
         Boundary,
         Face,
@@ -22,7 +23,7 @@
     import { errorMessage } from '$lib/api/fetch';
     import { appendObject, confirmDeleteGroup, confirmDeleteObject } from '$lib/objects';
     import { cssColor } from '$lib/materials';
-    import { constant, formatAt, niceStep, ticks } from '$lib/geometry';
+    import { constant, formatAt, niceStep } from '$lib/geometry';
     import { drawOrder, extent2d, outline, outlinePath, type Bounds } from '$lib/shapes';
     import {
         affineOf,
@@ -44,6 +45,7 @@
     import { groupContentBounds, isInside, middle, shapeBounds } from '$lib/tree';
     import { formatNumber, lengthUnits } from '$lib/units';
     import { select, selectGroup, selectedGroup, selectedId } from '$lib/selection';
+    import { ui, type CanvasGrid } from '$lib/state/ui.svelte';
 
     let { store }: { store: ProjectStore } = $props();
 
@@ -87,13 +89,23 @@
     }
 
     $effect(() => {
-        if (width > 0 && height > 0 && (!view || !untrack(() => placed))) untrack(fit);
+        // Follows the size only: fit sets the view, which must not run this again.
+        if (width > 0 && height > 0 && untrack(() => !view || !placed)) untrack(fit);
     });
 
     const v = $derived(view ?? { cx: 0, cz: 0, scale: 1 });
     const px = (x: number) => width / 2 + (x - v.cx) * v.scale;
     const pz = (z: number) => height / 2 - (z - v.cz) * v.scale;
     const screen = ([x, z]: XZ): XZ => [px(x), pz(z)];
+    const gridSettings = $derived(ui.canvasGrid(store.id));
+    let gridOpen = $state(false);
+    const setGrid = (change: Partial<CanvasGrid>) =>
+        ui.setCanvasGrid(store.id, { ...gridSettings, ...change });
+
+    /** Snapping is on by the grid setting, and Ctrl turns it the other way. */
+    const snapping = (event: PointerEvent) =>
+        gridSettings.snap !== (event.ctrlKey || event.metaKey);
+    const digitsOf = (step: number) => Math.max(0, Math.ceil(-Math.log10(step) - 1e-9));
     const toWorld = (sx: number, sy: number): XZ => [
         v.cx + (sx - width / 2) / v.scale,
         v.cz - (sy - height / 2) / v.scale
@@ -324,13 +336,12 @@
         const start = drag.values;
         const back = inverse(drag.node.parent);
         if (!back) return;
-        const grid = niceStep(1 / v.scale, 16);
         let values: TransformValues = start;
         if (drag.mode === 'move') {
             const shift = applyLinear(back, [m[0] - drag.start[0], m[1] - drag.start[1]]);
             let translate: XZ = [start.translate[0] + shift[0], start.translate[1] + shift[1]];
-            if (event.ctrlKey || event.metaKey)
-                translate = translate.map((t) => Math.round(t / grid) * grid) as XZ;
+            if (snapping(event))
+                translate = translate.map((t) => Math.round(t / snapStep) * snapStep) as XZ;
             values = { ...start, translate };
         } else if (drag.mode === 'rotate') {
             const q = apply(drag.node.parent, [
@@ -371,8 +382,7 @@
                 if (drag.handle.sx && Math.abs(h[0]) > 1e-12) scale[0] = u[0] / h[0];
                 if (drag.handle.sz && Math.abs(h[1]) > 1e-12) scale[1] = u[1] / h[1];
             }
-            if (event.ctrlKey || event.metaKey)
-                scale = scale.map((f) => Math.round(f * 20) / 20) as XZ;
+            if (snapping(event)) scale = scale.map((f) => Math.round(f * 20) / 20) as XZ;
             scale = scale.map((f) => (Math.abs(f) < 1e-3 ? (f < 0 ? -1e-3 : 1e-3) : f)) as XZ;
             values = { ...start, scale };
         }
@@ -381,8 +391,16 @@
 
     /** Rounds values to what the view can show, so a drag does not leave long decimals. */
     function rounded(values: TransformValues): TransformValues {
-        const step = niceStep(1 / v.scale, 1);
-        const length = (value: number) => Number(formatAt(value, step));
+        // As fine as the view shows, and as the grid needs, so snapped values stay on it.
+        const decimals = (step: number) => {
+            const text = String(Number(step.toPrecision(9)));
+            return text.includes('.') ? text.split('.')[1].length : 0;
+        };
+        const digits = Math.max(digitsOf(niceStep(1 / v.scale, 1)), decimals(snapStep));
+        const length = (value: number) => {
+            const fixed = Number(value.toFixed(Math.min(12, digits)));
+            return fixed === 0 ? 0 : fixed;
+        };
         return {
             translate: values.translate.map(length) as XZ,
             origin: values.origin.map(length) as XZ,
@@ -420,6 +438,7 @@
     }
 
     function cancelDrag(event: KeyboardEvent) {
+        if (event.key === 'Escape') gridOpen = false;
         if (event.key === 'Escape' && drag) {
             drag = null;
             draft = null;
@@ -526,12 +545,61 @@
 
     // ---- The grid: lines at round values across what is in view.
 
+    /** One step for both axes, so the grid has square cells: round values about 90 px apart. */
+    const labelStep = $derived(niceStep(1 / v.scale, 90));
     const grid = $derived.by(() => {
         const [x0, z1] = toWorld(0, 0);
         const [x1, z0] = toWorld(width, height);
+        return { x: multiples(x0, x1, labelStep), z: multiples(z0, z1, labelStep) };
+    });
+
+    /** Multiples of the step in [a, b]; with `skip`, leaves out every skip-th. */
+    function multiples(a: number, b: number, step: number, skip = 0): number[] {
+        const result: number[] = [];
+        for (let k = Math.ceil(a / step); k * step <= b && result.length < 4000; k++) {
+            if (!skip || k % skip !== 0) result.push(Number((k * step).toPrecision(12)) || 0);
+        }
+        return result;
+    }
+
+    /** Lines closer than this many pixels are left out. */
+    const MIN_GAP = 6;
+
+    /**
+     * The spacing of major and minor lines along each axis. Without a set
+     * spacing, major lines are at the labels; a set spacing thins to every
+     * 2nd, 5th, 10th… line while closer than the gap, and then has no minor
+     * lines. Minor lines show only while far enough apart.
+     */
+    const gridSteps = $derived.by(() => {
+        const base = gridSettings.step;
+        const thinned = base != null && base * v.scale < MIN_GAP;
+        const major =
+            base == null
+                ? labelStep
+                : thinned
+                  ? base * niceStep(MIN_GAP / (base * v.scale), 1)
+                  : base;
+        const parts = gridSettings.minor;
+        const minor =
+            !thinned && parts > 1 && (major / parts) * v.scale >= MIN_GAP ? major / parts : null;
+        return { major, minor, parts };
+    });
+
+    /** Drags snap to the finest lines drawn (or that would be drawn). */
+    const snapStep = $derived(gridSteps.minor ?? gridSteps.major);
+
+    const gridLines = $derived.by(() => {
+        if (!gridSettings.show) return { x: [], z: [], minorX: [], minorZ: [] };
+        const [x0, z1] = toWorld(0, 0);
+        const [x1, z0] = toWorld(width, height);
+        const { major, minor, parts } = gridSteps;
         return {
-            x: ticks(x0, x1, Math.max(2, Math.round(width / 110))),
-            z: ticks(z0, z1, Math.max(2, Math.round(height / 90)))
+            x: multiples(x0, x1, major),
+            z: multiples(z0, z1, major),
+            // Minor lines leave out where major ones are.
+            minorX: minor ? multiples(x0, x1, minor, parts) : [],
+            minorZ: minor ? multiples(z0, z1, minor, parts) : []
         };
     });
 
@@ -600,6 +668,7 @@
         role="application"
         aria-label="Geometry in the x–z plane"
         onpointerdown={(event) => {
+            gridOpen = false;
             if (event.button === 1 || event.button === 0) startPan(event);
         }}
         onpointermove={moveDrag}
@@ -619,7 +688,25 @@
             </marker>
         </defs>
 
-        {#each grid.x as tick (tick)}
+        {#each gridLines.minorX as tick (tick)}
+            <line
+                x1={px(tick)}
+                x2={px(tick)}
+                y1="0"
+                y2={height}
+                class="stroke-line opacity-40"
+                stroke-width="0.5" />
+        {/each}
+        {#each gridLines.minorZ as tick (tick)}
+            <line
+                x1="0"
+                x2={width}
+                y1={pz(tick)}
+                y2={pz(tick)}
+                class="stroke-line opacity-40"
+                stroke-width="0.5" />
+        {/each}
+        {#each gridLines.x as tick (tick)}
             <line
                 x1={px(tick)}
                 x2={px(tick)}
@@ -628,7 +715,7 @@
                 class="stroke-line"
                 stroke-width="0.5" />
         {/each}
-        {#each grid.z as tick (tick)}
+        {#each gridLines.z as tick (tick)}
             <line
                 x1="0"
                 x2={width}
@@ -870,6 +957,18 @@
             }}>
             <Icon icon={scan} class="size-3.5" />
         </button>
+        <button
+            type="button"
+            class={[
+                'btn btn-ghost btn-sm bg-panel/80 size-7 px-0',
+                (gridOpen || gridSettings.snap) && 'text-accent'
+            ]}
+            title="Grid"
+            aria-label="Grid settings"
+            aria-expanded={gridOpen}
+            onclick={() => (gridOpen = !gridOpen)}>
+            <Icon icon={gridIcon} class="size-3.5" />
+        </button>
         {#if selectedObject || selectedGroupInfo}
             <button
                 type="button"
@@ -882,10 +981,60 @@
         {/if}
     </div>
 
+    {#if gridOpen}
+        <div
+            class="bg-panel border-line absolute top-1.5 right-10 grid w-56 gap-2 rounded-md border p-2.5 text-xs shadow">
+            <label class="flex items-center gap-2">
+                <input
+                    type="checkbox"
+                    checked={gridSettings.show}
+                    onchange={(event) => setGrid({ show: event.currentTarget.checked })} />
+                Show the grid
+            </label>
+            <label class="grid gap-1">
+                <span class="label">Spacing ({unit})</span>
+                <input
+                    type="number"
+                    class="control"
+                    min="0"
+                    step="any"
+                    placeholder="from the zoom"
+                    value={gridSettings.step ?? ''}
+                    onchange={(event) => {
+                        const value = event.currentTarget.valueAsNumber;
+                        setGrid({ step: Number.isFinite(value) && value > 0 ? value : null });
+                    }} />
+            </label>
+            <label class="grid gap-1">
+                <span class="label">Minor lines: parts per spacing</span>
+                <input
+                    type="number"
+                    class="control"
+                    min="1"
+                    max="20"
+                    step="1"
+                    value={gridSettings.minor}
+                    onchange={(event) => setGrid({ minor: event.currentTarget.valueAsNumber })} />
+            </label>
+            <label class="flex items-center gap-2">
+                <input
+                    type="checkbox"
+                    checked={gridSettings.snap}
+                    onchange={(event) => setGrid({ snap: event.currentTarget.checked })} />
+                Snap to the grid
+            </label>
+            <p class="text-muted">
+                Snapping moves to the finest lines shown and scales in steps of 0.05; Ctrl
+                {gridSettings.snap ? 'drags freely' : 'snaps'}. An empty spacing follows the zoom; 1
+                part means no minor lines. Kept per project in this browser.
+            </p>
+        </div>
+    {/if}
+
     {#if inGeometry && (selectedObject || selectedGroupInfo) && width > 640}
         <div class="text-faint pointer-events-none absolute top-2 left-2 text-[11px]">
             Drag to move · handles scale (Shift: in proportion) · the knob rotates (Shift: 15°) ·
-            Ctrl snaps · Esc cancels
+            Ctrl {gridSettings.snap ? 'frees' : 'snaps'} · Esc cancels
         </div>
     {/if}
 
