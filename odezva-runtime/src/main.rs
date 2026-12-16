@@ -7,7 +7,7 @@ use odezva_runtime::{
         test_solver::{TestKind, TestSolver},
     },
     pool::JobManager,
-    solvers,
+    solvers, worker,
 };
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::sync::broadcast;
@@ -47,6 +47,13 @@ struct Args {
     #[arg(long, default_value_t = 0, requires = "test_solver")]
     test_solver_step_ms: u64,
 
+    /// A worker command whose solvers this service hosts, each job in a
+    /// process of its own, such as `odezva-worker` or `ssh host
+    /// odezva-worker`; run by the shell. A solver it has replaces a built-in
+    /// one with the same id. May be given more than once.
+    #[arg(long, value_name = "COMMAND")]
+    remote: Vec<String>,
+
     /// Write the OpenAPI document to this file and exit.
     #[arg(long, value_name = "FILE")]
     openapi: Option<PathBuf>,
@@ -84,6 +91,22 @@ async fn main() {
                 Arc::new(TestSolver::new(kind).with_step_delay(delay)) as Arc<dyn Solver>
             }),
         );
+    }
+
+    for command in &args.remote {
+        let remote = match worker::remote_solvers(command) {
+            Ok(remote) => remote,
+            Err(error) => {
+                error!("{error}");
+                std::process::exit(1);
+            }
+        };
+        for solver in remote {
+            let id = solver.info().id;
+            info!("Hosting '{id}' through '{command}'");
+            solvers.retain(|own| own.info().id != id);
+            solvers.push(solver);
+        }
     }
 
     let stop = CancellationToken::new();

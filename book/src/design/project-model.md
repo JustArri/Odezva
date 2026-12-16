@@ -664,9 +664,10 @@ change, not on every progress report. The `queued` event is sent before a
 worker can start the job, so events always arrive in state order. Cancelling a
 queued job removes it; cancelling a running one sets its flag, and the job
 ends as `Cancelled` with no results. Stopping the app fails queued and running
-jobs as interrupted; a crash leaves them for the next start to fail. A remote
-worker later receives the same
-`JobSpec` and sends back the same events; nothing else changes.
+jobs as interrupted; a crash leaves them for the next start to fail. A
+remote worker (`odezva-worker`, see [workers](workers.md)) receives the same
+`JobSpec` on stdin and sends back the same events as JSON lines; nothing
+else changes.
 
 ### Excitations in a run
 
