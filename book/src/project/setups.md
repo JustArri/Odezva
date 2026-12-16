@@ -1,24 +1,25 @@
 # Simulation setups
 
 A setup says how to run the project: which solver, with which settings, and
-which excitations, and which of the solver's diagnostics to keep. A project
-can hold several, for example a coarse and a
-fine run, or two solvers for comparison. Setups are saved with the project,
+which excitations, which of the solver's diagnostics to keep, and what of
+the project it leaves out. A project can hold several, for example a coarse
+and a fine run, two solvers for comparison, or variants of the structure. Setups are saved with the project,
 so a study is reproducible.
 
 ```
 Setup { name, setup }
 
-setup { solver, settings?, excitations?, simultaneous?, diagnostics? }
+setup { solver, settings?, excitations?, simultaneous?, diagnostics?, disabled? }
 ```
 
 | Field | Meaning |
 |---|---|
 | `solver` | The solver's id, such as `fdtd_1d` (lowercase letters, digits, `_`) |
 | `settings` | The solver's settings by key; absent ones take the solver's default |
-| `excitations` | The excitations to run, by id; absent or `null` means all of them. An empty list is `invalid_reference`. |
+| `excitations` | The excitations to run, by id; absent or `null` means all of them the setup does not leave out. An empty list is `invalid_reference`. |
 | `simultaneous` | Drives to solve [together](#solving-excitations-together) in one run, instead of one run per terminal |
 | `diagnostics` | The solver's [diagnostics](#diagnostics) to produce, by id; none when absent |
+| `disabled` | What the setup [leaves out](#leaving-entities-out) of its model: `groups`, `objects`, `elements`, `excitations`, `outputs`, lists of ids |
 
 ## Settings belong to the solver
 
@@ -79,6 +80,55 @@ excitation's signal times an amplitude, starting after a delay:
   port. See [the design](../design/simultaneous.md).
 - A solver without the `simultaneous` capability reports `unsupported`.
 
+## Leaving entities out
+
+A setup can run the project **without** some of its parts, so one project
+holds several variants that differ only by setup: with and without a
+tuning screw, with and without a matching element.
+
+```json
+{ "name": "no screw", "setup": {
+    "solver": "fdtd_2d",
+    "disabled": { "groups": [1], "objects": [4], "elements": [0],
+                  "excitations": [2], "outputs": [3] } } }
+```
+
+- The setup's model is built as if those entities were not in the project:
+  left-out objects fill nothing and do not count for the extent, a
+  left-out group takes everything in it along, and a left-out excitation
+  is gone, not just undriven. Solvers never see them. A job keeps the
+  whole project in its snapshot, so it still shows what was left out.
+- Ids keep their meaning: results and outputs carry the project's ids.
+- Each list holds existing ids, once each (400 otherwise). An empty list
+  is the same as none. Deleting an entity a setup leaves out takes it off
+  the list; replacing the whole geometry empties every `objects` list.
+- A setup can only remove: what the project disables with `enabled: false`
+  is gone from every setup, and listing it again changes nothing.
+
+**Leaving out is not the same as not running.** `excitations` chooses
+which excitations are driven; an excitation that is not driven is still in
+the run, so a port that is not driven still absorbs at its face and still
+measures its waves. A left-out port is not there at all. "S11 with port 2
+matched" is `excitations: [p1]`; "S11 without port 2" is
+`disabled: { excitations: [p2] }`.
+
+What names a left-out entity is an issue, so nothing asked for by name
+disappears silently:
+
+| Reference | Result |
+|---|---|
+| `excitations` or a drive naming a left-out excitation | `conflict` on `excitations[i]` or `simultaneous.drives[i].excitation` |
+| An S-parameter or port-signal output **listing** a left-out port | `invalid_reference` on `ports[i]`: leave the output out too, or list fewer ports |
+| An output with `ports` absent | Covers the ports still there |
+| A probe, monitor, port or element now outside the smaller domain | `outside_domain` |
+| No objects left | `empty_domain` |
+
+A setup that leaves something out is **checked on its own model**: its
+entry in the model's `setup_issues` carries `model_issues`, the general
+issues of that model, which replace the project's `issues` for it (see
+[The model](model.md#setups-that-leave-entities-out)). A broken object the
+setup leaves out does not stop it.
+
 ## Diagnostics
 
 Outputs are what every solver gives the same way. A solver also knows
@@ -128,6 +178,12 @@ with a **Remove** button.
 **Excitations** runs them **one at a time** (all, or those ticked) or
 **together, in one run**: a table of drives, each a terminal with an
 amplitude and a delay, **Add drive**, and the reference signal.
+
+**Leave out** lists the geometry tree, the elements, the excitations and
+the outputs as checkboxes, with a count of what the setup leaves out in its
+header. Ticking a group shows its contents as left out with it; ticking an
+excitation also takes it off the excitations run or driven. The geometry
+tree marks what some setup leaves out ("off in 2 setups").
 
 **Diagnostics** lists the solver's diagnostics as checkboxes, each with what
 it holds, whether it comes per run or once per job, and what it costs. The

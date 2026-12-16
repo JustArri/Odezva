@@ -6,6 +6,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 ### Added
+ - setups that leave out objects, groups, elements, excitations or outputs, so one project holds several variants
  - a frames-per-period setting for the phase player
  - a phase player that plays 2D frequency maps through one period
  - 2D field results as x–z maps, played over time for time monitors, with the structure drawn over them at a chosen opacity

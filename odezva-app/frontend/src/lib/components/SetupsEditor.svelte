@@ -40,6 +40,8 @@
     import { timeUnits } from '$lib/units';
     import TextCell from './TextCell.svelte';
     import MeshPreview from './MeshPreview.svelte';
+    import LeaveOut from './LeaveOut.svelte';
+    import { isLeftOut, leftOutSummary } from '$lib/leaveOut';
 
     let { store }: { store: ProjectStore } = $props();
 
@@ -60,14 +62,17 @@
             count == null
                 ? 'all excitations'
                 : `${count} ${count === 1 ? 'excitation' : 'excitations'}`;
-        return `${solverName(entry.setup.solver)} · ${runs}`;
+        const left = leftOutSummary(entry.setup.disabled);
+        return `${solverName(entry.setup.solver)} · ${runs}${left ? ` · without ${left}` : ''}`;
     }
 
-    const editorIssues = $derived(
-        setup
-            ? (store.model?.setup_issues.find((entry) => entry.setup === setup.id)?.issues ?? [])
-            : []
-    );
+    /** A setup's own issues, then those of its model when it leaves things out. */
+    function issuesOf(id: number): ModelIssue[] {
+        const entry = store.model?.setup_issues.find((report) => report.setup === id);
+        return [...(entry?.issues ?? []), ...(entry?.model_issues ?? [])];
+    }
+
+    const editorIssues = $derived(setup ? issuesOf(setup.id) : []);
 
     // What the solver would reject, checked by the job service after each
     // change; `null` while unknown.
@@ -182,6 +187,7 @@
                     ) as SolverSetupString['settings'],
                     excitations: current.excitations,
                     simultaneous: current.simultaneous,
+                    disabled: current.disabled,
                     diagnostics: current.diagnostics?.filter((id) =>
                         solverById(solver)?.diagnostics?.some((spec) => spec.id === id)
                     )
@@ -238,6 +244,9 @@
             const chosen = current.excitations;
             const drives: DriveString[] = terminals
                 .filter((terminal) => chosen == null || chosen.includes(terminal.excitation))
+                .filter(
+                    (terminal) => !isLeftOut(current.disabled, 'excitations', terminal.excitation)
+                )
                 .map((terminal) => ({ ...terminal, amplitude: '1', delay: '0' }));
             return run(() =>
                 edits.setups.update(store, target.id, {
@@ -264,7 +273,12 @@
 
     function addDrive(target: SetupInfo) {
         const used = drivesOf(target).map(terminalKey);
-        const free = terminals.find((terminal) => !used.includes(terminalKey(terminal)));
+        const left = target.setup.disabled;
+        const free = terminals.find(
+            (terminal) =>
+                !used.includes(terminalKey(terminal)) &&
+                !isLeftOut(left, 'excitations', terminal.excitation)
+        );
         if (!free) return;
         return setDrives(target, [...drivesOf(target), { ...free, amplitude: '1', delay: '0' }]);
     }
@@ -338,9 +352,7 @@
         addLabel="New"
         empty="No setups: nothing can run yet.">
         {#snippet row(entry)}
-            {@const count =
-                store.model?.setup_issues.find((issues) => issues.setup === entry.id)?.issues
-                    .length ?? 0}
+            {@const count = issuesOf(entry.id).length}
             <div class="flex items-center gap-2">
                 <span class="truncate">{entry.name}</span>
                 {#if count}
@@ -537,7 +549,13 @@
                                                     );
                                                 }}>
                                                 {#each terminals as terminal (terminalKey(terminal))}
-                                                    <option value={terminalKey(terminal)}>
+                                                    <option
+                                                        value={terminalKey(terminal)}
+                                                        disabled={isLeftOut(
+                                                            settings.disabled,
+                                                            'excitations',
+                                                            terminal.excitation
+                                                        )}>
                                                         {terminalLabel(details, terminal)}
                                                     </option>
                                                 {/each}
@@ -645,13 +663,23 @@
                         {:else}
                             <ul class="grid gap-1 pl-6">
                                 {#each details.excitations as excitation (excitation.id)}
+                                    {@const left = isLeftOut(
+                                        settings.disabled,
+                                        'excitations',
+                                        excitation.id
+                                    )}
                                     <li>
-                                        <label class="flex items-center gap-2">
+                                        <label
+                                            class="flex items-center gap-2"
+                                            class:text-muted={left}>
                                             <input
                                                 type="checkbox"
-                                                disabled={settings.excitations == null}
-                                                checked={settings.excitations == null ||
-                                                    settings.excitations.includes(excitation.id)}
+                                                disabled={settings.excitations == null || left}
+                                                checked={!left &&
+                                                    (settings.excitations == null ||
+                                                        settings.excitations.includes(
+                                                            excitation.id
+                                                        ))}
                                                 onchange={(event) =>
                                                     toggleExcitation(
                                                         target,
@@ -659,6 +687,9 @@
                                                         event.currentTarget.checked
                                                     )} />
                                             {excitation.name}
+                                            {#if left}
+                                                <span class="text-faint text-xs">left out</span>
+                                            {/if}
                                         </label>
                                     </li>
                                 {/each}
@@ -666,6 +697,11 @@
                         {/if}
                     {/if}
                 </section>
+                <LeaveOut
+                    {details}
+                    setup={source(target)}
+                    commit={(next) =>
+                        run(() => edits.setups.update(store, target.id, { setup: next }))} />
                 {#if runner?.diagnostics?.length || unknownDiagnostics.length}
                     {@const wanted = settings.diagnostics ?? []}
                     {@const diagnosticSettings = (runner?.settings ?? []).filter(

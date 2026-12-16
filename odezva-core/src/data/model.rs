@@ -24,7 +24,7 @@ use crate::{
         object::{ObjectId, Shape},
         output::{Component, MAX_ORDER, Orders, OutputId, OutputKind, Outputs, Sampling},
         project::{FREQUENCY_END, FREQUENCY_START, ProjectDefinition},
-        setup::{Drive, SetupId, SolverSetup},
+        setup::{Disabled, Drive, SetupId, SolverSetup},
         shapes::{Outline, ShapeError, constant_shape},
         signal::{SignalId, SignalKind, Signals},
         touchstone_block::BlockFit,
@@ -91,6 +91,10 @@ pub struct ModelSetup {
 pub struct SetupIssues {
     pub setup: SetupId,
     pub issues: Vec<ModelIssue>,
+    /// For a setup that leaves entities out: the general issues of its own
+    /// model, which replace the model's `issues` for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_issues: Option<Vec<ModelIssue>>,
 }
 
 /// The computational domain, in meters.
@@ -509,13 +513,19 @@ impl Model {
         self.issues.is_empty()
     }
 
-    /// Whether `setup` can run: no general issues and none of its own.
+    /// Whether `setup` can run: no general issues and none of its own. A
+    /// setup that leaves entities out has its own general issues.
     pub fn can_run(&self, setup: SetupId) -> bool {
-        self.is_valid()
-            && self
-                .setup_issues
-                .iter()
-                .any(|report| report.setup == setup && report.issues.is_empty())
+        self.setup_issues.iter().any(|report| {
+            report.setup == setup
+                && report.issues.is_empty()
+                && self.general_issues(report).is_empty()
+        })
+    }
+
+    /// The general issues that apply to `report`'s setup.
+    pub fn general_issues<'a>(&'a self, report: &'a SetupIssues) -> &'a [ModelIssue] {
+        report.model_issues.as_deref().unwrap_or(&self.issues)
     }
 
     /// What `setup` uses that a solver with `capabilities` does not support;
@@ -610,7 +620,55 @@ impl Model {
         Some(issues)
     }
 
+    /// The project's model with nothing left out. Each setup that leaves
+    /// entities out is checked on its own model: its entry in
+    /// `setup_issues` carries that model's general issues.
     pub(crate) fn build(revision: u64, definition: &ProjectDefinition) -> Self {
+        let mut model = Self::build_without(revision, definition, &Disabled::default());
+        let mut variants: Vec<(Disabled, Model)> = Vec::new();
+        for (id, setup) in definition.setups.iter() {
+            let left_out = resolve_disabled(definition, &setup.setup().disabled);
+            if left_out.is_empty() {
+                continue;
+            }
+            let variant = match variants.iter().position(|(known, _)| *known == left_out) {
+                Some(index) => &variants[index].1,
+                None => {
+                    let variant = Self::build_without(revision, definition, &left_out);
+                    variants.push((left_out, variant));
+                    &variants.last().expect("pushed").1
+                }
+            };
+            let index = |setups: &[SetupIssues]| {
+                setups
+                    .iter()
+                    .position(|report| report.setup == id)
+                    .expect("every setup has an entry")
+            };
+            let (here, there) = (index(&model.setup_issues), index(&variant.setup_issues));
+            model.setups[here] = variant.setups[there].clone();
+            model.setup_issues[here] = SetupIssues {
+                model_issues: Some(variant.issues.clone()),
+                ..variant.setup_issues[there].clone()
+            };
+        }
+        model
+    }
+
+    /// The model `setup` runs on: without the entities it leaves out. The
+    /// model of the whole project when there is no such setup.
+    pub fn build_for(revision: u64, definition: &ProjectDefinition, setup: SetupId) -> Self {
+        let left_out = definition
+            .setups
+            .get(setup)
+            .map(|found| resolve_disabled(definition, &found.setup().disabled))
+            .unwrap_or_default();
+        Self::build_without(revision, definition, &left_out)
+    }
+
+    /// The model as if the entities `left_out` lists (resolved, so groups'
+    /// contents are listed too) were not in the project.
+    fn build_without(revision: u64, definition: &ProjectDefinition, left_out: &Disabled) -> Self {
         let ProjectDefinition {
             units,
             frequencies_of_interest,
@@ -647,7 +705,7 @@ impl Model {
         // parents'; `None` while a field has no constant value.
         let mut group_maps: BTreeMap<GroupId, Option<Affine>> = BTreeMap::new();
         for (id, group) in groups.iter() {
-            if !groups.enabled(Some(id)) {
+            if !groups.enabled(Some(id)) || left_out.groups.contains(&id) {
                 continue;
             }
             let values = field_values(group.transform(), engine, si);
@@ -670,7 +728,11 @@ impl Model {
         let mut unplaced = BTreeSet::new();
         let mut model_objects: Vec<_> = objects
             .iter()
-            .filter(|(_, object)| object.enabled() && groups.enabled(object.parent()))
+            .filter(|(id, object)| {
+                object.enabled()
+                    && groups.enabled(object.parent())
+                    && !left_out.objects.contains(id)
+            })
             .map(|(id, object)| {
                 let values = field_values(object.transform(), engine, si);
                 check_fields(
@@ -846,8 +908,10 @@ impl Model {
         if model_objects.is_empty() {
             let message = if objects.is_empty() {
                 "the domain is empty: add an object to give it a size"
-            } else {
+            } else if left_out.objects.is_empty() {
                 "the domain is empty: every object is disabled"
+            } else {
+                "the domain is empty: every object is disabled or left out by the setup"
             };
             issues.push(ModelIssue {
                 target: IssueTarget::Domain,
@@ -896,9 +960,16 @@ impl Model {
         };
 
         let boundaries = domain.boundaries();
-        let model_excitations =
-            build_excitations(excitations, dimension, boundaries, engine, si, &mut issues);
-        let model_elements = build_elements(elements, engine, si, &mut issues);
+        let model_excitations = build_excitations(
+            excitations,
+            &left_out.excitations,
+            dimension,
+            boundaries,
+            engine,
+            si,
+            &mut issues,
+        );
+        let model_elements = build_elements(elements, &left_out.elements, engine, si, &mut issues);
         if dimension == Dimension::Two {
             check_not_in_2d(&model_elements, &model_excitations, &mut issues);
         }
@@ -906,7 +977,8 @@ impl Model {
         check_current_densities(&model_excitations, extent, &mut issues);
         let model_outputs = build_outputs(
             outputs,
-            &model_excitations,
+            left_out,
+            (excitations, &model_excitations),
             (dimension, extent),
             engine,
             si,
@@ -930,6 +1002,28 @@ impl Model {
             let mut issues = Vec::new();
             let mut values = field_values(setup.setup(), engine, si);
             check_fields(target, "", &values, &mut issues);
+            let mut conflict = |field: String, excitation: ExcitationId| {
+                let name = excitations.get(excitation).map_or("", |found| found.name());
+                issues.push(ModelIssue {
+                    target,
+                    field: Some(field),
+                    code: IssueCode::Conflict,
+                    message: format!("excitation '{name}' is left out by the setup"),
+                });
+            };
+            for (index, &id) in values.excitations().unwrap_or_default().iter().enumerate() {
+                if left_out.excitations.contains(&id) {
+                    conflict(format!("excitations[{index}]"), id);
+                }
+            }
+            for (index, drive) in values.drives().iter().enumerate() {
+                if left_out.excitations.contains(&drive.excitation) {
+                    conflict(
+                        format!("simultaneous.drives[{index}].excitation"),
+                        drive.excitation,
+                    );
+                }
+            }
             let selected: Vec<_> = match (values.simultaneous(), values.excitations()) {
                 (Some(simultaneous), excitations) => {
                     if excitations.is_some() {
@@ -950,13 +1044,19 @@ impl Model {
                     );
                     let mut ids = Vec::new();
                     for drive in &simultaneous.drives {
-                        if !ids.contains(&drive.excitation) {
+                        if !ids.contains(&drive.excitation)
+                            && !left_out.excitations.contains(&drive.excitation)
+                        {
                             ids.push(drive.excitation);
                         }
                     }
                     ids
                 }
-                (None, Some(list)) => list.to_vec(),
+                (None, Some(list)) => list
+                    .iter()
+                    .copied()
+                    .filter(|id| !left_out.excitations.contains(id))
+                    .collect(),
                 (None, None) => model_excitations
                     .iter()
                     .map(|excitation| excitation.id)
@@ -999,12 +1099,20 @@ impl Model {
                 }
             }
             *values.excitations_mut() = Some(selected);
+            let resolved = resolve_disabled(definition, &values.disabled);
+            if resolved == *left_out {
+                values.disabled = resolved;
+            }
             model_setups.push(ModelSetup {
                 id,
                 name: setup.name().to_owned(),
                 setup: values,
             });
-            setup_issues.push(SetupIssues { setup: id, issues });
+            setup_issues.push(SetupIssues {
+                setup: id,
+                issues,
+                model_issues: None,
+            });
         }
 
         Self {
@@ -1029,6 +1137,64 @@ impl Model {
             issues,
             warnings,
         }
+    }
+}
+
+/// `disabled` with every group and object inside its groups listed too,
+/// each list in id order, and ids that do not exist dropped.
+fn resolve_disabled(definition: &ProjectDefinition, disabled: &Disabled) -> Disabled {
+    let groups = &definition.groups;
+    let inside = |parent: Option<GroupId>| {
+        groups
+            .ancestors(parent)
+            .iter()
+            .any(|id| disabled.groups.contains(id))
+    };
+    fn sorted<T: Ord>(mut ids: Vec<T>) -> Vec<T> {
+        ids.sort();
+        ids.dedup();
+        ids
+    }
+    Disabled {
+        groups: sorted(
+            groups
+                .ids()
+                .into_iter()
+                .filter(|&id| inside(Some(id)))
+                .collect(),
+        ),
+        objects: sorted(
+            definition
+                .geometry
+                .iter()
+                .filter(|(id, object)| disabled.objects.contains(id) || inside(object.parent()))
+                .map(|(id, _)| id)
+                .collect(),
+        ),
+        elements: sorted(
+            disabled
+                .elements
+                .iter()
+                .copied()
+                .filter(|&id| definition.elements.get(id).is_some())
+                .collect(),
+        ),
+        excitations: sorted(
+            disabled
+                .excitations
+                .iter()
+                .copied()
+                .filter(|&id| definition.excitations.get(id).is_some())
+                .collect(),
+        ),
+        outputs: sorted(
+            disabled
+                .outputs
+                .iter()
+                .copied()
+                .filter(|&id| definition.outputs.get(id).is_some())
+                .collect(),
+        ),
     }
 }
 
@@ -1173,6 +1339,7 @@ fn check_frequencies_of_interest(
 
 fn build_excitations(
     excitations: &Excitations,
+    left_out: &[ExcitationId],
     dimension: Dimension,
     boundaries: Faces<Boundary>,
     engine: &Engine,
@@ -1184,6 +1351,9 @@ fn build_excitations(
     let mut modes: Vec<(Place, Real, &str, usize)> = Vec::new();
     let mut model = Vec::new();
     for (id, excitation) in excitations.iter() {
+        if left_out.contains(&id) {
+            continue;
+        }
         let target = IssueTarget::Excitation { id };
         let kind = field_values(excitation.kind(), engine, si);
         check_fields(target, "", &kind, issues);
@@ -1573,7 +1743,8 @@ fn check_value(
 
 fn build_outputs(
     outputs: &Outputs,
-    excitations: &[ModelExcitation],
+    left_out: &Disabled,
+    (defined, excitations): (&Excitations, &[ModelExcitation]),
     (dimension, extent): (Dimension, Option<Bounds>),
     engine: &Engine,
     si: impl Fn(Quantity) -> Real + Copy,
@@ -1582,6 +1753,9 @@ fn build_outputs(
     let is_port = |excitation: &ModelExcitation| excitation.kind.is_port();
     let mut model = Vec::new();
     for (id, output) in outputs.iter() {
+        if left_out.outputs.contains(&id) {
+            continue;
+        }
         let target = IssueTarget::Output { id };
         let mut kind = field_values(output.kind(), engine, si);
         check_fields(target, "", &kind, issues);
@@ -1681,7 +1855,18 @@ fn build_outputs(
             }
             OutputKind::FieldMonitor { .. } | OutputKind::EnergyBalance {} => {}
             OutputKind::SParameters { ports, .. } | OutputKind::PortSignals { ports, .. } => {
-                for &excitation in ports.iter().flatten() {
+                for (index, &excitation) in ports.iter().flatten().enumerate() {
+                    if left_out.excitations.contains(&excitation) {
+                        let name = defined.get(excitation).map_or("", |found| found.name());
+                        issue(
+                            Some(&format!("ports[{index}]")),
+                            IssueCode::InvalidReference,
+                            format!(
+                                "port '{name}' is left out by the setup: leave out the output \
+                                 too, or list fewer ports"
+                            ),
+                        );
+                    }
                     let found = excitations.iter().find(|e| e.id == excitation);
                     if let Some(found) = found
                         && !is_port(found)
@@ -1694,7 +1879,11 @@ fn build_outputs(
                     }
                 }
                 let resolved: Vec<_> = match ports {
-                    Some(ports) => ports.clone(),
+                    Some(ports) => ports
+                        .iter()
+                        .copied()
+                        .filter(|port| !left_out.excitations.contains(port))
+                        .collect(),
                     None => excitations
                         .iter()
                         .filter(|excitation| is_port(excitation))
@@ -2034,12 +2223,16 @@ fn check_capabilities(
 /// inside the extent, and no other element at the same place.
 fn build_elements(
     elements: &Elements,
+    left_out: &[ElementId],
     engine: &Engine,
     si: impl Fn(Quantity) -> Real + Copy,
     issues: &mut Vec<ModelIssue>,
 ) -> Vec<ModelElement> {
     let mut model = Vec::new();
     for (id, element) in elements.iter() {
+        if left_out.contains(&id) {
+            continue;
+        }
         let target = IssueTarget::Element { id };
         let circuit = field_values(element.circuit(), engine, si);
         let block_fit = match &circuit {

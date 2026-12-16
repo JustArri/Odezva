@@ -24,6 +24,26 @@ The model contains:
 A setup can run when `issues` is empty and so is its entry in
 `setup_issues`. Warnings never stop a run.
 
+### Setups that leave entities out
+
+The model is the whole project's. A setup that
+[leaves entities out](setups.md#leaving-entities-out) runs on a model
+without them, so it is checked on that model: its entry in `setup_issues`
+also has `model_issues`, that model's general issues, which **replace**
+`issues` for this setup.
+
+```json
+"setup_issues": [
+  { "setup": 0, "issues": [] },
+  { "setup": 1, "issues": [], "model_issues": [] }
+]
+```
+
+Setup 1 can run here even when `issues` names an object it leaves out.
+A setup can run when its `issues` are empty and so are its `model_issues`,
+or `issues` when it has none. Warnings stay the whole project's. The
+editor builds one such model per distinct list at each update.
+
 ## Issues
 
 Every issue is machine-readable, so scripts and agents can fix a project
@@ -50,7 +70,7 @@ or setup with its id. `field` names the field when there is one (such as
 | `out_of_range` | A value outside its allowed range, such as a negative frequency |
 | `overlap` | Two elements in the same place |
 | `invalid_shape` | A polygon whose edges cross or that has no area, or a ring whose inner radius is not below its outer |
-| `empty_domain` | No enabled objects, so the domain has no size |
+| `empty_domain` | No enabled objects (or none a setup keeps), so the domain has no size |
 | `boundary_mismatch` | Boundaries that do not fit: one periodic face alone, a port or incoming plane wave on a face that is not open |
 | `port_conflict` | Two ports on one face with the same polarization |
 | `dimension_mismatch` | Something the dimension does not have, such as a z component in 1D, or a material using `$x` in 1D |

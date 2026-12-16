@@ -1,4 +1,9 @@
-use super::{ApiError, ApiResult, ProjectPath, geometry::publish_tree, get_project, project_error};
+use super::{
+    ApiError, ApiResult, ProjectPath,
+    geometry::publish_tree,
+    get_project, project_error,
+    setups::{leaving_out, publish_touched},
+};
 use crate::app_state::AppState;
 use axum::{
     Json,
@@ -10,6 +15,7 @@ use odezva_core::{
     data::{
         group::{GroupId, GroupInfo, GroupInput, GroupPatch},
         project::ProjectId,
+        setup::Switchable,
     },
 };
 use serde::Deserialize;
@@ -151,7 +157,9 @@ async fn delete_group(
 ) -> ApiResult<StatusCode> {
     let project = get_project(&state, project_id).await?;
     let mut project = project.write().await;
+    let touched = leaving_out(&project, |entity| entity == Switchable::Group(group_id));
     project.delete_group(group_id).map_err(project_error)?;
     publish_tree(&state, project_id, &project, Vec::new(), vec![group_id]);
+    publish_touched(&state, project_id, &project, touched);
     Ok(StatusCode::NO_CONTENT)
 }

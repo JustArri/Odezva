@@ -9,7 +9,7 @@ use odezva_core::{
     api_error::{ErrorBody, ErrorCode},
     data::{
         project::{Project, ProjectId},
-        setup::{SetupId, SetupInfo, SetupInput, SetupPatch},
+        setup::{SetupId, SetupInfo, SetupInput, SetupPatch, Switchable},
     },
     jobs::{JobSpec, SubmitError},
 };
@@ -42,6 +42,37 @@ fn publish(
         project,
         ProjectChangeKind::Setups { updated, deleted },
     );
+}
+
+/// The setups whose lists `left_out` matches, before an edit that drops
+/// entities from them.
+pub(super) fn leaving_out(
+    project: &Project,
+    left_out: impl Fn(Switchable) -> bool,
+) -> Vec<SetupId> {
+    project
+        .setups()
+        .into_iter()
+        .filter(|info| info.setup.disabled.entities().into_iter().any(&left_out))
+        .map(|info| info.id)
+        .collect()
+}
+
+/// Publishes `touched`, setups an edit dropped entities from.
+pub(super) fn publish_touched(
+    state: &AppState,
+    project_id: ProjectId,
+    project: &Project,
+    touched: Vec<SetupId>,
+) {
+    if touched.is_empty() {
+        return;
+    }
+    let updated = touched
+        .into_iter()
+        .filter_map(|id| project.setup(id))
+        .collect();
+    publish(state, project_id, project, updated, Vec::new());
 }
 
 //--------------------------------------------------------------------------------------------------

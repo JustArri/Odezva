@@ -17,7 +17,7 @@ use crate::{
         object::{ObjectId, ObjectInfo, ObjectInput, ObjectPatch, Objects},
         order::{Node, Order},
         output::{OutputId, OutputInfo, OutputInput, OutputKind, OutputPatch, Outputs},
-        setup::{SetupId, SetupInfo, SetupInput, SetupPatch, Setups, SolverSetup},
+        setup::{SetupId, SetupInfo, SetupInput, SetupPatch, Setups, SolverSetup, Switchable},
         signal::{SignalId, SignalInfo, SignalInput, SignalPatch, Signals},
         units::{Interval, Units},
     },
@@ -237,6 +237,17 @@ fn parents<'a>(objects: &'a Objects, groups: &'a Groups) -> impl Fn(Node) -> Opt
 }
 
 impl ProjectDefinition {
+    /// Whether the entity a setup may leave out exists.
+    pub(crate) fn contains(&self, entity: Switchable) -> bool {
+        match entity {
+            Switchable::Group(id) => self.groups.contains(id),
+            Switchable::Object(id) => self.geometry.get(id).is_some(),
+            Switchable::Element(id) => self.elements.get(id).is_some(),
+            Switchable::Excitation(id) => self.excitations.get(id).is_some(),
+            Switchable::Output(id) => self.outputs.get(id).is_some(),
+        }
+    }
+
     /// Objects as the model lists them: the tree's order, the last in front.
     pub(crate) fn object_order(&self) -> Vec<ObjectId> {
         self.order.objects(parents(&self.geometry, &self.groups))
@@ -321,6 +332,10 @@ impl ProjectDefinition {
                     setup.name()
                 ));
             }
+            setup
+                .setup()
+                .check_disabled(|entity| self.contains(entity))
+                .map_err(|error| format!("setup '{}': {error}", setup.name()))?;
             if let Some(signal) = setup
                 .setup()
                 .simultaneous()
@@ -890,6 +905,7 @@ impl Project {
             .geometry
             .delete(id, &mut definition.expressions)?;
         definition.order.remove(Node::Object(id));
+        definition.setups.forget(Switchable::Object(id));
         self.finish_entity_edit(&changes);
         Ok(())
     }
@@ -964,6 +980,7 @@ impl Project {
         }
         let changes = definition.groups.delete(id, &mut definition.expressions)?;
         definition.order.remove(Node::Group(id));
+        definition.setups.forget(Switchable::Group(id));
         self.finish_entity_edit(&changes);
         Ok(())
     }
@@ -1011,6 +1028,7 @@ impl Project {
         let changes = definition
             .elements
             .delete(id, &mut definition.expressions)?;
+        definition.setups.forget(Switchable::Element(id));
         self.finish_entity_edit(&changes);
         Ok(())
     }
@@ -1040,6 +1058,7 @@ impl Project {
             .map(Node::Group)
             .collect();
         definition.order.normalize(groups_only);
+        definition.setups.forget_objects();
         for (id, (parent, index)) in definition.geometry.ids().into_iter().zip(places) {
             definition.place(Node::Object(id), parent, index);
         }
@@ -1192,6 +1211,7 @@ impl Project {
         let changes = definition
             .excitations
             .delete(id, &mut definition.expressions)?;
+        definition.setups.forget(Switchable::Excitation(id));
         self.finish_entity_edit(&changes);
         Ok(())
     }
@@ -1237,6 +1257,7 @@ impl Project {
     pub fn delete_output(&mut self, id: OutputId) -> Result<(), ProjectError> {
         let definition = &mut self.definition;
         let changes = definition.outputs.delete(id, &mut definition.expressions)?;
+        definition.setups.forget(Switchable::Output(id));
         self.finish_entity_edit(&changes);
         Ok(())
     }
@@ -1283,6 +1304,7 @@ impl Project {
 
     fn check_setup_excitations(&self, setup: &SolverSetup<String>) -> Result<(), ProjectError> {
         self.check_excitation_ids(&setup.named_excitations())?;
+        setup.check_disabled(|entity| self.definition.contains(entity))?;
         if let Some(signal) = setup.simultaneous().and_then(|s| s.reference_signal) {
             self.check_signal(signal)?;
         }
@@ -1400,15 +1422,16 @@ mod tests {
                 BuiltinMaterial, ColorInput, DispersionTerm, LossTangent, MaterialColor,
                 MaterialKind, NormalMaterial, PreviewColorInput, Rgba,
             },
-            model::{IssueCode, IssueTarget, ModelIssue, ModelObject},
+            model::{IssueCode, IssueTarget, ModelIssue, ModelObject, SetupIssues},
             object::Shape,
             output::{Band, Component, Conversion, MonitorField, Orders, ProbeField, Sampling},
-            setup::SettingValue,
+            setup::{Disabled, SettingValue},
             signal::SignalKind,
             transform::{Scale, Transform},
             units::{FrequencyUnit, LengthUnit},
         },
         expressions::engine::ExpressionValue,
+        jobs::{JobSpec, SubmitError},
     };
 
     const VACUUM: MaterialId = MaterialId(0);
@@ -4094,6 +4117,7 @@ mod tests {
                 excitations,
                 simultaneous: None,
                 diagnostics: Vec::new(),
+                disabled: Disabled::default(),
             },
         }
     }
@@ -4710,5 +4734,334 @@ mod tests {
             IssueTarget::Excitation { id: side },
             IssueCode::DimensionMismatch
         )));
+    }
+
+    fn leaving_out(name: &str, disabled: Disabled) -> SetupInput {
+        let mut input = setup(name, &[], None);
+        input.setup.disabled = disabled;
+        input
+    }
+
+    fn s_parameters(name: &str, ports: Option<Vec<ExcitationId>>) -> OutputInput {
+        OutputInput {
+            name: name.into(),
+            kind: OutputKind::SParameters {
+                ports,
+                conversion: None,
+            },
+        }
+    }
+
+    fn setup_report(model: &Model, id: SetupId) -> &SetupIssues {
+        model
+            .setup_issues
+            .iter()
+            .find(|report| report.setup == id)
+            .unwrap()
+    }
+
+    fn codes(issues: &[ModelIssue]) -> Vec<(Option<&str>, IssueCode)> {
+        issues
+            .iter()
+            .map(|issue| (issue.field.as_deref(), issue.code))
+            .collect()
+    }
+
+    #[test]
+    fn a_setup_runs_on_a_model_without_what_it_leaves_out() {
+        let mut project = project();
+        let first = add(&mut project, "0", "10");
+        let group = project.create_group(GroupInput::new("middle")).unwrap();
+        let middle = project
+            .create_object(ObjectInput {
+                parent: Some(group),
+                ..ObjectInput::new("inside", VACUUM, Shape::interval("10", "20"))
+            })
+            .unwrap();
+        let last = add(&mut project, "20", "30");
+        let screen = project
+            .create_element(element("screen", "5", Circuit::resistor("376.73")))
+            .unwrap();
+        let p1 = project.create_excitation(port("p1", Face::ZMin)).unwrap();
+        let p2 = project.create_excitation(port("p2", Face::ZMax)).unwrap();
+        let all_ports = project.create_output(s_parameters("s", None)).unwrap();
+        let probe = project
+            .create_output(probe("probe", Component::X, "25"))
+            .unwrap();
+
+        let whole = project.create_setup(setup("whole", &[], None)).unwrap();
+        let variant = project
+            .create_setup(leaving_out(
+                "variant",
+                Disabled {
+                    groups: vec![group],
+                    objects: vec![last],
+                    elements: vec![screen],
+                    excitations: vec![p2],
+                    outputs: vec![probe],
+                },
+            ))
+            .unwrap();
+        let model = project.update_model().clone();
+        assert!(model.can_run(whole), "{:?}", model.setup_issues);
+        assert!(model.can_run(variant), "{:?}", model.setup_issues);
+        assert_eq!(setup_report(&model, whole).model_issues, None);
+        assert_eq!(setup_report(&model, variant).model_issues, Some(Vec::new()));
+        // The editor's model is the whole project's.
+        assert_eq!(model.geometry.len(), 3);
+
+        // The model's setup lists what it leaves out, groups' contents too.
+        let resolved = &model.setups[1].setup;
+        assert_eq!(resolved.disabled.objects, [middle, last]);
+        assert_eq!(resolved.disabled.groups, [group]);
+        assert_eq!(resolved.excitations.as_deref(), Some(&[p1][..]));
+
+        let left = Model::build_for(1, project.definition(), variant);
+        let ids = |model: &Model| -> Vec<ObjectId> {
+            model.geometry.iter().map(|object| object.id).collect()
+        };
+        assert_eq!(ids(&left), [first]);
+        assert!(left.elements.is_empty());
+        assert_eq!(
+            left.excitations.iter().map(|e| e.id).collect::<Vec<_>>(),
+            [p1]
+        );
+        assert_eq!(left.outputs.len(), 1);
+        assert_eq!(left.outputs[0].id, all_ports);
+        let OutputKind::SParameters { ports, .. } = &left.outputs[0].kind else {
+            unreachable!()
+        };
+        assert_eq!(ports.as_deref(), Some(&[p1][..]));
+        let top = |model: &Model| model.domain.extent.unwrap().max.z.unwrap();
+        assert!(
+            top(&left) < top(&model) - 0.019,
+            "{} {}",
+            top(&left),
+            top(&model)
+        );
+        assert_eq!(
+            ids(&Model::build_for(1, project.definition(), whole)),
+            ids(&model)
+        );
+
+        // A job's snapshot keeps everything; its model leaves the parts out.
+        let spec = JobSpec::new(&project, variant, None).unwrap();
+        assert_eq!(spec.project.definition().geometry.iter().count(), 3);
+        assert_eq!(ids(&spec.model().unwrap()), [first]);
+
+        // Saved and loaded unchanged; a setup with nothing left out saves
+        // no list.
+        let json = serde_json::to_value(&project).unwrap();
+        let loaded: Project = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(loaded.setups(), project.setups());
+        assert!(
+            json.to_string().matches("\"disabled\"").count() == 1,
+            "{json}"
+        );
+    }
+
+    #[test]
+    fn what_names_a_left_out_entity_is_an_issue() {
+        let mut project = project();
+        add(&mut project, "0", "10");
+        let far = add(&mut project, "10", "20");
+        let p1 = project.create_excitation(port("p1", Face::ZMin)).unwrap();
+        let p2 = project.create_excitation(port("p2", Face::ZMax)).unwrap();
+        let both = project
+            .create_output(s_parameters("s", Some(vec![p1, p2])))
+            .unwrap();
+        project
+            .create_output(probe("probe", Component::X, "15"))
+            .unwrap();
+        let without = |excitations: Vec<ExcitationId>, objects: Vec<ObjectId>| Disabled {
+            excitations,
+            objects,
+            ..Disabled::default()
+        };
+
+        let mut listed = leaving_out("listed", without(vec![p2], Vec::new()));
+        listed.setup.excitations = Some(vec![p1, p2]);
+        let listed = project.create_setup(listed).unwrap();
+        let mut driven = leaving_out("driven", without(vec![p2], Vec::new()));
+        driven.setup = driven
+            .setup
+            .with_drives(&[(p1, 0, "1", "0"), (p2, 0, "1", "0")]);
+        let driven = project.create_setup(driven).unwrap();
+        let shorter = project
+            .create_setup(leaving_out("shorter", without(Vec::new(), vec![far])))
+            .unwrap();
+
+        let model = project.update_model();
+        let report = setup_report(model, listed);
+        assert_eq!(
+            codes(&report.issues),
+            [(Some("excitations[1]"), IssueCode::Conflict)]
+        );
+        assert_eq!(
+            report.issues[0].message,
+            "excitation 'p2' is left out by the setup"
+        );
+        let general = report.model_issues.as_deref().unwrap();
+        assert_eq!(
+            codes(general),
+            [(Some("ports[1]"), IssueCode::InvalidReference)]
+        );
+        assert_eq!(general[0].target, IssueTarget::Output { id: both });
+        assert!(!model.can_run(listed));
+        assert_eq!(
+            codes(&setup_report(model, driven).issues),
+            [(
+                Some("simultaneous.drives[1].excitation"),
+                IssueCode::Conflict
+            )]
+        );
+        // The probe now lies outside the smaller domain.
+        assert_eq!(
+            codes(
+                setup_report(model, shorter)
+                    .model_issues
+                    .as_deref()
+                    .unwrap()
+            ),
+            [(Some("position"), IssueCode::OutsideDomain)]
+        );
+        assert!(matches!(
+            JobSpec::new(&project, shorter, None),
+            Err(SubmitError::NotRunnable { .. })
+        ));
+    }
+
+    #[test]
+    fn a_setup_leaving_out_a_broken_object_can_run() {
+        let mut project = project();
+        project
+            .create_parameter("d".into(), String::new(), "-1".into())
+            .unwrap();
+        let good = add(&mut project, "0", "10");
+        let broken = add(&mut project, "0", "d");
+        project.create_excitation(port("p1", Face::ZMin)).unwrap();
+        let whole = project.create_setup(setup("whole", &[], None)).unwrap();
+        let fixed = project
+            .create_setup(leaving_out(
+                "fixed",
+                Disabled {
+                    objects: vec![broken],
+                    ..Disabled::default()
+                },
+            ))
+            .unwrap();
+        let empty = project
+            .create_setup(leaving_out(
+                "empty",
+                Disabled {
+                    objects: vec![good, broken],
+                    ..Disabled::default()
+                },
+            ))
+            .unwrap();
+        let model = project.update_model();
+        assert_eq!(codes(&model.issues), [(None, IssueCode::InvalidInterval)]);
+        assert!(!model.can_run(whole));
+        assert!(model.can_run(fixed), "{:?}", model.setup_issues);
+        let general = setup_report(model, empty).model_issues.clone().unwrap();
+        assert_eq!(codes(&general), [(None, IssueCode::EmptyDomain)]);
+        assert_eq!(
+            general[0].message,
+            "the domain is empty: every object is disabled or left out by the setup"
+        );
+        assert!(JobSpec::new(&project, fixed, None).is_ok());
+    }
+
+    #[test]
+    fn disabled_lists_name_existing_entities_and_forget_deleted_ones() {
+        let mut project = project();
+        let slab = add(&mut project, "0", "10");
+        let spare = add(&mut project, "10", "20");
+        let group = project.create_group(GroupInput::new("empty")).unwrap();
+        let p1 = project.create_excitation(port("p1", Face::ZMin)).unwrap();
+        let p2 = project.create_excitation(port("p2", Face::ZMax)).unwrap();
+        let screen = project
+            .create_element(element("screen", "5", Circuit::resistor("1")))
+            .unwrap();
+        let out = project.create_output(s_parameters("s", None)).unwrap();
+
+        let refused = |project: &mut Project, disabled: Disabled| {
+            let error = project
+                .create_setup(leaving_out("refused", disabled))
+                .unwrap_err();
+            assert!(matches!(error, ProjectError::InvalidSetup(_)));
+            error.to_string()
+        };
+        assert_eq!(
+            refused(
+                &mut project,
+                Disabled {
+                    objects: vec![ObjectId(9)],
+                    ..Disabled::default()
+                }
+            ),
+            "disabled.objects lists 9, which does not exist"
+        );
+        assert_eq!(
+            refused(
+                &mut project,
+                Disabled {
+                    outputs: vec![out, out],
+                    ..Disabled::default()
+                }
+            ),
+            "disabled.outputs lists 0 twice"
+        );
+
+        let all = Disabled {
+            groups: vec![group],
+            objects: vec![slab, spare],
+            elements: vec![screen],
+            excitations: vec![p2],
+            outputs: vec![out],
+        };
+        let id = project
+            .create_setup(leaving_out("all", all.clone()))
+            .unwrap();
+        // Unlike a list of excitations to run, leaving one out does not
+        // keep it from being deleted.
+        project.delete_excitation(p2).unwrap();
+        project.delete_object(spare).unwrap();
+        project.delete_group(group).unwrap();
+        project.delete_element(screen).unwrap();
+        project.delete_output(out).unwrap();
+        let disabled = |project: &Project| project.setup(id).unwrap().setup.disabled;
+        assert_eq!(
+            disabled(&project),
+            Disabled {
+                objects: vec![slab],
+                ..Disabled::default()
+            }
+        );
+        // New geometry has new objects under the old ids.
+        project
+            .replace_geometry(vec![ObjectInput::new(
+                "new",
+                VACUUM,
+                Shape::interval("0", "1"),
+            )])
+            .unwrap();
+        assert!(disabled(&project).is_empty());
+        assert_eq!(project.setup(id).unwrap().setup.excitations, None);
+        let _ = p1;
+
+        // Files are checked on load.
+        let text = serde_json::to_string(&project).unwrap();
+        let broken = text.replacen(
+            "\"solver\":\"fdtd_1d\"",
+            "\"solver\":\"fdtd_1d\",\"disabled\":{\"excitations\":[7]}",
+            1,
+        );
+        assert_ne!(broken, text);
+        let error = serde_json::from_str::<Project>(&broken).unwrap_err();
+        assert!(
+            error.to_string().contains("disabled.excitations lists 7"),
+            "{error}"
+        );
     }
 }
