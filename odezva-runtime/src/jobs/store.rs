@@ -16,8 +16,10 @@ use crate::{
     APP_ID,
     data::output::OutputId,
     jobs::{
-        Job, JobId, JobSpec, JobState, npy,
-        results::{Array, ArrayRef, Results, dataset_name},
+        Job, JobId, JobSpec, JobState,
+        network::{NetworkParameters, convert},
+        npy,
+        results::{Array, ArrayData, ArrayRef, OutputData, Results, dataset_name},
     },
 };
 use chrono::Utc;
@@ -59,6 +61,12 @@ pub enum StoreError {
         owner: Owner,
         dataset: String,
     },
+
+    #[error("output {output} of job {job} has no S-matrix")]
+    NoSMatrix { job: JobId, output: OutputId },
+
+    #[error("{0}")]
+    InvalidImpedances(String),
 
     #[error(transparent)]
     Json(#[from] serde_json::Error),
@@ -296,6 +304,68 @@ impl JobStore {
             unit: array.unit,
             data,
         })
+    }
+
+    /// Output `output`'s S-matrix in the form `parameters`, `[frequencies,
+    /// terminals, terminals]`; for S, renormalized to `reference_impedances`
+    /// (Ω, one per terminal) when given.
+    pub fn network(
+        &self,
+        id: JobId,
+        output: OutputId,
+        parameters: NetworkParameters,
+        reference_impedances: Option<&[f64]>,
+    ) -> Result<Array, StoreError> {
+        let missing = StoreError::NoSMatrix { job: id, output };
+        let index = self.results(id)?;
+        let Some(matrix) = index
+            .outputs
+            .iter()
+            .filter(|result| result.output == output)
+            .find_map(|result| match &result.data {
+                OutputData::SMatrix(matrix) => Some(matrix),
+                _ => None,
+            })
+        else {
+            return Err(missing);
+        };
+        if let Some(impedances) = reference_impedances {
+            if parameters != NetworkParameters::S {
+                return Err(StoreError::InvalidImpedances(
+                    "reference impedances apply to S-parameters only; Z and Y do not depend \
+                     on them"
+                        .to_owned(),
+                ));
+            }
+            let count = matrix.terminals.len();
+            if impedances.len() != count {
+                return Err(StoreError::InvalidImpedances(format!(
+                    "{} reference impedances for {count} terminals",
+                    impedances.len()
+                )));
+            }
+            if let Some(bad) = impedances.iter().find(|r| !(r.is_finite() && **r > 0.0)) {
+                return Err(StoreError::InvalidImpedances(format!(
+                    "reference impedance {bad} is not a positive number"
+                )));
+            }
+        }
+        let owner = Owner::Output(output);
+        let s = self.dataset(id, &owner, &matrix.values.dataset)?;
+        let ArrayData::Complex(values) = &s.data else {
+            return Err(missing);
+        };
+        let converted = convert(
+            values,
+            &matrix.reference_impedances,
+            parameters,
+            reference_impedances,
+        );
+        Ok(Array::new(
+            s.shape,
+            parameters.unit(),
+            ArrayData::Complex(converted),
+        ))
     }
 
     /// The raw `.npy` file of a dataset, checked against the index.

@@ -1,7 +1,7 @@
 import { ApiError, OfflineError } from '$lib/api/fetch';
 import { parseNpy, type NpyArray } from '$lib/api/npy';
 import { serviceUrl } from '$lib/api/services';
-import type { ArrayRef, JobId, OutputId } from '$lib/generated/runtime/models';
+import type { ArrayRef, JobId, NetworkParameters, OutputId } from '$lib/generated/runtime/models';
 
 /** What a dataset belongs to: an output, or a diagnostic by its id. */
 export type Owner = OutputId | { diagnostic: string };
@@ -41,7 +41,23 @@ async function fetchNpy(url: string): Promise<ArrayBuffer> {
 
 /** One result array, fetched as `.npy`. */
 export function loadArray(job: JobId, owner: Owner, ref: ArrayRef): Promise<NpyArray> {
-    const url = datasetUrl(job, owner, ref.dataset);
+    return cached(datasetUrl(job, owner, ref.dataset));
+}
+
+/** An S-parameters output's matrix in the form `parameters`, `[frequency, i, j]`; for S,
+ * renormalized to `impedances` (Ω, one per terminal) when given. */
+export function loadNetwork(
+    job: JobId,
+    output: OutputId,
+    parameters: NetworkParameters,
+    impedances?: number[]
+): Promise<NpyArray> {
+    const query = new URLSearchParams({ parameters });
+    if (impedances) query.set('reference_impedances', impedances.join(','));
+    return cached(`${serviceUrl('runtime')}/api/jobs/${job}/results/${output}/network?${query}`);
+}
+
+function cached(url: string): Promise<NpyArray> {
     let entry = cache.get(url);
     if (entry) {
         cache.delete(url);

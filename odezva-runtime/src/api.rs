@@ -30,6 +30,8 @@ use odezva_core::{
     },
     jobs::{
         Combination, Job, JobId, JobSpec, SubmitError,
+        network::NetworkParameters,
+        npy,
         results::{Array, ArrayRef, Results},
     },
 };
@@ -80,6 +82,7 @@ pub fn api_router() -> OpenApiRouter<RuntimeState> {
         .routes(routes!(snapshot))
         .routes(routes!(material_map))
         .routes(routes!(results))
+        .routes(routes!(network))
         .routes(routes!(dataset))
         .routes(routes!(diagnostic_dataset));
     let api = OpenApiRouter::new()
@@ -233,8 +236,10 @@ impl From<JobsError> for JobApiError {
             JobsError::Store(
                 StoreError::JobNotFound(_)
                 | StoreError::NoResults(_)
-                | StoreError::DatasetNotFound { .. },
+                | StoreError::DatasetNotFound { .. }
+                | StoreError::NoSMatrix { .. },
             ) => ErrorCode::NotFound,
+            JobsError::Store(StoreError::InvalidImpedances(_)) => ErrorCode::InvalidRequest,
             JobsError::NoSolver(_) => ErrorCode::NoSolver,
             JobsError::NotEnded(_) => ErrorCode::JobNotEnded,
             JobsError::Ended(_) => ErrorCode::JobEnded,
@@ -284,6 +289,23 @@ struct DatasetPath {
     output_id: OutputId,
     /// From the results index: `values`, `e0m0.values`, …
     dataset: String,
+}
+
+#[derive(Deserialize, IntoParams)]
+struct OutputPath {
+    job_id: JobId,
+    output_id: OutputId,
+}
+
+#[derive(Deserialize, IntoParams)]
+struct NetworkQuery {
+    /// `s` (default), `z` or `y`.
+    #[serde(default)]
+    #[param(inline)]
+    parameters: NetworkParameters,
+    /// For `s` only: Ω, one per terminal in the S-matrix's order,
+    /// comma-separated, such as `50,75`. Absent: the result's own.
+    reference_impedances: Option<String>,
 }
 
 #[derive(Deserialize, IntoParams)]
@@ -602,6 +624,62 @@ async fn dataset(
 
 #[utoipa::path(
     get,
+    path = "/{job_id}/results/{output_id}/network",
+    params(OutputPath, NetworkQuery),
+    description = "An S-parameters output's matrix in another form, computed from the stored \
+        S-matrix: `[frequency, i, j]`, complex, over the S-matrix's frequencies. `z` gives the \
+        impedance matrix (Ω), `y` the admittance matrix (S), `s` the S-matrix, renormalized to \
+        `reference_impedances` when given. Entries of a singular matrix are NaN (null in JSON). \
+        JSON by default; with `Accept: application/x-npy`, a NumPy file.",
+    responses(
+        (status = OK, body = Array, description = "The matrix"),
+        (status = OK, body = Vec<u8>, content_type = "application/x-npy", description = "The matrix as a NumPy file"),
+        (status = BAD_REQUEST, body = ErrorBody, description = "Invalid parameters or reference impedances"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Job or output not found, or the output has no S-matrix"),
+    ),
+)]
+async fn network(
+    State(state): State<RuntimeState>,
+    Path(OutputPath { job_id, output_id }): Path<OutputPath>,
+    Query(NetworkQuery {
+        parameters,
+        reference_impedances,
+    }): Query<NetworkQuery>,
+    headers: HeaderMap,
+) -> JobResult<Response> {
+    let impedances = reference_impedances
+        .map(|text| {
+            text.split(',')
+                .map(|value| value.trim().parse::<f64>())
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|_| {
+                    JobApiError::new(
+                        ErrorCode::InvalidRequest,
+                        format!("reference impedances '{text}' are not comma-separated numbers"),
+                    )
+                })
+        })
+        .transpose()?;
+    let array = blocking(&state, move |jobs| {
+        Ok(jobs
+            .store()
+            .network(job_id, output_id, parameters, impedances.as_deref())?)
+    })
+    .await?;
+    if accepts_npy(&headers) {
+        let mut bytes = Vec::new();
+        npy::write(&mut bytes, &array.shape, &array.data)
+            .map_err(|error| JobApiError::new(ErrorCode::Internal, error.to_string()))?;
+        Ok(([(header::CONTENT_TYPE, "application/x-npy")], bytes).into_response())
+    } else {
+        Ok(Json(array).into_response())
+    }
+}
+
+//--------------------------------------------------------------------------------------------------
+
+#[utoipa::path(
+    get,
     path = "/{job_id}/diagnostics/{diagnostic}/{dataset}",
     params(DiagnosticDatasetPath),
     description = "One array of a diagnostic. JSON by default; with `Accept: application/x-npy`, \
@@ -639,11 +717,7 @@ async fn serve_dataset(
     dataset: String,
     headers: &HeaderMap,
 ) -> JobResult<Response> {
-    let npy = headers
-        .get(header::ACCEPT)
-        .and_then(|accept| accept.to_str().ok())
-        .is_some_and(|accept| accept.contains("application/x-npy"));
-    if npy {
+    if accepts_npy(headers) {
         let bytes = blocking(&state, move |jobs| {
             Ok(jobs.store().dataset_file(job_id, &owner, &dataset)?)
         })
@@ -656,4 +730,11 @@ async fn serve_dataset(
         .await?;
         Ok(Json(array).into_response())
     }
+}
+
+fn accepts_npy(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::ACCEPT)
+        .and_then(|accept| accept.to_str().ok())
+        .is_some_and(|accept| accept.contains("application/x-npy"))
 }

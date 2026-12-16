@@ -80,6 +80,33 @@ name, `shape`, `unit` and `dtype`.
 As JSON, an array is `{ "shape": [...], "unit": "V/m", "dtype": "real",
 "values": [...] }`; complex values are `{ "re": …, "im": … }`.
 
+## Z and Y matrices, and renormalized S
+
+An S-parameters output's S-matrix in other forms, computed when asked from
+the stored one; nothing is stored or rerun:
+
+| Request | Answer |
+|---|---|
+| `GET /api/jobs/{id}/results/{output_id}/network?parameters=z` | The impedance matrix, Ω |
+| `…/network?parameters=y` | The admittance matrix, S |
+| `…/network?parameters=s&reference_impedances=50,75` | The S-matrix renormalized to these impedances (Ω, one per terminal, comma-separated) |
+
+Each is `[frequency, i, j]`, complex, over the S-matrix's frequencies and
+referred to its reference planes; JSON by default, `.npy` with
+`Accept: application/x-npy`. Entries of a singular matrix (Z of an ideal
+open) are NaN, `null` in JSON; a network with no Y (a shunt element) or no
+Z (a series one) gets large values dominated by the run's error. In 1D
+impedances are per square.
+
+- `not_found`: no such job or output, or the output has no S-matrix (a
+  joint run's S-parameters are active S-parameters).
+- `invalid_request`: `parameters` other than `s`, `z` or `y`; a count of
+  impedances other than the terminals'; an impedance that is not a
+  positive number; or impedances with `z` or `y`, which do not depend on
+  them.
+
+See the [design](design/network-parameters.md).
+
 ## Diagnostics
 
 The diagnostics a setup asked for (see

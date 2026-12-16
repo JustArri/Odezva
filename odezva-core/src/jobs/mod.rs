@@ -2,6 +2,7 @@
 //! ([`JobSpec`]), what a job looks like, and its results. Running jobs is
 //! `odezva-runtime`'s. See `book/src/design/project-model.md`, "Services".
 
+pub mod network;
 pub mod npy;
 pub mod results;
 

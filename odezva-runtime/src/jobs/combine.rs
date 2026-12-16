@@ -4,6 +4,7 @@
 
 use super::{
     Combination, JobSpec,
+    network::renormalize,
     results::{
         Array, ArrayData, Complex, FieldSnapshot, OutputData, OutputResult, PortSignals, Results,
         Spectrum, TimeSignal,
@@ -462,7 +463,7 @@ fn s_parameters(
     let mut outgoing = vec![vec![Complex::ZERO; count]; n];
     for k in 0..count {
         // Back from the reference impedances to the ports' own.
-        let s = spectral::renormalize(
+        let s = renormalize(
             &values[k * n * n..(k + 1) * n * n],
             &matrix.reference_impedances,
             eta,
