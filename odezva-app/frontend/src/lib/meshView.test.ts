@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { drawnNodes, meshView, resolution } from './meshView';
+import { drawnNodes, meshView, meshView2d, resolution } from './meshView';
 import type { DiagnosticResultArray } from './generated/runtime/models';
 
 const real = (values: number[], unit = 'm') =>
@@ -44,4 +44,33 @@ test('cells of one resolution merge into runs, in project units', () => {
 
 test('dense nodes thin out to a few pixels apart', () => {
     expect(drawnNodes([0, 0.1, 0.2, 1, 1.05, 2], 10).join()).toBe('0,1,2');
+});
+
+test('a 2D mesh marks its coarse cells in columns, in project units', () => {
+    const mesh = {
+        id: 'mesh',
+        name: 'Mesh',
+        values: {
+            extent_x_start: value(0),
+            extent_x_end: value(0.002),
+            extent_start: value(0.001),
+            extent_end: value(0.003),
+            fewest_cells_per_wavelength: value(8, '')
+        },
+        arrays: {
+            x: real([0, 0.001, 0.002]),
+            z: real([0, 0.001, 0.002, 0.003]),
+            cell_size_x: real([0.001, 0.001]),
+            cell_size_z: real([0.001, 0.001, 0.001]),
+            // x outer: column 0 is fine, column 1 coarse, coarse, poor.
+            cells_per_wavelength: real([30, 30, 30, 12, 15, 8], '')
+        }
+    } as unknown as DiagnosticResultArray;
+    const view = meshView2d(mesh, 0.001);
+    expect(view.x.join()).toBe('0,1,2');
+    expect(view.extentZ.join()).toBe('1,3');
+    expect(view.cells.join()).toBe('2,3');
+    expect(view.patches.length).toBe(2);
+    expect(view.patches[0].z.join()).toBe('0,2');
+    expect(view.patches[1].resolution).toBe('poor');
 });

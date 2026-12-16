@@ -28,6 +28,7 @@
 - [Solvers and capabilities](solvers/capabilities.md)
 - [1D FDTD](solvers/fdtd-1d.md)
 - [1D FDFD](solvers/fdfd-1d.md)
+- [2D FDTD](solvers/fdtd-2d.md)
 
 # Running and results
 
@@ -68,6 +69,8 @@
 - [Solver programs](design/solver-binaries.md)
 - [Several job services](design/job-services.md)
 - [2D projects](design/project-2d.md)
+- [2D FDTD](design/fdtd-2d.md)
+- [Arrays](design/arrays.md)
 - [1D frequency domain](design/fdfd-1d.md)
 - [TDR](design/tdr.md)
 - [Resonances](design/resonances.md)

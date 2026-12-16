@@ -38,7 +38,7 @@ done
 cd "$root" || exit 1
 echo "building the services…"
 # The runtime hosts the solver programs built beside it.
-cargo build -q -p odezva-editor -p odezva-runtime -p odezva-solver -p odezva-solvers-1d || exit 1
+cargo build -q -p odezva-editor -p odezva-runtime -p odezva-solver -p odezva-solvers-1d -p odezva-solvers-2d || exit 1
 
 # Own process groups, so each service gets the forwarded Ctrl+C (background
 # jobs of a script otherwise ignore it) and the terminal's Ctrl+C reaches

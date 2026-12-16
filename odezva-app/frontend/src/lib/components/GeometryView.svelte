@@ -8,7 +8,6 @@
     import scan from '@iconify-icons/lucide/scan';
     import palette from '@iconify-icons/lucide/palette';
     import gridLines from '@iconify-icons/lucide/grid-lines';
-    import chevronDown from '@iconify-icons/lucide/chevron-down';
     import { ui, type ViewRange } from '$lib/state/ui.svelte';
     import { errorMessage } from '$lib/api/fetch';
     import * as edits from '$lib/edits';
@@ -28,9 +27,10 @@
     import { appendObject, confirmDeleteObject, splitObject } from '$lib/objects';
     import { cssColor } from '$lib/materials';
     import { waveFace } from '$lib/excitations';
-    import { formatNumber, lengthScale, lengthUnits, timeScale, timeUnits } from '$lib/units';
+    import { formatNumber, lengthUnits, timeScale, timeUnits } from '$lib/units';
     import { drawnNodes, meshView, type CellRun, type MeshView } from '$lib/meshView';
-    import { meshSetup } from '$lib/state/jobs.svelte';
+    import { loadMesh } from '$lib/state/meshLoader.svelte';
+    import MeshPicker from './MeshPicker.svelte';
     import { loadMap, type MapFrames } from '$lib/materialMap';
     import Playback from './Playback.svelte';
     import { select, selectedId } from '$lib/selection';
@@ -131,41 +131,8 @@
 
     // The mesh a setup's mesher makes of the last built model, drawn over
     // the geometry while the model is up to date.
-    const meshSetting = $derived(ui.meshSetting(store.id));
-    const meshSetupId = $derived(
-        details.setups.find((entry) => entry.id === meshSetting.setup)?.id ??
-            details.setups[0]?.id ??
-            null
-    );
-    let mesh = $state<MeshView | null>(null);
-    let meshError = $state<string | null>(null);
-    let meshBusy = $state(false);
-
-    $effect(() => {
-        const revision = store.model?.revision;
-        const setup = meshSetupId;
-        // Its settings decide the mesh too.
-        void JSON.stringify(details.setups.find((entry) => entry.id === setup)?.setup);
-        const scale = lengthScale[details.units.length];
-        mesh = null;
-        meshError = null;
-        if (!meshSetting.show || setup == null || revision == null || store.dirty) return;
-        let current = true;
-        meshBusy = true;
-        meshSetup(store.id, setup)
-            .then((answer) => {
-                if (current) mesh = meshView(answer, scale);
-            })
-            .catch((failure) => {
-                if (current) meshError = errorMessage(failure);
-            })
-            .finally(() => {
-                if (current) meshBusy = false;
-            });
-        return () => {
-            current = false;
-        };
-    });
+    const meshes = loadMesh(() => store, meshView);
+    const mesh = $derived(meshes.mesh);
 
     /** Three significant digits: enough to compare meshes while tuning. */
     const short = (value: number) => formatNumber(Number(value.toPrecision(3)));
@@ -1363,17 +1330,16 @@
         </button>
         <button
             type="button"
-            class={['btn btn-ghost btn-sm size-6 px-0', meshSetting.show && 'text-accent']}
+            class={['btn btn-ghost btn-sm size-6 px-0', meshes.setting.show && 'text-accent']}
             title={!details.setups.length
                 ? 'Add a setup to see the mesh its mesher makes'
-                : meshSetting.show
+                : meshes.setting.show
                   ? 'Hide the mesh'
                   : 'Show the mesh a setup’s mesher makes of the model'}
             aria-label="Mesh"
-            aria-pressed={meshSetting.show}
+            aria-pressed={meshes.setting.show}
             disabled={!details.setups.length}
-            onclick={() =>
-                ui.setMeshSetting(store.id, { ...meshSetting, show: !meshSetting.show })}>
+            onclick={meshes.toggle}>
             <Icon icon={gridLines} class="size-3.5" />
         </button>
         <button
@@ -1396,45 +1362,13 @@
         {/if}
     </div>
 
-    {#if meshSetting.show && meshSetupId != null && view && extent}
-        <div
-            class="text-muted absolute top-0.5 left-1/2 flex -translate-x-1/2 items-center gap-1.5 text-[11px] whitespace-nowrap">
-            <span>Mesh of</span>
-            {#if details.setups.length > 1}
-                <span class="relative inline-flex items-center">
-                    <select
-                        class="text-fg hover:text-accent focus-visible:text-accent cursor-pointer appearance-none bg-transparent pr-3 text-[11px] outline-none"
-                        aria-label="Setup whose mesh is shown"
-                        value={meshSetupId}
-                        onchange={(event) =>
-                            ui.setMeshSetting(store.id, {
-                                ...meshSetting,
-                                setup: Number(event.currentTarget.value)
-                            })}>
-                        {#each details.setups as setup (setup.id)}
-                            <option value={setup.id}>{setup.name}</option>
-                        {/each}
-                    </select>
-                    <Icon
-                        icon={chevronDown}
-                        class="text-muted pointer-events-none absolute right-0 size-2.5" />
-                </span>
-            {:else}
-                <span class="text-fg">{details.setups[0].name}</span>
-            {/if}
-            <span class="tabular-nums">
-                {#if store.dirty}
-                    · update the model to see its mesh
-                {:else if meshError}
-                    · <span class="text-danger">{meshError}</span>
-                {:else if mesh}
-                    · {mesh.cells} cells, {short(mesh.sizes[0])}–{short(mesh.sizes[1])}
-                    {unit} · fewest {short(mesh.fewest)} per wavelength
-                {:else if meshBusy}
-                    · meshing…
-                {/if}
-            </span>
-        </div>
+    {#if meshes.setting.show && meshes.setupId != null && view && extent}
+        <MeshPicker
+            {store}
+            loader={meshes}
+            summary={mesh
+                ? `${mesh.cells} cells, ${short(mesh.sizes[0])}–${short(mesh.sizes[1])} ${unit} · fewest ${short(mesh.fewest)} per wavelength`
+                : null} />
     {/if}
 
     {#if error}

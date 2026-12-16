@@ -904,8 +904,14 @@ impl Model {
         }
         check_sheets(&model_elements, &model_excitations, extent, &mut issues);
         check_current_densities(&model_excitations, extent, &mut issues);
-        let model_outputs =
-            build_outputs(outputs, &model_excitations, extent, engine, si, &mut issues);
+        let model_outputs = build_outputs(
+            outputs,
+            &model_excitations,
+            (dimension, extent),
+            engine,
+            si,
+            &mut issues,
+        );
         let model_signals =
             build_signals(signals, &model_excitations, band, engine, si, &mut issues);
         let mut warnings = check_coverage(&model_signals, band, units.frequency);
@@ -1568,7 +1574,7 @@ fn check_value(
 fn build_outputs(
     outputs: &Outputs,
     excitations: &[ModelExcitation],
-    extent: Option<Bounds>,
+    (dimension, extent): (Dimension, Option<Bounds>),
     engine: &Engine,
     si: impl Fn(Quantity) -> Real + Copy,
     issues: &mut Vec<ModelIssue>,
@@ -1632,7 +1638,7 @@ fn build_outputs(
                 position,
                 ..
             } => {
-                if *component == Component::Z {
+                if dimension == Dimension::One && *component == Component::Z {
                     issue(
                         Some("component"),
                         IssueCode::DimensionMismatch,

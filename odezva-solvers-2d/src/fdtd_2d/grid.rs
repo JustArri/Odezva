@@ -1,0 +1,331 @@
+//! The 2D Yee grid's axes: mesh lines along x and along z, each a 1D
+//! mesh, crossing in rectangular cells.
+//!
+//! Every array of the grid is laid out alike, `px + sx · pz`, with one
+//! ghost layer of cells below each axis: node i sits at p = i + 1, the
+//! cell between nodes c and c + 1 at p = c + 1, so cell −1 is p = 0 and
+//! cell n (past the last) is p = n + 1 = the last node's p. Ghost cells
+//! hold H = 0, or the wrapped value on periodic axes.
+
+use crate::data::domain::Boundary;
+
+/// How an axis ends on one side.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum End {
+    /// Tangential E = 0 on the face; also the backing of a PML.
+    Electric,
+    /// Tangential H = 0 on the face.
+    Magnetic,
+    /// Cells of PML outside the extent, backed by an electric wall.
+    Open,
+    /// The axis wraps around.
+    Periodic,
+}
+
+impl From<Boundary> for End {
+    fn from(boundary: Boundary) -> Self {
+        match boundary {
+            Boundary::Electric => End::Electric,
+            Boundary::Magnetic => End::Magnetic,
+            Boundary::Open => End::Open,
+            Boundary::Periodic => End::Periodic,
+        }
+    }
+}
+
+/// What sizes the cells along one axis.
+pub(super) struct LineSettings {
+    pub min_cell_size: f64,
+    pub max_grading: f64,
+}
+
+/// A stretch of the axis and the largest cell it allows there.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Target {
+    pub start: f64,
+    pub end: f64,
+    pub size: f64,
+}
+
+/// Mesh lines over `[start, end]`: through every breakpoint (merged when
+/// closer than the minimum cell size), with cells no larger than the
+/// targets allow, growing by at most the grading from one cell to the next.
+pub(super) fn mesh_lines(
+    (start, end): (f64, f64),
+    breakpoints: &[f64],
+    targets: &[Target],
+    settings: &LineSettings,
+) -> Result<Vec<f64>, String> {
+    if end.partial_cmp(&start) != Some(std::cmp::Ordering::Greater) {
+        return Err("the domain has no length along an axis".into());
+    }
+    let mut points: Vec<f64> = breakpoints
+        .iter()
+        .copied()
+        .filter(|&p| p > start && p < end)
+        .collect();
+    points.sort_by(f64::total_cmp);
+    let mut merged = vec![start];
+    for p in points {
+        if p - merged.last().expect("starts with the start") >= settings.min_cell_size {
+            merged.push(p);
+        }
+    }
+    // The end stays exact; a breakpoint too close before it goes.
+    while merged.len() > 1 && end - merged.last().expect("not empty") < settings.min_cell_size {
+        merged.pop();
+    }
+    merged.push(end);
+
+    let growth = (settings.max_grading - 1.0).max(0.0);
+    let floor = settings.min_cell_size;
+    // The largest cell allowed at x: every target's size, growing with the
+    // distance from it.
+    let size = |x: f64| {
+        targets
+            .iter()
+            .map(|target| {
+                let distance = if x < target.start {
+                    target.start - x
+                } else if x > target.end {
+                    x - target.end
+                } else {
+                    0.0
+                };
+                target.size + growth * distance
+            })
+            .fold(f64::INFINITY, f64::min)
+            .max(floor)
+    };
+
+    let mut lines = vec![start];
+    for pair in merged.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        // Cells follow the density 1 / size(x): the count is its integral
+        // rounded up, and the lines sit at equal steps of it.
+        let smallest = [a, (a + b) / 2.0, b]
+            .into_iter()
+            .map(size)
+            .fold(f64::INFINITY, f64::min);
+        let samples = ((8.0 * (b - a) / smallest).ceil() as usize).clamp(16, 200_000);
+        let step = (b - a) / samples as f64;
+        let mut cumulative = Vec::with_capacity(samples + 1);
+        cumulative.push(0.0);
+        let mut previous = 1.0 / size(a);
+        for k in 1..=samples {
+            let here = 1.0 / size(a + k as f64 * step);
+            let last = *cumulative.last().expect("not empty");
+            cumulative.push(last + (previous + here) / 2.0 * step);
+            previous = here;
+        }
+        let total = *cumulative.last().expect("not empty");
+        let count = ((total - 1e-9).ceil() as usize).max(1);
+        let mut k = 0;
+        for n in 1..count {
+            let wanted = total * n as f64 / count as f64;
+            while cumulative[k + 1] < wanted {
+                k += 1;
+            }
+            let fraction = (wanted - cumulative[k]) / (cumulative[k + 1] - cumulative[k]);
+            lines.push(a + (k as f64 + fraction) * step);
+        }
+        lines.push(b);
+    }
+    Ok(lines)
+}
+
+/// One axis of the grid, PML cells included.
+#[derive(Debug, Clone)]
+pub(super) struct Line {
+    /// Node positions, m.
+    pub nodes: Vec<f64>,
+    /// Cell sizes, m: `nodes.len() − 1`.
+    pub h: Vec<f64>,
+    /// Each node's dual length, m: half its cells on either side, the
+    /// wrapped cell on a periodic axis.
+    pub dual: Vec<f64>,
+    pub ends: [End; 2],
+    /// The extent's first and last nodes.
+    pub first: usize,
+    pub last: usize,
+}
+
+impl Line {
+    /// The axis over `lines`, with `pml` cells beyond each open end.
+    pub fn new(lines: &[f64], ends: [End; 2], pml: usize) -> Self {
+        assert!(lines.len() >= 2, "an axis needs a cell");
+        let periodic = ends[0] == End::Periodic || ends[1] == End::Periodic;
+        let ends = if periodic { [End::Periodic; 2] } else { ends };
+        let low = if ends[0] == End::Open { pml } else { 0 };
+        let high = if ends[1] == End::Open { pml } else { 0 };
+        let first_h = lines[1] - lines[0];
+        let last_h = lines[lines.len() - 1] - lines[lines.len() - 2];
+        let mut nodes = Vec::with_capacity(lines.len() + low + high);
+        for k in (1..=low).rev() {
+            nodes.push(lines[0] - k as f64 * first_h);
+        }
+        nodes.extend_from_slice(lines);
+        for k in 1..=high {
+            nodes.push(lines[lines.len() - 1] + k as f64 * last_h);
+        }
+        let h: Vec<f64> = nodes.windows(2).map(|pair| pair[1] - pair[0]).collect();
+        let n = nodes.len();
+        let mut dual = vec![0.0; n];
+        for (i, dual) in dual.iter_mut().enumerate() {
+            let left = if i > 0 { h[i - 1] } else { 0.0 };
+            let right = if i < n - 1 { h[i] } else { 0.0 };
+            *dual = (left + right) / 2.0;
+        }
+        if periodic {
+            let wrapped = (h[0] + h[n - 2]) / 2.0;
+            dual[0] = wrapped;
+            dual[n - 1] = wrapped;
+        }
+        Self {
+            nodes,
+            h,
+            dual,
+            ends,
+            first: low,
+            last: n - 1 - high,
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.nodes.len()
+    }
+
+    pub fn periodic(&self) -> bool {
+        self.ends[0] == End::Periodic
+    }
+
+    /// A cell's center, m.
+    pub fn center(&self, c: usize) -> f64 {
+        (self.nodes[c] + self.nodes[c + 1]) / 2.0
+    }
+
+    /// Where a node's dual cell starts and ends, m, inside the grid.
+    pub fn dual_span(&self, i: usize) -> (f64, f64) {
+        let n = self.len();
+        let low = if i > 0 {
+            self.center(i - 1)
+        } else {
+            self.nodes[0]
+        };
+        let high = if i + 1 < n {
+            self.center(i)
+        } else {
+            self.nodes[n - 1]
+        };
+        (low, high)
+    }
+
+    /// How deep a position lies in a PML, from 0 at its inner face to 1 at
+    /// its wall; 0 inside the extent.
+    pub fn pml_depth(&self, position: f64) -> f64 {
+        let (start, end) = (self.nodes[self.first], self.nodes[self.last]);
+        let (outer_low, outer_high) = (self.nodes[0], self.nodes[self.len() - 1]);
+        if position < start && start > outer_low {
+            ((start - position) / (start - outer_low)).min(1.0)
+        } else if position > end && outer_high > end {
+            ((position - end) / (outer_high - end)).min(1.0)
+        } else {
+            0.0
+        }
+    }
+
+    /// The node or cell nearest `position` on a lattice, clamped to the
+    /// extent's ends.
+    pub fn clamp(&self, position: f64) -> f64 {
+        position.clamp(self.nodes[self.first], self.nodes[self.last])
+    }
+}
+
+/// The index of an array point: `px + sx · pz`.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Layout {
+    pub sx: usize,
+    pub sz: usize,
+}
+
+impl Layout {
+    pub fn new(x: &Line, z: &Line) -> Self {
+        Self {
+            sx: x.len() + 1,
+            sz: z.len() + 1,
+        }
+    }
+
+    pub fn size(&self) -> usize {
+        self.sx * self.sz
+    }
+
+    pub fn at(&self, px: usize, pz: usize) -> usize {
+        px + self.sx * pz
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn settings() -> LineSettings {
+        LineSettings {
+            min_cell_size: 1e-6,
+            max_grading: 1.5,
+        }
+    }
+
+    #[test]
+    fn lines_go_through_breakpoints_and_respect_the_targets() {
+        let targets = [Target {
+            start: 0.0,
+            end: 1.0,
+            size: 0.1,
+        }];
+        let lines = mesh_lines((0.0, 1.0), &[0.25, 0.5], &targets, &settings()).unwrap();
+        assert!(lines.iter().any(|&x| (x - 0.25).abs() < 1e-12));
+        assert!(lines.iter().any(|&x| (x - 0.5).abs() < 1e-12));
+        assert_eq!(lines.first(), Some(&0.0));
+        assert_eq!(lines.last(), Some(&1.0));
+        assert!(lines.windows(2).all(|pair| pair[1] - pair[0] <= 0.1 + 1e-9));
+    }
+
+    #[test]
+    fn cells_grow_by_at_most_the_grading() {
+        // A fine strip in the middle of a coarse region.
+        let targets = [
+            Target {
+                start: 0.0,
+                end: 10.0,
+                size: 1.0,
+            },
+            Target {
+                start: 4.9,
+                end: 5.1,
+                size: 0.01,
+            },
+        ];
+        let lines = mesh_lines((0.0, 10.0), &[4.9, 5.1], &targets, &settings()).unwrap();
+        let h: Vec<f64> = lines.windows(2).map(|pair| pair[1] - pair[0]).collect();
+        let worst = h
+            .windows(2)
+            .map(|pair| (pair[1] / pair[0]).max(pair[0] / pair[1]))
+            .fold(0.0, f64::max);
+        assert!(worst <= 1.5 * 1.1, "grading {worst}");
+        assert!(h.iter().all(|&size| size <= 1.0 + 1e-9));
+        assert!(h.iter().any(|&size| size <= 0.0101));
+    }
+
+    #[test]
+    fn open_ends_add_pml_cells_and_periodic_ends_wrap() {
+        let line = Line::new(&[0.0, 1.0, 3.0], [End::Open, End::Electric], 4);
+        assert_eq!(line.len(), 7);
+        assert_eq!((line.first, line.last), (4, 6));
+        assert_eq!(line.nodes[0], -4.0);
+        assert_eq!(line.pml_depth(-2.0), 0.5);
+        let periodic = Line::new(&[0.0, 1.0, 3.0], [End::Periodic, End::Periodic], 4);
+        assert_eq!(periodic.dual[0], 1.5);
+        assert_eq!(periodic.dual[2], 1.5);
+    }
+}
