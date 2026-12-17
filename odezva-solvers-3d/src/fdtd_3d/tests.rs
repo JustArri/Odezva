@@ -1745,7 +1745,7 @@ fn a_filled_stretch_of_guide_reflects_as_the_matched_lines_say() {
 /// |S11|, the power's and S21's phase's largest errors in a coaxial line:
 /// an inner conductor of 3 mm and an outer of 10 mm radius, 30 mm long,
 /// 2–6 GHz, where only the TEM mode propagates.
-fn coaxial_line(subpixel: &str) -> (f64, f64, f64) {
+fn coaxial_line(subpixel: &str) -> (f64, f64, f64, f64) {
     let mut project = guide(("24", "24", "30"), ("2", "6"));
     project
         .create_object(ObjectInput::new(
@@ -1769,8 +1769,15 @@ fn coaxial_line(subpixel: &str) -> (f64, f64, f64) {
     eigen_port(&mut project, "in", Face::ZMin, &[1]);
     eigen_port(&mut project, "out", Face::ZMax, &[1]);
     s_parameters(&mut project);
+    energy_balance(&mut project);
     let results = port_run_with(&mut project, "40", subpixel);
     let (frequencies, n, s) = s_matrix(&results);
+    let balance = balance_of(&results);
+    let residual = real(&balance.residual.data)
+        .iter()
+        .zip(real(&balance.incident.data))
+        .map(|(residual, incident)| (residual / incident).abs())
+        .fold(0.0, f64::max);
     let dz = {
         let diagnostic = results
             .diagnostics
@@ -1793,16 +1800,16 @@ fn coaxial_line(subpixel: &str) -> (f64, f64, f64) {
     }
     eprintln!(
         "subpixel {subpixel}: |S11| ≤ {reflected:.2e}, power off by {balance:.2e}, phase ≤ \
-         {phase:.2e}"
+         {phase:.2e}, energy off by {residual:.2e}"
     );
-    (reflected, balance, phase)
+    (reflected, balance, phase, residual)
 }
 
 #[test]
 fn a_staircased_coaxial_line_carries_its_tem_mode_unchanged() {
     // Every held edge joins nodes in a conductor: without that the inner
     // conductor's surface nodes held no charge, and the line no TEM mode.
-    let (reflected, balance, phase) = coaxial_line("1");
+    let (reflected, balance, phase, _) = coaxial_line("1");
     assert!(reflected < 1e-4, "|S11| up to {reflected}");
     assert!(balance < 1e-4, "|S11|² + |S21|² off by up to {balance}");
     assert!(phase < 1e-4, "S21's phase off by up to {phase}");
@@ -1810,13 +1817,14 @@ fn a_staircased_coaxial_line_carries_its_tem_mode_unchanged() {
 
 #[test]
 fn a_coaxial_line_carries_its_tem_mode_past_conformal_walls() {
-    // The ports' slabs keep the staircase; the walls between are
-    // conformal, slower and lossy by about 1 % at 2.4 cells of inner
-    // radius (see the pitfalls), which the bounds allow.
-    let (reflected, balance, phase) = coaxial_line("4");
-    assert!(reflected < 2e-2, "|S11| up to {reflected}");
-    assert!(balance < 1e-2, "|S11|² + |S21|² off by up to {balance}");
-    assert!(phase < 5e-2, "S21's phase off by up to {phase}");
+    // The ports' modes see the walls' media, and the strips along the line
+    // keep their areas, so the conformal line's TEM mode is as exact as the
+    // staircase's, and the walls keep the energy.
+    let (reflected, balance, phase, residual) = coaxial_line("4");
+    assert!(reflected < 1e-4, "|S11| up to {reflected}");
+    assert!(balance < 1e-4, "|S11|² + |S21|² off by up to {balance}");
+    assert!(phase < 1e-4, "S21's phase off by up to {phase}");
+    assert!(residual < 1e-4, "the energy off by up to {residual}");
 }
 
 #[test]
@@ -2004,6 +2012,55 @@ fn a_plane_wave_through_an_empty_open_box_leaves_as_it_came() {
     assert!(
         spread < 1e-3,
         "the scattered power is up to {spread} of the incident"
+    );
+}
+
+#[test]
+fn a_conformal_sphere_scatters_what_it_meets_and_keeps_the_energy() {
+    // A perfect sphere, cut conformally across every axis: the walls'
+    // shares and areas hold the update's energy, so all that leaves is
+    // what came in.
+    let mut project = project(("30", "30", "30"), Boundary::Open, Boundary::Open);
+    project
+        .create_object(ObjectInput::new(
+            "sphere",
+            PEC,
+            Shape::Sphere {
+                center: point("15", "15", "15"),
+                radius: "6.3".into(),
+            },
+        ))
+        .unwrap();
+    plane_wave(&mut project, "40", "30", "60");
+    energy_balance(&mut project);
+    let results = run_setup(
+        &mut project,
+        SolverSetup::new("fdtd_3d")
+            .with("cells_per_wavelength", "12")
+            .with("min_cell_size", "0.01")
+            .with("subpixel", "4")
+            .with_choice("stop", "energy_decay")
+            .with("level_db", "-50"),
+    )
+    .unwrap();
+    let balance = balance_of(&results);
+    let incident = real(&balance.incident.data);
+    let residual = real(&balance.residual.data);
+    let scattered = real(&balance.scattered.as_ref().unwrap().data);
+    let frequencies = real(&balance.frequencies.data);
+    let (mut left, mut least): (f64, f64) = (0.0, f64::INFINITY);
+    for k in 0..incident.len() {
+        if !(2e9..=9e9).contains(&frequencies[k]) {
+            continue;
+        }
+        left = left.max((residual[k] / incident[k]).abs());
+        least = least.min((scattered[k] / incident[k]).abs());
+    }
+    eprintln!("residual ≤ {left:.2e}, scattered ≥ {least:.2e} of the incident");
+    assert!(left < 1e-3, "the residual is up to {left} of the incident");
+    assert!(
+        least > 1e-3,
+        "the sphere scatters only {least} of the incident"
     );
 }
 

@@ -157,18 +157,8 @@ pub(super) struct SpaceSettings {
     /// The highest frequency, Hz, up to which lossy metals' impedances
     /// hold.
     pub max_frequency: f64,
-    /// Where conductors keep the staircase whatever the subpixels.
-    pub slabs: Vec<Slab>,
     /// Whether to list the lossy points, for an energy balance.
     pub lossy: bool,
-}
-
-/// The points whose p along `axis` lies from `low` to `high`.
-#[derive(Debug, Clone, Copy)]
-pub(super) struct Slab {
-    pub axis: usize,
-    pub low: usize,
-    pub high: usize,
 }
 
 pub(super) struct Space {
@@ -355,7 +345,6 @@ impl Space {
             settings.subpixel > 1,
             courant,
             settings.max_frequency,
-            &settings.slabs,
         )?;
         Ok(space)
     }

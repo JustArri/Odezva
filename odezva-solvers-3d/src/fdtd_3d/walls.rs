@@ -8,13 +8,18 @@
 //! Areas are floored where the face's row of the update would pass the
 //! uncut row's by more than the time step leaves, so the step stays. A
 //! lossy metal's wall adds its surface impedance as a term in the cut H.
+//!
+//! Each edge takes one length in every face it bounds, so in e = (ℓ/Δ) E
+//! the update is Yee's with ε Δ/ℓ on the edge and μ A/(ΔΔ) on the face,
+//! and keeps its energy; ports solve their modes in these media.
 
 use super::{
     fields::Fields,
     medium::{MU_0, Materials},
-    space::{Component, Entry, Lattice, Slab, Space, position, span},
+    space::{Component, Entry, Lattice, Space, position, span},
 };
 use crate::data::material::lossy_metal;
+use std::collections::HashMap;
 
 /// Samples along an edge, and per axis over a face, for open shares.
 const SAMPLES: usize = 32;
@@ -57,6 +62,8 @@ pub(super) struct Wall {
     pub terms: Vec<(Component, usize, f64)>,
     /// What the curl is multiplied by, after the wall's resistance.
     pub b: f64,
+    /// The face's open share, as the update counts it.
+    pub open: f64,
     pub surface: Option<Surface>,
 }
 
@@ -80,6 +87,11 @@ pub(super) struct Walls {
     pub list: Vec<Wall>,
     /// Indices into `list` of the walls with a surface, in order.
     surfaces: Vec<usize>,
+    /// Each wall's index in `list`, by its H's place in the fields.
+    places: HashMap<usize, usize>,
+    /// The open share of each E edge a conductor cuts, by its place.
+    shares: HashMap<usize, f64>,
+    size: usize,
 }
 
 impl Walls {
@@ -93,28 +105,14 @@ impl Walls {
         conformal: bool,
         courant: f64,
         max_frequency: f64,
-        slabs: &[Slab],
     ) -> Result<Self, String> {
         let geometry = Geometry { materials };
         // On the staircase a lossy metal's faces still carry its
         // impedance, at their whole area.
-        let mut list = if conformal {
-            let layout = space.layout;
-            let strides = layout.strides();
-            let in_slab = |wall: &Wall| {
-                slabs.iter().any(|slab| {
-                    let p = wall.index / strides[slab.axis] % layout.s[slab.axis];
-                    slab.low <= p && p <= slab.high
-                })
-            };
-            let mut list = geometry.faces(space, MARGIN / (courant * courant));
-            if !slabs.is_empty() {
-                list.retain(|wall| !in_slab(wall));
-                list.extend(geometry.staircase(space).into_iter().filter(in_slab));
-            }
-            list
+        let (mut list, shares) = if conformal {
+            geometry.faces(space, MARGIN / (courant * courant))
         } else {
-            geometry.staircase(space)
+            (geometry.staircase(space), HashMap::new())
         };
         let dt = space.dt;
         let size = space.layout.size();
@@ -172,7 +170,35 @@ impl Walls {
         let surfaces = (0..list.len())
             .filter(|&k| list[k].surface.is_some())
             .collect();
-        Ok(Self { list, surfaces })
+        let places = list
+            .iter()
+            .enumerate()
+            .map(|(k, wall)| (wall.component.index() * size + wall.index, k))
+            .collect();
+        Ok(Self {
+            list,
+            surfaces,
+            places,
+            shares,
+            size,
+        })
+    }
+
+    /// The wall at an H point, if one.
+    pub fn at(&self, component: Component, index: usize) -> Option<&Wall> {
+        let k = self.places.get(&(component.index() * self.size + index))?;
+        Some(&self.list[*k])
+    }
+
+    /// The open share of an E edge.
+    pub fn share(&self, component: Component, index: usize) -> f64 {
+        let place = component.index() * self.size + index;
+        self.shares.get(&place).copied().unwrap_or(1.0)
+    }
+
+    /// The open share of an H face, as its update counts it.
+    pub fn open(&self, component: Component, index: usize) -> f64 {
+        self.at(component, index).map_or(1.0, |wall| wall.open)
     }
 
     /// The walls with a surface, in the order of their state.
@@ -247,6 +273,7 @@ struct Geometry<'a> {
 
 /// A face of an H component: its axes (u, v, w), u its normal, and its
 /// spans.
+#[derive(Debug, Clone)]
 struct Face {
     u: usize,
     v: usize,
@@ -328,109 +355,274 @@ impl Geometry<'_> {
         })
     }
 
-    /// Each H face outside the PML that a conductor may touch, with its
-    /// four edges.
-    fn each_face(&self, space: &Space, mut found: impl FnMut(Component, usize, &Face, [Edge; 4])) {
+    /// The H face of `component` at p, its four edges and its bounds; none
+    /// in the PML.
+    fn face_at(
+        &self,
+        space: &Space,
+        component: Component,
+        p: [usize; 3],
+    ) -> Option<(Face, [Edge; 4], [f64; 6])> {
         let lines = &space.lines;
-        let n: [usize; 3] = std::array::from_fn(|axis| lines[axis].len());
         let strides = space.layout.strides();
+        let u = component.axis();
+        let (v, w) = ((u + 1) % 3, (u + 2) % 3);
+        let lattice = component.lattice();
+        let (ev, ew) = (Component::along(true, v), Component::along(true, w));
+        let center: [f64; 3] = std::array::from_fn(|a| position(&lines[a], lattice[a], p[a]));
+        if (0..3).any(|a| lines[a].pml_depth(center[a]) > 0.0) {
+            return None;
+        }
+        let face = Face {
+            u,
+            v,
+            w,
+            at: center[u],
+            v_span: (lines[v].nodes[p[v] - 1], lines[v].nodes[p[v]]),
+            w_span: (lines[w].nodes[p[w] - 1], lines[w].nodes[p[w]]),
+        };
+        let mut bounds = [0.0; 6];
+        bounds[u] = face.at;
+        bounds[u + 3] = face.at;
+        (bounds[v], bounds[v + 3]) = face.v_span;
+        (bounds[w], bounds[w + 3]) = face.w_span;
+        let i = space.layout.at(p);
+        let (inv_v, inv_w) = (
+            space.inverse[v][Lattice::Cell.index()][p[v]],
+            space.inverse[w][Lattice::Cell.index()][p[w]],
+        );
+        let ((v0, v1), (w0, w1)) = (face.v_span, face.w_span);
+        // H ← a H − b (∂_v E_w − ∂_w E_v).
+        let edges = [
+            Edge {
+                component: ew,
+                index: i,
+                from: face.point(v0, w0),
+                to: face.point(v0, w1),
+                weight: inv_v,
+            },
+            Edge {
+                component: ew,
+                index: i + strides[v],
+                from: face.point(v1, w0),
+                to: face.point(v1, w1),
+                weight: -inv_v,
+            },
+            Edge {
+                component: ev,
+                index: i,
+                from: face.point(v0, w0),
+                to: face.point(v1, w0),
+                weight: -inv_w,
+            },
+            Edge {
+                component: ev,
+                index: i + strides[w],
+                from: face.point(v0, w1),
+                to: face.point(v1, w1),
+                weight: inv_w,
+            },
+        ];
+        Some((face, edges, bounds))
+    }
+
+    /// Each H face outside the PML that a conductor may touch, with its
+    /// four edges; with `reach`, also those within that many of its own
+    /// sizes of one.
+    fn each_face(
+        &self,
+        space: &Space,
+        reach: f64,
+        mut found: impl FnMut(Component, usize, [usize; 3], &Face, [Edge; 4]),
+    ) {
+        let n: [usize; 3] = std::array::from_fn(|axis| space.lines[axis].len());
         for component in Component::H {
-            let u = component.axis();
-            let (v, w) = ((u + 1) % 3, (u + 2) % 3);
             let lattice = component.lattice();
-            let (ev, ew) = (Component::along(true, v), Component::along(true, w));
             for pz in span(lattice[2], n[2]) {
                 for py in span(lattice[1], n[1]) {
                     for px in span(lattice[0], n[0]) {
                         let p = [px, py, pz];
-                        let center: [f64; 3] =
-                            std::array::from_fn(|a| position(&lines[a], lattice[a], p[a]));
-                        if (0..3).any(|a| lines[a].pml_depth(center[a]) > 0.0) {
+                        if !self.visits(space, component, p, reach) {
                             continue;
                         }
-                        let face = Face {
-                            u,
-                            v,
-                            w,
-                            at: center[u],
-                            v_span: (lines[v].nodes[p[v] - 1], lines[v].nodes[p[v]]),
-                            w_span: (lines[w].nodes[p[w] - 1], lines[w].nodes[p[w]]),
-                        };
-                        let mut bounds = [0.0; 6];
-                        bounds[u] = face.at;
-                        bounds[u + 3] = face.at;
-                        (bounds[v], bounds[v + 3]) = face.v_span;
-                        (bounds[w], bounds[w + 3]) = face.w_span;
-                        if !self.materials.touched(bounds) {
-                            continue;
-                        }
-                        let i = space.layout.at(p);
-                        let (inv_v, inv_w) = (
-                            space.inverse[v][Lattice::Cell.index()][p[v]],
-                            space.inverse[w][Lattice::Cell.index()][p[w]],
-                        );
-                        let ((v0, v1), (w0, w1)) = (face.v_span, face.w_span);
-                        // H ← a H − b (∂_v E_w − ∂_w E_v).
-                        let edges = [
-                            Edge {
-                                component: ew,
-                                index: i,
-                                from: face.point(v0, w0),
-                                to: face.point(v0, w1),
-                                weight: inv_v,
-                            },
-                            Edge {
-                                component: ew,
-                                index: i + strides[v],
-                                from: face.point(v1, w0),
-                                to: face.point(v1, w1),
-                                weight: -inv_v,
-                            },
-                            Edge {
-                                component: ev,
-                                index: i,
-                                from: face.point(v0, w0),
-                                to: face.point(v1, w0),
-                                weight: -inv_w,
-                            },
-                            Edge {
-                                component: ev,
-                                index: i + strides[w],
-                                from: face.point(v0, w1),
-                                to: face.point(v1, w1),
-                                weight: inv_w,
-                            },
-                        ];
-                        found(component, i, &face, edges);
+                        let (face, edges, _) = self
+                            .face_at(space, component, p)
+                            .expect("a face outside the PML");
+                        found(component, space.layout.at(p), p, &face, edges);
                     }
                 }
             }
         }
     }
 
-    /// The H faces conductors cut, conformal: each row floored at `limit`
-    /// times its uncut row.
-    fn faces(&self, space: &Space, limit: f64) -> Vec<Wall> {
-        let mut walls = Vec::new();
-        self.each_face(space, |component, i, face, edges| {
+    /// Whether [`Self::each_face`] visits the face of `component` at p.
+    fn visits(&self, space: &Space, component: Component, p: [usize; 3], reach: f64) -> bool {
+        let Some((face, _, mut bounds)) = self.face_at(space, component, p) else {
+            return false;
+        };
+        let size = reach * (face.v_span.1 - face.v_span.0).max(face.w_span.1 - face.w_span.0);
+        for a in 0..3 {
+            bounds[a] -= size;
+            bounds[a + 3] += size;
+        }
+        self.materials.touched(bounds)
+    }
+
+    /// The H faces conductors cut, conformal, and the open share of each
+    /// edge they cut, by its place.
+    ///
+    /// A face's row of the update, by Gershgorin's bound, may not pass its
+    /// uncut row by `limit` times, or the step would not hold. A face too
+    /// small for its open edges either takes less of the two edges that
+    /// run along it, where it is a strip whose other two edges' shares are
+    /// its area (so a guide's TEM mode keeps its speed, as those edges
+    /// carry none of it), or counts as larger. Every edge takes one share
+    /// in all its faces, which keeps the update's energy.
+    fn faces(&self, space: &Space, limit: f64) -> (Vec<Wall>, HashMap<usize, f64>) {
+        const REACH: f64 = 1.5;
+        let size = space.layout.size();
+        let layout = space.layout;
+        let strides = layout.strides();
+        let place = |component: Component, index: usize| component.index() * size + index;
+        struct Cut {
+            component: Component,
+            index: usize,
+            face: Face,
+            edges: [Edge; 4],
+            shares: [f64; 4],
+        }
+        let mut cuts = Vec::new();
+        self.each_face(space, REACH, |component, index, _, face, edges| {
             let shares = edges.map(|edge| self.open(edge.from, edge.to));
-            if shares.iter().all(|&share| share == 1.0) || shares.iter().all(|&s| s == 0.0) {
-                return;
+            if shares.iter().any(|&share| share < 1.0) {
+                cuts.push(Cut {
+                    component,
+                    index,
+                    face: face.clone(),
+                    edges,
+                    shares,
+                });
             }
-            let (area, inside) = self.area(face);
+        });
+        // The four faces of an edge: of H along the next axis at p and one
+        // back along the one after, and the other way round.
+        let faces_of = |edge: &Edge| -> Vec<(Component, [usize; 3])> {
+            let k = edge.component.axis();
+            let p: [usize; 3] = std::array::from_fn(|a| edge.index / strides[a] % layout.s[a]);
+            let mut faces = Vec::with_capacity(4);
+            for (h, back) in [((k + 1) % 3, (k + 2) % 3), ((k + 2) % 3, (k + 1) % 3)] {
+                let component = Component::along(false, h);
+                faces.push((component, p));
+                if p[back] > 1 {
+                    let mut q = p;
+                    q[back] -= 1;
+                    faces.push((component, q));
+                }
+            }
+            faces
+        };
+        let mut caps: HashMap<usize, f64> = HashMap::new();
+        for cut in &cuts {
+            let weights = cut.edges.map(|edge| edge.weight.abs());
+            let uncut: f64 = weights.iter().sum();
+            let open: f64 = weights.iter().zip(cut.shares).map(|(w, s)| w * s).sum();
+            if cut.shares.iter().all(|&share| share == 0.0) {
+                continue;
+            }
+            let (area, _) = self.area(&cut.face);
+            if open <= limit * uncut * area {
+                continue;
+            }
+            // Edges 0 and 1 run along w, 2 and 3 along v.
+            let strip = |a: usize, b: usize| {
+                (cut.shares[a] - area).abs() < 1e-9 && (cut.shares[b] - area).abs() < 1e-9
+            };
+            let along = if strip(0, 1) {
+                [2, 3]
+            } else if strip(2, 3) {
+                [0, 1]
+            } else {
+                continue;
+            };
+            let kept = uncut - weights[along[0]] - weights[along[1]];
+            let cap = area * (limit * uncut - kept) / (weights[along[0]] + weights[along[1]]);
+            for k in along {
+                let edge = &cut.edges[k];
+                let all = faces_of(edge).len() == 4
+                    && faces_of(edge)
+                        .iter()
+                        .all(|&(component, q)| self.visits(space, component, q, REACH));
+                if all && cut.shares[k] > cap {
+                    let entry = caps.entry(place(edge.component, edge.index)).or_insert(1.0);
+                    *entry = entry.min(cap);
+                }
+            }
+        }
+        // The faces whose edges the caps took share no cut otherwise.
+        let mut known: std::collections::HashSet<usize> = cuts
+            .iter()
+            .map(|cut| place(cut.component, cut.index))
+            .collect();
+        let capped: Vec<Edge> = cuts
+            .iter()
+            .flat_map(|cut| cut.edges.iter())
+            .filter(|edge| caps.contains_key(&place(edge.component, edge.index)))
+            .cloned()
+            .collect();
+        for edge in capped {
+            for (component, q) in faces_of(&edge) {
+                if !known.insert(place(component, layout.at(q))) {
+                    continue;
+                }
+                if let Some((face, edges, _)) = self.face_at(space, component, q) {
+                    let shares = edges.map(|edge| self.open(edge.from, edge.to));
+                    cuts.push(Cut {
+                        component,
+                        index: layout.at(q),
+                        face,
+                        edges,
+                        shares,
+                    });
+                }
+            }
+        }
+        let mut walls = Vec::new();
+        let mut taken = HashMap::new();
+        for cut in cuts {
+            let Cut {
+                component,
+                index,
+                face,
+                edges,
+                shares: found,
+            } = cut;
+            let shares: [f64; 4] = std::array::from_fn(|k| {
+                let edge = &edges[k];
+                found[k].min(
+                    caps.get(&place(edge.component, edge.index))
+                        .copied()
+                        .unwrap_or(1.0),
+                )
+            });
+            for (edge, &share) in edges.iter().zip(&shares) {
+                if share < 1.0 {
+                    taken.insert(place(edge.component, edge.index), share);
+                }
+            }
+            if shares.iter().all(|&share| share == 1.0) || shares.iter().all(|&s| s == 0.0) {
+                continue;
+            }
+            let (area, inside) = self.area(&face);
             // A wall on a face's edge leaves no conductor inside it.
             let conductor = inside.or_else(|| {
                 edges
                     .iter()
-                    .zip(shares)
+                    .zip(found)
                     .filter(|&(_, share)| share < 1.0)
                     .find_map(|(edge, _)| self.along(edge.from, edge.to))
             });
-            // The face's row of the update, by Gershgorin's bound, may not
-            // pass its uncut row by more than the step leaves: a face
-            // whose open part is too small for its open edges counts as
-            // larger. The edges' E lie in the medium outside, alike; the
-            // copies on a periodic axis' last node are not stepped.
+            // The edges' E lie in the medium outside, alike; the copies on
+            // a periodic axis' last node are not stepped.
             let uncut: f64 = edges.iter().map(|edge| edge.weight.abs()).sum();
             let cut: f64 = edges
                 .iter()
@@ -446,23 +638,24 @@ impl Geometry<'_> {
             // The wall closes the open part's boundary: its length is what
             // the edges' open lengths leave unbalanced.
             let (hv, hw) = (face.v_span.1 - face.v_span.0, face.w_span.1 - face.w_span.0);
-            let length = ((shares[1] - shares[0]) * hw).hypot((shares[3] - shares[2]) * hv);
+            let length = ((found[1] - found[0]) * hw).hypot((found[3] - found[2]) * hv);
             walls.push(Wall {
                 component,
-                index: i,
+                index,
                 terms,
                 b: 0.0,
+                open,
                 surface: self.surface(conductor, length / (open * hv * hw), length),
             });
-        });
-        walls
+        }
+        (walls, taken)
     }
 
     /// On the staircase: the H faces next to a lossy metal, whose held
     /// edges are its wall; perfect conductors need nothing.
     fn staircase(&self, space: &Space) -> Vec<Wall> {
         let mut walls = Vec::new();
-        self.each_face(space, |component, i, face, edges| {
+        self.each_face(space, 0.0, |component, i, _, face, edges| {
             let held: Vec<bool> = edges
                 .iter()
                 .map(|edge| space.entry(edge.component, edge.index).b == 0.0)
@@ -492,6 +685,7 @@ impl Geometry<'_> {
                     .map(|edge| (edge.component, edge.index, edge.weight))
                     .collect(),
                 b: 0.0,
+                open: 1.0,
                 surface: Some(Surface {
                     weight: length / (hv * hw),
                     length,

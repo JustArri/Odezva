@@ -77,9 +77,10 @@ a conductor cuts takes its update from the face's open part, so curved
 and slanted walls converge instead of moving by up to a cell. With
 `subpixel` at 1 they are a staircase: a tangential E whose edge lies
 wholly in conductors, ends included, is held at 0, so that every held
-edge joins nodes that carry the conductor's charge. Within a waveguide
-port's slab, from its face to five cells in, conductors keep the
-staircase whatever `subpixel` says, so the port's modes are exact there. A lossy metal is a perfect conductor whose
+edge joins nodes that carry the conductor's charge. The conformal walls
+keep the update's energy, and a waveguide port solves its modes on the
+same walls, so a conformal guide meets its ports without reflecting. A
+lossy metal is a perfect conductor whose
 walls carry its surface impedance, valid while its skin depth is small
 against the metal; its σ and μ_r must be constant.
 
@@ -192,11 +193,10 @@ The tests compare against analytic answers:
 - a straight rectangular guide's ports reflect below 10⁻⁴ and transmit
   the grid's e^{−jβL} to 10⁻⁴; a square guide's degenerate pair splits a
   45° TEM pick evenly to 10⁻⁵; a filled stretch of guide conserves power
-  to 2·10⁻⁴ and reflects within 3 % of the matched lines; a staircased
-  coaxial line carries its TEM mode unchanged to 10⁻⁵, past conformal
-  walls within their loss of about 1 %;
+  to 2·10⁻⁴ and reflects within 3 % of the matched lines; a coaxial line
+  carries its TEM mode unchanged to 10⁻⁵, staircased or conformal;
 - the energy balance: a plane wave through an open box leaves a residual
-  of 2·10⁻⁴ and scatters nothing; a lossy slab's reflected, transmitted
+  of 2·10⁻⁴ and scatters nothing, and past a conformal sphere 4·10⁻⁴; a lossy slab's reflected, transmitted
   and absorbed powers within 0.5 % of the analytic slab; a lossy metal
   plate absorbs what it does not reflect within 10⁻³; in a guide with a
   lossy stretch the balance closes to 10⁻³ and the absorbed power is

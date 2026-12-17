@@ -154,7 +154,9 @@ pub(super) fn crossings(
                     }
                     let i = layout.at(p);
                     let entry = space.entry(component, i);
-                    if entry.b == 0.0 {
+                    // A conductor's wall takes H's update in its own terms.
+                    let wall = space.walls.at(component, i);
+                    if entry.b == 0.0 && wall.is_none() {
                         continue;
                     }
                     let inside = total(component, p);
@@ -185,11 +187,25 @@ pub(super) fn crossings(
                         // lacks the incident one; outside, a total one
                         // that has it.
                         let side = if inside { 1.0 } else { -1.0 };
+                        let factor = match wall {
+                            Some(wall) => {
+                                let index = layout.at(q);
+                                let Some(&(_, _, weight)) = wall
+                                    .terms
+                                    .iter()
+                                    .find(|term| term.0 == source && term.1 == index)
+                                else {
+                                    continue;
+                                };
+                                side * wall.b * weight
+                            }
+                            None => side * update_sign * entry.b * weight,
+                        };
                         list.push(Crossing {
                             target: component.index() * size + i,
                             source,
                             q,
-                            factor: side * update_sign * entry.b * weight,
+                            factor,
                         });
                     }
                 }

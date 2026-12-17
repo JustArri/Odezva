@@ -44,6 +44,8 @@ const MEASURE_CELLS: usize = 3;
 struct FluxTerm {
     e: Component,
     e_index: usize,
+    /// The open share of E's edge, which the flux takes it by.
+    e_share: f64,
     e_at: Option<[f64; 3]>,
     h: Component,
     h_index: [usize; 2],
@@ -191,6 +193,7 @@ impl<'a> GridMesh<'a> {
             let term = FluxTerm {
                 e,
                 e_index: space.layout.at(p),
+                e_share: space.walls.share(e, space.layout.at(p)),
                 e_at: self.incident_at(e, p),
                 h,
                 h_index: [space.layout.at(below), space.layout.at(p)],
@@ -740,7 +743,7 @@ impl RecordedFields<f64> for View<'_> {
             })
         };
         for (k, term) in self.mesh.fluxes.iter().enumerate() {
-            e[k] = self.fields.component(term.e)[term.e_index];
+            e[k] = term.e_share * self.fields.component(term.e)[term.e_index];
             let values = self.fields.component(term.h);
             h[k] = term.h_index.iter().map(|&index| values[index]).sum::<f64>() / 2.0;
             if self.incident.is_empty() {

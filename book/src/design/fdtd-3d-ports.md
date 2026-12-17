@@ -113,12 +113,19 @@ samples in ω̃² (exact for a homogeneous filling, where κ² is linear in
 
 ## Walls near ports
 
-Conformal walls change a guide's effective index slightly from the
-staircase the mode solver sees. A conductor's faces within the port's
-slab, from the face to two cells past the measuring plane, keep the
-staircase, so the mode is exact there; the change to conformal walls
-further in reflects about the difference in effective index, below
-−40 dB in the tests.
+Conformal walls are a Yee grid in e = (ℓ/Δ) E with ε Δ/ℓ on each cut
+edge and μ A/(ΔΔ) on each cut face ([walls](fdtd-3d.md)), so the mode
+solver takes those media: a tangential E's ε over its edge's share, the
+H across it times its face's open share, and alike for E_n and H_n.
+The mode is then exact on the conformal guide. The port launches and
+measures the grid's E times its share, and its TF/SF corrections onto a
+wall's H use the wall's terms. Between the face and the measuring plane
+the cuts must not change, as the media must not.
+
+An earlier build kept the staircase in a slab around each port instead.
+That transition could either keep the energy or keep a TEM field's curl
+across it, not both: one way lost 0.75 % of the power in a coarse
+coaxial line, the other reflected 20 %.
 
 ## The GPU
 
@@ -189,7 +196,7 @@ Tests, all under 3 s:
    3D, rather than a separate 3D mode type.
 2. **`region` as a rectangle of the face's tangent axes** in 3D, while
    2D keeps its span along the face.
-3. **Staircased conductors in the port's slab** instead of a mode solver
-   that takes conformal walls.
+3. **The mode solver takes the conformal walls' media**, rather than a
+   staircased slab around each port.
 4. **Degenerate modes turned to the tangent axes**, and `tem` picking
    the combination along an angle.

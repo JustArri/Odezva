@@ -208,12 +208,24 @@ contour is four E edges, so one update covers all three.
 - **E in a conductor** whose edge is partly outside it is stepped, its
   value standing for the open part, as in 2D; one wholly inside is held
   at 0.
+- **One share per edge.** Every edge takes the same open share in each
+  face it bounds, so in e = (ℓ/Δ) E the update is Yee's with ε Δ/ℓ on
+  each edge and μ A/(ΔΔ) on each face: it keeps its energy, and a port's
+  mode solver takes these media and is exact on the walls.
 - **The floor.** Gershgorin's bound is looser in 3D than in 2D (an
   uncut cube's row at the Courant limit is 16/3, not 4), so it cannot
   floor A directly. A cut face's row is held instead to its uncut row
   times 0.95 / Courant², the share of the step the run leaves, which is
-  2D's margin. The edges' E all lie in the medium outside, so the floor
-  is the open edges' weighted share over that factor.
+  2D's margin. A face too small for its edges is first asked whether it
+  is a strip: two opposite edges' shares equal to its area, as where a
+  conductor runs along it unchanged. Then the other two edges, which run
+  along the conductor, take less, down to what the row allows, in all
+  their faces, and the face keeps its area; their E carries none of a
+  guide's TEM mode, which so keeps its speed exactly. Any other face
+  counts as larger, its open edges' weighted share over that factor.
+  Faces within one and a half cells of a conductor's bounds are sampled,
+  so every face of a capped edge is known; an edge with a face in the
+  PML is not capped.
 - **Lossy metal** puts its surface impedance on the cut H as in 2D, the
   wall's length over the face's open area as its weight. On the
   staircase a lossy metal's faces still carry it, at the whole face.
@@ -221,7 +233,10 @@ contour is four E edges, so one update covers all three.
   conductors' walls with a kernel of its own after the H update.
 - **Energy balance** (phase 3): the metal's walls absorb their surface
   field against the H beside them, over each wall's area; the plate's
-  test checks that against what it does not reflect.
+  test checks that against what it does not reflect. The flux surfaces
+  take a cut edge's E by its share.
+- **Plane waves and port launches** that cross a wall correct its H by
+  the wall's own terms.
 
 Tests: a perfectly conducting cylinder across a cell periodic along y,
 against the series: with H along the axis 2 % and 0.7 % at 15 and 30
