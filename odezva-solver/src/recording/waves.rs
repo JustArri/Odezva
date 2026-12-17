@@ -2,13 +2,13 @@
 //! diagnostics of the port signals and the injected signal.
 
 use super::{
-    Column, ExitKind, Fields, Incident, Plan,
+    Column, ExitKind, FarPowers, Fields, Incident, Plan,
     spectral::{self, Dft},
 };
 use crate::{
     data::{
         capability::DiagnosticSpec,
-        excitation::{ExcitationId, Terminal},
+        excitation::{ExcitationId, ExcitationKind, Terminal},
         output::OutputKind,
     },
     jobs::{
@@ -867,6 +867,77 @@ impl TimeWaves {
                 (terminal, (incident, outgoing))
             })
             .collect()
+    }
+
+    /// What the drives bring in at `frequency`, for a far field: a lone
+    /// plane wave's E; otherwise what ports bring in and what ports and
+    /// sources deliver, linear between the plan's frequencies and `None`
+    /// outside them.
+    pub fn far_powers(&self, plan: &Plan, frequency: f64) -> FarPowers {
+        let plane = |driven: &Driven| {
+            plan.input.model.excitations.iter().any(|excitation| {
+                excitation.id == driven.drive.terminal.excitation
+                    && matches!(excitation.kind, ExcitationKind::PlaneWave { .. })
+            })
+        };
+        if let [driven] = self.drives.as_slice()
+            && plane(driven)
+        {
+            return FarPowers {
+                incident: Some(driven.drive.incident.amplitude().0.abs()),
+                ..FarPowers::default()
+            };
+        }
+        if self.drives.is_empty() || self.drives.iter().any(plane) {
+            return FarPowers::default();
+        }
+        let at = |values: &[f64]| -> Option<f64> {
+            let frequencies = &plan.frequencies;
+            match frequencies.as_slice() {
+                [] => None,
+                [only] => ((only - frequency).abs() <= 1e-9 * only.abs()).then(|| values[0]),
+                _ => {
+                    let first = frequencies[0];
+                    let last = frequencies[frequencies.len() - 1];
+                    let slack = 1e-9 * (last - first).abs();
+                    if frequency < first - slack || frequency > last + slack {
+                        return None;
+                    }
+                    let index = frequencies
+                        .windows(2)
+                        .position(|pair| frequency <= pair[1])
+                        .unwrap_or(frequencies.len() - 2);
+                    let (f0, f1) = (frequencies[index], frequencies[index + 1]);
+                    let share = ((frequency - f0) / (f1 - f0)).clamp(0.0, 1.0);
+                    Some(values[index] * (1.0 - share) + values[index + 1] * share)
+                }
+            }
+        };
+        let incoming = self.incoming(plan);
+        let excited = self.excited();
+        let spectra = self.spectra(plan);
+        let reflected: Vec<f64> = (0..incoming.len())
+            .map(|k| {
+                excited
+                    .iter()
+                    .map(|&exit| 0.5 * spectra[exit][k].abs().powi(2))
+                    .sum()
+            })
+            .collect();
+        let accepted: Vec<f64> = incoming
+            .iter()
+            .zip(&reflected)
+            .map(|(a, b)| a - b)
+            .collect();
+        FarPowers {
+            stimulated: if excited.is_empty() {
+                None
+            } else {
+                at(&incoming)
+            },
+            accepted: at(&accepted),
+            incident: None,
+        }
     }
 
     /// The exits of the port modes the run drives.

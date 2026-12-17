@@ -209,6 +209,7 @@ pub enum OutputType {
     SParameters,
     EnergyBalance,
     PortSignals,
+    FarField,
 }
 
 impl<F> ExcitationKind<F> {
@@ -254,6 +255,7 @@ impl<F> OutputKind<F> {
             OutputKind::SParameters { .. } => OutputType::SParameters,
             OutputKind::EnergyBalance {} => OutputType::EnergyBalance,
             OutputKind::PortSignals { .. } => OutputType::PortSignals,
+            OutputKind::FarField { .. } => OutputType::FarField,
         }
     }
 }

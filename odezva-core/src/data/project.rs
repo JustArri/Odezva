@@ -5018,6 +5018,53 @@ mod tests {
     }
 
     #[test]
+    fn far_fields_need_two_dimensions_and_a_step_of_at_most_a_right_angle() {
+        let far_field = |step: &str| OutputInput {
+            name: format!("far field {step}"),
+            kind: OutputKind::FarField {
+                frequency: "1".into(),
+                region: None,
+                step: Some(step.into()),
+            },
+        };
+        let issues = |project: &mut Project, id: OutputId| -> Vec<_> {
+            project
+                .update_model()
+                .issues
+                .iter()
+                .filter(|issue| issue.target == IssueTarget::Output { id })
+                .map(|issue| (issue.field.clone(), issue.code))
+                .collect()
+        };
+        let mut line = Project::new(
+            "line".into(),
+            Dimension::One,
+            Units::default(),
+            Interval::new("1".into(), "2".into()),
+        )
+        .unwrap();
+        let id = line.create_output(far_field("5")).unwrap();
+        assert_eq!(
+            issues(&mut line, id),
+            [(None, IssueCode::DimensionMismatch)]
+        );
+        let mut plane = Project::new(
+            "plane".into(),
+            Dimension::Two,
+            Units::default(),
+            Interval::new("1".into(), "2".into()),
+        )
+        .unwrap();
+        let fine = plane.create_output(far_field("90")).unwrap();
+        let coarse = plane.create_output(far_field("120")).unwrap();
+        assert_eq!(issues(&mut plane, fine), []);
+        assert_eq!(
+            issues(&mut plane, coarse),
+            [(Some("step".into()), IssueCode::OutOfRange)]
+        );
+    }
+
+    #[test]
     fn three_dimensional_elements_span_paths_that_may_run_along_faces() {
         let mut project = Project::new(
             "box".into(),

@@ -219,6 +219,18 @@ away from it the launch sends a little back out through its own face,
 which its `other_modes` row shows (up to 4 % of the incident power near
 cutoff in the tests) and its incident power includes.
 
+## Far fields
+
+A far field takes its surface one cell inside the open faces, where the
+balance measures, or on a region's faces, and transforms it as the
+[design](../design/far-fields.md) says: tangential E on the node planes
+and the mean of the H either side, each term its share of the face, the
+incident wave taken off inside the total-field box. Faces on walls give
+way to images; periodic faces are refused, so Bloch runs have none. The
+GPU gathers the surface every sampled step with the other reads. A
+perfectly conducting sphere backscatters as the Mie series says to 10⁻⁴,
+and a dipole has the directivity, gain and realized gain it should.
+
 ## Accuracy
 
 The tests compare against analytic answers:

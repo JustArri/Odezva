@@ -2182,6 +2182,27 @@ fn build_outputs(
                 }
             }
             OutputKind::FieldMonitor { .. } | OutputKind::EnergyBalance {} => {}
+            OutputKind::FarField { step, .. } => {
+                if dimension == Dimension::One {
+                    issue(
+                        None,
+                        IssueCode::DimensionMismatch,
+                        "a 1D field fills the whole x–y plane and has no far field".into(),
+                    );
+                }
+                if let Some(step) = step.as_ref().and_then(ExpressionValue::constant)
+                    && step > std::f64::consts::FRAC_PI_2 + 1e-12
+                {
+                    issue(
+                        Some("step"),
+                        IssueCode::OutOfRange,
+                        format!(
+                            "the pattern's step is {:.4}°, at most 90°",
+                            step.to_degrees()
+                        ),
+                    );
+                }
+            }
             OutputKind::SParameters { ports, .. } | OutputKind::PortSignals { ports, .. } => {
                 for (index, &excitation) in ports.iter().flatten().enumerate() {
                     if left_out.excitations.contains(&excitation) {

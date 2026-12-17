@@ -2863,3 +2863,145 @@ fn metal_walls_with_a_scatterer_stay_stable() {
         "{late} after 30 ns, {pulse} in the first 10 ns"
     );
 }
+
+/// The scattering width of a perfectly conducting cylinder of radius `a`
+/// m at wavenumber `k`, at angle `angle` from the direction of travel:
+/// (4/k) |∑ εₙ cₙ cos nφ|², cₙ = −Jₙ(ka)/Hₙ⁽²⁾(ka) with E along the axis,
+/// −Jₙ'(ka)/Hₙ⁽²⁾'(ka) with H along it.
+fn conductor_width(k: f64, a: f64, e_along: bool, angle: f64) -> f64 {
+    const TERMS: usize = 16;
+    let x = k * a;
+    let y = bessel_y(TERMS + 2, x);
+    let j = |n: i32| bessel_j(n, x);
+    let mut sum = Complex::ZERO;
+    for n in 0..TERMS as i32 {
+        let c = if e_along {
+            Complex::new(-j(n), 0.0) / Complex::new(j(n), -y[n as usize])
+        } else {
+            let below = if n == 0 { -y[1] } else { y[n as usize - 1] };
+            let dj = (j(n - 1) - j(n + 1)) / 2.0;
+            let dy = (below - y[n as usize + 1]) / 2.0;
+            Complex::new(-dj, 0.0) / Complex::new(dj, -dy)
+        };
+        let weight = if n == 0 { 1.0 } else { 2.0 };
+        sum += c * (weight * (n as f64 * angle).cos());
+    }
+    4.0 / k * sum.abs().powi(2)
+}
+
+#[test]
+fn a_conducting_cylinder_scatters_as_the_series_says_in_either_polarization() {
+    for (psi, e_along) in [("90", true), ("0", false)] {
+        let mut project = project("100", "100", Boundary::Open, Boundary::Open);
+        project
+            .create_object(ObjectInput::new(
+                "rod",
+                MaterialId(1),
+                Shape::Circle {
+                    center: Point::xz("50".into(), "50".into()),
+                    radius: "10".into(),
+                },
+            ))
+            .unwrap();
+        plane_wave(&mut project, "0", psi);
+        project
+            .create_output(OutputInput {
+                name: "far field".into(),
+                kind: OutputKind::FarField {
+                    frequency: "3".into(),
+                    region: None,
+                    step: Some("5".into()),
+                },
+            })
+            .unwrap();
+        let results = run(&mut project, "40");
+        let Some(OutputData::FarField(far)) = results
+            .outputs
+            .iter()
+            .map(|output| &output.data)
+            .find(|data| matches!(data, OutputData::FarField(_)))
+        else {
+            panic!("a far field expected");
+        };
+        let widths = real(&far.rcs.as_ref().expect("a scattering width").data);
+        let k = 2.0 * PI * 3e9 / C_0;
+        let peak = (0..72)
+            .map(|i| conductor_width(k, 10e-3, e_along, (i as f64 * 5.0).to_radians()))
+            .fold(0.0, f64::max);
+        let worst = widths
+            .iter()
+            .enumerate()
+            .map(|(i, &width)| {
+                let expected = conductor_width(k, 10e-3, e_along, (i as f64 * 5.0).to_radians());
+                (width - expected).abs() / peak
+            })
+            .fold(0.0, f64::max);
+        eprintln!(
+            "ψ {psi}: back {:.4e} m (series {:.4e}), off by up to {worst:.2e} of the peak",
+            widths[36],
+            conductor_width(k, 10e-3, e_along, PI)
+        );
+        assert!(worst < 0.03, "ψ {psi}: off by {worst} of the peak");
+    }
+}
+
+#[test]
+fn a_line_current_radiates_alike_every_way_with_its_gain_its_directivity() {
+    let mut project = project("100", "100", Boundary::Open, Boundary::Open);
+    project
+        .create_excitation(ExcitationInput {
+            name: "line".into(),
+            signal: None,
+            kind: ExcitationKind::CurrentSource {
+                position: Point::xz("50".into(), "50".into()),
+                end: None,
+                polarization: Polarization { angle: "0".into() },
+                pitch: "1000".into(),
+                current: "1".into(),
+            },
+        })
+        .unwrap();
+    project
+        .create_output(OutputInput {
+            name: "far field".into(),
+            kind: OutputKind::FarField {
+                frequency: "3".into(),
+                region: None,
+                step: Some("10".into()),
+            },
+        })
+        .unwrap();
+    let results = run_setup(
+        &mut project,
+        SolverSetup::new("fdtd_2d")
+            .with("cells_per_wavelength", "30")
+            .with("frequency_points", "10")
+            .with_choice("stop", "energy_decay")
+            .with("level_db", "-60"),
+    )
+    .unwrap();
+    let Some(OutputData::FarField(far)) = results
+        .outputs
+        .iter()
+        .map(|output| &output.data)
+        .find(|data| matches!(data, OutputData::FarField(_)))
+    else {
+        panic!("a far field expected");
+    };
+    let directivity = real(&far.directivity.data);
+    let gain = real(&far.gain.as_ref().expect("a gain").data);
+    let spread = directivity
+        .iter()
+        .map(|value| (value - 1.0).abs())
+        .fold(0.0, f64::max);
+    eprintln!(
+        "directivity within {spread:.2e} of 1, gain {:.4}, radiated {:.4e} W/m, accepted {:.4e} \
+         W/m",
+        gain[0],
+        far.radiated_power,
+        far.accepted_power.unwrap_or_default()
+    );
+    assert!(spread < 1e-3, "directivity off 1 by {spread}");
+    assert!((gain[0] - 1.0).abs() < 0.02, "gain {}", gain[0]);
+    assert!(far.realized_gain.is_none());
+}

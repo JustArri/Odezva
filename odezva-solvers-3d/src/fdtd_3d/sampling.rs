@@ -25,13 +25,14 @@ use crate::{
     data::{
         domain::Face,
         excitation::{ExcitationKind, Terminal},
+        geometry::Region,
         material::MaterialId,
         model::Model,
     },
     jobs::results::{Array, Grid as ResultGrid},
     recording::{
-        Exit, ExitKind, Fields as RecordedFields, FluxLine, FluxOwner, Frame as Sample, Loss,
-        Lossy, Mesh, Needs, Placement, ReferencePlane,
+        Exit, ExitKind, Fields as RecordedFields, FluxLine, FluxOwner, Frame as Sample, Huygens,
+        HuygensTerm, Loss, Lossy, Mesh, Mirror, Needs, Placement, ReferencePlane,
     },
 };
 use odezva_fdtd::grid::{End, Line};
@@ -57,6 +58,18 @@ struct FluxTerm {
     h: Component,
     h_index: [usize; 2],
     h_at: [Option<[f64; 3]>; 2],
+}
+
+/// Where a sample has the incident field taken off: `Some` inside the
+/// total-field box.
+type TakenOff = Option<[f64; 3]>;
+
+/// A far-field surface's samples: tangential E on its nodes, and H the
+/// mean of the cells on either side.
+#[derive(Debug, Clone, Default)]
+struct Surface {
+    electric: Vec<(Component, usize, TakenOff)>,
+    magnetic: Vec<(Component, [usize; 2], [TakenOff; 2])>,
 }
 
 /// A point whose loss the balance takes: a lossy material's, or a lossy
@@ -101,6 +114,9 @@ pub(super) struct GridMesh<'a> {
     /// The lossy scalars the balance asked for.
     lossy: Vec<LossPoint>,
     fluxes: Vec<FluxTerm>,
+    surfaces: Vec<Surface>,
+    /// The background's relative ε and μ, if constant and linear.
+    background: Option<(f64, f64)>,
 }
 
 impl<'a> GridMesh<'a> {
@@ -129,7 +145,25 @@ impl<'a> GridMesh<'a> {
             ids,
             lossy: Vec::new(),
             fluxes: Vec::new(),
+            surfaces: Vec::new(),
+            background: None,
         }
+    }
+
+    /// The same mesh with the background's relative ε and μ, which far
+    /// fields are transformed in.
+    pub fn with_background(mut self, background: Option<(f64, f64)>) -> Self {
+        self.background = background;
+        self
+    }
+
+    /// Where `component` at `p` has the incident field taken off, if it
+    /// lies inside the total-field box.
+    fn total_at(&self, component: Component, p: [usize; 3]) -> Option<[f64; 3]> {
+        let lattice = component.lattice();
+        self.frame.total(component, p).then(|| {
+            std::array::from_fn(|axis| position(&self.space.lines[axis], lattice[axis], p[axis]))
+        })
     }
 
     /// Whether the balance needs a polarization the GPU keeps to itself.
@@ -271,6 +305,14 @@ impl<'a> GridMesh<'a> {
         for point in &self.lossy {
             if let LossPoint::Material(component, index) = *point {
                 reads.push(at(component, index));
+            }
+        }
+        for surface in &self.surfaces {
+            for &(component, index, _) in &surface.electric {
+                reads.push(at(component, index));
+            }
+            for &(component, indices, _) in &surface.magnetic {
+                reads.extend(indices.map(|index| at(component, index)));
             }
         }
         reads.sort_unstable();
@@ -594,6 +636,181 @@ impl Mesh for GridMesh<'_> {
         }
         lines
     }
+
+    fn huygens(&mut self, region: Option<&Region<f64>>) -> Result<Huygens, String> {
+        let space = self.space;
+        let medium = self.background.ok_or(
+            "far fields are transformed in the background, which must be constant, linear, \
+             not dispersive and the same along every axis",
+        )?;
+        let names = ["x", "y", "z"];
+        // Per axis, the box's first and last node, and per side whether it
+        // is a face of the box or a wall it leans on.
+        let mut bounds = [[0usize; 2]; 3];
+        let mut mirrors = Vec::new();
+        for axis in 0..3 {
+            let line = &space.lines[axis];
+            if line.periodic() {
+                return Err(format!(
+                    "the domain is periodic along {}: a far field needs open faces or walls",
+                    names[axis]
+                ));
+            }
+            let inner = |end: usize| usize::from(line.ends[end] == End::Open) * FLUX_CELLS;
+            let (lo, hi) = (line.first + inner(0), line.last - inner(1));
+            let wanted = region.map(|region| {
+                let pick = |point: &crate::data::geometry::Point<f64>| {
+                    [point.x, point.y, point.z][axis].unwrap_or(0.0)
+                };
+                [pick(&region.min), pick(&region.max)]
+            });
+            let nearest = |at: f64| {
+                (lo..=hi)
+                    .min_by(|&a, &b| {
+                        (line.nodes[a] - at)
+                            .abs()
+                            .total_cmp(&(line.nodes[b] - at).abs())
+                    })
+                    .unwrap_or(lo)
+            };
+            let [first, last] = match wanted {
+                Some([min, max]) => [nearest(min.min(max)), nearest(min.max(max))],
+                None => [lo, hi],
+            };
+            if last <= first {
+                return Err(format!(
+                    "the far field's box has no cells along {}",
+                    names[axis]
+                ));
+            }
+            bounds[axis] = [first, last];
+            for (end, node) in [(0, first), (1, last)] {
+                let wall = match line.ends[end] {
+                    End::Electric => Some(true),
+                    End::Magnetic => Some(false),
+                    End::Open | End::Periodic => None,
+                };
+                let on_wall = node == if end == 0 { line.first } else { line.last };
+                if let (Some(electric), true) = (wall, on_wall) {
+                    mirrors.push(Mirror {
+                        axis,
+                        at: line.nodes[node],
+                        electric,
+                        min: end == 0,
+                    });
+                }
+            }
+        }
+        if let Some(axis) =
+            (0..3).find(|&axis| mirrors.iter().filter(|m| m.axis == axis).count() > 1)
+        {
+            return Err(format!(
+                "the far field's box lies between two walls along {}, whose images never end; \
+                 make one of them open",
+                names[axis]
+            ));
+        }
+        let mut surface = Surface::default();
+        let mut huygens = Huygens {
+            mirrors,
+            medium,
+            ..Huygens::default()
+        };
+        for n in 0..3 {
+            let (a, b) = ((n + 1) % 3, (n + 2) % 3);
+            for end in 0..2 {
+                if huygens
+                    .mirrors
+                    .iter()
+                    .any(|m| m.axis == n && m.min == (end == 0))
+                {
+                    continue;
+                }
+                let row = bounds[n][end];
+                let sign = if end == 0 { -1.0 } else { 1.0 };
+                let face = [
+                    [Face::XMin, Face::XMax],
+                    [Face::YMin, Face::YMax],
+                    [Face::ZMin, Face::ZMax],
+                ][n][end];
+                // A port's stretch of the face carries guided waves, not
+                // radiation.
+                let in_port = |p: [usize; 3], lattice: [Lattice; 3]| {
+                    self.ports
+                        .planes
+                        .iter()
+                        .any(|plane| plane.face == face && plane.holds(p, lattice))
+                };
+                let nodes = |axis: usize| {
+                    let line = &space.lines[axis];
+                    let [lo, hi] = bounds[axis];
+                    (lo..=hi)
+                        .map(|i| {
+                            let left = if i > lo { line.h[i - 1] } else { 0.0 };
+                            let right = if i < hi { line.h[i] } else { 0.0 };
+                            (i, (left + right) / 2.0)
+                        })
+                        .collect::<Vec<_>>()
+                };
+                let cells = |axis: usize| {
+                    let [lo, hi] = bounds[axis];
+                    (lo..hi)
+                        .map(|c| (c, space.lines[axis].h[c]))
+                        .collect::<Vec<_>>()
+                };
+                // E_t at (i, j) and H across the face beside it: J = n̂ × H,
+                // M = −n̂ × E, with n̂ × ê_a = ê_b and n̂ × ê_b = −ê_a.
+                let mut add = |t: usize, [i, j]: [usize; 2], area: f64| {
+                    let (along, other) = if t == a { (a, b) } else { (b, a) };
+                    let mut p = [0; 3];
+                    p[n] = row + 1;
+                    p[a] = i + 1;
+                    p[b] = j + 1;
+                    let e = Component::along(true, along);
+                    let h = Component::along(false, other);
+                    if in_port(p, e.lattice()) {
+                        return;
+                    }
+                    let at: [f64; 3] = std::array::from_fn(|axis| {
+                        position(&space.lines[axis], e.lattice()[axis], p[axis])
+                    });
+                    let mut below = p;
+                    below[n] -= 1;
+                    // n̂ × ê_along, as a signed unit along `other`.
+                    let turn = if along == a { 1.0 } else { -1.0 };
+                    let mut m = [0.0; 3];
+                    m[other] = -sign * turn * area;
+                    let mut j_current = [0.0; 3];
+                    // n̂ × ê_other = −turn ê_along.
+                    j_current[along] = -sign * turn * area;
+                    huygens.electric.push(HuygensTerm { at, current: m });
+                    huygens.magnetic.push(HuygensTerm {
+                        at,
+                        current: j_current,
+                    });
+                    let index = space.layout.at(p);
+                    surface.electric.push((e, index, self.total_at(e, p)));
+                    surface.magnetic.push((
+                        h,
+                        [space.layout.at(below), index],
+                        [self.total_at(h, below), self.total_at(h, p)],
+                    ));
+                };
+                for &(j, wb) in &nodes(b) {
+                    for &(i, wa) in &cells(a) {
+                        add(a, [i, j], wa * wb);
+                    }
+                }
+                for &(j, wb) in &cells(b) {
+                    for &(i, wa) in &nodes(a) {
+                        add(b, [i, j], wa * wb);
+                    }
+                }
+            }
+        }
+        self.surfaces.push(surface);
+        Ok(huygens)
+    }
 }
 
 /// Each point's share of the extent along an axis, m: its dual length
@@ -834,6 +1051,24 @@ impl RecordedFields<f64> for View<'_> {
                     }
                 }
             };
+        }
+    }
+
+    fn huygens(&self, surface: usize, e: &mut [f64], h: &mut [f64]) {
+        let surface = &self.mesh.surfaces[surface];
+        let waves = !(self.incident.is_empty() && self.bloch.is_empty());
+        let incident = |component: Component, at: Option<[f64; 3]>| match at {
+            Some(at) if waves => self.incident(component, at),
+            _ => 0.0,
+        };
+        for (value, &(component, index, at)) in e.iter_mut().zip(&surface.electric) {
+            *value = self.fields.component(component)[index] - incident(component, at);
+        }
+        for (value, &(component, indices, at)) in h.iter_mut().zip(&surface.magnetic) {
+            let values = self.fields.component(component);
+            *value = (values[indices[0]] - incident(component, at[0]) + values[indices[1]]
+                - incident(component, at[1]))
+                / 2.0;
         }
     }
 

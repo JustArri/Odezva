@@ -167,6 +167,7 @@ impl Solver for Fdtd2d {
                     SParameters,
                     PortSignals,
                     EnergyBalance,
+                    FarField,
                 ],
             },
             settings: settings(),
@@ -314,7 +315,8 @@ fn solve(
         problem.frame,
         (&problem.ports, &problem.edges, problem.model),
         ids,
-    );
+    )
+    .with_background(problem.background());
     let plan = Plan::new(input, &mut mesh, problem.frequencies.clone())
         .map_err(SolverError::Failed)?
         .balance_points(input.settings.integer("balance_points").max(1) as usize);
@@ -410,7 +412,8 @@ impl Mesher for Rectilinear2d {
             problem.frame,
             (&problem.ports, &problem.edges, problem.model),
             ids,
-        );
+        )
+        .with_background(problem.background());
         Plan::new(input, &mut mesh, problem.frequencies.clone())
             .map_err(SolverError::Failed)?
             .describe_monitors(problem.space.dt, &mut diagnostic);
@@ -1153,6 +1156,14 @@ impl<'a> Problem<'a> {
         }
         let value = |property: &medium::Property| property.value(None, 0);
         Ok((value(&medium.eps_r) * EPS_0, value(&medium.mu_r) * MU_0))
+    }
+
+    /// The background's relative ε and μ, if constant and linear.
+    fn background(&self) -> Option<(f64, f64)> {
+        let index = self.materials.background;
+        let medium = self.materials.material(index);
+        (self.materials.plain(index) && !medium.pec)
+            .then(|| (medium.eps_r.value(None, 0), medium.mu_r.value(None, 0)))
     }
 
     /// How a run whose plane waves cross periodic faces at an angle wraps,

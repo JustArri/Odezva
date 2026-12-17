@@ -14,7 +14,8 @@ kind
 ├── field_monitor { field, at: frequency { frequency } | times { start, end?, step? }, region? }
 ├── s_parameters  { ports?, conversion? }
 ├── energy_balance {}
-└── port_signals  { ports?, band? }
+├── port_signals  { ports?, band? }
+└── far_field     { frequency, region?, step? }
 ```
 
 ## Field probe
@@ -290,3 +291,34 @@ material.
   totals add them over the run, with the modulation counted as accepted.
   Where a port accepts almost nothing the radiation efficiency is 0.
   Details: [Efficiencies](../design/efficiencies.md).
+
+## Far field
+
+The field far away at one frequency, transformed from the tangential
+fields on a closed surface around the structure, over a grid of
+directions: its pattern, directivity, gain and realized gain, and for a
+plane wave the bistatic radar cross section.
+
+```json
+{ "name": "pattern", "kind": { "type": "far_field", "frequency": "4", "step": "5" } }
+```
+
+| Field | Values |
+|---|---|
+| `frequency` | the frequency, positive |
+| `region` | optional: the surface on the mesh nodes nearest its faces (absent: one cell inside the open faces) |
+| `step` | optional: the pattern's step, degrees, at most 90 (absent: 5°), rounded to divide the circle |
+
+- In 3D the pattern covers θ from 0 to 180° and φ from 0 to 360°; in 2D
+  the angle θ around the x–z plane, from z towards x, per meter along y.
+- The surface must enclose every source and scatterer, in the
+  background, which must be constant and linear. Faces on walls are
+  replaced by the walls' images; periodic faces are refused.
+- Gain needs the run's drives at the frequency: inside the frequencies
+  of interest. A run driven by one plane wave gives the radar cross
+  section instead.
+- 1D projects have no far field: their fields fill whole planes.
+- It gives one result per run, like a probe; runs cannot be combined
+  into one after the fact. It needs the `far_field` output
+  [capability](../solvers/capabilities.md). See the
+  [design](../design/far-fields.md).

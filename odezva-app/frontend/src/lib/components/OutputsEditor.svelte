@@ -56,27 +56,45 @@
         field_monitor: 'Field monitor',
         s_parameters: 'S-parameters',
         energy_balance: 'Energy balance',
-        port_signals: 'Port signals'
+        port_signals: 'Port signals',
+        far_field: 'Far field'
     };
     const shortNames: Record<OutputType, string> = {
         field_probe: 'Probe',
         field_monitor: 'Monitor',
         s_parameters: 'S-params',
         energy_balance: 'Balance',
-        port_signals: 'Ports'
+        port_signals: 'Ports',
+        far_field: 'Far field'
     };
+    /** The types a project of this dimension can have: a 1D field fills whole planes and has
+     * no far field. */
+    const offered = $derived(
+        (Object.keys(types) as OutputType[]).filter(
+            (type) => type !== 'far_field' || dimension !== 'one'
+        )
+    );
     const components: Component[] = ['x', 'y', 'z'];
+
+    /** The middle of the frequencies of interest, as written in the project's unit. */
+    function centerFrequency(): string {
+        const end = constant(details.frequencies_of_interest.end.value);
+        const start = constant(details.frequencies_of_interest.start.value);
+        return start != null && end != null ? formatNumber((start + end) / 2) : '1';
+    }
 
     function defaults(type: OutputType): OutputKindString {
         switch (type) {
             case 'field_probe':
                 return { type, field: 'e', component: 'x', position: middlePoint(details) };
-            case 'field_monitor': {
-                const end = constant(details.frequencies_of_interest.end.value);
-                const start = constant(details.frequencies_of_interest.start.value);
-                const center = start != null && end != null ? formatNumber((start + end) / 2) : '1';
-                return { type, field: 'e', at: { type: 'frequency', frequency: center } };
-            }
+            case 'field_monitor':
+                return {
+                    type,
+                    field: 'e',
+                    at: { type: 'frequency', frequency: centerFrequency() }
+                };
+            case 'far_field':
+                return { type, frequency: centerFrequency() };
             case 's_parameters':
             case 'energy_balance':
             case 'port_signals':
@@ -149,6 +167,12 @@
                     ? `${signals} · ${kind.band.start.expression} to ${kind.band.end.expression} ${units.frequency}`
                     : signals;
             }
+            case 'far_field': {
+                const at = `Far field at ${kind.frequency.expression} ${units.frequency}`;
+                return kind.region
+                    ? `${at} · ${regionText(kind.region, dimension)} ${units.length}`
+                    : at;
+            }
         }
     }
 
@@ -168,7 +192,8 @@
                 field_monitor: 'monitor',
                 s_parameters: 'S',
                 energy_balance: 'balance',
-                port_signals: 'ports'
+                port_signals: 'ports',
+                far_field: 'far field'
             }[type];
             const created = await edits.outputs.create(store, {
                 name: freshName(base, outputs),
@@ -343,7 +368,7 @@
             <div class="text-muted truncate text-xs">{summary(entry)}</div>
         {/snippet}
         {#snippet footer()}
-            {#each Object.entries(types) as [type, label] (type)}
+            {#each offered.map((type) => [type, types[type]] as const) as [type, label] (type)}
                 <button
                     type="button"
                     class="btn btn-secondary btn-sm flex-1 px-1"
@@ -387,8 +412,8 @@
                                         kind: defaults(event.currentTarget.value as OutputType)
                                     })
                                 )}>
-                            {#each Object.entries(types) as [value, label] (value)}
-                                <option {value}>{label}</option>
+                            {#each offered as value (value)}
+                                <option {value}>{types[value]}</option>
                             {/each}
                         </select>
                     </label>
@@ -597,6 +622,89 @@
                         <p class="text-muted text-xs">
                             Along an axis where the region is thinner than a cell, the nearest node
                             is taken: equal ends along every axis record one point.
+                        </p>
+                    {/if}
+                {:else if kind.type === 'far_field'}
+                    <p class="text-muted">
+                        The field far away at one frequency, transformed from the tangential fields
+                        on a closed surface around the structure: its pattern over every direction,
+                        the directivity, and the gain where ports or sources drive the run. A plane
+                        wave's run gives its bistatic radar cross section{dimension === 'two'
+                            ? ', per unit length: the scattering width'
+                            : ''}. Walls the surface leans on count as mirrors; periodic faces are
+                        not supported.
+                    </p>
+                    <div class="grid grid-cols-2 gap-3">
+                        <ExprInput
+                            label="Frequency"
+                            unit={units.frequency}
+                            info={kind.frequency}
+                            commit={(value) => patchKind(target, ['frequency'], value)} />
+                        {#if kind.step}
+                            <ExprInput
+                                label="Pattern step"
+                                unit="°"
+                                info={kind.step}
+                                commit={(value) => patchKind(target, ['step'], value)} />
+                        {:else}
+                            <div class="flex flex-col gap-1">
+                                <span class="label">Pattern step</span>
+                                <span class="text-muted py-1.5 text-sm">5°</span>
+                            </div>
+                        {/if}
+                    </div>
+                    <label class="flex items-center gap-2">
+                        <input
+                            type="checkbox"
+                            checked={kind.step == null}
+                            onchange={(event) =>
+                                run(() =>
+                                    patchKind(
+                                        target,
+                                        ['step'],
+                                        event.currentTarget.checked ? undefined : '5'
+                                    )
+                                )} />
+                        Default step, 5°
+                    </label>
+                    <p class="text-muted text-xs">
+                        {dimension === 'two'
+                            ? 'The pattern runs around the x–z plane, its angle θ from z towards x.'
+                            : 'The pattern covers θ from 0 to 180° and φ from 0 to 360°.'}
+                        The step is rounded to divide the circle evenly, at most 90°.
+                    </p>
+                    <label class="flex items-center gap-2">
+                        <input
+                            type="checkbox"
+                            checked={kind.region == null}
+                            onchange={(event) =>
+                                run(() =>
+                                    patchKind(
+                                        target,
+                                        ['region'],
+                                        event.currentTarget.checked ? undefined : boxRegion(details)
+                                    )
+                                )} />
+                        Automatic surface, one cell inside the open faces
+                    </label>
+                    {#if kind.region}
+                        {@const region = kind.region}
+                        <div class="grid gap-3 {columns}">
+                            {#each ['min', 'max'] as const as side (side)}
+                                {#each axes as axis (axis)}
+                                    <ExprInput
+                                        label="{side === 'min' ? 'From' : 'To'} {axis}"
+                                        unit={units.length}
+                                        info={region[side][axis]!}
+                                        commit={(value) =>
+                                            patchKind(target, ['region', side, axis], value)} />
+                                {/each}
+                            {/each}
+                        </div>
+                        <p class="text-muted text-xs">
+                            The surface runs on the mesh nodes nearest the region's faces, inside
+                            the automatic one. It must enclose every source and scatterer; a face on
+                            a wall is left to the wall's mirror image.
                         </p>
                     {/if}
                 {:else if kind.type === 'energy_balance'}
