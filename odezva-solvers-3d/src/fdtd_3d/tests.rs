@@ -731,3 +731,289 @@ fn metal_walls_with_a_scatterer_stay_stable() {
     let (early, late) = (peak(12.0, 16.0), peak(36.0, 40.0));
     assert!(late < early, "{late} after 36 ns, {early} after 12 ns");
 }
+
+fn normal(epsilon_r: &str) -> NormalMaterial<String> {
+    NormalMaterial {
+        epsilon_r: epsilon_r.into(),
+        mu_r: "1".into(),
+        sigma: "0".into(),
+        sigma_m: "0".into(),
+        electric_dispersion: Vec::new(),
+        magnetic_dispersion: Vec::new(),
+        loss_tangent: None,
+        magnetic_loss_tangent: None,
+        dispersion_table: None,
+        magnetic_dispersion_table: None,
+        anisotropy: None,
+        nonlinear: None,
+    }
+}
+
+fn named(project: &mut Project, name: &str, material: NormalMaterial<String>) -> MaterialId {
+    project
+        .create_material(MaterialInput {
+            name: name.into(),
+            preview_color: None,
+            kind: MaterialKind::Normal(material),
+        })
+        .unwrap()
+}
+
+/// The 2 mm periodic cell of the slab tests, a slab of `slab` from 40 to
+/// 50 mm, E at ψ, and monitors along the middle at 3, 5 and 8 GHz.
+fn slab_cell(slab: NormalMaterial<String>, psi: &str) -> Project {
+    let mut project = project(("2", "2", "100"), Boundary::Periodic, Boundary::Open);
+    let slab = named(&mut project, "slab", slab);
+    project
+        .create_object(ObjectInput::new(
+            "slab",
+            slab,
+            cuboid(("0", "0", "40"), ("2", "2", "50")),
+        ))
+        .unwrap();
+    plane_wave(&mut project, "0", "0", psi);
+    for frequency in ["3", "5", "8"] {
+        line_monitor(&mut project, frequency, "1", "100");
+    }
+    project
+}
+
+#[test]
+fn dispersive_slabs_reflect_and_transmit_as_the_analytic_slab() {
+    use crate::data::material::DispersionTerm;
+    let lorentz = NormalMaterial {
+        electric_dispersion: vec![DispersionTerm::Lorentz {
+            delta: "2".into(),
+            resonance_frequency: "12".into(),
+            damping: "1".into(),
+        }],
+        ..normal("2")
+    };
+    let drude = NormalMaterial {
+        electric_dispersion: vec![DispersionTerm::Drude {
+            plasma_frequency: "5".into(),
+            collision_frequency: "1".into(),
+        }],
+        ..normal("4")
+    };
+    let (w0, gamma, wp, nu) = (
+        2.0 * PI * 12e9,
+        2.0 * PI * 1e9,
+        2.0 * PI * 5e9,
+        2.0 * PI * 1e9,
+    );
+    let lorentz_eps = |w: f64| {
+        Complex::new(2.0, 0.0)
+            + Complex::new(2.0 * w0 * w0, 0.0) / Complex::new(w0 * w0 - w * w, w * gamma)
+    };
+    let drude_eps =
+        |w: f64| Complex::new(4.0, 0.0) - Complex::new(wp * wp, 0.0) / Complex::new(w * w, -w * nu);
+    type Permittivity<'a> = dyn Fn(f64) -> Complex + 'a;
+    let cases: [(&str, NormalMaterial<String>, &Permittivity<'_>); 2] = [
+        ("Lorentz", lorentz, &lorentz_eps),
+        ("Drude", drude, &drude_eps),
+    ];
+    for (name, slab, eps) in cases {
+        for (psi, component) in [("0", 0), ("90", 1)] {
+            let mut project = slab_cell(slab.clone(), psi);
+            let results = run(&mut project, "60");
+            for (index, frequency) in [3e9, 5e9, 8e9].into_iter().enumerate() {
+                let eps = eps(2.0 * PI * frequency);
+                let worst = along_z(&results, index, component)
+                    .into_iter()
+                    .filter(|(z, _)| !(40e-3..=50e-3).contains(z))
+                    .map(|(z, value)| (value - slab_field(frequency, eps, 40e-3, 50e-3, z)).abs())
+                    .fold(0.0, f64::max);
+                assert!(
+                    worst < 0.015,
+                    "{name}, ψ {psi} at {frequency} Hz: off by {worst}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_graded_slab_runs_alike_fixed_and_general() {
+    // ε_r rising across the slab: varying in space only, it is fixed; the
+    // same with a `$t` that changes nothing takes the general update.
+    let graded = "2 + 2 * ($z - 40) / 10";
+    let mut results = Vec::new();
+    for epsilon_r in [graded.to_owned(), format!("{graded} + 0 * $t")] {
+        let mut project = slab_cell(normal(&epsilon_r), "90");
+        results.push(run(&mut project, "40"));
+    }
+    for index in 0..3 {
+        let (fixed, general) = (
+            along_z(&results[0], index, 1),
+            along_z(&results[1], index, 1),
+        );
+        let worst = fixed
+            .iter()
+            .zip(&general)
+            .map(|((_, a), (_, b))| (*a - *b).abs())
+            .fold(0.0, f64::max);
+        let reflected = fixed
+            .iter()
+            .filter(|(z, _)| *z < 30e-3)
+            .map(|(z, value)| {
+                (*value - Complex::cis(-2.0 * PI * [3e9, 5e9, 8e9][index] / C_0 * z)).abs()
+            })
+            .fold(0.0, f64::max);
+        assert!(
+            reflected > 0.05,
+            "monitor {index}: the slab reflects {reflected}"
+        );
+        assert!(
+            worst < 0.005,
+            "monitor {index}: fixed and general differ by {worst}"
+        );
+    }
+}
+
+/// E behind 50 mm of χ⁽²⁾ or χ⁽³⁾ (ε_r 1) that a 3 GHz tone burst of 10
+/// cycles crosses at normal incidence, E at ψ: `(step, values)`.
+fn behind_a_nonlinear_slab(
+    chi2: Option<&str>,
+    chi3: Option<&str>,
+    psi: &str,
+    component: Component,
+) -> (f64, Vec<f64>) {
+    use crate::data::{
+        material::Nonlinear,
+        signal::{SignalInput, SignalKind},
+    };
+    let mut project = project(("2", "2", "100"), Boundary::Periodic, Boundary::Open);
+    let slab = named(
+        &mut project,
+        "slab",
+        NormalMaterial {
+            nonlinear: (chi2.is_some() || chi3.is_some()).then(|| Nonlinear {
+                chi2: chi2.map(Into::into),
+                chi3: chi3.map(Into::into),
+            }),
+            ..normal("1")
+        },
+    );
+    project
+        .create_object(ObjectInput::new(
+            "slab",
+            slab,
+            cuboid(("0", "0", "20"), ("2", "2", "70")),
+        ))
+        .unwrap();
+    let burst = project
+        .create_signal(SignalInput {
+            name: "burst".into(),
+            kind: SignalKind::ToneBurst {
+                frequency: "3".into(),
+                cycles: "10".into(),
+            },
+        })
+        .unwrap();
+    plane_wave(&mut project, "0", "0", psi);
+    project
+        .update_excitation(
+            crate::data::excitation::ExcitationId(0),
+            crate::data::excitation::ExcitationPatch {
+                signal: Some(burst),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    probe(&mut project, component, ("1", "1", "90"));
+    let results = run_setup(
+        &mut project,
+        SolverSetup::new("fdtd_3d")
+            .with("cells_per_wavelength", "40")
+            .with("min_cell_size", "0.01")
+            .with_choice("stop", "duration")
+            .with("duration", "6"),
+    )
+    .unwrap();
+    let (_, step, values) = signal(&results, 0);
+    (step, values)
+}
+
+#[test]
+fn nonlinear_slabs_generate_harmonics_as_the_weak_field_solution_says() {
+    for (psi, component) in [("0", Component::X), ("90", Component::Y)] {
+        let (step, linear) = behind_a_nonlinear_slab(None, None, psi, component);
+        // As in 1D: phase matched in ε_r = 1, a weak nonlinearity adds
+        // −(L/2c) d/dt (χ⁽²⁾E² + χ⁽³⁾E³) of the passing wave.
+        for (chi2, chi3) in [(Some("1e-3"), None), (None, Some("1e-3"))] {
+            let (_, nonlinear) = behind_a_nonlinear_slab(chi2, chi3, psi, component);
+            let (two, three) = (
+                chi2.map_or(0.0, |value| value.parse().unwrap()),
+                chi3.map_or(0.0, |value| value.parse::<f64>().unwrap()),
+            );
+            let polarization = |e: f64| two * e * e + three * e * e * e;
+            let scale = -50e-3 / (2.0 * C_0);
+            let expected: Vec<f64> = (1..linear.len() - 1)
+                .map(|n| {
+                    scale * (polarization(linear[n + 1]) - polarization(linear[n - 1]))
+                        / (2.0 * step)
+                })
+                .collect();
+            let peak = expected
+                .iter()
+                .fold(0.0f64, |peak, value| peak.max(value.abs()));
+            let error = (1..linear.len() - 1)
+                .map(|n| (nonlinear[n] - linear[n] - expected[n - 1]).abs())
+                .fold(0.0, f64::max)
+                / peak;
+            assert!(peak > 1e-3, "{peak}");
+            assert!(
+                error < 0.01,
+                "ψ {psi}, χ2 {chi2:?} χ3 {chi3:?}: off by {error} of {peak}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_sudden_permittivity_switch_splits_a_pulse_as_d_and_b_continuity_say() {
+    // As in 1D: ε_r jumps from 1 to 4 at 2 ns in 100–1900 mm while the
+    // pulse is inside, so it splits into E_f = (ε₁/ε₂ + n₁/n₂)/2 = 0.375
+    // and E_b = (ε₁/ε₂ − n₁/n₂)/2 = −0.125 of the incident E.
+    let mut project = project(("2", "2", "2000"), Boundary::Periodic, Boundary::Open);
+    let switched = named(
+        &mut project,
+        "switched",
+        normal("2.5 + 1.5 * tanh(($t - 2) / 0.005)"),
+    );
+    project
+        .create_object(ObjectInput::new(
+            "switched",
+            switched,
+            cuboid(("0", "0", "100"), ("2", "2", "1900")),
+        ))
+        .unwrap();
+    plane_wave(&mut project, "0", "0", "0");
+    probe(&mut project, Component::X, ("1", "1", "200"));
+    probe(&mut project, Component::X, ("1", "1", "800"));
+    let results = run_setup(
+        &mut project,
+        SolverSetup::new("fdtd_3d")
+            .with("cells_per_wavelength", "30")
+            .with("min_cell_size", "0.01")
+            .with_choice("stop", "duration")
+            .with("duration", "4.8"),
+    )
+    .unwrap();
+    let peak = |index: usize, from: f64, to: f64| {
+        let (start, step, values) = signal(&results, index);
+        values
+            .iter()
+            .enumerate()
+            .filter(|(n, _)| (from..to).contains(&(start + *n as f64 * step)))
+            .map(|(_, value)| value.abs())
+            .fold(0.0, f64::max)
+    };
+    let incident = peak(0, 0.0, 2e-9);
+    assert!((incident - 1.0).abs() < 0.01, "incident peak {incident}");
+    let backward = peak(0, 2.5e-9, 4.8e-9) / incident;
+    let forward = peak(1, 2.5e-9, 4.8e-9) / incident;
+    assert!((forward - 0.375).abs() < 0.01, "forward {forward}");
+    assert!((backward - 0.125).abs() < 0.01, "backward {backward}");
+}

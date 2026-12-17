@@ -163,6 +163,37 @@ Built on 2026-12-17, to review. It differs from the plan above in these:
   (`odezva_fdtd::plane`), moved out of the 2D solver; 2D uses them
   unchanged.
 
+## Phase 2: general materials
+
+Built on 2026-12-17, to review: materials that vary in space or time,
+dispersive (Debye, Lorentz, Drude, loss tangents, tables) and nonlinear
+ones, on the CPU. Conformal PEC with lossy metal is still to come.
+
+- **Three kinds of point.** Each point's dual cell is classified once:
+  constant materials take an entry of the table as before; a material
+  that varies in space only is read at the point by a runtime per axis
+  and averaged as a constant one, so its point stays in the fixed update
+  (and on the GPU); a material that varies in time, is dispersive or is
+  nonlinear makes the point a *site* of the general update. Sites whose
+  place the walls hold at 0 are dropped.
+- **The shared point.** Sites become `odezva_fdtd::point::Point`s, the
+  same D/B update with poles, conductivity and χ⁽²⁾/χ⁽³⁾ the 1D and 2D
+  solvers step; a runtime per axis evaluates their materials at
+  t + Δt/2 (μ_r, σ) and t + Δt (ε_r, σ_m).
+- **The drive taken back.** The fixed loop steps every point, a site with
+  coefficients at the lowest value its materials take; the general step
+  recovers its drive from that, `s = (x⁺ − a·x) / b`, with x kept before
+  the loop. The drive then holds the curl, the PML's ψ and the plane
+  waves' corrections, which are all added as `b ·` something, so no
+  general code knows of PMLs or TF/SF boxes. 2D instead lists each site's
+  curl terms; 3D would need six per point.
+- **Nonlinear E** reads the other two E components' squares, each
+  averaged over its four neighbors, for the field's magnitude.
+- **The background** must stay plain (constant, linear, isotropic) for
+  plane waves, which its 1D grid carries.
+- **Not on the GPU** yet: `fdtd_3d_gpu` refuses general points, and its
+  capabilities leave them out; space-varying materials step there.
+
 ## On a GPU
 
 Built on 2026-12-17, to review: `fdtd_3d_gpu`, phase 1 stepped on the
