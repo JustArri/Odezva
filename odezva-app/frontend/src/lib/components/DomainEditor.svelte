@@ -156,18 +156,20 @@
                 </label>
             </section>
 
-            <section class="grid gap-3">
+            <!-- Two faces a row where they fit, one in the narrow pane beside the canvas. -->
+            <section class="@container grid gap-3">
                 <h3 class="font-semibold">Faces</h3>
-                <div class="grid grid-cols-2 gap-x-6 gap-y-3">
+                <div class="grid gap-3 @md:grid-cols-2">
                     {#each faces as face (face.key)}
-                        <div class="border-line grid gap-3 rounded-lg border p-3">
+                        <div
+                            class="border-line grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3 rounded-lg border p-3">
                             <span class="eyebrow">
                                 {face.label}
                             </span>
-                            <label class="flex flex-col gap-1">
+                            <label class="flex min-w-0 flex-col gap-1">
                                 <span class="label">Boundary</span>
                                 <select
-                                    class={select}
+                                    class="{select} w-full min-w-0"
                                     value={domain.boundaries[face.key]}
                                     onchange={(event) =>
                                         setBoundary(
