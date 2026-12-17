@@ -71,20 +71,20 @@ start() {
     pids+=("$!")
 }
 
-start editor cargo run -q "${profile[@]}" -p odezva-editor -- --bind "$editor_bind"
+start editor cargo run "${profile[@]}" -p odezva-editor -- --bind "$editor_bind"
 ports=()
 for ((n = 1; n <= runtimes; n++)); do
     port=$((runtime_port + n - 1))
     ports+=("$port")
     if ((runtimes == 1)); then
-        start runtime cargo run -q "${profile[@]}" -p odezva-runtime -- --bind "$runtime_bind"
+        start runtime cargo run "${profile[@]}" -p odezva-runtime -- --bind "$runtime_bind"
     elif ((n == 1)); then
         # The first keeps the usual jobs folder.
-        start runtime-1 cargo run -q "${profile[@]}" -p odezva-runtime -- \
+        start runtime-1 cargo run "${profile[@]}" -p odezva-runtime -- \
             --bind "$runtime_host:$port" --name "runtime 1"
     else
         start "runtime-$n" env XDG_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}/odezva-dev/runtime-$n" \
-            cargo run -q "${profile[@]}" -p odezva-runtime -- --bind "$runtime_host:$port" --name "runtime $n"
+            cargo run "${profile[@]}" -p odezva-runtime -- --bind "$runtime_host:$port" --name "runtime $n"
     fi
 done
 runtime_ports="$(IFS=,; echo "${ports[*]}")"

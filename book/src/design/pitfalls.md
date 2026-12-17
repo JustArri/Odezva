@@ -197,6 +197,32 @@ hemisphere's integral and weighs half.
 **Fix:** directions along a wall's plane count half in the pattern's
 power; the monopole now has 3.06.
 
+### A guide widened in the PML
+
+A horn's WR-90 feed, metal walls with a vacuum box inside, ended on the
+port's open face. With the default subpixel the port refused it: "the
+structure changes between the z_min face and the port's measuring
+plane". Staircased instead, its incident power was 0.33 W of ½ W, its
+balance missed 13 %, and |S11| was 0.11 near cutoff, falling with
+frequency.
+
+Two things met. The vacuum box claims the guide's inner surface (a box
+holds its boundary, and the later object wins), so on the staircase the
+E along that surface is free and the grid's guide is a node wider than
+the region drawn on it; the port's mode, closed at the region's edges,
+did not fit it. With conformal walls those edges are closed by the
+strip cap, but the cap skipped an edge with a face in the PML, which
+left a one-cell slot on the face plane; and in the PML, on the
+staircase, the guide widened again. A guide 20 mm wide meeting one
+21.6 mm wide reflects 0.107 at 8.5 GHz and 0.023 at 12 GHz, which the
+runs showed.
+
+**Fix:** the cap counts faces in the PML; every E on an open face or in
+the PML whose counterpart on the face the walls close whole is held; a
+port's region moves out to the grid's held line, up to three nodes.
+`a_port_inside_a_metal_guide_launches_its_mode_whole` checks both
+subpixel settings.
+
 ## Project model
 
 ### Regions on the domain's edge

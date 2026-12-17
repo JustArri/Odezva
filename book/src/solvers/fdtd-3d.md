@@ -156,7 +156,12 @@ its region or the whole face ([design](../design/fdtd-3d-ports.md)):
    nonlinear materials there are refused, as is `reference_impedance`.
    The run warns when a mode cuts off inside the band, when more modes
    carry power than the port lists, and when a mode reaches the walls a
-   region puts around it.
+   region puts around it. A region drawn on a guide's inner surface
+   takes the guide's walls as its own: it moves out to the grid's held
+   line, up to three nodes, so a horn's feed may end on its port. A
+   20 × 10 mm guide of metal walls in an open domain, ported at both
+   ends over its opening, reflects below 3·10⁻³ and transmits above
+   0.998, its balance within 1 %, staircased or conformal.
 
 A guided mode's plane waves meet the PML at an angle, where 12 cells of
 a coarse grid reflect about 1 %; `pml_cells` of 24 brings that below
