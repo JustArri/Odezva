@@ -6,6 +6,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 ### Added
+ - 3D FDTD steps materials that vary in space and time, dispersive and nonlinear materials
  - a 3D view of 3D projects (three.js), with 3D shape and transform forms
  - job warnings name time monitors that their 800 MB cap cut short or that kept over 1 GB
  - `scripts/dev.sh --release` runs optimized builds of the services and solvers
