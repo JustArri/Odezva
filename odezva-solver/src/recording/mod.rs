@@ -1178,7 +1178,8 @@ fn series_warnings(plan: &Plan, outputs: &[TimeOutput]) -> Vec<String> {
             unit.symbol()
         )
     };
-    let advice = "give it a step, a start and an end, or a smaller region";
+    let advice =
+        "have it sample every so many steps, give it a start and an end, or a smaller region";
     plan.input
         .model
         .outputs

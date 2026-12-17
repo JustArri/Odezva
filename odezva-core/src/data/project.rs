@@ -306,6 +306,23 @@ impl ProjectDefinition {
             .chain(self.setups.expression_ids().map(|id| (id, "setups")))
     }
 
+    /// Drops the expressions no field and no parameter owns: those of a
+    /// field a later format left out, which the file still holds.
+    fn drop_unowned_expressions(&mut self) {
+        let owned: HashSet<_> = self.owned_expressions().map(|(id, _)| id).collect();
+        let unowned: Vec<_> = self
+            .expressions
+            .expressions()
+            .filter(|(id, expression)| expression.parameter_id().is_none() && !owned.contains(id))
+            .map(|(id, _)| id)
+            .collect();
+        for id in unowned {
+            self.expressions
+                .delete_expression(id)
+                .expect("an unowned expression has no parameter");
+        }
+    }
+
     /// Checks everything a loaded definition must satisfy: valid settings,
     /// and every non-parameter expression owned by exactly one field.
     fn validate(&self) -> Result<(), String> {
@@ -423,7 +440,8 @@ impl Serialize for Project {
 
 impl<'de> Deserialize<'de> for Project {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let definition = ProjectDefinition::deserialize(deserializer)?;
+        let mut definition = ProjectDefinition::deserialize(deserializer)?;
+        definition.drop_unowned_expressions();
         definition.validate().map_err(D::Error::custom)?;
         let mut project = Self::from_definition(definition);
         project.mark_saved();
@@ -2032,13 +2050,23 @@ mod tests {
         assert!(
             load(flat).contains("object 'object 1': min gives x, which 1D projects do not have")
         );
+    }
 
-        let mut orphan = saved.clone();
-        orphan["expressions"]["expressions"]
+    #[test]
+    fn loading_drops_expressions_no_field_owns() {
+        // As a field a later format left out leaves its expression behind.
+        let mut project = project();
+        add(&mut project, "0", "1");
+        let mut saved = serde_json::to_value(&project).unwrap();
+        saved["expressions"]["expressions"]
             .as_array_mut()
             .unwrap()
             .push(serde_json::json!({ "id": 50, "source": "1", "parameter": null }));
-        assert!(load(orphan).contains("expression 50 belongs to nothing"));
+        let loaded: Project = serde_json::from_value(saved).unwrap();
+        let expressions = |project: &Project| {
+            serde_json::to_value(project).unwrap()["expressions"]["expressions"].clone()
+        };
+        assert_eq!(expressions(&loaded), expressions(&project));
     }
 
     #[test]
