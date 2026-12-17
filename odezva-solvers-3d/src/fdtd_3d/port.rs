@@ -221,6 +221,20 @@ fn lagrange(points: &[(f64, f64)], x: f64) -> f64 {
 }
 
 impl PortPlane {
+    /// Whether the point at `p` of a lattice lies across the port: inside
+    /// its rectangle along both tangents, its border included.
+    pub fn holds(&self, p: [usize; 3], lattice: [Lattice; 3]) -> bool {
+        (0..2).all(|t| {
+            let axis = self.axes[t + 1];
+            let count = match lattice[axis] {
+                Lattice::Node => self.section.nodes[t],
+                Lattice::Cell => self.section.cells[t],
+            };
+            let i = p[axis] - 1;
+            self.first[t] <= i && i < self.first[t] + count
+        })
+    }
+
     fn new(
         space: &Space,
         name: &str,

@@ -660,8 +660,7 @@ impl JobStore {
             let delay = model
                 .setups
                 .iter()
-                .flat_map(|setup| setup.setup.drives())
-                .filter_map(|drive| drive.delay.as_ref()?.constant())
+                .flat_map(|setup| model.drive_delays(&setup.setup).unwrap_or_default())
                 .fold(0.0, f64::max);
             longest + delay
         });

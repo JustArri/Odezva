@@ -28,14 +28,22 @@ over another job's runs ([Combining runs](#combining-runs)).
 ```
 setup { solver, settings?, excitations?, simultaneous?, diagnostics? }
 
-simultaneous { drives: [Drive], reference_signal? }
-Drive { excitation, mode?, amplitude?, delay? }
+simultaneous { drives: [Drive], reference_signal?, phase_frequency? }
+Drive { excitation, mode?, amplitude?, delay?, phase? }
 ```
 
 - `amplitude` is dimensionless, 1 by default; negative values flip the
   drive.
 - `delay` is a time in the project's unit, 0 by default and not negative.
   The drive is zero before it.
+- `phase` is an angle in degrees, 0 by default: a time shift of
+  φ / (360° · f) at `phase_frequency` f, added to the delay, as CST's
+  phase shift is. A negative phase is taken as its turn up to 360°
+  (−90° shifts like 270°), which is the same at f and keeps a drive from
+  starting before the run.
+- `phase_frequency` is a frequency in the project's unit, positive; by
+  default the middle of the frequencies of interest. It only says what
+  the phases mean.
 - `reference_signal` is the signal the run's spectra are divided by; by
   default the first drive's excitation's signal.
 - `excitations` and `simultaneous` together are a `conflict`. No drives is
@@ -45,10 +53,12 @@ Drive { excitation, mode?, amplitude?, delay? }
 
 ## Where we differ from CST
 
-- **Delay, not phase.** A time-domain run has a time shift; a phase only
-  means a time shift at one frequency, which CST converts anyway. A delay
-  is exact at every frequency and also fits pulses that are not
-  narrow-band. A phase input in the GUI may come later as a converter.
+- **Delay and phase.** A time-domain run has a time shift; a phase only
+  means a time shift at one frequency, which CST converts anyway. Both
+  are here: a delay is exact at every frequency and also fits pulses that
+  are not narrow-band; a phase is what an array's beam steering is
+  written in, converted at `phase_frequency` (added on 2026-12-17 at the
+  user's request).
 - **One reference signal for spectra.** Outputs keep their usual meaning,
   "spectrum divided by the signal's", with one named signal. With drives
   on different signals this is CST's F-parameter normalization.

@@ -478,6 +478,24 @@ fn check_loss_tangent(material: &ModelMaterial, issues: &mut Vec<ModelIssue>) {
 }
 
 impl Model {
+    /// Each simultaneous drive of `setup`'s delay, s, its phase included
+    /// ([`Simultaneous::delays`]); none when it solves one at a time.
+    ///
+    /// [`Simultaneous::delays`]: crate::data::setup::Simultaneous::delays
+    pub fn drive_delays(
+        &self,
+        setup: &crate::data::setup::SolverSetup<ExpressionValue>,
+    ) -> Result<Vec<f64>, String> {
+        let Some(simultaneous) = setup.simultaneous() else {
+            return Ok(Vec::new());
+        };
+        let interest = &self.frequencies_of_interest;
+        simultaneous.delays((
+            interest.start.constant().unwrap_or(0.0),
+            interest.end.constant().unwrap_or(0.0),
+        ))
+    }
+
     /// The highest frequency the outputs need, Hz: a band's end, or the end
     /// of the frequencies of interest plus a conversion's furthest order.
     /// `None` when no output needs more than the frequencies of interest.

@@ -1,9 +1,9 @@
 # The 3D FDTD
 
 Status: proposed on 2026-12-17, designed and started autonomously at the
-user's request; to review. Phases 1 and 2 are built, and phase 3's
-waveguide ports and S-parameters ([ports](fdtd-3d-ports.md),
-[solver](../solvers/fdtd-3d.md)); see [phase 1 as built](#phase-1-as-built)
+user's request; to review. Phases 1 to 3 are built: phase 3 with
+waveguide ports, S-parameters, port signals and the energy balance
+([ports](fdtd-3d-ports.md), [solver](../solvers/fdtd-3d.md)); see [phase 1 as built](#phase-1-as-built)
 for where it differs from what follows, and [on a GPU](#on-a-gpu) for
 `fdtd_3d_gpu`.
 
@@ -219,8 +219,9 @@ contour is four E edges, so one update covers all three.
   staircase a lossy metal's faces still carry it, at the whole face.
 - **Not on the GPU**: lossy metal; `fdtd_3d_gpu` steps the perfect
   conductors' walls with a kernel of its own after the H update.
-- **No energy balance** yet (phase 3), so the metal's loss row is still
-  to come; its test checks the reflection instead.
+- **Energy balance** (phase 3): the metal's walls absorb their surface
+  field against the H beside them, over each wall's area; the plate's
+  test checks that against what it does not reflect.
 
 Tests: a perfectly conducting cylinder across a cell periodic along y,
 against the series: with H along the axis 2 % and 0.7 % at 15 and 30

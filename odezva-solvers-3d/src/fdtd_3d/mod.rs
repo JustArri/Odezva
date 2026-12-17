@@ -34,6 +34,7 @@ use crate::{
         geometry::Axis,
         model::Model,
         object::ShapeKind,
+        output::OutputKind,
         setting::{SettingSpec, Settings},
         signal::SignalId,
     },
@@ -143,10 +144,21 @@ impl Solver for Fdtd3d {
                     FieldMonitorFrequency,
                     FieldMonitorTimes,
                     SParameters,
+                    PortSignals,
+                    EnergyBalance,
                 ],
             },
             settings: settings(),
-            diagnostics: vec![mesh_spec()],
+            diagnostics: [
+                vec![mesh_spec()],
+                recording::diagnostics()
+                    .into_iter()
+                    .filter(|spec| {
+                        [recording::EXCITATION, recording::PORT_SIGNALS].contains(&spec.id.as_str())
+                    })
+                    .collect(),
+            ]
+            .concat(),
             mesher: Some(MESHER.into()),
         }
     }
@@ -216,9 +228,15 @@ fn solve(
     if input.wants(MESH) {
         results.diagnostics.push(problem.mesh_diagnostic());
     }
-    let mut mesh = GridMesh::new(&problem.space, problem.frame, &problem.ports);
-    let plan =
-        Plan::new(input, &mut mesh, problem.frequencies.clone()).map_err(SolverError::Failed)?;
+    let mut mesh = GridMesh::new(
+        &problem.space,
+        problem.frame,
+        &problem.ports,
+        problem.material_ids(),
+    );
+    let plan = Plan::new(input, &mut mesh, problem.frequencies.clone())
+        .map_err(SolverError::Failed)?
+        .balance_points(input.settings.integer("balance_points").max(1) as usize);
     let every = fourier_every(
         input.settings,
         problem.space.dt,
@@ -292,7 +310,12 @@ impl Mesher for Rectilinear3d {
         // The mesh needs no port modes.
         let problem = Problem::new(input, false).map_err(SolverError::Failed)?;
         let mut diagnostic = problem.mesh_diagnostic();
-        let mut mesh = GridMesh::new(&problem.space, problem.frame, &problem.ports);
+        let mut mesh = GridMesh::new(
+            &problem.space,
+            problem.frame,
+            &problem.ports,
+            problem.material_ids(),
+        );
         Plan::new(input, &mut mesh, problem.frequencies.clone())
             .map_err(SolverError::Failed)?
             .describe_monitors(problem.space.dt, &mut diagnostic);
@@ -388,6 +411,15 @@ fn settings() -> Vec<SettingSpec> {
             .described(
                 "Frequencies of probe spectra, spread evenly over the project's frequencies of \
                  interest.",
+            ),
+        SettingSpec::integer("balance_points", "Balance points", 21)
+            .min(1.0, true)
+            .max(1001.0, true)
+            .grouped("Results")
+            .described(
+                "Most frequencies the energy balance is taken at, every k-th of the frequency \
+                 points. Each lossy point transforms at each of them, so a large lossy volume \
+                 takes much memory per point.",
             ),
         SettingSpec::choice(
             "fourier_sampling",
@@ -578,6 +610,16 @@ impl Driver {
 }
 
 impl<'a> Problem<'a> {
+    /// Each material's id, by its index.
+    fn material_ids(&self) -> Vec<crate::data::material::MaterialId> {
+        let axis = &self.materials.axes[0];
+        let mut ids = vec![crate::data::material::MaterialId(0); axis.list.len()];
+        for (&id, &index) in &axis.ids {
+            ids[index] = id;
+        }
+        ids
+    }
+
     /// The problem of `input`, with its ports' modes solved if `ports`.
     fn new(input: &SolverInput<'a>, ports: bool) -> Result<Self, String> {
         let model = input.model;
@@ -620,13 +662,10 @@ impl<'a> Problem<'a> {
             longest_signal = longest_signal
                 .max(Waveform::of_model(input.project, model, excitation.signal)?.end());
         }
-        // Drives start late by their delays.
-        longest_signal += input
-            .setup
-            .setup
-            .drives()
-            .iter()
-            .filter_map(|drive| drive.delay.as_ref()?.constant())
+        // Drives start late by their delays and phases.
+        longest_signal += model
+            .drive_delays(&input.setup.setup)?
+            .into_iter()
             .fold(0.0, f64::max);
         if let Some(reach) = model.output_reach() {
             max_frequency = max_frequency.max(reach);
@@ -734,6 +773,11 @@ impl<'a> Problem<'a> {
                 },
                 max_frequency,
                 slabs,
+                lossy: input
+                    .model
+                    .outputs
+                    .iter()
+                    .any(|output| matches!(output.kind, OutputKind::EnergyBalance {})),
             },
             COURANT,
         )?;
@@ -849,19 +893,20 @@ impl<'a> Problem<'a> {
         let Some(simultaneous) = input.setup.setup.simultaneous() else {
             return Ok(None);
         };
+        let delays = input.model.drive_delays(&input.setup.setup)?;
         let drives = simultaneous
             .drives
             .iter()
-            .map(|drive| {
-                let value = |field: &Option<ExpressionValue>, default, what| {
-                    field
-                        .as_ref()
-                        .map_or(Ok(default), |value| constant(value, what))
-                };
+            .zip(delays)
+            .map(|(drive, delay)| {
+                let amplitude = drive
+                    .amplitude
+                    .as_ref()
+                    .map_or(Ok(1.0), |value| constant(value, "a drive's amplitude"))?;
                 Ok(DriveSpec {
                     terminal: drive.terminal(),
-                    amplitude: value(&drive.amplitude, 1.0, "a drive's amplitude")?,
-                    delay: value(&drive.delay, 0.0, "a drive's delay")?,
+                    amplitude,
+                    delay,
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;
@@ -1179,6 +1224,8 @@ impl<'a> Problem<'a> {
                 mesh,
                 fields: &fields,
                 incident: &incident,
+                general: &general,
+                walls: &wall_state,
             },
             Times {
                 e: 0.0,
@@ -1322,6 +1369,8 @@ impl<'a> Problem<'a> {
                     mesh,
                     fields: &fields,
                     incident: &incident,
+                    general: &general,
+                    walls: &wall_state,
                 },
                 Times {
                     e: time,

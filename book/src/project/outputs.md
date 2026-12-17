@@ -256,6 +256,8 @@ material.
 
 - It has no parameters and gives one result per run (terminal), like a
   probe.
+- Powers are per square meter in 1D (W/m²), per meter of y in 2D (W/m)
+  and whole in 3D (W); energies likewise (J/m², J/m, J).
 - Per frequency, `incident = Σ ports + Σ faces + Σ materials + Σ elements
   + residual`.
   The residual is what the other terms do not account for: within a

@@ -738,8 +738,10 @@ mod tests {
                 mode: 0,
                 amplitude: Some("2".into()),
                 delay: Some(delay.into()),
+                phase: None,
             }],
             reference_signal: None,
+            phase_frequency: None,
         };
         // Not before the job has results.
         let early = manager.combine(drives("0"));

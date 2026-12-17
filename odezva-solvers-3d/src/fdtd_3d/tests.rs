@@ -1284,7 +1284,30 @@ fn a_lossy_metal_plate_reflects_what_its_surface_impedance_says() {
         for frequency in ["3", "5", "8"] {
             line_monitor(&mut project, frequency, "1", "60");
         }
+        energy_balance(&mut project);
         let results = run(&mut project, "60");
+        // What the metal's walls absorb is what the plate does not
+        // reflect.
+        let balance = balance_of(&results);
+        let incident = real(&balance.incident.data);
+        let absorbed = row(&balance.materials, 0);
+        let residual = real(&balance.residual.data);
+        let mut off: f64 = 0.0;
+        for (k, &frequency) in real(&balance.frequencies.data).iter().enumerate() {
+            if !(2e9..=9e9).contains(&frequency) {
+                continue;
+            }
+            let z = crate::data::material::lossy_metal::surface_impedance(100.0, 1.0, frequency);
+            let r = (z - Complex::new(eta, 0.0)) / (z + Complex::new(eta, 0.0));
+            off = off
+                .max((absorbed[k] / incident[k] - (1.0 - r.abs().powi(2))).abs())
+                .max((residual[k] / incident[k]).abs());
+        }
+        eprintln!("ψ {psi}: the metal's balance is off by up to {off:.2e}");
+        assert!(
+            off < 2e-3,
+            "ψ {psi}: the metal's balance is off by up to {off}"
+        );
         for (index, frequency) in [3e9, 5e9, 8e9].into_iter().enumerate() {
             let k = 2.0 * PI * frequency / C_0;
             let z = crate::data::material::lossy_metal::surface_impedance(100.0, 1.0, frequency);
@@ -1802,9 +1825,9 @@ fn ports_run_on_the_gpu_as_on_the_cpu() {
         eprintln!("skipped: {why}");
         return;
     }
-    // The filled stretch of guide, driven from both ends.
+    // A lossy filled stretch of guide, driven from both ends.
     let mut project = guide(("20", "10", "50"), ("9", "12"));
-    let filling = material(&mut project, "2", "0");
+    let filling = material(&mut project, "2", "0.05");
     project
         .create_object(ObjectInput::new(
             "filling",
@@ -1815,6 +1838,7 @@ fn ports_run_on_the_gpu_as_on_the_cpu() {
     eigen_port(&mut project, "in", Face::ZMin, &[1]);
     eigen_port(&mut project, "out", Face::ZMax, &[1]);
     s_parameters(&mut project);
+    energy_balance(&mut project);
     let setup = |id: &str| {
         SolverSetup::new(id)
             .with("cells_per_wavelength", "16")
@@ -1835,4 +1859,233 @@ fn ports_run_on_the_gpu_as_on_the_cpu() {
         .fold(0.0, f64::max);
     eprintln!("S off by up to {worst:.2e}");
     assert!(worst < 1e-3, "S on the GPU is off by up to {worst}");
+    let (a, b) = (balance_of(&cpu), balance_of(&gpu));
+    let incident = real(&a.incident.data);
+    let peak = incident.iter().fold(0.0f64, |m, &x| m.max(x));
+    let mut worst: f64 = 0.0;
+    for (table_a, table_b) in [(&a.ports, &b.ports), (&a.materials, &b.materials)] {
+        for (x, y) in real(&table_a.data).iter().zip(real(&table_b.data)) {
+            worst = worst.max((x - y).abs() / peak);
+        }
+    }
+    eprintln!("the balance off by up to {worst:.2e}");
+    assert!(
+        worst < 1e-3,
+        "the balance on the GPU is off by up to {worst}"
+    );
+}
+
+fn energy_balance(project: &mut Project) {
+    project
+        .create_output(OutputInput {
+            name: "balance".into(),
+            kind: OutputKind::EnergyBalance {},
+        })
+        .unwrap();
+}
+
+/// The first energy balance of a run's results.
+fn balance_of(results: &Results<Array>) -> &crate::jobs::results::EnergyBalance<Array> {
+    results
+        .outputs
+        .iter()
+        .find_map(|result| match &result.data {
+            OutputData::EnergyBalance(balance) => Some(balance),
+            _ => None,
+        })
+        .expect("an energy balance")
+}
+
+/// Row `row` of a `[rows, frequencies]` table.
+fn row(table: &Array, row: usize) -> Vec<f64> {
+    let count = table.shape[1];
+    real(&table.data)[row * count..(row + 1) * count].to_vec()
+}
+
+/// A slab's reflection and transmission at normal incidence, e^{jωt}.
+fn slab_rt(frequency: f64, eps: Complex, thickness: f64) -> (Complex, Complex) {
+    let sqrt = |z: Complex| Complex::cis(z.arg() / 2.0) * z.abs().sqrt();
+    let one = Complex::new(1.0, 0.0);
+    let n = sqrt(eps);
+    let r12 = (one - n) / (one + n);
+    let delta = n * (2.0 * PI * frequency / C_0 * thickness);
+    let phase = Complex::cis(-2.0 * delta.re) * (2.0 * delta.im).exp();
+    let half = Complex::cis(-delta.re) * delta.im.exp();
+    let denominator = one - r12 * r12 * phase;
+    (
+        r12 * (one - phase) / denominator,
+        (one - r12 * r12) * half / denominator,
+    )
+}
+
+#[test]
+fn a_lossy_slab_balances_as_the_analytic_slab() {
+    for psi in ["0", "90"] {
+        let mut project = project(("2", "2", "100"), Boundary::Periodic, Boundary::Open);
+        let slab = material(&mut project, "4", "0.2");
+        project
+            .create_object(ObjectInput::new(
+                "slab",
+                slab,
+                cuboid(("0", "0", "40"), ("2", "2", "50")),
+            ))
+            .unwrap();
+        plane_wave(&mut project, "0", "0", psi);
+        energy_balance(&mut project);
+        let results = run(&mut project, "60");
+        let balance = balance_of(&results);
+        let frequencies = real(&balance.frequencies.data);
+        let incident = real(&balance.incident.data);
+        let faces = &balance.face_names;
+        let face = |face: Face| {
+            row(
+                &balance.faces,
+                faces.iter().position(|f| *f == face).unwrap(),
+            )
+        };
+        let (reflected, transmitted) = (face(Face::ZMin), face(Face::ZMax));
+        let absorbed = row(&balance.materials, 0);
+        let residual = real(&balance.residual.data);
+        let mut worst: f64 = 0.0;
+        for (k, &frequency) in frequencies.iter().enumerate() {
+            if !(2e9..=9e9).contains(&frequency) {
+                continue;
+            }
+            let omega = 2.0 * PI * frequency;
+            let eps = Complex::new(4.0, -0.2 / (omega * super::medium::EPS_0));
+            let (r, t) = slab_rt(frequency, eps, 10e-3);
+            let (r2, t2) = (r.abs().powi(2), t.abs().powi(2));
+            let share = |power: f64| power / incident[k];
+            worst = worst
+                .max((share(reflected[k]) - r2).abs())
+                .max((share(transmitted[k]) - t2).abs())
+                .max((share(absorbed[k]) - (1.0 - r2 - t2)).abs())
+                .max(share(residual[k]).abs());
+        }
+        eprintln!("ψ {psi}: the balance is off by up to {worst:.2e}");
+        assert!(worst < 0.01, "ψ {psi}: the balance is off by {worst}");
+        let totals = balance.totals.as_ref().unwrap();
+        assert!(
+            totals.residual.abs() < 0.01 * totals.injected,
+            "ψ {psi}: totals {totals:?}"
+        );
+    }
+}
+
+#[test]
+fn a_plane_wave_through_an_empty_open_box_leaves_as_it_came() {
+    let mut project = project(("30", "30", "30"), Boundary::Open, Boundary::Open);
+    plane_wave(&mut project, "40", "30", "60");
+    energy_balance(&mut project);
+    let results = run_setup(
+        &mut project,
+        SolverSetup::new("fdtd_3d")
+            .with("cells_per_wavelength", "12")
+            .with("min_cell_size", "0.01")
+            .with_choice("stop", "energy_decay")
+            .with("level_db", "-50"),
+    )
+    .unwrap();
+    let balance = balance_of(&results);
+    let incident = real(&balance.incident.data);
+    let residual = real(&balance.residual.data);
+    let scattered = real(&balance.scattered.as_ref().unwrap().data);
+    let frequencies = real(&balance.frequencies.data);
+    let (mut left, mut spread): (f64, f64) = (0.0, 0.0);
+    for k in 0..incident.len() {
+        if !(2e9..=9e9).contains(&frequencies[k]) {
+            continue;
+        }
+        left = left.max((residual[k] / incident[k]).abs());
+        spread = spread.max((scattered[k] / incident[k]).abs());
+    }
+    eprintln!("residual ≤ {left:.2e}, scattered ≤ {spread:.2e} of the incident");
+    assert!(left < 1e-3, "the residual is up to {left} of the incident");
+    assert!(
+        spread < 1e-3,
+        "the scattered power is up to {spread} of the incident"
+    );
+}
+
+#[test]
+fn a_lossy_stretch_of_guide_takes_what_the_ports_miss() {
+    // The filled stretch of guide, lossy: what neither port takes back,
+    // the filling absorbs.
+    let mut project = guide(("20", "10", "50"), ("9", "12"));
+    let filling = material(&mut project, "2", "0.05");
+    project
+        .create_object(ObjectInput::new(
+            "filling",
+            filling,
+            cuboid(("0", "0", "20"), ("20", "10", "30")),
+        ))
+        .unwrap();
+    eigen_port(&mut project, "in", Face::ZMin, &[1]);
+    eigen_port(&mut project, "out", Face::ZMax, &[1]);
+    s_parameters(&mut project);
+    energy_balance(&mut project);
+    let results = port_run(&mut project, "12");
+    let (frequencies, n, s) = s_matrix(&results);
+    let balance = balance_of(&results);
+    let at_balance = real(&balance.frequencies.data);
+    let incident = real(&balance.incident.data);
+    let absorbed = row(&balance.materials, 0);
+    let residual = real(&balance.residual.data);
+    let (mut left, mut off): (f64, f64) = (0.0, 0.0);
+    for (k, &f) in at_balance.iter().enumerate() {
+        let j = frequencies
+            .iter()
+            .position(|&g| (g - f).abs() < 1.0)
+            .expect("a balance frequency among the S-parameters'");
+        let at = |i: usize, m: usize| s[(j * n + i) * n + m];
+        let missed = 1.0 - at(0, 0).abs().powi(2) - at(1, 0).abs().powi(2);
+        // The launch's flux is ½|a|² and what it leaks back out of its
+        // face away from the mode frequency; ½|a|² is |b₂|²/2 over |S21|².
+        let half_a2 = row(&balance.ports, 1)[k] / at(1, 0).abs().powi(2);
+        left = left.max((residual[k] / incident[k]).abs());
+        off = off.max((absorbed[k] / half_a2 - missed).abs());
+    }
+    eprintln!("residual ≤ {left:.2e}, absorbed off by {off:.2e}");
+    assert!(left < 2e-3, "the residual is up to {left} of the incident");
+    assert!(off < 2e-3, "the absorbed power is off by up to {off}");
+}
+
+#[test]
+fn port_signals_follow_the_mode_through_a_straight_guide() {
+    // TE10 passes the guide unchanged: what leaves the far port is what
+    // came in, a group delay later.
+    let mut project = guide(("20", "10", "40"), ("9", "12"));
+    eigen_port(&mut project, "in", Face::ZMin, &[1]);
+    eigen_port(&mut project, "out", Face::ZMax, &[1]);
+    let results = run_setup(
+        &mut project,
+        SolverSetup::new("fdtd_3d")
+            .with("cells_per_wavelength", "12")
+            .with("pml_cells", "24")
+            .with("min_cell_size", "0.01")
+            .with_choice("stop", "energy_decay")
+            .with("level_db", "-50")
+            .with_diagnostic("port_signals"),
+    )
+    .unwrap();
+    let signals = results
+        .diagnostics
+        .iter()
+        .filter(|result| result.id == "port_signals")
+        .collect::<Vec<_>>();
+    assert_eq!(signals.len(), 2, "one per driving port");
+    let arrays = &signals[0].arrays;
+    let array = |name: &str| real(&arrays[name].array.data).to_vec();
+    let incident = array("incident");
+    let peak = |values: &[f64]| values.iter().fold(0.0f64, |m, x| m.max(x.abs()));
+    let through = arrays
+        .keys()
+        .filter(|key| key.starts_with("outgoing."))
+        .map(|key| peak(&array(key)))
+        .fold(0.0f64, f64::max);
+    // A modulated pulse's envelope keeps its peak through a dispersive
+    // guide to within its spread.
+    let ratio = through / peak(&incident);
+    eprintln!("the outgoing peak is {ratio:.4} of the incident");
+    assert!((ratio - 1.0).abs() < 0.05, "the peak's ratio is {ratio}");
 }

@@ -43,6 +43,8 @@ pub(super) struct Surface {
     pub material: usize,
     /// The wall's length over the face's open area, 1/m.
     weight: f64,
+    /// The wall's length across the face, m.
+    pub length: f64,
     terms: Vec<Term>,
 }
 
@@ -65,6 +67,11 @@ pub(super) struct WallState {
     last: Vec<f64>,
     /// Each surface's inductor currents.
     currents: Vec<Vec<f64>>,
+    /// Each surface's H at the step's middle, the mean of H before and
+    /// after it, and the tangential E on the wall it met, for the energy
+    /// balance.
+    pub middle: Vec<f64>,
+    pub field: Vec<f64>,
 }
 
 /// The H points conductors' walls cut.
@@ -168,9 +175,16 @@ impl Walls {
         Ok(Self { list, surfaces })
     }
 
+    /// The walls with a surface, in the order of their state.
+    pub fn surfaces(&self) -> impl Iterator<Item = &Wall> {
+        self.surfaces.iter().map(|&k| &self.list[k])
+    }
+
     pub fn state(&self) -> WallState {
         WallState {
             last: vec![0.0; self.surfaces.len()],
+            middle: vec![0.0; self.surfaces.len()],
+            field: vec![0.0; self.surfaces.len()],
             currents: self
                 .surfaces
                 .iter()
@@ -212,6 +226,11 @@ impl Walls {
             *value += wall.b * (curl + memory);
             if let Some(found) = &wall.surface {
                 let (before, after) = (state.last[surface], *value);
+                // The update took the wall's E as R (before + after)/2 less
+                // the memory, which the currents still held from before.
+                let resistance: f64 = found.terms.iter().map(|term| term.resistance).sum();
+                state.middle[surface] = (before + after) / 2.0;
+                state.field[surface] = resistance * state.middle[surface] - memory / found.weight;
                 for (term, current) in found.terms.iter().zip(&mut state.currents[surface]) {
                     *current = term.alpha * *current + term.beta * (before + after);
                 }
@@ -298,12 +317,13 @@ impl Geometry<'_> {
     }
 
     /// A lossy metal's surface for `material`, if it is one.
-    fn surface(&self, material: Option<usize>, weight: f64) -> Option<Surface> {
+    fn surface(&self, material: Option<usize>, weight: f64, length: f64) -> Option<Surface> {
         let material = material?;
         self.materials.axes[0].list[material].metal?;
         Some(Surface {
             material,
             weight,
+            length,
             terms: Vec::new(),
         })
     }
@@ -432,7 +452,7 @@ impl Geometry<'_> {
                 index: i,
                 terms,
                 b: 0.0,
-                surface: self.surface(conductor, length / (open * hv * hw)),
+                surface: self.surface(conductor, length / (open * hv * hw), length),
             });
         });
         walls
@@ -455,7 +475,7 @@ impl Geometry<'_> {
                 .zip(&held)
                 .filter(|&(_, &h)| h)
                 .find_map(|(edge, _)| self.along(edge.from, edge.to));
-            let Some(surface) = self.surface(conductor, 0.0) else {
+            let Some(surface) = self.surface(conductor, 0.0, 0.0) else {
                 return;
             };
             let (hv, hw) = (face.v_span.1 - face.v_span.0, face.w_span.1 - face.w_span.0);
@@ -474,6 +494,7 @@ impl Geometry<'_> {
                 b: 0.0,
                 surface: Some(Surface {
                     weight: length / (hv * hw),
+                    length,
                     ..surface
                 }),
             });

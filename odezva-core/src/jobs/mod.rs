@@ -116,6 +116,7 @@ impl JobSpec {
         setup.simultaneous = Some(Simultaneous {
             drives: combination.drives.clone(),
             reference_signal: combination.reference_signal,
+            phase_frequency: combination.phase_frequency.clone(),
         });
         let target = IssueTarget::Setup { id: self.setup };
         let issue = |field: String, code, message: String| ModelIssue {
@@ -201,6 +202,10 @@ pub struct Combination {
     /// excitation's signal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference_signal: Option<SignalId>,
+    /// Where the drives' phases are taken; by default the middle of the
+    /// frequencies of interest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase_frequency: Option<String>,
 }
 
 fn check_runnable(model: &Model, setup: SetupId) -> Result<(), SubmitError> {

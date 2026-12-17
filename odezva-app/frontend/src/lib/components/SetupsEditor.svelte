@@ -37,7 +37,7 @@
     import OptionalExpr from './OptionalExpr.svelte';
     import ExprInput from './ExprInput.svelte';
     import { terminalLabel } from '$lib/excitations';
-    import { timeUnits } from '$lib/units';
+    import { frequencyUnits, timeUnits } from '$lib/units';
     import TextCell from './TextCell.svelte';
     import MeshPreview from './MeshPreview.svelte';
     import PortModesView from './PortModesView.svelte';
@@ -518,7 +518,9 @@
                         {/if}
                         <p class="text-muted text-xs">
                             Each drive is its excitation's signal times its amplitude, starting
-                            after its delay. The run gives no S-parameters; spectra are divided by
+                            after its delay. A phase shifts it further by its share of a period of
+                            the phase frequency, as CST's phase shift does; a negative phase by its
+                            turn up to 360°. The run gives no S-parameters; spectra are divided by
                             the reference signal's.
                         </p>
                         <table class="w-full text-sm">
@@ -529,6 +531,7 @@
                                     <th class="font-normal">
                                         Delay ({timeUnits[details.units.time]})
                                     </th>
+                                    <th class="font-normal">Phase (°)</th>
                                     <th><span class="sr-only">Actions</span></th>
                                 </tr>
                             </thead>
@@ -595,6 +598,17 @@
                                                         expression
                                                     )} />
                                         </td>
+                                        <td class="pr-2">
+                                            <ExprInput
+                                                info={driveField(drive.phase, 0)}
+                                                unit="°"
+                                                commit={(expression) =>
+                                                    patchSetup(
+                                                        target,
+                                                        ['simultaneous', 'drives', index, 'phase'],
+                                                        expression
+                                                    )} />
+                                        </td>
                                         <td>
                                             <button
                                                 type="button"
@@ -611,7 +625,7 @@
                                     </tr>
                                     {#if issue}
                                         <tr>
-                                            <td colspan="4" class="text-danger text-xs">
+                                            <td colspan="5" class="text-danger text-xs">
                                                 {issue.message}
                                             </td>
                                         </tr>
@@ -649,6 +663,29 @@
                                 </select>
                             </label>
                         </div>
+                        {#if together.drives.some((drive) => drive.phase != null) || together.phase_frequency != null}
+                            <div class="max-w-xs">
+                                <OptionalExpr
+                                    label="Phase frequency"
+                                    info={together.phase_frequency ?? undefined}
+                                    unit={frequencyUnits[details.units.frequency]}
+                                    fallback="the middle of the frequencies of interest"
+                                    initial="1"
+                                    commit={(expression) =>
+                                        patchSetup(
+                                            target,
+                                            ['simultaneous', 'phase_frequency'],
+                                            expression
+                                        )} />
+                                {#if issues.find( (entry) => entry.field?.startsWith('simultaneous.phase_frequency') )}
+                                    <p class="text-danger text-xs">
+                                        {issues.find((entry) =>
+                                            entry.field?.startsWith('simultaneous.phase_frequency')
+                                        )?.message}
+                                    </p>
+                                {/if}
+                            </div>
+                        {/if}
                     {:else}
                         <label class="flex items-center gap-2">
                             <input
