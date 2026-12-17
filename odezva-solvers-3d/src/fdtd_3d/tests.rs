@@ -634,3 +634,51 @@ fn the_gpu_steps_as_the_cpu_does() {
         }
     }
 }
+
+/// Between metal walls the waves near the channel's cutoff barely move
+/// along the open ends' PML. Without its stretch κ, a scatterer kept them
+/// growing long after the pulse had passed.
+#[test]
+fn metal_walls_with_a_scatterer_stay_stable() {
+    let mut project = project(("24", "24", "30"), Boundary::Electric, Boundary::Open);
+    let dielectric = material(&mut project, "3", "0.05");
+    project
+        .create_object(ObjectInput::new(
+            "sphere",
+            dielectric,
+            Shape::Sphere {
+                center: point("12", "12", "15"),
+                radius: "5".into(),
+            },
+        ))
+        .unwrap();
+    project
+        .create_object(ObjectInput::new(
+            "block",
+            PEC,
+            cuboid(("6", "6", "20"), ("10", "14", "22")),
+        ))
+        .unwrap();
+    plane_wave(&mut project, "0", "0", "30");
+    probe(&mut project, Component::X, ("12", "12", "8"));
+    let results = run_setup(
+        &mut project,
+        SolverSetup::new("fdtd_3d")
+            .with("cells_per_wavelength", "12")
+            .with("min_cell_size", "0.01")
+            .with_choice("stop", "duration")
+            .with("duration", "16"),
+    )
+    .unwrap();
+    let (_, step, values) = signal(&results, 0);
+    let peak = |from: f64, to: f64| {
+        values[(from * 1e-9 / step) as usize..(to * 1e-9 / step) as usize]
+            .iter()
+            .fold(0.0_f64, |peak, value| peak.max(value.abs()))
+    };
+    let (pulse, late) = (peak(0.0, 2.0), peak(12.0, 16.0));
+    assert!(
+        late < 0.8 * pulse,
+        "{late} after 12 ns, {pulse} in the pulse"
+    );
+}

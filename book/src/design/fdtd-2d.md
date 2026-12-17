@@ -119,7 +119,9 @@ angles, at corners where an x and a z PML overlap, and for evanescent
 fields near a waveguide, CPML is the standard: stretched coordinates per
 axis, which overlap at corners by construction, with the α shift keeping
 low frequencies and evanescent waves absorbed. 1D can adopt it later so
-both share one PML.
+both share one PML. The stretch κ (1 to 15, cubic like σ) matters
+between metal walls: see
+[Quirks and pitfalls](pitfalls.md#growing-fields-between-metal-walls).
 
 An open face still needs a constant, linear, isotropic material along it,
 but in 2D that material may change along the face: a slab waveguide
