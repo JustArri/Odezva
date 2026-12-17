@@ -15,7 +15,8 @@
         structure = [],
         structureOpacity = 0.25,
         range: fixed = null,
-        maxHeight = 720
+        maxHeight = 720,
+        axes = ['x', 'z']
     }: {
         /** Ascending node coordinates, in display units. */
         x: ArrayLike<number>;
@@ -36,10 +37,12 @@
         range?: [number, number] | null;
         /** The tallest the map gets; it also shrinks to fit the pane with what follows it. */
         maxHeight?: number;
+        /** The axes `x` and `z` stand for: a 3D field's cutting plane has others. */
+        axes?: [string, string];
     } = $props();
 
-    const xLabel = $derived(`x (${lengthUnit})`);
-    const zLabel = $derived(`z (${lengthUnit})`);
+    const xLabel = $derived(`${axes[0]} (${lengthUnit})`);
+    const zLabel = $derived(`${axes[1]} (${lengthUnit})`);
     const margin = { left: 56, right: 12, top: 8, bottom: 40 };
     const barWidth = 64;
     const minHeight = 160;
@@ -243,8 +246,8 @@
         {#if !values}
             Loading the field…
         {:else if hover}
-            x = {formatNumber(x[hover.i])}
-            {lengthUnit}, z = {formatNumber(z[hover.k])}
+            {axes[0]} = {formatNumber(x[hover.i])}
+            {lengthUnit}, {axes[1]} = {formatNumber(z[hover.k])}
             {lengthUnit}: {valueName} = {formatNumber(values[hover.i * z.length + hover.k])}
             {valueUnit}
         {:else}

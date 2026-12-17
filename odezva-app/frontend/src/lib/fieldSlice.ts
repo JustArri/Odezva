@@ -1,0 +1,322 @@
+import type { NpyArray } from '$lib/api/npy';
+import type { ProjectDetails } from '$lib/generated/editor/models';
+import { cssColor } from '$lib/materials';
+import type { Outline } from '$lib/shapes';
+import { placedSolids, type Affine3, type Solid, type Vec3 } from '$lib/solids';
+
+export type Axis3 = 'x' | 'y' | 'z';
+
+const AXES: Axis3[] = ['x', 'y', 'z'];
+
+/** The map's axes for each cutting plane's normal: across, then up. */
+export const planeAxes: Record<Axis3, [Axis3, Axis3]> = {
+    x: ['y', 'z'],
+    y: ['x', 'z'],
+    z: ['x', 'y']
+};
+
+/** The points along x, y and z of a 3D field's grid, or `null` for another grid. */
+export function volumeShape(grid: Record<string, NpyArray>): [number, number, number] | null {
+    const counts = AXES.map((axis) => grid[`grid.${axis}`]?.data.length ?? 0);
+    return counts.every((n) => n >= 1) ? (counts as [number, number, number]) : null;
+}
+
+/** The plane a volume opens on: across its one thin axis, else normal to y. */
+export function defaultNormal(shape: [number, number, number]): Axis3 {
+    const thin = AXES.filter((_, a) => shape[a] === 1);
+    return thin.length === 1 ? thin[0] : 'y';
+}
+
+/** The axis a volume of one line of points runs along, if it is one. */
+export function lineAxis(shape: [number, number, number]): Axis3 | null {
+    const long = AXES.filter((_, a) => shape[a] > 1);
+    return long.length === 1 ? long[0] : null;
+}
+
+/**
+ * The values of an `[nx, ny, nz]` array (`[frames, nx, ny, nz]` with
+ * `frames`) on the plane `index` along `normal`, shaped `[across, up]`.
+ */
+export function sliceArray(
+    array: NpyArray,
+    shape: [number, number, number],
+    normal: Axis3,
+    index: number,
+    frames = false
+): NpyArray {
+    const [a, b] = planeAxes[normal].map((axis) => AXES.indexOf(axis));
+    const n = AXES.indexOf(normal);
+    const strides = [shape[1] * shape[2], shape[2], 1];
+    const count = frames ? (array.shape[0] ?? 1) : 1;
+    const size = shape[0] * shape[1] * shape[2];
+    const width = array.complex ? 2 : 1;
+    const out = new Float64Array(count * shape[a] * shape[b] * width);
+    let k = 0;
+    for (let f = 0; f < count; f++) {
+        for (let i = 0; i < shape[a]; i++) {
+            for (let j = 0; j < shape[b]; j++) {
+                const at = f * size + i * strides[a] + j * strides[b] + index * strides[n];
+                for (let c = 0; c < width; c++) out[k++] = array.data[at * width + c];
+            }
+        }
+    }
+    const plane = [shape[a], shape[b]];
+    return { shape: frames ? [count, ...plane] : plane, complex: array.complex, data: out };
+}
+
+/**
+ * A 3D result's arrays on one cutting plane, named as a 2D map's: the
+ * plane's axes become `grid.x` (across) and `grid.z` (up). A volume one
+ * line of points thick becomes a line's: its coordinates `grid.z`, its
+ * values flat. Field components and other arrays keep their names; those
+ * in `framed` lead with a frame axis.
+ */
+export function sliceArrays(
+    arrays: Record<string, NpyArray>,
+    shape: [number, number, number],
+    normal: Axis3,
+    index: number,
+    framed: string[] = []
+): Record<string, NpyArray> {
+    const line = lineAxis(shape);
+    const size = shape[0] * shape[1] * shape[2];
+    const out: Record<string, NpyArray> = {};
+    for (const [name, array] of Object.entries(arrays)) {
+        if (name.startsWith('grid.')) continue;
+        const frames = framed.includes(name);
+        const points = array.data.length / (array.complex ? 2 : 1) / (frames ? array.shape[0] : 1);
+        if (points !== size || array.shape.length !== (frames ? 4 : 3)) {
+            out[name] = array;
+        } else if (line) {
+            const length = shape[AXES.indexOf(line)];
+            out[name] = {
+                ...array,
+                shape: frames ? [array.shape[0], length] : [length]
+            };
+        } else {
+            out[name] = sliceArray(array, shape, normal, index, frames);
+        }
+    }
+    if (line) {
+        out['grid.z'] = arrays[`grid.${line}`];
+    } else {
+        const [across, up] = planeAxes[normal];
+        out['grid.x'] = arrays[`grid.${across}`];
+        out['grid.z'] = arrays[`grid.${up}`];
+    }
+    return out;
+}
+
+/** The inverse of an affine map, or `null` if it flattens space. */
+export function invert3(map: Affine3): Affine3 | null {
+    const [[a, b, c], [d, e, f], [g, h, i]] = map.m;
+    const det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
+    if (!Number.isFinite(det) || Math.abs(det) < 1e-300) return null;
+    const m: Affine3['m'] = [
+        [(e * i - f * h) / det, (c * h - b * i) / det, (b * f - c * e) / det],
+        [(f * g - d * i) / det, (a * i - c * g) / det, (c * d - a * f) / det],
+        [(d * h - e * g) / det, (b * g - a * h) / det, (a * e - b * d) / det]
+    ];
+    const o = map.o;
+    const shift = m.map((row) => -(row[0] * o[0] + row[1] * o[1] + row[2] * o[2])) as Vec3;
+    return { m, o: shift };
+}
+
+/** Whether a plane outline holds the point (x, z). */
+function insideOutline(shape: Outline, [x, z]: [number, number]): boolean {
+    switch (shape.kind) {
+        case 'polygon': {
+            let inside = false;
+            const points = shape.points;
+            for (let i = 0, j = points.length - 1; i < points.length; j = i++) {
+                const [xi, zi] = points[i];
+                const [xj, zj] = points[j];
+                if (zi > z !== zj > z && x < ((xj - xi) * (z - zi)) / (zj - zi) + xi) {
+                    inside = !inside;
+                }
+            }
+            return inside;
+        }
+        case 'ellipse':
+        case 'ring': {
+            // Back through the axes to the unit circle (or the ring's radii).
+            const [[p, q], [r, s]] = shape.axes;
+            const det = p * s - q * r;
+            if (det === 0) return false;
+            const [dx, dz] = [x - shape.center[0], z - shape.center[1]];
+            const u = (s * dx - q * dz) / det;
+            const v = (-r * dx + p * dz) / det;
+            const radius = Math.hypot(u, v);
+            if (shape.kind === 'ellipse') return radius <= 1;
+            if (radius < shape.inner || radius > shape.outer) return false;
+            if (!shape.sector) return true;
+            const angle = (Math.atan2(v, u) - shape.sector.start + 4 * Math.PI) % (2 * Math.PI);
+            return angle <= shape.sector.sweep;
+        }
+    }
+}
+
+/** Whether a solid holds the point p of its own frame. */
+export function insideSolid(shape: Solid, p: Vec3): boolean {
+    switch (shape.kind) {
+        case 'box':
+            return [0, 1, 2].every(
+                (a) =>
+                    p[a] >= Math.min(shape.min[a], shape.max[a]) &&
+                    p[a] <= Math.max(shape.min[a], shape.max[a])
+            );
+        case 'ellipsoid':
+            return (
+                [0, 1, 2].reduce(
+                    (sum, a) => sum + ((p[a] - shape.center[a]) / shape.radii[a]) ** 2,
+                    0
+                ) <= 1
+            );
+        case 'cylinder': {
+            const axis = [0, 1, 2].map((a) => shape.end[a] - shape.start[a]);
+            const length2 = axis[0] ** 2 + axis[1] ** 2 + axis[2] ** 2;
+            if (length2 === 0) return false;
+            const d = [0, 1, 2].map((a) => p[a] - shape.start[a]);
+            const t = (d[0] * axis[0] + d[1] * axis[1] + d[2] * axis[2]) / length2;
+            if (t < 0 || t > 1) return false;
+            const r2 = d.reduce((sum, v, a) => sum + (v - t * axis[a]) ** 2, 0);
+            return r2 <= shape.radius ** 2 && r2 >= shape.inner ** 2;
+        }
+        case 'extrusion': {
+            const a = AXES.indexOf(shape.axis);
+            const [low, high] = [Math.min(shape.from, shape.to), Math.max(shape.from, shape.to)];
+            if (p[a] < low || p[a] > high) return false;
+            const [u, v] = { x: [1, 2], y: [0, 2], z: [0, 1] }[shape.axis];
+            return insideOutline(shape.profile, [p[u], p[v]]);
+        }
+    }
+}
+
+/**
+ * Closed loops around the cells `inside` marks on an `nu` × `nv` raster,
+ * as lattice points: each a staircase along the cells' edges, the inside
+ * on its left, so holes come out turned the other way.
+ */
+export function rasterLoops(inside: Uint8Array, nu: number, nv: number): [number, number][][] {
+    const filled = (i: number, j: number) =>
+        i >= 0 && j >= 0 && i < nu && j < nv && inside[i * nv + j] === 1;
+    // Edges by their start, as [end u, end v]; each lattice point starts at most two.
+    const edges = new Map<number, [number, number][]>();
+    const key = (i: number, j: number) => i * (nv + 1) + j;
+    const add = (from: [number, number], to: [number, number]) => {
+        const list = edges.get(key(...from));
+        if (list) list.push(to);
+        else edges.set(key(...from), [to]);
+    };
+    for (let i = 0; i < nu; i++) {
+        for (let j = 0; j < nv; j++) {
+            if (!filled(i, j)) continue;
+            if (!filled(i, j - 1)) add([i, j], [i + 1, j]);
+            if (!filled(i + 1, j)) add([i + 1, j], [i + 1, j + 1]);
+            if (!filled(i, j + 1)) add([i + 1, j + 1], [i, j + 1]);
+            if (!filled(i - 1, j)) add([i, j + 1], [i, j]);
+        }
+    }
+    const loops: [number, number][][] = [];
+    for (const [start, list] of edges) {
+        while (list.length) {
+            const first: [number, number] = [Math.floor(start / (nv + 1)), start % (nv + 1)];
+            const loop: [number, number][] = [first];
+            let next = list.pop()!;
+            while (next[0] !== first[0] || next[1] !== first[1]) {
+                loop.push(next);
+                const onward = edges.get(key(...next));
+                if (!onward?.length) break;
+                next = onward.pop()!;
+            }
+            // Only the corners, where the staircase turns.
+            const corners = loop.filter((point, k) => {
+                const before = loop[(k + loop.length - 1) % loop.length];
+                const after = loop[(k + 1) % loop.length];
+                return (
+                    (before[0] - point[0]) * (after[1] - point[1]) !==
+                    (before[1] - point[1]) * (after[0] - point[0])
+                );
+            });
+            if (corners.length >= 3) loops.push(corners);
+        }
+    }
+    return loops;
+}
+
+/** A plane's span: across it from `across[0]` to `across[1]`, up from `up[0]` to `up[1]`. */
+export type PlaneSpan = { across: [number, number]; up: [number, number] };
+
+/**
+ * Where the enabled objects cut the plane at `at` along `normal`, as a
+ * 2D map draws its structure: one outline per object, sampled on a raster
+ * of up to `samples` points along the longer side, in project units with
+ * y = −up. Later objects cover earlier ones, as in the model.
+ */
+export function sectionStructure(
+    details: ProjectDetails,
+    normal: Axis3,
+    at: number,
+    span: PlaneSpan,
+    samples = 240
+): { name: string; path: string; matrix: string; fill: string }[] {
+    const [across, up] = planeAxes[normal];
+    const [a, b, n] = [across, up, normal].map((axis) => AXES.indexOf(axis));
+    const width = span.across[1] - span.across[0];
+    const height = span.up[1] - span.up[0];
+    if (!(width > 0) || !(height > 0)) return [];
+    const step = Math.max(width, height) / samples;
+    const nu = Math.max(1, Math.round(width / step));
+    const nv = Math.max(1, Math.round(height / step));
+    const [du, dv] = [width / nu, height / nv];
+    const placed = placedSolids(details).flatMap((item) => {
+        const local = invert3(item.world);
+        return local ? [{ ...item, local }] : [];
+    });
+    // The last object holding a point owns it.
+    const owner = new Int32Array(nu * nv).fill(-1);
+    const point: Vec3 = [0, 0, 0];
+    for (let i = 0; i < nu; i++) {
+        for (let j = 0; j < nv; j++) {
+            point[a] = span.across[0] + (i + 0.5) * du;
+            point[b] = span.up[0] + (j + 0.5) * dv;
+            point[n] = at;
+            for (let k = placed.length - 1; k >= 0; k--) {
+                const { local, solid } = placed[k];
+                const [m, o] = [local.m, local.o];
+                const p: Vec3 = [0, 1, 2].map(
+                    (r) => m[r][0] * point[0] + m[r][1] * point[1] + m[r][2] * point[2] + o[r]
+                ) as Vec3;
+                if (insideSolid(solid, p)) {
+                    owner[i * nv + j] = k;
+                    break;
+                }
+            }
+        }
+    }
+    return placed.flatMap(({ object }, k) => {
+        const inside = new Uint8Array(nu * nv);
+        let any = false;
+        for (let c = 0; c < owner.length; c++) {
+            if (owner[c] === k) {
+                inside[c] = 1;
+                any = true;
+            }
+        }
+        if (!any) return [];
+        const path = rasterLoops(inside, nu, nv)
+            .map(
+                (loop) =>
+                    'M' +
+                    loop
+                        .map(([i, j]) => `${span.across[0] + i * du} ${-(span.up[0] + j * dv)}`)
+                        .join('L') +
+                    'Z'
+            )
+            .join('');
+        const material = details.materials.find((m) => m.id === object.material);
+        return [
+            { name: object.name, path, matrix: 'matrix(1 0 0 1 0 0)', fill: cssColor(material) }
+        ];
+    });
+}

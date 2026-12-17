@@ -33,12 +33,13 @@ export interface Parameter {
 
 type Coordinates = {
     x?: { expression: string } | null;
+    y?: { expression: string } | null;
     z?: { expression: string } | null;
 };
 
 /** A point's coordinates as written, along the axes it has: `x = 1, z = 2 mm`. */
 export function pointText(point: Coordinates, unit: string): string {
-    const parts = (['x', 'z'] as const).flatMap((axis) =>
+    const parts = (['x', 'y', 'z'] as const).flatMap((axis) =>
         point[axis] ? [`${axis} = ${point[axis].expression}`] : []
     );
     return `${parts.join(', ')} ${unit}`;
@@ -46,7 +47,7 @@ export function pointText(point: Coordinates, unit: string): string {
 
 /** A region's span along each axis it has: `x = 0 to 5, z = 1 to 2 mm`. */
 export function regionText(min: Coordinates, max: Coordinates, unit: string): string {
-    const parts = (['x', 'z'] as const).flatMap((axis) =>
+    const parts = (['x', 'y', 'z'] as const).flatMap((axis) =>
         min[axis] && max[axis]
             ? [`${axis} = ${min[axis].expression} to ${max[axis].expression}`]
             : []

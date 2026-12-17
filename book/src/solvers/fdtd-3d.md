@@ -138,6 +138,14 @@ a coarse grid reflect about 1 %; `pml_cells` of 24 brings that below
 10⁻⁴. Probes between a port's face and its launch plane read only the
 scattered field.
 
+`POST /api/jobs/port-modes` answers, without running, each port's first
+modes at the mode frequency, four past the highest it lists: effective
+index (0 where one does not propagate), cutoff, and the tangential E of
+unit power on the plane's nodes (`e_u` and `e_v`, `[mode, u, v]`, along
+the face's tangent axes named by `axes`). The setup form's Ports group
+lists them, draws a mode's |E_t| across the plane, and adds a mode to
+its port in a click.
+
 **Port signals** are the time series of each listed mode's incident and
 outgoing waves, a and b of its profile at the mode frequency, as in 2D
 ([outputs](../project/outputs.md#port-signals)).

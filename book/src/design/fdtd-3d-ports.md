@@ -142,7 +142,6 @@ below).
 - Ports in lossy, dispersive, varying or nonlinear media at the face.
 - Extrapolation of the stop. Port signals and the energy balance came
   right after the ports, as in 2D ([solver](../solvers/fdtd-3d.md#energy-balance)).
-- The port-modes view and survey route for 3D (after the solver).
 
 ## Tests
 
