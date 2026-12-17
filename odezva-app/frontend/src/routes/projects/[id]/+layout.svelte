@@ -20,9 +20,10 @@
 
     provideProject(() => store);
 
-    /** 2D projects edit on a canvas between each section's list and form. */
+    /** 2D and 3D projects edit on a canvas between each section's list and form. */
+    const dimension = $derived(store?.details?.domain.dimension);
     const workspace = $derived(
-        store?.details?.domain.dimension === 'two' &&
+        (dimension === 'two' || dimension === 'three') &&
             showsGeometry(page.params.section) &&
             ui.geometryOpen
     );
@@ -30,7 +31,12 @@
 </script>
 
 {#snippet canvas()}
-    {#if store}
+    {#if store?.details?.domain.dimension === 'three'}
+        <!-- three.js loads only with a 3D project. -->
+        {#await import('$lib/components/Canvas3D.svelte') then { default: Canvas3D }}
+            <Canvas3D {store} />
+        {/await}
+    {:else if store}
         <Canvas2D {store} />
     {/if}
 {/snippet}
@@ -44,7 +50,7 @@
         <SectionNav projectId={id} />
         <div class="flex min-w-0 flex-1 flex-col">
             <ProjectBar {store} />
-            {#if showsGeometry(page.params.section) && ui.geometryOpen && store.details.domain.dimension !== 'two'}
+            {#if showsGeometry(page.params.section) && ui.geometryOpen && store.details.domain.dimension === 'one'}
                 <GeometryView {store} />
             {/if}
             <div class="min-h-0 flex-1 overflow-auto">

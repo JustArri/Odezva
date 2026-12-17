@@ -38,9 +38,11 @@ Additions to the aaw stack, for what a field solver needs:
   and parsed in the browser into typed arrays (a small reader, the format
   is simple), not as JSON numbers: a 20 000-step probe or a field series is
   much smaller and faster that way.
-- **Geometry view per dimension.** 1D is an SVG strip along z. 2D and 3D
-  later replace that one component (Threlte/three.js for 3D); nothing else
-  depends on the dimension.
+- **Geometry view per dimension.** 1D is an SVG strip along z, 2D an SVG
+  canvas of the x–z plane, 3D a three.js perspective view
+  (`Canvas3D.svelte`, the math in `solids.ts`). three.js is plain, without
+  Threlte: one component builds its scene from the project. It loads as
+  its own chunk (about 600 KB) only when a 3D project is open.
 
 Not proposed: a desktop shell (Tauri) or a native toolkit. The browser
 client served by the binary is enough now and keeps one code path; Tauri

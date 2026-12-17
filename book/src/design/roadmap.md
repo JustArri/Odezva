@@ -188,8 +188,9 @@ Left from the [conversion results](conversion.md):
   five phases; phase 1 is done: constant materials, PEC, every boundary,
   plane waves at any angle, probes and monitors
   ([solver](../solvers/fdtd-3d.md)). 3D projects take solids, six faces
-  and rotations about any axis ([design](project-3d.md)); the GUI edits
-  them but has no 3D view yet.
+  and rotations about any axis ([design](project-3d.md)); the GUI shows
+  them in a three.js view and edits them in forms. Output forms still give
+  positions and regions along z only, in 2D as in 3D.
 
 ## 7. After the 3D FDTD
 

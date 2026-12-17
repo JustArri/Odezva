@@ -21,12 +21,15 @@
     let {
         shape,
         unit,
+        space = false,
         commit
     }: {
         /** A shape as the server last reported it. */
         shape: ShapeExprInfo;
         /** The project's length unit. */
         unit: string;
+        /** 3D, where boxes are solids and keep their type. */
+        space?: boolean;
         /** Sends the whole new shape; throws with the server's message. */
         commit: (shape: ShapeString) => Promise<unknown>;
     } = $props();
@@ -93,10 +96,10 @@
 </script>
 
 <div class="grid gap-3">
-    {#if isSolid(shape.type)}
+    {#if space || isSolid(shape.type)}
         <div class="flex w-48 flex-col gap-1">
             <span class="label">Shape</span>
-            <span>{shapeLabels[shape.type]}</span>
+            <span>{space && shape.type === 'box' ? 'Box' : shapeLabels[shape.type]}</span>
         </div>
     {:else}
         <label class="flex w-48 flex-col gap-1">
@@ -312,7 +315,7 @@
         {:else if shape.type === 'extrusion'}
             Its profile is set through the API for now.
         {/if}
-        {#if !isSolid(shape.type)}
+        {#if !space && !isSolid(shape.type)}
             Angles in degrees from +x towards +z, counterclockwise in the view.
         {/if}
         To turn, scale or move the shape, use its transform.

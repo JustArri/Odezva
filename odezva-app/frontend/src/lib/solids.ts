@@ -1,0 +1,275 @@
+import type {
+    Axis,
+    ExprInfo,
+    ObjectInfo,
+    PointExprInfo,
+    ProjectDetails,
+    ShapeExprInfo,
+    TransformExprInfo
+} from '$lib/generated/editor/models';
+import { constant } from '$lib/geometry';
+import { outline, outlineBounds, shapeLabels, type Outline } from '$lib/shapes';
+import { ancestors } from '$lib/transform';
+import { treeOrder } from '$lib/tree';
+import { groupEnabled } from '$lib/transform';
+
+export type Vec3 = [number, number, number];
+
+/** An affine map of space in project units: `p ↦ m·p + o`, `m` as rows. */
+export type Affine3 = { m: [Vec3, Vec3, Vec3]; o: Vec3 };
+
+export const IDENTITY3: Affine3 = {
+    m: [
+        [1, 0, 0],
+        [0, 1, 0],
+        [0, 0, 1]
+    ],
+    o: [0, 0, 0]
+};
+
+const times = (m: Affine3['m'], p: Vec3): Vec3 =>
+    m.map((row) => row[0] * p[0] + row[1] * p[1] + row[2] * p[2]) as Vec3;
+
+export function apply3(map: Affine3, p: Vec3): Vec3 {
+    const q = times(map.m, p);
+    return [q[0] + map.o[0], q[1] + map.o[1], q[2] + map.o[2]];
+}
+
+/** `outer` after `inner`. */
+export function compose3(outer: Affine3, inner: Affine3): Affine3 {
+    const m = outer.m.map((row) =>
+        [0, 1, 2].map(
+            (col) => row[0] * inner.m[0][col] + row[1] * inner.m[1][col] + row[2] * inner.m[2][col]
+        )
+    ) as Affine3['m'];
+    return { m, o: apply3(outer, inner.o) };
+}
+
+const value = (info: ExprInfo | undefined | null, fallback: number) =>
+    info ? constant(info.value) : fallback;
+
+function vec(p: PointExprInfo | undefined | null, fallback: number): Vec3 | null {
+    const xyz = [value(p?.x, fallback), value(p?.y, fallback), value(p?.z, fallback)];
+    return xyz.some((v) => v == null) ? null : (xyz as Vec3);
+}
+
+/**
+ * A stored transform's map, as the model computes it: scale and rotate
+ * about the origin, then translate. Rotations turn about `axis` (y when
+ * absent): +x towards +z about y, +x towards +y about z, +y towards +z
+ * about x. `null` while a field has no value.
+ */
+export function transform3(transform: TransformExprInfo | undefined): Affine3 | null {
+    const t = transform ?? {};
+    const translate = vec(t.translate, 0);
+    const origin = vec(t.origin, 0);
+    const scale = vec(t.scale, 1);
+    const degrees = value(t.rotate, 0);
+    if (!translate || !origin || !scale || degrees == null) return null;
+    const angle = (degrees * Math.PI) / 180;
+    const [s, c] = [Math.sin(angle), Math.cos(angle)];
+    const rotation: Affine3['m'] = {
+        y: [
+            [c, 0, -s],
+            [0, 1, 0],
+            [s, 0, c]
+        ] as Affine3['m'],
+        z: [
+            [c, -s, 0],
+            [s, c, 0],
+            [0, 0, 1]
+        ] as Affine3['m'],
+        x: [
+            [1, 0, 0],
+            [0, c, -s],
+            [0, s, c]
+        ] as Affine3['m']
+    }[t.axis ?? 'y'];
+    const m = rotation.map((row) => row.map((entry, col) => entry * scale[col])) as Affine3['m'];
+    const turned = times(m, origin);
+    return {
+        m,
+        o: [0, 1, 2].map((i) => translate[i] + origin[i] - turned[i]) as Vec3
+    };
+}
+
+/** Where an object's shape is: its transform, then its groups'. */
+export function objectWorld3(details: ProjectDetails, object: ObjectInfo): Affine3 | null {
+    let world = transform3(object.transform);
+    for (const group of ancestors(details, object.parent)) {
+        const map = transform3(group.transform);
+        if (!world || !map) return null;
+        world = compose3(map, world);
+    }
+    return world;
+}
+
+/** The plane axes of an extrusion's profile, read as its x and z. */
+export const profileAxes: Record<Axis, [Axis, Axis]> = {
+    x: ['y', 'z'],
+    y: ['x', 'z'],
+    z: ['x', 'y']
+};
+
+export const axisIndex: Record<Axis, number> = { x: 0, y: 1, z: 2 };
+
+/** A 3D shape in its own frame, in project units. */
+export type Solid =
+    | { kind: 'box'; min: Vec3; max: Vec3 }
+    | { kind: 'ellipsoid'; center: Vec3; radii: Vec3 }
+    | { kind: 'cylinder'; start: Vec3; end: Vec3; radius: number; inner: number }
+    | { kind: 'extrusion'; axis: Axis; from: number; to: number; profile: Outline };
+
+/** The profile's points moved to x and z, so the plane outline reads it. */
+function flatProfile(profile: ShapeExprInfo, axis: Axis): ShapeExprInfo {
+    const [a, b] = profileAxes[axis];
+    const plane = (p: PointExprInfo): PointExprInfo => ({ x: p[a], z: p[b] });
+    switch (profile.type) {
+        case 'box':
+            return { ...profile, min: plane(profile.min), max: plane(profile.max) };
+        case 'polygon':
+            return { ...profile, points: profile.points.map(plane) };
+        case 'circle':
+        case 'ellipse':
+        case 'ring':
+            return { ...profile, center: plane(profile.center) };
+        default:
+            return profile;
+    }
+}
+
+/** A 3D shape whose fields all have values, else `null`. */
+export function solid(shape: ShapeExprInfo): Solid | null {
+    switch (shape.type) {
+        case 'box': {
+            const [min, max] = [vec(shape.min, 0), vec(shape.max, 0)];
+            return min && max ? { kind: 'box', min, max } : null;
+        }
+        case 'sphere': {
+            const [center, r] = [vec(shape.center, 0), value(shape.radius, 0)];
+            return center && r != null ? { kind: 'ellipsoid', center, radii: [r, r, r] } : null;
+        }
+        case 'ellipsoid': {
+            const center = vec(shape.center, 0);
+            const radii = vec(shape.radii as PointExprInfo, 0);
+            return center && radii ? { kind: 'ellipsoid', center, radii } : null;
+        }
+        case 'cylinder': {
+            const [start, end] = [vec(shape.start, 0), vec(shape.end, 0)];
+            const [radius, inner] = [value(shape.radius, 0), value(shape.inner_radius, 0)];
+            if (!start || !end || radius == null || inner == null) return null;
+            return { kind: 'cylinder', start, end, radius, inner };
+        }
+        case 'extrusion': {
+            const [from, to] = [value(shape.from, 0), value(shape.to, 0)];
+            const profile = outline(flatProfile(shape.profile, shape.axis));
+            if (from == null || to == null || !profile) return null;
+            return { kind: 'extrusion', axis: shape.axis, from, to, profile };
+        }
+        default:
+            return null;
+    }
+}
+
+export type Box3 = { min: Vec3; max: Vec3 };
+
+/** The smallest axis-aligned box around a solid, in its own frame. */
+export function solidBounds(shape: Solid): Box3 {
+    switch (shape.kind) {
+        case 'box':
+            return { min: shape.min, max: shape.max };
+        case 'ellipsoid': {
+            const { center: c, radii: r } = shape;
+            return {
+                min: [c[0] - r[0], c[1] - r[1], c[2] - r[2]],
+                max: [c[0] + r[0], c[1] + r[1], c[2] + r[2]]
+            };
+        }
+        case 'cylinder': {
+            const { start, end, radius } = shape;
+            const d = [0, 1, 2].map((i) => end[i] - start[i]);
+            const length = Math.hypot(d[0], d[1], d[2]) || 1;
+            // A disk of the radius normal to the axis reaches r·√(1 − dᵢ²).
+            const reach = d.map((v) => radius * Math.sqrt(Math.max(0, 1 - (v / length) ** 2)));
+            return {
+                min: [0, 1, 2].map((i) => Math.min(start[i], end[i]) - reach[i]) as Vec3,
+                max: [0, 1, 2].map((i) => Math.max(start[i], end[i]) + reach[i]) as Vec3
+            };
+        }
+        case 'extrusion': {
+            const flat = outlineBounds(shape.profile);
+            const [a, b] = profileAxes[shape.axis].map((axis) => axisIndex[axis]);
+            const min: Vec3 = [0, 0, 0];
+            const max: Vec3 = [0, 0, 0];
+            min[axisIndex[shape.axis]] = shape.from;
+            max[axisIndex[shape.axis]] = shape.to;
+            [min[a], max[a]] = flat.x;
+            [min[b], max[b]] = flat.z;
+            return { min, max };
+        }
+    }
+}
+
+/** The box around `box` after `map`, from its eight corners. */
+export function placedBounds(box: Box3, map: Affine3): Box3 {
+    const corners = [0, 1, 2, 3, 4, 5, 6, 7].map((k) =>
+        apply3(map, [0, 1, 2].map((i) => ((k >> i) & 1 ? box.max[i] : box.min[i])) as Vec3)
+    );
+    return {
+        min: [0, 1, 2].map((i) => Math.min(...corners.map((p) => p[i]))) as Vec3,
+        max: [0, 1, 2].map((i) => Math.max(...corners.map((p) => p[i]))) as Vec3
+    };
+}
+
+/** An object drawn in 3D: its solid and where its transforms put it. */
+export type Placed = { object: ObjectInfo; solid: Solid; world: Affine3 };
+
+/** Enabled objects with values in the model's order, the tree's. */
+export function placedSolids(details: ProjectDetails): Placed[] {
+    return treeOrder(details).flatMap((object) => {
+        if (!object.enabled || !groupEnabled(details, object.parent)) return [];
+        const shape = solid(object.shape);
+        const world = objectWorld3(details, object);
+        return shape && world ? [{ object, solid: shape, world }] : [];
+    });
+}
+
+/**
+ * The 3D extent as the model computes it: the objects' bounding box and the
+ * padding, in project units. `null` without objects or while one has no
+ * values.
+ */
+export function extent3d(details: ProjectDetails): { box: Box3; outer: Box3 } | null {
+    const enabled = treeOrder(details).filter(
+        (object) => object.enabled && groupEnabled(details, object.parent)
+    );
+    const placed = placedSolids(details);
+    if (!enabled.length || placed.length !== enabled.length) return null;
+    const boxes = placed.map(({ solid, world }) => placedBounds(solidBounds(solid), world));
+    const box: Box3 = {
+        min: [0, 1, 2].map((i) => Math.min(...boxes.map((b) => b.min[i]))) as Vec3,
+        max: [0, 1, 2].map((i) => Math.max(...boxes.map((b) => b.max[i]))) as Vec3
+    };
+    const pad = details.domain.padding;
+    const p = (info: ExprInfo | undefined | null) => (info ? (constant(info.value) ?? 0) : 0);
+    return {
+        box,
+        outer: {
+            min: [box.min[0] - p(pad.x_min), box.min[1] - p(pad.y_min), box.min[2] - p(pad.z_min)],
+            max: [box.max[0] + p(pad.x_max), box.max[1] + p(pad.y_max), box.max[2] + p(pad.z_max)]
+        }
+    };
+}
+
+/** A short summary of an object's solid and size where it is, for lists. */
+export function solidSummary(details: ProjectDetails, object: ObjectInfo, unit: string): string {
+    const shape = solid(object.shape);
+    const world = objectWorld3(details, object);
+    if (!shape || !world) return 'invalid bounds';
+    const { min, max } = placedBounds(solidBounds(shape), world);
+    const n = (v: number) => String(Number(v.toPrecision(4)));
+    const size = [0, 1, 2].map((i) => n(max[i] - min[i])).join(' × ');
+    const label =
+        object.shape.type === 'box' ? 'box' : shapeLabels[object.shape.type].toLowerCase();
+    return `${label} · ${size} ${unit}`;
+}

@@ -148,6 +148,15 @@ face cards past the side panel beside the canvas. The fix pairs
 cards stack in one column when the panel is narrow rather than shrink
 until their options are cut off.
 
+### 3D projects read as 1D
+
+The geometry form, the transform form and the project bar tested for 2D
+and took everything else for 1D. A 3D project's form called the 1D-only
+`zRange`, which threw "1D shapes are boxes" inside a reactive block; that
+stopped the form from showing and the view's selection from updating.
+Each now names all three dimensions; check for `'three'` wherever a
+component branches on the dimension.
+
 ## Development
 
 - `scripts/dev.sh` started as a background job (`&`) ignores SIGINT;

@@ -35,6 +35,7 @@
     } from '$lib/tree';
     import { formPane, workspaceCanvas } from '$lib/state/workspace';
     import ShapeFields from './ShapeFields.svelte';
+    import { solidSummary } from '$lib/solids';
     import TransformFields from './TransformFields.svelte';
     import WorkspaceCanvas from './WorkspaceCanvas.svelte';
     import { formatNumber, lengthUnits } from '$lib/units';
@@ -51,6 +52,7 @@
     const group = $derived(groups.find((entry) => entry.id === selectedGroup()) ?? null);
     const unit = $derived(lengthUnits[details.units.length]);
     const flat = $derived(details.domain.dimension === 'two');
+    const space = $derived(details.domain.dimension === 'three');
     const materialOf = (id: number) => details.materials.find((material) => material.id === id);
 
     let collapsed = $state(new Set<number>());
@@ -96,6 +98,7 @@
 
     function bounds(target: ObjectInfo): string {
         if (flat) return shapeSummary(details, target, unit);
+        if (space) return solidSummary(details, target, unit);
         const span = objectSpans(details).find((entry) => entry.id === target.id);
         if (!span) return target.enabled ? 'invalid bounds' : 'off';
         return `${formatNumber(span.start)} … ${formatNumber(span.end)} ${unit}`;
@@ -483,11 +486,12 @@
                 {#if error}
                     <p class="text-danger text-xs">{error}</p>
                 {/if}
-                {#if flat}
+                {#if flat || space}
                     <section class="grid gap-2">
                         <ShapeFields
                             shape={target.shape}
                             {unit}
+                            {space}
                             commit={(shape) => patch(target.id, { shape })} />
                         <p class="text-muted text-xs">
                             Values must be constant. Where objects overlap, the one later in the
@@ -528,7 +532,8 @@
                     transform={target.transform}
                     {unit}
                     {flat}
-                    center={local && middle(local)}
+                    {space}
+                    center={space ? null : local && middle(local)}
                     commit={(transform) => patch(target.id, { transform })} />
             </div>
         {:else if group}
@@ -574,7 +579,8 @@
                     transform={target.transform}
                     {unit}
                     {flat}
-                    center={inside && middle(inside)}
+                    {space}
+                    center={space ? null : inside && middle(inside)}
                     commit={(transform) => patchGroup(target.id, { transform })} />
                 <p class="text-muted text-xs">
                     A group's transform moves everything in it, after their own transforms. A
