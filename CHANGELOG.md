@@ -6,6 +6,8 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 ### Added
+ - the setup form surveys 3D ports' modes, with a map of each mode's E across its plane
+ - 3D field monitors show on a cutting plane normal to x, y or z, with the objects' section drawn over them
  - phases for simultaneous drives, at a phase frequency
  - the energy balance and port signals in the 3D FDTD
  - waveguide ports with S-parameters in the 3D FDTD, on the CPU and the GPU
@@ -159,6 +161,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
  - API test crate
 
 ### Fixed
+ - job progress showed "energy NaN dB" before any field arrived
  - the 3D conformal walls lost energy and slowed TEM modes
  - the dev script showed no progress while building the services
  - a staircased coaxial line in the 3D FDTD had no TEM mode
