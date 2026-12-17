@@ -6,6 +6,8 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 ### Added
+ - phases for simultaneous drives, at a phase frequency
+ - the energy balance and port signals in the 3D FDTD
  - waveguide ports with S-parameters in the 3D FDTD, on the CPU and the GPU
  - conformal walls, lossy metal and GPU dispersive, nonlinear and time-varying materials in the 3D FDTD; runs whose fields diverge now fail
  - Output, element, port and source forms edit x and z in 2D and x, y and z in 3D

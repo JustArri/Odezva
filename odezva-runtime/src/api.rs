@@ -646,6 +646,10 @@ struct CombineBody {
     /// excitation's signal.
     #[serde(default)]
     reference_signal: Option<SignalId>,
+    /// Where the drives' phases are taken, project frequency unit; by
+    /// default the middle of the frequencies of interest.
+    #[serde(default)]
+    phase_frequency: Option<String>,
 }
 
 #[utoipa::path(
@@ -673,6 +677,7 @@ async fn combine_job(
         source: job_id,
         drives: body.drives,
         reference_signal: body.reference_signal,
+        phase_frequency: body.phase_frequency,
     };
     let job = blocking(&state, move |jobs| jobs.combine(combination)).await?;
     Ok((StatusCode::CREATED, Json(job)))

@@ -185,11 +185,18 @@ pub struct Simultaneous<F> {
     /// excitation's signal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference_signal: Option<SignalId>,
+
+    /// Where drives' phases are taken, project frequency unit, positive;
+    /// absent means the middle of the frequencies of interest.
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub phase_frequency: Option<F>,
 }
 
 /// One terminal of a simultaneous run: its excitation's signal, times
 /// `amplitude` (1 when absent, negative for the opposite sign), starting
-/// `delay` later (project time unit, 0 when absent, not negative).
+/// `delay` later (project time unit, 0 when absent, not negative) and
+/// later still by `phase` (degrees, 0 when absent) of a period at the
+/// phase frequency.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -205,11 +212,50 @@ pub struct Drive<F> {
 
     #[serde(default = "none", skip_serializing_if = "Option::is_none")]
     pub delay: Option<F>,
+
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub phase: Option<F>,
 }
 
 impl<F> Drive<F> {
     pub fn terminal(&self) -> Terminal {
         Terminal::new(self.excitation, self.mode)
+    }
+}
+
+impl Simultaneous<crate::expressions::engine::ExpressionValue> {
+    /// Each drive's delay, s: its own, and its phase's share of a period
+    /// at the phase frequency, a negative phase taken as its turn up to
+    /// 360°. `interest` is the frequencies of interest, Hz, whose middle
+    /// is the phase frequency when the setup gives none.
+    pub fn delays(&self, interest: (f64, f64)) -> Result<Vec<f64>, String> {
+        let constant = |value: &crate::expressions::engine::ExpressionValue, what: &str| {
+            value
+                .constant()
+                .ok_or_else(|| format!("{what} must be a constant"))
+        };
+        let frequency = match &self.phase_frequency {
+            Some(value) => constant(value, "the phase frequency")?,
+            None => (interest.0 + interest.1) / 2.0,
+        };
+        self.drives
+            .iter()
+            .map(|drive| {
+                let delay = match &drive.delay {
+                    Some(value) => constant(value, "a drive's delay")?,
+                    None => 0.0,
+                };
+                let phase = match &drive.phase {
+                    Some(value) => constant(value, "a drive's phase")?,
+                    None => return Ok(delay),
+                };
+                if !(frequency.is_finite() && frequency > 0.0) {
+                    return Err("phases need a positive phase frequency".into());
+                }
+                let turn = phase.rem_euclid(2.0 * std::f64::consts::PI);
+                Ok(delay + turn / (2.0 * std::f64::consts::PI * frequency))
+            })
+            .collect()
     }
 }
 
@@ -238,6 +284,9 @@ pub enum SettingValue<F> {
 pub static SETTING: FieldSpec = FieldSpec::constant("setting", Quantity::Dimensionless);
 pub static DRIVE_AMPLITUDE: FieldSpec = FieldSpec::constant("amplitude", Quantity::Dimensionless);
 pub static DRIVE_DELAY: FieldSpec = FieldSpec::constant("delay", Quantity::Time).non_negative();
+pub static DRIVE_PHASE: FieldSpec = FieldSpec::constant("phase", Quantity::Angle);
+pub static PHASE_FREQUENCY: FieldSpec =
+    FieldSpec::constant("phase_frequency", Quantity::Frequency).positive();
 
 impl<F> FieldSet<F> for SolverSetup<F> {
     type With<G> = SolverSetup<G>;
@@ -267,6 +316,23 @@ impl<F> FieldSet<F> for SolverSetup<F> {
                     .iter()
                     .map(|value| (path("delay"), &DRIVE_DELAY, value)),
             );
+            fields.extend(
+                drive
+                    .phase
+                    .iter()
+                    .map(|value| (path("phase"), &DRIVE_PHASE, value)),
+            );
+        }
+        if let Some(frequency) = self
+            .simultaneous
+            .as_ref()
+            .and_then(|simultaneous| simultaneous.phase_frequency.as_ref())
+        {
+            fields.push((
+                "simultaneous.phase_frequency".into(),
+                &PHASE_FREQUENCY,
+                frequency,
+            ));
         }
         fields
     }
@@ -297,9 +363,13 @@ impl<F> FieldSet<F> for SolverSetup<F> {
                         mode: drive.mode,
                         amplitude: drive.amplitude.map(|value| f(&DRIVE_AMPLITUDE, value)),
                         delay: drive.delay.map(|value| f(&DRIVE_DELAY, value)),
+                        phase: drive.phase.map(|value| f(&DRIVE_PHASE, value)),
                     })
                     .collect(),
                 reference_signal: simultaneous.reference_signal,
+                phase_frequency: simultaneous
+                    .phase_frequency
+                    .map(|value| f(&PHASE_FREQUENCY, value)),
             }),
             diagnostics: self.diagnostics,
             disabled: self.disabled,
@@ -405,9 +475,11 @@ impl SolverSetup<String> {
                     mode,
                     amplitude: Some(amplitude.to_owned()),
                     delay: Some(delay.to_owned()),
+                    phase: None,
                 })
                 .collect(),
             reference_signal: None,
+            phase_frequency: None,
         });
         self
     }
@@ -681,5 +753,46 @@ impl Setups {
                 .map_err(|error| error.to_string())?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Drive, Simultaneous};
+    use crate::{data::excitation::ExcitationId, expressions::engine::ExpressionValue};
+
+    fn value(value: f64) -> ExpressionValue {
+        ExpressionValue::Value { value }
+    }
+
+    fn drive(delay: Option<f64>, phase: Option<f64>) -> Drive<ExpressionValue> {
+        Drive {
+            excitation: ExcitationId(0),
+            mode: 0,
+            amplitude: None,
+            delay: delay.map(value),
+            phase: phase.map(|degrees: f64| value(degrees.to_radians())),
+        }
+    }
+
+    #[test]
+    fn a_phase_is_its_share_of_a_period_at_the_phase_frequency() {
+        let together = |phase_frequency: Option<f64>| Simultaneous {
+            drives: vec![
+                drive(None, None),
+                drive(Some(1e-9), Some(90.0)),
+                drive(None, Some(-90.0)),
+            ],
+            reference_signal: None,
+            phase_frequency: phase_frequency.map(value),
+        };
+        let close = |a: &[f64], b: &[f64]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-18);
+        // At 1 GHz a period is 1 ns: 90° adds 0.25 ns, −90° turns to 270°.
+        let delays = together(Some(1e9)).delays((0.0, 0.0)).unwrap();
+        assert!(close(&delays, &[0.0, 1.25e-9, 0.75e-9]), "{delays:?}");
+        // Without one, the middle of the frequencies of interest.
+        let delays = together(None).delays((1e9, 3e9)).unwrap();
+        assert!(close(&delays, &[0.0, 1.125e-9, 0.375e-9]), "{delays:?}");
+        assert!(together(None).delays((0.0, 0.0)).is_err());
     }
 }

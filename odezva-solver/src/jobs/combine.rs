@@ -49,8 +49,9 @@ pub fn combine(
         .find(|entry| entry.id == setup)
         .expect("combination_model adds the setup");
     let simultaneous = setup.setup.simultaneous().expect("a joint setup");
+    let delays = model.drive_delays(&setup.setup).map_err(failed)?;
     let mut drives = Vec::new();
-    for drive in &simultaneous.drives {
+    for (drive, delay) in simultaneous.drives.iter().zip(delays) {
         let excitation = model
             .excitations
             .iter()
@@ -61,19 +62,15 @@ pub fn combine(
                     drive.excitation
                 ))
             })?;
-        let value = |field: &Option<_>, default| {
-            field
-                .as_ref()
-                .map_or(
-                    Some(default),
-                    |value: &crate::expressions::engine::ExpressionValue| value.constant(),
-                )
-                .ok_or_else(|| failed("a drive's amplitude and delay must be constant".into()))
-        };
+        let amplitude = drive
+            .amplitude
+            .as_ref()
+            .map_or(Some(1.0), |value| value.constant())
+            .ok_or_else(|| failed("a drive's amplitude must be constant".into()))?;
         drives.push(Drive {
             terminal: drive.terminal(),
-            amplitude: value(&drive.amplitude, 1.0)?,
-            delay: value(&drive.delay, 0.0)?,
+            amplitude,
+            delay,
             signal: excitation.signal,
         });
     }

@@ -4024,6 +4024,43 @@ fn run_together(
     run_job(&spec, &Fdtd1d, &mut RunContext::detached())
 }
 
+#[test]
+fn a_drives_phase_shifts_it_as_the_delay_it_stands_for() {
+    // 90° at 5 GHz is a quarter of 0.2 ns, and −270° the same turn.
+    let (p1, p2) = (ExcitationId(0), ExcitationId(1));
+    let mut project = two_ports_around_a_slab(Polarization::X);
+    let delayed = run_together(&mut project, &[(p1, 0, "1", "0"), (p2, 0, "1", "0.05")]).unwrap();
+    let (_, expected) = probe_spectrum(&delayed, None);
+    for phase in ["90", "-270"] {
+        let mut setup = SolverSetup::new("fdtd_1d")
+            .with("cells_per_wavelength", "30")
+            .with("min_cell_size", "0.01")
+            .with_choice("stop", "energy_decay")
+            .with("level_db", "-80")
+            .with_drives(&[(p1, 0, "1", "0"), (p2, 0, "1", "0")]);
+        let simultaneous = setup.simultaneous.as_mut().unwrap();
+        simultaneous.drives[1].phase = Some(phase.into());
+        simultaneous.phase_frequency = Some("5".into());
+        let id = project
+            .create_setup(SetupInput {
+                name: format!("phase {phase}"),
+                setup,
+            })
+            .unwrap();
+        let spec = JobSpec::new(&project, id, None).unwrap();
+        let _ = Job::queued(&spec).unwrap();
+        let results = run_job(&spec, &Fdtd1d, &mut RunContext::detached()).unwrap();
+        let (_, phased) = probe_spectrum(&results, None);
+        let peak = expected.iter().map(|value| value.abs()).fold(0.0, f64::max);
+        let worst = expected
+            .iter()
+            .zip(&phased)
+            .map(|(a, b)| (*a - *b).abs())
+            .fold(0.0, f64::max);
+        assert!(worst < 1e-9 * peak, "{phase}°: off by {worst} of {peak}");
+    }
+}
+
 /// The spectrum of the probe result for `terminal`.
 fn probe_spectrum(
     results: &Results<crate::jobs::results::Array>,
@@ -4755,10 +4792,12 @@ fn combination(drives: &[(ExcitationId, &str, &str)]) -> crate::jobs::Combinatio
                     mode: 0,
                     amplitude: Some(amplitude.into()),
                     delay: Some(delay.into()),
+                    phase: None,
                 },
             )
             .collect(),
         reference_signal: None,
+        phase_frequency: None,
     }
 }
 

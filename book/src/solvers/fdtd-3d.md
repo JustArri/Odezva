@@ -6,15 +6,15 @@ domain on a graded rectilinear Yee grid in x, y and z, for
 `odezva-fdtd-3d`, that the job service starts per job
 ([design](../design/fdtd-3d.md)).
 
-This is phase 3 of five, in part. It takes materials averaged where they
+This is phase 3 of five. It takes materials averaged where they
 meet and anisotropic along the axes, that may vary in space and time, be
 dispersive (Debye, Lorentz, Drude, loss tangents, tables) or nonlinear
 (χ⁽²⁾, χ⁽³⁾); perfect conductors and lossy metals with conformal walls,
 every boundary with a convolutional PML on open faces, plane waves at
-any angle, waveguide ports with S-parameters, probes, and field monitors
-at frequencies and at times. Its capabilities leave out what it cannot
-step yet: discrete ports, elements and sources, port signals and the
-energy balance; a run that needs them fails and names the excitation.
+any angle, waveguide ports with S-parameters and port signals, probes,
+field monitors at frequencies and at times, and the energy balance. Its
+capabilities leave out what it cannot step yet: discrete ports, elements
+and sources; a run that needs them fails and names the excitation.
 
 The GUI draws 3D projects in a 3D view and edits them in its forms.
 
@@ -32,6 +32,7 @@ The GUI draws 3D projects in a 3D view and edits them in its forms.
 | `time_limit`, `max_time` | Stop | automatic, or the longest simulated time an energy-decay run may take | automatic |
 | `duration` | Stop | a time, for `duration` | 10 ns |
 | `frequency_points` | Results | frequencies of probe spectra over the frequencies of interest | 1001 |
+| `balance_points` | Results | 1 to 1001: most frequencies the energy balance takes, every k-th of the frequency points | 21 |
 | `fourier_sampling` | Results | `auto` (four samples per period of the highest frequency), `every_step` or `every` | `auto` |
 | `fourier_every` | Results | steps between samples, for `every` | 4 |
 | `port_mode_frequency` | Ports | where ports solve the modes they launch and number them; 0 takes the middle of the frequencies of interest | 0 |
@@ -136,6 +137,34 @@ a coarse grid reflect about 1 %; `pml_cells` of 24 brings that below
 10⁻⁴. Probes between a port's face and its launch plane read only the
 scattered field.
 
+**Port signals** are the time series of each listed mode's incident and
+outgoing waves, a and b of its profile at the mode frequency, as in 2D
+([outputs](../project/outputs.md#port-signals)).
+
+## Energy balance
+
+The balance measures the Poynting flux through a closed surface one cell
+inside every open face, as the 2D FDTD does on its contour
+([design](../design/fdtd-2d-energy-balance.md)): tangential E on a node
+plane against the mean of the tangential H in the cells either side,
+each term weighing its share of the face. The surfaces meet at the
+domain's edges; walls and periodic faces close it where they bound it. A
+port's stretch of its face is its own (`ports`, and `other_modes` for
+what leaves it in modes it does not list), and what a driving port puts
+in is its flux across the port past its launch plus what leaves through
+its stretch. Lossy materials absorb at each of their points, split
+between the materials of the dual cell; a lossy metal's walls absorb
+their surface field against the H beside them, over each wall's area.
+Totals over the run count the energy left in the domain as the stop
+does.
+
+Each lossy point transforms at every balance frequency, so a large lossy
+volume takes `balance_points` × 3 complex values per point. A port's
+launch is a 1D wave matched to the mode's phase at the mode frequency;
+away from it the launch sends a little back out through its own face,
+which its `other_modes` row shows (up to 4 % of the incident power near
+cutoff in the tests) and its incident power includes.
+
 ## Accuracy
 
 The tests compare against analytic answers:
@@ -165,7 +194,14 @@ The tests compare against analytic answers:
   45° TEM pick evenly to 10⁻⁵; a filled stretch of guide conserves power
   to 2·10⁻⁴ and reflects within 3 % of the matched lines; a staircased
   coaxial line carries its TEM mode unchanged to 10⁻⁵, past conformal
-  walls within their loss of about 1 %.
+  walls within their loss of about 1 %;
+- the energy balance: a plane wave through an open box leaves a residual
+  of 2·10⁻⁴ and scatters nothing; a lossy slab's reflected, transmitted
+  and absorbed powers within 0.5 % of the analytic slab; a lossy metal
+  plate absorbs what it does not reflect within 10⁻³; in a guide with a
+  lossy stretch the balance closes to 10⁻³ and the absorbed power is
+  what the S-parameters miss within 10⁻³;
+- port signals carry a pulse through a straight guide with its peak.
 
 ## Speed
 

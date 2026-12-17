@@ -924,13 +924,10 @@ impl<'a> Problem<'a> {
             longest_signal =
                 longest_signal.max(Waveform::gaussian(start - half, start + half).end());
         }
-        // Drives start late by their delays.
-        longest_signal += input
-            .setup
-            .setup
-            .drives()
-            .iter()
-            .filter_map(|drive| drive.delay.as_ref()?.constant())
+        // Drives start late by their delays and phases.
+        longest_signal += model
+            .drive_delays(&input.setup.setup)?
+            .into_iter()
             .fold(0.0, f64::max);
         // Bands and conversions may reach above both.
         if let Some(reach) = model.output_reach() {
@@ -1233,19 +1230,20 @@ impl<'a> Problem<'a> {
         let Some(simultaneous) = input.setup.setup.simultaneous() else {
             return Ok(None);
         };
+        let delays = input.model.drive_delays(&input.setup.setup)?;
         let drives = simultaneous
             .drives
             .iter()
-            .map(|drive| {
-                let value = |field: &Option<ExpressionValue>, default, what| {
-                    field
-                        .as_ref()
-                        .map_or(Ok(default), |value| constant(value, what))
-                };
+            .zip(delays)
+            .map(|(drive, delay)| {
+                let amplitude = drive
+                    .amplitude
+                    .as_ref()
+                    .map_or(Ok(1.0), |value| constant(value, "a drive's amplitude"))?;
                 Ok(DriveSpec {
                     terminal: drive.terminal(),
-                    amplitude: value(&drive.amplitude, 1.0, "a drive's amplitude")?,
-                    delay: value(&drive.delay, 0.0, "a drive's delay")?,
+                    amplitude,
+                    delay,
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;

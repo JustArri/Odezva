@@ -188,8 +188,9 @@ pub(super) struct Gpu {
     pipelines: Pipelines,
     /// Per tap and what it needs, the array values it reads.
     taps: HashMap<(usize, Needs), Vec<u32>>,
-    /// What every step reads: the ports' measuring planes.
-    exits: Vec<u32>,
+    /// What every step reads: the ports' measuring planes, and for an
+    /// energy balance its flux surfaces and lossy points.
+    every_step: Vec<u32>,
     pending: VecDeque<Pending>,
     current: Option<Current>,
 }
@@ -462,10 +463,18 @@ impl Gpu {
                 taps.insert((tap, needs), reads);
             }
         }
-        let gather_capacity = (4 * largest).max(GATHER_FLOOR);
+        if mesh.dispersive_losses() {
+            return Err(
+                "the energy balance of dispersive materials is not taken on the GPU yet; run \
+                 the setup with fdtd_3d"
+                    .into(),
+            );
+        }
+        let every_step = mesh.step_reads();
+        // A batch takes at least one step, whatever it reads.
+        let gather_capacity = (4 * (largest + every_step.len())).max(GATHER_FLOOR);
         let groups = size.div_ceil(256).clamp(1, ENERGY_GROUPS);
         let waves = slots.len();
-        let exits = mesh.exit_reads();
 
         let largest_binding = [4 * 6 * size, 4 * psi_len, 4 * gather_capacity]
             .into_iter()
@@ -781,7 +790,7 @@ impl Gpu {
             next_set: 0,
             pipelines,
             taps,
-            exits,
+            every_step,
             pending: VecDeque::new(),
             current: None,
         })
@@ -789,7 +798,7 @@ impl Gpu {
 
     /// What one step's recording reads, given the taps it samples.
     pub fn reads(&self, taps: &[(usize, Needs)]) -> Vec<u32> {
-        let mut reads = self.exits.clone();
+        let mut reads = self.every_step.clone();
         for key in taps {
             if let Some(tap) = self.taps.get(key) {
                 reads.extend_from_slice(tap);

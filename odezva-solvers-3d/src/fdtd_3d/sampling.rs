@@ -6,21 +6,57 @@
 //! region, components interpolated there alike. Outside the total-field
 //! box the grid holds only the scattered field, so a sample there adds the
 //! incident one.
+//!
+//! The energy balance measures the flux through a closed surface one cell
+//! inside every open face, as in 2D
+//! ([design](../../../book/src/design/fdtd-2d-energy-balance.md)).
 
 use super::{
     fields::Fields,
+    general::General,
     port::Ports,
     source::{Frame, Incident},
     space::{Component, Lattice, Space, position, span},
+    walls::WallState,
 };
 use crate::{
+    data::{domain::Face, material::MaterialId},
     jobs::results::{Array, Grid as ResultGrid},
     recording::{
-        Exit, ExitKind, Fields as RecordedFields, Frame as Sample, Loss, Lossy, Mesh, Needs,
-        Placement, ReferencePlane,
+        Exit, ExitKind, Fields as RecordedFields, FluxLine, FluxOwner, Frame as Sample, Loss,
+        Lossy, Mesh, Needs, Placement, ReferencePlane,
     },
 };
-use odezva_fdtd::grid::Line;
+use odezva_fdtd::grid::{End, Line};
+
+/// The flux surfaces lie this many cells inside each open face: outside the
+/// plane waves' total-field box and the ports' launch planes, two cells in.
+const FLUX_CELLS: usize = 1;
+
+/// Where the ports measure, for the power their launch puts in.
+const MEASURE_CELLS: usize = 3;
+
+/// One flux term: tangential E at a node of the surface, and the tangential
+/// H across it, the mean of the two cells beside the surface, with where
+/// a plane wave's incident field is taken at each (`None` inside the
+/// total-field box).
+#[derive(Debug, Clone)]
+struct FluxTerm {
+    e: Component,
+    e_index: usize,
+    e_at: Option<[f64; 3]>,
+    h: Component,
+    h_index: [usize; 2],
+    h_at: [Option<[f64; 3]>; 2],
+}
+
+/// A point whose loss the balance takes: a lossy material's, or a lossy
+/// metal's wall by its place among the surfaces.
+#[derive(Debug, Clone, Copy)]
+enum LossPoint {
+    Material(Component, usize),
+    Wall(usize),
+}
 
 /// Taps with fewer points are sampled on one thread.
 const PARALLEL_POINTS: usize = 4096;
@@ -46,16 +82,169 @@ pub(super) struct GridMesh<'a> {
     frame: Frame,
     ports: &'a Ports,
     taps: Vec<Vec<Point>>,
+    /// Each material's id, by its index.
+    ids: Vec<MaterialId>,
+    /// The lossy scalars the balance asked for.
+    lossy: Vec<LossPoint>,
+    fluxes: Vec<FluxTerm>,
 }
 
 impl<'a> GridMesh<'a> {
-    pub fn new(space: &'a Space, frame: Frame, ports: &'a Ports) -> Self {
+    pub fn new(space: &'a Space, frame: Frame, ports: &'a Ports, ids: Vec<MaterialId>) -> Self {
         Self {
             space,
             frame,
             ports,
             taps: Vec::new(),
+            ids,
+            lossy: Vec::new(),
+            fluxes: Vec::new(),
         }
+    }
+
+    /// Whether the balance needs a polarization the GPU keeps to itself.
+    pub fn dispersive_losses(&self) -> bool {
+        self.lossy.iter().any(|point| match *point {
+            LossPoint::Material(component, index) => self.space.lossy[component.index()]
+                .iter()
+                .any(|site| site.index == index && site.dispersive),
+            LossPoint::Wall(_) => false,
+        })
+    }
+
+    /// Where `component` at `p` takes the incident field, if it lies
+    /// outside the total-field box.
+    fn incident_at(&self, component: Component, p: [usize; 3]) -> Option<[f64; 3]> {
+        let lattice = component.lattice();
+        (!self.frame.total(component, p)).then(|| {
+            std::array::from_fn(|axis| position(&self.space.lines[axis], lattice[axis], p[axis]))
+        })
+    }
+
+    /// The flux surface of one open face `depth` cells inside it, split by
+    /// the ports whose stretches it crosses, with its terms.
+    fn face_surface(&self, face: Face, depth: usize) -> Vec<(FluxOwner, Vec<f64>, Vec<FluxTerm>)> {
+        let space = self.space;
+        let n = face.axis() as usize;
+        let (a, b) = ((n + 1) % 3, (n + 2) % 3);
+        let normal = &space.lines[n];
+        let min = matches!(face, Face::XMin | Face::YMin | Face::ZMin);
+        let row = if min {
+            normal.first + depth
+        } else {
+            normal.last - depth
+        };
+        let outward = if min { -1.0 } else { 1.0 };
+        // Per tangent: its nodes, inside the surfaces of open faces beside
+        // it so that the surfaces meet at the edges, each node's share of
+        // the surface, and its cells.
+        let tangent = |axis: usize| {
+            let line = &space.lines[axis];
+            if line.periodic() {
+                let hi = line.len() - 2;
+                let nodes: Vec<(usize, f64)> = (0..=hi).map(|i| (i, line.dual[i])).collect();
+                let cells: Vec<(usize, f64)> = (0..=hi).map(|c| (c, line.h[c])).collect();
+                return (nodes, cells);
+            }
+            let lo = line.first + usize::from(line.ends[0] == End::Open) * FLUX_CELLS;
+            let hi = line.last - usize::from(line.ends[1] == End::Open) * FLUX_CELLS;
+            let nodes = (lo..=hi)
+                .map(|i| {
+                    let left = if i > lo { line.h[i - 1] } else { 0.0 };
+                    let right = if i < hi { line.h[i] } else { 0.0 };
+                    (i, (left + right) / 2.0)
+                })
+                .collect();
+            let cells = (lo..hi).map(|c| (c, line.h[c])).collect();
+            (nodes, cells)
+        };
+        let (nodes_a, cells_a) = tangent(a);
+        let (nodes_b, cells_b) = tangent(b);
+        let owner = |p: [usize; 3], lattice: [Lattice; 3]| {
+            self.ports
+                .planes
+                .iter()
+                .enumerate()
+                .find(|(_, plane)| plane.face == face && plane.holds(p, lattice))
+                .and_then(|(index, _)| {
+                    self.ports
+                        .modes
+                        .iter()
+                        .find(|mode| mode.plane == index)
+                        .map(|mode| FluxOwner::Port(mode.terminal.excitation))
+                })
+                .unwrap_or(FluxOwner::Face(face))
+        };
+        let mut surfaces: Vec<(FluxOwner, Vec<f64>, Vec<FluxTerm>)> = Vec::new();
+        // S_n = E_a H_b − E_b H_a, (a, b, n) right-handed: E on the node
+        // plane, H the mean of the cells on either side.
+        let mut add = |e: Component, h: Component, [i, j]: [usize; 2], weight: f64| {
+            let mut p = [0; 3];
+            p[n] = row + 1;
+            p[a] = i + 1;
+            p[b] = j + 1;
+            let below = {
+                let mut below = p;
+                below[n] -= 1;
+                below
+            };
+            let term = FluxTerm {
+                e,
+                e_index: space.layout.at(p),
+                e_at: self.incident_at(e, p),
+                h,
+                h_index: [space.layout.at(below), space.layout.at(p)],
+                h_at: [self.incident_at(h, below), self.incident_at(h, p)],
+            };
+            let owner = owner(p, e.lattice());
+            match surfaces.iter_mut().find(|(known, _, _)| *known == owner) {
+                Some((_, weights, terms)) => {
+                    weights.push(weight);
+                    terms.push(term);
+                }
+                None => surfaces.push((owner, vec![weight], vec![term])),
+            }
+        };
+        let (ea, eb) = (Component::along(true, a), Component::along(true, b));
+        let (ha, hb) = (Component::along(false, a), Component::along(false, b));
+        for &(j, wb) in &nodes_b {
+            for &(i, wa) in &cells_a {
+                add(ea, hb, [i, j], outward * wa * wb);
+            }
+        }
+        for &(j, wb) in &cells_b {
+            for &(i, wa) in &nodes_a {
+                add(eb, ha, [i, j], -outward * wa * wb);
+            }
+        }
+        surfaces
+    }
+
+    /// The array values every step's recording reads besides taps: the
+    /// ports' measuring planes, and for an energy balance the flux
+    /// surfaces and the lossy points.
+    pub fn step_reads(&self) -> Vec<u32> {
+        let size = self.space.layout.size();
+        let at = |component: Component, index: usize| (component.index() * size + index) as u32;
+        let mut reads: Vec<u32> = self
+            .ports
+            .modes
+            .iter()
+            .flat_map(|mode| mode.reads())
+            .map(|index| index as u32)
+            .collect();
+        for term in &self.fluxes {
+            reads.push(at(term.e, term.e_index));
+            reads.extend(term.h_index.map(|index| at(term.h, index)));
+        }
+        for point in &self.lossy {
+            if let LossPoint::Material(component, index) = *point {
+                reads.push(at(component, index));
+            }
+        }
+        reads.sort_unstable();
+        reads.dedup();
+        reads
     }
 
     fn point(&self, at: [f64; 3]) -> Point {
@@ -88,20 +277,6 @@ impl<'a> GridMesh<'a> {
             }
         }
         point
-    }
-
-    /// The fields' array values the ports' measurements read, each once.
-    pub fn exit_reads(&self) -> Vec<u32> {
-        let mut reads: Vec<u32> = self
-            .ports
-            .modes
-            .iter()
-            .flat_map(|mode| mode.reads())
-            .map(|index| index as u32)
-            .collect();
-        reads.sort_unstable();
-        reads.dedup();
-        reads
     }
 
     pub fn tap_count(&self) -> usize {
@@ -266,8 +441,124 @@ impl Mesh for GridMesh<'_> {
     }
 
     fn lossy(&mut self) -> Vec<Lossy> {
-        Vec::new()
+        let space = self.space;
+        let mut lossy = Vec::new();
+        self.lossy.clear();
+        // Each point's share of the extent: the PML is not a material.
+        let weights: [[Vec<f64>; 2]; 3] = std::array::from_fn(|axis| {
+            [Lattice::Node, Lattice::Cell]
+                .map(|lattice| extent_weights(&space.lines[axis], lattice))
+        });
+        for component in Component::ALL {
+            let lattice = component.lattice();
+            for site in &space.lossy[component.index()] {
+                let volume: f64 = (0..3)
+                    .map(|axis| weights[axis][lattice[axis].index()][site.p[axis]])
+                    .product();
+                if volume == 0.0 {
+                    continue;
+                }
+                self.lossy.push(LossPoint::Material(component, site.index));
+                lossy.push(Lossy {
+                    magnetic: !component.electric(),
+                    volume,
+                    shares: site
+                        .shares
+                        .iter()
+                        .map(|&(material, share)| (self.ids[material], share))
+                        .collect(),
+                    conduction: site.conduction,
+                    dispersive: site.dispersive,
+                    element: None,
+                    booked: false,
+                });
+            }
+        }
+        // Lossy metals' walls: the wall's E against the H beside it, over
+        // the wall's area, its length across the face times the face's
+        // depth along H.
+        for (k, wall) in space.walls.surfaces().enumerate() {
+            let surface = wall.surface.as_ref().expect("a surface");
+            let axis = wall.component.axis();
+            let strides = space.layout.strides();
+            let p = wall.index / strides[axis] % space.layout.s[axis];
+            let area = surface.length * weights[axis][Lattice::Node.index()][p];
+            if area == 0.0 {
+                continue;
+            }
+            self.lossy.push(LossPoint::Wall(k));
+            lossy.push(Lossy {
+                magnetic: true,
+                volume: area,
+                shares: vec![(self.ids[surface.material], 1.0)],
+                conduction: true,
+                dispersive: false,
+                element: None,
+                booked: false,
+            });
+        }
+        lossy
     }
+
+    fn fluxes(&mut self) -> Vec<FluxLine> {
+        let space = self.space;
+        let mut lines = Vec::new();
+        self.fluxes.clear();
+        for face in [
+            Face::XMin,
+            Face::XMax,
+            Face::YMin,
+            Face::YMax,
+            Face::ZMin,
+            Face::ZMax,
+        ] {
+            let line = &space.lines[face.axis() as usize];
+            let end = usize::from(matches!(face, Face::XMax | Face::YMax | Face::ZMax));
+            if line.ends[end] != End::Open {
+                continue;
+            }
+            for (owner, weights, terms) in self.face_surface(face, FLUX_CELLS) {
+                self.fluxes.extend(terms);
+                lines.push(FluxLine { owner, weights });
+            }
+            // Across each port past its launch, inward.
+            for (owner, weights, terms) in self.face_surface(face, MEASURE_CELLS) {
+                let FluxOwner::Port(id) = owner else {
+                    continue;
+                };
+                self.fluxes.extend(terms);
+                lines.push(FluxLine {
+                    owner: FluxOwner::Launch(id),
+                    weights: weights.into_iter().map(|weight| -weight).collect(),
+                });
+            }
+        }
+        lines
+    }
+}
+
+/// Each point's share of the extent along an axis, m: its dual length
+/// inside the extent, a wrapped node counted once.
+fn extent_weights(line: &Line, lattice: Lattice) -> Vec<f64> {
+    let n = line.len();
+    let mut weights = vec![0.0; n + 1];
+    match lattice {
+        Lattice::Node => {
+            for i in line.first..=line.last {
+                let left = if i > line.first { line.h[i - 1] } else { 0.0 };
+                let right = if i < line.last { line.h[i] } else { 0.0 };
+                weights[i + 1] = (left + right) / 2.0;
+            }
+            if line.periodic() {
+                weights[1] = line.dual[0];
+                weights[n] = 0.0;
+            }
+        }
+        Lattice::Cell => {
+            weights[line.first + 1..line.last + 1].copy_from_slice(&line.h[line.first..line.last]);
+        }
+    }
+    weights
 }
 
 /// The fields at a step, as the recording reads them.
@@ -275,6 +566,8 @@ pub(super) struct View<'a> {
     pub mesh: &'a GridMesh<'a>,
     pub fields: &'a Fields,
     pub incident: &'a [Incident],
+    pub general: &'a General,
+    pub walls: &'a WallState,
 }
 
 impl View<'_> {
@@ -409,5 +702,57 @@ impl RecordedFields<f64> for View<'_> {
         }
     }
 
-    fn losses(&self, _losses: &mut [Loss<f64>]) {}
+    fn losses(&self, losses: &mut [Loss<f64>]) {
+        let space = self.mesh.space;
+        for (loss, point) in losses.iter_mut().zip(&self.mesh.lossy) {
+            *loss = match *point {
+                LossPoint::Wall(k) => Loss {
+                    field: self.walls.middle[k],
+                    current: self.walls.field[k],
+                    polarization: 0.0,
+                },
+                LossPoint::Material(component, index) => {
+                    let field = self.fields.component(component)[index];
+                    match self.general.at(component, index) {
+                        Some(point) => Loss {
+                            field,
+                            current: point.conductivity() * field,
+                            polarization: point.polarization(),
+                        },
+                        None => Loss {
+                            field,
+                            current: space.entry(component, index).sigma * field,
+                            polarization: 0.0,
+                        },
+                    }
+                }
+            };
+        }
+    }
+
+    fn fluxes(&self, e: &mut [f64], h: &mut [f64], incident_e: &mut [f64], incident_h: &mut [f64]) {
+        let incident = |component: Component, at: Option<[f64; 3]>| {
+            at.map_or(0.0, |at| {
+                self.incident
+                    .iter()
+                    .map(|wave| wave.at(component, at))
+                    .sum::<f64>()
+            })
+        };
+        for (k, term) in self.mesh.fluxes.iter().enumerate() {
+            e[k] = self.fields.component(term.e)[term.e_index];
+            let values = self.fields.component(term.h);
+            h[k] = term.h_index.iter().map(|&index| values[index]).sum::<f64>() / 2.0;
+            if self.incident.is_empty() {
+                continue;
+            }
+            incident_e[k] = incident(term.e, term.e_at);
+            incident_h[k] = term
+                .h_at
+                .iter()
+                .map(|&at| incident(term.h, at))
+                .sum::<f64>()
+                / 2.0;
+        }
+    }
 }

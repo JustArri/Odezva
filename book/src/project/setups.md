@@ -49,16 +49,19 @@ if it changes; write it to pin it.
 ## Solving excitations together
 
 With `simultaneous`, one run drives several terminals at once, each its
-excitation's signal times an amplitude, starting after a delay:
+excitation's signal times an amplitude, starting after a delay and a
+phase shift:
 
 ```json
 { "solver": "fdtd_1d",
   "simultaneous": {
     "drives": [
       { "excitation": 0 },
-      { "excitation": 1, "mode": 1, "amplitude": "-0.5", "delay": "0.2" }
+      { "excitation": 1, "mode": 1, "amplitude": "-0.5", "delay": "0.2" },
+      { "excitation": 2, "phase": "90" }
     ],
-    "reference_signal": 2 } }
+    "reference_signal": 2,
+    "phase_frequency": "5" } }
 ```
 
 | Field | Meaning |
@@ -66,6 +69,8 @@ excitation's signal times an amplitude, starting after a delay:
 | `drives[].excitation`, `mode` | The terminal; `mode` is 0 when absent |
 | `drives[].amplitude` | Dimensionless, 1 when absent; negative flips the drive |
 | `drives[].delay` | A time in the project's unit, 0 when absent; the drive is 0 before it |
+| `drives[].phase` | An angle in degrees, 0 when absent: a further delay of φ/(360° f) at the phase frequency f, as CST's phase shift; a negative phase takes its turn up to 360° (−90° as 270°) |
+| `phase_frequency` | A positive frequency in the project's unit, where phases are taken; the middle of the frequencies of interest when absent |
 | `reference_signal` | The signal spectra are divided by; the first drive's excitation's signal when absent |
 
 - It cannot be given with `excitations` (`conflict`). It needs a drive
@@ -177,7 +182,8 @@ with a **Remove** button.
 
 **Excitations** runs them **one at a time** (all, or those ticked) or
 **together, in one run**: a table of drives, each a terminal with an
-amplitude and a delay, **Add drive**, and the reference signal.
+amplitude, a delay and a phase, **Add drive**, and the reference
+signal; once a drive has a phase, the phase frequency too.
 
 **Leave out** lists the geometry tree, the elements, the excitations and
 the outputs as checkboxes, with a count of what the setup leaves out in its

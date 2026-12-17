@@ -159,6 +159,8 @@ pub(super) struct SpaceSettings {
     pub max_frequency: f64,
     /// Where conductors keep the staircase whatever the subpixels.
     pub slabs: Vec<Slab>,
+    /// Whether to list the lossy points, for an energy balance.
+    pub lossy: bool,
 }
 
 /// The points whose p along `axis` lies from `low` to `high`.
@@ -186,7 +188,23 @@ pub(super) struct Space {
     pub walls: Walls,
     /// Per component, the points that take the general update.
     pub sites: [Vec<Site>; 6],
+    /// Per component, the points whose materials are lossy, for the
+    /// energy balance.
+    pub lossy: [Vec<LossSite>; 6],
     pub pool: Pool,
+}
+
+/// A point whose material can take energy from the field.
+#[derive(Debug, Clone)]
+pub(super) struct LossSite {
+    pub index: usize,
+    pub p: [usize; 3],
+    /// The lossy materials of its dual cell with their shares, summing to 1.
+    pub shares: Vec<(usize, f64)>,
+    /// Whether it carries a conduction current.
+    pub conduction: bool,
+    /// Whether it has a dispersive polarization.
+    pub dispersive: bool,
 }
 
 /// A point whose dual cell reaches a material that varies in time, is
@@ -319,15 +337,17 @@ impl Space {
             pml,
             walls: Walls::default(),
             sites: Default::default(),
+            lossy: Default::default(),
             pool,
         };
-        space.average(input, materials, settings.subpixel.max(1))?;
+        space.average(input, materials, settings.subpixel.max(1), settings.lossy)?;
         space.walls();
         // Points the walls hold at 0 take no update.
         for component in Component::ALL {
             let base = component.index() * size;
             let places = &space.places;
             space.sites[component.index()].retain(|site| places[base + site.index] != 0);
+            space.lossy[component.index()].retain(|site| places[base + site.index] != 0);
         }
         space.walls = Walls::new(
             &mut space,
@@ -348,6 +368,7 @@ impl Space {
         input: &SolverInput,
         materials: &Materials,
         subpixel: usize,
+        keep_lossy: bool,
     ) -> Result<(), String> {
         let layout = self.layout;
         let dt = self.dt;
@@ -359,7 +380,7 @@ impl Space {
         // Each z plane's components on a task of its own; the table
         // merges after.
         let planes = layout.s[2];
-        type Plane = Vec<(Component, usize, Found)>;
+        type Plane = Vec<(Component, usize, Found, Option<LossSite>)>;
         let results: Vec<std::sync::Mutex<Plane>> = (0..planes)
             .map(|_| std::sync::Mutex::new(Vec::new()))
             .collect();
@@ -381,10 +402,14 @@ impl Space {
                             let (fill, position) =
                                 point_fill(component, p, lines, &extent, materials, subpixel);
                             let index = layout.at(p);
+                            let lossy = keep_lossy
+                                .then(|| loss_site(component, index, p, &fill, materials))
+                                .flatten();
                             found.push((
                                 component,
                                 index,
                                 classify(component, index, fill, position, materials, dt),
+                                lossy,
                             ));
                         }
                     }
@@ -407,7 +432,10 @@ impl Space {
         let mut varying: [Vec<(Component, usize, Fill)>; 3] = Default::default();
         let mut positions: [Vec<[f64; 3]>; 3] = Default::default();
         for plane in results {
-            for (component, index, found) in plane.into_inner().expect("a plane") {
+            for (component, index, found, lossy) in plane.into_inner().expect("a plane") {
+                if let Some(site) = lossy {
+                    self.lossy[component.index()].push(site);
+                }
                 let at = component.index() * layout.size() + index;
                 match found {
                     Found::Entry(entry) => self.places[at] = place(&mut self.table, entry),
@@ -699,6 +727,49 @@ fn point_fill(
         .map(|(material, n)| (material, n as f64 / count as f64))
         .collect();
     (Fill::Mixed { shares, across }, position)
+}
+
+/// The point's lossy materials, by how much of its dual cell each fills,
+/// if it has any.
+fn loss_site(
+    component: Component,
+    index: usize,
+    p: [usize; 3],
+    fill: &Fill,
+    materials: &Materials,
+) -> Option<LossSite> {
+    let along = &materials.axes[component.axis()];
+    let losses = |material: usize| {
+        let material = &along.list[material];
+        if component.electric() {
+            material.electric_losses()
+        } else {
+            material.magnetic_losses()
+        }
+    };
+    let mut shares = fill.sides();
+    shares.retain(|&(material, _)| {
+        let (conduction, dispersive) = losses(material);
+        conduction || dispersive
+    });
+    if shares.is_empty() {
+        return None;
+    }
+    let total: f64 = shares.iter().map(|(_, share)| share).sum();
+    let (mut conduction, mut dispersive) = (false, false);
+    for (material, share) in &mut shares {
+        *share /= total;
+        let (c, d) = losses(*material);
+        conduction |= c;
+        dispersive |= d;
+    }
+    Some(LossSite {
+        index,
+        p,
+        shares,
+        conduction,
+        dispersive,
+    })
 }
 
 /// What a point of `fill` takes: its entry when its materials are
