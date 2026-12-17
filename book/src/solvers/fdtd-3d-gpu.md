@@ -19,7 +19,9 @@ times, and the energy balance, but for what dispersive materials absorb,
 whose polarizations stay on the GPU. It needs
 a GPU with Vulkan, Metal or DirectX 12; a run on a machine without one,
 or whose grid needs a buffer larger than the GPU binds, fails and says
-to run the setup with `fdtd_3d`.
+to run the setup with `fdtd_3d`. It reads wgpu's `WGPU_*` environment variables: on WSL, whose
+Vulkan driver (Mesa's Dozen) is not conformant and is hidden by default,
+`WGPU_ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER=1` lets it use the GPU.
 
 ## Settings
 

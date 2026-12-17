@@ -18,7 +18,9 @@ and sources. A run that needs them anyway, such as a Bloch-periodic run,
 fails and says to run the setup with `fdtd_2d`.
 
 It needs a GPU with Vulkan, Metal or DirectX 12; a run on a machine
-without one fails and says so. It pays from about 10⁵ points: a large
+without one fails and says so. It reads wgpu's `WGPU_*` environment variables: on WSL, whose
+Vulkan driver (Mesa's Dozen) is not conformant and is hidden by default,
+`WGPU_ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER=1` lets it use the GPU. It pays from about 10⁵ points: a large
 run steps 4–6 times faster than on 12 CPU threads, a small one is spent
 in meshing and port modes on the CPU, as on `fdtd_2d`.
 

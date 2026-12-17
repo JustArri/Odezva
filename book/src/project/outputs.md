@@ -109,8 +109,8 @@ A time monitor keeps at most 10⁸ values (800 MB): snapshots × points ×
 components, three for a vector field. One that reaches this while the run
 goes on stops there, and the job's warnings say so and up to when; the
 warnings also name any that kept more than 1 GB. A monitor of the whole
-domain at the automatic step reaches it quickly: give it a step, a start
-and an end, or a smaller region.
+domain at the automatic spacing reaches it quickly: have it sample every so
+many steps, give it a start and an end, or a smaller region.
 
 The result gives its values on a [grid](../results.md#field-grids): the
 solver's own sample points (cell centers or nodes) in meters. Results never
