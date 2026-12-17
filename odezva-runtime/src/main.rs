@@ -9,7 +9,13 @@ use odezva_runtime::{
 use std::{path::PathBuf, sync::Arc};
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
-use tower_http::{compression::CompressionLayer, cors::CorsLayer};
+use tower_http::{
+    compression::{
+        CompressionLayer, DefaultPredicate,
+        predicate::{NotForContentType, Predicate},
+    },
+    cors::CorsLayer,
+};
 use tracing::{error, info, warn};
 
 const VERSION: &str = env!("APP_VERSION");
@@ -168,7 +174,11 @@ async fn main() {
     };
 
     let router = api::router()
-        .layer(CompressionLayer::new())
+        // Arrays of floats barely compress, and compressing a large one
+        // took far longer than sending it.
+        .layer(CompressionLayer::new().compress_when(
+            DefaultPredicate::new().and(NotForContentType::const_new("application/x-npy")),
+        ))
         .layer(CorsLayer::permissive())
         .with_state(state);
 

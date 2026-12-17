@@ -5,6 +5,7 @@
     import type {
         ArrayRef,
         ConversionDataArrayRef,
+        Extent,
         GridArrayRef,
         Job,
         OutputResultArrayRef,
@@ -21,6 +22,8 @@
         complexPart,
         downloadTouchstone,
         loadArray,
+        loadExtent,
+        loadFrames,
         loadNetwork,
         peak,
         scaled
@@ -47,9 +50,8 @@
     import FieldMap from './FieldMap.svelte';
     import {
         fieldSymbol,
-        frameAtPosition,
-        framesAtPosition,
         isMap2d,
+        isMap2dShape,
         phases,
         phaseValues,
         mapRange,
@@ -60,6 +62,7 @@
         type MapPart
     } from '$lib/fieldMap';
     import { generalViews, scatteringViews, series as complexSeries } from '$lib/complexViews';
+    import { SeriesFrames } from '$lib/seriesFrames';
 
     let {
         store,
@@ -238,13 +241,23 @@
         }
     });
 
+    /** A series' values by name, fetched a few frames at a time rather than with the other
+     * arrays: a large monitor's can take gigabytes. */
+    const seriesRefs = $derived.by((): Record<string, ArrayRef> | null => {
+        const data = result.data;
+        if (data.type === 'field_series') return { x: data.x, y: data.y, z: data.z };
+        if (data.type === 'scalar_series') return { values: data.values };
+        return null;
+    });
+
     // The arrays, fetched as .npy; raw state, since they can be large.
     let arrays = $state.raw<Record<string, NpyArray> | null>(null);
     // The grid alone, which comes first: a 2D map draws its axes and the structure from it.
     let grid = $state.raw<Record<string, NpyArray> | null>(null);
     let loadError = $state<string | null>(null);
     $effect(() => {
-        const wanted = refs;
+        const values = seriesRefs;
+        const wanted = refs.filter(({ name }) => !values?.[name]);
         const jobId = job.id;
         const output = result.output;
         arrays = null;
@@ -272,6 +285,74 @@
         return () => {
             current = false;
         };
+    });
+
+    // A series' frames, and the range of its values for a color scale that holds still.
+    let series = $state.raw<SeriesFrames | null>(null);
+    let extent = $state.raw<Extent | null>(null);
+    // Counts frames arriving, so what shows them looks again.
+    let framesLoaded = $state(0);
+    $effect(() => {
+        const values = seriesRefs;
+        const jobId = job.id;
+        const output = result.output;
+        series = null;
+        extent = null;
+        if (!values) return;
+        let current = true;
+        const names = Object.keys(values);
+        const first = values[names[0]];
+        const failed = (error: unknown) => {
+            if (current) loadError = errorMessage(error);
+        };
+        series = new SeriesFrames(
+            names,
+            first.shape,
+            first.dtype === 'complex',
+            (name, start, count) => loadFrames(jobId, output, values[name], start, count),
+            () => {
+                if (current) framesLoaded++;
+            },
+            failed
+        );
+        loadExtent(
+            jobId,
+            output,
+            names.map((name) => values[name].dataset)
+        )
+            .then((loaded) => {
+                if (current) extent = loaded;
+            })
+            .catch(failed);
+        return () => {
+            current = false;
+        };
+    });
+
+    /** The largest |value| of a series' `name`, from its extent. */
+    function seriesPeak(name: string): number {
+        const index = seriesRefs ? Object.keys(seriesRefs).indexOf(name) : -1;
+        const range = extent?.datasets[index];
+        return range ? Math.max(Math.abs(range.min), Math.abs(range.max)) : 0;
+    }
+
+    // Whether a series is a 2D map, from its shape.
+    const seriesMap2d = $derived.by(() => {
+        const first = seriesRefs && Object.values(seriesRefs)[0];
+        return !!arrays && !!first && isMap2dShape(arrays, first.shape, true);
+    });
+
+    // The series at the frame shown; the last frames shown stay until the next arrive.
+    let lastFrames: { series: SeriesFrames; frames: Record<string, NpyArray> } | null = null;
+    const seriesFrames = $derived.by((): Record<string, NpyArray> | null => {
+        void framesLoaded;
+        if (!series) return null;
+        const frames = series.at(frame);
+        if (frames) {
+            lastFrames = { series, frames };
+            return frames;
+        }
+        return lastFrames?.series === series ? lastFrames.frames : null;
     });
 
     const fileName = $derived(
@@ -364,6 +445,8 @@
     let component = $state<'x' | 'y' | 'z' | null>(null);
     const components = $derived.by(() => {
         if (!arrays) return [];
+        if (result.data.type === 'field_series')
+            return (['x', 'y', 'z'] as const).filter((c) => seriesPeak(c) > 0);
         return (['x', 'y', 'z'] as const).filter((c) => arrays![c] && peak(arrays![c]) > 0);
     });
     const shown = $derived(
@@ -424,13 +507,13 @@
     // A 2D series' colors span all its frames, so they hold still as it plays.
     const seriesRange = $derived.by<[number, number] | null>(() => {
         const type = result.data.type;
-        if (!arrays || (type !== 'field_series' && type !== 'scalar_series')) return null;
-        if (!isMap2d(arrays, true)) return null;
-        const all =
-            type === 'scalar_series'
-                ? arrays.values.data
-                : mapValues(arrays, mapShown, mapShown === 'magnitude' ? 'abs' : 're');
-        return mapRange(all, signed(all));
+        if (!extent || !seriesRefs || !seriesMap2d) return null;
+        if (type === 'field_series' && mapShown === 'magnitude') return [0, extent.magnitude || 1];
+        const name = type === 'scalar_series' ? 'values' : mapShown;
+        const range = extent.datasets[Object.keys(seriesRefs).indexOf(name)];
+        if (!range) return null;
+        const top = Math.max(Math.abs(range.min), Math.abs(range.max)) || 1;
+        return range.min < 0 ? [-top, top] : [0, top];
     });
 
     // S-matrix entries shown, as [row, column], by default port 1 excited;
@@ -564,7 +647,7 @@
             {/snippet}
             {@render map2d(grid, null, true, quantity, '', null, heading)}
         </div>
-    {:else if !arrays}
+    {:else if !arrays || (seriesRefs && !extent)}
         <p class="text-muted">Loading…</p>
     {:else if result.data.type === 'time_signal'}
         {@const data = result.data}
@@ -732,14 +815,11 @@
                 bands={map ? [] : geometry}
                 backdrop={backdrop()} />
         </div>
-    {:else if result.data.type === 'field_series' && isMap2d(arrays, true)}
+    {:else if result.data.type === 'field_series' && seriesMap2d}
         {@const times = arrays.times}
-        {@const index = Math.min(frame, times.data.length - 1)}
-        {@const values = mapValues(
-            framesAtPosition(arrays, index),
-            mapShown,
-            mapShown === 'magnitude' ? 'abs' : 're'
-        )}
+        {@const values = seriesFrames
+            ? mapValues(seriesFrames, mapShown, mapShown === 'magnitude' ? 'abs' : 're')
+            : null}
         <div class="grid gap-1">
             {#snippet heading()}
                 <h4 class="eyebrow">Field over time</h4>
@@ -762,9 +842,8 @@
         </div>
     {:else if result.data.type === 'field_series'}
         {@const times = arrays.times}
-        {@const field = arrays[shown]}
         {@const index = Math.min(frame, times.data.length - 1)}
-        {@const top = peak(field) * 1.05 || 1}
+        {@const top = seriesPeak(shown) * 1.05 || 1}
         <div class="grid gap-1">
             <div class="flex items-center gap-3">
                 <h4 class="eyebrow">Field over time</h4>
@@ -775,7 +854,9 @@
                 series={[
                     {
                         label: componentName(shown),
-                        values: frameAtPosition(field, index).data
+                        values:
+                            seriesFrames?.[shown]?.data ??
+                            new Float64Array(arrays['grid.z'].data.length)
                     }
                 ]}
                 xLabel="z ({units.length.name})"
@@ -824,17 +905,16 @@
                 bands={map ? [] : geometry}
                 backdrop={backdrop()} />
         </div>
-    {:else if result.data.type === 'scalar_series' && isMap2d(arrays, true)}
+    {:else if result.data.type === 'scalar_series' && seriesMap2d}
         {@const data = result.data}
         {@const times = arrays.times}
-        {@const index = Math.min(frame, times.data.length - 1)}
         <div class="grid gap-1">
             {#snippet heading()}
                 <h4 class="eyebrow">Over time</h4>
             {/snippet}
             {@render map2d(
                 arrays,
-                frameAtPosition(arrays.values, index).data,
+                seriesFrames?.values.data ?? null,
                 (seriesRange?.[0] ?? 0) < 0,
                 quantity,
                 data.values.unit,
@@ -850,9 +930,8 @@
     {:else if result.data.type === 'scalar_series'}
         {@const data = result.data}
         {@const times = arrays.times}
-        {@const values = arrays.values}
         {@const index = Math.min(frame, times.data.length - 1)}
-        {@const top = peak(values) * 1.05 || 1}
+        {@const top = seriesPeak('values') * 1.05 || 1}
         <div class="grid gap-1">
             <h4 class="eyebrow">Over time</h4>
             <Plot
@@ -860,7 +939,9 @@
                 series={[
                     {
                         label: data.values.unit,
-                        values: frameAtPosition(values, index).data
+                        values:
+                            seriesFrames?.values.data ??
+                            new Float64Array(arrays['grid.z'].data.length)
                     }
                 ]}
                 xLabel="z ({units.length.name})"

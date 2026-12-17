@@ -98,7 +98,13 @@ For a large monitor this dominates loading: one 800 MB field component
 took 0.5 s uncompressed, but 13 s with br and 59 s with gzip in a release
 build (100 s and 244 s in a debug one). A field over time with no time
 step stores every frame: 2.4 GB for the dielectric lens's three
-components.
+components, which the GUI then also had to hold in memory.
+
+**Fix:** the job service no longer compresses `application/x-npy`
+(JSON still is), and the GUI fetches a series a few frames at a time,
+with its color scale from a separate `extent` request (see
+[GUI](gui.md)). Ten frames of one lens component now take 15 ms, the
+extent of all three 1.4 s.
 
 ## GUI
 

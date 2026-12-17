@@ -81,6 +81,11 @@ name, `shape`, `unit` and `dtype`.
 | `GET /api/jobs/{id}/results` | The index: every result with its datasets' names, shapes, units and types |
 | `GET /api/jobs/{id}/results/{output_id}/{dataset}` | The array as JSON |
 | the same with `Accept: application/x-npy` | The array as a NumPy `.npy` file |
+| the same with `?start=k&count=n` | Only frames k to k + n along the first axis, such as a few time steps of a field series |
+| `GET /api/jobs/{id}/results/{output_id}/extent?datasets=x,y,z` | Each dataset's smallest and largest value, and the largest magnitude of the vector they form, without fetching them |
+
+`.npy` files are sent uncompressed: arrays of floats barely compress, and
+compressing a large one took far longer than sending it.
 
 As JSON, an array is `{ "shape": [...], "unit": "V/m", "dtype": "real",
 "values": [...] }`; complex values are `{ "re": …, "im": … }`.

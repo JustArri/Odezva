@@ -40,6 +40,19 @@ fn header(dtype: Dtype, shape: &[usize]) -> String {
     header
 }
 
+/// What an `.npy` file of `dtype` and `shape` starts with, up to its data.
+pub fn preamble(dtype: Dtype, shape: &[usize]) -> io::Result<Vec<u8>> {
+    let header = header(dtype, shape);
+    let header_len = u16::try_from(header.len()).map_err(|_| {
+        io::Error::new(io::ErrorKind::InvalidInput, "array has too many dimensions")
+    })?;
+    let mut bytes = Vec::with_capacity(MAGIC.len() + 2 + header.len());
+    bytes.extend_from_slice(MAGIC);
+    bytes.extend_from_slice(&header_len.to_le_bytes());
+    bytes.extend_from_slice(header.as_bytes());
+    Ok(bytes)
+}
+
 /// Writes `data` with `shape` as an `.npy` file.
 pub fn write(mut writer: impl Write, shape: &[usize], data: &ArrayData) -> io::Result<()> {
     if shape.iter().product::<usize>() != data.len() {
@@ -48,13 +61,7 @@ pub fn write(mut writer: impl Write, shape: &[usize], data: &ArrayData) -> io::R
             "array shape does not match its data",
         ));
     }
-    let header = header(data.dtype(), shape);
-    let header_len = u16::try_from(header.len()).map_err(|_| {
-        io::Error::new(io::ErrorKind::InvalidInput, "array has too many dimensions")
-    })?;
-    writer.write_all(MAGIC)?;
-    writer.write_all(&header_len.to_le_bytes())?;
-    writer.write_all(header.as_bytes())?;
+    writer.write_all(&preamble(data.dtype(), shape)?)?;
 
     let mut bytes = Vec::with_capacity(data.len() * 16);
     match data {
@@ -73,10 +80,13 @@ pub fn write(mut writer: impl Write, shape: &[usize], data: &ArrayData) -> io::R
     writer.write_all(&bytes)
 }
 
-/// Reads an `.npy` file written by [`write`]: its shape and data.
-pub fn read(mut reader: impl Read) -> io::Result<(Vec<usize>, ArrayData)> {
-    let invalid = |message: &str| io::Error::new(io::ErrorKind::InvalidData, message.to_owned());
+fn invalid(message: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message.to_owned())
+}
 
+/// Reads an `.npy` file's preamble, leaving `reader` at its data: the
+/// file's type and shape.
+pub fn read_preamble(mut reader: impl Read) -> io::Result<(Dtype, Vec<usize>)> {
     let mut magic = [0; 8];
     reader.read_exact(&mut magic)?;
     if magic != MAGIC {
@@ -108,7 +118,12 @@ pub fn read(mut reader: impl Read) -> io::Result<(Vec<usize>, ArrayData)> {
         .filter(|part| !part.is_empty())
         .map(|part| part.parse::<usize>().map_err(|_| invalid("invalid shape")))
         .collect::<io::Result<Vec<_>>>()?;
+    Ok((dtype, shape))
+}
 
+/// Reads an `.npy` file written by [`write`]: its shape and data.
+pub fn read(mut reader: impl Read) -> io::Result<(Vec<usize>, ArrayData)> {
+    let (dtype, shape) = read_preamble(&mut reader)?;
     let count: usize = shape.iter().product();
     let mut bytes = Vec::new();
     reader.read_to_end(&mut bytes)?;
