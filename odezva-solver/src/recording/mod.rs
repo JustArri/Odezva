@@ -39,6 +39,7 @@ use crate::{
     },
 };
 use balance::{Books, FrequencyBalance, TimeBalance};
+pub use outputs::Needs;
 use outputs::{FrequencyOutput, TimeOutput};
 use std::collections::HashMap;
 pub use waves::{
@@ -219,12 +220,40 @@ pub struct Frame<T> {
     pub sigma: Vec<f64>,
     /// Ω/m.
     pub sigma_m: Vec<f64>,
+    /// What its output takes: a solver may leave the rest unsampled.
+    pub wants: Wants,
+}
+
+/// The parts of a [`Frame`] an output takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Wants {
+    /// E, D and P.
+    pub electric: bool,
+    /// H, B and μ₀M.
+    pub magnetic: bool,
+    /// σ and σ_m.
+    pub conductivity: bool,
+}
+
+impl Wants {
+    pub const ALL: Wants = Wants {
+        electric: true,
+        magnetic: true,
+        conductivity: true,
+    };
+}
+
+impl Default for Wants {
+    fn default() -> Self {
+        Wants::ALL
+    }
 }
 
 impl<T: Copy + Default> Frame<T> {
     fn new(points: usize) -> Self {
         let zero = || vec![[T::default(); 3]; points];
         Self {
+            wants: Wants::ALL,
             e: zero(),
             h: zero(),
             d: zero(),
@@ -1019,6 +1048,22 @@ impl TimeRun<'_> {
             );
         }
         warnings
+    }
+
+    /// The taps record call `call` samples (0 is the call before the first
+    /// step) and what each needs, into `reads`; `time` gives each call's
+    /// times. For a solver that fetches only what the recording reads.
+    pub fn reads(
+        &self,
+        call: usize,
+        time: &impl Fn(usize) -> Times,
+        reads: &mut Vec<(usize, Needs)>,
+    ) {
+        reads.extend(
+            self.outputs
+                .iter()
+                .filter_map(|output| output.reads(call, time, self.dt)),
+        );
     }
 
     /// Records the fields after a step: E at `times.e`, H at `times.h`;

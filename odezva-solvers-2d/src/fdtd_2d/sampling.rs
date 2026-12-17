@@ -27,9 +27,24 @@ use crate::{
     jobs::results::{Array, Grid as ResultGrid},
     recording::{
         Exit, ExitKind, Fields as RecordedFields, FluxLine, FluxOwner, Frame, Loss, Lossy, Mesh,
-        Placement, ReferencePlane,
+        Needs, Placement, ReferencePlane,
     },
 };
+
+/// Taps with fewer points are sampled on one thread.
+const PARALLEL_POINTS: usize = 4096;
+
+/// One task's stretch of a frame.
+struct Chunk<'a> {
+    e: &'a mut [[f64; 3]],
+    h: &'a mut [[f64; 3]],
+    d: &'a mut [[f64; 3]],
+    b: &'a mut [[f64; 3]],
+    p: &'a mut [[f64; 3]],
+    m: &'a mut [[f64; 3]],
+    sigma: &'a mut [f64],
+    sigma_m: &'a mut [f64],
+}
 
 /// The flux lines lie this many cells inside each open face: outside the
 /// plane waves' total-field box and the ports' launch lines, two cells in.
@@ -106,6 +121,56 @@ impl<'a> GridMesh<'a> {
             lossy: Vec::new(),
             fluxes: Vec::new(),
         }
+    }
+
+    pub fn tap_count(&self) -> usize {
+        self.taps.len()
+    }
+
+    /// The array values `tap`'s samples read, for what they `needs`.
+    pub fn tap_reads(&self, tap: usize, needs: Needs) -> Vec<(Component, usize)> {
+        let wanted = |component: Component| match needs {
+            Needs::Electric => component.electric(),
+            Needs::Magnetic => !component.electric(),
+            Needs::Both => true,
+        };
+        let mut reads: Vec<(Component, usize)> = self.taps[tap]
+            .iter()
+            .flat_map(|point| {
+                Component::ALL
+                    .into_iter()
+                    .filter(|&component| wanted(component))
+                    .flat_map(move |component| {
+                        point.components[component.index()]
+                            .iter()
+                            .map(move |weight| (component, weight.index))
+                    })
+            })
+            .collect();
+        reads.sort_unstable_by_key(|&(component, index)| (component.index(), index));
+        reads.dedup_by_key(|&mut (component, index)| (component.index(), index));
+        reads
+    }
+
+    /// The array values every step's recording reads besides taps: ports'
+    /// lines, flux lines and lossy points.
+    pub fn step_reads(&self) -> Vec<(Component, usize)> {
+        let mut reads: Vec<(Component, usize)> = Vec::new();
+        for mode in &self.ports.modes {
+            reads.extend(mode.reads());
+        }
+        for term in &self.fluxes {
+            reads.push((term.e, term.e_index));
+            reads.extend(term.h_index.map(|index| (term.h, index)));
+        }
+        for point in &self.lossy {
+            if let LossPoint::Material(component, index) = *point {
+                reads.push((component, index));
+            }
+        }
+        reads.sort_unstable_by_key(|&(component, index)| (component.index(), index));
+        reads.dedup_by_key(|&mut (component, index)| (component.index(), index));
+        reads
     }
 
     /// A component's tap at (px, pz), for its incident field.
@@ -580,19 +645,85 @@ impl View<'_> {
 
 impl RecordedFields<f64> for View<'_> {
     fn sample(&self, tap: usize, frame: &mut Frame<f64>) {
-        use Component::*;
-        for (k, point) in self.mesh.taps[tap].iter().enumerate() {
-            let e = [Ex, Ey, Ez].map(|c| self.value(point, c));
-            let h = [Hx, Hy, Hz].map(|c| self.value(point, c));
-            frame.e[k] = e.map(|(field, _, _)| field);
-            frame.d[k] = e.map(|(_, flux, _)| flux);
-            frame.p[k] = e.map(|(_, _, polarization)| polarization);
-            frame.h[k] = h.map(|(field, _, _)| field);
-            frame.b[k] = h.map(|(_, flux, _)| flux);
-            frame.m[k] = h.map(|(_, _, polarization)| polarization);
-            frame.sigma[k] = self.conductivity(point, Ey);
-            frame.sigma_m[k] = self.conductivity(point, Hy);
+        let points = &self.mesh.taps[tap];
+        let wants = frame.wants;
+        let space = self.mesh.space;
+        let tasks = if points.len() < PARALLEL_POINTS {
+            1
+        } else {
+            space.pool.threads() * 4
+        };
+        // Each task's stretch of points, and of each of the frame's rows.
+        let count = points.len();
+        let bounds: Vec<usize> = (0..=tasks).map(|k| k * count / tasks).collect();
+        let mut chunks: Vec<std::sync::Mutex<Option<Chunk>>> = Vec::with_capacity(tasks);
+        let Frame {
+            e,
+            h,
+            d,
+            b,
+            p,
+            m,
+            sigma,
+            sigma_m,
+            ..
+        } = frame;
+        let (mut e, mut h, mut d, mut b, mut p, mut m) = (
+            &mut e[..],
+            &mut h[..],
+            &mut d[..],
+            &mut b[..],
+            &mut p[..],
+            &mut m[..],
+        );
+        let (mut sigma, mut sigma_m) = (&mut sigma[..], &mut sigma_m[..]);
+        for k in 0..tasks {
+            let length = bounds[k + 1] - bounds[k];
+            macro_rules! cut {
+                ($rows:ident) => {{
+                    let (head, tail) = std::mem::take(&mut $rows).split_at_mut(length);
+                    $rows = tail;
+                    head
+                }};
+            }
+            chunks.push(std::sync::Mutex::new(Some(Chunk {
+                e: cut!(e),
+                h: cut!(h),
+                d: cut!(d),
+                b: cut!(b),
+                p: cut!(p),
+                m: cut!(m),
+                sigma: cut!(sigma),
+                sigma_m: cut!(sigma_m),
+            })));
         }
+        let task = |k: usize| {
+            use Component::*;
+            let chunk = chunks[k]
+                .lock()
+                .expect("a chunk")
+                .take()
+                .expect("a chunk per task");
+            for (j, point) in points[bounds[k]..bounds[k + 1]].iter().enumerate() {
+                if wants.electric {
+                    let e = [Ex, Ey, Ez].map(|c| self.value(point, c));
+                    chunk.e[j] = e.map(|(field, _, _)| field);
+                    chunk.d[j] = e.map(|(_, flux, _)| flux);
+                    chunk.p[j] = e.map(|(_, _, polarization)| polarization);
+                }
+                if wants.magnetic {
+                    let h = [Hx, Hy, Hz].map(|c| self.value(point, c));
+                    chunk.h[j] = h.map(|(field, _, _)| field);
+                    chunk.b[j] = h.map(|(_, flux, _)| flux);
+                    chunk.m[j] = h.map(|(_, _, polarization)| polarization);
+                }
+                if wants.conductivity {
+                    chunk.sigma[j] = self.conductivity(point, Ey);
+                    chunk.sigma_m[j] = self.conductivity(point, Hy);
+                }
+            }
+        };
+        space.pool.run(tasks, &task);
     }
 
     fn waves(&self, outgoing: &mut [f64]) {

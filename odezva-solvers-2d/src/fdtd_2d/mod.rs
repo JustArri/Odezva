@@ -18,6 +18,7 @@ mod diagnose;
 mod edges;
 mod fields;
 mod general;
+mod gpu;
 mod grid;
 mod medium;
 mod modes;
@@ -212,89 +213,157 @@ impl Solver for Fdtd2d {
         input: &SolverInput,
         context: &mut RunContext,
     ) -> Result<Results<Array>, SolverError> {
-        context.report(Progress::new(Phase::Meshing));
-        let problem = Problem::new(input, true).map_err(SolverError::Failed)?;
-        let mut results = Results::default();
-        if input.wants(diagnose::MESH) {
-            results.diagnostics.push(diagnose::mesh(
-                &problem.space,
-                &problem.materials,
-                problem.max_frequency,
-            ));
-        }
-        if input.wants(diagnose::MATERIALS) {
-            results.diagnostics.push(
-                diagnose::materials(input, &problem.space, &problem.materials)
-                    .map_err(SolverError::Failed)?,
-            );
-        }
-        if input.wants(port::PORTS) && !problem.ports.modes.is_empty() {
-            results
-                .diagnostics
-                .push(problem.ports.diagnostic(&problem.frequencies));
-        }
-        results.warnings.extend(problem.ports.warnings.clone());
-        let axis = &problem.materials.axes[0];
-        let mut ids = vec![crate::data::material::MaterialId(0); axis.list.len()];
-        for (&id, &index) in &axis.ids {
-            ids[index] = id;
-        }
-        let mut mesh = GridMesh::new(
-            &problem.space,
-            problem.frame,
-            (&problem.ports, &problem.edges, problem.model),
-            ids,
-        );
-        let plan = Plan::new(input, &mut mesh, problem.frequencies.clone())
-            .map_err(SolverError::Failed)?
-            .balance_points(input.settings.integer("balance_points").max(1) as usize);
-        let every = fourier_every(
-            input.settings,
-            problem.space.dt,
-            plan.top_frequency(),
-            problem.max_frequency,
-        )
-        .map_err(SolverError::Failed)?;
-        let plan = plan.sampling_every(every);
-        results
-            .warnings
-            .extend(plan.snapshot_notes(problem.space.dt));
-        if let Some(diagnostic) = results
-            .diagnostics
-            .iter_mut()
-            .find(|d| d.id == diagnose::MESH)
-        {
-            plan.describe_monitors(problem.space.dt, diagnostic);
-        }
-        let plans = match problem.together(input).map_err(SolverError::Failed)? {
-            Some(together) => vec![together],
-            None => {
-                let selected = input.setup.setup.excitations().unwrap_or_default();
-                problem
-                    .model
-                    .terminals(selected)
-                    .into_iter()
-                    .map(|terminal| problem.alone(terminal))
-                    .collect::<Result<_, String>>()
-                    .map_err(SolverError::Failed)?
-            }
-        };
-        let mut columns = HashMap::new();
-        for run_plan in &plans {
-            let (run, diagnostics) = problem.step(input, &plan, &mesh, run_plan, context)?;
-            results.outputs.extend(run.outputs);
-            results.diagnostics.extend(diagnostics);
-            results.diagnostics.extend(run.diagnostics);
-            results.warnings.extend(run.warnings);
-            if let Some((terminal, column)) = run.column {
-                columns.insert(terminal, column);
-            }
-        }
-        results
-            .outputs
-            .extend(plan.finish(&columns).map_err(SolverError::Failed)?);
-        Ok(results)
+        solve(input, context, Device::Cpu)
     }
+}
+
+/// The 2D FDTD with its fields stepped on a GPU: the same grid, sources
+/// and recording, for constant materials, perfect and conformal
+/// conductors, every boundary, plane waves and waveguide ports.
+pub struct Fdtd2dGpu;
+
+impl Solver for Fdtd2dGpu {
+    fn info(&self) -> SolverInfo {
+        use ExcitationType::*;
+
+        let mut info = Fdtd2d.info();
+        info.id = "fdtd_2d_gpu".into();
+        info.name = "2D FDTD (GPU)".into();
+        info.description = "The 2D FDTD with its fields stepped on a GPU in single precision, \
+            through Vulkan, Metal or DirectX 12; spectra and energies are summed in double \
+            precision. For large grids of constant materials, conductors, plane waves and \
+            waveguide ports."
+            .into();
+        let capabilities = &mut info.capabilities;
+        capabilities.time_varying_materials = false;
+        capabilities.space_varying_materials = false;
+        capabilities.dispersion = false;
+        capabilities.loss_tangent = false;
+        capabilities.nonlinear_materials = false;
+        capabilities.dispersion_tables = false;
+        capabilities.lossy_metal = false;
+        capabilities.touchstone_blocks = false;
+        capabilities.circuits = false;
+        capabilities.lumped_elements = false;
+        capabilities.diodes = false;
+        capabilities.excitations = vec![PlaneWave, WaveguidePort];
+        info
+    }
+
+    fn mesher(&self) -> Option<std::sync::Arc<dyn Mesher>> {
+        Some(std::sync::Arc::new(Rectilinear2d))
+    }
+
+    fn port_modes(
+        &self,
+        input: &SolverInput,
+    ) -> Option<Result<DiagnosticResult<Array>, SolverError>> {
+        Fdtd2d.port_modes(input)
+    }
+
+    fn run(
+        &self,
+        input: &SolverInput,
+        context: &mut RunContext,
+    ) -> Result<Results<Array>, SolverError> {
+        solve(input, context, Device::Gpu)
+    }
+}
+
+/// Where a run steps its fields.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Device {
+    Cpu,
+    Gpu,
+}
+
+fn solve(
+    input: &SolverInput,
+    context: &mut RunContext,
+    device: Device,
+) -> Result<Results<Array>, SolverError> {
+    context.report(Progress::new(Phase::Meshing));
+    let problem = Problem::new(input, true).map_err(SolverError::Failed)?;
+    let mut results = Results::default();
+    if input.wants(diagnose::MESH) {
+        results.diagnostics.push(diagnose::mesh(
+            &problem.space,
+            &problem.materials,
+            problem.max_frequency,
+        ));
+    }
+    if input.wants(diagnose::MATERIALS) {
+        results.diagnostics.push(
+            diagnose::materials(input, &problem.space, &problem.materials)
+                .map_err(SolverError::Failed)?,
+        );
+    }
+    if input.wants(port::PORTS) && !problem.ports.modes.is_empty() {
+        results
+            .diagnostics
+            .push(problem.ports.diagnostic(&problem.frequencies));
+    }
+    results.warnings.extend(problem.ports.warnings.clone());
+    let axis = &problem.materials.axes[0];
+    let mut ids = vec![crate::data::material::MaterialId(0); axis.list.len()];
+    for (&id, &index) in &axis.ids {
+        ids[index] = id;
+    }
+    let mut mesh = GridMesh::new(
+        &problem.space,
+        problem.frame,
+        (&problem.ports, &problem.edges, problem.model),
+        ids,
+    );
+    let plan = Plan::new(input, &mut mesh, problem.frequencies.clone())
+        .map_err(SolverError::Failed)?
+        .balance_points(input.settings.integer("balance_points").max(1) as usize);
+    let every = fourier_every(
+        input.settings,
+        problem.space.dt,
+        plan.top_frequency(),
+        problem.max_frequency,
+    )
+    .map_err(SolverError::Failed)?;
+    let plan = plan.sampling_every(every);
+    results
+        .warnings
+        .extend(plan.snapshot_notes(problem.space.dt));
+    if let Some(diagnostic) = results
+        .diagnostics
+        .iter_mut()
+        .find(|d| d.id == diagnose::MESH)
+    {
+        plan.describe_monitors(problem.space.dt, diagnostic);
+    }
+    let plans = match problem.together(input).map_err(SolverError::Failed)? {
+        Some(together) => vec![together],
+        None => {
+            let selected = input.setup.setup.excitations().unwrap_or_default();
+            problem
+                .model
+                .terminals(selected)
+                .into_iter()
+                .map(|terminal| problem.alone(terminal))
+                .collect::<Result<_, String>>()
+                .map_err(SolverError::Failed)?
+        }
+    };
+    let mut columns = HashMap::new();
+    for run_plan in &plans {
+        let (run, diagnostics) = problem.step(input, &plan, &mesh, run_plan, context, device)?;
+        results.outputs.extend(run.outputs);
+        results.diagnostics.extend(diagnostics);
+        results.diagnostics.extend(run.diagnostics);
+        results.warnings.extend(run.warnings);
+        if let Some((terminal, column)) = run.column {
+            columns.insert(terminal, column);
+        }
+    }
+    results
+        .outputs
+        .extend(plan.finish(&columns).map_err(SolverError::Failed)?);
+    Ok(results)
 }
 
 /// The id of the mesher the 2D FDTD meshes with.
@@ -1225,6 +1294,7 @@ impl<'a> Problem<'a> {
         mesh: &GridMesh,
         run_plan: &RunPlan,
         context: &mut RunContext,
+        device: Device,
     ) -> Result<(recording::Run, Vec<DiagnosticResult<Array>>), SolverError> {
         let failed = SolverError::Failed;
         let space = &self.space;
@@ -1557,6 +1627,109 @@ impl<'a> Problem<'a> {
             );
         }
 
+        let mut gpu = match device {
+            Device::Cpu => None,
+            Device::Gpu => {
+                let unsupported = if bloch.is_some() {
+                    Some("Bloch-periodic runs")
+                } else if edge_run.is_some() {
+                    Some("elements, discrete ports and sources")
+                } else if Component::ALL
+                    .into_iter()
+                    .any(|component| !general.points(component).is_empty())
+                {
+                    Some("materials that vary in time or are dispersive or nonlinear")
+                } else {
+                    None
+                };
+                if let Some(what) = unsupported {
+                    return Err(failed(format!(
+                        "{what} are not stepped on the GPU yet; run the setup with the 2D FDTD"
+                    )));
+                }
+                let gpu = gpu::GpuRun::new(space, &fields, &corrections, &launches, mesh)
+                    .map_err(failed)?;
+                tracing::info!("stepping on the GPU {}", gpu.adapter());
+                Some(gpu)
+            }
+        };
+        // The times of each of the recording's calls, as the loop gives them.
+        let times_of = |call: usize| match call {
+            0 => first_times,
+            call => {
+                let t = (call - 1) as f64 * dt;
+                Times {
+                    e: t + dt,
+                    h: t + dt / 2.0,
+                }
+            }
+        };
+        // Starts a batch at `start`: the 1D grids' lead steps through it for
+        // what their corrections add, and the recording says what it reads.
+        let launch = |gpu: &mut gpu::GpuRun,
+                      (incident, launched): &mut (Vec<Incident>, Vec<PortIncident>),
+                      drivers: &mut [Driver],
+                      run: &recording::TimeRun,
+                      start: usize,
+                      next_check: usize|
+         -> Result<(), SolverError> {
+            // A batch ends where the extrapolation checks, so the fields
+            // are there if the run stops.
+            let mut count = gpu::BATCH.min(steps - start);
+            if extrapolation.is_some() && next_check > start {
+                count = count.min(next_check - start);
+            }
+            let mut reads = Vec::with_capacity(count);
+            let mut gathered = 0;
+            let mut taps = Vec::new();
+            for k in 0..count {
+                taps.clear();
+                run.reads(start + k + 1, &times_of, &mut taps);
+                let step_reads = gpu.reads(&taps);
+                if k > 0 && gathered + step_reads.len() > gpu.capacity() {
+                    break;
+                }
+                gathered += step_reads.len();
+                reads.push(step_reads);
+            }
+            let count = reads.len();
+            let (jh, je) = gpu.targets();
+            let mut deltas_h = vec![0f32; count * jh];
+            let mut deltas_e = vec![0f32; count * je];
+            let sources = (&corrections, launches.as_slice());
+            for k in 0..count {
+                let time = (start + k) as f64 * dt + dt;
+                gpu.deltas(
+                    false,
+                    sources,
+                    incident,
+                    launched,
+                    &mut deltas_h[k * jh..(k + 1) * jh],
+                );
+                for wave in incident.iter_mut() {
+                    wave.step_h();
+                }
+                for port in launched.iter_mut() {
+                    port.aux.step_h();
+                }
+                gpu.deltas(
+                    true,
+                    sources,
+                    incident,
+                    launched,
+                    &mut deltas_e[k * je..(k + 1) * je],
+                );
+                let next = values(drivers, time, true).map_err(failed)?;
+                step_aux(incident, launched, &next);
+            }
+            let energy: Vec<bool> = (start..start + count)
+                .map(|m| m % ENERGY_INTERVAL == 0 || m + 1 == start + count)
+                .collect();
+            gpu.submit(start, reads, (&deltas_h, &deltas_e), &energy)
+                .map_err(failed)
+        };
+        // The 1D grids as the next batch starts.
+        let mut lead = (incident.clone(), launched.clone());
         let mut peak_energy: f64 = 0.0;
         let mut energy_db = f64::NEG_INFINITY;
         let mut decayed = false;
@@ -1578,67 +1751,89 @@ impl<'a> Problem<'a> {
             let half = t + dt / 2.0;
             let time = t + dt;
 
-            general
-                .half_step(space, &self.materials, half)
-                .map_err(failed)?;
-            fields
-                .step_h(space, &mut general, &mut wall_state)
-                .map_err(failed)?;
-            corrections.apply_h(&mut fields, &incident, Part::Real);
-            for (corrections, port) in launches.iter().zip(&launched) {
-                corrections.apply_h(&mut fields, std::slice::from_ref(port), Part::Real);
-            }
-            if let Some(part) = &mut imaginary {
-                part.general
+            if let Some(gpu) = &mut gpu {
+                if !gpu.holds(n) {
+                    if !gpu.pending() {
+                        launch(gpu, &mut lead, &mut drivers, &run, n, next_check)?;
+                    }
+                    gpu.collect().map_err(failed)?;
+                    // The next batch steps while this one is recorded, but
+                    // not past a check, which may stop the run.
+                    let start = gpu.next_start();
+                    if start < steps && (extrapolation.is_none() || next_check > start) {
+                        launch(gpu, &mut lead, &mut drivers, &run, start, next_check)?;
+                    }
+                }
+                for wave in &mut incident {
+                    wave.step_h();
+                }
+                for port in &mut launched {
+                    port.aux.step_h();
+                }
+                gpu.refresh(n, &mut fields);
+            } else {
+                general
                     .half_step(space, &self.materials, half)
                     .map_err(failed)?;
-                part.fields
-                    .step_h(space, &mut part.general, &mut part.walls)
+                fields
+                    .step_h(space, &mut general, &mut wall_state)
                     .map_err(failed)?;
-                corrections.apply_h(&mut part.fields, &incident, Part::Imaginary);
-            }
-            for wave in &mut incident {
-                wave.step_h();
-            }
-            for port in &mut launched {
-                port.aux.step_h();
-            }
-            general
-                .whole_step(space, &self.materials, time)
-                .map_err(failed)?;
-            if let (Some((bloch, _)), Some(part)) = (&bloch, &mut imaginary) {
-                bloch.wrap_h(space, &mut fields, &mut part.fields);
-                part.general
+                corrections.apply_h(&mut fields, &incident, Part::Real);
+                for (corrections, port) in launches.iter().zip(&launched) {
+                    corrections.apply_h(&mut fields, std::slice::from_ref(port), Part::Real);
+                }
+                if let Some(part) = &mut imaginary {
+                    part.general
+                        .half_step(space, &self.materials, half)
+                        .map_err(failed)?;
+                    part.fields
+                        .step_h(space, &mut part.general, &mut part.walls)
+                        .map_err(failed)?;
+                    corrections.apply_h(&mut part.fields, &incident, Part::Imaginary);
+                }
+                for wave in &mut incident {
+                    wave.step_h();
+                }
+                for port in &mut launched {
+                    port.aux.step_h();
+                }
+                general
                     .whole_step(space, &self.materials, time)
                     .map_err(failed)?;
-                part.fields
-                    .step_e(space, &mut part.general)
-                    .map_err(failed)?;
-                corrections.apply_e(&mut part.fields, &incident, Part::Imaginary);
-            }
-            if let Some(edges) = &mut edge_run {
-                edges.keep(&fields);
-            }
-            fields.step_e(space, &mut general).map_err(failed)?;
-            corrections.apply_e(&mut fields, &incident, Part::Real);
-            for (corrections, port) in launches.iter().zip(&launched) {
-                corrections.apply_e(&mut fields, std::slice::from_ref(port), Part::Real);
-            }
-            if edge_run.is_some() {
-                let after = values(&mut drivers, time, false).map_err(failed)?;
-                let before = sheet_values(&edge_run, &drivers, &now);
-                let later = sheet_values(&edge_run, &drivers, &after);
-                let drive: Vec<_> = before
-                    .into_iter()
-                    .zip(later)
-                    .filter_map(|(before, later)| Some((before?.0, before?.1, later?.1)))
-                    .collect();
-                if let Some(edges) = &mut edge_run {
-                    edges.step(dt, &mut fields, time, &drive).map_err(failed)?;
+                if let (Some((bloch, _)), Some(part)) = (&bloch, &mut imaginary) {
+                    bloch.wrap_h(space, &mut fields, &mut part.fields);
+                    part.general
+                        .whole_step(space, &self.materials, time)
+                        .map_err(failed)?;
+                    part.fields
+                        .step_e(space, &mut part.general)
+                        .map_err(failed)?;
+                    corrections.apply_e(&mut part.fields, &incident, Part::Imaginary);
                 }
-            }
-            if let (Some((bloch, _)), Some(part)) = (&bloch, &mut imaginary) {
-                bloch.wrap_e(space, &mut fields, &mut part.fields);
+                if let Some(edges) = &mut edge_run {
+                    edges.keep(&fields);
+                }
+                fields.step_e(space, &mut general).map_err(failed)?;
+                corrections.apply_e(&mut fields, &incident, Part::Real);
+                for (corrections, port) in launches.iter().zip(&launched) {
+                    corrections.apply_e(&mut fields, std::slice::from_ref(port), Part::Real);
+                }
+                if edge_run.is_some() {
+                    let after = values(&mut drivers, time, false).map_err(failed)?;
+                    let before = sheet_values(&edge_run, &drivers, &now);
+                    let later = sheet_values(&edge_run, &drivers, &after);
+                    let drive: Vec<_> = before
+                        .into_iter()
+                        .zip(later)
+                        .filter_map(|(before, later)| Some((before?.0, before?.1, later?.1)))
+                        .collect();
+                    if let Some(edges) = &mut edge_run {
+                        edges.step(dt, &mut fields, time, &drive).map_err(failed)?;
+                    }
+                }
+                if let (Some((bloch, _)), Some(part)) = (&bloch, &mut imaginary) {
+                    bloch.wrap_e(space, &mut fields, &mut part.fields);
+                }
             }
             let next = values(&mut drivers, time, true).map_err(failed)?;
             step_aux(&mut incident, &mut launched, &next);
@@ -1673,7 +1868,13 @@ impl<'a> Problem<'a> {
 
             // Always, for the warning about energy left at the end.
             if n % ENERGY_INTERVAL == 0 {
-                let energy = fields.energy(space, &general)
+                let fields_energy = match &gpu {
+                    Some(gpu) => gpu
+                        .energy(n)
+                        .expect("a batch sums the energy at the interval"),
+                    None => fields.energy(space, &general),
+                };
+                let energy = fields_energy
                     + edge_run.as_ref().map_or(0.0, |edges| edges.energy(&fields))
                     + imaginary
                         .as_ref()
@@ -1760,7 +1961,14 @@ impl<'a> Problem<'a> {
             };
             diagnostics.push(series.finish(terminal, stop, taken));
         }
-        let mut stored = fields.energy(space, &general);
+        let mut stored = match &gpu {
+            // A batch sums the energy wherever a run may stop.
+            Some(gpu) => taken
+                .checked_sub(1)
+                .and_then(|n| gpu.energy(n))
+                .unwrap_or_default(),
+            None => fields.energy(space, &general),
+        };
         if let (Some(part), Some(other)) = (&imaginary, &imaginary_run) {
             stored += part.fields.energy(space, &part.general);
             run.join_imaginary(other);

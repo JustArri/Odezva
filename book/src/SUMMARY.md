@@ -29,6 +29,7 @@
 - [1D FDTD](solvers/fdtd-1d.md)
 - [1D FDFD](solvers/fdfd-1d.md)
 - [2D FDTD](solvers/fdtd-2d.md)
+- [2D FDTD on a GPU](solvers/fdtd-2d-gpu.md)
 
 # Running and results
 
@@ -78,6 +79,7 @@
 - [2D FDTD conductors and lossy metal](design/fdtd-2d-conductors.md)
 - [2D FDTD Bloch-periodic cells](design/fdtd-2d-bloch.md)
 - [2D FDTD elements](design/fdtd-2d-elements.md)
+- [2D FDTD on a GPU](design/fdtd-2d-gpu.md)
 - [Arrays](design/arrays.md)
 - [1D frequency domain](design/fdfd-1d.md)
 - [TDR](design/tdr.md)
