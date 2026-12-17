@@ -159,6 +159,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
  - API test crate
 
 ### Fixed
+ - the 3D conformal walls lost energy and slowed TEM modes
  - the dev script showed no progress while building the services
  - a staircased coaxial line in the 3D FDTD had no TEM mode
  - a monitor region or probe on the domain's edge is no longer refused as outside it when its expression rounds a hair past the edge
