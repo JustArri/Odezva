@@ -3,7 +3,12 @@
 # each line prefixed with its name. Ctrl+C stops all of them; a second Ctrl+C
 # kills what is still running. When one exits, the others are stopped too.
 #
-#   scripts/dev.sh   # editor :8081, runtimes :8082 and :8083, GUI :5173
+#   scripts/dev.sh             # editor :8081, runtimes :8082 and :8083, GUI :5173
+#   scripts/dev.sh --release   # the same, with optimized builds of the services
+#
+# --release (-r) builds and runs the editor, the job services and the solver
+# programs optimized: slower to build, much faster to run and to serve
+# results. The GUI's dev server is the same either way.
 #
 # RUNTIMES sets how many job services run (default 2), on consecutive ports
 # from RUNTIME_BIND's; each after the first keeps its jobs in a folder of its
@@ -18,13 +23,17 @@ editor_bind="${EDITOR_BIND:-0.0.0.0:8081}"
 runtime_bind="${RUNTIME_BIND:-0.0.0.0:8082}"
 gui_port="${GUI_PORT:-5173}"
 runtimes="${RUNTIMES:-2}"
+profile=()
 runtime_host="${runtime_bind%:*}"
 runtime_port="${runtime_bind##*:}"
 
 for arg in "$@"; do
     case "$arg" in
+        -r | --release)
+            profile=(--release)
+            ;;
         -h | --help)
-            sed -n '2,12p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+            sed -n '2,17p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
         *)
@@ -36,9 +45,10 @@ done
 
 
 cd "$root" || exit 1
-echo "building the services…"
-# The runtime hosts the solver programs built beside it.
-cargo build -q -p odezva-editor -p odezva-runtime -p odezva-solver -p odezva-solvers-1d -p odezva-solvers-2d -p odezva-solvers-3d || exit 1
+echo "building the services${profile:+ (release)}…"
+# The runtime hosts the solver programs built beside it, so they share its
+# profile.
+cargo build -q "${profile[@]}" -p odezva-editor -p odezva-runtime -p odezva-solver -p odezva-solvers-1d -p odezva-solvers-2d -p odezva-solvers-3d || exit 1
 
 # Own process groups, so each service gets the forwarded Ctrl+C (background
 # jobs of a script otherwise ignore it) and the terminal's Ctrl+C reaches
@@ -61,20 +71,20 @@ start() {
     pids+=("$!")
 }
 
-start editor cargo run -q -p odezva-editor -- --bind "$editor_bind"
+start editor cargo run -q "${profile[@]}" -p odezva-editor -- --bind "$editor_bind"
 ports=()
 for ((n = 1; n <= runtimes; n++)); do
     port=$((runtime_port + n - 1))
     ports+=("$port")
     if ((runtimes == 1)); then
-        start runtime cargo run -q -p odezva-runtime -- --bind "$runtime_bind"
+        start runtime cargo run -q "${profile[@]}" -p odezva-runtime -- --bind "$runtime_bind"
     elif ((n == 1)); then
         # The first keeps the usual jobs folder.
-        start runtime-1 cargo run -q -p odezva-runtime -- \
+        start runtime-1 cargo run -q "${profile[@]}" -p odezva-runtime -- \
             --bind "$runtime_host:$port" --name "runtime 1"
     else
         start "runtime-$n" env XDG_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}/odezva-dev/runtime-$n" \
-            cargo run -q -p odezva-runtime -- --bind "$runtime_host:$port" --name "runtime $n"
+            cargo run -q "${profile[@]}" -p odezva-runtime -- --bind "$runtime_host:$port" --name "runtime $n"
     fi
 done
 runtime_ports="$(IFS=,; echo "${ports[*]}")"
