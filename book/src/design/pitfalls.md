@@ -144,14 +144,27 @@ solver found none). An E is now held only when its whole edge, ends
 included, lies in conductors, as the conformal walls already took it;
 the staircased coax then carries its TEM mode to 10⁻⁶.
 
-### Conformal walls lose a little energy
+### Conformal walls lost a little energy
 
-The conformal walls change H's update by the cut faces' open parts but
-leave E's alone, so the update is no longer the adjoint pair that
-conserves energy. A coaxial line with an inner conductor 2.4 cells in
-radius transmits 0.75 % less power than it should (0.3 % at twice the
-cells), and slows its TEM mode. Ports keep their slab staircased, where
-their modes are exact; the test allows the walls' loss. Still open.
+A coaxial line with an inner conductor 2.4 cells in radius transmitted
+0.75 % less power than it should, and slowed its TEM mode by 2 %. Two
+causes, each found with the 3D energy balance:
+
+- **The ports' staircased slabs.** An edge on the slab's last plane took
+  its staircase length in the slab's faces and its conformal one in the
+  next, so the update no longer conserved energy; the loss did not grow
+  with the line's length. Giving it one length everywhere conserved the
+  energy but reflected 20 %, as the two schemes carry a TEM field with
+  different E near the conductor. Ports now solve their modes in the
+  walls' media ([ports](fdtd-3d-ports.md)), with no slab.
+- **The floor.** A strip along the conductor too small for its edges
+  counted as larger, which made μ there larger than its edge's ε allows
+  a TEM mode: the line ran slow, less so at a smaller step. Such strips
+  now keep their areas, and the two edges along the conductor take less
+  ([walls](fdtd-3d.md)).
+
+The conformal coax now matches the staircase's 10⁻⁵, and its energy
+closes to 10⁻⁶.
 
 ### A thin PML reflects guided modes
 

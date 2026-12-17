@@ -749,7 +749,6 @@ impl<'a> Problem<'a> {
             axes.push(Line::new(&lines(axis)?, [low, high].map(End::from), pml));
         }
         let lines: [Line; 3] = axes.try_into().expect("three axes");
-        let slabs = port::slabs(model, &lines);
         let threads = match settings.integer("threads") {
             0 => None,
             n => Some(n.max(1) as usize),
@@ -772,7 +771,6 @@ impl<'a> Problem<'a> {
                     max_frequency / 1000.0
                 },
                 max_frequency,
-                slabs,
                 lossy: input
                     .model
                     .outputs

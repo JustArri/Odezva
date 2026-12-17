@@ -16,7 +16,7 @@ use super::{
     fields::Fields,
     modes::{Closure, Operator, PlaneMode, Section},
     source::crossings,
-    space::{Component, Lattice, Slab, Space, position, span},
+    space::{Component, Lattice, Space, position, span},
 };
 use crate::{
     data::{
@@ -34,9 +34,8 @@ use std::f64::consts::PI;
 const LAUNCH_CELLS: usize = 2;
 /// Cells from the face to the measuring plane.
 const MEASURE_CELLS: usize = 3;
-/// Cells past the measuring plane where conductors keep the staircase the
-/// mode solver sees.
-pub(super) const STAIRCASE_CELLS: usize = MEASURE_CELLS + 2;
+/// Cells from the face a port takes for itself, past its measuring plane.
+const PORT_CELLS: usize = MEASURE_CELLS + 2;
 /// The auxiliary grid's Courant number when the mode's phase velocity is
 /// too fast for one cell per normal cell.
 const AUX_COURANT: f64 = 0.95;
@@ -77,6 +76,9 @@ pub(super) struct PortPlane {
     /// goes on.
     own: [[bool; 2]; 2],
     section: Section,
+    /// Per section point of E_u and E_v: the open share of its edge, by
+    /// which the grid's E gives the mode solver's.
+    share: [Vec<f64>; 2],
     operator: Operator,
 }
 
@@ -253,7 +255,7 @@ impl PortPlane {
                 face.name()
             ));
         }
-        if normal.last - normal.first < 2 * STAIRCASE_CELLS + 2 {
+        if normal.last - normal.first < 2 * PORT_CELLS + 2 {
             return Err(format!(
                 "port '{name}': the domain is too thin across its face for a port"
             ));
@@ -335,10 +337,11 @@ impl PortPlane {
             reference_plane,
             own,
             section: Section::empty(nodes, cells, closure),
+            share: Default::default(),
             operator: Operator::default(),
         };
         port.check_face(space)?;
-        port.section = port.build(space);
+        (port.section, port.share) = port.build(space);
         port.operator = Operator::new(&port.section);
         if port.operator.len() == 0 {
             return Err(format!("port '{name}' lies wholly in conductors"));
@@ -376,8 +379,12 @@ impl PortPlane {
         }
     }
 
-    fn build(&self, space: &Space) -> Section {
+    /// The plane's section in the media the conformal walls make (see
+    /// [`super::walls`]), and its points' shares.
+    fn build(&self, space: &Space) -> (Section, [Vec<f64>; 2]) {
         let section = &self.section;
+        let walls = &space.walls;
+        let mut share: [Vec<f64>; 2] = Default::default();
         let (nodes, cells, closure) = (section.nodes, section.cells, section.closure);
         let mut built = Section::empty(nodes, cells, closure);
         for t in 0..2 {
@@ -405,58 +412,56 @@ impl PortPlane {
                     || (k + 1 == nodes[t] && closure[t][1] == Closure::Electric))
         };
         let (node_p, cell_p) = (self.node_p(), self.inner_cell_p());
-        // E_u at (cell a, node b), with μ_v across it.
-        for b in 0..nodes[1] {
-            for a in 0..cells[0] {
-                let entry = space.entry(
-                    self.tangential(true, 0),
-                    layout.at(self.grid_p(a, b, node_p)),
-                );
-                built.eps[0].push(entry.value);
-                built.held[0].push(entry.b == 0.0 || wall(1, b));
-                let across = space.entry(
-                    self.tangential(false, 1),
-                    layout.at(self.grid_p(a, b, cell_p)),
-                );
-                built.mu[0].push(across.value);
-            }
-        }
-        for b in 0..cells[1] {
-            for a in 0..nodes[0] {
-                let entry = space.entry(
-                    self.tangential(true, 1),
-                    layout.at(self.grid_p(a, b, node_p)),
-                );
-                built.eps[1].push(entry.value);
-                built.held[1].push(entry.b == 0.0 || wall(0, a));
-                let across = space.entry(
-                    self.tangential(false, 0),
-                    layout.at(self.grid_p(a, b, cell_p)),
-                );
-                built.mu[1].push(across.value);
+        // E_u at (cell a, node b), with μ_v across it; E_v at (node a,
+        // cell b), with μ_u.
+        for c in 0..2 {
+            let (nu, nv) = if c == 0 {
+                (cells[0], nodes[1])
+            } else {
+                (nodes[0], cells[1])
+            };
+            let (e, h) = (self.tangential(true, c), self.tangential(false, 1 - c));
+            for b in 0..nv {
+                for a in 0..nu {
+                    let index = layout.at(self.grid_p(a, b, node_p));
+                    let entry = space.entry(e, index);
+                    let open = walls.share(e, index);
+                    let held = entry.b == 0.0 || open == 0.0 || wall(1 - c, [b, a][c]);
+                    built.eps[c].push(if held {
+                        entry.value
+                    } else {
+                        entry.value / open
+                    });
+                    built.held[c].push(held);
+                    share[c].push(open);
+                    let index = layout.at(self.grid_p(a, b, cell_p));
+                    built.mu[c].push(space.entry(h, index).value * walls.open(h, index));
+                }
             }
         }
         let en = Component::along(true, self.axes[0]);
         for b in 0..nodes[1] {
             for a in 0..nodes[0] {
-                let entry = space.entry(en, layout.at(self.grid_p(a, b, cell_p)));
+                let index = layout.at(self.grid_p(a, b, cell_p));
+                let entry = space.entry(en, index);
                 built
                     .inverse_eps_n
                     .push(if entry.b == 0.0 || wall(0, a) || wall(1, b) {
                         0.0
                     } else {
-                        1.0 / entry.value
+                        walls.share(en, index) / entry.value
                     });
             }
         }
         let hn = Component::along(false, self.axes[0]);
         for b in 0..cells[1] {
             for a in 0..cells[0] {
-                let entry = space.entry(hn, layout.at(self.grid_p(a, b, node_p)));
-                built.inverse_mu_n.push(1.0 / entry.value);
+                let index = layout.at(self.grid_p(a, b, node_p));
+                let mu = space.entry(hn, index).value * walls.open(hn, index);
+                built.inverse_mu_n.push(1.0 / mu);
             }
         }
-        built
+        (built, share)
     }
 
     /// Between the face and the measuring plane every component sees what
@@ -507,11 +512,29 @@ impl PortPlane {
                             self.name
                         ));
                     }
+                    // Conductors' cuts too, which the walls' media follow;
+                    // the walls stop at the PML.
+                    let inside = |pn: usize| {
+                        normal.pml_depth(position(normal, lattice[self.axes[0]], pn)) == 0.0
+                    };
+                    let cut = |index: usize| {
+                        if component.electric() {
+                            space.walls.share(component, index)
+                        } else {
+                            space.walls.open(component, index)
+                        }
+                    };
+                    let reference_cut = cut(index(reference));
+                    let held = |index: usize, b: f64| {
+                        b == 0.0 && space.walls.at(component, index).is_none()
+                    };
                     for pn in (lo..=hi).filter(|pn| normal_span.contains(pn)) {
                         let entry = space.entry(component, index(pn));
                         let (x, y) = (entry.value, at.value);
-                        if (entry.b == 0.0) != (at.b == 0.0)
+                        let free = !held(index(pn), entry.b);
+                        if free == held(index(reference), at.b)
                             || (x - y).abs() > 1e-6 * x.abs().max(y.abs())
+                            || (free && inside(pn) && (cut(index(pn)) - reference_cut).abs() > 1e-6)
                         {
                             return Err(format!(
                                 "port '{}': the structure changes between the {} face and \
@@ -1109,8 +1132,14 @@ impl Measure {
         // H across E_u is H_v, with the sign of (E × H)·n̂ side; across E_v
         // it is −H_u.
         let sign = |c: usize| if c == 0 { side } else { -side };
+        // The grid's E times its edge's share is the mode solver's.
         let shape = |profile: &Profile| {
-            let electric: Vec<f64> = area.iter().zip(&profile.ku).map(|(w, k)| w * k).collect();
+            let electric: Vec<f64> = unknowns
+                .iter()
+                .zip(area)
+                .zip(&profile.ku)
+                .map(|((unknown, w), k)| plane.share[unknown.component][unknown.point] * w * k)
+                .collect();
             let magnetic: Vec<f64> = unknowns
                 .iter()
                 .zip(area)
@@ -1264,7 +1293,7 @@ impl PortIncident {
         let across = norm / (profile.omega * profile.kappa) * eta;
         for (k, unknown) in plane.operator.unknowns.iter().enumerate() {
             let c = unknown.component;
-            e[c][unknown.point] = norm * profile.u[k];
+            e[c][unknown.point] = norm * profile.u[k] / plane.share[c][unknown.point];
             let sign = if c == 0 { plane.side } else { -plane.side };
             h[c][unknown.point] = sign * across * profile.ku[k];
         }
@@ -1340,35 +1369,4 @@ impl PortIncident {
             fields.f[target] += factor * self.scale * self.aux.value(distance, electric);
         }
     }
-}
-
-/// Where conductors keep the staircase the ports' mode solver sees: from
-/// each port's face to past its measuring plane.
-pub(super) fn slabs(model: &Model, lines: &[odezva_fdtd::grid::Line; 3]) -> Vec<Slab> {
-    model
-        .excitations
-        .iter()
-        .filter_map(|excitation| match &excitation.kind {
-            ExcitationKind::WaveguidePort { face, .. } => Some(*face),
-            _ => None,
-        })
-        .map(|face| {
-            let axis = face.axis() as usize;
-            let line = &lines[axis];
-            // Node i is at p = i + 1; the cells either side are p and p + 1.
-            if face.is_min() {
-                Slab {
-                    axis,
-                    low: 0,
-                    high: line.first + STAIRCASE_CELLS + 2,
-                }
-            } else {
-                Slab {
-                    axis,
-                    low: line.last.saturating_sub(STAIRCASE_CELLS),
-                    high: usize::MAX,
-                }
-            }
-        })
-        .collect()
 }
