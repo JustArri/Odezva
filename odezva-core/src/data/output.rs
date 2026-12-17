@@ -112,15 +112,16 @@ impl MonitorField {
 pub enum Sampling<F> {
     /// The field's phasor at one frequency.
     Frequency { frequency: F },
-    /// Snapshots at `start`, `start + step`, … up to `end`, or until the
-    /// run stops when `end` is absent or `null`. Without a `step` the
-    /// solver picks one from the frequencies of interest.
+    /// Snapshots from `start` up to `end`, or until the run stops when
+    /// `end` is absent or `null`, on the solver's own steps: one every
+    /// `every` steps, or, without it, as many as the solver picks from the
+    /// frequencies of interest.
     Times {
         start: F,
         #[serde(default = "none", skip_serializing_if = "Option::is_none")]
         end: Option<F>,
         #[serde(default = "none", skip_serializing_if = "Option::is_none")]
-        step: Option<F>,
+        every: Option<F>,
     },
 }
 
@@ -235,7 +236,7 @@ pub static FAR_FIELD_FREQUENCY: FieldSpec =
 pub static FREQUENCY: FieldSpec = FieldSpec::constant("frequency", Quantity::Frequency).positive();
 pub static START: FieldSpec = FieldSpec::constant("start", Quantity::Time).non_negative();
 pub static END: FieldSpec = FieldSpec::constant("end", Quantity::Time).non_negative();
-pub static STEP: FieldSpec = FieldSpec::constant("step", Quantity::Time).positive();
+pub static EVERY: FieldSpec = FieldSpec::constant("every", Quantity::Dimensionless).count();
 pub static BAND_START: FieldSpec = FieldSpec::constant("start", Quantity::Frequency).non_negative();
 pub static BAND_END: FieldSpec = FieldSpec::constant("end", Quantity::Frequency).positive();
 pub static MODULATION_FREQUENCY: FieldSpec =
@@ -284,10 +285,10 @@ impl<F> FieldSet<F> for Sampling<F> {
     fn fields(&self) -> Vec<(String, &'static FieldSpec, &F)> {
         let fields: Vec<(&'static FieldSpec, &F)> = match self {
             Sampling::Frequency { frequency } => vec![(&FREQUENCY, frequency)],
-            Sampling::Times { start, end, step } => {
+            Sampling::Times { start, end, every } => {
                 let mut fields = vec![(&START, start)];
                 fields.extend(end.iter().map(|end| (&END, end)));
-                fields.extend(step.iter().map(|step| (&STEP, step)));
+                fields.extend(every.iter().map(|every| (&EVERY, every)));
                 fields
             }
         };
@@ -302,10 +303,10 @@ impl<F> FieldSet<F> for Sampling<F> {
             Sampling::Frequency { frequency } => Sampling::Frequency {
                 frequency: f(&FREQUENCY, frequency),
             },
-            Sampling::Times { start, end, step } => Sampling::Times {
+            Sampling::Times { start, end, every } => Sampling::Times {
                 start: f(&START, start),
                 end: end.map(|end| f(&END, end)),
-                step: step.map(|step| f(&STEP, step)),
+                every: every.map(|every| f(&EVERY, every)),
             },
         }
     }

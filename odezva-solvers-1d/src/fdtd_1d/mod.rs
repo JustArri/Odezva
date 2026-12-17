@@ -210,9 +210,6 @@ impl Solver for Fdtd1d {
         .map_err(SolverError::Failed)?;
         tracing::info!("Fourier transforms sample every {every} steps");
         let plan = plan.sampling_every(every);
-        results
-            .warnings
-            .extend(plan.snapshot_notes(problem.grid.dt));
         if let Some(diagnostic) = results
             .diagnostics
             .iter_mut()

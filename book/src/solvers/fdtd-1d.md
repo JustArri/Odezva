@@ -201,9 +201,10 @@ drive per polarization, its samples joined by Catmull–Rom cubics. See
 - **Frequency monitors** run a Fourier transform of the field (and of the
   signal) and divide.
   Power flow is ½ E × H\*, current density σE (a time-varying σ counts).
-- **Time monitors** take a snapshot every n steps, n the whole number
-  nearest their step over the time step (at least 1); without an end,
-  until the run stops. E, current density and electric energy density are
+- **Time monitors** take a snapshot every n steps, n their `every` or,
+  without it, the most steps that still give 20 snapshots per period of
+  the highest frequency of interest (at least 1); without an end, until
+  the run stops. E, current density and electric energy density are
   at E's time, H and magnetic energy density at H's, half a step earlier.
   Power flow and loss density, which need both, are at H's time with E
   averaged over the two steps around it. A series holds at most 100

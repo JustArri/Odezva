@@ -295,9 +295,6 @@ fn solve(
     )
     .map_err(SolverError::Failed)?;
     let plan = plan.sampling_every(every);
-    results
-        .warnings
-        .extend(plan.snapshot_notes(problem.space.dt));
     if let Some(diagnostic) = results.diagnostics.iter_mut().find(|d| d.id == MESH) {
         plan.describe_monitors(problem.space.dt, diagnostic);
     }

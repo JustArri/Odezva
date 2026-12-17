@@ -72,7 +72,8 @@ fn project() -> Project {
                 at: Sampling::Times {
                     start: "0".into(),
                     end: Some("1".into()),
-                    step: Some("0.25".into()),
+                    // 50 steps of 5 ps, 1/(20·10 GHz): 0.25 ns.
+                    every: Some("50".into()),
                 },
                 region: None,
             },

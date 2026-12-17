@@ -109,7 +109,7 @@ fn arrays(value: &serde_json::Value, into: &mut Vec<Vec<f64>>) {
     }
 }
 
-/// A monitor of `field` from 0.1 ns, every 0.05 ns until `end`.
+/// A monitor of `field` from 0.1 ns, every 10 steps until `end`.
 fn time_monitor(project: &mut Project, field: MonitorField, end: Option<&str>) {
     project
         .create_output(OutputInput {
@@ -119,7 +119,7 @@ fn time_monitor(project: &mut Project, field: MonitorField, end: Option<&str>) {
                 at: Sampling::Times {
                     start: "0.1".into(),
                     end: end.map(Into::into),
-                    step: Some("0.05".into()),
+                    every: Some("10".into()),
                 },
                 region: None,
             },
