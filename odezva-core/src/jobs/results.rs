@@ -673,6 +673,11 @@ impl<A> OutputData<A> {
                 if let Some(conversion) = &data.conversion {
                     arrays.extend(conversion.arrays());
                 }
+                arrays.extend(
+                    data.reference_phases
+                        .as_ref()
+                        .map(|values| ("reference_phases", values)),
+                );
                 arrays
             }
             OutputData::PortSignals(data) => vec![
@@ -1096,6 +1101,40 @@ mod tests {
         })
         .unwrap();
         assert_eq!(listed.len(), 8);
+        assert_eq!(listed, visited);
+        assert!(listed.iter().all(|(name, unit)| name == unit));
+    }
+
+    #[test]
+    fn s_matrices_list_every_array_in_the_order_map_visits_them() {
+        let array = |name: &str| Array::real(name, vec![]);
+        let data = OutputData::SMatrix(SMatrix {
+            terminals: vec![],
+            reference_impedances: vec![],
+            frequencies: array("frequencies"),
+            values: array("values"),
+            conversion: Some(ConversionData {
+                modulation_frequency: 1.0,
+                orders: array("conversion_orders"),
+                frequencies: array("conversion_frequencies"),
+                values: array("conversion"),
+            }),
+            wave_impedances: vec![],
+            reference_phases: Some(array("reference_phases")),
+            cutoff_frequencies: vec![],
+        });
+        let listed: Vec<(&str, String)> = data
+            .arrays()
+            .into_iter()
+            .map(|(name, array)| (name, array.unit.clone()))
+            .collect();
+        let mut visited = Vec::new();
+        data.map(|name, array: Array| {
+            visited.push((name, array.unit));
+            Ok::<_, ()>(())
+        })
+        .unwrap();
+        assert_eq!(listed.len(), 6);
         assert_eq!(listed, visited);
         assert!(listed.iter().all(|(name, unit)| name == unit));
     }
