@@ -1886,7 +1886,9 @@ impl<'a> Problem<'a> {
                     )));
                 }
                 peak_energy = peak_energy.max(energy);
-                energy_db = 10.0 * (energy / peak_energy).log10();
+                if peak_energy > 0.0 {
+                    energy_db = 10.0 * (energy / peak_energy).log10();
+                }
                 if let Some(series) = &mut energy_series {
                     series.record(time, energy);
                 }
@@ -1930,6 +1932,9 @@ impl<'a> Problem<'a> {
                     fraction: fraction.map(|fraction| fraction.min(1.0)),
                     terminal,
                     message: match decay {
+                        Some(_) if peak_energy == 0.0 => {
+                            format!("t = {}, no field yet", shown(time))
+                        }
                         Some(_) => format!("t = {}, energy {energy_db:.1} dB", shown(time)),
                         None => format!("t = {} of {}", shown(time), shown(end_time)),
                     },

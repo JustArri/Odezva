@@ -26,6 +26,7 @@ use crate::{
         model::Model,
     },
     expressions::engine::ExpressionValue,
+    jobs::results::{Array, ArrayData, DiagnosticResult},
 };
 use odezva_fdtd::{grid::End, plane::Aux};
 use std::f64::consts::PI;
@@ -841,36 +842,7 @@ impl Ports {
                     excitation.name
                 ));
             }
-            let region = match region {
-                Some(PortRegion::Rectangle(rectangle)) => {
-                    let mut stretches = [(0.0, 0.0); 2];
-                    for (t, axis) in face.tangents().into_iter().enumerate() {
-                        let at = |point: &Point<ExpressionValue>| {
-                            point
-                                .get(axis)
-                                .ok_or_else(|| {
-                                    format!(
-                                        "port '{}' has no region along {}",
-                                        excitation.name,
-                                        axis.name()
-                                    )
-                                })
-                                .and_then(|value| constant(value, "a port's region"))
-                        };
-                        stretches[t] = (at(&rectangle.min)?, at(&rectangle.max)?);
-                    }
-                    Some(stretches)
-                }
-                Some(PortRegion::Span(_)) => {
-                    return Err("a 3D port's region is a rectangle of its face".into());
-                }
-                None => None,
-            };
-            let plane_distance = match reference_plane {
-                Some(value) => constant(value, "a reference plane")?,
-                None => 0.0,
-            };
-            let plane = PortPlane::new(space, &excitation.name, *face, region, plane_distance)?;
+            let plane = plane_of(space, &excitation.name, *face, region, reference_plane)?;
             let index = ports.planes.len();
             let picks: Vec<(Pick, String)> = listed
                 .iter()
@@ -946,6 +918,62 @@ impl Ports {
     }
 }
 
+/// The cutoff where κ² is 0, from its `samples` over ω̃², ascending, Hz;
+/// 0 if none shows. κ² is linear in ω̃² for a guide of one material, so the
+/// root lies between the two samples where it turns positive, or below them.
+fn cutoff_of(samples: &[(f64, f64)], frequency: f64, dt: f64) -> f64 {
+    let line = |(wa, ka): (f64, f64), (wb, kb): (f64, f64)| {
+        if kb > ka {
+            wa - ka * (wb - wa) / (kb - ka)
+        } else {
+            0.0
+        }
+    };
+    let root = match samples.iter().position(|&(_, kappa2)| kappa2 > 0.0) {
+        Some(0) if samples.len() >= 2 => line(samples[0], samples[1]),
+        Some(k) if k > 0 => line(samples[k - 1], samples[k]),
+        _ => 0.0,
+    };
+    let f = frequency_of(root.max(0.0), dt);
+    if f > 1e-4 * frequency { f } else { 0.0 }
+}
+
+/// A port's plane on the grid, from its face, region and reference plane.
+fn plane_of(
+    space: &Space,
+    name: &str,
+    face: Face,
+    region: &Option<PortRegion<ExpressionValue>>,
+    reference_plane: &Option<ExpressionValue>,
+) -> Result<PortPlane, String> {
+    let region = match region {
+        Some(PortRegion::Rectangle(rectangle)) => {
+            let mut stretches = [(0.0, 0.0); 2];
+            for (t, axis) in face.tangents().into_iter().enumerate() {
+                let at = |point: &Point<ExpressionValue>| {
+                    point
+                        .get(axis)
+                        .ok_or_else(|| {
+                            format!("port '{}' has no region along {}", name, axis.name())
+                        })
+                        .and_then(|value| constant(value, "a port's region"))
+                };
+                stretches[t] = (at(&rectangle.min)?, at(&rectangle.max)?);
+            }
+            Some(stretches)
+        }
+        Some(PortRegion::Span(_)) => {
+            return Err("a 3D port's region is a rectangle of its face".into());
+        }
+        None => None,
+    };
+    let plane_distance = match reference_plane {
+        Some(value) => constant(value, "a reference plane")?,
+        None => 0.0,
+    };
+    PortPlane::new(space, name, face, region, plane_distance)
+}
+
 /// A port's modes at the frequencies its terminals need, solved once.
 struct PortModes {
     dt: f64,
@@ -990,6 +1018,28 @@ impl PortModes {
         modes
     }
 
+    /// κ² over ω̃² of the mode of profile `u` and `kappa2` at the mode
+    /// frequency: there and at the band's ends, ascending.
+    fn samples(
+        &self,
+        plane: &PortPlane,
+        u: &[f64],
+        kappa2: f64,
+        settings: &PortSettings,
+    ) -> Vec<(f64, f64)> {
+        let dt = self.dt;
+        let (start, end) = settings.band;
+        let mut samples = vec![(grid_omega2(settings.mode_frequency, dt), kappa2)];
+        for (f, modes) in [(start, &self.start), (end, &self.end)] {
+            if let Some(mode) = plane.track(modes, u, grid_omega2(f, dt)) {
+                samples.push((grid_omega2(f, dt), mode.kappa2));
+            }
+        }
+        samples.sort_by(|a, b| a.0.total_cmp(&b.0));
+        samples.dedup_by(|a, b| (a.0 - b.0).abs() <= 1e-9 * b.0.abs());
+        samples
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn mode(
         &mut self,
@@ -1019,33 +1069,8 @@ impl PortModes {
                 if count == 1 { "s" } else { "" }
             ));
         };
-        // κ² over ω̃², from the band's ends and the mode frequency.
-        let mut samples: Vec<(f64, f64)> = vec![(omega0, launch.kappa2)];
-        for (f, modes) in [(start, &self.start), (end, &self.end)] {
-            if let Some(mode) = plane.track(modes, &launch.u, grid_omega2(f, dt)) {
-                samples.push((grid_omega2(f, dt), mode.kappa2));
-            }
-        }
-        samples.sort_by(|a, b| a.0.total_cmp(&b.0));
-        samples.dedup_by(|a, b| (a.0 - b.0).abs() <= 1e-9 * b.0.abs());
-        // The cutoff where κ² is 0: linear in ω̃² for a guide of one
-        // material, so between the lowest two samples or below them.
-        let cutoff = {
-            let line = |(wa, ka): (f64, f64), (wb, kb): (f64, f64)| {
-                if kb > ka {
-                    wa - ka * (wb - wa) / (kb - ka)
-                } else {
-                    0.0
-                }
-            };
-            let root = match samples.iter().position(|&(_, kappa2)| kappa2 > 0.0) {
-                Some(0) if samples.len() >= 2 => line(samples[0], samples[1]),
-                Some(k) if k > 0 => line(samples[k - 1], samples[k]),
-                _ => 0.0,
-            };
-            let f = frequency_of(root.max(0.0), dt);
-            if f > 1e-4 * frequency { f } else { 0.0 }
-        };
+        let mut samples = self.samples(plane, &launch.u, launch.kappa2, settings);
+        let cutoff = cutoff_of(&samples, frequency, dt);
         if cutoff > start {
             warnings.push(format!(
                 "port '{}' {label} cuts off at {:.4} GHz, inside the band: no power crosses \
@@ -1369,4 +1394,134 @@ impl PortIncident {
             fields.f[target] += factor * self.scale * self.aux.value(distance, electric);
         }
     }
+}
+
+/// The diagnostic id of the ports' mode survey.
+pub(super) const PORT_MODES: &str = "port_modes";
+/// Modes past the highest listed that a survey shows.
+const SURVEY_EXTRA: usize = 4;
+
+/// Each waveguide port's first modes at the mode frequency, as a run would
+/// solve them: per port `{id}.name` and `{id}.axes` (its tangent axes, as
+/// `xy`), the nodes along them `{id}.u` and `{id}.v`, and per mode its
+/// `{id}.n_eff` (0 where it does not propagate), `{id}.cutoff` (0 for
+/// none) and tangential E on the nodes, `{id}.e_u` and `{id}.e_v`, of unit
+/// power, as the mode solver sees it (E times its edge's open share).
+pub(super) fn survey(
+    model: &Model,
+    space: &Space,
+    settings: &PortSettings,
+) -> Result<DiagnosticResult<Array>, String> {
+    let dt = space.dt;
+    let frequency = settings.mode_frequency;
+    let k0 = 2.0 * PI * frequency / super::medium::C_0;
+    let mut result = DiagnosticResult::new(PORT_MODES, "Port modes", None).number(
+        "mode_frequency",
+        frequency,
+        "Hz",
+    );
+    for excitation in &model.excitations {
+        let ExcitationKind::WaveguidePort {
+            face,
+            region,
+            modes: listed,
+            reference_plane,
+            ..
+        } = &excitation.kind
+        else {
+            continue;
+        };
+        let plane = plane_of(space, &excitation.name, *face, region, reference_plane)?;
+        let highest = listed
+            .iter()
+            .map(|mode| match mode {
+                Mode::Eigenmode { number, .. } => (*number).max(1) as usize,
+                Mode::Tem { .. } => 1,
+            })
+            .max()
+            .unwrap_or(1);
+        let count = highest + SURVEY_EXTRA;
+        let modes = PortModes::new(&plane, dt, count, settings);
+        let key = excitation.id.0.to_string();
+        let section = &plane.section;
+        let [nu, nv] = section.nodes;
+        let nodes = |t: usize| -> Vec<f64> {
+            let axis = plane.axes[1 + t];
+            (0..section.nodes[t])
+                .map(|k| position(&space.lines[axis], Lattice::Node, plane.first[t] + k + 1))
+                .collect()
+        };
+        let axes: String = [1, 2]
+            .map(|t| match plane.axes[t] {
+                0 => 'x',
+                1 => 'y',
+                _ => 'z',
+            })
+            .iter()
+            .collect();
+        let (mut n_eff, mut cutoffs) = (Vec::new(), Vec::new());
+        let (mut e_u, mut e_v) = (Vec::new(), Vec::new());
+        for mode in &modes.launch {
+            let profile = (mode.kappa2 > 0.0)
+                .then(|| plane.profile(mode, frequency, dt))
+                .flatten();
+            n_eff.push(profile.as_ref().map_or(0.0, |profile| profile.beta / k0));
+            let samples = modes.samples(&plane, &mode.u, mode.kappa2, settings);
+            cutoffs.push(cutoff_of(&samples, frequency, dt));
+            // Each component on the nodes: the mean of its edges either side.
+            let mut field = [vec![0.0; nu * nv], vec![0.0; nu * nv]];
+            let mut weight = [vec![0.0; nu * nv], vec![0.0; nu * nv]];
+            for (unknown, &value) in plane.operator.unknowns.iter().zip(&mode.u) {
+                let (a, b) = (unknown.a, unknown.b);
+                let ends = if unknown.component == 0 {
+                    [(a, b), ((a + 1) % nu, b)]
+                } else {
+                    [(a, b), (a, (b + 1) % nv)]
+                };
+                for (i, j) in ends {
+                    field[unknown.component][i * nv + j] += value;
+                    weight[unknown.component][i * nv + j] += 1.0;
+                }
+            }
+            for c in 0..2 {
+                for (value, weight) in field[c].iter_mut().zip(&weight[c]) {
+                    if *weight > 0.0 {
+                        *value /= weight;
+                    }
+                }
+            }
+            e_u.extend(&field[0]);
+            e_v.extend(&field[1]);
+        }
+        let found = modes.launch.len();
+        let numbers = format!("{key}.number");
+        let (u, v) = (format!("{key}.u"), format!("{key}.v"));
+        result = result
+            .text(&format!("{key}.name"), excitation.name.clone())
+            .text(&format!("{key}.axes"), axes)
+            .array(&u, Array::real("m", nodes(0)), &[])
+            .array(&v, Array::real("m", nodes(1)), &[])
+            .array(
+                &numbers,
+                Array::real("", (1..=found).map(|n| n as f64).collect()),
+                &[],
+            )
+            .array(&format!("{key}.n_eff"), Array::real("", n_eff), &[&numbers])
+            .array(
+                &format!("{key}.cutoff"),
+                Array::real("Hz", cutoffs),
+                &[&numbers],
+            )
+            .array(
+                &format!("{key}.e_u"),
+                Array::new(vec![found, nu, nv], "V/m", ArrayData::Real(e_u)),
+                &[&numbers, &u, &v],
+            )
+            .array(
+                &format!("{key}.e_v"),
+                Array::new(vec![found, nu, nv], "V/m", ArrayData::Real(e_v)),
+                &[&numbers, &u, &v],
+            );
+    }
+    Ok(result)
 }

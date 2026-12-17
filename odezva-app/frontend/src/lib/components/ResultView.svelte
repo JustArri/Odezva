@@ -63,6 +63,15 @@
     } from '$lib/fieldMap';
     import { generalViews, scatteringViews, series as complexSeries } from '$lib/complexViews';
     import { SeriesFrames } from '$lib/seriesFrames';
+    import {
+        defaultNormal,
+        lineAxis,
+        planeAxes,
+        sectionStructure,
+        sliceArrays,
+        volumeShape,
+        type Axis3
+    } from '$lib/fieldSlice';
 
     let {
         store,
@@ -95,6 +104,12 @@
         },
         time: { scale: timeScale[details.units.time], name: timeUnits[details.units.time] }
     });
+
+    /** A grid axis' first and last coordinates, in project units. */
+    function span(axis: NpyArray): [number, number] {
+        const data = axis.data;
+        return [data[0] / units.length.scale, data[data.length - 1] / units.length.scale];
+    }
 
     /** Whether grid arrays span x and z, two points or more each: a 2D map's. */
     function isGrid2d(grid: Record<string, NpyArray>): boolean {
@@ -251,17 +266,17 @@
     });
 
     // The arrays, fetched as .npy; raw state, since they can be large.
-    let arrays = $state.raw<Record<string, NpyArray> | null>(null);
+    let loadedArrays = $state.raw<Record<string, NpyArray> | null>(null);
     // The grid alone, which comes first: a 2D map draws its axes and the structure from it.
-    let grid = $state.raw<Record<string, NpyArray> | null>(null);
+    let loadedGrid = $state.raw<Record<string, NpyArray> | null>(null);
     let loadError = $state<string | null>(null);
     $effect(() => {
         const values = seriesRefs;
         const wanted = refs.filter(({ name }) => !values?.[name]);
         const jobId = job.id;
         const output = result.output;
-        arrays = null;
-        grid = null;
+        loadedArrays = null;
+        loadedGrid = null;
         loadError = null;
         let current = true;
         const loading = wanted.map(({ ref }) => loadArray(jobId, output, ref));
@@ -269,14 +284,18 @@
         Promise.all(gridAt.map((i) => loading[i]))
             .then((loaded) => {
                 if (current) {
-                    grid = Object.fromEntries(gridAt.map((i, k) => [wanted[i].name, loaded[k]]));
+                    loadedGrid = Object.fromEntries(
+                        gridAt.map((i, k) => [wanted[i].name, loaded[k]])
+                    );
                 }
             })
             .catch(() => {});
         Promise.all(loading)
             .then((loaded) => {
                 if (current) {
-                    arrays = Object.fromEntries(wanted.map(({ name }, i) => [name, loaded[i]]));
+                    loadedArrays = Object.fromEntries(
+                        wanted.map(({ name }, i) => [name, loaded[i]])
+                    );
                 }
             })
             .catch((error) => {
@@ -286,6 +305,44 @@
             current = false;
         };
     });
+
+    // A 3D field is shown on a cutting plane: normal to an axis, at one of
+    // its grid planes. A plane monitor opens across its thin axis; a line
+    // of points shows as a line.
+    const volume = $derived(
+        details.domain.dimension === 'three' && loadedGrid ? volumeShape(loadedGrid) : null
+    );
+    const volumeLine = $derived(volume ? lineAxis(volume) : null);
+    const normals = $derived.by((): Axis3[] => {
+        if (!volume || volumeLine) return [];
+        const thin = (['x', 'y', 'z'] as const).filter((_, a) => volume[a] === 1);
+        return thin.length ? [defaultNormal(volume)] : ['x', 'y', 'z'];
+    });
+    let sliceNormal = $state<Axis3 | null>(null);
+    let sliceIndex = $state<number | null>(null);
+    const normal = $derived<Axis3>(
+        sliceNormal && normals.includes(sliceNormal)
+            ? sliceNormal
+            : volume
+              ? defaultNormal(volume)
+              : 'y'
+    );
+    const planeCount = $derived(volume ? volume[['x', 'y', 'z'].indexOf(normal)] : 1);
+    const planeIndex = $derived(
+        Math.min(Math.max(sliceIndex ?? Math.floor(planeCount / 2), 0), planeCount - 1)
+    );
+    // Where the plane is, in project units.
+    const planeAt = $derived(
+        (loadedGrid?.[`grid.${normal}`]?.data[planeIndex] ?? 0) / units.length.scale
+    );
+    const sliced = (loaded: Record<string, NpyArray> | null) =>
+        loaded && volume ? sliceArrays(loaded, volume, normal, planeIndex) : loaded;
+    const arrays = $derived(sliced(loadedArrays));
+    const grid = $derived(sliced(loadedGrid));
+    // The axes a map's x and z stand for.
+    const mapAxes = $derived<[string, string]>(
+        volume && !volumeLine ? planeAxes[normal] : ['x', 'z']
+    );
 
     // A series' frames, and the range of its values for a color scale that holds still.
     let series = $state.raw<SeriesFrames | null>(null);
@@ -339,7 +396,10 @@
     // Whether a series is a 2D map, from its shape.
     const seriesMap2d = $derived.by(() => {
         const first = seriesRefs && Object.values(seriesRefs)[0];
-        return !!arrays && !!first && isMap2dShape(arrays, first.shape, true);
+        if (!arrays || !first) return false;
+        if (!volume) return isMap2dShape(arrays, first.shape, true);
+        const [across, up] = planeAxes[normal].map((axis) => ['x', 'y', 'z'].indexOf(axis));
+        return isMap2dShape(arrays, [first.shape[0], volume[across], volume[up]], true);
     });
 
     // The series at the frame shown; the last frames shown stay until the next arrive.
@@ -350,9 +410,9 @@
         const frames = series.at(frame);
         if (frames) {
             lastFrames = { series, frames };
-            return frames;
+            return sliced(frames);
         }
-        return lastFrames?.series === series ? lastFrames.frames : null;
+        return lastFrames?.series === series ? sliced(lastFrames.frames) : null;
     });
 
     const fileName = $derived(
@@ -377,24 +437,30 @@
         })
     );
 
-    // Objects over 2D field maps, drawn as the canvas draws them.
+    // Objects over 2D field maps, drawn as the canvas draws them; over a 3D
+    // field's cutting plane, where they cut it.
     const structure = $derived(
-        details.domain.dimension === 'two'
-            ? drawOrder(details).flatMap((object) => {
-                  const form = outline(object.shape);
-                  const world = objectWorld(details, object);
-                  if (!form || !world) return [];
-                  const material = details.materials.find((m) => m.id === object.material);
-                  return [
-                      {
-                          name: object.name,
-                          path: outlinePath(form),
-                          matrix: svgMatrix(world),
-                          fill: cssColor(material)
-                      }
-                  ];
+        volume && !volumeLine && grid
+            ? sectionStructure(details, normal, planeAt, {
+                  across: span(grid['grid.x']),
+                  up: span(grid['grid.z'])
               })
-            : []
+            : details.domain.dimension === 'two'
+              ? drawOrder(details).flatMap((object) => {
+                    const form = outline(object.shape);
+                    const world = objectWorld(details, object);
+                    if (!form || !world) return [];
+                    const material = details.materials.find((m) => m.id === object.material);
+                    return [
+                        {
+                            name: object.name,
+                            path: outlinePath(form),
+                            matrix: svgMatrix(world),
+                            fill: cssColor(material)
+                        }
+                    ];
+                })
+              : []
     );
 
     // The material map of the job's snapshot, drawn behind fields; for a
@@ -637,6 +703,9 @@
                 </div>
             {/each}
         </dl>
+    {/if}
+    {#if normals.length}
+        {@render cuttingPlane()}
     {/if}
     {#if loadError}
         <p class="text-danger">{loadError}</p>
@@ -1730,6 +1799,7 @@
         </div>
     </div>
     <FieldMap
+        axes={mapAxes}
         x={scaled(grid['grid.x'], units.length.scale)}
         z={scaled(grid['grid.z'], units.length.scale)}
         {values}
@@ -1740,6 +1810,46 @@
         {range}
         structure={ui.structure.show ? structure : []}
         structureOpacity={ui.structure.opacity} />
+{/snippet}
+
+{#snippet cuttingPlane()}
+    <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs" aria-label="Cutting plane">
+        <span class="text-muted">Cutting plane</span>
+        <div class="flex gap-1" role="group" aria-label="Normal to">
+            {#each normals as axis (axis)}
+                <button
+                    type="button"
+                    class={[
+                        'rounded-md px-2 py-0.5',
+                        normal === axis ? 'bg-accent-soft text-accent' : 'text-muted hover:bg-hover'
+                    ]}
+                    aria-pressed={normal === axis}
+                    title="The plane normal to {axis}"
+                    onclick={() => {
+                        sliceNormal = axis;
+                        sliceIndex = null;
+                    }}>
+                    {planeAxes[axis].join('')}
+                </button>
+            {/each}
+        </div>
+        {#if planeCount > 1}
+            <input
+                type="range"
+                class="range w-48"
+                style:--fill="{(planeIndex / (planeCount - 1)) * 100}%"
+                min="0"
+                max={planeCount - 1}
+                step="1"
+                value={planeIndex}
+                aria-label="Position along {normal}"
+                oninput={(event) => (sliceIndex = event.currentTarget.valueAsNumber)} />
+        {/if}
+        <span class="tabular-nums">
+            {normal} = {formatNumber(planeAt)}
+            {units.length.name}
+        </span>
+    </div>
 {/snippet}
 
 {#snippet componentLabel(c: string)}

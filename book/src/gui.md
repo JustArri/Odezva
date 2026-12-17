@@ -242,6 +242,14 @@ with a color bar and the value under the mouse below it:
   to outlines alone. Both are remembered in the browser. The objects are
   the project's as it is now, not as the job ran it.
 
+In 3D a monitor's volume shows on a **cutting plane**, as CST's 2D/3D
+plots do: buttons pick the plane (yz, xz or xy, normal to x, y or z), a
+slider moves it through the monitor's nodes, and its position shows
+beside it. The plane is drawn as the 2D map above, with every view,
+player and phase animation; a plane monitor opens across its thin axis,
+and a line of points plots along its axis. **Structure** draws the
+objects' section by the plane. Probe and region texts give x, y and z.
+
 Complex results (spectra, S-parameters, conversions) offer the same views,
 chosen per kind of chart and remembered:
 

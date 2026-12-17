@@ -167,6 +167,13 @@ impl Solver for Fdtd3d {
         Some(std::sync::Arc::new(Rectilinear3d))
     }
 
+    fn port_modes(
+        &self,
+        input: &SolverInput,
+    ) -> Option<Result<DiagnosticResult<Array>, SolverError>> {
+        Some(port_survey(input).map_err(SolverError::Failed))
+    }
+
     fn run(
         &self,
         input: &SolverInput,
@@ -200,6 +207,13 @@ impl Solver for Fdtd3dGpu {
         Some(std::sync::Arc::new(Rectilinear3d))
     }
 
+    fn port_modes(
+        &self,
+        input: &SolverInput,
+    ) -> Option<Result<DiagnosticResult<Array>, SolverError>> {
+        Some(port_survey(input).map_err(SolverError::Failed))
+    }
+
     fn run(
         &self,
         input: &SolverInput,
@@ -214,6 +228,22 @@ impl Solver for Fdtd3dGpu {
 enum Device {
     Cpu,
     Gpu,
+}
+
+/// The ports' modes at the mode frequency, without a run.
+fn port_survey(input: &SolverInput) -> Result<DiagnosticResult<Array>, String> {
+    let problem = Problem::new(input, false)?;
+    let (mode_frequency, samples, band) = problem.port_settings;
+    port::survey(
+        problem.model,
+        &problem.space,
+        &PortSettings {
+            mode_frequency,
+            samples,
+            band,
+            frequencies: &[],
+        },
+    )
 }
 
 fn solve(
@@ -549,6 +579,8 @@ struct Problem<'a> {
     frame: Frame,
     corrections: Corrections,
     ports: Ports,
+    /// What ports solve their modes at and over, Hz.
+    port_settings: (f64, usize, (f64, f64)),
 }
 
 /// One run: which terminal (or none, for the simultaneous run), its
@@ -798,13 +830,14 @@ impl<'a> Problem<'a> {
                 mode_frequency / 1e9
             ));
         }
+        let samples = settings.integer("port_mode_samples").max(1) as usize;
         let ports = if ports {
             Ports::new(
                 model,
                 &space,
                 &PortSettings {
                     mode_frequency,
-                    samples: settings.integer("port_mode_samples").max(1) as usize,
+                    samples,
                     band: (start, end),
                     frequencies: &frequencies,
                 },
@@ -823,6 +856,7 @@ impl<'a> Problem<'a> {
             frame,
             corrections,
             ports,
+            port_settings: (mode_frequency, samples, (start, end)),
         })
     }
 
@@ -1392,7 +1426,9 @@ impl<'a> Problem<'a> {
                 }
                 last_energy = energy;
                 peak_energy = peak_energy.max(energy);
-                energy_db = 10.0 * (energy / peak_energy).log10();
+                if peak_energy > 0.0 {
+                    energy_db = 10.0 * (energy / peak_energy).log10();
+                }
                 if let Some(level) = decay
                     && time > signal_end
                     && (peak_energy == 0.0 || energy <= level * peak_energy)
@@ -1415,6 +1451,9 @@ impl<'a> Problem<'a> {
                     fraction: fraction.map(|fraction| fraction.min(1.0)),
                     terminal,
                     message: match decay {
+                        Some(_) if peak_energy == 0.0 => {
+                            format!("t = {}, no field yet", shown(time))
+                        }
                         Some(_) => format!("t = {}, energy {energy_db:.1} dB", shown(time)),
                         None => format!("t = {} of {}", shown(time), shown(end_time)),
                     },

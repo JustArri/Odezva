@@ -1640,6 +1640,51 @@ fn a_straight_rectangular_guide_transmits_te10_with_the_grids_phase() {
 }
 
 #[test]
+fn port_modes_are_surveyed_without_a_run() {
+    // 20 × 10 mm at 9–12 GHz: TE10 cuts off at 7.49 GHz, the rest at 15 GHz
+    // and above.
+    let mut project = guide(("20", "10", "40"), ("9", "12"));
+    eigen_port(&mut project, "in", Face::ZMin, &[1]);
+    let setup = project
+        .create_setup(SetupInput {
+            name: "td".into(),
+            setup: SolverSetup::new("fdtd_3d").with("cells_per_wavelength", "12"),
+        })
+        .unwrap();
+    let spec = JobSpec::new(&project, setup, None).unwrap();
+    let survey = crate::jobs::solver::port_modes_job(&spec, &Fdtd3d)
+        .unwrap()
+        .expect("the 3D FDTD solves port modes");
+    let frequency = match &survey.values["mode_frequency"] {
+        crate::jobs::results::DiagnosticValue::Number { value, .. } => *value,
+        _ => panic!("no mode frequency"),
+    };
+    let n_eff = real(&survey.arrays["0.n_eff"].array.data).to_vec();
+    let cutoff = real(&survey.arrays["0.cutoff"].array.data).to_vec();
+    assert_eq!(n_eff.len(), 1 + 4);
+    let analytic = (1.0 - (7.4948e9 / frequency).powi(2)).sqrt();
+    assert!(
+        (n_eff[0] - analytic).abs() < 0.02,
+        "{n_eff:?} against {analytic}"
+    );
+    assert!(n_eff[1..].iter().all(|&n| n == 0.0), "{n_eff:?}");
+    assert!((cutoff[0] / 7.4948e9 - 1.0).abs() < 0.02, "{cutoff:?}");
+    // TE10's E is along y, the face's v, peaking in the middle of x.
+    let (e_u, e_v) = (&survey.arrays["0.e_u"].array, &survey.arrays["0.e_v"].array);
+    let (nu, nv) = (e_u.shape[1], e_u.shape[2]);
+    let (e_u, e_v) = (real(&e_u.data), real(&e_v.data));
+    let peak = |e: &[f64]| e[..nu * nv].iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+    assert!(
+        peak(e_u) < 1e-6 * peak(e_v),
+        "E_u {} against E_v {}",
+        peak(e_u),
+        peak(e_v)
+    );
+    let middle = e_v[(nu / 2) * nv + nv / 2].abs();
+    assert!(middle > 0.95 * peak(e_v), "{middle} against {}", peak(e_v));
+}
+
+#[test]
 fn a_square_guide_turns_its_degenerate_pair_to_the_axes_and_tem_along_its_angle() {
     // 16 × 16 mm, 30 mm long, 10.5–12.5 GHz: TE10 and TE01 cut off at
     // 9.37 GHz, TE11 at 13.25 GHz. The TEM pick at 45° launches both.
