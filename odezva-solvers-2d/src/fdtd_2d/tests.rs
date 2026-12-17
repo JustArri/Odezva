@@ -24,6 +24,8 @@ use crate::{
 };
 use std::f64::consts::PI;
 
+mod gpu;
+
 const C_0: f64 = super::medium::C_0;
 const VACUUM: MaterialId = MaterialId(0);
 

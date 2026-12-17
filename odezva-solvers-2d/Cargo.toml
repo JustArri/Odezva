@@ -9,3 +9,6 @@ tracing = "0.1"
 odezva-core = { path = "../odezva-core" }
 odezva-solver = { path = "../odezva-solver" }
 odezva-fdtd = { path = "../odezva-fdtd" }
+wgpu = "30"
+pollster = "1"
+bytemuck = { version = "1", features = ["derive"] }

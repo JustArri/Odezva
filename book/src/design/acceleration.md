@@ -1,6 +1,7 @@
 # Acceleration
 
-Status: proposed on 2026-12-16, not built; open questions at the end.
+Status: proposed on 2026-12-16; the 2D GPU solver built on 2026-12-17
+([design](fdtd-2d-gpu.md)), the rest not built; open questions at the end.
 
 The user asked for acceleration methods, possibly as different solvers
 for different kinds of acceleration, with an RTX 3050 (4 GB, laptop) to
@@ -30,11 +31,12 @@ An accelerated solver is one more program the job service starts per job
 | `fdtd_3d_gpu` | the GPU, Vulkan compute through wgpu | large 3D runs of constant materials, PEC, PML, plane waves, ports, probes and monitors | after `fdtd_3d` phase 1 |
 | `fdtd_3d_subgrid` | finer cells only where needed, stepped more often (subgridding with local time steps) | small features in large domains | after the GPU solver |
 | `fdtd_2d` | threads, as now | 2D | done |
+| `fdtd_2d_gpu` | the GPU, as `fdtd_3d_gpu` would | large 2D runs of constant materials, PEC, PML, plane waves, ports, probes and monitors | done |
 
-1D and 2D stay on the CPU: a 2D run of 10⁶ points steps in milliseconds
-on the threads it already uses, and a GPU would spend that on transfers
-and launches. The 2D FDTD's extrapolation of ringing spectra already cuts
-the longest runs short.
+1D stays on the CPU. 2D was meant to as well, a GPU spending small runs
+on transfers and launches; built anyway as the first step towards
+`fdtd_3d_gpu`, it steps runs of 10⁵ points and more 4–6 times faster
+than 12 threads ([measurements](fdtd-2d-gpu.md#speed)).
 
 ## The GPU solver
 

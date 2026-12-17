@@ -405,6 +405,32 @@ impl Corrections {
             .map(|correction| (correction.target, correction.index))
     }
 
+    /// Each correction's target, E's or H's, in the order of
+    /// [`Self::values`].
+    pub fn list(&self, electric: bool) -> impl Iterator<Item = (Component, usize)> + '_ {
+        let list = if electric { &self.e } else { &self.h };
+        list.iter()
+            .map(|correction| (correction.target, correction.index))
+    }
+
+    /// What each of E's or H's corrections adds now, in the order of
+    /// [`Self::list`].
+    pub fn values(
+        &self,
+        electric: bool,
+        incident: &[impl Source],
+        part: Part,
+    ) -> impl Iterator<Item = f64> {
+        let list = if electric { &self.e } else { &self.h };
+        list.iter().map(move |correction| {
+            let value: f64 = incident
+                .iter()
+                .map(|wave| wave.at(correction.source, part))
+                .sum();
+            correction.coefficient * value
+        })
+    }
+
     pub fn apply_h(&self, fields: &mut Fields, incident: &[impl Source], part: Part) {
         apply(&self.h, fields, incident, part);
     }

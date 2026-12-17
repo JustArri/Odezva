@@ -6,7 +6,7 @@
 //! to their step.
 
 use super::{
-    Fields, Frame, Shifted, Times,
+    Fields, Frame, Shifted, Times, Wants,
     spectral::{self, Dft},
     waves::Recorded,
 };
@@ -53,6 +53,14 @@ enum Timing {
     Both,
 }
 
+/// What a tap's sample must hold to record its output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Needs {
+    Electric,
+    Magnetic,
+    Both,
+}
+
 fn timing(field: MonitorField) -> Timing {
     match field {
         MonitorField::E | MonitorField::CurrentDensity | MonitorField::ElectricEnergyDensity => {
@@ -60,6 +68,30 @@ fn timing(field: MonitorField) -> Timing {
         }
         MonitorField::H | MonitorField::MagneticEnergyDensity => Timing::Magnetic,
         MonitorField::PowerFlow | MonitorField::PowerLossDensity => Timing::Both,
+    }
+}
+
+fn needs(field: MonitorField) -> Needs {
+    match timing(field) {
+        Timing::Electric => Needs::Electric,
+        Timing::Magnetic => Needs::Magnetic,
+        Timing::Both => Needs::Both,
+    }
+}
+
+/// A frame for a monitor of `field` over time, wanting only what it takes.
+fn monitor_frame(field: MonitorField, points: usize) -> Frame<f64> {
+    let timing = timing(field);
+    Frame {
+        wants: Wants {
+            electric: timing != Timing::Magnetic,
+            magnetic: timing != Timing::Electric,
+            conductivity: matches!(
+                field,
+                MonitorField::CurrentDensity | MonitorField::PowerLossDensity
+            ),
+        },
+        ..Frame::new(points)
     }
 }
 
@@ -486,7 +518,7 @@ impl TimeOutput {
                 field: *field,
                 tap: *tap,
                 grid: grid.clone(),
-                frame: Frame::new(points),
+                frame: monitor_frame(*field, points),
                 frequency: constant(frequency),
                 sums: Sums::new(*field, points),
                 spectrum: Complex::ZERO,
@@ -501,7 +533,7 @@ impl TimeOutput {
                 field: *field,
                 tap: *tap,
                 grid: grid.clone(),
-                frame: Frame::new(points),
+                frame: monitor_frame(*field, points),
                 start: constant(start),
                 end: end.as_ref().map(constant),
                 step: requested_step(
@@ -595,6 +627,60 @@ impl TimeOutput {
     /// continue.
     pub fn transforms_fields(&self) -> bool {
         matches!(self, TimeOutput::Frequency { .. })
+    }
+
+    /// The tap that record call `call` samples (0 is the call before the
+    /// first step), and what it needs; `time` gives each call's times.
+    /// The same as [`Self::record`] decides, without its state.
+    pub fn reads(
+        &self,
+        call: usize,
+        time: &impl Fn(usize) -> Times,
+        dt: f64,
+    ) -> Option<(usize, Needs)> {
+        match self {
+            TimeOutput::Probe { tap, .. } => Some((*tap, Needs::Both)),
+            TimeOutput::Frequency {
+                field, tap, every, ..
+            } => call.is_multiple_of(*every).then_some((*tap, needs(*field))),
+            TimeOutput::Times {
+                field,
+                tap,
+                start,
+                end,
+                step: requested,
+                every,
+                limit,
+                ..
+            } => {
+                let timing = timing(*field);
+                let at = |call: usize| {
+                    let times = time(call);
+                    match timing {
+                        Timing::Electric => times.e,
+                        Timing::Magnetic | Timing::Both => times.h,
+                    }
+                };
+                let threshold = *start - dt / 2.0;
+                let estimate = ((threshold - at(0)) / dt).floor().max(0.0) as usize;
+                let mut first = estimate.saturating_sub(2);
+                while at(first) < threshold {
+                    first += 1;
+                }
+                let open = |taken: usize| {
+                    taken < *limit
+                        && end.is_none_or(|end| {
+                            *start + taken as f64 * *requested <= end + 1e-9 * *requested
+                        })
+                };
+                let due = |call: usize| call >= first && (call - first).is_multiple_of(*every);
+                let taken = |call: usize| call.saturating_sub(first).div_ceil(*every);
+                let now = due(call) && open(taken(call));
+                let next = timing == Timing::Both && due(call + 1) && open(taken(call + 1));
+                (now || next).then_some((*tap, needs(*field)))
+            }
+            TimeOutput::Balance | TimeOutput::PortSignals | TimeOutput::Nothing => None,
+        }
     }
 
     pub fn record(&mut self, fields: &impl Fields<f64>, times: Times, signal: f64, dt: f64) {

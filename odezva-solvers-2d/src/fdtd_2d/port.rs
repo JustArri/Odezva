@@ -1127,6 +1127,22 @@ impl PortMode {
         (e, h)
     }
 
+    /// The array values its overlaps read.
+    pub fn reads(&self) -> impl Iterator<Item = (Component, usize)> + '_ {
+        let measure = &self.measure;
+        measure
+            .psi_index
+            .iter()
+            .map(|&index| (measure.psi, index))
+            .chain(
+                measure
+                    .phi_index
+                    .iter()
+                    .flatten()
+                    .map(|&index| (measure.phi, index)),
+            )
+    }
+
     /// The outgoing wave now, with the profile at the mode frequency, √W/m.
     pub fn outgoing(&self, fields: &Fields) -> f64 {
         let (e, h) = self.overlaps(fields, usize::MAX);

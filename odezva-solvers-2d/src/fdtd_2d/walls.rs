@@ -87,6 +87,18 @@ pub(super) struct Walls {
     surfaces: Vec<usize>,
 }
 
+impl Wall {
+    /// The update's curl as Σ weight · E, 1/m.
+    pub fn terms(&self) -> &[(Component, usize, f64)] {
+        &self.terms
+    }
+
+    /// What the curl is multiplied by.
+    pub fn factor(&self) -> f64 {
+        self.b
+    }
+}
+
 impl Walls {
     /// The walls of `space`'s conductors, its coefficients set for them:
     /// conformal with `conformal`, else on the staircase. Lossy metals'
