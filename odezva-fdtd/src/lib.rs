@@ -4,6 +4,7 @@
 //! lumped elements and circuits on one E each, the axes of rectilinear
 //! grids, the threads a run's loops split over, and how runs stop.
 
+pub mod bloch;
 pub mod circuit;
 pub mod diode;
 pub mod elements;

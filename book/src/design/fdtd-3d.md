@@ -68,7 +68,8 @@ Open faces take a CPML as in 2D, 12 cells by default, with the same
 stretch κ up to 15 (see
 [Quirks and pitfalls](pitfalls.md#growing-fields-between-metal-walls));
 electric and magnetic faces hold the tangential E or H at 0; periodic
-faces wrap, with Bloch phases in phase 5. Edges and corners where PML
+faces wrap, with Bloch phases across them
+([phase 5](#phase-5-bloch-periodic-cells)). Edges and corners where PML
 slabs meet stretch along each of their axes, as CPML does by
 construction.
 
@@ -271,6 +272,31 @@ Built on 2026-12-17, to review:
   sharing an edge.
 - **Not yet**: elements on the GPU, current densities and field
   sources.
+
+## Phase 5: Bloch-periodic cells
+
+Built on 2026-12-17, to review: 2D's Bloch runs
+([design](fdtd-2d-bloch.md)) on the 3D grid.
+
+- **The feed is shared.** 2D's 1D grid along the normal, with the
+  transverse wavenumber as a coupling term, moved to `odezva-fdtd`'s
+  `bloch`. In 3D the wavenumber along the faces may cross both periodic
+  axes; in axes (u, v, n), u along the grid's own transverse wavenumber
+  k̃ = (k̃ₓ, k̃ᵧ) and v = n × u, nothing varies along v, so the wave is
+  2D's TE (E along v) plus TM (E along u), each 3D component its share of
+  u, v or n. The 3D grid's curls on e^{−jk·t} give k̃ × exactly, so the
+  split holds on the grid, not only in the limit.
+- **One open axis.** The wave enters through one pair of open faces, the
+  others periodic or walls: a second open axis would need a box with
+  faces the 1D grid along the normal cannot feed.
+- **Two real field sets** with their own general points and walls; H's
+  ghosts and E's last nodes on periodic axes take the far side turned by
+  the period's phase after each update, over the plain copies.
+- **The PML's matched loss** of 2 % of σ, as in 2D. A 3D cell with a slab
+  guiding below its cutoff did not grow without it over 2·10⁵ steps; the
+  loss stays for the cases 2D met, and no test guards it in 3D.
+- **Refused**: waveguide ports, elements, discrete ports and sources,
+  nonlinear materials and the GPU.
 
 ## On a GPU
 

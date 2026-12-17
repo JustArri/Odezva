@@ -12,6 +12,7 @@
 //! ([design](../../../book/src/design/fdtd-2d-energy-balance.md)).
 
 use super::{
+    bloch::{BlochWave, Part},
     edges::{EdgeRun, Edges},
     fields::Fields,
     general::General,
@@ -624,6 +625,10 @@ pub(super) struct View<'a> {
     pub mesh: &'a GridMesh<'a>,
     pub fields: &'a Fields,
     pub incident: &'a [Incident],
+    /// A Bloch-periodic run's plane waves, and the part of the complex
+    /// field `fields` holds.
+    pub bloch: &'a [BlochWave],
+    pub part: Part,
     pub general: &'a General,
     pub walls: &'a WallState,
     pub edges: Option<&'a EdgeRun<'a>>,
@@ -633,6 +638,19 @@ pub(super) struct View<'a> {
 }
 
 impl View<'_> {
+    /// The plane waves' incident `component` at `at`.
+    fn incident(&self, component: Component, at: [f64; 3]) -> f64 {
+        self.incident
+            .iter()
+            .map(|wave| wave.at(component, at))
+            .chain(
+                self.bloch
+                    .iter()
+                    .map(|wave| wave.at(component, at, self.part)),
+            )
+            .sum()
+    }
+
     /// `component` at a sample point, and its flux density (D or B).
     fn value(&self, point: &Point, component: Component) -> (f64, f64) {
         let values = self.fields.component(component);
@@ -640,12 +658,9 @@ impl View<'_> {
         point.components[component.index()]
             .iter()
             .fold((0.0, 0.0), |(field, flux), weight| {
-                let incident = weight.incident.map_or(0.0, |at| {
-                    self.incident
-                        .iter()
-                        .map(|wave| wave.at(component, at))
-                        .sum::<f64>()
-                });
+                let incident = weight
+                    .incident
+                    .map_or(0.0, |at| self.incident(component, at));
                 let value = weight.weight * (values[weight.index] + incident);
                 let entry = space.entry(component, weight.index);
                 (field + value, flux + entry.value * value)
@@ -824,18 +839,13 @@ impl RecordedFields<f64> for View<'_> {
 
     fn fluxes(&self, e: &mut [f64], h: &mut [f64], incident_e: &mut [f64], incident_h: &mut [f64]) {
         let incident = |component: Component, at: Option<[f64; 3]>| {
-            at.map_or(0.0, |at| {
-                self.incident
-                    .iter()
-                    .map(|wave| wave.at(component, at))
-                    .sum::<f64>()
-            })
+            at.map_or(0.0, |at| self.incident(component, at))
         };
         for (k, term) in self.mesh.fluxes.iter().enumerate() {
             e[k] = term.e_share * self.fields.component(term.e)[term.e_index];
             let values = self.fields.component(term.h);
             h[k] = term.h_index.iter().map(|&index| values[index]).sum::<f64>() / 2.0;
-            if self.incident.is_empty() {
+            if self.incident.is_empty() && self.bloch.is_empty() {
                 continue;
             }
             incident_e[k] = incident(term.e, term.e_at);

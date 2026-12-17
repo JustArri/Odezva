@@ -6,12 +6,13 @@ domain on a graded rectilinear Yee grid in x, y and z, for
 `odezva-fdtd-3d`, that the job service starts per job
 ([design](../design/fdtd-3d.md)).
 
-This is phase 4 of five. It takes materials averaged where they
+This is the last of five phases. It takes materials averaged where they
 meet and anisotropic along the axes, that may vary in space and time, be
 dispersive (Debye, Lorentz, Drude, loss tangents, tables) or nonlinear
 (χ⁽²⁾, χ⁽³⁾); perfect conductors and lossy metals with conformal walls,
 every boundary with a convolutional PML on open faces, plane waves at
-any angle, waveguide ports with S-parameters and port signals, lumped
+any angle, Bloch-periodic cells for plane waves crossing periodic faces
+at an angle, waveguide ports with S-parameters and port signals, lumped
 elements, diodes, Touchstone blocks, circuits, discrete ports and voltage
 and current sources on paths of edges, probes, field monitors at
 frequencies and at times, and the energy balance. Current densities and
@@ -103,6 +104,28 @@ travel, spaced so that its phase velocity matches the 3D grid's along the
 wave. A wave must enter through open faces, and the box must lie in the
 background. Samples outside the box add the incident field back, so
 probes and monitors read the total field everywhere.
+
+### Across periodic faces
+
+A plane wave that crosses periodic faces at an angle makes the run
+Bloch-periodic, as in 2D ([solver](fdtd-2d.md#across-periodic-faces),
+[design](../design/fdtd-3d.md#phase-5-bloch-periodic-cells)): its
+wavenumber along the faces is kept at the center of the frequencies of
+interest, so at f it crosses at sin θ(f) = sin θ · f_c / f, and the run
+warns when that angle moves more than a degree over the band. The field
+is complex, stepped as two real field sets that meet where the faces
+wrap: the run costs twice as much, time signals and snapshots show the
+real part, and spectra and the energy balance are the complex field's.
+
+- The wave enters through the one pair of open faces; the other faces
+  are periodic or walls. Plane waves driven together share their
+  direction.
+- Waveguide ports, elements, discrete ports and sources, nonlinear
+  materials and the GPU are not available in Bloch runs.
+- In the tests a slab of εr 4 at 20°, φ = 30°, reflects and transmits as
+  Fresnel says at each frequency's angle within 0.015 at 45 cells per
+  wavelength, the same as the slab at normal incidence on that mesh;
+  φ = 0° and 30° give the same result.
 
 ## Ports
 

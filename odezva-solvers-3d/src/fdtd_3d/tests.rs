@@ -44,11 +44,21 @@ fn cuboid(min: (&str, &str, &str), max: (&str, &str, &str)) -> Shape<String> {
 /// A project of vacuum from the origin to `size` mm, 1–10 GHz, with no
 /// padding: faces along x and y `side`, along z `ends`.
 fn project(size: (&str, &str, &str), side: Boundary, ends: Boundary) -> Project {
+    project_in(size, side, ends, ("1", "10"))
+}
+
+/// A project of frequencies of interest `start` to `end`.
+fn project_in(
+    size: (&str, &str, &str),
+    side: Boundary,
+    ends: Boundary,
+    (start, end): (&str, &str),
+) -> Project {
     let mut project = Project::new(
         "fdtd 3d".into(),
         Dimension::Three,
         Units::default(),
-        Interval::new("1".into(), "10".into()),
+        Interval::new(start.into(), end.into()),
     )
     .unwrap();
     project
@@ -2459,5 +2469,80 @@ fn a_voltage_source_across_a_strip_line_launches_its_voltage_both_ways() {
             (peak / 2000.0 - 1.0).abs() < 1e-2,
             "probe {index} peaks at {peak} V/m"
         );
+    }
+}
+
+/// |R|² of a lossless slab of `eps` and `thickness` m at `frequency`, for
+/// a wave at sin θ = `sine`, E along the slab (`te`) or in the plane of
+/// incidence.
+fn oblique_slab(frequency: f64, eps: f64, thickness: f64, sine: f64, te: bool) -> f64 {
+    let one = Complex::new(1.0, 0.0);
+    let cosine = (1.0 - sine * sine).sqrt();
+    let q = (eps - sine * sine).sqrt();
+    // The ratio of the slab's wave admittance along z to vacuum's.
+    let ratio = Complex::new(if te { q / cosine } else { eps / q * cosine }, 0.0);
+    let r12 = (one - ratio) / (one + ratio);
+    let delta = 2.0 * PI * frequency / C_0 * thickness * q;
+    let phase = Complex::cis(-2.0 * delta);
+    (r12 * (one - phase) / (one - r12 * r12 * phase))
+        .abs()
+        .powi(2)
+}
+
+#[test]
+fn an_oblique_slab_in_a_bloch_cell_reflects_as_fresnel_says_at_each_frequencys_angle() {
+    // The wavenumber along the faces is kept at the center frequency,
+    // 6.5 GHz, at 20° and φ = 30°, so that it crosses both periodic axes:
+    // at f the wave crosses at sin θ = sin 20° · 6.5 GHz / f.
+    for psi in ["90", "0"] {
+        let mut project = project_in(
+            ("10", "10", "100"),
+            Boundary::Periodic,
+            Boundary::Open,
+            ("4", "9"),
+        );
+        let slab = material(&mut project, "4", "0");
+        project
+            .create_object(ObjectInput::new(
+                "slab",
+                slab,
+                cuboid(("0", "0", "40"), ("10", "10", "50")),
+            ))
+            .unwrap();
+        plane_wave(&mut project, "20", "30", psi);
+        energy_balance(&mut project);
+        // The mesh bounds the error: at normal incidence the slab is off as
+        // much.
+        let results = run(&mut project, "45");
+        assert!(
+            results
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("33.8° at 4.0000 GHz")),
+            "{:?}",
+            results.warnings
+        );
+        let balance = balance_of(&results);
+        let frequencies = real(&balance.frequencies.data);
+        let incident = real(&balance.incident.data);
+        let faces = &balance.face_names;
+        let face = |name: Face| {
+            row(
+                &balance.faces,
+                faces.iter().position(|f| *f == name).unwrap(),
+            )
+        };
+        let (reflected, transmitted) = (face(Face::ZMin), face(Face::ZMax));
+        let mut worst: f64 = 0.0;
+        for (k, &frequency) in frequencies.iter().enumerate() {
+            if !(4.2e9..=8.8e9).contains(&frequency) {
+                continue;
+            }
+            let sine = 20f64.to_radians().sin() * 6.5e9 / frequency;
+            let r2 = oblique_slab(frequency, 4.0, 10e-3, sine, psi == "90");
+            let (r, t) = (reflected[k] / incident[k], transmitted[k] / incident[k]);
+            worst = worst.max((r - r2).abs()).max((t - (1.0 - r2)).abs());
+        }
+        assert!(worst < 0.015, "ψ {psi}: off by {worst}");
     }
 }
