@@ -4059,6 +4059,13 @@ mod tests {
         project
             .create_output(monitor("plane", Region::z("3", "3")))
             .unwrap();
+        // 10.000000000000002 mm: on the domain's edge, but for rounding.
+        project
+            .create_output(monitor(
+                "to the edge",
+                Region::z("0", "10 * (0.1 * 3) / 0.3"),
+            ))
+            .unwrap();
         let reversed = project
             .create_output(monitor("reversed", Region::z("4", "2")))
             .unwrap();
