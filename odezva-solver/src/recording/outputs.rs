@@ -33,21 +33,19 @@ pub fn series_limit(field: MonitorField, points: usize) -> usize {
     (MAX_SERIES_VALUES / (points * components).max(1)).max(1)
 }
 
-/// Snapshots per period of the highest frequency of interest, for a time
-/// monitor without a step.
+/// Snapshots per period of the highest frequency of interest, at least,
+/// for a time monitor that leaves its spacing to the solver.
 const AUTOMATIC_SNAPSHOTS: f64 = 20.0;
 
-/// The snapshot step a time monitor asks for, s: its `step`, or a twentieth
-/// of the period of `top`, the highest frequency of interest. `None` when
-/// neither is known.
-pub fn requested_step(step: Option<f64>, top: f64) -> Option<f64> {
-    step.or_else(|| (top > 0.0).then(|| 1.0 / (AUTOMATIC_SNAPSHOTS * top)))
-}
-
-/// Every how many steps of `dt` a time monitor takes a snapshot: the whole
-/// number nearest its step, at least 1.
-pub fn snapshot_every(step: Option<f64>, top: f64, dt: f64) -> usize {
-    requested_step(step, top).map_or(1, |step| ((step / dt).round() as usize).max(1))
+/// Every how many steps of `dt` a time monitor takes a snapshot: its
+/// `every`, or the most steps that still give [`AUTOMATIC_SNAPSHOTS`] per
+/// period of `top`, the highest frequency of interest; at least 1.
+pub fn snapshot_every(every: Option<f64>, top: f64, dt: f64) -> usize {
+    match every {
+        Some(every) => (every.round() as usize).max(1),
+        None if top > 0.0 => ((1.0 / (AUTOMATIC_SNAPSHOTS * top * dt)).floor() as usize).max(1),
+        None => 1,
+    }
 }
 
 /// When a time monitor's quantity is: E's time or H's, half a step apart.
@@ -333,8 +331,6 @@ pub(super) enum TimeOutput {
         start: f64,
         /// `None`: until the run stops.
         end: Option<f64>,
-        /// The step it asked for, which counts its snapshots up to `end`.
-        step: f64,
         /// Every how many steps it takes a snapshot, the steps recorded so
         /// far, and the one it took its first at.
         every: usize,
@@ -590,7 +586,7 @@ impl TimeOutput {
             },
             OutputKind::FieldMonitor {
                 field,
-                at: Sampling::Times { start, end, step },
+                at: Sampling::Times { start, end, every },
                 ..
             } => TimeOutput::Times {
                 field: *field,
@@ -599,13 +595,8 @@ impl TimeOutput {
                 frame: monitor_frame(*field, points),
                 start: constant(start),
                 end: end.as_ref().map(constant),
-                step: requested_step(
-                    step.as_ref().map(constant),
-                    frequencies.iter().copied().fold(0.0, f64::max),
-                )
-                .unwrap_or(dt),
                 every: snapshot_every(
-                    step.as_ref().map(constant),
+                    every.as_ref().map(constant),
                     frequencies.iter().copied().fold(0.0, f64::max),
                     dt,
                 ),
@@ -712,7 +703,6 @@ impl TimeOutput {
                 tap,
                 start,
                 end,
-                step: requested,
                 every,
                 limit,
                 ..
@@ -733,9 +723,7 @@ impl TimeOutput {
                 }
                 let open = |taken: usize| {
                     taken < *limit
-                        && end.is_none_or(|end| {
-                            *start + taken as f64 * *requested <= end + 1e-9 * *requested
-                        })
+                        && end.is_none_or(|end| at(first + taken * *every) <= end + dt / 2.0)
                 };
                 let due = |call: usize| call >= first && (call - first).is_multiple_of(*every);
                 let taken = |call: usize| call.saturating_sub(first).div_ceil(*every);
@@ -816,7 +804,6 @@ impl TimeOutput {
                 frame,
                 start,
                 end,
-                step: requested,
                 every,
                 steps,
                 first,
@@ -833,19 +820,16 @@ impl TimeOutput {
                 };
                 let step = *steps;
                 *steps += 1;
-                // As many snapshots as its step asks for up to its end,
-                // whichever steps they fall on.
-                let open = |taken: usize| {
-                    taken < *limit
-                        && end.is_none_or(|end| {
-                            *start + taken as f64 * *requested <= end + 1e-9 * *requested
-                        })
+                // Snapshots on every `every`th step up to its end, the
+                // next one `(taken − taken so far)·every` steps away.
+                let open = |taken: usize, due_at: f64| {
+                    taken < *limit && end.is_none_or(|end| due_at <= end + dt / 2.0)
                 };
                 let due = |step: usize, time: f64, first: Option<usize>| match first {
                     None => time >= *start - dt / 2.0,
                     Some(first) => (step - first).is_multiple_of(*every),
                 };
-                if open(taken.len()) && due(step, time, *first) {
+                if open(taken.len(), time) && due(step, time, *first) {
                     first.get_or_insert(step);
                     fields.sample(*tap, frame);
                     if timing == Timing::Both && before.len() == frame.e.len() {
@@ -868,7 +852,10 @@ impl TimeOutput {
                 }
                 // E for the next step's snapshot, at H's time between them.
                 before.clear();
-                if timing == Timing::Both && open(taken.len()) && due(step + 1, time + dt, *first) {
+                if timing == Timing::Both
+                    && open(taken.len(), time + dt)
+                    && due(step + 1, time + dt, *first)
+                {
                     // A snapshot this step averaged its E: sample afresh.
                     fields.sample(*tap, frame);
                     before.extend_from_slice(&frame.e);
@@ -1226,7 +1213,6 @@ mod tests {
             frame: monitor_frame(MonitorField::E, points),
             start: 0.0,
             end: None,
-            step: 2e-12,
             every: 2,
             steps,
             first: Some(3),

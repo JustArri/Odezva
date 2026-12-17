@@ -3,6 +3,7 @@
     import playIcon from '@iconify-icons/lucide/play';
     import pauseIcon from '@iconify-icons/lucide/pause';
     import { ui } from '$lib/state/ui.svelte';
+    import { formatNumber } from '$lib/units';
 
     let {
         times,
@@ -67,15 +68,16 @@
         return () => cancelAnimationFrame(request);
     });
 
+    // The mean spacing of the samples.
+    const spacing = $derived(count < 2 ? 0 : Math.abs(times[count - 1] - times[0]) / (count - 1));
+
     /**
-     * Decimals that tell samples apart: those of the mean step, so the label
+     * Decimals that tell samples apart: those of the spacing, so the label
      * keeps one width while it plays.
      */
-    const decimals = $derived.by(() => {
-        if (count < 2) return 0;
-        const step = Math.abs(times[count - 1] - times[0]) / (count - 1);
-        return step > 0 ? Math.min(Math.max(-Math.floor(Math.log10(step)), 0), 12) : 0;
-    });
+    const decimals = $derived(
+        spacing > 0 ? Math.min(Math.max(-Math.floor(Math.log10(spacing)), 0), 12) : 0
+    );
     const label = (value: number) => value.toFixed(decimals);
 
     // Wide enough for the longest label, in digit widths.
@@ -142,4 +144,12 @@
         {unit}
         <span class="text-faint">({whole + 1}/{count})</span>
     </span>
+    {#if spacing > 0}
+        <span
+            class="text-faint shrink-0 whitespace-nowrap tabular-nums"
+            title="Between consecutive samples">
+            Δ{axis} = {formatNumber(spacing)}
+            {unit}
+        </span>
+    {/if}
 </div>

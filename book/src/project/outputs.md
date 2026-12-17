@@ -51,7 +51,7 @@ A field over the domain, or over a region of it.
 |---|---|
 | `field` | `e`, `h`, `power_flow`, `current_density`, `electric_energy_density`, `magnetic_energy_density`, `power_loss_density` |
 | `at` | `frequency { frequency }`: the steady-state phasor at one frequency |
-|  | `times { start, end?, step? }`: snapshots at those times; without `end`, until the run stops; without `step`, 20 per period of the highest frequency of interest |
+|  | `times { start, end?, every? }`: snapshots from `start` to `end`, one every `every` time steps; without `end`, until the run stops; without `every`, at least 20 per period of the highest frequency of interest |
 | `region` | optional `{ min, max }`, two points of constant lengths: the box it records; absent, the whole domain |
 
 ```json
@@ -95,14 +95,15 @@ runs: an energy-decay run ends when it ends, not at a time you know in
 advance. A monitor whose end is before its start is `invalid_interval`.
 Frequency-domain solvers cannot give time snapshots.
 
-Leave `step` out for an automatic one, a twentieth of the period at the end
-of the frequencies of interest: enough to play that frequency smoothly. A
-time-domain solver takes its snapshots on its own time steps, a whole
-number of steps apart, the nearest to the step (at least one step), and
-as many as the step asks for up to `end`. The result's `times` are those
-it took. When that differs from the step by more than 1 %, the job notes
-it. A setup's [mesh preview](../solvers/capabilities.md) says how often each time monitor
-will take a snapshot and how much memory its snapshots need.
+A time-domain solver takes the snapshots on its own time steps, so they
+are evenly spaced and keep in step with the run: `every` is the number of
+time steps between them, a whole number of at least 1. Leave it out and
+the solver picks the most steps that still give 20 snapshots per period
+at the end of the frequencies of interest: enough to play that frequency
+smoothly. The result's `times` are those it took, and its playback shows
+their spacing. A setup's [mesh preview](../solvers/capabilities.md) gives the time step,
+how often each time monitor will take a snapshot and how much memory its
+snapshots need.
 
 A time monitor keeps at most 10⁸ values (800 MB): snapshots × points ×
 components, three for a vector field. One that reaches this while the run

@@ -635,48 +635,6 @@ impl<'a> Plan<'a> {
         self.exits.len()
     }
 
-    /// Notes on the time monitors whose step is not a whole number of
-    /// time steps `dt`: their snapshots are, the nearest to it.
-    pub fn snapshot_notes(&self, dt: f64) -> Vec<String> {
-        let unit = self.input.project.units().time;
-        let shown = |seconds: f64| {
-            format!(
-                "{} {}",
-                significant(seconds / unit.si_factor(), 4),
-                unit.symbol()
-            )
-        };
-        self.input
-            .model
-            .outputs
-            .iter()
-            .filter_map(|output| {
-                let OutputKind::FieldMonitor {
-                    at:
-                        Sampling::Times {
-                            step: Some(step), ..
-                        },
-                    ..
-                } = &output.kind
-                else {
-                    return None;
-                };
-                let step = step.constant()?;
-                let every = outputs::snapshot_every(Some(step), 0.0, dt);
-                let actual = every as f64 * dt;
-                ((actual - step).abs() > 0.01 * step).then(|| {
-                    format!(
-                        "'{}' takes a snapshot every {every} time steps, {} apart, the nearest \
-                         to its step of {}",
-                        output.name,
-                        shown(actual),
-                        shown(step)
-                    )
-                })
-            })
-            .collect()
-    }
-
     /// For each time monitor, its name and what it will take at time step
     /// `dt`: how often, how many points, and how much memory.
     pub fn monitor_estimates(&self, dt: f64) -> Vec<(String, String)> {
@@ -697,7 +655,7 @@ impl<'a> Plan<'a> {
             .filter_map(|(output, tap)| {
                 let OutputKind::FieldMonitor {
                     field,
-                    at: Sampling::Times { start, end, step },
+                    at: Sampling::Times { start, end, every },
                     ..
                 } = &output.kind
                 else {
@@ -705,9 +663,8 @@ impl<'a> Plan<'a> {
                 };
                 let (_, grid) = tap.as_ref()?;
                 let points = outputs::grid_points(grid);
-                let step = step.as_ref().and_then(ExpressionValue::constant);
-                let requested = outputs::requested_step(step, top).unwrap_or(dt);
-                let every = outputs::snapshot_every(step, top, dt);
+                let asked = every.as_ref().and_then(ExpressionValue::constant);
+                let every = outputs::snapshot_every(asked, top, dt);
                 let components = if field.is_scalar() { 1 } else { 3 };
                 let bytes = (points * components * 8) as f64;
                 let limit = outputs::series_limit(*field, points);
@@ -715,7 +672,7 @@ impl<'a> Plan<'a> {
                     "every {every} time step{} ({}{}), {points} point{}, {} a snapshot",
                     if every == 1 { "" } else { "s" },
                     shown(every as f64 * dt),
-                    if step.is_none() { ", automatic" } else { "" },
+                    if asked.is_none() { ", automatic" } else { "" },
                     if points == 1 { "" } else { "s" },
                     memory(bytes)
                 );
@@ -724,7 +681,8 @@ impl<'a> Plan<'a> {
                     end.as_ref().and_then(ExpressionValue::constant),
                 ) {
                     (Some(start), Some(end)) => {
-                        let count = ((end - start) / requested + 1e-9).floor() as usize + 1;
+                        let period = every as f64 * dt;
+                        let count = ((end - start) / period + 1e-9).floor() as usize + 1;
                         let count = count.min(limit);
                         format!("{count} snapshots, {}", memory(count as f64 * bytes))
                     }

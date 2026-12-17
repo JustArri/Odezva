@@ -851,8 +851,8 @@ non-uniform Yee grid along z. Settings: `cells_per_wavelength`,
   `cos(2πft)`, amplitude kept, with x(t) = Re(X e^{jωt}). Power flow is
   ½ E × H* (z component), current density σE (its transform is taken of
   σE itself, so a time-varying σ counts). Time monitors take a
-  snapshot at the first step at or after each sample time, with H half a
-  step later. Monitors cover the extent's nodes; H is interpolated to them.
+  snapshot every n steps from the first at or after their start, with H
+  half a step earlier. Monitors cover the extent's nodes; H is interpolated to them.
   Probes keep a DFT of their samples over the setup's frequency points
   (phasors advanced by rotation, so a step costs one complex product per
   frequency), divided by the signal's DFT at E's steps.

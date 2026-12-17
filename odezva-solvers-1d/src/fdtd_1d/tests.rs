@@ -654,7 +654,7 @@ fn densities_over_time_are_half_e_d_and_the_conduction_loss() {
                     at: Sampling::Times {
                         start: "0".into(),
                         end: Some("1".into()),
-                        step: Some("0.05".into()),
+                        every: None,
                     },
                     region: Some(Region::z("45", "55")),
                 },
@@ -672,7 +672,15 @@ fn densities_over_time_are_half_e_d_and_the_conduction_loss() {
         real(&series.values.data).to_vec()
     };
     let (e, w, p) = (real(&field.x.data), scalar(1), scalar(2));
-    assert_eq!((e.len(), p.len()), (w.len(), w.len()));
+    // The loss, at H's times half a step earlier, may fit one more
+    // snapshot of its 20 points before the end.
+    assert_eq!(e.len(), w.len());
+    assert!(
+        p.len() == w.len() || p.len() == w.len() + 20,
+        "{} against {}",
+        p.len(),
+        w.len()
+    );
     let eps = 4.0 * super::medium::EPS_0;
     assert!(w.iter().any(|&w| w > 0.0));
     for (e, w) in e.iter().zip(w) {
@@ -1905,7 +1913,7 @@ fn a_time_monitor_without_an_end_records_until_the_run_stops() {
                     at: Sampling::Times {
                         start: "0.2".into(),
                         end: end.map(Into::into),
-                        step: Some("0.1".into()),
+                        every: Some("20".into()),
                     },
                     region: None,
                 },
@@ -1926,10 +1934,9 @@ fn a_time_monitor_without_an_end_records_until_the_run_stops() {
     let (to_end, to_end_x) = series(1);
     let (short, _) = series(2);
 
-    // Every whole number of steps nearest 0.1 ns, evenly, up to the stop,
-    // the same as ending there.
+    // Every 20 steps, evenly, up to the stop, the same as ending there,
+    // and up to its end, the same as the open one to there.
     let step = open[1] - open[0];
-    assert!((step - 0.1e-9).abs() < 0.005e-9, "step {step}");
     assert!(
         open.windows(2)
             .all(|pair| (pair[1] - pair[0] - step).abs() < 1e-15),
@@ -1937,8 +1944,12 @@ fn a_time_monitor_without_an_end_records_until_the_run_stops() {
     );
     assert!((open[0] - 0.2e-9).abs() < step / 2.0);
     assert!(1.5e-9 - open.last().unwrap() < step, "{open:?}");
+    let to_half = open
+        .iter()
+        .filter(|&&time| time <= 0.5e-9 + step / 40.0)
+        .count();
+    assert_eq!(short, open[..to_half], "every {step}");
     assert_eq!((open, open_x), (to_end, to_end_x));
-    assert_eq!(short.len(), 4, "{short:?} every {step}");
 }
 
 fn energy_balance(project: &mut Project) {
@@ -6826,25 +6837,24 @@ fn runs_that_end_before_the_field_rings_down_warn_of_truncated_spectra() {
 }
 
 #[test]
-fn time_monitors_snap_to_the_time_steps_and_take_power_at_one_time() {
+fn time_monitors_sample_on_the_time_steps_and_take_power_at_one_time() {
     let mut project = project("100");
     plane_wave(&mut project, Direction::PlusZ, Polarization::X);
-    for (field, step) in [
-        (MonitorField::H, Some("0.03")),
-        (MonitorField::PowerFlow, Some("0.03")),
-        // Far below the time step.
-        (MonitorField::E, Some("0.0001")),
+    for (field, every) in [
+        (MonitorField::H, Some("6")),
+        (MonitorField::PowerFlow, Some("6")),
+        (MonitorField::E, Some("1")),
         (MonitorField::E, None),
     ] {
         project
             .create_output(OutputInput {
-                name: format!("{field:?} {step:?}"),
+                name: format!("{field:?} {every:?}"),
                 kind: OutputKind::FieldMonitor {
                     field,
                     at: Sampling::Times {
                         start: "0".into(),
                         end: Some("1".into()),
-                        step: step.map(Into::into),
+                        every: every.map(Into::into),
                     },
                     region: Some(Region::z("50", "50")),
                 },
@@ -6862,28 +6872,27 @@ fn time_monitors_snap_to_the_time_steps_and_take_power_at_one_time() {
         _ => panic!("a field series expected"),
     };
 
-    // A step below the time step takes one snapshot per step, and says so.
+    // Every step, then every sixth, evenly.
     let (fine, ..) = series(2);
     let dt = fine[1] - fine[0];
-    assert!(dt > 0.0001e-9, "{dt}");
-    assert!(
-        fine.windows(2)
-            .all(|pair| (pair[1] - pair[0] - dt).abs() < 1e-18),
-        "{fine:?}"
-    );
-    assert!(
-        results
-            .warnings
-            .iter()
-            .any(|warning| warning.contains("'E Some(\"0.0001\")' takes a snapshot every 1")),
-        "{:?}",
-        results.warnings
-    );
+    let even = |times: &[f64], step: f64| {
+        times
+            .windows(2)
+            .all(|pair| (pair[1] - pair[0] - step).abs() < 1e-18)
+    };
+    assert!(even(&fine, dt), "{fine:?}");
+    let (sixth, ..) = series(0);
+    assert!(even(&sixth, 6.0 * dt), "{sixth:?}");
 
-    // Without a step: a twentieth of the top frequency's period, 1/(20·10 GHz).
+    // Left to the solver: the most steps that still give twenty snapshots
+    // a period of the top frequency, 1/(20·10 GHz) = 5 ps.
     let (automatic, ..) = series(3);
     let step = automatic[1] - automatic[0];
-    assert!((step - 5e-12).abs() <= dt / 2.0, "automatic step {step}");
+    assert!(even(&automatic, step), "{automatic:?}");
+    assert!(
+        step <= 5e-12 && step + dt > 5e-12,
+        "automatic {step}, dt {dt}"
+    );
 
     // H and the power flow are at H's times, half a step before E's, and a
     // wave travelling along +z carries S = η₀ H² there.
@@ -6920,7 +6929,7 @@ fn the_mesh_diagnostic_estimates_what_time_monitors_take() {
                     at: Sampling::Times {
                         start: "0".into(),
                         end: end.map(Into::into),
-                        step: Some("0.1".into()),
+                        every: Some("21".into()),
                     },
                     region: None,
                 },

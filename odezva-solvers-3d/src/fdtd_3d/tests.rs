@@ -644,7 +644,7 @@ fn the_gpu_steps_as_the_cpu_does() {
                     at: Sampling::Times {
                         start: "0.2".into(),
                         end: Some("0.6".into()),
-                        step: Some("0.1".into()),
+                        every: Some("10".into()),
                     },
                     region: None,
                 },
