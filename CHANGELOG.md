@@ -6,6 +6,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 ### Added
+ - waveguide ports with S-parameters in the 3D FDTD, on the CPU and the GPU
  - conformal walls, lossy metal and GPU dispersive, nonlinear and time-varying materials in the 3D FDTD; runs whose fields diverge now fail
  - Output, element, port and source forms edit x and z in 2D and x, y and z in 3D
  - 3D FDTD steps materials that vary in space and time, dispersive and nonlinear materials
@@ -156,6 +157,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
  - API test crate
 
 ### Fixed
+ - a staircased coaxial line in the 3D FDTD had no TEM mode
  - a monitor region or probe on the domain's edge is no longer refused as outside it when its expression rounds a hair past the edge
  - a plane wave with E along an electric wall it travels beside (or H along a magnetic one) is refused instead of giving wrong fields
  - large field monitors load in moments: datasets are sent uncompressed and series load a few frames at a time

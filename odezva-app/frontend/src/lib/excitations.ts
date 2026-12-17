@@ -1,9 +1,12 @@
 import type {
+    Axis,
     ExcitationKindExprInfo,
     ExpressionValue,
     Face,
     ModeExprInfo,
+    PortRegionExprInfo,
     ProjectDetails,
+    SpanExprInfo,
     System
 } from '$lib/generated/editor/models';
 import type { Terminal } from '$lib/generated/runtime/models';
@@ -23,12 +26,27 @@ export const systems: Record<System, string> = {
     tm_y: 'E in the plane'
 };
 
-/** A port mode for summaries: `90°` for TEM, `E along y 2` for an eigenmode. */
+/**
+ * A port mode for summaries: `90°` for TEM, `E along y 2` for a 2D
+ * eigenmode, `mode 2` for a 3D one.
+ */
 export function modeText(mode: ModeExprInfo): string {
-    return mode.type === 'tem'
-        ? angleText(mode.polarization.angle)
-        : `${systems[mode.system]} ${mode.number}`;
+    if (mode.type === 'tem') return angleText(mode.polarization.angle);
+    return mode.system ? `${systems[mode.system]} ${mode.number}` : `mode ${mode.number}`;
 }
+
+/** Whether a port's region is a 2D stretch along its face. */
+export const isSpan = (region: PortRegionExprInfo): region is SpanExprInfo => 'start' in region;
+
+/** A face's two tangent axes in 3D, the first then the second. */
+export const faceTangents: Record<Face, [Axis, Axis]> = {
+    x_min: ['y', 'z'],
+    x_max: ['y', 'z'],
+    y_min: ['z', 'x'],
+    y_max: ['z', 'x'],
+    z_min: ['x', 'y'],
+    z_max: ['x', 'y']
+};
 
 /** An angle field's value: editor fields are in project units, degrees for angles. */
 const degrees = (value: ExpressionValue): number | null =>

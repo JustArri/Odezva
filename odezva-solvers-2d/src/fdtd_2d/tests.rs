@@ -5,7 +5,8 @@ use crate::{
     data::{
         domain::{Boundary, Dimension, DomainPatch, Face, Faces},
         excitation::{
-            Direction, ExcitationInput, ExcitationKind, Mode, Polarization, Span, System,
+            Direction, ExcitationInput, ExcitationKind, Mode, Polarization, PortRegion, Span,
+            System,
         },
         geometry::{Point, Region},
         material::{MaterialId, MaterialInput, MaterialKind, NormalMaterial},
@@ -1153,13 +1154,18 @@ fn eigen_port(
             signal: None,
             kind: ExcitationKind::WaveguidePort {
                 face,
-                region: region.map(|(start, end)| Span {
-                    start: start.into(),
-                    end: end.into(),
+                region: region.map(|(start, end)| {
+                    PortRegion::Span(Span {
+                        start: start.into(),
+                        end: end.into(),
+                    })
                 }),
                 modes: modes
                     .iter()
-                    .map(|&(system, number)| Mode::Eigenmode { system, number })
+                    .map(|&(system, number)| Mode::Eigenmode {
+                        system: Some(system),
+                        number,
+                    })
                     .collect(),
                 reference_impedance: None,
                 reference_plane: None,
@@ -1867,7 +1873,7 @@ fn moving_the_reference_planes_matches_a_shorter_guide() {
                         face,
                         region: None,
                         modes: vec![Mode::Eigenmode {
-                            system: System::TeY,
+                            system: Some(System::TeY),
                             number: 1,
                         }],
                         reference_impedance: None,

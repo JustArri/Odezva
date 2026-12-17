@@ -3,8 +3,8 @@
 use super::{Fdtd3d, Fdtd3dGpu};
 use crate::{
     data::{
-        domain::{Boundary, Dimension, DomainPatch, Faces},
-        excitation::{Direction, ExcitationInput, ExcitationKind, Polarization},
+        domain::{Boundary, Dimension, DomainPatch, Face, Faces},
+        excitation::{Direction, ExcitationInput, ExcitationKind, Mode, Polarization},
         geometry::{Point, Region},
         material::{MaterialId, MaterialInput, MaterialKind, NormalMaterial},
         object::{ObjectInput, Shape},
@@ -1448,4 +1448,391 @@ fn general_materials_step_on_the_gpu_as_on_the_cpu() {
             "output {index} is off by {worst} of {peak}"
         );
     }
+}
+
+/// A port on `face` with eigenmodes `numbers`, over the whole face.
+fn eigen_port(project: &mut Project, name: &str, face: Face, numbers: &[u32]) {
+    project
+        .create_excitation(ExcitationInput {
+            name: name.into(),
+            signal: None,
+            kind: ExcitationKind::WaveguidePort {
+                face,
+                region: None,
+                modes: numbers
+                    .iter()
+                    .map(|&number| Mode::Eigenmode {
+                        system: None,
+                        number,
+                    })
+                    .collect(),
+                reference_impedance: None,
+                reference_plane: None,
+            },
+        })
+        .unwrap();
+}
+
+fn s_parameters(project: &mut Project) {
+    project
+        .create_output(OutputInput {
+            name: "S".into(),
+            kind: OutputKind::SParameters {
+                ports: None,
+                conversion: None,
+            },
+        })
+        .unwrap();
+}
+
+/// The run's S-matrix: (frequencies, terminals, S[f][i][j] flattened).
+fn s_matrix(results: &Results<Array>) -> (Vec<f64>, usize, Vec<Complex>) {
+    let OutputData::SMatrix(matrix) = &results
+        .outputs
+        .iter()
+        .find(|output| matches!(output.data, OutputData::SMatrix(_)))
+        .expect("an S-matrix")
+        .data
+    else {
+        unreachable!()
+    };
+    (
+        real(&matrix.frequencies.data).to_vec(),
+        matrix.terminals.len(),
+        complex(&matrix.values.data).to_vec(),
+    )
+}
+
+/// A mesh diagnostic's number.
+fn mesh_number(results: &Results<Array>, name: &str) -> f64 {
+    let diagnostic = results
+        .diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.id == "mesh")
+        .expect("a mesh diagnostic");
+    match &diagnostic.values[name] {
+        crate::jobs::results::DiagnosticValue::Number { value, .. } => *value,
+        _ => panic!("{name} is not a number"),
+    }
+}
+
+/// A guide of vacuum from the origin to `size` mm between electric walls
+/// along x and y, open along z, over `band` GHz.
+fn guide(size: (&str, &str, &str), band: (&str, &str)) -> Project {
+    let mut project = Project::new(
+        "guide".into(),
+        Dimension::Three,
+        Units::default(),
+        Interval::new(band.0.into(), band.1.into()),
+    )
+    .unwrap();
+    project
+        .update_domain(DomainPatch {
+            boundaries: Some(Faces {
+                x_min: Some(Boundary::Electric),
+                x_max: Some(Boundary::Electric),
+                y_min: Some(Boundary::Electric),
+                y_max: Some(Boundary::Electric),
+                z_min: Boundary::Open,
+                z_max: Boundary::Open,
+            }),
+            padding: Some(Faces::all(Dimension::Three, "0".to_owned())),
+            ..Default::default()
+        })
+        .unwrap();
+    project
+        .create_object(ObjectInput::new(
+            "space",
+            VACUUM,
+            cuboid(("0", "0", "0"), size),
+        ))
+        .unwrap();
+    project
+}
+
+/// A port run at `cells` per wavelength with a 24-cell PML, to −50 dB.
+fn port_run(project: &mut Project, cells: &str) -> Results<Array> {
+    port_run_with(project, cells, "4")
+}
+
+fn port_run_with(project: &mut Project, cells: &str, subpixel: &str) -> Results<Array> {
+    let results = run_setup(
+        project,
+        SolverSetup::new("fdtd_3d")
+            .with("cells_per_wavelength", cells)
+            .with("pml_cells", "24")
+            .with("subpixel", subpixel)
+            .with("min_cell_size", "0.01")
+            .with("frequency_points", "31")
+            .with_choice("stop", "energy_decay")
+            .with("level_db", "-50")
+            .with_diagnostic("mesh"),
+    )
+    .unwrap();
+    for warning in &results.warnings {
+        eprintln!("warning: {warning}");
+    }
+    results
+}
+
+#[test]
+fn a_straight_rectangular_guide_transmits_te10_with_the_grids_phase() {
+    // 20 × 10 mm, 40 mm long, 9–12 GHz: TE10 cuts off at 7.49 GHz, the
+    // next modes at 15 GHz. Its plane waves meet the PML at up to 50°,
+    // where 12 cells of 2 mm reflect 1 %: the run takes 24.
+    let mut project = guide(("20", "10", "40"), ("9", "12"));
+    eigen_port(&mut project, "in", Face::ZMin, &[1]);
+    eigen_port(&mut project, "out", Face::ZMax, &[1]);
+    s_parameters(&mut project);
+    let results = port_run(&mut project, "12");
+    let (frequencies, n, s) = s_matrix(&results);
+    assert_eq!(n, 2);
+    // The grid's own TE10: κ² = ω̃²/c² − (2/Δx · sin(πΔx/2a))², β from κ.
+    let dt = mesh_number(&results, "dt");
+    let cell = |axis: &str| {
+        let diagnostic = results
+            .diagnostics
+            .iter()
+            .find(|diagnostic| diagnostic.id == "mesh")
+            .expect("a mesh diagnostic");
+        let sizes = real(&diagnostic.arrays[&format!("cell_size_{axis}")].array.data);
+        sizes[sizes.len() / 2]
+    };
+    let (dx, dz) = (cell("x"), cell("z"));
+    let (mut reflected, mut magnitude, mut phase): (f64, f64, f64) = (0.0, 0.0, 0.0);
+    for (k, &f) in frequencies.iter().enumerate() {
+        let at = |i: usize, j: usize| s[(k * n + i) * n + j];
+        let omega = 2.0 / dt * (PI * f * dt).sin();
+        let kc = 2.0 / dx * (PI * dx / 40e-3).sin();
+        let kappa = ((omega / C_0).powi(2) - kc * kc).sqrt();
+        let beta = 2.0 / dz * (kappa * dz / 2.0).asin();
+        reflected = reflected.max(at(0, 0).abs());
+        magnitude = magnitude.max((at(1, 0).abs() - 1.0).abs());
+        phase = phase.max((at(1, 0) * Complex::cis(beta * 40e-3)).arg().abs());
+    }
+    eprintln!("|S11| ≤ {reflected:.2e}, ||S21| − 1| ≤ {magnitude:.2e}, phase ≤ {phase:.2e}");
+    assert!(reflected < 2e-4, "|S11| up to {reflected}");
+    assert!(magnitude < 2e-4, "|S21| off by up to {magnitude}");
+    assert!(phase < 2e-4, "S21's phase off by up to {phase}");
+}
+
+#[test]
+fn a_square_guide_turns_its_degenerate_pair_to_the_axes_and_tem_along_its_angle() {
+    // 16 × 16 mm, 30 mm long, 10.5–12.5 GHz: TE10 and TE01 cut off at
+    // 9.37 GHz, TE11 at 13.25 GHz. The TEM pick at 45° launches both.
+    let mut project = guide(("16", "16", "30"), ("10.5", "12.5"));
+    project
+        .create_excitation(ExcitationInput {
+            name: "in".into(),
+            signal: None,
+            kind: ExcitationKind::WaveguidePort {
+                face: Face::ZMin,
+                region: None,
+                modes: vec![Mode::Tem {
+                    polarization: Polarization { angle: "45".into() },
+                }],
+                reference_impedance: None,
+                reference_plane: None,
+            },
+        })
+        .unwrap();
+    eigen_port(&mut project, "out", Face::ZMax, &[1, 2]);
+    s_parameters(&mut project);
+    let results = port_run(&mut project, "12");
+    let (frequencies, n, s) = s_matrix(&results);
+    assert_eq!(n, 3);
+    let (mut reflected, mut split, mut lost): (f64, f64, f64) = (0.0, 0.0, 0.0);
+    for k in 0..frequencies.len() {
+        let at = |i: usize, j: usize| s[(k * n + i) * n + j];
+        reflected = reflected.max(at(0, 0).abs());
+        let (x, y) = (at(1, 0).abs(), at(2, 0).abs());
+        split = split
+            .max((x - 0.5f64.sqrt()).abs())
+            .max((y - 0.5f64.sqrt()).abs());
+        lost = lost.max((x * x + y * y - 1.0).abs());
+        // The pair out is apart: each mode crosses to itself alone.
+        split = split.max(at(2, 1).abs()).max(at(1, 2).abs());
+    }
+    eprintln!("|S11| ≤ {reflected:.2e}, split off by {split:.2e}, power off by {lost:.2e}");
+    assert!(reflected < 1e-3, "|S11| up to {reflected}");
+    assert!(split < 1e-3, "the split is off by up to {split}");
+    assert!(lost < 1e-3, "the power is off by up to {lost}");
+}
+
+#[test]
+fn a_filled_stretch_of_guide_reflects_as_the_matched_lines_say() {
+    // 20 × 10 mm, 50 mm long, filled with εr 2 from 20 to 30 mm, 9–12 GHz.
+    let mut project = guide(("20", "10", "50"), ("9", "12"));
+    let filling = material(&mut project, "2", "0");
+    project
+        .create_object(ObjectInput::new(
+            "filling",
+            filling,
+            cuboid(("0", "0", "20"), ("20", "10", "30")),
+        ))
+        .unwrap();
+    eigen_port(&mut project, "in", Face::ZMin, &[1]);
+    eigen_port(&mut project, "out", Face::ZMax, &[1]);
+    s_parameters(&mut project);
+    let results = port_run(&mut project, "16");
+    let (frequencies, n, s) = s_matrix(&results);
+    // The grid's own TE10 in each stretch, with its cells there.
+    let diagnostic = results
+        .diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.id == "mesh")
+        .expect("a mesh diagnostic");
+    let cell_at = |axis: &str, at: f64| {
+        let centers = real(&diagnostic.arrays[&format!("cell_{axis}")].array.data);
+        let sizes = real(&diagnostic.arrays[&format!("cell_size_{axis}")].array.data);
+        let k = (0..centers.len())
+            .min_by(|&a, &b| (centers[a] - at).abs().total_cmp(&(centers[b] - at).abs()))
+            .expect("cells");
+        sizes[k]
+    };
+    let (dx, dz) = (cell_at("x", 10e-3), cell_at("z", 25e-3));
+    let dt = mesh_number(&results, "dt");
+    let (mut balance, mut off): (f64, f64) = (0.0, 0.0);
+    for (k, &f) in frequencies.iter().enumerate() {
+        let at = |i: usize, j: usize| s[(k * n + i) * n + j];
+        let (r, t) = (at(0, 0).abs(), at(1, 0).abs());
+        balance = balance.max((r * r + t * t - 1.0).abs());
+        // TE10's impedance is ω̃μ/κ: Γ at each face, and the stretch's
+        // round trip between them.
+        let omega = 2.0 / dt * (PI * f * dt).sin();
+        let kc = 2.0 / dx * (PI * dx / 40e-3).sin();
+        let kappa = |eps: f64| (eps * (omega / C_0).powi(2) - kc * kc).sqrt();
+        let (k1, k2) = (kappa(1.0), kappa(2.0));
+        let beta2 = 2.0 / dz * (k2 * dz / 2.0).asin();
+        let gamma = (k1 - k2) / (k1 + k2);
+        let trip = Complex::cis(-2.0 * beta2 * 10e-3);
+        let one = Complex::new(1.0, 0.0);
+        let expected = (Complex::new(gamma, 0.0) * (one - trip)
+            / (one - Complex::new(gamma * gamma, 0.0) * trip))
+            .abs();
+        off = off.max((r - expected).abs());
+    }
+    eprintln!("power off by {balance:.2e}, |S11| off by {off:.2e}");
+    assert!(balance < 1e-3, "|S11|² + |S21|² off by up to {balance}");
+    // The averaged faces of the stretch shift it at first order in the
+    // cell: 3 % here, 1.3 % at twice the cells.
+    assert!(off < 4e-2, "|S11| off the analytic value by up to {off}");
+}
+
+/// |S11|, the power's and S21's phase's largest errors in a coaxial line:
+/// an inner conductor of 3 mm and an outer of 10 mm radius, 30 mm long,
+/// 2–6 GHz, where only the TEM mode propagates.
+fn coaxial_line(subpixel: &str) -> (f64, f64, f64) {
+    let mut project = guide(("24", "24", "30"), ("2", "6"));
+    project
+        .create_object(ObjectInput::new(
+            "outer",
+            PEC,
+            cuboid(("0", "0", "0"), ("24", "24", "30")),
+        ))
+        .unwrap();
+    let cylinder = |radius: &str| Shape::Cylinder {
+        start: point("12", "12", "0"),
+        end: point("12", "12", "30"),
+        radius: radius.into(),
+        inner_radius: None,
+    };
+    project
+        .create_object(ObjectInput::new("dielectric", VACUUM, cylinder("10")))
+        .unwrap();
+    project
+        .create_object(ObjectInput::new("inner", PEC, cylinder("3")))
+        .unwrap();
+    eigen_port(&mut project, "in", Face::ZMin, &[1]);
+    eigen_port(&mut project, "out", Face::ZMax, &[1]);
+    s_parameters(&mut project);
+    let results = port_run_with(&mut project, "40", subpixel);
+    let (frequencies, n, s) = s_matrix(&results);
+    let dz = {
+        let diagnostic = results
+            .diagnostics
+            .iter()
+            .find(|diagnostic| diagnostic.id == "mesh")
+            .expect("a mesh diagnostic");
+        let sizes = real(&diagnostic.arrays["cell_size_z"].array.data).to_vec();
+        sizes[sizes.len() / 2]
+    };
+    let dt = mesh_number(&results, "dt");
+    let (mut reflected, mut balance, mut phase): (f64, f64, f64) = (0.0, 0.0, 0.0);
+    for (k, &f) in frequencies.iter().enumerate() {
+        let at = |i: usize, j: usize| s[(k * n + i) * n + j];
+        let (r, t) = (at(0, 0).abs(), at(1, 0).abs());
+        reflected = reflected.max(r);
+        balance = balance.max((r * r + t * t - 1.0).abs());
+        let omega = 2.0 / dt * (PI * f * dt).sin();
+        let beta = 2.0 / dz * (omega * dz / (2.0 * C_0)).asin();
+        phase = phase.max((at(1, 0) * Complex::cis(beta * 30e-3)).arg().abs());
+    }
+    eprintln!(
+        "subpixel {subpixel}: |S11| ≤ {reflected:.2e}, power off by {balance:.2e}, phase ≤ \
+         {phase:.2e}"
+    );
+    (reflected, balance, phase)
+}
+
+#[test]
+fn a_staircased_coaxial_line_carries_its_tem_mode_unchanged() {
+    // Every held edge joins nodes in a conductor: without that the inner
+    // conductor's surface nodes held no charge, and the line no TEM mode.
+    let (reflected, balance, phase) = coaxial_line("1");
+    assert!(reflected < 1e-4, "|S11| up to {reflected}");
+    assert!(balance < 1e-4, "|S11|² + |S21|² off by up to {balance}");
+    assert!(phase < 1e-4, "S21's phase off by up to {phase}");
+}
+
+#[test]
+fn a_coaxial_line_carries_its_tem_mode_past_conformal_walls() {
+    // The ports' slabs keep the staircase; the walls between are
+    // conformal, slower and lossy by about 1 % at 2.4 cells of inner
+    // radius (see the pitfalls), which the bounds allow.
+    let (reflected, balance, phase) = coaxial_line("4");
+    assert!(reflected < 2e-2, "|S11| up to {reflected}");
+    assert!(balance < 1e-2, "|S11|² + |S21|² off by up to {balance}");
+    assert!(phase < 5e-2, "S21's phase off by up to {phase}");
+}
+
+#[test]
+fn ports_run_on_the_gpu_as_on_the_cpu() {
+    if let Err(why) = super::gpu::probe() {
+        eprintln!("skipped: {why}");
+        return;
+    }
+    // The filled stretch of guide, driven from both ends.
+    let mut project = guide(("20", "10", "50"), ("9", "12"));
+    let filling = material(&mut project, "2", "0");
+    project
+        .create_object(ObjectInput::new(
+            "filling",
+            filling,
+            cuboid(("0", "0", "20"), ("20", "10", "30")),
+        ))
+        .unwrap();
+    eigen_port(&mut project, "in", Face::ZMin, &[1]);
+    eigen_port(&mut project, "out", Face::ZMax, &[1]);
+    s_parameters(&mut project);
+    let setup = |id: &str| {
+        SolverSetup::new(id)
+            .with("cells_per_wavelength", "16")
+            .with("pml_cells", "24")
+            .with("min_cell_size", "0.01")
+            .with("frequency_points", "31")
+            .with_choice("stop", "energy_decay")
+            .with("level_db", "-50")
+    };
+    let cpu = run_on(&mut project, setup("fdtd_3d"), &Fdtd3d).unwrap();
+    let gpu = run_on(&mut project, setup("fdtd_3d_gpu"), &Fdtd3dGpu).unwrap();
+    let ((_, n, a), (_, _, b)) = (s_matrix(&cpu), s_matrix(&gpu));
+    assert_eq!(n, 2);
+    let worst = a
+        .iter()
+        .zip(&b)
+        .map(|(a, b)| (*a - *b).abs())
+        .fold(0.0, f64::max);
+    eprintln!("S off by up to {worst:.2e}");
+    assert!(worst < 1e-3, "S on the GPU is off by up to {worst}");
 }

@@ -21,7 +21,7 @@ use crate::{
             ExprField, ExprInfo, FieldSet, FieldSpec, Quantity, check_fields, create_fields,
             delete_fields, field_ids, field_infos, field_specs, replace_fields,
         },
-        geometry::{Point, Region},
+        geometry::{Axis, Point, Region},
         project::ProjectError,
         signal::SignalId,
     },
@@ -64,9 +64,14 @@ pub enum Mode<F> {
     /// 2D, on a face of one material or a parallel-plate line, it is
     /// eigenmode 1 of the system its angle picks.
     Tem { polarization: Polarization<F> },
-    /// In 2D, the `number`-th mode (from 1) of `system` on the port's
-    /// line, by falling effective index.
-    Eigenmode { system: System, number: u32 },
+    /// The `number`-th mode (from 1) of the port's cross-section by
+    /// falling effective index: in 2D of `system` on its line, which 2D
+    /// requires; in 3D of the face, whose modes are hybrid, without one.
+    Eigenmode {
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        system: Option<System>,
+        number: u32,
+    },
 }
 
 /// One of the two independent systems of 2D fields.
@@ -87,6 +92,18 @@ impl System {
             System::TmY => "tm_y",
         }
     }
+}
+
+/// The part of a face a port takes: a stretch along it in 2D, a
+/// rectangle of its two tangent axes in 3D.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum PortRegion<F> {
+    Span(Span<F>),
+    /// `min` and `max` with exactly the face's tangent axes: x and y on z
+    /// faces, y and z on x faces, z and x on y faces.
+    Rectangle(Region<F>),
 }
 
 /// A stretch of a face along its own axis (x on z faces, z on x faces),
@@ -130,10 +147,10 @@ pub enum ExcitationKind<F> {
     #[serde(alias = "port")]
     WaveguidePort {
         face: Face,
-        /// The stretch of the face the port takes, in 2D; absent, all of
-        /// it.
+        /// The part of the face the port takes: a stretch in 2D, a
+        /// rectangle in 3D; absent, all of it.
         #[serde(default = "none", skip_serializing_if = "Option::is_none")]
-        region: Option<Span<F>>,
+        region: Option<PortRegion<F>>,
         modes: Vec<Mode<F>>,
         #[serde(default = "none", skip_serializing_if = "Option::is_none")]
         reference_impedance: Option<F>,
@@ -317,9 +334,15 @@ impl<F> FieldSet<F> for ExcitationKind<F> {
                 ..
             } => {
                 let mut fields = mode_fields(modes);
-                if let Some(region) = region {
-                    fields.push(("region.start".to_owned(), &SPAN_START, &region.start));
-                    fields.push(("region.end".to_owned(), &SPAN_END, &region.end));
+                match region {
+                    Some(PortRegion::Span(region)) => {
+                        fields.push(("region.start".to_owned(), &SPAN_START, &region.start));
+                        fields.push(("region.end".to_owned(), &SPAN_END, &region.end));
+                    }
+                    Some(PortRegion::Rectangle(region)) => {
+                        fields.extend(region.prefixed_fields("region."));
+                    }
+                    None => {}
                 }
                 fields.extend(reference_impedance.iter().map(|value| {
                     (
@@ -431,9 +454,12 @@ impl<F> FieldSet<F> for ExcitationKind<F> {
                 reference_plane,
             } => ExcitationKind::WaveguidePort {
                 face,
-                region: region.map(|region| Span {
-                    start: f(&SPAN_START, region.start),
-                    end: f(&SPAN_END, region.end),
+                region: region.map(|region| match region {
+                    PortRegion::Span(region) => PortRegion::Span(Span {
+                        start: f(&SPAN_START, region.start),
+                        end: f(&SPAN_END, region.end),
+                    }),
+                    PortRegion::Rectangle(region) => PortRegion::Rectangle(region.map(f)),
                 }),
                 modes: map_modes(modes, f),
                 reference_impedance: reference_impedance
@@ -640,16 +666,61 @@ impl<F> ExcitationKind<F> {
                     face.name()
                 )));
             }
-            if region.is_some() && dimension == Dimension::One {
-                return Err(ProjectError::DimensionMismatch(
-                    "a 1D face is a point: a port takes all of it, without a region".into(),
-                ));
+            match (region, dimension) {
+                (None, _)
+                | (Some(PortRegion::Span(_)), Dimension::Two)
+                | (Some(PortRegion::Rectangle(_)), Dimension::Three) => {}
+                (Some(_), Dimension::One) => {
+                    return Err(ProjectError::DimensionMismatch(
+                        "a 1D face is a point: a port takes all of it, without a region".into(),
+                    ));
+                }
+                (Some(PortRegion::Rectangle(_)), _) => {
+                    return Err(ProjectError::DimensionMismatch(
+                        "a 2D port's region is a stretch of its face, { start, end }".into(),
+                    ));
+                }
+                (Some(PortRegion::Span(_)), _) => {
+                    return Err(ProjectError::DimensionMismatch(
+                        "a 3D port's region is a rectangle of its face, { min, max }".into(),
+                    ));
+                }
+            }
+            if let Some(PortRegion::Rectangle(region)) = region {
+                let tangents = face.tangents();
+                for (corner, point) in [("min", &region.min), ("max", &region.max)] {
+                    for axis in Axis::ALL {
+                        if point.get(axis).is_some() != tangents.contains(&axis) {
+                            return Err(ProjectError::DimensionMismatch(format!(
+                                "the region of a port on {} gives {} and {} of its corners, \
+                                 not {}: region.{corner}",
+                                face.name(),
+                                tangents[0].name(),
+                                tangents[1].name(),
+                                axis.name()
+                            )));
+                        }
+                    }
+                }
             }
         }
         for mode in self.modes() {
-            let Mode::Eigenmode { number, .. } = mode else {
+            let Mode::Eigenmode { number, system } = mode else {
                 continue;
             };
+            match (system, dimension) {
+                (None, Dimension::Two) => {
+                    return Err(ProjectError::InvalidExcitation(
+                        "a 2D eigenmode needs a system, te_y or tm_y".into(),
+                    ));
+                }
+                (Some(_), Dimension::Three) => {
+                    return Err(ProjectError::DimensionMismatch(
+                        "3D modes are hybrid: a 3D eigenmode has a number, without a system".into(),
+                    ));
+                }
+                _ => {}
+            }
             if !matches!(self, ExcitationKind::WaveguidePort { .. }) {
                 return Err(ProjectError::InvalidExcitation(
                     "a discrete port's modes are TEM".into(),

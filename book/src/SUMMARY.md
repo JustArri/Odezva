@@ -84,6 +84,7 @@
 - [2D FDTD elements](design/fdtd-2d-elements.md)
 - [2D FDTD on a GPU](design/fdtd-2d-gpu.md)
 - [3D FDTD](design/fdtd-3d.md)
+- [3D FDTD ports](design/fdtd-3d-ports.md)
 - [Arrays](design/arrays.md)
 - [1D frequency domain](design/fdfd-1d.md)
 - [TDR](design/tdr.md)

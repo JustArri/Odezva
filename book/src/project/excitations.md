@@ -113,9 +113,9 @@ defines S-parameters. It was called `port` before discrete ports came;
 
 | Field | Values | Meaning |
 |---|---|---|
-| `face` | `z_min`, `z_max`; in 2D also `x_min`, `x_max` | The domain face it sits on |
+| `face` | `z_min`, `z_max`; in 2D also `x_min`, `x_max`; in 3D any of the six | The domain face it sits on |
 | `modes` | at least one | The line's modes it drives and receives |
-| `region` | 2D, optional, `{ "start", "end" }` in the length unit | The stretch of the face it takes, along x on z faces and along z on x faces; absent, all of it |
+| `region` | optional; 2D `{ "start", "end" }`, 3D `{ "min", "max" }` in the length unit | The stretch of the face it takes, along x on z faces and along z on x faces in 2D; in 3D the rectangle of the face along its two tangent axes; absent, all of it |
 | `reference_impedance` | optional, resistance unit (Ω by default), positive | The impedance S-parameters are referred to, for every mode |
 | `reference_plane` | optional, length unit | Where S-parameters are referred to: the distance out from the face, negative into the domain ([design](../design/reference-planes.md)) |
 
@@ -177,6 +177,33 @@ defines S-parameters. It was called `port` before discrete ports came;
   driven across it rings for a long time.
 - `POST /api/jobs/port-modes` answers each port's first modes without
   running, to pick numbers from ([solver](../solvers/fdtd-2d.md#ports)).
+
+### In 3D
+
+```json
+{ "name": "in", "signal": 0,
+  "kind": { "type": "waveguide_port", "face": "z_min",
+            "region": { "min": { "x": "-4", "y": "-2" },
+                        "max": { "x": "4",  "y": "2" } },
+            "modes": [ { "type": "eigenmode", "number": 1 } ] } }
+```
+
+- A face is a plane that crosses whatever guide reaches it; its modes are
+  **eigenmodes** of that plane, solved on the solver's grid. They are
+  hybrid, so an eigenmode has no `system` (`dimension_mismatch` if it
+  has one); `number` counts from 1 by falling effective index at the
+  solver's mode frequency.
+- A `region` is a rectangle with exactly the face's two tangent axes: x
+  and y on z faces, y and z on x faces, z and x on y faces
+  (`dimension_mismatch` otherwise). Regions on one face may not overlap.
+- Where a face's first mode is **degenerate** (a square guide, an empty
+  periodic cell), the modes of the set are turned so that mode 1 has its
+  mean E along the first tangent axis and mode 2 along the second; a
+  `tem` mode takes the combination of mode 1's set whose E points along
+  its angle, from the first tangent axis towards the second.
+- Each mode carries **1 W** at the signal's peak, and its S-parameters
+  are referred to that: `reference_impedance` is refused in 3D, as in
+  2D.
 
 ## Discrete port
 

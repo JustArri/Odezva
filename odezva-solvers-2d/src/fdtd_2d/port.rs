@@ -23,7 +23,7 @@ use super::{
 use crate::{
     data::{
         domain::Face,
-        excitation::{ExcitationKind, System, Terminal},
+        excitation::{ExcitationKind, PortRegion, System, Terminal},
         geometry::Axis,
         model::{Model, mode_key},
     },
@@ -689,10 +689,13 @@ impl Ports {
                 ));
             }
             let region = match region {
-                Some(span) => Some((
+                Some(PortRegion::Span(span)) => Some((
                     constant(&span.start, "a port's region")?,
                     constant(&span.end, "a port's region")?,
                 )),
+                Some(PortRegion::Rectangle(_)) => {
+                    return Err("a 2D port's region is a stretch of its face".into());
+                }
                 None => None,
             };
             let plane = match reference_plane {
@@ -1003,10 +1006,13 @@ pub(super) fn survey(
             continue;
         };
         let region = match region {
-            Some(span) => Some((
+            Some(PortRegion::Span(span)) => Some((
                 constant(&span.start, "a port's region")?,
                 constant(&span.end, "a port's region")?,
             )),
+            Some(PortRegion::Rectangle(_)) => {
+                return Err("a 2D port's region is a stretch of its face".into());
+            }
             None => None,
         };
         let line = PortLine::new(space, &excitation.name, *face, region, 0.0)?;

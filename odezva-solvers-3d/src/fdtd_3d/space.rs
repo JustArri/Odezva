@@ -157,6 +157,16 @@ pub(super) struct SpaceSettings {
     /// The highest frequency, Hz, up to which lossy metals' impedances
     /// hold.
     pub max_frequency: f64,
+    /// Where conductors keep the staircase whatever the subpixels.
+    pub slabs: Vec<Slab>,
+}
+
+/// The points whose p along `axis` lies from `low` to `high`.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Slab {
+    pub axis: usize,
+    pub low: usize,
+    pub high: usize,
 }
 
 pub(super) struct Space {
@@ -325,6 +335,7 @@ impl Space {
             settings.subpixel > 1,
             courant,
             settings.max_frequency,
+            &settings.slabs,
         )?;
         Ok(space)
     }
@@ -598,25 +609,24 @@ fn point_fill(
     });
     let own = materials.at(position);
     let pec = |material: usize| materials.values[material][axis].pec;
-    // An E in a conductor whose edge is partly outside it stands for the
-    // open part, which the conformal walls take; on the staircase it is
-    // held at 0.
+    // An E in a conductor whose edge, ends included, is partly outside it
+    // stands for the open part, which the conformal walls take; on the
+    // staircase too it stays free, so that every held edge joins nodes in
+    // the conductor, where its surface charge sits.
     let mut edge = None;
     if component.electric() && pec(own) {
-        if subpixel > 1 {
-            let line = &lines[axis];
-            let (from, to) = (
-                line.nodes[p[axis] - 1].clamp(extent[axis][0], extent[axis][1]),
-                line.nodes[p[axis]].clamp(extent[axis][0], extent[axis][1]),
-            );
-            edge = (0..EDGE_SAMPLES)
-                .map(|k| {
-                    let mut point = position;
-                    point[axis] = from + (k as f64 + 0.5) / EDGE_SAMPLES as f64 * (to - from);
-                    materials.at(point)
-                })
-                .find(|&material| !pec(material));
-        }
+        let line = &lines[axis];
+        let (from, to) = (
+            line.nodes[p[axis] - 1].clamp(extent[axis][0], extent[axis][1]),
+            line.nodes[p[axis]].clamp(extent[axis][0], extent[axis][1]),
+        );
+        edge = (0..=EDGE_SAMPLES)
+            .map(|k| {
+                let mut point = position;
+                point[axis] = from + k as f64 / EDGE_SAMPLES as f64 * (to - from);
+                materials.at(point)
+            })
+            .find(|&material| !pec(material));
         if edge.is_none() {
             return (Fill::Conductor, position);
         }

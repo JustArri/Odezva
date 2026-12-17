@@ -26,6 +26,7 @@
     import { errorMessage } from '$lib/api/fetch';
     import { appendObject, confirmDeleteGroup, confirmDeleteObject } from '$lib/objects';
     import { cssColor } from '$lib/materials';
+    import { isSpan } from '$lib/excitations';
     import { constant, formatAt, niceStep } from '$lib/geometry';
     import {
         drawOrder,
@@ -64,7 +65,7 @@
     } from '$lib/transform';
     import { groupContentBounds, isInside, middle, shapeBounds } from '$lib/tree';
     import { formatNumber, lengthUnits } from '$lib/units';
-    import { select, selectGroup, selectedGroup, selectedId } from '$lib/selection';
+    import { select, selectedGroup, selectedId } from '$lib/selection';
     import { ui, type CanvasGrid } from '$lib/state/ui.svelte';
     import { drawnNodes, meshView2d } from '$lib/meshView';
     import { loadMesh } from '$lib/state/meshLoader.svelte';
@@ -761,8 +762,9 @@
                 if (kind.face === 'y_min' || kind.face === 'y_max') return [];
                 const line = faceLine(kind.face, extent.outer);
                 const alongX = kind.face === 'z_min' || kind.face === 'z_max';
-                const start = kind.region ? constant(kind.region.start.value) : null;
-                const end = kind.region ? constant(kind.region.end.value) : null;
+                const span = kind.region && isSpan(kind.region) ? kind.region : null;
+                const start = span ? constant(span.start.value) : null;
+                const end = span ? constant(span.end.value) : null;
                 if (start != null && end != null) {
                     if (alongX) [line.x1, line.x2] = [px(start), px(end)];
                     else [line.y1, line.y2] = [pz(start), pz(end)];
