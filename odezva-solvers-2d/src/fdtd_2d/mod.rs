@@ -1879,6 +1879,14 @@ impl<'a> Problem<'a> {
                     + imaginary
                         .as_ref()
                         .map_or(0.0, |part| part.fields.energy(space, &part.general));
+                // A diverged run's NaN never raises the peak, which reads as
+                // decayed.
+                if !energy.is_finite() {
+                    return Err(SolverError::Failed(format!(
+                        "{run_name}: the fields diverged at t = {:.4} {time_symbol}",
+                        time / time_scale
+                    )));
+                }
                 peak_energy = peak_energy.max(energy);
                 energy_db = 10.0 * (energy / peak_energy).log10();
                 if let Some(series) = &mut energy_series {

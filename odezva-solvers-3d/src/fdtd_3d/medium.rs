@@ -17,7 +17,7 @@ use crate::{
     jobs::solver::SolverInput,
 };
 pub(super) use odezva_fdtd::medium::{C_0, EPS_0, MU_0, Medium};
-use odezva_fdtd::medium::{Material, Materials as AxisMaterials, Property, SPACE_SAMPLES};
+use odezva_fdtd::medium::{Material, Materials as AxisMaterials, Property};
 
 /// A material's values along one axis: ε and μ (absolute) and the
 /// conductivities, where they are constant; a varying one holds its value
@@ -69,15 +69,6 @@ impl Materials {
             names.push(material.name.clone());
             let along = |axis: &AxisMaterials| -> Result<Values, String> {
                 let material = &axis.list[index];
-                let unsupported = |what: &str| {
-                    Err(format!(
-                        "material '{}' {what}, which the 3D FDTD does not step yet",
-                        material.name
-                    ))
-                };
-                if material.metal.is_some() {
-                    return unsupported("is a lossy metal");
-                }
                 let constant = |property: &Property, unused: f64| match *property {
                     Property::Constant(value) => value,
                     Property::Varying { .. } => unused,
@@ -274,6 +265,11 @@ fn slower(pair: (Medium, Medium)) -> Medium {
         ..a
     }
 }
+
+/// A varying material is sampled on this many points along each axis of
+/// each region it fills: 2D's 33 per axis would make 36 000 points a
+/// region, each sampled over the whole run.
+const SPACE_SAMPLES: usize = 12;
 
 /// Whether a property of `material` varies in space or time.
 fn varies(material: &Material) -> bool {

@@ -16,7 +16,7 @@ use super::{
 };
 use crate::{expressions::runtime::ExpressionRuntime, jobs::solver::SolverInput};
 use odezva_fdtd::{
-    point::{Point, Quantity},
+    point::{Coefficients, Point, Quantity},
     pool::Pool,
 };
 use std::sync::Mutex;
@@ -83,17 +83,26 @@ impl General {
         for component in Component::ALL {
             let (electric, along) = (component.electric(), component.axis());
             for site in &space.sites[component.index()] {
-                let entry = space.entry(component, site.index);
-                let vacuum = if electric {
-                    super::medium::EPS_0
-                } else {
-                    super::medium::MU_0
-                };
+                // The lowest value each side takes, which the time step
+                // allows.
+                let lowest: f64 = site
+                    .sides
+                    .iter()
+                    .map(|&(material, weight)| {
+                        let medium = &materials.media[material];
+                        weight
+                            * if electric {
+                                medium.eps / super::medium::EPS_0
+                            } else {
+                                medium.mu / super::medium::MU_0
+                            }
+                    })
+                    .sum();
                 points[component.index()].push(Point::new(
                     site.index,
                     site.sides.clone(),
                     positions[along].len(),
-                    entry.value / vacuum,
+                    lowest,
                     electric,
                     &materials.axes[along],
                     space.dt,
@@ -138,9 +147,33 @@ impl General {
         Ok(general)
     }
 
-    /// Whether there are no general points.
-    pub fn is_empty(&self) -> bool {
-        self.points.iter().all(Vec::is_empty)
+    /// Whether the points of `component` change in time.
+    pub fn changing(&self, component: Component) -> bool {
+        let (relative, conductivity) = self.refresh[component.index()];
+        relative || conductivity
+    }
+
+    /// The values that change in time of E's points (`electric`) or H's,
+    /// as they are now, for a GPU: per point of a changing component, its
+    /// ε (μ), dt σ/2 and four coefficients per term.
+    pub fn values(&self, electric: bool, values: &mut Vec<f32>) {
+        for component in Component::ALL {
+            if component.electric() != electric || !self.changing(component) {
+                continue;
+            }
+            for point in &self.points[component.index()] {
+                values.push((point.vacuum * point.relative) as f32);
+                values.push((self.dt * point.conductivity() / 2.0) as f32);
+                for term in point.coefficients() {
+                    values.extend(coefficient_words(term));
+                }
+            }
+        }
+    }
+
+    /// The points of `component`.
+    pub fn points(&self, component: Component) -> &[Point] {
+        &self.points[component.index()]
     }
 
     /// Before the H update to `time` = t + dt/2: μ_r of H points and σ of
@@ -295,4 +328,14 @@ impl General {
         let slot = *self.slots[component.index()].get(index)?;
         (slot != NONE).then(|| &self.points[component.index()][slot as usize])
     }
+}
+
+/// A term's four coefficients as a GPU takes them.
+pub(super) fn coefficient_words(term: Coefficients) -> [f32; 4] {
+    match term {
+        Coefficients::Debye { alpha, beta } => [alpha, beta, 0.0, 0.0],
+        Coefficients::Pair { alpha, beta } => [alpha.re, alpha.im, beta.re, beta.im],
+        Coefficients::Oscillator { a, b, c } => [a, b, c, 0.0],
+    }
+    .map(|value| value as f32)
 }

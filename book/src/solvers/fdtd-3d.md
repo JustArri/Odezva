@@ -9,11 +9,11 @@ domain on a graded rectilinear Yee grid in x, y and z, for
 This is phase 2 of five, in part. It takes materials averaged where they
 meet and anisotropic along the axes, that may vary in space and time, be
 dispersive (Debye, Lorentz, Drude, loss tangents, tables) or nonlinear
-(χ⁽²⁾, χ⁽³⁾); perfect conductors, every boundary with a convolutional
-PML on open faces, plane waves at any angle, probes, and field monitors
-at frequencies and at times. Its capabilities leave out what it cannot
-step yet: lossy metal, waveguide and discrete ports, elements and
-sources; a run that needs them fails and names the material or
+(χ⁽²⁾, χ⁽³⁾); perfect conductors and lossy metals with conformal walls,
+every boundary with a convolutional PML on open faces, plane waves at
+any angle, probes, and field monitors at frequencies and at times. Its
+capabilities leave out what it cannot step yet: waveguide and discrete
+ports, elements and sources; a run that needs them fails and names the
 excitation.
 
 The GUI draws 3D projects in a 3D view and edits them in its forms.
@@ -67,8 +67,15 @@ each axis, for the fastest material.
 Each component takes its material at its own point and, where its dual
 cell holds more than one, averages ε (μ for H) over `subpixel`³ samples:
 harmonically across the interface and arithmetically along it, weighted
-by how far the component points across it. A tangential E inside a
-perfect conductor, or on its face, is held at 0 (staircased).
+by how far the component points across it.
+
+Conductors' walls lie where the geometry puts them: an H whose cell face
+a conductor cuts takes its update from the face's open part, so curved
+and slanted walls converge instead of moving by up to a cell. With
+`subpixel` at 1 they are a staircase: a tangential E inside a conductor,
+or on its face, is held at 0. A lossy metal is a perfect conductor whose
+walls carry its surface impedance, valid while its skin depth is small
+against the metal; its σ and μ_r must be constant.
 
 A material that varies in space only is read at each point and averaged
 as a constant one. Points that reach a material that varies in time, is
@@ -100,6 +107,11 @@ The tests compare against analytic answers:
 - a perfectly conducting sheet reflects everything, within 1 %;
 - Lorentz and Drude slabs within 1.5 % of the analytic slab at 3, 5 and
   8 GHz, both polarizations;
+- a perfectly conducting cylinder's field against the series within 0.7 %
+  (H along it) and 2.6 % (E along it) at 30 cells per wavelength, where
+  the staircase is 8 % and 14 % off;
+- a lossy metal plate reflects as its surface impedance says, within
+  1.5 %;
 - a graded slab's fields alike within 0.5 % through the fixed and the
   general update;
 - χ⁽²⁾ and χ⁽³⁾ slabs' harmonics within 1 % of the weak-field solution;

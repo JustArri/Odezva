@@ -11,7 +11,10 @@
 //! the one a GPU kernel reads. Entry 0 holds E at 0: perfect conductors
 //! and walls.
 
-use super::medium::{EPS_0, MU_0, Materials};
+use super::{
+    medium::{EPS_0, MU_0, Materials},
+    walls::Walls,
+};
 use crate::jobs::solver::SolverInput;
 use odezva_fdtd::{
     grid::{End, Line},
@@ -151,6 +154,9 @@ pub(super) struct SpaceSettings {
     pub threads: Option<usize>,
     /// Where the CPML's shift takes over, Hz.
     pub pml_shift_frequency: f64,
+    /// The highest frequency, Hz, up to which lossy metals' impedances
+    /// hold.
+    pub max_frequency: f64,
 }
 
 pub(super) struct Space {
@@ -166,6 +172,8 @@ pub(super) struct Space {
     /// Per axis and lattice, the length at each p.
     pub length: [[Vec<f64>; 2]; 3],
     pub pml: [AxisPml; 3],
+    /// Where conductors' walls cut H.
+    pub walls: Walls,
     /// Per component, the points that take the general update.
     pub sites: [Vec<Site>; 6],
     pub pool: Pool,
@@ -225,6 +233,10 @@ const PML_KAPPA: f64 = 15.0;
 /// Points' dual cells are sampled this many times along each axis (and
 /// once at their corners and middle) to tell one material from several.
 const PROBES: [f64; 3] = [0.0, 0.5, 1.0];
+
+/// Samples along an E edge that may be partly outside a conductor, as the
+/// walls take them.
+const EDGE_SAMPLES: usize = 32;
 
 impl Space {
     pub fn new(
@@ -295,6 +307,7 @@ impl Space {
             inverse,
             length,
             pml,
+            walls: Walls::default(),
             sites: Default::default(),
             pool,
         };
@@ -306,6 +319,13 @@ impl Space {
             let places = &space.places;
             space.sites[component.index()].retain(|site| places[base + site.index] != 0);
         }
+        space.walls = Walls::new(
+            &mut space,
+            materials,
+            settings.subpixel > 1,
+            courant,
+            settings.max_frequency,
+        )?;
         Ok(space)
     }
 
@@ -470,6 +490,21 @@ impl Space {
     }
 
     /// The table entry of `component` at array index `index`.
+    /// The place of `entry` in the table, added if new.
+    pub fn place(&mut self, entry: Entry) -> u32 {
+        match self
+            .table
+            .iter()
+            .rposition(|known| key(known) == key(&entry))
+        {
+            Some(place) => place as u32,
+            None => {
+                self.table.push(entry);
+                (self.table.len() - 1) as u32
+            }
+        }
+    }
+
     pub fn entry(&self, component: Component, index: usize) -> &Entry {
         &self.table[self.places[component.index() * self.layout.size() + index] as usize]
     }
@@ -563,9 +598,34 @@ fn point_fill(
     });
     let own = materials.at(position);
     let pec = |material: usize| materials.values[material][axis].pec;
+    // An E in a conductor whose edge is partly outside it stands for the
+    // open part, which the conformal walls take; on the staircase it is
+    // held at 0.
+    let mut edge = None;
     if component.electric() && pec(own) {
-        return (Fill::Conductor, position);
+        if subpixel > 1 {
+            let line = &lines[axis];
+            let (from, to) = (
+                line.nodes[p[axis] - 1].clamp(extent[axis][0], extent[axis][1]),
+                line.nodes[p[axis]].clamp(extent[axis][0], extent[axis][1]),
+            );
+            edge = (0..EDGE_SAMPLES)
+                .map(|k| {
+                    let mut point = position;
+                    point[axis] = from + (k as f64 + 0.5) / EDGE_SAMPLES as f64 * (to - from);
+                    materials.at(point)
+                })
+                .find(|&material| !pec(material));
+        }
+        if edge.is_none() {
+            return (Fill::Conductor, position);
+        }
     }
+    let alone = |own: usize| match edge {
+        Some(material) => Fill::One(material),
+        None if pec(own) => Fill::Conductor,
+        None => Fill::One(own),
+    };
     let bounds = [
         span[0][0], span[1][0], span[2][0], span[0][1], span[1][1], span[2][1],
     ];
@@ -583,12 +643,7 @@ fn point_fill(
         }
     }
     if !mixed || subpixel == 1 {
-        let fill = if pec(own) {
-            Fill::Conductor
-        } else {
-            Fill::One(own)
-        };
-        return (fill, position);
+        return (alone(own), position);
     }
     // Subpixel samples over the dual cell; conductors left out. The
     // interface's normal points from the cell's middle towards where its
@@ -619,7 +674,7 @@ fn point_fill(
         }
     }
     if count == 0 {
-        return (Fill::Conductor, position);
+        return (alone(own), position);
     }
     // In each axis' own units, so cells of any shape weigh alike.
     let scaled: [f64; 3] = std::array::from_fn(|a| normal[a] * (span[a][1] - span[a][0]));
@@ -659,7 +714,26 @@ fn classify(
             if electric { medium.eps } else { medium.mu }
         };
         let value: f64 = sides.iter().map(|&(m, w)| w * lowest(m)).sum();
-        let entry = coefficients(value, 0.0, dt);
+        // What the energy reads: the value itself where it is constant.
+        let constant = |material: usize| {
+            let values = materials.values[material][axis];
+            let (varies, constant) = if electric {
+                (
+                    materials.axes[axis].list[material].eps_r.is_varying(),
+                    values.eps,
+                )
+            } else {
+                (
+                    materials.axes[axis].list[material].mu_r.is_varying(),
+                    values.mu,
+                )
+            };
+            if varies { lowest(material) } else { constant }
+        };
+        let entry = Entry {
+            value: sides.iter().map(|&(m, w)| w * constant(m)).sum(),
+            ..coefficients(value, 0.0, dt)
+        };
         return Found::Site(
             Site {
                 index,

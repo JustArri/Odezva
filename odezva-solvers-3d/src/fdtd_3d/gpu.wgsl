@@ -19,6 +19,12 @@ const AE: u32 = {AE}u;
 const AH: u32 = {AH}u;
 const WAVES: u32 = {WAVES}u;
 const EW: u32 = {EW}u;
+const WALLS: u32 = {WALLS}u;
+const GE: u32 = {GE}u;
+const GH: u32 = {GH}u;
+// The general points' values per step after the waves' drives.
+const GV: u32 = {GV}u;
+const DT: f32 = {DT};
 
 const NONE: u32 = 0xffffffffu;
 const HELD: u32 = 0xfffffffeu;
@@ -84,6 +90,18 @@ struct Record {
 @group(0) @binding(12) var<storage, read_write> gathered: array<f32>;
 @group(0) @binding(13) var<storage, read_write> partials: array<f32>;
 @group(0) @binding(14) var<uniform> step: Step;
+// Conductors' walls: WALLS headers (target, first term, count, factor),
+// then the terms (E, weight).
+@group(0) @binding(15) var<storage, read> walls: array<u32>;
+// The general points, E's then H's: 12 words each (target, first term,
+// term count, nonlinear, ε or μ, dt σ/2, ε₀χ⁽²⁾, ε₀χ⁽³⁾, and where its
+// values that change in time lie in each step's drives, NONE if they do
+// not), then their terms, 8 words each (kind: 0 Debye, 1 pole pair,
+// 2 Lorentz or Drude; then its coefficients).
+@group(0) @binding(16) var<storage, read> general: array<u32>;
+// Per point its flux, the field before the update and E⊥²; then per term
+// its two values (P and the last P, or P's real and imaginary parts).
+@group(0) @binding(17) var<storage, read_write> state: array<f32>;
 
 fn inside(p: vec3<u32>) -> bool {
     return p.x >= 1u && p.y >= 1u && p.z >= 1u && p.x <= NX && p.y <= NY && p.z <= NZ;
@@ -111,6 +129,188 @@ fn update_e(@builtin(global_invocation_id) p: vec3<u32>) {
     let ry = axes[SX + p.y];
     let rz = axes[SX + SY + p.z];
 {UPDATE_E}
+}
+
+// Conductors' walls: H takes the rest of its update from the open part.
+@compute @workgroup_size(64)
+fn walls_h(@builtin(global_invocation_id) id: vec3<u32>) {
+    let w = id.x;
+    if w >= WALLS {
+        return;
+    }
+    let first = walls[4u * w + 1u];
+    let count = walls[4u * w + 2u];
+    var curl = 0.0;
+    for (var t = 0u; t < count; t++) {
+        let o = 4u * WALLS + 2u * (first + t);
+        curl += bitcast<f32>(walls[o + 1u]) * f[walls[o]];
+    }
+    f[walls[4u * w]] += bitcast<f32>(walls[4u * w + 3u]) * curl;
+}
+
+fn real(word: u32) -> f32 {
+    return bitcast<f32>(word);
+}
+
+// Keeps point k's field before the update and, for nonlinear E, the
+// squares of the other two E components, each averaged over its four
+// neighbors.
+fn keep(k: u32) {
+    let at = general[12u * k];
+    state[4u * k + 1u] = f[at];
+    if general[12u * k + 3u] == 0u {
+        return;
+    }
+    let c = at / SIZE;
+    let i = at % SIZE;
+    let strides = array<u32, 3>(1u, SX, SX * SY);
+    let su = strides[c];
+    var transverse = 0.0;
+    for (var t = 0u; t < 3u; t++) {
+        if t == c {
+            continue;
+        }
+        let base = t * SIZE;
+        let st = strides[t];
+        let a = f[base + i - su];
+        let b = f[base + i];
+        let d = f[base + i + st - su];
+        let e = f[base + i + st];
+        transverse += (a * a + b * b + d * d + e * e) / 4.0;
+    }
+    state[4u * k + 2u] = transverse;
+}
+
+@compute @workgroup_size(64)
+fn keep_e(@builtin(global_invocation_id) id: vec3<u32>) {
+    if id.x < GE {
+        keep(id.x);
+    }
+}
+
+@compute @workgroup_size(64)
+fn keep_h(@builtin(global_invocation_id) id: vec3<u32>) {
+    if id.x < GH {
+        keep(GE + id.x);
+    }
+}
+
+// Steps point k from the drive the fixed update took, x⁺ = a x + b s, as
+// the CPU's general update does.
+fn advance(k: u32) {
+    let o = 12u * k;
+    let at = general[o];
+    let first = general[o + 1u];
+    let count = general[o + 2u];
+    let slot = general[o + 8u];
+    var value = real(general[o + 4u]);
+    var half_loss = real(general[o + 5u]);
+    let values = step.k * (WAVES + GV) + WAVES + slot;
+    if slot != NONE {
+        value = drives[values];
+        half_loss = drives[values + 1u];
+    }
+    let old = state[4u * k + 1u];
+    let entry = table[coef[at]];
+    let drive = (f[at] - entry.x * old) / entry.y;
+    let flux = state[4u * k] + DT * drive;
+    var numerator = flux - half_loss * old;
+    var denominator = value + half_loss;
+    let terms = 12u * (GE + GH);
+    let states = 4u * (GE + GH);
+    for (var t = first; t < first + count; t++) {
+        let w = terms + 8u * t;
+        let s = states + 2u * t;
+        let kind = general[w];
+        var c = vec4<f32>(
+            real(general[w + 1u]),
+            real(general[w + 2u]),
+            real(general[w + 3u]),
+            real(general[w + 4u]),
+        );
+        if slot != NONE {
+            let v = values + 2u + 4u * (t - first);
+            c = vec4<f32>(drives[v], drives[v + 1u], drives[v + 2u], drives[v + 3u]);
+        }
+        let c0 = c.x;
+        let c1 = c.y;
+        let c2 = c.z;
+        let c3 = c.w;
+        if kind == 0u {
+            numerator -= c0 * state[s] + c1 * old;
+            denominator += c1;
+        } else if kind == 1u {
+            numerator -= 2.0 * (c0 * state[s] - c1 * state[s + 1u] + c2 * old);
+            denominator += 2.0 * c2;
+        } else {
+            let next = c0 * state[s] + c1 * state[s + 1u] + c2 * old;
+            state[s + 1u] = state[s];
+            state[s] = next;
+            numerator -= next;
+        }
+    }
+    var field = numerator / denominator;
+    if general[o + 3u] != 0u {
+        // E with denominator E + ε₀(χ⁽²⁾E² + χ⁽³⁾(E² + E⊥²)E) = numerator,
+        // by Newton's method from the linear solution.
+        let chi2 = real(general[o + 6u]);
+        let chi3 = real(general[o + 7u]);
+        let transverse = state[4u * k + 2u];
+        for (var n = 0u; n < 30u; n++) {
+            let residual = denominator * field + chi2 * field * field
+                + chi3 * (field * field + transverse) * field - numerator;
+            let slope = denominator + 2.0 * chi2 * field + chi3 * (3.0 * field * field + transverse);
+            let step = residual / slope;
+            field -= step;
+            if abs(step) <= 1e-7 * abs(field) {
+                break;
+            }
+        }
+    }
+    let sum = field + old;
+    state[4u * k] = flux - half_loss * sum;
+    for (var t = first; t < first + count; t++) {
+        let w = terms + 8u * t;
+        let s = states + 2u * t;
+        let kind = general[w];
+        var c = vec4<f32>(
+            real(general[w + 1u]),
+            real(general[w + 2u]),
+            real(general[w + 3u]),
+            real(general[w + 4u]),
+        );
+        if slot != NONE {
+            let v = values + 2u + 4u * (t - first);
+            c = vec4<f32>(drives[v], drives[v + 1u], drives[v + 2u], drives[v + 3u]);
+        }
+        let c0 = c.x;
+        let c1 = c.y;
+        let c2 = c.z;
+        let c3 = c.w;
+        if kind == 0u {
+            state[s] = c0 * state[s] + c1 * sum;
+        } else if kind == 1u {
+            let re = c0 * state[s] - c1 * state[s + 1u] + c2 * sum;
+            let im = c0 * state[s + 1u] + c1 * state[s] + c3 * sum;
+            state[s] = re;
+            state[s + 1u] = im;
+        }
+    }
+    f[at] = field;
+}
+
+@compute @workgroup_size(64)
+fn general_e(@builtin(global_invocation_id) id: vec3<u32>) {
+    if id.x < GE {
+        advance(id.x);
+    }
+}
+
+@compute @workgroup_size(64)
+fn general_h(@builtin(global_invocation_id) id: vec3<u32>) {
+    if id.x < GH {
+        advance(GE + id.x);
+    }
 }
 
 fn incident(place: vec4<u32>) -> f32 {
@@ -171,7 +371,7 @@ fn aux_e(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     if r.drive != NONE {
-        aux[id.x] = drives[step.k * WAVES + r.drive];
+        aux[id.x] = drives[step.k * (WAVES + GV) + r.drive];
         return;
     }
     aux[id.x] = r.a * aux[id.x] - r.b * (aux[r.index + 1u] - aux[r.index]);

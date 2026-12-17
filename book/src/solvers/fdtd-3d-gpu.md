@@ -9,9 +9,10 @@ the GPU, spectra and energies are summed in f64 on the CPU. Its results
 agree with the 3D FDTD's to between 10⁻⁷ and 10⁻⁵ of their largest
 values ([design](../design/fdtd-3d.md#on-a-gpu)).
 
-It takes all that phase 1 of the 3D FDTD takes: constant materials
-(averaged where they meet), perfect conductors, every boundary with a
-convolutional PML on open faces, plane waves at any angle, probes, and
+It takes all that the 3D FDTD takes but lossy metal: materials averaged
+where they meet, that may vary in space and time, be dispersive or
+nonlinear; perfect conductors with conformal walls, every boundary with
+a convolutional PML on open faces, plane waves at any angle, probes, and
 field monitors at frequencies and at times. It needs a GPU with Vulkan,
 Metal or DirectX 12; a run on a machine without one, or whose grid needs
 a buffer larger than the GPU binds, fails and says to run the setup with
@@ -31,6 +32,14 @@ batch, gathering after each step the values the probes and monitors read
 and summing the energy where the stop checks it, while the CPU records
 the batch before. Each component's update is written out for its axes
 when the run starts, with its PML terms only where its axes have PML.
+
+Points in materials that vary in time, are dispersive or are nonlinear
+step on the GPU too, after the fixed update, as on the CPU. Their values
+that change in time are evaluated on the CPU for a whole batch while the
+GPU steps the one before, and sent with the sources' values. The energy
+the stop checks counts such a point at its permittivity before the run,
+and leaves out nonlinear energy, so a run stopping on energy decay may
+end a check later or sooner than on the CPU.
 
 ## Speed
 

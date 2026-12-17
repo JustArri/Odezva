@@ -90,6 +90,19 @@ pub struct Point {
     pub transverse: f64,
 }
 
+/// A dispersion term's coefficients as the step takes them, for a solver
+/// that steps points elsewhere (a GPU).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Coefficients {
+    /// `P⁺ = α P + β (F⁺ + F)`.
+    Debye { alpha: f64, beta: f64 },
+    /// `P⁺ = a P + b P⁻ + c F`.
+    Oscillator { a: f64, b: f64, c: f64 },
+    /// A pole pair, `P⁺ = α P + β (F⁺ + F)` in complex numbers, the
+    /// polarization 2 Re P.
+    Pair { alpha: Complex, beta: Complex },
+}
+
 /// Which property a point takes from its materials.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Quantity {
@@ -103,6 +116,28 @@ impl Point {
     /// The conductivity now: S/m at a node, Ω/m at a cell.
     pub fn conductivity(&self) -> f64 {
         self.conductivity
+    }
+
+    /// Its terms' coefficients: Debye terms, then pole pairs, then Lorentz
+    /// and Drude terms.
+    pub fn coefficients(&self) -> Vec<Coefficients> {
+        let debye = self.debye.iter().map(|term| Coefficients::Debye {
+            alpha: term.alpha,
+            beta: term.beta,
+        });
+        let pairs = self.pairs.iter().map(|term| Coefficients::Pair {
+            alpha: term.alpha,
+            beta: term.beta,
+        });
+        let oscillators = self
+            .oscillators
+            .iter()
+            .map(|term| Coefficients::Oscillator {
+                a: term.a,
+                b: term.b,
+                c: term.c,
+            });
+        debye.chain(pairs).chain(oscillators).collect()
     }
 
     /// D at a node, B at a cell, at the field's time.
