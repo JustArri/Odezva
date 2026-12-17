@@ -173,6 +173,19 @@ A waveguide mode is two plane waves meeting the guide's end at an angle
 2 mm each, reflected 1 %, which the port measured as |S11|; 24 cells, or
 cells half as large, bring it below 10⁻⁴. The port tests take 24.
 
+### A line that carries DC rings past the decay level
+
+A parallel-plate line open at both ends carries a TEM mode down to DC.
+With a lumped element or a discrete port across it, the 3D run's energy
+fell to about −60 dB and then hardly decayed: what little the pulse puts
+in near DC travels to the PML, whose shift α makes it a poor absorber
+there, and comes back. The spectra in the band are barely affected (the
+run says so), but an energy balance read before the tail is gone missed
+0.5 % at a capacitor's resonance with the port.
+
+**Fix:** none in the solver; a run that needs the last 10⁻³ stops lower
+or later. `strip_run` in the 3D tests stops at −80 dB or 200 ns.
+
 ## Project model
 
 ### Regions on the domain's edge

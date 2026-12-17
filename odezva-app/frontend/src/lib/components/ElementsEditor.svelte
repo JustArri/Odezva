@@ -12,7 +12,7 @@
         ElementPatch,
         Topology
     } from '$lib/generated/editor/models';
-    import { middlePoint, pointText } from '$lib/points';
+    import { middlePoint, pathEnd, pointText } from '$lib/points';
     import { parseTouchstone } from '$lib/touchstoneImport';
     import { freshName } from '$lib/materials';
     import { ask } from '$lib/state/dialog.svelte';
@@ -76,6 +76,7 @@
             const id = await edits.elements.create(store, {
                 name: freshName('element', elements),
                 position: middlePoint(details),
+                end: pathEnd(details),
                 circuit: { type: 'rlc', topology: 'parallel', resistance: '50' }
             });
             await select(store.id, 'elements', id);

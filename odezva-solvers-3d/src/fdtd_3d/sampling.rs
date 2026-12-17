@@ -12,6 +12,7 @@
 //! ([design](../../../book/src/design/fdtd-2d-energy-balance.md)).
 
 use super::{
+    edges::{EdgeRun, Edges},
     fields::Fields,
     general::General,
     port::Ports,
@@ -20,7 +21,12 @@ use super::{
     walls::WallState,
 };
 use crate::{
-    data::{domain::Face, material::MaterialId},
+    data::{
+        domain::Face,
+        excitation::{ExcitationKind, Terminal},
+        material::MaterialId,
+        model::Model,
+    },
     jobs::results::{Array, Grid as ResultGrid},
     recording::{
         Exit, ExitKind, Fields as RecordedFields, FluxLine, FluxOwner, Frame as Sample, Loss,
@@ -58,6 +64,8 @@ struct FluxTerm {
 enum LossPoint {
     Material(Component, usize),
     Wall(usize),
+    /// An element's sheet.
+    Element(usize),
 }
 
 /// Taps with fewer points are sampled on one thread.
@@ -83,6 +91,9 @@ pub(super) struct GridMesh<'a> {
     space: &'a Space,
     frame: Frame,
     ports: &'a Ports,
+    edges: &'a Edges,
+    /// Each discrete port's terminal, sheet and resistance, Ω.
+    discrete: Vec<(Terminal, usize, f64)>,
     taps: Vec<Vec<Point>>,
     /// Each material's id, by its index.
     ids: Vec<MaterialId>,
@@ -92,11 +103,27 @@ pub(super) struct GridMesh<'a> {
 }
 
 impl<'a> GridMesh<'a> {
-    pub fn new(space: &'a Space, frame: Frame, ports: &'a Ports, ids: Vec<MaterialId>) -> Self {
+    pub fn new(
+        space: &'a Space,
+        frame: Frame,
+        (ports, edges, model): (&'a Ports, &'a Edges, &Model),
+        ids: Vec<MaterialId>,
+    ) -> Self {
+        let discrete = model
+            .excitations
+            .iter()
+            .filter(|excitation| matches!(excitation.kind, ExcitationKind::DiscretePort { .. }))
+            .filter_map(|excitation| {
+                let (sheet, resistance) = edges.elements.port(excitation.id)?;
+                Some((Terminal::new(excitation.id, 0), sheet, resistance))
+            })
+            .collect();
         Self {
             space,
             frame,
             ports,
+            edges,
+            discrete,
             taps: Vec::new(),
             ids,
             lossy: Vec::new(),
@@ -110,7 +137,7 @@ impl<'a> GridMesh<'a> {
             LossPoint::Material(component, index) => self.space.lossy[component.index()]
                 .iter()
                 .any(|site| site.index == index && site.dispersive),
-            LossPoint::Wall(_) => false,
+            LossPoint::Wall(_) | LossPoint::Element(_) => false,
         })
     }
 
@@ -440,6 +467,18 @@ impl Mesh for GridMesh<'_> {
                 scales: mode.scales.clone(),
                 cutoff: mode.cutoff,
             })
+            .chain(self.discrete.iter().map(|&(terminal, _, resistance)| Exit {
+                // Its waves are referred to its own resistance.
+                kind: ExitKind::Port {
+                    terminal,
+                    reference_impedance: resistance,
+                    reference: ReferencePlane::Delay(0.0),
+                },
+                eta: resistance,
+                basis: Vec::new(),
+                scales: Vec::new(),
+                cutoff: 0.0,
+            }))
             .collect()
     }
 
@@ -498,6 +537,22 @@ impl Mesh for GridMesh<'_> {
                 dispersive: false,
                 element: None,
                 booked: false,
+            });
+        }
+        // An element: its sheet's E and current, times s².
+        for (k, element) in self.edges.elements.list.iter().enumerate() {
+            let odezva_fdtd::elements::Owner::Element(id) = element.owner else {
+                continue;
+            };
+            self.lossy.push(LossPoint::Element(k));
+            lossy.push(Lossy {
+                magnetic: false,
+                volume: self.edges.weight(k),
+                shares: Vec::new(),
+                conduction: true,
+                dispersive: false,
+                element: Some(id),
+                booked: true,
             });
         }
         lossy
@@ -571,6 +626,10 @@ pub(super) struct View<'a> {
     pub incident: &'a [Incident],
     pub general: &'a General,
     pub walls: &'a WallState,
+    pub edges: Option<&'a EdgeRun<'a>>,
+    /// Per drive, the sheet it drives, if one, and its source now in the
+    /// sheet's units.
+    pub sheets: &'a [Option<(usize, f64)>],
 }
 
 impl View<'_> {
@@ -690,6 +749,28 @@ impl RecordedFields<f64> for View<'_> {
         for (wave, mode) in outgoing.iter_mut().zip(&self.mesh.ports.modes) {
             *wave = mode.outgoing(self.fields);
         }
+        // A discrete port's V − V_s/2 over √R, V_s while it drives.
+        let Some(edges) = self.edges else {
+            return;
+        };
+        let sheets = edges.sheets(self.fields);
+        let rest = &mut outgoing[self.mesh.ports.modes.len()..];
+        for (wave, &(_, sheet, resistance)) in rest.iter_mut().zip(&self.mesh.discrete) {
+            let own: f64 = self
+                .sheets
+                .iter()
+                .flatten()
+                .filter(|(driven, _)| *driven == sheet)
+                .map(|(_, source)| source / 2.0)
+                .sum();
+            let scale = self.mesh.edges.scale(sheet);
+            *wave = scale * (sheets[sheet] - own) / resistance.sqrt();
+        }
+    }
+
+    fn source(&self, drive: usize) -> Option<(f64, f64)> {
+        let (sheet, _) = (*self.sheets.get(drive)?)?;
+        Some(self.edges?.delivered(sheet, self.fields))
     }
 
     fn basis_waves(&self, electric: &mut [f64], magnetic: &mut [f64]) {
@@ -709,6 +790,14 @@ impl RecordedFields<f64> for View<'_> {
         let space = self.mesh.space;
         for (loss, point) in losses.iter_mut().zip(&self.mesh.lossy) {
             *loss = match *point {
+                LossPoint::Element(k) => {
+                    let (field, current) = self.edges.map_or((0.0, 0.0), |edges| edges.loss(k));
+                    Loss {
+                        field,
+                        current,
+                        polarization: 0.0,
+                    }
+                }
                 LossPoint::Wall(k) => Loss {
                     field: self.walls.middle[k],
                     current: self.walls.field[k],

@@ -2191,3 +2191,273 @@ fn port_signals_follow_the_mode_through_a_straight_guide() {
     eprintln!("the outgoing peak is {ratio:.4} of the incident");
     assert!((ratio - 1.0).abs() < 0.05, "the peak's ratio is {ratio}");
 }
+
+const ETA_0: f64 = 376.730_313_412;
+
+/// A parallel-plate line one 1 mm cell wide and one high: plates at x = 0
+/// and 1 mm, periodic across y, along z over 60 mm with open ends, at
+/// 1–3 GHz. Its fields are uniform across, so its characteristic impedance
+/// is η₀ Δx/Δy = η₀.
+fn strip_line() -> Project {
+    let mut project = Project::new(
+        "strip".into(),
+        Dimension::Three,
+        Units::default(),
+        Interval::new("1".into(), "3".into()),
+    )
+    .unwrap();
+    project
+        .update_domain(DomainPatch {
+            boundaries: Some(Faces {
+                x_min: Some(Boundary::Electric),
+                x_max: Some(Boundary::Electric),
+                y_min: Some(Boundary::Periodic),
+                y_max: Some(Boundary::Periodic),
+                z_min: Boundary::Open,
+                z_max: Boundary::Open,
+            }),
+            padding: Some(Faces::all(Dimension::Three, "0".to_owned())),
+            ..Default::default()
+        })
+        .unwrap();
+    project
+        .create_object(ObjectInput::new(
+            "space",
+            VACUUM,
+            cuboid(("0", "0", "0"), ("1", "1", "60")),
+        ))
+        .unwrap();
+    project
+}
+
+/// An element across the strip line's gap at z = 30 mm, on the near face
+/// of its periodic y.
+fn across(project: &mut Project, name: &str, circuit: crate::data::element::Circuit<String>) {
+    project
+        .create_element(crate::data::element::ElementInput {
+            name: name.into(),
+            position: point("0", "0", "30"),
+            end: Some(point("1", "0", "30")),
+            circuit,
+        })
+        .unwrap();
+}
+
+/// A strip-line run at 30 cells per wavelength with a 24-cell PML, to
+/// −80 dB or 200 ns: a line that carries DC keeps a slow tail near −60 dB,
+/// which its PML barely takes, and an element's resonance with a port rings
+/// into it.
+fn strip_run(project: &mut Project) -> Results<Array> {
+    let results = run_setup(
+        project,
+        SolverSetup::new("fdtd_3d")
+            .with("cells_per_wavelength", "30")
+            .with("pml_cells", "24")
+            .with("frequency_points", "11")
+            .with_choice("stop", "energy_decay")
+            .with("level_db", "-80")
+            .with_choice("time_limit", "set")
+            .with("max_time", "200"),
+    )
+    .unwrap();
+    for warning in &results.warnings {
+        eprintln!("warning: {warning}");
+    }
+    results
+}
+
+#[test]
+fn a_discrete_port_across_a_strip_line_sees_both_halves() {
+    for resistance in [50.0, 300.0] {
+        let mut project = strip_line();
+        project
+            .create_excitation(ExcitationInput {
+                name: "feed".into(),
+                signal: None,
+                kind: ExcitationKind::DiscretePort {
+                    position: point("0", "0", "30"),
+                    end: Some(point("1", "0", "30")),
+                    modes: vec![Mode::Tem {
+                        polarization: Polarization { angle: "0".into() },
+                    }],
+                    impedance: Some(resistance.to_string()),
+                },
+            })
+            .unwrap();
+        s_parameters(&mut project);
+        let results = strip_run(&mut project);
+        let (frequencies, n, s) = s_matrix(&results);
+        assert_eq!(n, 1);
+        let expected = (ETA_0 / 2.0 - resistance) / (ETA_0 / 2.0 + resistance);
+        let worst = s
+            .iter()
+            .map(|s| (*s - Complex::new(expected, 0.0)).abs())
+            .fold(0.0, f64::max);
+        eprintln!("{resistance} Ω: S11 off by up to {worst:.2e} over {frequencies:?}");
+        assert!(worst < 5e-3, "{resistance} Ω: S11 off by up to {worst}");
+    }
+}
+
+#[test]
+fn a_resistor_and_a_capacitor_on_a_strip_line_load_its_port_as_the_line_model_says() {
+    use crate::data::element::{Circuit, Topology};
+    // A 50 Ω port at z = 20 mm sees the matched left half in parallel with
+    // 20 mm of line to the load at 30 mm, which the matched right half
+    // shunts.
+    // Each load and its admittance at a frequency.
+    type Load = (Circuit<String>, fn(f64) -> Complex);
+    let cases: [Load; 2] = [
+        (Circuit::resistor("200"), |_| Complex::new(1.0 / 200.0, 0.0)),
+        (
+            Circuit::Rlc {
+                topology: Topology::Parallel,
+                resistance: None,
+                inductance: None,
+                capacitance: Some("0.5".into()),
+            },
+            |f| Complex::new(0.0, 2.0 * PI * f * 0.5e-12),
+        ),
+    ];
+    let one = Complex::new(1.0, 0.0);
+    let z0 = Complex::new(ETA_0, 0.0);
+    for (circuit, admittance) in cases {
+        let mut project = strip_line();
+        project
+            .create_excitation(ExcitationInput {
+                name: "feed".into(),
+                signal: None,
+                kind: ExcitationKind::DiscretePort {
+                    position: point("0", "0", "20"),
+                    end: Some(point("1", "0", "20")),
+                    modes: vec![Mode::Tem {
+                        polarization: Polarization { angle: "0".into() },
+                    }],
+                    impedance: Some("50".into()),
+                },
+            })
+            .unwrap();
+        s_parameters(&mut project);
+        energy_balance(&mut project);
+        across(&mut project, "load", circuit);
+        let results = strip_run(&mut project);
+        let (frequencies, n, s) = s_matrix(&results);
+        assert_eq!(n, 1);
+        let mut worst: f64 = 0.0;
+        for (k, &f) in frequencies.iter().enumerate() {
+            let load = one / (admittance(f) + one / z0);
+            let t = Complex::new(0.0, (2.0 * PI * f / C_0 * 0.01).tan());
+            let right = z0 * (load + z0 * t) / (z0 + load * t);
+            let seen = one / (one / z0 + one / right);
+            let fifty = Complex::new(50.0, 0.0);
+            let expected = (seen - fifty) / (seen + fifty);
+            worst = worst.max((s[k] - expected).abs());
+        }
+        let balance = balance_of(&results);
+        let incident = real(&balance.incident.data);
+        let residual = real(&balance.residual.data);
+        let leftover = residual
+            .iter()
+            .zip(incident)
+            .map(|(residual, incident)| (residual / incident).abs())
+            .fold(0.0, f64::max);
+        eprintln!("S11 off by up to {worst:.2e}, the balance's residual up to {leftover:.2e}");
+        assert!(worst < 5e-3, "S11 off by up to {worst}");
+        assert!(leftover < 5e-3, "the balance's residual up to {leftover}");
+    }
+}
+
+/// A discrete port at the middle of a path along z, from `z0` to `z1` mm at
+/// (x, y): a center-fed dipole whose arms are the path's wire edges.
+fn dipole(project: &mut Project, name: &str, (x, y): (&str, &str), (z0, z1): (&str, &str)) {
+    project
+        .create_excitation(ExcitationInput {
+            name: name.into(),
+            signal: None,
+            kind: ExcitationKind::DiscretePort {
+                position: point(x, y, z0),
+                end: Some(point(x, y, z1)),
+                modes: vec![Mode::Tem {
+                    polarization: Polarization { angle: "0".into() },
+                }],
+                impedance: Some("50".into()),
+            },
+        })
+        .unwrap();
+}
+
+#[test]
+fn two_dipoles_couple_reciprocally_and_keep_the_balance() {
+    let mut project = project(("40", "40", "60"), Boundary::Open, Boundary::Open);
+    dipole(&mut project, "a", ("12", "20"), ("20", "40"));
+    // Shorter and off the first's planes, so no symmetry makes S₂₁ = S₁₂.
+    dipole(&mut project, "b", ("26", "24"), ("24", "38"));
+    s_parameters(&mut project);
+    energy_balance(&mut project);
+    let results = run_setup(
+        &mut project,
+        SolverSetup::new("fdtd_3d")
+            .with("cells_per_wavelength", "15")
+            .with("frequency_points", "10")
+            .with_choice("stop", "energy_decay")
+            .with("level_db", "-60"),
+    )
+    .unwrap();
+    for warning in &results.warnings {
+        eprintln!("warning: {warning}");
+    }
+    let (frequencies, n, s) = s_matrix(&results);
+    assert_eq!(n, 2);
+    let (mut asymmetry, mut coupling): (f64, f64) = (0.0, 0.0);
+    for k in 0..frequencies.len() {
+        let at = |i: usize, j: usize| s[(k * n + i) * n + j];
+        asymmetry = asymmetry.max((at(1, 0) - at(0, 1)).abs());
+        coupling = coupling.max(at(1, 0).abs());
+        // Lossless around them: neither port gets back more than it sent.
+        let power = at(0, 0).abs().powi(2) + at(1, 0).abs().powi(2);
+        assert!(power < 1.0 + 1e-3, "|S11|² + |S21|² = {power}");
+    }
+    let balance = balance_of(&results);
+    let leftover = real(&balance.residual.data)
+        .iter()
+        .zip(real(&balance.incident.data))
+        .map(|(residual, incident)| (residual / incident).abs())
+        .fold(0.0, f64::max);
+    eprintln!(
+        "|S21| up to {coupling:.3}, |S21 − S12| up to {asymmetry:.2e}, the balance's residual \
+         up to {leftover:.2e}"
+    );
+    assert!(coupling > 0.05, "the dipoles hardly couple: {coupling}");
+    assert!(asymmetry < 1e-3, "|S21 − S12| up to {asymmetry}");
+    assert!(leftover < 1e-2, "the balance's residual up to {leftover}");
+}
+
+#[test]
+fn a_voltage_source_across_a_strip_line_launches_its_voltage_both_ways() {
+    // 2 V across the 1 mm gap, whatever the pitch, which a 3D source
+    // does not use: a wave of 2 V, 2000 V/m, each way.
+    let mut project = strip_line();
+    project
+        .create_excitation(ExcitationInput {
+            name: "drive".into(),
+            signal: None,
+            kind: ExcitationKind::VoltageSource {
+                position: point("0", "0", "30"),
+                end: Some(point("1", "0", "30")),
+                polarization: Polarization { angle: "0".into() },
+                pitch: "7".into(),
+                voltage: "2".into(),
+            },
+        })
+        .unwrap();
+    probe(&mut project, Component::X, ("0.5", "0", "15"));
+    probe(&mut project, Component::X, ("0.5", "0", "45"));
+    let results = strip_run(&mut project);
+    for index in 0..2 {
+        let (_, _, values) = signal(&results, index);
+        let peak = values.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+        assert!(
+            (peak / 2000.0 - 1.0).abs() < 1e-2,
+            "probe {index} peaks at {peak} V/m"
+        );
+    }
+}

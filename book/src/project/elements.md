@@ -8,8 +8,9 @@ projects and models). Elements hold no material and fill no volume.
 ```
 Element { name, position, end?, circuit }
 
-position: Point                 { z } in 1D, { x, z } in 2D
-end: Point                      2D only: the other end of an edge in the plane
+position: Point                 { z } in 1D, { x, z } in 2D, { x, y, z } in 3D
+end: Point                      2D: the other end of an edge in the plane;
+                                3D, required: the other end of the path
 
 circuit
 ├── rlc   { topology, resistance?, inductance?, capacitance? }
@@ -42,7 +43,8 @@ circuit
   the work that takes shows in the energy balance's `modulation` total.
 - **Position**: constant lengths, strictly inside the domain's extent; a
   position on or outside it is `outside_domain`. A 2D edge in the plane
-  may end on the extent's faces, but not run along one. Two elements at the same
+  may end on the extent's faces, but not run along one; a 3D path may
+  also run along them. Two elements at the same
   place are an `overlap`.
 - Solvers need the `lumped_elements` capability; others report the project
   as `unsupported`.
@@ -80,6 +82,34 @@ S₂₁ = 2 / (2 + η₀d/R).
 ```json
 { "name": "load", "position": { "x": "0", "z": "30" }, "end": { "x": "10", "z": "30" },
   "circuit": { "type": "rlc", "topology": "parallel", "resistance": "2" } }
+```
+
+## In 3D
+
+An element spans a **path of the grid's edges** between `position` and
+`end`, as CST's discrete edge ports do
+([design](../design/fdtd-3d.md#phase-4-elements-discrete-ports-and-sources)):
+
+- `end` is required (`invalid_shape` without it, or where it is
+  `position`). The mesh puts mesh lines through both, and the path runs
+  from `position` along x, then y, then z to `end`.
+- Its **device** sits on the path's middle edge and the rest is a
+  perfect wire. The device sees V = E Δ across that edge and carries a
+  current I through it: RLC values, a Touchstone block's admittance and a
+  diode or a circuit are the device's own, not per length or per square.
+  `pitch` plays no part.
+- A diode's or a circuit's `angle` is 0° (current from `position` to
+  `end`) or 180°.
+- The device may not sit on an edge the grid holds at 0: inside a perfect
+  conductor, on an electric or open face of the domain, or on the far face
+  of a periodic axis. Nor may it share an edge with another path, a
+  conductor's cut wall or a time-varying, dispersive or nonlinear
+  material. A run refuses these.
+
+```json
+{ "name": "load", "position": { "x": "0", "y": "0", "z": "29" },
+  "end": { "x": "0", "y": "0", "z": "31" },
+  "circuit": { "type": "rlc", "topology": "parallel", "resistance": "50" } }
 ```
 
 ## Diodes

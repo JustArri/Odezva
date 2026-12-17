@@ -993,10 +993,16 @@ impl Model {
             &mut issues,
         );
         let model_elements = build_elements(elements, &left_out.elements, engine, si, &mut issues);
-        if dimension == Dimension::Two {
-            check_edges_2d(&model_elements, &model_excitations, &mut issues);
+        if dimension != Dimension::One {
+            check_edges(dimension, &model_elements, &model_excitations, &mut issues);
         }
-        check_sheets(&model_elements, &model_excitations, extent, &mut issues);
+        check_sheets(
+            dimension,
+            &model_elements,
+            &model_excitations,
+            extent,
+            &mut issues,
+        );
         check_current_densities(&model_excitations, extent, &mut issues);
         if dimension != Dimension::One {
             check_port_regions(&model_excitations, extent, &mut issues);
@@ -2591,8 +2597,10 @@ fn build_elements(
 }
 
 /// Checks the places of lumped elements and discrete ports: strictly
-/// inside the extent, and no two at one place.
+/// inside the extent (in 3D, inside or on its faces), and no two at one
+/// place.
 fn check_sheets(
+    dimension: Dimension,
     elements: &[ModelElement],
     excitations: &[ModelExcitation],
     extent: Option<Bounds>,
@@ -2634,9 +2642,13 @@ fn check_sheets(
             None => None,
         };
         // An edge in the plane may end on the extent's faces, but not run
-        // along one.
+        // along one; a 3D path may also run along a face, where the solver
+        // refuses a device the face holds.
         let inside = |extent: &Bounds| match &end {
             None => extent.contains_strictly(&point),
+            Some(end) if dimension == Dimension::Three => {
+                extent.contains(&point) && extent.contains(end)
+            }
             Some(end) => {
                 let middle = Point {
                     x: point.x.zip(end.x).map(|(a, b)| (a + b) / 2.0),
@@ -2654,10 +2666,15 @@ fn check_sheets(
                 field: Some("position".into()),
                 code: IssueCode::OutsideDomain,
                 message: format!(
-                    "{what} at {} must lie inside the domain, {} to {}, not on its faces",
+                    "{what} at {} must lie inside the domain, {} to {}{}",
                     describe_point(&point),
                     describe_point(&extent.min),
-                    describe_point(&extent.max)
+                    describe_point(&extent.max),
+                    if dimension == Dimension::Three {
+                        ""
+                    } else {
+                        ", not on its faces"
+                    }
                 ),
             });
         }
@@ -2685,12 +2702,14 @@ fn constant_bounds(min: &Point<ExpressionValue>, max: &Point<ExpressionValue>) -
     })
 }
 
-/// Checks 2D elements, discrete ports and sources. An edge in the plane
-/// runs along x or z and has a length. A diode's, a circuit's, a source's
-/// or a discrete port mode's direction is 0°, from `position` to `end` (or
-/// along +y without one), or 180°, the other way. A discrete port has one
-/// mode. Current densities and field sources are not in 2D yet.
-fn check_edges_2d(
+/// Checks 2D and 3D elements, discrete ports and sources. A 2D edge in the
+/// plane runs along x or z and has a length; a 3D element spans a path of
+/// edges to its end, which it needs. A diode's, a circuit's, a source's or
+/// a discrete port mode's direction is 0°, from `position` to `end` (or
+/// along +y without one in 2D), or 180°, the other way. A discrete port has
+/// one mode. Current densities and field sources are not in 2D yet.
+fn check_edges(
+    dimension: Dimension,
     elements: &[ModelElement],
     excitations: &[ModelExcitation],
     issues: &mut Vec<ModelIssue>,
@@ -2714,10 +2733,32 @@ fn check_edges_2d(
                  what: &str,
                  position,
                  end: Option<&Point<ExpressionValue>>| {
+        if dimension == Dimension::Three && end.is_none() {
+            issue(
+                issues,
+                target,
+                "end",
+                IssueCode::InvalidShape,
+                format!("{what} has no end: a 3D one spans a path of edges between two points"),
+            );
+            return;
+        }
         let (Some(position), Some(end)) = (constant_point(position), end.and_then(constant_point))
         else {
             return;
         };
+        if dimension == Dimension::Three {
+            if position == end {
+                issue(
+                    issues,
+                    target,
+                    "end",
+                    IssueCode::InvalidShape,
+                    format!("{what} ends where it starts"),
+                );
+            }
+            return;
+        }
         let along = |axis| match (position.get(axis), end.get(axis)) {
             (Some(a), Some(b)) => (b - a).abs() > 0.0,
             _ => false,
@@ -2756,8 +2797,13 @@ fn check_edges_2d(
                     field: Some(field.to_owned()),
                     code: IssueCode::DimensionMismatch,
                     message: format!(
-                        "{what} points at {}°; in 2D it runs along its edge, at 0° or 180°",
-                        degrees(angle)
+                        "{what} points at {}°; it runs along its {}, at 0° or 180°",
+                        degrees(angle),
+                        if dimension == Dimension::Three {
+                            "path"
+                        } else {
+                            "edge"
+                        }
                     ),
                 });
             }
@@ -2792,9 +2838,10 @@ fn check_edges_2d(
                         "modes",
                         IssueCode::DimensionMismatch,
                         format!(
-                            "discrete port '{}' has {} modes; in 2D it has one, along its edge",
+                            "discrete port '{}' has {} modes; in {} it has one, along its edge",
                             excitation.name,
-                            modes.len()
+                            modes.len(),
+                            dimension.label()
                         ),
                     );
                 }
@@ -2802,6 +2849,11 @@ fn check_edges_2d(
             }
             ExcitationKind::VoltageSource { .. } => ("voltage source", "polarization.angle"),
             ExcitationKind::CurrentSource { .. } => ("current source", "polarization.angle"),
+            ExcitationKind::CurrentDensity { .. } | ExcitationKind::FieldSource { .. }
+                if dimension == Dimension::Three =>
+            {
+                continue;
+            }
             ExcitationKind::CurrentDensity { .. } | ExcitationKind::FieldSource { .. } => {
                 let what = if matches!(excitation.kind, ExcitationKind::FieldSource { .. }) {
                     "field sources"
