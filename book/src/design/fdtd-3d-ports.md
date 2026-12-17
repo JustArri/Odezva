@@ -85,7 +85,13 @@ exact mode of the discretized guide:
    factors in about a second; no new dependency.
 4. **Ends**: electric walls at the region's edges and at open faces'
    edges, magnetic or periodic closures at magnetic or periodic faces
-   (Floquet order 0 is then mode 1), as in 2D.
+   (Floquet order 0 is then mode 1), as in 2D. A region's edge moves
+   out by up to three nodes to the first line whose tangential E the
+   grid holds (a conductor's wall, or E the walls close whole): a region
+   drawn on a guide's inner surface then ends where the grid's guide
+   does, which on the staircase may be a node further out. Such an edge
+   is the structure's wall, so the warning about power near the
+   region's own walls leaves it out.
 5. **Fields from E_t**: the mode's tangential H follows without its
    normal fields, h_t = n̂ × (K E_t)/(ω̃κ) with K = ω̃² ε − Cᵀ μ_n⁻¹ C, so
    its power is E_tᵀ W K E_t / (2ω̃κ), W the faces' areas.

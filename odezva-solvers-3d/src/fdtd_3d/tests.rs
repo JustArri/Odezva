@@ -2736,3 +2736,103 @@ fn a_monopole_on_a_ground_plane_has_twice_the_dipoles_directivity_above_it() {
     assert!((2.98..3.12).contains(&peak), "directivity {peak}");
     assert_eq!(below, 0.0, "a field behind the ground plane");
 }
+
+/// A rectangular guide of metal walls in an open domain, its ports over
+/// the openings in its ends: a port's region inside a conductor, as a
+/// horn's feed has. The guide is 20 × 10 mm inside (TE10 from 7.5 GHz).
+fn walled_guide() -> Project {
+    let mut project = project_in(
+        ("40", "30", "60"),
+        Boundary::Open,
+        Boundary::Open,
+        ("8.5", "12"),
+    );
+    project
+        .create_object(ObjectInput::new(
+            "walls",
+            PEC,
+            cuboid(("8", "8", "0"), ("32", "22", "60")),
+        ))
+        .unwrap();
+    project
+        .create_object(ObjectInput::new(
+            "inside",
+            VACUUM,
+            cuboid(("10", "10", "0"), ("30", "20", "60")),
+        ))
+        .unwrap();
+    let opening = |name: &str, face: Face| ExcitationInput {
+        name: name.into(),
+        signal: None,
+        kind: ExcitationKind::WaveguidePort {
+            face,
+            region: Some(crate::data::excitation::PortRegion::Rectangle(Region {
+                min: Point {
+                    x: Some("10".into()),
+                    y: Some("10".into()),
+                    z: None,
+                },
+                max: Point {
+                    x: Some("30".into()),
+                    y: Some("20".into()),
+                    z: None,
+                },
+            })),
+            modes: vec![Mode::Eigenmode {
+                system: None,
+                number: 1,
+            }],
+            reference_impedance: None,
+            reference_plane: None,
+        },
+    };
+    project
+        .create_excitation(opening("in", Face::ZMin))
+        .unwrap();
+    project
+        .create_excitation(opening("out", Face::ZMax))
+        .unwrap();
+    s_parameters(&mut project);
+    energy_balance(&mut project);
+    project
+}
+
+#[test]
+fn a_port_inside_a_metal_guide_launches_its_mode_whole() {
+    for subpixel in ["4", "1"] {
+        let mut project = walled_guide();
+        let results = run_setup(
+            &mut project,
+            SolverSetup::new("fdtd_3d")
+                .with("cells_per_wavelength", "15")
+                .with("subpixel", subpixel)
+                .with_choice("stop", "energy_decay")
+                .with("level_db", "-50"),
+        )
+        .unwrap_or_else(|error| panic!("subpixel {subpixel}: {error:?}"));
+        let (frequencies, n, s) = s_matrix(&results);
+        let balance = balance_of(&results);
+        let incident = real(&balance.incident.data);
+        let residual = real(&balance.residual.data);
+        let (mut reflected, mut passed, mut unbalanced): (f64, f64, f64) = (0.0, 1.0, 0.0);
+        for (k, _) in frequencies.iter().enumerate() {
+            reflected = reflected.max(s[k * n * n].abs());
+            passed = passed.min(s[k * n * n + n].abs());
+        }
+        for (k, value) in residual.iter().enumerate() {
+            unbalanced = unbalanced.max((value / incident[k]).abs());
+        }
+        eprintln!(
+            "subpixel {subpixel}: |S11| up to {reflected:.2e}, |S21| from {passed:.4}, \
+             incident {:.4} W, residual up to {unbalanced:.2e}, warnings {:?}",
+            incident[incident.len() / 2],
+            results.warnings
+        );
+        assert!(reflected < 0.03, "subpixel {subpixel}: |S11| {reflected}");
+        assert!(passed > 0.98, "subpixel {subpixel}: |S21| {passed}");
+        assert!(
+            unbalanced < 0.02,
+            "subpixel {subpixel}: residual {unbalanced}"
+        );
+    }
+}

@@ -196,6 +196,11 @@ impl Walls {
         self.shares.get(&place).copied().unwrap_or(1.0)
     }
 
+    /// Whether the walls close the E edge at `index` whole.
+    pub fn closed(&self, component: Component, index: usize) -> bool {
+        self.share(component, index) == 0.0
+    }
+
     /// The open share of an H face, as its update counts it.
     pub fn open(&self, component: Component, index: usize) -> f64 {
         self.at(component, index).map_or(1.0, |wall| wall.open)
@@ -548,10 +553,13 @@ impl Geometry<'_> {
             let cap = area * (limit * uncut - kept) / (weights[along[0]] + weights[along[1]]);
             for k in along {
                 let edge = &cut.edges[k];
+                // A face in the PML counts: the PML continues the face's
+                // walls (see `Space::hold_closed_edges`).
                 let all = faces_of(edge).len() == 4
-                    && faces_of(edge)
-                        .iter()
-                        .all(|&(component, q)| self.visits(space, component, q, REACH));
+                    && faces_of(edge).iter().all(|&(component, q)| {
+                        self.visits(space, component, q, REACH)
+                            || self.face_at(space, component, q).is_none()
+                    });
                 if all && cut.shares[k] > cap {
                     let entry = caps.entry(place(edge.component, edge.index)).or_insert(1.0);
                     *entry = entry.min(cap);

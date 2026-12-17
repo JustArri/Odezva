@@ -385,9 +385,19 @@
                 new THREE.ArrowHelper(e, tail, length * 0.5, 0xd9534f, length * 0.12, length * 0.06)
             );
         } else if (kind.type === 'waveguide_port') {
+            // A rectangle takes its part of the face; the face's own axis
+            // keeps the domain's.
+            const rectangle = kind.region && 'min' in kind.region ? kind.region : null;
+            const pick = (corner: 'min' | 'max', i: number) =>
+                (rectangle && value(rectangle[corner][(['x', 'y', 'z'] as const)[i]])) ??
+                outer[corner][i];
+            const area: Box3 = {
+                min: [0, 1, 2].map((i) => pick('min', i)) as Vec3,
+                max: [0, 1, 2].map((i) => pick('max', i)) as Vec3
+            };
             content.add(
                 faceQuad(
-                    outer,
+                    area,
                     kind.face,
                     new THREE.MeshBasicMaterial({
                         color: accent,

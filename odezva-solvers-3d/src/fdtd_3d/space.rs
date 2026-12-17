@@ -352,7 +352,53 @@ impl Space {
             courant,
             settings.max_frequency,
         )?;
+        space.hold_closed_edges();
         Ok(space)
+    }
+
+    /// Holds at 0 every E on an open face, or in the PML beyond it, whose
+    /// counterpart on the face the conformal walls close whole. The PML
+    /// continues the face's materials on the staircase, where an edge on a
+    /// conductor's surface may stay free; without this a guide whose walls
+    /// run into the PML widens there, and reflects.
+    fn hold_closed_edges(&mut self) {
+        let size = self.layout.size();
+        let n: [usize; 3] = std::array::from_fn(|axis| self.lines[axis].len());
+        let mut held = Vec::new();
+        for component in Component::E {
+            let lattice = component.lattice();
+            for pz in span(lattice[2], n[2]) {
+                for py in span(lattice[1], n[1]) {
+                    for px in span(lattice[0], n[0]) {
+                        let p = [px, py, pz];
+                        let mut q = p;
+                        let mut beyond = false;
+                        for axis in 0..3 {
+                            let line = &self.lines[axis];
+                            let node = lattice[axis] == Lattice::Node;
+                            let (low, high) = if node {
+                                (line.first + 1, line.last + 1)
+                            } else {
+                                (line.first + 1, line.last)
+                            };
+                            let open = line.ends.map(|end| end == End::Open);
+                            if (open[0] && (p[axis] < low || (node && p[axis] == low)))
+                                || (open[1] && (p[axis] > high || (node && p[axis] == high)))
+                            {
+                                beyond = true;
+                                q[axis] = p[axis].clamp(low, high);
+                            }
+                        }
+                        if beyond && self.walls.closed(component, self.layout.at(q)) {
+                            held.push(component.index() * size + self.layout.at(p));
+                        }
+                    }
+                }
+            }
+        }
+        for place in held {
+            self.places[place] = 0;
+        }
     }
 
     /// Adds a loss of `share` of the PML's σ, as a rate σ/ε₀ shared by E

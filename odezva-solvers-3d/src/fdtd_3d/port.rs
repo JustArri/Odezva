@@ -49,6 +49,8 @@ const EXTRA_MODES: usize = 3;
 /// The largest share of a mode's power in the outer tenth of the plane
 /// beside a wall of the port's own.
 const EDGE_SHARE: f64 = 0.01;
+/// Nodes a region's edge may move out to meet a conductor's wall.
+const SNAP_NODES: usize = 3;
 pub(super) const MU_0: f64 = 1.256_637_062_12e-6;
 
 /// A port's plane across the grid.
@@ -324,6 +326,56 @@ impl PortPlane {
                 }
             }
         }
+        // A region's edge that the grid's conductors hold, or one up to
+        // `SNAP_NODES` nodes out of it, is the structure's wall: the region
+        // takes that line, as the grid's guide is often a node wider than
+        // the region drawn on its inner surface.
+        let held = |component: Component, p: [usize; 3]| {
+            let index = space.layout.at(p);
+            (space.entry(component, index).b == 0.0 && space.walls.at(component, index).is_none())
+                || space.walls.closed(component, index)
+        };
+        for t in 0..2 {
+            let other = 1 - t;
+            let line = &space.lines[axes[1 + t]];
+            let along = Component::along(true, axes[1 + other]);
+            let line_held = |node: usize, first: &[usize; 2], cells: &[usize; 2]| {
+                (0..cells[other]).all(|k| {
+                    let mut p = [0; 3];
+                    p[axes[0]] = plane + 1;
+                    p[axes[1 + t]] = node + 1;
+                    p[axes[1 + other]] = first[other] + k + 1;
+                    held(along, p)
+                })
+            };
+            for end in [0, 1] {
+                if !own[t][end] {
+                    continue;
+                }
+                let edge = if end == 0 {
+                    first[t]
+                } else {
+                    first[t] + nodes[t] - 1
+                };
+                let found = (0..=SNAP_NODES).find_map(|step| {
+                    let node = if end == 0 {
+                        edge.checked_sub(step)?
+                    } else {
+                        edge + step
+                    };
+                    ((line.first..=line.last).contains(&node) && line_held(node, &first, &cells))
+                        .then_some(step)
+                });
+                if let Some(step) = found {
+                    if end == 0 {
+                        first[t] -= step;
+                    }
+                    nodes[t] += step;
+                    cells[t] += step;
+                    own[t][end] = false;
+                }
+            }
+        }
         let mut port = Self {
             name: name.to_owned(),
             face,
@@ -526,8 +578,10 @@ impl PortPlane {
                         }
                     };
                     let reference_cut = cut(index(reference));
+                    // An E the walls close whole is held, as the PML's are.
                     let held = |index: usize, b: f64| {
-                        b == 0.0 && space.walls.at(component, index).is_none()
+                        (b == 0.0 && space.walls.at(component, index).is_none())
+                            || (component.electric() && space.walls.closed(component, index))
                     };
                     for pn in (lo..=hi).filter(|pn| normal_span.contains(pn)) {
                         let entry = space.entry(component, index(pn));

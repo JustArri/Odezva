@@ -226,8 +226,15 @@ contour is four E edges, so one update covers all three.
   guide's TEM mode, which so keeps its speed exactly. Any other face
   counts as larger, its open edges' weighted share over that factor.
   Faces within one and a half cells of a conductor's bounds are sampled,
-  so every face of a capped edge is known; an edge with a face in the
-  PML is not capped.
+  so every face of a capped edge is known. An edge with a face in the
+  PML is capped too: the PML continues the face's walls.
+- **Walls into the PML.** Faces in the PML stay on the staircase, but
+  an E on an open face, or in the PML beyond it, whose counterpart on
+  the face the walls close whole is held at 0. The staircase leaves an
+  edge on a conductor's surface free where a later object claims the
+  surface (a guide drawn as metal with a vacuum box inside), so without
+  this a guide widens by up to a cell where it enters the PML and
+  reflects ([pitfall](pitfalls.md#a-guide-widened-in-the-pml)).
 - **Lossy metal** puts its surface impedance on the cut H as in 2D, the
   wall's length over the face's open area as its weight. On the
   staircase a lossy metal's faces still carry it, at the whole face.
