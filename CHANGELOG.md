@@ -152,6 +152,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
  - API test crate
 
 ### Fixed
+ - a monitor region or probe on the domain's edge is no longer refused as outside it when its expression rounds a hair past the edge
  - a plane wave with E along an electric wall it travels beside (or H along a magnetic one) is refused instead of giving wrong fields
  - large field monitors load in moments: datasets are sent uncompressed and series load a few frames at a time
  - fields between metal walls with open ends no longer grow without end in the 2D and 3D FDTD
