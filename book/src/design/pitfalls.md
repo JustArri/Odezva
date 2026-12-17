@@ -133,6 +133,33 @@ step must allow. 2D takes 33 points per axis; 3D first took 33³, some
 36 000 points per region and axis, which made a small test spend over a
 minute before its first step. 3D takes 12 per axis (1 728 points).
 
+### A staircased coax without its TEM mode
+
+On the staircase (`subpixel` 1) a tangential E was held when its point
+lay in a conductor. An edge whose middle is inside a curved conductor
+but one end is not then joined a node outside it to the conductor: that
+node's E along the guide stayed free, so it could hold no surface
+charge, and a coaxial line had no TEM mode at all (the port's mode
+solver found none). An E is now held only when its whole edge, ends
+included, lies in conductors, as the conformal walls already took it;
+the staircased coax then carries its TEM mode to 10⁻⁶.
+
+### Conformal walls lose a little energy
+
+The conformal walls change H's update by the cut faces' open parts but
+leave E's alone, so the update is no longer the adjoint pair that
+conserves energy. A coaxial line with an inner conductor 2.4 cells in
+radius transmits 0.75 % less power than it should (0.3 % at twice the
+cells), and slows its TEM mode. Ports keep their slab staircased, where
+their modes are exact; the test allows the walls' loss. Still open.
+
+### A thin PML reflects guided modes
+
+A waveguide mode is two plane waves meeting the guide's end at an angle
+(up to 50° for TE10 near the top of its band). There 12 cells of PML,
+2 mm each, reflected 1 %, which the port measured as |S11|; 24 cells, or
+cells half as large, bring it below 10⁻⁴. The port tests take 24.
+
 ## Project model
 
 ### Regions on the domain's edge

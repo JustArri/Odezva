@@ -454,7 +454,8 @@
                                         {mesher}
                                         changed={settings.settings} />
                                 {/if}
-                                {#if group.title === 'Ports'}
+                                <!-- 3D has no port-mode survey yet. -->
+                                {#if group.title === 'Ports' && details.domain.dimension === 'two'}
                                     <PortModesView
                                         {store}
                                         setup={target.id}

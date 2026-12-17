@@ -4291,6 +4291,125 @@ mod tests {
         assert_eq!(project.domain().boundaries.iter().count(), 6);
     }
 
+    #[test]
+    fn three_dimensional_ports_take_rectangles_and_numbered_modes() {
+        use crate::data::{
+            excitation::{Mode, PortRegion, System},
+            geometry::Region,
+        };
+        let mut project = Project::new(
+            "guide".into(),
+            Dimension::Three,
+            Units::default(),
+            Interval::new("1".into(), "2".into()),
+        )
+        .unwrap();
+        let vacuum = project.materials()[0].id;
+        project
+            .create_object(ObjectInput::new(
+                "ball",
+                vacuum,
+                Shape::Sphere {
+                    center: Point {
+                        x: Some("0".into()),
+                        y: Some("0".into()),
+                        z: Some("0".into()),
+                    },
+                    radius: "10".into(),
+                },
+            ))
+            .unwrap();
+        let corner = |x: &str, y: &str| Point {
+            x: Some(x.to_owned()),
+            y: Some(y.to_owned()),
+            z: None,
+        };
+        // The rectangle's corners, (x, y) each.
+        type Corners<'a> = Option<((&'a str, &'a str), (&'a str, &'a str))>;
+        let port = |name: &str, region: Corners, numbers: &[u32]| ExcitationInput {
+            name: name.into(),
+            signal: None,
+            kind: ExcitationKind::WaveguidePort {
+                face: Face::ZMin,
+                region: region.map(|((x0, y0), (x1, y1))| {
+                    PortRegion::Rectangle(Region {
+                        min: corner(x0, y0),
+                        max: corner(x1, y1),
+                    })
+                }),
+                modes: numbers
+                    .iter()
+                    .map(|&number| Mode::Eigenmode {
+                        system: None,
+                        number,
+                    })
+                    .collect(),
+                reference_impedance: None,
+                reference_plane: None,
+            },
+        };
+        let left = project
+            .create_excitation(port("left", Some((("-8", "-4"), ("-1", "4"))), &[1, 2]))
+            .unwrap();
+        project
+            .create_excitation(port("right", Some((("1", "-4"), ("8", "4"))), &[1]))
+            .unwrap();
+        let model = project.update_model();
+        assert!(model.issues.is_empty(), "{:?}", model.issues);
+        // A rectangle that overlaps, one past the domain, a mode twice.
+        let middle = project
+            .create_excitation(port("middle", Some((("-2", "-4"), ("2", "4"))), &[1, 1]))
+            .unwrap();
+        let outside = project
+            .create_excitation(port("outside", Some((("12", "-4"), ("40", "4"))), &[1]))
+            .unwrap();
+        let model = project.update_model();
+        let issues: Vec<_> = model
+            .issues
+            .iter()
+            .map(|issue| (issue.target, issue.field.as_deref(), issue.code))
+            .collect();
+        let target = |id| IssueTarget::Excitation { id };
+        assert_eq!(
+            issues,
+            [
+                (target(middle), Some("modes[1]"), IssueCode::PortConflict),
+                (target(middle), Some("region"), IssueCode::PortConflict),
+                (target(outside), Some("region"), IssueCode::OutsideDomain),
+            ],
+            "{:?}",
+            model.issues
+        );
+        // A region without z, a 2D span and a system are refused in 3D.
+        let mut bad = port("bad", None, &[1]);
+        if let ExcitationKind::WaveguidePort { region, modes, .. } = &mut bad.kind {
+            *region = Some(PortRegion::Rectangle(Region {
+                min: Point::z("1".into()),
+                max: Point::z("2".into()),
+            }));
+            modes[0] = Mode::Eigenmode {
+                system: Some(System::TeY),
+                number: 1,
+            };
+        }
+        assert!(matches!(
+            project.create_excitation(bad),
+            Err(ProjectError::DimensionMismatch(_))
+        ));
+        let mut systemic = port("systemic", None, &[1]);
+        if let ExcitationKind::WaveguidePort { modes, .. } = &mut systemic.kind {
+            modes[0] = Mode::Eigenmode {
+                system: Some(System::TeY),
+                number: 1,
+            };
+        }
+        assert!(matches!(
+            project.create_excitation(systemic),
+            Err(ProjectError::DimensionMismatch(_))
+        ));
+        let _ = left;
+    }
+
     fn project_2d() -> Project {
         Project::new(
             "flat".into(),

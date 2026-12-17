@@ -13,7 +13,9 @@ use crate::{
         capability::Capabilities,
         domain::{Boundary, Dimension, Face, Faces},
         element::{Circuit, ElementId, Elements},
-        excitation::{ExcitationId, ExcitationKind, Excitations, Mode, System, Terminal},
+        excitation::{
+            ExcitationId, ExcitationKind, Excitations, Mode, PortRegion, System, Terminal,
+        },
         field::{FieldSet, FieldSpec, Quantity, field_values},
         geometry::{Axis, Bounds, Point},
         group::GroupId,
@@ -978,8 +980,8 @@ impl Model {
         }
         check_sheets(&model_elements, &model_excitations, extent, &mut issues);
         check_current_densities(&model_excitations, extent, &mut issues);
-        if dimension == Dimension::Two {
-            check_ports_2d(&model_excitations, extent, &mut issues);
+        if dimension != Dimension::One {
+            check_port_regions(&model_excitations, extent, &mut issues);
         }
         let model_outputs = build_outputs(
             outputs,
@@ -1654,7 +1656,7 @@ pub fn mode_key(face: Face, mode: &Mode<ExpressionValue>) -> Option<(System, u32
             .constant()
             .and_then(|angle| tem_system(face, angle))
             .map(|system| (system, 1)),
-        Mode::Eigenmode { system, number } => Some((*system, *number)),
+        Mode::Eigenmode { system, number } => Some(((*system)?, *number)),
     }
 }
 
@@ -1666,18 +1668,19 @@ pub fn face_tangent(face: Face) -> Axis {
     }
 }
 
-/// A stretch along a face, (start, end); `None` for all of it.
-type Stretch = Option<(Real, Real)>;
+/// The part of a face a port takes: per tangent axis, (start, end); `None`
+/// for all of it.
+type Stretch = Option<Vec<(Real, Real)>>;
 
-/// In 2D: a port's region runs forward and lies inside the domain along
-/// its face; regions on one face do not overlap; and no mode is listed
-/// twice where ports share a stretch of a face.
-fn check_ports_2d(
+/// In 2D and 3D: a port's region runs forward and lies inside the domain
+/// along its face; regions on one face do not overlap; and no mode is
+/// listed twice where ports share part of a face.
+fn check_port_regions(
     excitations: &[ModelExcitation],
     extent: Option<Bounds>,
     issues: &mut Vec<ModelIssue>,
 ) {
-    // Each port's face, stretch along it (absent: all of it) and name.
+    // Each port's face, part of it (absent: all of it) and name.
     let mut seen: Vec<(Face, Stretch, &str)> = Vec::new();
     for excitation in excitations {
         let ExcitationKind::WaveguidePort {
@@ -1697,46 +1700,81 @@ fn check_ports_2d(
                 message,
             });
         };
-        let tangent = face_tangent(*face);
-        let stretch = match region {
-            None => None,
-            Some(region) => {
-                let (Some(start), Some(end)) = (region.start.constant(), region.end.constant())
-                else {
-                    continue;
-                };
-                if end <= start {
-                    issue(
-                        "region.end",
-                        IssueCode::InvalidInterval,
-                        format!(
-                            "port '{}' ends at {end} m along {}, not after its start {start} m",
-                            excitation.name,
-                            tangent.name()
-                        ),
-                    );
-                    continue;
-                }
-                if let Some(range) = extent.as_ref().and_then(|extent| extent.along(tangent))
-                    && (start < range.start - 1e-12 || end > range.end + 1e-12)
-                {
-                    issue(
-                        "region",
-                        IssueCode::OutsideDomain,
-                        format!(
-                            "port '{}' takes {start} m to {end} m along {}, outside the domain, \
-                             {} m to {} m",
-                            excitation.name,
-                            tangent.name(),
-                            range.start,
-                            range.end
-                        ),
-                    );
-                }
-                Some((start, end))
-            }
+        // Per tangent axis: the axis, the start and end, and the fields
+        // that give them.
+        type Side = (Axis, Option<Real>, Option<Real>, String, String);
+        let sides: Vec<Side> = match region {
+            None => Vec::new(),
+            Some(PortRegion::Span(span)) => vec![(
+                face_tangent(*face),
+                span.start.constant(),
+                span.end.constant(),
+                "region.start".to_owned(),
+                "region.end".to_owned(),
+            )],
+            Some(PortRegion::Rectangle(rectangle)) => face
+                .tangents()
+                .into_iter()
+                .map(|axis| {
+                    let at = |point: &Point<ExpressionValue>| {
+                        point.get(axis).and_then(ExpressionValue::constant)
+                    };
+                    (
+                        axis,
+                        at(&rectangle.min),
+                        at(&rectangle.max),
+                        format!("region.min.{}", axis.name()),
+                        format!("region.max.{}", axis.name()),
+                    )
+                })
+                .collect(),
         };
-        let keys: Vec<_> = modes.iter().map(|mode| mode_key(*face, mode)).collect();
+        let mut stretch = Vec::with_capacity(sides.len());
+        let mut valid = true;
+        for (tangent, start, end, _, end_field) in &sides {
+            let (Some(start), Some(end)) = (*start, *end) else {
+                valid = false;
+                continue;
+            };
+            if end <= start {
+                issue(
+                    end_field,
+                    IssueCode::InvalidInterval,
+                    format!(
+                        "port '{}' ends at {end} m along {}, not after its start {start} m",
+                        excitation.name,
+                        tangent.name()
+                    ),
+                );
+                valid = false;
+                continue;
+            }
+            if let Some(range) = extent.as_ref().and_then(|extent| extent.along(*tangent))
+                && (start < range.start - 1e-12 || end > range.end + 1e-12)
+            {
+                issue(
+                    "region",
+                    IssueCode::OutsideDomain,
+                    format!(
+                        "port '{}' takes {start} m to {end} m along {}, outside the domain, \
+                         {} m to {} m",
+                        excitation.name,
+                        tangent.name(),
+                        range.start,
+                        range.end
+                    ),
+                );
+            }
+            stretch.push((start, end));
+        }
+        if !valid {
+            continue;
+        }
+        let stretch = region.is_some().then_some(stretch);
+        let keys: Vec<_> = modes
+            .iter()
+            .map(|mode| port_mode_key(*face, mode))
+            .collect();
         for (index, key) in keys.iter().enumerate() {
             let Some(key) = key else {
                 continue;
@@ -1746,34 +1784,48 @@ fn check_ports_2d(
                     &format!("modes[{index}]"),
                     IssueCode::PortConflict,
                     format!(
-                        "port '{}' lists mode {} of {} twice",
+                        "port '{}' lists mode {}{} twice",
                         excitation.name,
                         key.1,
-                        key.0.name()
+                        key.0
+                            .map(|system| format!(" of {}", system.name()))
+                            .unwrap_or_default()
                     ),
                 );
             }
         }
-        let overlaps = |other: Option<(Real, Real)>| match (stretch, other) {
-            (Some((a, b)), Some((c, d))) => a < d && c < b,
+        let overlaps = |other: &Stretch| match (&stretch, other) {
+            (Some(mine), Some(theirs)) => mine
+                .iter()
+                .zip(theirs)
+                .all(|(&(a, b), &(c, d))| a < d && c < b),
             _ => true,
         };
         if let Some((_, _, other)) = seen
             .iter()
-            .find(|(other_face, other, _)| other_face == face && overlaps(*other))
+            .find(|(other_face, other, _)| other_face == face && overlaps(other))
         {
             issue(
                 "region",
                 IssueCode::PortConflict,
                 format!(
-                    "port '{}' overlaps port '{other}' on {}: ports on one face take stretches \
-                     of it apart",
+                    "port '{}' overlaps port '{other}' on {}: ports on one face take parts of \
+                     it apart",
                     excitation.name,
                     face.name()
                 ),
             );
         }
         seen.push((*face, stretch, &excitation.name));
+    }
+}
+
+/// A port mode's system (in 2D) and number, where it has them: a 2D TEM
+/// mode is its system's mode 1; a 3D one has no number.
+fn port_mode_key(face: Face, mode: &Mode<ExpressionValue>) -> Option<(Option<System>, u32)> {
+    match mode {
+        Mode::Eigenmode { system, number } => Some((*system, *number)),
+        Mode::Tem { .. } => mode_key(face, mode).map(|(system, number)| (Some(system), number)),
     }
 }
 

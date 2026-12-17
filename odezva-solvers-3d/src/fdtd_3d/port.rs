@@ -1,0 +1,1360 @@
+//! Waveguide ports: modes of the grid's own plane across a face, launched
+//! through a total-field/scattered-field plane and measured by overlap
+//! with their profiles.
+//!
+//! A port's plane is the node plane three cells inside its face, over its
+//! region or the face; its modes come from [`modes`] on that plane. A
+//! driven mode enters through a TF/SF plane two cells inside the face,
+//! where the plane waves' box has its face: the profile times a 1D wave
+//! whose wavenumber is the mode's at the mode frequency. Every mode is
+//! measured on its plane: E_t on it and H_t on the two cell planes beside
+//! it, against the mode's shape at a few frequencies across the band,
+//! whose transforms the recording interpolates, and per frequency the
+//! factors that make them unit power.
+
+use super::{
+    fields::Fields,
+    modes::{Closure, Operator, PlaneMode, Section},
+    source::crossings,
+    space::{Component, Lattice, Slab, Space, position, span},
+};
+use crate::{
+    data::{
+        domain::Face,
+        excitation::{ExcitationKind, Mode, PortRegion, Terminal},
+        geometry::Point,
+        model::Model,
+    },
+    expressions::engine::ExpressionValue,
+};
+use odezva_fdtd::{grid::End, plane::Aux};
+use std::f64::consts::PI;
+
+/// Cells from the face to the TF/SF plane: the plane waves' box face.
+const LAUNCH_CELLS: usize = 2;
+/// Cells from the face to the measuring plane.
+const MEASURE_CELLS: usize = 3;
+/// Cells past the measuring plane where conductors keep the staircase the
+/// mode solver sees.
+pub(super) const STAIRCASE_CELLS: usize = MEASURE_CELLS + 2;
+/// The auxiliary grid's Courant number when the mode's phase velocity is
+/// too fast for one cell per normal cell.
+const AUX_COURANT: f64 = 0.95;
+/// Modes this close in κ², relative to the plane's largest ω̃²εμ, are one
+/// degenerate set.
+const DEGENERATE: f64 = 1e-6;
+/// Modes solved past the highest a port lists, to follow one across the
+/// band and to see what else propagates.
+const EXTRA_MODES: usize = 3;
+/// The largest share of a mode's power in the outer tenth of the plane
+/// beside a wall of the port's own.
+const EDGE_SHARE: f64 = 0.01;
+pub(super) const MU_0: f64 = 1.256_637_062_12e-6;
+
+/// A port's plane across the grid.
+#[derive(Debug, Clone)]
+pub(super) struct PortPlane {
+    pub name: String,
+    pub face: Face,
+    /// The normal axis, then the tangents u and v: (u, v, n) right-handed.
+    axes: [usize; 3],
+    /// +1 on a min face, whose inward normal is +n; −1 on a max face.
+    side: f64,
+    /// Per tangent, the node index where the plane starts.
+    first: [usize; 2],
+    /// Normal node indices of the TF/SF plane and of the measuring plane.
+    launch: usize,
+    plane: usize,
+    /// The normal cell at the measuring plane, m.
+    delta: f64,
+    /// From the face to the measuring plane, m.
+    pub depth: f64,
+    /// The face's position along the normal, m.
+    face_position: f64,
+    /// m, positive outward.
+    reference_plane: f64,
+    /// Per tangent and end: a wall of the port's own, where the structure
+    /// goes on.
+    own: [[bool; 2]; 2],
+    section: Section,
+    operator: Operator,
+}
+
+/// A mode's shape at one frequency: u with Σ W u² = 1, and K u.
+#[derive(Debug, Clone)]
+pub(super) struct Profile {
+    pub frequency: f64,
+    pub kappa2: f64,
+    pub beta: f64,
+    kappa: f64,
+    /// cos(βΔn/2): H's mean of two planes against H on the plane.
+    cosine: f64,
+    /// ω̃, rad/s.
+    omega: f64,
+    u: Vec<f64>,
+    ku: Vec<f64>,
+    /// uᵀ W K u.
+    q: f64,
+}
+
+/// What picks a port's mode at the mode frequency.
+#[derive(Debug, Clone, Copy)]
+enum Pick {
+    /// From 1, by falling effective index.
+    Number(usize),
+    /// The combination of mode 1's degenerate set whose E points most
+    /// along the angle, rad, from u towards v.
+    Angle(f64),
+}
+
+/// A listed mode of a port: a terminal.
+#[derive(Debug, Clone)]
+pub(super) struct PortMode {
+    pub terminal: Terminal,
+    pub plane: usize,
+    /// What the GUI and messages call it: "mode 2" or "the TEM mode at 45°".
+    pub label: String,
+    /// Hz; 0 for none.
+    pub cutoff: f64,
+    /// At the mode frequency: what it is launched with.
+    pub launch: Profile,
+    /// At the basis frequencies, ascending.
+    pub basis: Vec<Profile>,
+    /// (Hz, rad) at each of the plan's frequencies: β(f) times the way
+    /// from the measuring plane to the reference plane.
+    pub phases: Vec<(f64, f64)>,
+    /// Per plan frequency, what the basis overlaps of the mode's shape are
+    /// multiplied by on E and on H; 0 below cutoff.
+    pub scales: Vec<(f64, f64)>,
+    /// The field-weighted wave impedance at the mode frequency, Ω.
+    pub eta: f64,
+    measure: Measure,
+}
+
+/// Where a mode is measured and with what weights.
+#[derive(Debug, Clone)]
+struct Measure {
+    /// Per unknown: its E's index in the fields' array.
+    e: Vec<usize>,
+    /// Per unknown: the tangential H across it on the cell planes either
+    /// side.
+    h: Vec<[usize; 2]>,
+    /// Per basis profile, then the launch's last: the weights on E and on
+    /// each plane of H.
+    weights: Vec<(Vec<f64>, Vec<f64>)>,
+}
+
+/// Everything the ports of a model need.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Ports {
+    pub planes: Vec<PortPlane>,
+    pub modes: Vec<PortMode>,
+    pub warnings: Vec<String>,
+}
+
+/// What building the ports takes.
+pub(super) struct PortSettings<'a> {
+    pub mode_frequency: f64,
+    pub samples: usize,
+    /// The band, Hz.
+    pub band: (f64, f64),
+    /// The plan's frequencies, Hz.
+    pub frequencies: &'a [f64],
+}
+
+fn constant(value: &ExpressionValue, what: &str) -> Result<f64, String> {
+    value
+        .constant()
+        .ok_or_else(|| format!("{what} must be a constant"))
+}
+
+/// The grid's own frequency, ω̃², rad²/s², at `frequency` for step `dt`.
+fn grid_omega2(frequency: f64, dt: f64) -> f64 {
+    let omega = (2.0 / dt) * (PI * frequency * dt).sin();
+    omega * omega
+}
+
+/// The frequency of a grid frequency ω̃², Hz.
+fn frequency_of(omega2: f64, dt: f64) -> f64 {
+    let s = (omega2.max(0.0).sqrt() * dt / 2.0).min(1.0);
+    s.asin() * 2.0 / dt / (2.0 * PI)
+}
+
+/// β from the grid's κ² over cells `delta` along the normal; `None` below
+/// cutoff or past the grid's limit.
+fn beta(kappa2: f64, delta: f64) -> Option<f64> {
+    if kappa2 <= 0.0 {
+        return None;
+    }
+    let s = kappa2.sqrt() * delta / 2.0;
+    (s < 1.0).then(|| 2.0 / delta * s.asin())
+}
+
+/// `count` Chebyshev nodes over [low, high], from low; the middle alone
+/// for one.
+fn chebyshev(low: f64, high: f64, count: usize) -> Vec<f64> {
+    if count <= 1 || high <= low {
+        return vec![0.5 * (low + high)];
+    }
+    (0..count)
+        .map(|k| {
+            let x = -((2 * k + 1) as f64 * PI / (2 * count) as f64).cos();
+            0.5 * (low + high) + 0.5 * (high - low) * x
+        })
+        .collect()
+}
+
+/// Lagrange's interpolation of (x, y) at `x`.
+fn lagrange(points: &[(f64, f64)], x: f64) -> f64 {
+    points
+        .iter()
+        .enumerate()
+        .map(|(k, &(xk, yk))| {
+            yk * points
+                .iter()
+                .enumerate()
+                .filter(|&(m, _)| m != k)
+                .map(|(_, &(xm, _))| (x - xm) / (xk - xm))
+                .product::<f64>()
+        })
+        .sum()
+}
+
+impl PortPlane {
+    fn new(
+        space: &Space,
+        name: &str,
+        face: Face,
+        region: Option<[(f64, f64); 2]>,
+        reference_plane: f64,
+    ) -> Result<Self, String> {
+        let n = face.axis() as usize;
+        let axes = [n, (n + 1) % 3, (n + 2) % 3];
+        let normal = &space.lines[n];
+        let min = face.is_min();
+        let side = if min { 1.0 } else { -1.0 };
+        if normal.ends[usize::from(!min)] != End::Open {
+            return Err(format!(
+                "port '{name}' is on the {} face, which must be open",
+                face.name()
+            ));
+        }
+        if normal.last - normal.first < 2 * STAIRCASE_CELLS + 2 {
+            return Err(format!(
+                "port '{name}': the domain is too thin across its face for a port"
+            ));
+        }
+        let at = |cells: usize| {
+            if min {
+                normal.first + cells
+            } else {
+                normal.last - cells
+            }
+        };
+        let (launch, plane) = (at(LAUNCH_CELLS), at(MEASURE_CELLS));
+        let face_position = normal.nodes[at(0)];
+        let delta = 0.5 * (normal.h[plane - 1] + normal.h[plane]);
+        let depth = (normal.nodes[plane] - face_position).abs();
+        let mut first = [0; 2];
+        let mut nodes = [0; 2];
+        let mut cells = [0; 2];
+        let mut closure = [[Closure::Electric; 2]; 2];
+        let mut own = [[false; 2]; 2];
+        for t in 0..2 {
+            let line = &space.lines[axes[1 + t]];
+            let nearest = |position: f64| {
+                (line.first..=line.last)
+                    .min_by(|&a, &b| {
+                        (line.nodes[a] - position)
+                            .abs()
+                            .total_cmp(&(line.nodes[b] - position).abs())
+                    })
+                    .unwrap_or(line.first)
+            };
+            match region.map(|region| region[t]) {
+                None if line.periodic() => {
+                    first[t] = 0;
+                    nodes[t] = line.len() - 1;
+                    cells[t] = nodes[t];
+                    closure[t] = [Closure::Periodic; 2];
+                }
+                stretch => {
+                    let (low, high) = match stretch {
+                        Some((start, end)) => (nearest(start), nearest(end)),
+                        None => (line.first, line.last),
+                    };
+                    if high < low + 2 {
+                        return Err(format!("port '{name}' spans fewer than two cells"));
+                    }
+                    first[t] = low;
+                    nodes[t] = high - low + 1;
+                    cells[t] = high - low;
+                    for (end, node) in [(0, low), (1, high)] {
+                        let grid = if node == [line.first, line.last][end] {
+                            Some(line.ends[end])
+                        } else {
+                            None
+                        };
+                        closure[t][end] = match grid {
+                            Some(End::Magnetic) if stretch.is_none() => Closure::Magnetic,
+                            Some(End::Electric) => Closure::Electric,
+                            _ => {
+                                own[t][end] = true;
+                                Closure::Electric
+                            }
+                        };
+                    }
+                }
+            }
+        }
+        let mut port = Self {
+            name: name.to_owned(),
+            face,
+            axes,
+            side,
+            first,
+            launch,
+            plane,
+            delta,
+            depth,
+            face_position,
+            reference_plane,
+            own,
+            section: Section::empty(nodes, cells, closure),
+            operator: Operator::default(),
+        };
+        port.check_face(space)?;
+        port.section = port.build(space);
+        port.operator = Operator::new(&port.section);
+        if port.operator.len() == 0 {
+            return Err(format!("port '{name}' lies wholly in conductors"));
+        }
+        Ok(port)
+    }
+
+    /// A tangential component: E (or H) along u (0) or v (1).
+    fn tangential(&self, electric: bool, t: usize) -> Component {
+        Component::along(electric, self.axes[1 + t])
+    }
+
+    /// The grid point of section indices (a along u, b along v) at normal
+    /// p `pn`.
+    fn grid_p(&self, a: usize, b: usize, pn: usize) -> [usize; 3] {
+        let mut p = [0; 3];
+        p[self.axes[1]] = self.first[0] + a + 1;
+        p[self.axes[2]] = self.first[1] + b + 1;
+        p[self.axes[0]] = pn;
+        p
+    }
+
+    /// The normal p of the measuring plane's nodes, and of the cell planes
+    /// before and after it.
+    fn node_p(&self) -> usize {
+        self.plane + 1
+    }
+
+    /// The normal p of the cell plane just inside the measuring plane.
+    fn inner_cell_p(&self) -> usize {
+        if self.side > 0.0 {
+            self.plane + 1
+        } else {
+            self.plane
+        }
+    }
+
+    fn build(&self, space: &Space) -> Section {
+        let section = &self.section;
+        let (nodes, cells, closure) = (section.nodes, section.cells, section.closure);
+        let mut built = Section::empty(nodes, cells, closure);
+        for t in 0..2 {
+            let axis = self.axes[1 + t];
+            let node = Lattice::Node.index();
+            let cell = Lattice::Cell.index();
+            let p = |k: usize| self.first[t] + k + 1;
+            built.node_inverse[t] = (0..nodes[t])
+                .map(|k| space.inverse[axis][node][p(k)])
+                .collect();
+            built.node_length[t] = (0..nodes[t])
+                .map(|k| space.length[axis][node][p(k)])
+                .collect();
+            built.cell_inverse[t] = (0..cells[t])
+                .map(|k| space.inverse[axis][cell][p(k)])
+                .collect();
+            built.cell_length[t] = (0..cells[t])
+                .map(|k| space.length[axis][cell][p(k)])
+                .collect();
+        }
+        let layout = space.layout;
+        let wall = |t: usize, k: usize| {
+            closure[t][0] != Closure::Periodic
+                && ((k == 0 && closure[t][0] == Closure::Electric)
+                    || (k + 1 == nodes[t] && closure[t][1] == Closure::Electric))
+        };
+        let (node_p, cell_p) = (self.node_p(), self.inner_cell_p());
+        // E_u at (cell a, node b), with μ_v across it.
+        for b in 0..nodes[1] {
+            for a in 0..cells[0] {
+                let entry = space.entry(
+                    self.tangential(true, 0),
+                    layout.at(self.grid_p(a, b, node_p)),
+                );
+                built.eps[0].push(entry.value);
+                built.held[0].push(entry.b == 0.0 || wall(1, b));
+                let across = space.entry(
+                    self.tangential(false, 1),
+                    layout.at(self.grid_p(a, b, cell_p)),
+                );
+                built.mu[0].push(across.value);
+            }
+        }
+        for b in 0..cells[1] {
+            for a in 0..nodes[0] {
+                let entry = space.entry(
+                    self.tangential(true, 1),
+                    layout.at(self.grid_p(a, b, node_p)),
+                );
+                built.eps[1].push(entry.value);
+                built.held[1].push(entry.b == 0.0 || wall(0, a));
+                let across = space.entry(
+                    self.tangential(false, 0),
+                    layout.at(self.grid_p(a, b, cell_p)),
+                );
+                built.mu[1].push(across.value);
+            }
+        }
+        let en = Component::along(true, self.axes[0]);
+        for b in 0..nodes[1] {
+            for a in 0..nodes[0] {
+                let entry = space.entry(en, layout.at(self.grid_p(a, b, cell_p)));
+                built
+                    .inverse_eps_n
+                    .push(if entry.b == 0.0 || wall(0, a) || wall(1, b) {
+                        0.0
+                    } else {
+                        1.0 / entry.value
+                    });
+            }
+        }
+        let hn = Component::along(false, self.axes[0]);
+        for b in 0..cells[1] {
+            for a in 0..cells[0] {
+                let entry = space.entry(hn, layout.at(self.grid_p(a, b, node_p)));
+                built.inverse_mu_n.push(1.0 / entry.value);
+            }
+        }
+        built
+    }
+
+    /// Between the face and the measuring plane every component sees what
+    /// it sees at the plane, nothing conducts there, and nothing takes the
+    /// general update.
+    fn check_face(&self, space: &Space) -> Result<(), String> {
+        let normal = &space.lines[self.axes[0]];
+        let layout = space.layout;
+        let (lo, hi) = if self.side > 0.0 {
+            (normal.first + 1, self.plane + 2)
+        } else {
+            (self.plane, normal.last + 1)
+        };
+        let section = &self.section;
+        for component in Component::ALL {
+            let lattice = component.lattice();
+            let along = |t: usize| {
+                let count = match lattice[self.axes[1 + t]] {
+                    Lattice::Node => section.nodes[t],
+                    Lattice::Cell => section.cells[t],
+                };
+                0..count
+            };
+            let normal_span = span(lattice[self.axes[0]], normal.len());
+            let reference = match lattice[self.axes[0]] {
+                Lattice::Node => self.node_p(),
+                Lattice::Cell => self.inner_cell_p(),
+            };
+            let sites: std::collections::HashSet<usize> = space.sites[component.index()]
+                .iter()
+                .map(|site| site.index)
+                .collect();
+            for b in along(1) {
+                for a in along(0) {
+                    let index = |pn: usize| layout.at(self.grid_p(a, b, pn));
+                    let at = space.entry(component, index(reference));
+                    if at.sigma != 0.0 {
+                        return Err(format!(
+                            "port '{}' crosses a conducting material, which ports do not \
+                             support yet",
+                            self.name
+                        ));
+                    }
+                    if sites.contains(&index(reference)) {
+                        return Err(format!(
+                            "port '{}' crosses a material that varies, is dispersive or is \
+                             nonlinear, which ports do not support yet",
+                            self.name
+                        ));
+                    }
+                    for pn in (lo..=hi).filter(|pn| normal_span.contains(pn)) {
+                        let entry = space.entry(component, index(pn));
+                        let (x, y) = (entry.value, at.value);
+                        if (entry.b == 0.0) != (at.b == 0.0)
+                            || (x - y).abs() > 1e-6 * x.abs().max(y.abs())
+                        {
+                            return Err(format!(
+                                "port '{}': the structure changes between the {} face and \
+                                 the port's measuring plane {} cells inside it; it must cross \
+                                 the face unchanged that deep",
+                                self.name,
+                                self.face.name(),
+                                MEASURE_CELLS
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The plane's `count` modes at `frequency`, largest κ² first.
+    fn solve(&self, frequency: f64, dt: f64, count: usize) -> Vec<PlaneMode> {
+        self.operator.modes(grid_omega2(frequency, dt), count)
+    }
+
+    /// The largest ω̃²εμ of the plane at ω̃².
+    fn top(&self, omega2: f64) -> f64 {
+        let section = &self.section;
+        let mut top: f64 = 0.0;
+        for c in 0..2 {
+            for (eps, mu) in section.eps[c].iter().zip(&section.mu[c]) {
+                top = top.max(eps * mu);
+            }
+        }
+        omega2 * top
+    }
+
+    /// The mean of each tangential E of `u`, Σ W E_u and Σ W E_v.
+    fn means(&self, u: &[f64]) -> [f64; 2] {
+        let mut means = [0.0; 2];
+        for ((unknown, &w), &value) in self
+            .operator
+            .unknowns
+            .iter()
+            .zip(&self.operator.area)
+            .zip(u)
+        {
+            means[unknown.component] += w * value;
+        }
+        means
+    }
+
+    /// The modes in `modes` degenerate with mode `index`.
+    fn set_of(&self, modes: &[PlaneMode], index: usize, omega2: f64) -> Vec<usize> {
+        let tolerance = DEGENERATE * self.top(omega2);
+        (0..modes.len())
+            .filter(|&j| (modes[j].kappa2 - modes[index].kappa2).abs() <= tolerance)
+            .collect()
+    }
+
+    /// An orthonormal basis (in W) of the modes of `set`.
+    fn orthonormal(&self, modes: &[PlaneMode], set: &[usize]) -> Vec<Vec<f64>> {
+        let mut basis: Vec<Vec<f64>> = Vec::new();
+        for &j in set {
+            let mut x = modes[j].u.clone();
+            for _ in 0..2 {
+                for b in &basis {
+                    let d = self.operator.product(&x, b);
+                    for (x, b) in x.iter_mut().zip(b) {
+                        *x -= d * b;
+                    }
+                }
+            }
+            let size = self.operator.product(&x, &x).sqrt();
+            if size > 1e-6 {
+                basis.push(x.into_iter().map(|x| x / size).collect());
+            }
+        }
+        basis
+    }
+
+    /// The combination of `basis` that maximizes `functional`, unit in W;
+    /// `None` if it is 0 on all of them.
+    fn best(&self, basis: &[Vec<f64>], functional: impl Fn(&[f64]) -> f64) -> Option<Vec<f64>> {
+        let weights: Vec<f64> = basis.iter().map(|x| functional(x)).collect();
+        let size = weights.iter().map(|w| w * w).sum::<f64>().sqrt();
+        let total: f64 = self.operator.area.iter().sum();
+        if size <= 1e-9 * total.sqrt() {
+            return None;
+        }
+        let mut y = vec![0.0; basis[0].len()];
+        for (x, w) in basis.iter().zip(&weights) {
+            for (y, x) in y.iter_mut().zip(x) {
+                *y += w / size * x;
+            }
+        }
+        Some(y)
+    }
+
+    /// The modes with each degenerate set turned so that its first has its
+    /// mean E along u, the next along v, the rest as found.
+    fn canonical(&self, modes: Vec<PlaneMode>, omega2: f64) -> Vec<PlaneMode> {
+        let mut out: Vec<PlaneMode> = Vec::with_capacity(modes.len());
+        let mut k = 0;
+        while k < modes.len() {
+            let set = self.set_of(&modes, k, omega2);
+            let set: Vec<usize> = set.into_iter().filter(|&j| j >= k).collect();
+            let size = set.len().max(1);
+            if size == 1 {
+                out.push(modes[k].clone());
+                k += 1;
+                continue;
+            }
+            let mut basis = self.orthonormal(&modes, &set);
+            let kappa2 = set.iter().map(|&j| modes[j].kappa2).sum::<f64>() / size as f64;
+            for t in 0..2 {
+                if basis.is_empty() {
+                    break;
+                }
+                let Some(y) = self.best(&basis, |x| self.means(x)[t]) else {
+                    continue;
+                };
+                // What is left of the set, apart from y.
+                let rest: Vec<PlaneMode> = basis
+                    .iter()
+                    .map(|x| {
+                        let d = self.operator.product(x, &y);
+                        PlaneMode {
+                            kappa2,
+                            u: x.iter().zip(&y).map(|(x, y)| x - d * y).collect(),
+                        }
+                    })
+                    .collect();
+                out.push(PlaneMode { kappa2, u: y });
+                let mut order: Vec<usize> = (0..rest.len()).collect();
+                order.sort_by(|&a, &b| {
+                    let size = |m: &PlaneMode| self.operator.product(&m.u, &m.u);
+                    size(&rest[b]).total_cmp(&size(&rest[a]))
+                });
+                order.truncate(rest.len() - 1);
+                basis = self.orthonormal(&rest, &order);
+            }
+            out.extend(basis.into_iter().map(|u| PlaneMode { kappa2, u }));
+            k += size;
+        }
+        out
+    }
+
+    /// What `pick` takes among `modes` (canonical) at ω̃².
+    fn pick(&self, modes: &[PlaneMode], pick: Pick, omega2: f64) -> Option<PlaneMode> {
+        match pick {
+            Pick::Number(number) => modes.get(number - 1).cloned(),
+            Pick::Angle(angle) => {
+                let set = self.set_of(modes, 0, omega2);
+                let basis = self.orthonormal(modes, &set);
+                let (c, s) = (angle.cos(), angle.sin());
+                let u = self
+                    .best(&basis, |x| {
+                        let [mu, mv] = self.means(x);
+                        c * mu + s * mv
+                    })
+                    .unwrap_or_else(|| modes[0].u.clone());
+                Some(PlaneMode {
+                    kappa2: modes.first()?.kappa2,
+                    u,
+                })
+            }
+        }
+    }
+
+    /// The mode among `modes` that `reference` became: the combination of
+    /// the degenerate set it overlaps most, signed alike.
+    fn track(&self, modes: &[PlaneMode], reference: &[f64], omega2: f64) -> Option<PlaneMode> {
+        let overlap = |u: &[f64]| self.operator.product(u, reference);
+        let index = (0..modes.len()).max_by(|&a, &b| {
+            overlap(&modes[a].u)
+                .abs()
+                .total_cmp(&overlap(&modes[b].u).abs())
+        })?;
+        let set = self.set_of(modes, index, omega2);
+        let basis = self.orthonormal(modes, &set);
+        let u = self.best(&basis, overlap)?;
+        Some(PlaneMode {
+            kappa2: modes[index].kappa2,
+            u,
+        })
+    }
+
+    /// The profile of `mode` at `frequency`, if it propagates there.
+    fn profile(&self, mode: &PlaneMode, frequency: f64, dt: f64) -> Option<Profile> {
+        let omega2 = grid_omega2(frequency, dt);
+        let beta = beta(mode.kappa2, self.delta)?;
+        let ku = self.operator.k_times(omega2, &mode.u);
+        let q = self.operator.product(&mode.u, &ku);
+        (q > 0.0).then(|| Profile {
+            frequency,
+            kappa2: mode.kappa2,
+            beta,
+            kappa: mode.kappa2.sqrt(),
+            cosine: (beta * self.delta / 2.0).cos(),
+            omega: omega2.sqrt(),
+            u: mode.u.clone(),
+            ku,
+            q,
+        })
+    }
+
+    /// How many of the plane's first `count` modes are guided at
+    /// `frequency`: they propagate and keep most of their power away from
+    /// the port's own walls, unlike what radiates between them.
+    fn guided(&self, frequency: f64, dt: f64, count: usize) -> usize {
+        self.solve(frequency, dt, count)
+            .iter()
+            .filter_map(|mode| self.profile(mode, frequency, dt))
+            .filter(|profile| self.edge_share(profile) < 0.1)
+            .count()
+    }
+
+    /// The share of a profile's power in the outer tenth beside each wall
+    /// of the port's own.
+    fn edge_share(&self, profile: &Profile) -> f64 {
+        let section = &self.section;
+        let mut share: f64 = 0.0;
+        for t in 0..2 {
+            let tenth = (section.nodes[t] / 10).max(1);
+            for end in 0..2 {
+                if !self.own[t][end] {
+                    continue;
+                }
+                let near = |k: usize| {
+                    if end == 0 {
+                        k < tenth
+                    } else {
+                        k + tenth >= section.nodes[t]
+                    }
+                };
+                let power: f64 = self
+                    .operator
+                    .unknowns
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, unknown)| near(if t == 0 { unknown.a } else { unknown.b }))
+                    .map(|(k, _)| self.operator.area[k] * profile.u[k] * profile.ku[k])
+                    .sum();
+                share = share.max(power / profile.q);
+            }
+        }
+        share
+    }
+
+    /// Whether a point is on the total side of the TF/SF plane.
+    pub fn total(&self, component: Component, p: [usize; 3]) -> bool {
+        let lattice = component.lattice()[self.axes[0]];
+        let doubled = 2 * (p[self.axes[0]] as i64 - 1) + i64::from(lattice == Lattice::Cell);
+        let edge = 2 * self.launch as i64;
+        if self.side > 0.0 {
+            doubled >= edge
+        } else {
+            doubled <= edge
+        }
+    }
+
+    /// The section indices of a tangential component's grid point, and
+    /// which of E_u (0) and E_v (1) shares its place, if it is on the plane.
+    fn place(&self, component: Component, p: [usize; 3]) -> Option<(usize, usize)> {
+        let u = component.axis();
+        let t = (0..2).find(|&t| self.axes[1 + t] == u)?;
+        // E_u and H_v share a place, as do E_v and H_u.
+        let c = if component.electric() { t } else { 1 - t };
+        let (pu, pv) = (p[self.axes[1]], p[self.axes[2]]);
+        let a = pu.checked_sub(self.first[0] + 1)?;
+        let b = pv.checked_sub(self.first[1] + 1)?;
+        let (nu, nv) = match c {
+            0 => (self.section.cells[0], self.section.nodes[1]),
+            _ => (self.section.nodes[0], self.section.cells[1]),
+        };
+        if a >= nu || b >= nv {
+            return None;
+        }
+        let point = match c {
+            0 => a + self.section.cells[0] * b,
+            _ => a + self.section.nodes[0] * b,
+        };
+        Some((c, point))
+    }
+}
+
+impl Ports {
+    /// The waveguide ports of `model` on the grid, their modes solved.
+    pub fn new(model: &Model, space: &Space, settings: &PortSettings) -> Result<Self, String> {
+        let mut ports = Ports::default();
+        for excitation in &model.excitations {
+            let ExcitationKind::WaveguidePort {
+                face,
+                region,
+                modes: listed,
+                reference_impedance,
+                reference_plane,
+            } = &excitation.kind
+            else {
+                continue;
+            };
+            if reference_impedance.is_some() {
+                return Err(format!(
+                    "port '{}' has a reference impedance, which 3D ports do not support yet: \
+                     their S-parameters are referred to modes of unit power",
+                    excitation.name
+                ));
+            }
+            let region = match region {
+                Some(PortRegion::Rectangle(rectangle)) => {
+                    let mut stretches = [(0.0, 0.0); 2];
+                    for (t, axis) in face.tangents().into_iter().enumerate() {
+                        let at = |point: &Point<ExpressionValue>| {
+                            point
+                                .get(axis)
+                                .ok_or_else(|| {
+                                    format!(
+                                        "port '{}' has no region along {}",
+                                        excitation.name,
+                                        axis.name()
+                                    )
+                                })
+                                .and_then(|value| constant(value, "a port's region"))
+                        };
+                        stretches[t] = (at(&rectangle.min)?, at(&rectangle.max)?);
+                    }
+                    Some(stretches)
+                }
+                Some(PortRegion::Span(_)) => {
+                    return Err("a 3D port's region is a rectangle of its face".into());
+                }
+                None => None,
+            };
+            let plane_distance = match reference_plane {
+                Some(value) => constant(value, "a reference plane")?,
+                None => 0.0,
+            };
+            let plane = PortPlane::new(space, &excitation.name, *face, region, plane_distance)?;
+            let index = ports.planes.len();
+            let picks: Vec<(Pick, String)> = listed
+                .iter()
+                .map(|mode| match mode {
+                    Mode::Eigenmode { number, .. } => Ok((
+                        Pick::Number((*number).max(1) as usize),
+                        format!("mode {number}"),
+                    )),
+                    Mode::Tem { polarization } => {
+                        let angle = constant(&polarization.angle, "a polarization")?;
+                        Ok((
+                            Pick::Angle(angle),
+                            format!("the TEM mode at {:.0}°", angle.to_degrees()),
+                        ))
+                    }
+                })
+                .collect::<Result<_, String>>()?;
+            let highest = picks
+                .iter()
+                .map(|(pick, _)| match pick {
+                    Pick::Number(number) => *number,
+                    Pick::Angle(_) => 1,
+                })
+                .max()
+                .unwrap_or(1);
+            let count = highest + EXTRA_MODES;
+            let mut modes = PortModes::new(&plane, space.dt, count, settings);
+            for (mode, (pick, label)) in picks.into_iter().enumerate() {
+                let terminal = Terminal::new(excitation.id, mode);
+                let mut built = modes.mode(
+                    &plane,
+                    index,
+                    terminal,
+                    pick,
+                    label,
+                    settings,
+                    &mut ports.warnings,
+                )?;
+                built.place(&plane, space);
+                ports.modes.push(built);
+            }
+            // Guided modes that carry power in the band but are not listed.
+            let top = settings.band.1.max(settings.band.0);
+            let carried = plane.guided(top, space.dt, count);
+            if carried > highest {
+                ports.warnings.push(format!(
+                    "port '{}' carries {carried} modes in the band but lists {highest}: power in \
+                     the others leaves through it unseen by the S-parameters",
+                    excitation.name
+                ));
+            }
+            for mode in ports.modes.iter().filter(|mode| mode.plane == index) {
+                let share = mode
+                    .basis
+                    .iter()
+                    .chain(std::iter::once(&mode.launch))
+                    .map(|profile| plane.edge_share(profile))
+                    .fold(0.0, f64::max);
+                if share > EDGE_SHARE {
+                    ports.warnings.push(format!(
+                        "port '{}' {}: up to {:.0} % of its power lies in the outer tenth of \
+                         the port's plane, whose edges are walls where the structure goes on; \
+                         widen the port's region or the domain",
+                        plane.name,
+                        mode.label,
+                        100.0 * share
+                    ));
+                }
+            }
+            ports.planes.push(plane);
+        }
+        Ok(ports)
+    }
+}
+
+/// A port's modes at the frequencies its terminals need, solved once.
+struct PortModes {
+    dt: f64,
+    /// At the mode frequency, the band's ends: canonical modes.
+    launch: Vec<PlaneMode>,
+    start: Vec<PlaneMode>,
+    end: Vec<PlaneMode>,
+    /// Modes solved at basis frequencies.
+    solved: Vec<(f64, Vec<PlaneMode>)>,
+    count: usize,
+}
+
+impl PortModes {
+    fn new(plane: &PortPlane, dt: f64, count: usize, settings: &PortSettings) -> Self {
+        let (start, end) = settings.band;
+        let canonical = |frequency: f64| {
+            plane.canonical(
+                plane.solve(frequency, dt, count),
+                grid_omega2(frequency, dt),
+            )
+        };
+        Self {
+            dt,
+            launch: canonical(settings.mode_frequency),
+            start: plane.solve(start, dt, count),
+            end: plane.solve(end, dt, count),
+            solved: Vec::new(),
+            count,
+        }
+    }
+
+    fn at(&mut self, plane: &PortPlane, frequency: f64) -> Vec<PlaneMode> {
+        if let Some((_, modes)) = self
+            .solved
+            .iter()
+            .find(|(f, _)| (f - frequency).abs() <= 1e-12 * frequency)
+        {
+            return modes.clone();
+        }
+        let modes = plane.solve(frequency, self.dt, self.count);
+        self.solved.push((frequency, modes.clone()));
+        modes
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn mode(
+        &mut self,
+        plane: &PortPlane,
+        index: usize,
+        terminal: Terminal,
+        pick: Pick,
+        label: String,
+        settings: &PortSettings,
+        warnings: &mut Vec<String>,
+    ) -> Result<PortMode, String> {
+        let dt = self.dt;
+        let (start, end) = settings.band;
+        let frequency = settings.mode_frequency;
+        let omega0 = grid_omega2(frequency, dt);
+        let chosen = plane
+            .pick(&self.launch, pick, omega0)
+            .filter(|mode| mode.kappa2 > 0.0)
+            .and_then(|mode| plane.profile(&mode, frequency, dt));
+        let Some(launch) = chosen else {
+            let count = self.launch.iter().filter(|mode| mode.kappa2 > 0.0).count();
+            return Err(format!(
+                "port '{}' has no {label} at the mode frequency, {:.6} GHz: {count} \
+                 propagate{} there",
+                plane.name,
+                frequency / 1e9,
+                if count == 1 { "s" } else { "" }
+            ));
+        };
+        // κ² over ω̃², from the band's ends and the mode frequency.
+        let mut samples: Vec<(f64, f64)> = vec![(omega0, launch.kappa2)];
+        for (f, modes) in [(start, &self.start), (end, &self.end)] {
+            if let Some(mode) = plane.track(modes, &launch.u, grid_omega2(f, dt)) {
+                samples.push((grid_omega2(f, dt), mode.kappa2));
+            }
+        }
+        samples.sort_by(|a, b| a.0.total_cmp(&b.0));
+        samples.dedup_by(|a, b| (a.0 - b.0).abs() <= 1e-9 * b.0.abs());
+        // The cutoff where κ² is 0: linear in ω̃² for a guide of one
+        // material, so between the lowest two samples or below them.
+        let cutoff = {
+            let line = |(wa, ka): (f64, f64), (wb, kb): (f64, f64)| {
+                if kb > ka {
+                    wa - ka * (wb - wa) / (kb - ka)
+                } else {
+                    0.0
+                }
+            };
+            let root = match samples.iter().position(|&(_, kappa2)| kappa2 > 0.0) {
+                Some(0) if samples.len() >= 2 => line(samples[0], samples[1]),
+                Some(k) if k > 0 => line(samples[k - 1], samples[k]),
+                _ => 0.0,
+            };
+            let f = frequency_of(root.max(0.0), dt);
+            if f > 1e-4 * frequency { f } else { 0.0 }
+        };
+        if cutoff > start {
+            warnings.push(format!(
+                "port '{}' {label} cuts off at {:.4} GHz, inside the band: no power crosses \
+                 below it, and a run driven there rings long near it",
+                plane.name,
+                cutoff / 1e9
+            ));
+        }
+        let low = if cutoff > start {
+            cutoff + 0.02 * (end - cutoff).max(0.0)
+        } else {
+            start
+        };
+        let nodes = if settings.samples <= 1 || end <= low {
+            vec![frequency]
+        } else {
+            chebyshev(low, end, settings.samples)
+        };
+        let mut basis = Vec::with_capacity(nodes.len());
+        for &node in &nodes {
+            let omega2 = grid_omega2(node, dt);
+            let profile = plane
+                .track(&self.at(plane, node), &launch.u, omega2)
+                .and_then(|mode| plane.profile(&mode, node, dt))
+                .ok_or_else(|| {
+                    format!(
+                        "port '{}' {label} does not propagate at {:.6} GHz, inside the band",
+                        plane.name,
+                        node / 1e9
+                    )
+                })?;
+            samples.push((omega2, profile.kappa2));
+            basis.push(profile);
+        }
+        samples.sort_by(|a, b| a.0.total_cmp(&b.0));
+        samples.dedup_by(|a, b| (a.0 - b.0).abs() <= 1e-6 * b.0.abs());
+        let q_samples: Vec<(f64, f64)> = basis.iter().map(|p| (p.frequency, p.q)).collect();
+        let way = plane.reference_plane + plane.depth;
+        let mut phases = Vec::with_capacity(settings.frequencies.len());
+        let mut scales = Vec::with_capacity(settings.frequencies.len());
+        for &f in settings.frequencies {
+            let omega2 = grid_omega2(f, dt);
+            let kappa2 = lagrange(&samples, omega2);
+            let q = lagrange(&q_samples, f);
+            let factors = (f > cutoff && q > 0.0)
+                .then(|| beta(kappa2, plane.delta))
+                .flatten()
+                .map(|beta| {
+                    let cosine = (beta * plane.delta / 2.0).cos();
+                    let (omega, kappa) = (omega2.sqrt(), kappa2.sqrt());
+                    (
+                        beta,
+                        (
+                            (cosine / (omega * kappa * q)).sqrt(),
+                            (omega * kappa / (cosine * q)).sqrt(),
+                        ),
+                    )
+                });
+            phases.push((f, factors.map_or(0.0, |(beta, _)| beta * way)));
+            scales.push(factors.map_or((0.0, 0.0), |(_, scales)| scales));
+        }
+        let eta = launch.omega * launch.kappa / launch.q;
+        let measure = Measure::new(plane, &basis, &launch);
+        Ok(PortMode {
+            terminal,
+            plane: index,
+            label,
+            cutoff,
+            launch,
+            basis,
+            phases,
+            scales,
+            eta,
+            measure,
+        })
+    }
+}
+
+impl Measure {
+    fn new(plane: &PortPlane, basis: &[Profile], launch: &Profile) -> Self {
+        let unknowns = &plane.operator.unknowns;
+        let area = &plane.operator.area;
+        let side = plane.side;
+        // H across E_u is H_v, with the sign of (E × H)·n̂ side; across E_v
+        // it is −H_u.
+        let sign = |c: usize| if c == 0 { side } else { -side };
+        let shape = |profile: &Profile| {
+            let electric: Vec<f64> = area.iter().zip(&profile.ku).map(|(w, k)| w * k).collect();
+            let magnetic: Vec<f64> = unknowns
+                .iter()
+                .zip(area)
+                .zip(&profile.u)
+                .map(|((unknown, w), u)| 0.5 * sign(unknown.component) * w * u)
+                .collect();
+            (electric, magnetic)
+        };
+        let mut weights: Vec<(Vec<f64>, Vec<f64>)> = basis.iter().map(shape).collect();
+        // The launch's unit-power weights: N cos/(ω̃κ) on E, N on H.
+        let norm = (launch.omega * launch.kappa / (launch.cosine * launch.q)).sqrt();
+        let (electric, magnetic) = shape(launch);
+        let factor = norm * launch.cosine / (launch.omega * launch.kappa);
+        weights.push((
+            electric.into_iter().map(|w| w * factor).collect(),
+            magnetic.into_iter().map(|w| w * norm).collect(),
+        ));
+        Self {
+            e: Vec::new(),
+            h: Vec::new(),
+            weights,
+        }
+    }
+}
+
+impl PortMode {
+    /// Places the measurement on the grid: E's indices on the plane and
+    /// H's on the cell planes either side.
+    pub fn place(&mut self, plane: &PortPlane, space: &Space) {
+        let size = space.layout.size();
+        let node_p = plane.node_p();
+        self.measure.e.clear();
+        self.measure.h.clear();
+        for unknown in &plane.operator.unknowns {
+            let c = unknown.component;
+            let e = plane.tangential(true, c);
+            let h = plane.tangential(false, 1 - c);
+            let at = |pn: usize| space.layout.at(plane.grid_p(unknown.a, unknown.b, pn));
+            self.measure.e.push(e.index() * size + at(node_p));
+            self.measure.h.push([
+                h.index() * size + at(plane.plane),
+                h.index() * size + at(plane.plane + 1),
+            ]);
+        }
+    }
+
+    /// The overlaps with the fields: (Σ on E, Σ on H) with the weights of
+    /// basis profile `k`, or the launch's for `k` past the basis.
+    fn overlaps(&self, fields: &Fields, k: usize) -> (f64, f64) {
+        let (electric, magnetic) = &self.measure.weights[k.min(self.basis.len())];
+        let f = &fields.f;
+        let e: f64 = self
+            .measure
+            .e
+            .iter()
+            .zip(electric)
+            .map(|(&i, w)| w * f[i])
+            .sum();
+        let h: f64 = self
+            .measure
+            .h
+            .iter()
+            .zip(magnetic)
+            .map(|(&[a, b], w)| w * (f[a] + f[b]))
+            .sum();
+        (e, h)
+    }
+
+    /// The array values its overlaps read.
+    pub fn reads(&self) -> impl Iterator<Item = usize> + '_ {
+        self.measure
+            .e
+            .iter()
+            .copied()
+            .chain(self.measure.h.iter().flatten().copied())
+    }
+
+    /// The outgoing wave now, with the profile at the mode frequency, √W.
+    pub fn outgoing(&self, fields: &Fields) -> f64 {
+        let (e, h) = self.overlaps(fields, usize::MAX);
+        0.5 * (e - h)
+    }
+
+    /// The overlaps at each basis frequency, into `electric` and
+    /// `magnetic`.
+    pub fn basis_overlaps(&self, fields: &Fields, electric: &mut [f64], magnetic: &mut [f64]) {
+        for k in 0..self.basis.len() {
+            let (e, h) = self.overlaps(fields, k);
+            electric[k] = e;
+            magnetic[k] = h;
+        }
+    }
+
+    pub fn basis_frequencies(&self) -> Vec<f64> {
+        self.basis.iter().map(|profile| profile.frequency).collect()
+    }
+}
+
+/// A mode being launched: its profile on the plane and the 1D wave along
+/// the normal.
+#[derive(Debug, Clone)]
+pub(super) struct PortIncident {
+    pub aux: Aux,
+    plane: PortPlane,
+    /// Per section point of E_u and E_v: E's profile, and the H across it
+    /// times the auxiliary grid's impedance.
+    e: [Vec<f64>; 2],
+    h: [Vec<f64>; 2],
+    /// H's corrections, then E's: (target, factor, distance, electric).
+    corrections: [Vec<(usize, f64, f64, bool)>; 2],
+    /// √W per unit of signal.
+    pub scale: f64,
+    /// The auxiliary grid's phase velocity, m/s.
+    pub speed: f64,
+}
+
+impl PortIncident {
+    /// The launch of `mode`, `scale` √W per unit of signal.
+    pub fn new(space: &Space, ports: &Ports, mode: &PortMode, scale: f64) -> Self {
+        let plane = ports.planes[mode.plane].clone();
+        let profile = &mode.launch;
+        let dt = space.dt;
+        // Spaced as the grid, the 1D wave has κ for a phase velocity ω̃/κ,
+        // unless that outruns one cell per step; then it is spaced wider
+        // to keep β.
+        let mut delta = plane.delta;
+        let mut speed = profile.omega / profile.kappa;
+        if speed * dt > AUX_COURANT * delta {
+            let s = (PI * profile.frequency * dt).sin() / AUX_COURANT;
+            delta = 2.0 / profile.beta * s.min(1.0).asin();
+            speed = AUX_COURANT * delta / dt;
+        }
+        let (mu, eps) = (MU_0, 1.0 / (MU_0 * speed * speed));
+        let eta = (mu / eps).sqrt();
+        let aux = Aux::new(
+            0.0,
+            (MEASURE_CELLS + 1) as f64 * plane.delta,
+            delta,
+            (eps, mu),
+            dt,
+        );
+        // e = N u; h = side N n̂ × K u/(ω̃κ): H_v across E_u is side N (Ku)_u/(ω̃κ),
+        // H_u across E_v is −side N (Ku)_v/(ω̃κ).
+        let norm = (profile.omega * profile.kappa / (profile.cosine * profile.q)).sqrt();
+        let section = &plane.section;
+        let mut e = [
+            vec![0.0; section.eps[0].len()],
+            vec![0.0; section.eps[1].len()],
+        ];
+        let mut h = e.clone();
+        let across = norm / (profile.omega * profile.kappa) * eta;
+        for (k, unknown) in plane.operator.unknowns.iter().enumerate() {
+            let c = unknown.component;
+            e[c][unknown.point] = norm * profile.u[k];
+            let sign = if c == 0 { plane.side } else { -plane.side };
+            h[c][unknown.point] = sign * across * profile.ku[k];
+        }
+        let mut incident = Self {
+            aux,
+            plane,
+            e,
+            h,
+            corrections: [Vec::new(), Vec::new()],
+            scale,
+            speed,
+        };
+        let plane = &incident.plane;
+        let normal = plane.axes[0];
+        let launch = plane.launch as isize;
+        let (hs, es) = crossings(
+            space,
+            |p| (p[normal] as isize - 1 - launch).abs() <= 1,
+            |component, p| plane.total(component, p),
+        );
+        let mut corrections = [Vec::new(), Vec::new()];
+        for (list, crossings) in corrections.iter_mut().zip([hs, es]) {
+            for crossing in crossings {
+                let value = incident.profile(crossing.source, crossing.q);
+                if value == 0.0 {
+                    continue;
+                }
+                let at = position(
+                    &space.lines[normal],
+                    crossing.source.lattice()[normal],
+                    crossing.q[normal],
+                );
+                list.push((
+                    crossing.target,
+                    crossing.factor * value,
+                    plane.side * (at - plane.face_position),
+                    crossing.source.electric(),
+                ));
+            }
+        }
+        incident.corrections = corrections;
+        incident
+    }
+
+    /// The incident profile of `component` at point p: E's, or H's times
+    /// the auxiliary grid's impedance; 0 off the plane's tangential fields.
+    fn profile(&self, component: Component, p: [usize; 3]) -> f64 {
+        let Some((c, point)) = self.plane.place(component, p) else {
+            return 0.0;
+        };
+        if component.electric() {
+            self.e[c][point]
+        } else {
+            self.h[c][point]
+        }
+    }
+
+    /// E's corrections, or H's: (target, factor, distance, electric).
+    pub fn corrections(&self, electric: bool) -> &[(usize, f64, f64, bool)] {
+        &self.corrections[usize::from(electric)]
+    }
+
+    pub fn apply_h(&self, fields: &mut Fields) {
+        self.apply(&self.corrections[0], fields);
+    }
+
+    pub fn apply_e(&self, fields: &mut Fields) {
+        self.apply(&self.corrections[1], fields);
+    }
+
+    fn apply(&self, list: &[(usize, f64, f64, bool)], fields: &mut Fields) {
+        for &(target, factor, distance, electric) in list {
+            fields.f[target] += factor * self.scale * self.aux.value(distance, electric);
+        }
+    }
+}
+
+/// Where conductors keep the staircase the ports' mode solver sees: from
+/// each port's face to past its measuring plane.
+pub(super) fn slabs(model: &Model, lines: &[odezva_fdtd::grid::Line; 3]) -> Vec<Slab> {
+    model
+        .excitations
+        .iter()
+        .filter_map(|excitation| match &excitation.kind {
+            ExcitationKind::WaveguidePort { face, .. } => Some(*face),
+            _ => None,
+        })
+        .map(|face| {
+            let axis = face.axis() as usize;
+            let line = &lines[axis];
+            // Node i is at p = i + 1; the cells either side are p and p + 1.
+            if face.is_min() {
+                Slab {
+                    axis,
+                    low: 0,
+                    high: line.first + STAIRCASE_CELLS + 2,
+                }
+            } else {
+                Slab {
+                    axis,
+                    low: line.last.saturating_sub(STAIRCASE_CELLS),
+                    high: usize::MAX,
+                }
+            }
+        })
+        .collect()
+}

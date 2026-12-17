@@ -13,14 +13,17 @@
     } from '$lib/generated/editor/models';
     import {
         angleText,
+        faceTangents,
         faces,
         fieldText,
+        isSpan,
         modeText,
         systems,
         waveFace,
         waveField
     } from '$lib/excitations';
     import { extent2d } from '$lib/shapes';
+    import { extent3d } from '$lib/solids';
     import { axesOf, middlePoint, pointText, regionAroundMiddle, regionText } from '$lib/points';
     import { formatNumber, lengthUnits, unitOf } from '$lib/units';
     import { ask } from '$lib/state/dialog.svelte';
@@ -45,6 +48,7 @@
     const excitation = $derived(excitations.find((entry) => entry.id === selectedId()) ?? null);
     const dimension = $derived(details.domain.dimension);
     const flat = $derived(dimension === 'two');
+    const solid = $derived(dimension === 'three');
     const axes = $derived(axesOf(dimension));
     const unit = $derived(lengthUnits[details.units.length]);
     const resistance = $derived(unitOf(details.units, 'resistance'));
@@ -74,11 +78,9 @@
     };
 
     const tem = (angle: string): ModeString => ({ type: 'tem', polarization: { angle } });
-    const eigenmode = (system: System, number: number): ModeString => ({
-        type: 'eigenmode',
-        system,
-        number
-    });
+    /** An eigenmode: of `system` in 2D, without one in 3D. */
+    const eigenmode = (number: number, system?: System): ModeString =>
+        system ? { type: 'eigenmode', system, number } : { type: 'eigenmode', number };
 
     function defaults(type: ExcitationKindString['type']): ExcitationKindString {
         if (type === 'waveguide_port') {
@@ -86,11 +88,14 @@
             const used = new Set(
                 excitations.flatMap((e) => (e.kind.type === 'waveguide_port' ? [e.kind.face] : []))
             );
-            const candidates: Face[] = flat
-                ? ['z_min', 'z_max', 'x_min', 'x_max']
-                : ['z_min', 'z_max'];
+            const candidates: Face[] = solid
+                ? ['z_min', 'z_max', 'x_min', 'x_max', 'y_min', 'y_max']
+                : flat
+                  ? ['z_min', 'z_max', 'x_min', 'x_max']
+                  : ['z_min', 'z_max'];
             const face = candidates.find((face) => !used.has(face)) ?? 'z_min';
-            return { type, face, modes: [flat ? eigenmode('te_y', 1) : tem('0')] };
+            const mode = solid ? eigenmode(1) : flat ? eigenmode(1, 'te_y') : tem('0');
+            return { type, face, modes: [mode] };
         }
         if (type === 'discrete_port') {
             return { type, position: middlePoint(details), modes: [tem('0')] };
@@ -154,9 +159,17 @@
         const signal = details.signals.find((s) => s.id === entry.signal)?.name ?? '?';
         if (kind.type === 'waveguide_port') {
             const modes = kind.modes.map(modeText);
-            const stretch = kind.region
-                ? ` from ${kind.region.start.expression} to ${kind.region.end.expression} ${unit}`
-                : '';
+            const region = kind.region;
+            const stretch = !region
+                ? ''
+                : isSpan(region)
+                  ? ` from ${region.start.expression} to ${region.end.expression} ${unit}`
+                  : ` over ${faceTangents[kind.face]
+                        .map(
+                            (axis) =>
+                                `${axis} ${region.min[axis]?.expression ?? '?'} to ${region.max[axis]?.expression ?? '?'}`
+                        )
+                        .join(', ')} ${unit}`;
             return `Waveguide port at ${faces[kind.face]}${stretch}, ${modes.join(' and ')} · ${signal}`;
         }
         if (kind.type === 'discrete_port') {
@@ -197,18 +210,24 @@
     }
 
     /**
-     * A new mode: in 2D the next number of the first mode's system; else
-     * perpendicular to the port's first, or 90° when it has no value.
+     * A new mode: in 2D the next number of the first mode's system, in 3D
+     * the next number; else perpendicular to the port's first, or 90° when
+     * it has no value.
      */
     function nextMode(target: ExcitationInfo): ModeString {
         if (!('modes' in target.kind)) return tem('90');
         const modes = target.kind.modes;
-        if (flat && target.kind.type === 'waveguide_port') {
-            const system = modes[0]?.type === 'eigenmode' ? modes[0].system : 'te_y';
+        if ((flat || solid) && target.kind.type === 'waveguide_port') {
+            const first = modes[0];
+            const system = flat
+                ? ((first?.type === 'eigenmode' ? first.system : null) ?? 'te_y')
+                : undefined;
             const taken = modes.flatMap((mode) =>
-                mode.type === 'eigenmode' && mode.system === system ? [mode.number] : []
+                mode.type === 'eigenmode' && (mode.system ?? undefined) === system
+                    ? [mode.number]
+                    : []
             );
-            return eigenmode(system, Math.max(0, ...taken) + 1);
+            return eigenmode(Math.max(0, ...taken) + 1, system);
         }
         const firstMode = modes[0];
         const first = firstMode?.type === 'tem' ? firstMode.polarization.angle.value : undefined;
@@ -258,6 +277,24 @@
     function setRegion(target: ExcitationInfo, on: boolean) {
         if (target.kind.type !== 'waveguide_port') return;
         if (!on) return run(() => patchKind(target, ['region'], undefined));
+        if (solid) {
+            // The face's rectangle, along its two tangent axes.
+            const extent = extent3d(details);
+            const tangents = faceTangents[target.kind.face];
+            const index = { x: 0, y: 1, z: 2 } as const;
+            const corner = (side: 'min' | 'max') =>
+                Object.fromEntries(
+                    tangents.map((axis) => [
+                        axis,
+                        formatNumber(
+                            extent ? extent.outer[side][index[axis]] : side === 'min' ? 0 : 1
+                        )
+                    ])
+                );
+            return run(() =>
+                patchKind(target, ['region'], { min: corner('min'), max: corner('max') })
+            );
+        }
         const extent = extent2d(details);
         const alongX = target.kind.face === 'z_min' || target.kind.face === 'z_max';
         const [start, end] = extent ? (alongX ? extent.outer.x : extent.outer.z) : [0, 1];
@@ -389,6 +426,17 @@
                                 has its own row and column in the S-matrix. A region lets several
                                 ports share a face; the face must be open.
                             </p>
+                        {:else if solid}
+                            <p class="text-muted">
+                                A waveguide port at a domain face launches modes of the guide that
+                                crosses it and records the waves that come back, for S-parameters.
+                                Its modes are solved on the face, numbered from 1 by falling
+                                effective index; a TEM mode takes the combination of mode 1's
+                                degenerate set whose E points along its angle. Each mode is driven
+                                in a run of its own, carries 1 W, and has its own row and column in
+                                the S-matrix. A region lets several ports share a face; the face
+                                must be open.
+                            </p>
                         {:else}
                             <p class="text-muted">
                                 A waveguide port at a domain face launches the modes of the line
@@ -414,7 +462,7 @@
                                     {/each}
                                 </select>
                             </label>
-                            {#if !flat}
+                            {#if dimension === 'one'}
                                 <OptionalExpr
                                     label="Reference impedance"
                                     unit={resistance.symbol}
@@ -443,7 +491,7 @@
                                         setRegion(target, !event.currentTarget.checked)} />
                                 <span>The whole face</span>
                             </label>
-                            {#if kind.region}
+                            {#if kind.region && isSpan(kind.region)}
                                 {@const region = kind.region}
                                 <div class="grid grid-cols-2 gap-3">
                                     <ExprInput
@@ -465,11 +513,46 @@
                                     one face may not overlap; the rest of the face stays open.
                                 </p>
                             {/if}
+                        {:else if solid}
+                            <label class="flex items-center gap-2">
+                                <input
+                                    type="checkbox"
+                                    checked={!kind.region}
+                                    onchange={(event) =>
+                                        setRegion(target, !event.currentTarget.checked)} />
+                                <span>The whole face</span>
+                            </label>
+                            {#if kind.region && !isSpan(kind.region)}
+                                {@const region = kind.region}
+                                <div class="grid grid-cols-2 gap-3">
+                                    {#each faceTangents[kind.face] as axis (axis)}
+                                        {#each ['min', 'max'] as const as side (side)}
+                                            {#if region[side][axis]}
+                                                <ExprInput
+                                                    label="{side === 'min' ? 'From' : 'To'} {axis}"
+                                                    {unit}
+                                                    info={region[side][axis]!}
+                                                    commit={(value) =>
+                                                        patchKind(
+                                                            target,
+                                                            ['region', side, axis],
+                                                            value
+                                                        )} />
+                                            {/if}
+                                        {/each}
+                                    {/each}
+                                </div>
+                                <p class="text-muted text-xs">
+                                    The port takes this rectangle of its face, with electric walls
+                                    around it: its modes should have died out before them. Ports on
+                                    one face may not overlap; the rest of the face stays open.
+                                </p>
+                            {/if}
                         {/if}
                         <p class="text-muted text-xs">
                             The reference plane is how far out from the face the S-parameters are
                             referred to, as if the line went on: positive outward, negative into the
-                            domain. Only their phases change{flat
+                            domain. Only their phases change{flat || solid
                                 ? ', by each mode’s own propagation constant'
                                 : ''}.
                         </p>
@@ -512,6 +595,27 @@
                         {#each kind.modes as mode, index (index)}
                             <div class="flex items-end gap-3">
                                 <span class="text-muted w-16 pb-2">Mode {index + 1}</span>
+                                {#if solid && kind.type === 'waveguide_port'}
+                                    <label class="flex w-32 flex-col gap-1">
+                                        <span class="label">Kind</span>
+                                        <select
+                                            class={select_}
+                                            value={mode.type}
+                                            onchange={(event) =>
+                                                run(() =>
+                                                    patchKind(
+                                                        target,
+                                                        ['modes', String(index)],
+                                                        event.currentTarget.value === 'tem'
+                                                            ? tem('0')
+                                                            : eigenmode(1)
+                                                    )
+                                                )}>
+                                            <option value="eigenmode">Eigenmode</option>
+                                            <option value="tem">TEM</option>
+                                        </select>
+                                    </label>
+                                {/if}
                                 {#if mode.type === 'tem'}
                                     <div class="flex-1">
                                         <ExprInput
@@ -531,24 +635,28 @@
                                                 )} />
                                     </div>
                                 {:else}
-                                    <label class="flex flex-1 flex-col gap-1">
-                                        <span class="label">System</span>
-                                        <select
-                                            class={select_}
-                                            value={mode.system}
-                                            onchange={(event) =>
-                                                run(() =>
-                                                    patchKind(
-                                                        target,
-                                                        ['modes', String(index), 'system'],
-                                                        event.currentTarget.value
-                                                    )
-                                                )}>
-                                            {#each Object.entries(systems) as [value, label] (value)}
-                                                <option {value}>{label}</option>
-                                            {/each}
-                                        </select>
-                                    </label>
+                                    {#if flat}
+                                        <label class="flex flex-1 flex-col gap-1">
+                                            <span class="label">System</span>
+                                            <select
+                                                class={select_}
+                                                value={mode.system}
+                                                onchange={(event) =>
+                                                    run(() =>
+                                                        patchKind(
+                                                            target,
+                                                            ['modes', String(index), 'system'],
+                                                            event.currentTarget.value
+                                                        )
+                                                    )}>
+                                                {#each Object.entries(systems) as [value, label] (value)}
+                                                    <option {value}>{label}</option>
+                                                {/each}
+                                            </select>
+                                        </label>
+                                    {:else}
+                                        <span class="flex-1"></span>
+                                    {/if}
                                     <label class="flex w-28 flex-col gap-1">
                                         <span class="label">Number</span>
                                         <input

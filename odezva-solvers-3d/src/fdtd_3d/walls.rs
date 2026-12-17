@@ -12,7 +12,7 @@
 use super::{
     fields::Fields,
     medium::{MU_0, Materials},
-    space::{Component, Entry, Lattice, Space, position, span},
+    space::{Component, Entry, Lattice, Slab, Space, position, span},
 };
 use crate::data::material::lossy_metal;
 
@@ -86,12 +86,26 @@ impl Walls {
         conformal: bool,
         courant: f64,
         max_frequency: f64,
+        slabs: &[Slab],
     ) -> Result<Self, String> {
         let geometry = Geometry { materials };
         // On the staircase a lossy metal's faces still carry its
         // impedance, at their whole area.
         let mut list = if conformal {
-            geometry.faces(space, MARGIN / (courant * courant))
+            let layout = space.layout;
+            let strides = layout.strides();
+            let in_slab = |wall: &Wall| {
+                slabs.iter().any(|slab| {
+                    let p = wall.index / strides[slab.axis] % layout.s[slab.axis];
+                    slab.low <= p && p <= slab.high
+                })
+            };
+            let mut list = geometry.faces(space, MARGIN / (courant * courant));
+            if !slabs.is_empty() {
+                list.retain(|wall| !in_slab(wall));
+                list.extend(geometry.staircase(space).into_iter().filter(in_slab));
+            }
+            list
         } else {
             geometry.staircase(space)
         };

@@ -6,15 +6,15 @@ domain on a graded rectilinear Yee grid in x, y and z, for
 `odezva-fdtd-3d`, that the job service starts per job
 ([design](../design/fdtd-3d.md)).
 
-This is phase 2 of five, in part. It takes materials averaged where they
+This is phase 3 of five, in part. It takes materials averaged where they
 meet and anisotropic along the axes, that may vary in space and time, be
 dispersive (Debye, Lorentz, Drude, loss tangents, tables) or nonlinear
 (χ⁽²⁾, χ⁽³⁾); perfect conductors and lossy metals with conformal walls,
 every boundary with a convolutional PML on open faces, plane waves at
-any angle, probes, and field monitors at frequencies and at times. Its
-capabilities leave out what it cannot step yet: waveguide and discrete
-ports, elements and sources; a run that needs them fails and names the
-excitation.
+any angle, waveguide ports with S-parameters, probes, and field monitors
+at frequencies and at times. Its capabilities leave out what it cannot
+step yet: discrete ports, elements and sources, port signals and the
+energy balance; a run that needs them fails and names the excitation.
 
 The GUI draws 3D projects in a 3D view and edits them in its forms.
 
@@ -34,6 +34,8 @@ The GUI draws 3D projects in a 3D view and edits them in its forms.
 | `frequency_points` | Results | frequencies of probe spectra over the frequencies of interest | 1001 |
 | `fourier_sampling` | Results | `auto` (four samples per period of the highest frequency), `every_step` or `every` | `auto` |
 | `fourier_every` | Results | steps between samples, for `every` | 4 |
+| `port_mode_frequency` | Ports | where ports solve the modes they launch and number them; 0 takes the middle of the frequencies of interest | 0 |
+| `port_mode_samples` | Ports | 1 to 16: frequencies across the band at which ports measure each mode with its profile there | 5 |
 | `threads` | Performance | 0 picks one per 16 384 points, at most half the hardware threads | 0 |
 
 ## Fields
@@ -72,8 +74,11 @@ by how far the component points across it.
 Conductors' walls lie where the geometry puts them: an H whose cell face
 a conductor cuts takes its update from the face's open part, so curved
 and slanted walls converge instead of moving by up to a cell. With
-`subpixel` at 1 they are a staircase: a tangential E inside a conductor,
-or on its face, is held at 0. A lossy metal is a perfect conductor whose
+`subpixel` at 1 they are a staircase: a tangential E whose edge lies
+wholly in conductors, ends included, is held at 0, so that every held
+edge joins nodes that carry the conductor's charge. Within a waveguide
+port's slab, from its face to five cells in, conductors keep the
+staircase whatever `subpixel` says, so the port's modes are exact there. A lossy metal is a perfect conductor whose
 walls carry its surface impedance, valid while its skin depth is small
 against the metal; its σ and μ_r must be constant.
 
@@ -94,6 +99,42 @@ travel, spaced so that its phase velocity matches the 3D grid's along the
 wave. A wave must enter through open faces, and the box must lie in the
 background. Samples outside the box add the incident field back, so
 probes and monitors read the total field everywhere.
+
+## Ports
+
+A waveguide port ([excitations](../project/excitations.md#in-3d)) takes
+the modes of the grid's own plane three cells inside its face, across
+its region or the whole face ([design](../design/fdtd-3d-ports.md)):
+
+1. **The modes** solve the grid's vector eigenproblem for the transverse
+   E on that plane at `port_mode_frequency`, by shift-and-invert Arnoldi
+   on a banded LU, largest effective index first. Electric walls close
+   the plane at its region's edges and at open faces; magnetic and
+   periodic faces close it as they are. Degenerate modes are turned so
+   that the first has its mean E along the face's first tangent axis
+   and the next along the second; `tem` takes the combination of mode
+   1's set whose E points along its angle.
+2. **Launching**: a listed mode enters through a total-field/scattered-
+   field plane two cells inside the face, its profile at the mode
+   frequency times a 1D wave whose wavenumber is the mode's there; 1 W
+   at the signal's peak.
+3. **Measuring**: every listed mode is measured on its plane, E on it
+   and H on the cell planes either side, against its shape at
+   `port_mode_samples` frequencies across the band (Chebyshev nodes,
+   above its cutoff), each with the factors that make it unit power.
+   The mode is followed across the band by its overlap with the launched
+   profile, not by number.
+4. **Checks**: the face must be open and the structure the same from the
+   face to the measuring plane; conducting, varying, dispersive and
+   nonlinear materials there are refused, as is `reference_impedance`.
+   The run warns when a mode cuts off inside the band, when more modes
+   carry power than the port lists, and when a mode reaches the walls a
+   region puts around it.
+
+A guided mode's plane waves meet the PML at an angle, where 12 cells of
+a coarse grid reflect about 1 %; `pml_cells` of 24 brings that below
+10⁻⁴. Probes between a port's face and its launch plane read only the
+scattered field.
 
 ## Accuracy
 
@@ -118,7 +159,13 @@ The tests compare against analytic answers:
 - ε_r switched from 1 to 4 under a pulse splits it as D and B continuity
   say, within 1 %;
 - a conducting and a dielectric sphere scatter symmetrically about their
-  planes of symmetry.
+  planes of symmetry;
+- a straight rectangular guide's ports reflect below 10⁻⁴ and transmit
+  the grid's e^{−jβL} to 10⁻⁴; a square guide's degenerate pair splits a
+  45° TEM pick evenly to 10⁻⁵; a filled stretch of guide conserves power
+  to 2·10⁻⁴ and reflects within 3 % of the matched lines; a staircased
+  coaxial line carries its TEM mode unchanged to 10⁻⁵, past conformal
+  walls within their loss of about 1 %.
 
 ## Speed
 

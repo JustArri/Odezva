@@ -9,13 +9,15 @@
 
 use super::{
     fields::Fields,
+    port::Ports,
     source::{Frame, Incident},
     space::{Component, Lattice, Space, position, span},
 };
 use crate::{
     jobs::results::{Array, Grid as ResultGrid},
     recording::{
-        Exit, Fields as RecordedFields, Frame as Sample, Loss, Lossy, Mesh, Needs, Placement,
+        Exit, ExitKind, Fields as RecordedFields, Frame as Sample, Loss, Lossy, Mesh, Needs,
+        Placement, ReferencePlane,
     },
 };
 use odezva_fdtd::grid::Line;
@@ -42,14 +44,16 @@ struct Point {
 pub(super) struct GridMesh<'a> {
     space: &'a Space,
     frame: Frame,
+    ports: &'a Ports,
     taps: Vec<Vec<Point>>,
 }
 
 impl<'a> GridMesh<'a> {
-    pub fn new(space: &'a Space, frame: Frame) -> Self {
+    pub fn new(space: &'a Space, frame: Frame, ports: &'a Ports) -> Self {
         Self {
             space,
             frame,
+            ports,
             taps: Vec::new(),
         }
     }
@@ -84,6 +88,20 @@ impl<'a> GridMesh<'a> {
             }
         }
         point
+    }
+
+    /// The fields' array values the ports' measurements read, each once.
+    pub fn exit_reads(&self) -> Vec<u32> {
+        let mut reads: Vec<u32> = self
+            .ports
+            .modes
+            .iter()
+            .flat_map(|mode| mode.reads())
+            .map(|index| index as u32)
+            .collect();
+        reads.sort_unstable();
+        reads.dedup();
+        reads
     }
 
     pub fn tap_count(&self) -> usize {
@@ -229,7 +247,22 @@ impl Mesh for GridMesh<'_> {
     }
 
     fn exits(&self) -> Vec<Exit> {
-        Vec::new()
+        self.ports
+            .modes
+            .iter()
+            .map(|mode| Exit {
+                // Unit-power modes are their own reference.
+                kind: ExitKind::Port {
+                    terminal: mode.terminal,
+                    reference_impedance: mode.eta,
+                    reference: ReferencePlane::Phases(mode.phases.clone()),
+                },
+                eta: mode.eta,
+                basis: mode.basis_frequencies(),
+                scales: mode.scales.clone(),
+                cutoff: mode.cutoff,
+            })
+            .collect()
     }
 
     fn lossy(&mut self) -> Vec<Lossy> {
@@ -357,7 +390,24 @@ impl RecordedFields<f64> for View<'_> {
         }
     }
 
-    fn waves(&self, _outgoing: &mut [f64]) {}
+    fn waves(&self, outgoing: &mut [f64]) {
+        for (wave, mode) in outgoing.iter_mut().zip(&self.mesh.ports.modes) {
+            *wave = mode.outgoing(self.fields);
+        }
+    }
+
+    fn basis_waves(&self, electric: &mut [f64], magnetic: &mut [f64]) {
+        let mut at = 0;
+        for mode in &self.mesh.ports.modes {
+            let count = mode.basis.len();
+            mode.basis_overlaps(
+                self.fields,
+                &mut electric[at..at + count],
+                &mut magnetic[at..at + count],
+            );
+            at += count;
+        }
+    }
 
     fn losses(&self, _losses: &mut [Loss<f64>]) {}
 }

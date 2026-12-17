@@ -1,13 +1,15 @@
 //! The 3D FDTD's field update on a GPU, through wgpu.
 //!
-//! The fields, ψ and the plane waves' 1D grids stay on the GPU in f32, so
-//! that a step crosses the bus only for the sources' drives and the values
-//! the recording reads. Steps run in batches: the GPU steps a batch and
+//! The fields, ψ and the plane waves' and ports' 1D grids stay on the GPU
+//! in f32, so that a step crosses the bus only for the sources' drives and
+//! the values the recording reads, the ports' measuring planes among them. Steps run in batches: the GPU steps a batch and
 //! gathers, step by step, what the recording will read, while the CPU
 //! records the batch before, in f64.
 
 use super::{
+    Slot,
     general::{General, coefficient_words},
+    port::PortIncident,
     sampling::GridMesh,
     source::{Correction, Corrections, Incident},
     space::{Component, Lattice, NONE, Space, plane_indices},
@@ -186,18 +188,24 @@ pub(super) struct Gpu {
     pipelines: Pipelines,
     /// Per tap and what it needs, the array values it reads.
     taps: HashMap<(usize, Needs), Vec<u32>>,
+    /// What every step reads: the ports' measuring planes.
+    exits: Vec<u32>,
     pending: VecDeque<Pending>,
     current: Option<Current>,
 }
 
 impl Gpu {
     /// The fields of `space` at 0 on a GPU, with the plane waves
-    /// `incident` as they are now and their corrections, and the taps of
+    /// `incident` and the ports' modes `launched` as they are now and their
+    /// corrections, driven as `slots` say, and the taps and exits of
     /// `mesh`.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         space: &Space,
         corrections: &Corrections,
         incident: &[Incident],
+        launched: &[PortIncident],
+        slots: &[Slot],
         mesh: &GridMesh,
         general: &General,
     ) -> Result<Self, String> {
@@ -265,11 +273,30 @@ impl Gpu {
             }
         }
 
-        // The plane waves' 1D grids: every wave's E, then every H.
-        let lengths: Vec<(usize, usize)> = incident
+        // The 1D grids, the plane waves' then the ports': every grid's E,
+        // then every H, each grid driven by its driver's value.
+        let grids: Vec<(&odezva_fdtd::plane::Aux, usize)> = incident
             .iter()
-            .map(|wave| {
-                let (e, h) = wave.aux.values();
+            .enumerate()
+            .map(|(k, wave)| (&wave.aux, Slot::Wave(k)))
+            .chain(
+                launched
+                    .iter()
+                    .enumerate()
+                    .map(|(k, port)| (&port.aux, Slot::Port(k))),
+            )
+            .map(|(aux, slot)| {
+                let drive = slots
+                    .iter()
+                    .position(|&s| s == slot)
+                    .expect("a driver per grid");
+                (aux, drive)
+            })
+            .collect();
+        let lengths: Vec<(usize, usize)> = grids
+            .iter()
+            .map(|(aux, _)| {
+                let (e, h) = aux.values();
                 (e.len(), h.len())
             })
             .collect();
@@ -277,16 +304,16 @@ impl Gpu {
         let ah: usize = lengths.iter().map(|l| l.1).sum();
         let mut aux_values = vec![0f32; ae + ah];
         let mut records = vec![Record::zeroed(); ae + ah];
-        let mut offsets = Vec::with_capacity(incident.len());
+        let mut offsets = Vec::with_capacity(grids.len());
         let (mut e_at, mut h_at) = (0, ae);
-        for (w, wave) in incident.iter().enumerate() {
-            let (e, h) = wave.aux.values();
-            let [ca, cb, da, db] = wave.aux.coefficients();
+        for &(aux, drive) in &grids {
+            let (e, h) = aux.values();
+            let [ca, cb, da, db] = aux.coefficients();
             for (m, &value) in e.iter().enumerate() {
                 aux_values[e_at + m] = value as f32;
                 records[e_at + m] = if m == 0 {
                     Record {
-                        drive: w as u32,
+                        drive: drive as u32,
                         ..Record::zeroed()
                     }
                 } else if m + 1 == e.len() {
@@ -320,8 +347,23 @@ impl Gpu {
         // The corrections, gathered per target.
         let mut targets: Vec<[u32; 4]> = Vec::new();
         let mut terms: Vec<Term> = Vec::new();
-        let mut gather_terms = |list: &[Correction]| {
+        let mut gather_terms = |list: &[Correction], electric_update: bool| {
             let mut by_target: Vec<(usize, Term)> = Vec::new();
+            for (port, &(e_at, h_at)) in launched.iter().zip(&offsets[incident.len()..]) {
+                for &(target, factor, distance, electric) in port.corrections(electric_update) {
+                    let Some((m, weight)) = port.aux.stencil(distance, electric) else {
+                        continue;
+                    };
+                    by_target.push((
+                        target,
+                        Term {
+                            index: (if electric { e_at } else { h_at } + m) as u32,
+                            weight: weight as f32,
+                            factor: (factor * port.scale) as f32,
+                        },
+                    ));
+                }
+            }
             for correction in list {
                 let source = correction.source;
                 let electric = source.electric();
@@ -357,8 +399,8 @@ impl Gpu {
             }
             targets.len() - first
         };
-        let jh = gather_terms(&corrections.h);
-        let je = gather_terms(&corrections.e);
+        let jh = gather_terms(&corrections.h, false);
+        let je = gather_terms(&corrections.e, true);
 
         // H's ghosts and E's periodic copies, per axis in order, as the CPU
         // makes them.
@@ -422,7 +464,8 @@ impl Gpu {
         }
         let gather_capacity = (4 * largest).max(GATHER_FLOOR);
         let groups = size.div_ceil(256).clamp(1, ENERGY_GROUPS);
-        let waves = incident.len();
+        let waves = slots.len();
+        let exits = mesh.exit_reads();
 
         let largest_binding = [4 * 6 * size, 4 * psi_len, 4 * gather_capacity]
             .into_iter()
@@ -738,6 +781,7 @@ impl Gpu {
             next_set: 0,
             pipelines,
             taps,
+            exits,
             pending: VecDeque::new(),
             current: None,
         })
@@ -745,7 +789,7 @@ impl Gpu {
 
     /// What one step's recording reads, given the taps it samples.
     pub fn reads(&self, taps: &[(usize, Needs)]) -> Vec<u32> {
-        let mut reads = Vec::new();
+        let mut reads = self.exits.clone();
         for key in taps {
             if let Some(tap) = self.taps.get(key) {
                 reads.extend_from_slice(tap);

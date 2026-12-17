@@ -28,7 +28,7 @@
     import { cssColor } from '$lib/materials';
     import { waveFace } from '$lib/excitations';
     import { formatNumber, lengthUnits, timeScale, timeUnits } from '$lib/units';
-    import { drawnNodes, meshView, type CellRun, type MeshView } from '$lib/meshView';
+    import { drawnNodes, meshView, type CellRun } from '$lib/meshView';
     import { loadMesh } from '$lib/state/meshLoader.svelte';
     import MeshPicker from './MeshPicker.svelte';
     import { loadMap, type MapFrames } from '$lib/materialMap';

@@ -85,6 +85,16 @@ impl Face {
         }
     }
 
+    /// The axes along a 3D face, in cyclic order after its own: y and z
+    /// on x faces, z and x on y faces, x and y on z faces.
+    pub fn tangents(self) -> [Axis; 2] {
+        match self.axis() {
+            Axis::X => [Axis::Y, Axis::Z],
+            Axis::Y => [Axis::Z, Axis::X],
+            Axis::Z => [Axis::X, Axis::Y],
+        }
+    }
+
     /// Whether the face is at the low end of its axis.
     pub fn is_min(self) -> bool {
         matches!(self, Face::XMin | Face::YMin | Face::ZMin)

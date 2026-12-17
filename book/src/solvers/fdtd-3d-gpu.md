@@ -12,11 +12,11 @@ values ([design](../design/fdtd-3d.md#on-a-gpu)).
 It takes all that the 3D FDTD takes but lossy metal: materials averaged
 where they meet, that may vary in space and time, be dispersive or
 nonlinear; perfect conductors with conformal walls, every boundary with
-a convolutional PML on open faces, plane waves at any angle, probes, and
-field monitors at frequencies and at times. It needs a GPU with Vulkan,
-Metal or DirectX 12; a run on a machine without one, or whose grid needs
-a buffer larger than the GPU binds, fails and says to run the setup with
-`fdtd_3d`.
+a convolutional PML on open faces, plane waves at any angle, waveguide
+ports, probes, and field monitors at frequencies and at times. It needs
+a GPU with Vulkan, Metal or DirectX 12; a run on a machine without one,
+or whose grid needs a buffer larger than the GPU binds, fails and says
+to run the setup with `fdtd_3d`.
 
 ## Settings
 
@@ -25,12 +25,13 @@ CPU threads that sample monitors.
 
 ## On the GPU
 
-The fields, ψ of the PML and the plane waves' 1D grids all stay on the
-GPU, so a step sends only each wave's source value and reads back only
-what the recording samples. Steps run in batches of 64: the GPU steps a
-batch, gathering after each step the values the probes and monitors read
-and summing the energy where the stop checks it, while the CPU records
-the batch before. Each component's update is written out for its axes
+The fields, ψ of the PML and the plane waves' and launched port modes'
+1D grids all stay on the GPU, so a step sends only each source's value
+and reads back only what the recording samples. Steps run in batches of
+64: the GPU steps a batch, gathering after each step the values the
+probes and monitors read and the ports' measuring planes, whose
+overlaps the CPU takes in f64, and summing the energy where the stop
+checks it, while the CPU records the batch before. Each component's update is written out for its axes
 when the run starts, with its PML terms only where its axes have PML.
 
 Points in materials that vary in time, are dispersive or are nonlinear

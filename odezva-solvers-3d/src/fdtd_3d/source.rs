@@ -117,13 +117,91 @@ pub(super) struct Corrections {
     pub e: Vec<Correction>,
 }
 
+/// An update whose stencil crosses from the total field to the scattered
+/// one: `target` (in the fields' array) adds `factor` times the incident
+/// `source` at point `q`.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Crossing {
+    pub target: usize,
+    pub source: Component,
+    pub q: [usize; 3],
+    pub factor: f64,
+}
+
+/// Every update of points that `near` takes whose stencil reaches across
+/// `total`'s edge: H's, then E's.
+pub(super) fn crossings(
+    space: &Space,
+    near: impl Fn([usize; 3]) -> bool,
+    total: impl Fn(Component, [usize; 3]) -> bool,
+) -> (Vec<Crossing>, Vec<Crossing>) {
+    let layout = space.layout;
+    let size = layout.size();
+    let n: [usize; 3] = std::array::from_fn(|axis| space.lines[axis].len());
+    let (mut h, mut e) = (Vec::new(), Vec::new());
+    for component in Component::ALL {
+        let electric = component.electric();
+        let u = component.axis();
+        let (v, w) = ((u + 1) % 3, (u + 2) % 3);
+        let lattice = component.lattice();
+        let list = if electric { &mut e } else { &mut h };
+        for pz in span(lattice[2], n[2]) {
+            for py in span(lattice[1], n[1]) {
+                for px in span(lattice[0], n[0]) {
+                    let p = [px, py, pz];
+                    if !near(p) {
+                        continue;
+                    }
+                    let i = layout.at(p);
+                    let entry = space.entry(component, i);
+                    if entry.b == 0.0 {
+                        continue;
+                    }
+                    let inside = total(component, p);
+                    // The stencil's terms: (component, its point, the
+                    // term's sign in the update's sum, 1 / length).
+                    let mut terms = Vec::with_capacity(4);
+                    for (field, axis, sign) in [(w, v, 1.0), (v, w, -1.0)] {
+                        let source = Component::along(!electric, field);
+                        let inverse = space.inverse[axis][lattice[axis].index()][p[axis]];
+                        let (near, far) = if electric {
+                            let mut back = p;
+                            back[axis] -= 1;
+                            (p, back)
+                        } else {
+                            let mut ahead = p;
+                            ahead[axis] += 1;
+                            (ahead, p)
+                        };
+                        terms.push((source, near, sign * inverse));
+                        terms.push((source, far, -sign * inverse));
+                    }
+                    let update_sign = if electric { 1.0 } else { -1.0 };
+                    for (source, q, weight) in terms {
+                        if total(source, q) == inside {
+                            continue;
+                        }
+                        // Inside, the term took a scattered value that
+                        // lacks the incident one; outside, a total one
+                        // that has it.
+                        let side = if inside { 1.0 } else { -1.0 };
+                        list.push(Crossing {
+                            target: component.index() * size + i,
+                            source,
+                            q,
+                            factor: side * update_sign * entry.b * weight,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    (h, e)
+}
+
 impl Corrections {
     /// Every update of the grid whose stencil crosses the box.
     pub fn new(space: &Space, frame: &Frame) -> Self {
-        let layout = space.layout;
-        let size = layout.size();
-        let n: [usize; 3] = std::array::from_fn(|axis| space.lines[axis].len());
-        let mut corrections = Self::default();
         // Only points near the box's faces can cross it.
         let near = |p: [usize; 3]| {
             (0..3).any(|axis| {
@@ -133,71 +211,23 @@ impl Corrections {
                     .any(|&face| (i - face as isize).abs() <= 1)
             })
         };
-        for component in Component::ALL {
-            let electric = component.electric();
-            let u = component.axis();
-            let (v, w) = ((u + 1) % 3, (u + 2) % 3);
-            let lattice = component.lattice();
-            let list = if electric {
-                &mut corrections.e
-            } else {
-                &mut corrections.h
-            };
-            for pz in span(lattice[2], n[2]) {
-                for py in span(lattice[1], n[1]) {
-                    for px in span(lattice[0], n[0]) {
-                        let p = [px, py, pz];
-                        if !near(p) {
-                            continue;
-                        }
-                        let i = layout.at(p);
-                        let entry = space.entry(component, i);
-                        if entry.b == 0.0 {
-                            continue;
-                        }
-                        let total = frame.total(component, p);
-                        // The stencil's terms: (component, its point, the
-                        // term's sign in the update's sum, 1 / length).
-                        let mut terms = Vec::with_capacity(4);
-                        for (field, axis, sign) in [(w, v, 1.0), (v, w, -1.0)] {
-                            let source = Component::along(!electric, field);
-                            let inverse = space.inverse[axis][lattice[axis].index()][p[axis]];
-                            let (near, far) = if electric {
-                                let mut back = p;
-                                back[axis] -= 1;
-                                (p, back)
-                            } else {
-                                let mut ahead = p;
-                                ahead[axis] += 1;
-                                (ahead, p)
-                            };
-                            terms.push((source, near, sign * inverse));
-                            terms.push((source, far, -sign * inverse));
-                        }
-                        let update_sign = if electric { 1.0 } else { -1.0 };
-                        for (source, q, weight) in terms {
-                            if frame.total(source, q) == total {
-                                continue;
-                            }
-                            // Inside, the term took a scattered value that
-                            // lacks the incident one; outside, a total one
-                            // that has it.
-                            let side = if total { 1.0 } else { -1.0 };
-                            let at = std::array::from_fn(|axis| {
-                                position(&space.lines[axis], source.lattice()[axis], q[axis])
-                            });
-                            list.push(Correction {
-                                target: component.index() * size + i,
-                                source,
-                                at,
-                                factor: side * update_sign * entry.b * weight,
-                            });
-                        }
-                    }
-                }
-            }
+        let (h, e) = crossings(space, near, |component, p| frame.total(component, p));
+        let correction = |crossing: Crossing| Correction {
+            target: crossing.target,
+            source: crossing.source,
+            at: std::array::from_fn(|axis| {
+                position(
+                    &space.lines[axis],
+                    crossing.source.lattice()[axis],
+                    crossing.q[axis],
+                )
+            }),
+            factor: crossing.factor,
+        };
+        Self {
+            h: h.into_iter().map(correction).collect(),
+            e: e.into_iter().map(correction).collect(),
         }
-        corrections
     }
 
     /// Where the corrections take the incident field.
