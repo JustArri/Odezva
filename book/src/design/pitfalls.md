@@ -91,6 +91,20 @@ waves, PML edges and corners) race on a GPU. They are grouped per target
 value (CSR: targets with their first term and count), so one thread adds
 all of a value's terms.
 
+## Project model
+
+### Regions on the domain's edge
+
+A monitor region written to end at the domain's edge was refused as
+outside the domain when its expression rounded a hair past it, as
+`10 * (0.1 * 3) / 0.3` mm gives 10.000000000000002 mm. The domain's
+containment check (`Bounds::contains`) now lets a point lie past a face
+by 10⁻⁹ of the box's size and still count as on it; probes and port
+positions share it. The solvers already picked the grid nodes within a
+region with a small slack, so nothing changes there
+(`a_box_holds_points_on_its_faces_but_for_rounding`,
+`monitor_regions_lie_in_the_domain`).
+
 ## Results
 
 ### S-matrices must list every array

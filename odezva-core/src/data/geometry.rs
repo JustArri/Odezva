@@ -213,6 +213,10 @@ impl Region<String> {
     }
 }
 
+/// How far, relative to a box's size, a point may lie past its faces and
+/// still count as on them.
+const EDGE_TOLERANCE: f64 = 1e-9;
+
 /// An axis-aligned box in meters: the domain's extent.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -229,11 +233,19 @@ impl Bounds {
 
     /// Whether `point` lies in the box, edges included, on every axis the
     /// box has.
+    ///
+    /// A point off by rounding still counts: a region written to end at the
+    /// domain's edge, as `0.1 + 0.2` against an edge at `0.3`, lies on it.
     pub fn contains(&self, point: &Point<Real>) -> bool {
         Axis::ALL.into_iter().all(|axis| match self.along(axis) {
-            Some(range) => point
-                .get(axis)
-                .is_some_and(|&value| (range.start..=range.end).contains(&value)),
+            Some(range) => point.get(axis).is_some_and(|&value| {
+                let slack = EDGE_TOLERANCE
+                    * (range.end - range.start)
+                        .abs()
+                        .max(range.start.abs())
+                        .max(range.end.abs());
+                (range.start - slack..=range.end + slack).contains(&value)
+            }),
             None => true,
         })
     }
@@ -253,6 +265,18 @@ impl Bounds {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_box_holds_points_on_its_faces_but_for_rounding() {
+        let bounds = Bounds {
+            min: Point::z(0.0),
+            max: Point::z(0.3),
+        };
+        assert!(bounds.contains(&Point::z(0.1 + 0.2)));
+        assert!(bounds.contains(&Point::z(0.0)));
+        assert!(!bounds.contains(&Point::z(0.3001)));
+        assert!(!bounds.contains(&Point::z(-1e-6)));
+    }
 
     #[test]
     fn points_give_exactly_the_axes_of_the_dimension() {
