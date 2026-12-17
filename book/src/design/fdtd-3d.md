@@ -1,0 +1,160 @@
+# The 3D FDTD
+
+Status: proposed on 2026-12-17, designed and started autonomously at the
+user's request; to review. Phase 1 is built
+([solver](../solvers/fdtd-3d.md)); see [phase 1 as built](#phase-1-as-built)
+for where it differs from what follows.
+
+`fdtd_3d` solves Maxwell's equations by FDTD on a graded rectilinear Yee
+grid in x, y and z, for [3D projects](project-3d.md). It follows the
+[2D FDTD](fdtd-2d.md) wherever 3D does not ask for something else, and
+it is written for a GPU from the start
+([acceleration](acceleration.md), [2D on a GPU](fdtd-2d-gpu.md)), since
+3D is where runs take minutes to hours.
+
+## Grid and mesher
+
+`rectilinear_3d` meshes each axis apart, as three 1D meshes whose planes
+cross, with the 2D mesher's rules per axis: lines at every object's
+bounding coordinates (box faces, sphere and cylinder extremes, extrusion
+ends and profile vertices), uniform cells per interval from the shortest
+wavelength over `cells_per_wavelength`, `max_grading` between
+neighbors, and `min_cell_size`. The settings are the 2D mesher's.
+
+## Fields and memory
+
+- The six components are flat `f64` arrays, indexed
+  `i = p + sx · (q + sy · r)` over x, y and z with one ghost layer per
+  axis, as 2D does for two axes. Loops run over index ranges with no
+  dispatch per point.
+- **Coefficients are tables.** Each component's update takes a and b from
+  a table of distinct pairs, indexed per point by a `u16` or `u32`: the
+  2D GPU solver measured 13 % less time for it, and in 3D it saves a
+  quarter of the memory: 6 fields, 6 indices against 6 fields and 12
+  coefficients. The CPU solver steps the same tables, so both read one
+  layout.
+- **CPML** keeps ψ only inside the PML layers, as slabs per face, not
+  over the whole grid: a 100³ grid with 12 cells of PML on each face
+  would hold 12 ψ arrays of 10⁶ points otherwise.
+- A run of 200³ points needs about 6 · 8 · 8 · 10⁶ = 384 MB of fields
+  in f64; the GPU solver halves it in f32.
+
+## Materials on the grid
+
+As in 2D: each component averages ε (and μ) over its dual cell with
+`subpixel` samples per axis, arithmetic along the interface and harmonic
+across it, cut to a diagonal tensor. In 3D a dual cell has `subpixel³`
+samples, so where the 2D solver samples 64 points per component, 3D
+takes 512 at the default 8: it samples only the cells that two
+materials share, found from each object's bounds, and every other cell
+takes its one material. PEC is staircased in phase 1: a tangential E
+inside a perfect conductor is held at 0.
+
+## Updates and time step
+
+- Fixed-coefficient updates for constant, non-dispersive components,
+  the 1D general update for the others as lists stepped after them
+  (phase 2), as in 2D.
+- Δt ≤ 1 / (c √(1/Δx² + 1/Δy² + 1/Δz²)) on the smallest cells, refined
+  as in 2D, at 0.95 of it.
+- **Threads**: the update splits the grid into slabs of z planes stepped
+  on the solver's thread pool.
+
+## Boundaries
+
+Open faces take a CPML as in 2D, 12 cells by default; electric and
+magnetic faces hold the tangential E or H at 0; periodic faces wrap, with
+Bloch phases in phase 5. Edges and corners where PML slabs meet stretch
+along each of their axes, as CPML does by construction.
+
+## Sources
+
+- **Plane waves** enter through a TF/SF box a few cells inside the open
+  faces. Its six faces take the incident field from a 1D auxiliary grid
+  along the direction of travel, matched to the main grid's dispersion
+  at the angle, as in 2D; a wave along an axis is the special case.
+- **Waveguide ports** (phase 3) need modes over a 2D cross-section: a
+  2D finite-difference eigenproblem on the port face's own Yee mesh, for
+  the transverse E and H of each mode at the center frequency. Modes go
+  in by a TF/SF face and come out by overlap integrals, as in 2D.
+- **Elements, discrete ports and sources** (phase 4) are edges of the
+  grid, as in 2D.
+
+## Outputs
+
+Probes interpolate at their point; monitors record the grid's points in
+their region, a plane or a volume, in time or by running DFTs at their
+frequencies. The recording is the shared one (`odezva-solver`'s
+`recording`), with views over a 3D grid; it already says ahead which
+steps read which taps, which the GPU solver gathers by.
+
+## Code
+
+- A crate `odezva-solvers-3d` with the program `odezva-fdtd-3d`,
+  beside the 1D and 2D crates.
+- What 2D and 3D share moves to shared code as 3D needs it, as 2D did with
+  1D: the material sampling, the CPML coefficients, the 1D auxiliary grid
+  of plane waves, the extrapolation and the stop. Tests of 2D stay as they
+  are, as the check that a move changed nothing.
+
+## Phases
+
+1. **Basics**: the 3D project model (shapes, transforms, faces), the
+   mesher, constant materials averaged over each cell, PEC staircased,
+   every boundary with CPML, plane waves at any angle, probes and plane and
+   volume monitors, the energy-decay and duration stops with
+   extrapolation. Tests: a plane wave in an empty box (the TF/SF box
+   leaks below −50 dB), a PEC cavity's resonances against the analytic
+   ones, a dielectric sphere's scattering symmetric under the sphere's
+   symmetries.
+2. **Materials** as 2D takes them (dispersion, loss tangents, variation
+   in space and time, nonlinearity, anisotropy) and conformal PEC
+   (Dey–Mittra) with lossy metal.
+3. **Waveguide ports** with the 2D mode solver, S-parameters, port
+   signals and the energy balance.
+4. **Elements** on edges: lumped elements, diodes, Touchstone blocks,
+   circuits, discrete ports and sources.
+5. **Bloch-periodic cells** for oblique plane waves across periodic
+   faces.
+
+Then `fdtd_3d_gpu`, built as `fdtd_2d_gpu` was: the same code with the
+field step on the GPU, temporal blocking worth trying first in 3D.
+
+## Decisions
+
+Proposed on 2026-12-17, to review:
+
+- The phases above, in that order; phase 1 first, ports before elements,
+  as for 2D.
+- Coefficients as tables of distinct pairs indexed per point, in the CPU
+  solver too.
+- ψ only in the PML slabs.
+
+## Phase 1 as built
+
+Built on 2026-12-17, to review. It differs from the plan above in these:
+
+- **No extrapolation** yet: runs stop on energy decay or duration.
+- **Tests** replace the PEC cavity, which plane waves alone cannot
+  excite, with a perfectly conducting sheet and a lossy slab across a
+  periodic cell against their analytic fields. The TF/SF box is checked
+  by every probe reading nothing (below 10⁻⁴ of the pulse) once the pulse
+  has left an open box, at three oblique angles.
+- **Subpixel** sampling defaults to 4 per axis (64 samples a dual cell),
+  not 8: a cell is first checked at its 27 corners, edge middles and
+  middle, and only cells two materials share are sampled finely.
+- **Breakpoints** are only objects' bounding boxes, not extrusion
+  profiles' vertices.
+- **Coefficient indices** are `u32`; the table also holds each entry's ε
+  (or μ) and σ for the recording and the energy.
+- **A tangential E is held** where its own point lies in or on a
+  conductor: the middle of its dual cell is not the point on a graded
+  axis, and a face node would otherwise escape.
+- **Corrections before copies.** The TF/SF corrections are added before
+  periodic axes copy the first node to the last and fill H's ghosts;
+  copied first, the copies miss the incident field and the cell stops
+  being uniform near the box's faces.
+- **Shared code**: the mesh lines (`odezva_fdtd::grid`) and the plane
+  waves' 1D grid with its matched spacing, now along any of three axes
+  (`odezva_fdtd::plane`), moved out of the 2D solver; 2D uses them
+  unchanged.

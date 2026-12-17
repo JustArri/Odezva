@@ -340,11 +340,12 @@ pub fn diagnostics() -> Vec<DiagnosticSpec> {
 }
 
 /// The units of power and energy in `dimension`: per unit area in 1D, per
-/// unit length along y in 2D.
+/// unit length along y in 2D, whole in 3D.
 fn units(dimension: Dimension) -> (&'static str, &'static str) {
     match dimension {
         Dimension::One => ("W/m²", "J/m²"),
         Dimension::Two => ("W/m", "J/m"),
+        Dimension::Three => ("W", "J"),
     }
 }
 

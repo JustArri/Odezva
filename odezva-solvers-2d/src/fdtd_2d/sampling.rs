@@ -536,6 +536,7 @@ impl Mesh for GridMesh<'_> {
                 Face::XMax => (&space.x, 1),
                 Face::ZMin => (&space.z, 0),
                 Face::ZMax => (&space.z, 1),
+                Face::YMin | Face::YMax => unreachable!("2D has no y faces"),
             };
             if line.ends[end] != End::Open {
                 continue;

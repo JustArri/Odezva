@@ -16,6 +16,7 @@ use super::{
     fields::Fields,
     space::{Component, Lattice, Space, position, span},
 };
+pub(super) use odezva_fdtd::plane::Aux;
 
 /// An incident component at a point, for one correction or one sample.
 #[derive(Debug, Clone, Copy)]
@@ -96,103 +97,6 @@ impl Box2 {
             |lattice: Lattice, p: usize| 2 * (p as i64 - 1) + i64::from(lattice == Lattice::Cell);
         let (x, z) = (doubled(lx, px), doubled(lz, pz));
         self.x.0 <= x && x <= self.x.1 && self.z.0 <= z && z <= self.z.1
-    }
-}
-
-/// The 1D grid a plane wave's incident field travels on.
-#[derive(Debug, Clone)]
-pub(super) struct Aux {
-    /// Spacing, m.
-    delta: f64,
-    /// Where its first node lies along the direction, m.
-    origin: f64,
-    e: Vec<f64>,
-    h: Vec<f64>,
-    ca: Vec<f64>,
-    cb: Vec<f64>,
-    da: Vec<f64>,
-    db: Vec<f64>,
-}
-
-/// Cells of the auxiliary grid's absorbing end.
-const AUX_PML: usize = 40;
-/// Cells before the first point the box needs and after the last.
-const AUX_MARGIN: f64 = 3.0;
-
-impl Aux {
-    /// The grid from `start` to `end` along the direction, m, in a medium
-    /// of `eps` and `mu`, spaced `delta`.
-    pub fn new(start: f64, end: f64, delta: f64, (eps, mu): (f64, f64), dt: f64) -> Self {
-        let origin = start - AUX_MARGIN * delta;
-        let inner = ((end - origin) / delta).ceil() as usize + AUX_MARGIN as usize;
-        let cells = inner + AUX_PML;
-        let eta = (mu / eps).sqrt();
-        // A graded matched layer reflecting about 10⁻⁸ at normal incidence.
-        let sigma_max = (1e8f64).ln() * 4.0 / (2.0 * eta * AUX_PML as f64 * delta);
-        let sigma = |position: f64| {
-            let depth = ((position - inner as f64) / AUX_PML as f64).clamp(0.0, 1.0);
-            sigma_max * depth.powi(3)
-        };
-        let mut aux = Self {
-            delta,
-            origin,
-            e: vec![0.0; cells + 1],
-            h: vec![0.0; cells],
-            ca: vec![0.0; cells + 1],
-            cb: vec![0.0; cells + 1],
-            da: vec![0.0; cells],
-            db: vec![0.0; cells],
-        };
-        for m in 1..cells {
-            let loss = sigma(m as f64) * dt / (2.0 * eps);
-            aux.ca[m] = (1.0 - loss) / (1.0 + loss);
-            aux.cb[m] = dt / eps / (1.0 + loss) / delta;
-        }
-        for m in 0..cells {
-            let loss = sigma(m as f64 + 0.5) * dt / (2.0 * eps);
-            aux.da[m] = (1.0 - loss) / (1.0 + loss);
-            aux.db[m] = dt / mu / (1.0 + loss) / delta;
-        }
-        aux
-    }
-
-    /// How much earlier the first node sees the wave than `distance` along
-    /// the direction does, s.
-    pub fn lead(&self, distance: f64, speed: f64) -> f64 {
-        (distance - self.origin) / speed
-    }
-
-    pub fn step_h(&mut self) {
-        for m in 0..self.h.len() {
-            self.h[m] = self.da[m] * self.h[m] - self.db[m] * (self.e[m + 1] - self.e[m]);
-        }
-    }
-
-    /// E to the next step, its first node driven to `value`.
-    pub fn step_e(&mut self, value: f64) {
-        for m in 1..self.e.len() - 1 {
-            self.e[m] = self.ca[m] * self.e[m] - self.cb[m] * (self.h[m] - self.h[m - 1]);
-        }
-        self.e[0] = value;
-    }
-
-    /// E (or H) at `distance` along the direction, linearly interpolated.
-    pub fn value(&self, distance: f64, electric: bool) -> f64 {
-        let (values, offset) = if electric {
-            (&self.e, 0.0)
-        } else {
-            (&self.h, 0.5)
-        };
-        let s = (distance - self.origin) / self.delta - offset;
-        if s <= 0.0 {
-            return values[0];
-        }
-        let m = s.floor() as usize;
-        if m + 1 >= values.len() {
-            return 0.0;
-        }
-        let w = s - m as f64;
-        (1.0 - w) * values[m] + w * values[m + 1]
     }
 }
 
@@ -454,9 +358,8 @@ fn apply(corrections: &[Correction], fields: &mut Fields, incident: &[impl Sourc
 }
 
 /// The auxiliary grid's spacing that gives it the 2D grid's phase velocity
-/// along `direction` at `frequency`, with cells `dx` and `dz` and step `dt`
-/// in a medium of speed `speed`; never below `speed · dt`, where the 1D
-/// grid would turn unstable.
+/// along `direction` at `frequency`: [`odezva_fdtd::plane::matched_spacing`]
+/// in the x–z plane.
 pub(super) fn matched_spacing(
     (ux, uz): (f64, f64),
     (dx, dz): (f64, f64),
@@ -464,44 +367,7 @@ pub(super) fn matched_spacing(
     speed: f64,
     frequency: f64,
 ) -> f64 {
-    let omega = 2.0 * std::f64::consts::PI * frequency;
-    let target = (omega * dt / 2.0).sin() / (speed * dt);
-    let floor = speed * dt;
-    let fallback = if ux.abs() > uz.abs() { dx } else { dz }.max(floor);
-    let two_d = |k: f64| {
-        let a = (k * ux * dx / 2.0).sin() / dx;
-        let b = (k * uz * dz / 2.0).sin() / dz;
-        a * a + b * b - target * target
-    };
-    let k0 = omega / speed;
-    let (mut low, mut high) = (0.5 * k0, 3.0 * k0);
-    if !(two_d(low) < 0.0 && two_d(high) > 0.0) {
-        return fallback;
-    }
-    for _ in 0..200 {
-        let middle = (low + high) / 2.0;
-        if two_d(middle) < 0.0 {
-            low = middle;
-        } else {
-            high = middle;
-        }
-    }
-    let k = (low + high) / 2.0;
-    // sin(kΔ/2)/Δ falls from k/2 as Δ grows, to 0 at Δ = 2π/k.
-    let one_d = |delta: f64| (k * delta / 2.0).sin() / delta - target;
-    let (mut low, mut high) = (1e-9 / k, std::f64::consts::PI / k);
-    if !(one_d(low) > 0.0 && one_d(high) < 0.0) {
-        return fallback;
-    }
-    for _ in 0..200 {
-        let middle = (low + high) / 2.0;
-        if one_d(middle) > 0.0 {
-            low = middle;
-        } else {
-            high = middle;
-        }
-    }
-    ((low + high) / 2.0).max(floor)
+    odezva_fdtd::plane::matched_spacing([ux, 0.0, uz], [dx, 1.0, dz], dt, speed, frequency)
 }
 
 /// Whether a run of these waves steps the TE and the TM system.

@@ -923,7 +923,7 @@ impl Model {
                 message: message.into(),
             });
         }
-        // Padding values come in the faces' order: x before z, min before max.
+        // Padding values come in the faces' order: x, y, z, min before max.
         let pads: Option<Vec<Real>> = padding_values.iter().copied().collect();
         let extent = match pads {
             Some(pads) if all_bounded && !boxes.is_empty() => {
@@ -936,7 +936,7 @@ impl Model {
                 };
                 let padding = |axis: Axis| match axis {
                     Axis::X => (pad(Face::XMin), pad(Face::XMax)),
-                    Axis::Y => (0.0, 0.0),
+                    Axis::Y => (pad(Face::YMin), pad(Face::YMax)),
                     Axis::Z => (pad(Face::ZMin), pad(Face::ZMax)),
                 };
                 let mut min = Point::<Real> {
@@ -1391,7 +1391,11 @@ fn build_excitations(
             && let Some(theta) = direction.theta.constant()
             && let Some(phi) = direction.phi.constant()
         {
-            let (kx, kz) = (theta.sin() * phi.cos(), theta.cos());
+            let (kx, ky, kz) = (
+                theta.sin() * phi.cos(),
+                theta.sin() * phi.sin(),
+                theta.cos(),
+            );
             let along_z = kx.abs() < ANGLE_TOLERANCE;
             let in_plane = (theta.sin() * phi.sin()).abs() < ANGLE_TOLERANCE;
             let allowed = match dimension {
@@ -1422,6 +1426,7 @@ fn build_excitations(
                     }
                     in_plane
                 }
+                Dimension::Three => true,
             };
             // A plane wave comes from outside the domain, through the faces
             // it travels away from. Along a periodic axis it does not enter:
@@ -1431,6 +1436,8 @@ fn build_excitations(
                 (kz < -ANGLE_TOLERANCE, Face::ZMax),
                 (kx > ANGLE_TOLERANCE, Face::XMin),
                 (kx < -ANGLE_TOLERANCE, Face::XMax),
+                (ky > ANGLE_TOLERANCE, Face::YMin),
+                (ky < -ANGLE_TOLERANCE, Face::YMax),
             ]
             .into_iter()
             .filter(|(enters, _)| allowed && *enters)

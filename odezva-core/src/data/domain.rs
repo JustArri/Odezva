@@ -32,6 +32,8 @@ pub enum Dimension {
     One,
     /// The x–z plane; everything is invariant along y.
     Two,
+    /// x, y and z.
+    Three,
 }
 
 /// What happens to fields at a domain face.
@@ -56,6 +58,8 @@ pub enum Boundary {
 pub enum Face {
     XMin,
     XMax,
+    YMin,
+    YMax,
     ZMin,
     ZMax,
 }
@@ -65,6 +69,8 @@ impl Face {
         match self {
             Face::XMin => "x_min",
             Face::XMax => "x_max",
+            Face::YMin => "y_min",
+            Face::YMax => "y_max",
             Face::ZMin => "z_min",
             Face::ZMax => "z_max",
         }
@@ -74,13 +80,14 @@ impl Face {
     pub fn axis(self) -> Axis {
         match self {
             Face::XMin | Face::XMax => Axis::X,
+            Face::YMin | Face::YMax => Axis::Y,
             Face::ZMin | Face::ZMax => Axis::Z,
         }
     }
 
     /// Whether the face is at the low end of its axis.
     pub fn is_min(self) -> bool {
-        matches!(self, Face::XMin | Face::ZMin)
+        matches!(self, Face::XMin | Face::YMin | Face::ZMin)
     }
 
     /// The faces of `dimension`, in x, z order, min before max.
@@ -88,6 +95,14 @@ impl Face {
         match dimension {
             Dimension::One => &[Face::ZMin, Face::ZMax],
             Dimension::Two => &[Face::XMin, Face::XMax, Face::ZMin, Face::ZMax],
+            Dimension::Three => &[
+                Face::XMin,
+                Face::XMax,
+                Face::YMin,
+                Face::YMax,
+                Face::ZMin,
+                Face::ZMax,
+            ],
         }
     }
 }
@@ -104,8 +119,9 @@ impl Boundary {
     }
 }
 
-/// One value per domain face: z-min and z-max in 1D, and x-min and x-max
-/// too in 2D. Faces the dimension does not have are absent.
+/// One value per domain face: z-min and z-max in 1D, x-min and x-max too in
+/// 2D, and y-min and y-max as well in 3D. Faces the dimension does not have
+/// are absent.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -114,6 +130,10 @@ pub struct Faces<T> {
     pub x_min: Option<T>,
     #[serde(default = "none", skip_serializing_if = "Option::is_none")]
     pub x_max: Option<T>,
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub y_min: Option<T>,
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub y_max: Option<T>,
     pub z_min: T,
     pub z_max: T,
 }
@@ -132,6 +152,8 @@ impl<T> Faces<T> {
         Self {
             x_min: None,
             x_max: None,
+            y_min: None,
+            y_max: None,
             z_min: value.clone(),
             z_max: value,
         }
@@ -142,10 +164,13 @@ impl<T> Faces<T> {
     where
         T: Clone,
     {
-        let x = (dimension == Dimension::Two).then(|| value.clone());
+        let x = dimension.has(Axis::X).then(|| value.clone());
+        let y = dimension.has(Axis::Y).then(|| value.clone());
         Self {
             x_min: x.clone(),
             x_max: x,
+            y_min: y.clone(),
+            y_max: y,
             z_min: value.clone(),
             z_max: value,
         }
@@ -156,6 +181,8 @@ impl<T> Faces<T> {
         match face {
             Face::XMin => self.x_min.as_ref(),
             Face::XMax => self.x_max.as_ref(),
+            Face::YMin => self.y_min.as_ref(),
+            Face::YMax => self.y_max.as_ref(),
             Face::ZMin => Some(&self.z_min),
             Face::ZMax => Some(&self.z_max),
         }
@@ -166,6 +193,8 @@ impl<T> Faces<T> {
         [
             (Face::XMin, self.x_min.as_ref()),
             (Face::XMax, self.x_max.as_ref()),
+            (Face::YMin, self.y_min.as_ref()),
+            (Face::YMax, self.y_max.as_ref()),
             (Face::ZMin, Some(&self.z_min)),
             (Face::ZMax, Some(&self.z_max)),
         ]
@@ -176,20 +205,30 @@ impl<T> Faces<T> {
     /// Checks that exactly the faces of `dimension` are given; the error
     /// says what is wrong, for `what` ("padding").
     pub fn check_faces(&self, dimension: Dimension, what: &str) -> Result<(), String> {
-        let wanted = dimension == Dimension::Two;
-        match (wanted, self.x_min.is_some() && self.x_max.is_some()) {
-            (true, false) => Err(format!("{what} needs x_min and x_max")),
-            (false, _) if self.x_min.is_some() || self.x_max.is_some() => Err(format!(
-                "{what} gives x faces, which {} projects do not have",
-                dimension.label()
-            )),
-            _ => Ok(()),
+        for (axis, low, high) in [
+            (Axis::X, &self.x_min, &self.x_max),
+            (Axis::Y, &self.y_min, &self.y_max),
+        ] {
+            let name = axis.name();
+            match (dimension.has(axis), low.is_some() && high.is_some()) {
+                (true, false) => return Err(format!("{what} needs {name}_min and {name}_max")),
+                (false, _) if low.is_some() || high.is_some() => {
+                    return Err(format!(
+                        "{what} gives {name} faces, which {} projects do not have",
+                        dimension.label()
+                    ));
+                }
+                _ => {}
+            }
         }
+        Ok(())
     }
 }
 
 pub static PADDING_X_MIN: FieldSpec = FieldSpec::constant("x_min", Quantity::Length).non_negative();
 pub static PADDING_X_MAX: FieldSpec = FieldSpec::constant("x_max", Quantity::Length).non_negative();
+pub static PADDING_Y_MIN: FieldSpec = FieldSpec::constant("y_min", Quantity::Length).non_negative();
+pub static PADDING_Y_MAX: FieldSpec = FieldSpec::constant("y_max", Quantity::Length).non_negative();
 pub static PADDING_Z_MIN: FieldSpec = FieldSpec::constant("z_min", Quantity::Length).non_negative();
 pub static PADDING_Z_MAX: FieldSpec = FieldSpec::constant("z_max", Quantity::Length).non_negative();
 
@@ -201,6 +240,8 @@ impl<F> FieldSet<F> for Faces<F> {
         [
             (&PADDING_X_MIN, self.x_min.as_ref()),
             (&PADDING_X_MAX, self.x_max.as_ref()),
+            (&PADDING_Y_MIN, self.y_min.as_ref()),
+            (&PADDING_Y_MAX, self.y_max.as_ref()),
             (&PADDING_Z_MIN, Some(&self.z_min)),
             (&PADDING_Z_MAX, Some(&self.z_max)),
         ]
@@ -213,6 +254,8 @@ impl<F> FieldSet<F> for Faces<F> {
         Faces {
             x_min: self.x_min.map(|value| f(&PADDING_X_MIN, value)),
             x_max: self.x_max.map(|value| f(&PADDING_X_MAX, value)),
+            y_min: self.y_min.map(|value| f(&PADDING_Y_MIN, value)),
+            y_max: self.y_max.map(|value| f(&PADDING_Y_MAX, value)),
             z_min: f(&PADDING_Z_MIN, self.z_min),
             z_max: f(&PADDING_Z_MAX, self.z_max),
         }

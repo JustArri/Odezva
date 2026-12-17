@@ -20,6 +20,7 @@ const DEFAULT_SOLVERS: &[&str] = &[
     "odezva-fdfd-1d",
     "odezva-fdtd-2d",
     "odezva-fdtd-2d-gpu",
+    "odezva-fdtd-3d",
 ];
 
 /// The program `name` in this one's directory, as a shell word; `None`, with

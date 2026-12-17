@@ -1,0 +1,1019 @@
+//! The 3D FDTD: Maxwell's equations by finite differences on a graded
+//! rectilinear Yee grid in x, y and z (see `book/src/design/fdtd-3d.md`).
+//!
+//! Phase 1: constant materials averaged over each point's dual cell,
+//! perfect conductors staircased, every boundary with a convolutional PML
+//! on open faces, plane waves at any angle through a total-field box,
+//! probes and field monitors, and the energy-decay and duration stops. The
+//! fields are flat arrays stepped by loops over the grid, with coefficient
+//! tables, as a GPU would step them.
+
+mod fields;
+mod medium;
+mod sampling;
+mod source;
+mod space;
+#[cfg(test)]
+mod tests;
+
+use crate::{
+    data::{
+        capability::{
+            Capabilities, CellShape, DiagnosticSpec, ExcitationType, MesherCapabilities,
+            MesherInfo, OutputType, SignalType, SolverInfo,
+        },
+        domain::{Boundary, Dimension},
+        excitation::{ExcitationKind, Terminal, plane_wave_vectors},
+        field::Quantity,
+        geometry::Axis,
+        model::Model,
+        object::ShapeKind,
+        setting::{SettingSpec, Settings},
+        signal::SignalId,
+    },
+    expressions::engine::ExpressionValue,
+    jobs::{
+        Phase, Progress,
+        results::{Array, DiagnosticResult, Results},
+        solver::{Mesher, RunContext, Solver, SolverError, SolverInput},
+    },
+    recording::{self, Plan, Times, spectral},
+    waveform::Waveform,
+};
+use fields::Fields;
+use medium::{C_0, Materials};
+use odezva_fdtd::{
+    grid::{End, Line, LineSettings, Target, mesh_lines},
+    plane::{Aux, matched_spacing},
+    stop,
+};
+use sampling::{GridMesh, View};
+use source::{Corrections, Frame, Incident, Wave};
+use space::{Space, SpaceSettings};
+use std::collections::HashMap;
+
+/// Steps between energy checks of the energy-decay criterion.
+const ENERGY_INTERVAL: usize = 16;
+/// Steps between progress reports.
+const PROGRESS_INTERVAL: usize = 50;
+/// A run never takes more steps than this.
+const MAX_STEPS: usize = 20_000_000;
+/// The time step as a share of the stable one.
+const COURANT: f64 = 0.95;
+/// What automatic Fourier sampling resolves: four samples per period of
+/// the highest frequency in the run.
+const AUTO_SAMPLES_PER_PERIOD: f64 = 4.0;
+/// The id of the mesher the 3D FDTD meshes with.
+const MESHER: &str = "rectilinear_3d";
+const MESH: &str = "mesh";
+
+pub struct Fdtd3d;
+
+impl Solver for Fdtd3d {
+    fn info(&self) -> SolverInfo {
+        use ExcitationType::*;
+        use OutputType::*;
+        use SignalType::*;
+
+        SolverInfo {
+            id: "fdtd_3d".into(),
+            name: "3D FDTD".into(),
+            version: env!("APP_VERSION").into(),
+            description: "Finite differences in the time domain on a graded rectilinear grid in \
+                x, y and z, with materials averaged over each cell and a convolutional PML. \
+                Phase 1: constant materials, perfect conductors, plane waves, probes and \
+                monitors."
+                .into(),
+            capabilities: Capabilities {
+                dimensions: vec![Dimension::Three],
+                time_varying_materials: false,
+                space_varying_materials: false,
+                dispersion: false,
+                loss_tangent: false,
+                anisotropic_materials: true,
+                lossy_metal: false,
+                nonlinear_materials: false,
+                dispersion_tables: false,
+                touchstone_blocks: false,
+                circuits: false,
+                output_bands: true,
+                conversion: false,
+                lumped_elements: false,
+                diodes: false,
+                simultaneous: true,
+                boundaries: vec![
+                    Boundary::Electric,
+                    Boundary::Magnetic,
+                    Boundary::Open,
+                    Boundary::Periodic,
+                ],
+                shapes: vec![
+                    ShapeKind::Box,
+                    ShapeKind::Sphere,
+                    ShapeKind::Ellipsoid,
+                    ShapeKind::Cylinder,
+                    ShapeKind::Extrusion,
+                ],
+                excitations: vec![PlaneWave],
+                signals: vec![
+                    Gaussian,
+                    ModulatedGaussian,
+                    GaussianPulse,
+                    Ricker,
+                    ToneBurst,
+                    Sine,
+                    Expression,
+                ],
+                outputs: vec![FieldProbe, FieldMonitorFrequency, FieldMonitorTimes],
+            },
+            settings: settings(),
+            diagnostics: vec![mesh_spec()],
+            mesher: Some(MESHER.into()),
+        }
+    }
+
+    fn mesher(&self) -> Option<std::sync::Arc<dyn Mesher>> {
+        Some(std::sync::Arc::new(Rectilinear3d))
+    }
+
+    fn run(
+        &self,
+        input: &SolverInput,
+        context: &mut RunContext,
+    ) -> Result<Results<Array>, SolverError> {
+        context.report(Progress::new(Phase::Meshing));
+        let problem = Problem::new(input).map_err(SolverError::Failed)?;
+        let mut results = Results::default();
+        if input.wants(MESH) {
+            results.diagnostics.push(problem.mesh_diagnostic());
+        }
+        let mut mesh = GridMesh::new(&problem.space, problem.frame);
+        let plan = Plan::new(input, &mut mesh, problem.frequencies.clone())
+            .map_err(SolverError::Failed)?;
+        let every = fourier_every(
+            input.settings,
+            problem.space.dt,
+            plan.top_frequency(),
+            problem.max_frequency,
+        )
+        .map_err(SolverError::Failed)?;
+        let plan = plan.sampling_every(every);
+        results
+            .warnings
+            .extend(plan.snapshot_notes(problem.space.dt));
+        if let Some(diagnostic) = results.diagnostics.iter_mut().find(|d| d.id == MESH) {
+            plan.describe_monitors(problem.space.dt, diagnostic);
+        }
+        let plans = match problem.together(input).map_err(SolverError::Failed)? {
+            Some(together) => vec![together],
+            None => {
+                let selected = input.setup.setup.excitations().unwrap_or_default();
+                problem
+                    .model
+                    .terminals(selected)
+                    .into_iter()
+                    .map(|terminal| problem.alone(terminal))
+                    .collect::<Result<_, String>>()
+                    .map_err(SolverError::Failed)?
+            }
+        };
+        let mut columns = HashMap::new();
+        for run_plan in &plans {
+            let run = problem.step(input, &plan, &mesh, run_plan, context)?;
+            results.outputs.extend(run.outputs);
+            results.diagnostics.extend(run.diagnostics);
+            results.warnings.extend(run.warnings);
+            if let Some((terminal, column)) = run.column {
+                columns.insert(terminal, column);
+            }
+        }
+        results
+            .outputs
+            .extend(plan.finish(&columns).map_err(SolverError::Failed)?);
+        Ok(results)
+    }
+}
+
+/// Mesh lines along x, y and z through every object's bounding faces, as
+/// fine as each material needs and graded between.
+pub struct Rectilinear3d;
+
+impl Mesher for Rectilinear3d {
+    fn info(&self) -> MesherInfo {
+        MesherInfo {
+            id: MESHER.into(),
+            name: "3D rectilinear".into(),
+            version: env!("APP_VERSION").into(),
+            description: "Lines along x, y and z through every object's bounding faces, merged \
+                when closer than the minimum cell size. Cells are no longer than the shortest \
+                wavelength in the materials an axis crosses there over the cells per wavelength, \
+                and neighbors differ by at most the grading. The time step follows from the \
+                cells and their materials."
+                .into(),
+            capabilities: MesherCapabilities {
+                dimensions: vec![Dimension::Three],
+                cells: CellShape::Rectilinear,
+                graded: true,
+                conforming: true,
+            },
+            settings: mesh_settings(),
+        }
+    }
+
+    fn mesh(&self, input: &SolverInput) -> Result<DiagnosticResult<Array>, SolverError> {
+        let problem = Problem::new(input).map_err(SolverError::Failed)?;
+        let mut diagnostic = problem.mesh_diagnostic();
+        let mut mesh = GridMesh::new(&problem.space, problem.frame);
+        Plan::new(input, &mut mesh, problem.frequencies.clone())
+            .map_err(SolverError::Failed)?
+            .describe_monitors(problem.space.dt, &mut diagnostic);
+        Ok(diagnostic)
+    }
+}
+
+fn mesh_spec() -> DiagnosticSpec {
+    DiagnosticSpec::new(
+        MESH,
+        "Mesh",
+        false,
+        "small",
+        "The mesh lines along x, y and z, cell sizes and the time step.",
+    )
+}
+
+/// The mesher's settings, which the solver's start with.
+fn mesh_settings() -> Vec<SettingSpec> {
+    vec![
+        SettingSpec::number(
+            "cells_per_wavelength",
+            "Cells per wavelength",
+            Quantity::Dimensionless,
+            15.0,
+        )
+        .min(0.0, false)
+        .grouped("Mesh")
+        .described(
+            "Cells per shortest wavelength in each material, at the highest frequency of the \
+             project range and the signals.",
+        ),
+        SettingSpec::number("min_cell_size", "Minimum cell size", Quantity::Length, 1e-5)
+            .min(0.0, false)
+            .grouped("Mesh")
+            .described("No cell is smaller than this; faces closer together are merged."),
+        SettingSpec::number("max_grading", "Grading", Quantity::Dimensionless, 1.5)
+            .min(1.0, false)
+            .max(4.0, true)
+            .grouped("Mesh")
+            .described(
+                "How much larger a cell may be than its neighbor: lines are added where fine \
+                 cells meet coarse ones.",
+            ),
+        SettingSpec::integer("subpixel", "Subpixel samples", 4)
+            .min(1.0, true)
+            .max(16.0, true)
+            .grouped("Mesh")
+            .described(
+                "Samples per axis over each cell where materials meet, to average them: curved \
+                 and slanted interfaces then converge as the mesh refines. 1 takes the material \
+                 at each field's point (staircasing).",
+            ),
+    ]
+}
+
+/// What a setup can set, in the order the GUI shows it.
+fn settings() -> Vec<SettingSpec> {
+    let mut settings = mesh_settings();
+    settings.extend([
+        SettingSpec::integer("pml_cells", "PML cells", 12)
+            .min(4.0, true)
+            .max(100.0, true)
+            .grouped("Boundaries")
+            .described("Cells of convolutional PML outside each open face."),
+        SettingSpec::choice(
+            "stop",
+            "Stop when",
+            &[
+                ("energy_decay", "Energy has decayed"),
+                ("duration", "Time has passed"),
+            ],
+        )
+        .grouped("Stop"),
+        SettingSpec::number("level_db", "Decay level", Quantity::Dimensionless, -40.0)
+            .unit("dB")
+            .max(0.0, false)
+            .when("stop", &["energy_decay"])
+            .grouped("Stop")
+            .described("Stops once the energy in the domain is this far below its peak."),
+    ]);
+    settings.extend(stop::time_limit_settings());
+    settings.extend([
+        SettingSpec::number("duration", "Duration", Quantity::Time, 10e-9)
+            .min(0.0, false)
+            .when("stop", &["duration"])
+            .grouped("Stop")
+            .described("Stops after this much simulated time."),
+        SettingSpec::integer("frequency_points", "Frequency points", 1001)
+            .min(1.0, true)
+            .max(1_000_000.0, true)
+            .grouped("Results")
+            .described(
+                "Frequencies of probe spectra, spread evenly over the project's frequencies of \
+                 interest.",
+            ),
+        SettingSpec::choice(
+            "fourier_sampling",
+            "Fourier sampling",
+            &[
+                ("auto", "Automatic"),
+                ("every_step", "Every step"),
+                ("every", "Every n steps"),
+            ],
+        )
+        .grouped("Results")
+        .described(
+            "How often the running Fourier transforms of spectra and field monitors take a \
+             sample. Automatic takes one per quarter period of the highest frequency in the run, \
+             which loses nothing when the fields hold nothing above three times it.",
+        ),
+        SettingSpec::integer("fourier_every", "Sample every", 4)
+            .min(1.0, true)
+            .max(1_000_000.0, true)
+            .when("fourier_sampling", &["every"])
+            .grouped("Results")
+            .described(
+                "Steps between samples. The run fails if the sampling cannot resolve the \
+                 highest frequency it transforms at.",
+            ),
+        SettingSpec::integer("threads", "Threads", 0)
+            .min(0.0, true)
+            .max(1024.0, true)
+            .grouped("Performance")
+            .described(
+                "Threads the update uses; 0 picks by the grid: one per 16 384 points, at most \
+                 half the hardware threads.",
+            ),
+    ]);
+    settings
+}
+
+/// Every how many steps of `dt` the running transforms take a sample.
+fn fourier_every(settings: &Settings, dt: f64, top: f64, highest: f64) -> Result<usize, String> {
+    match settings.choice("fourier_sampling") {
+        "every_step" => Ok(1),
+        "every" => {
+            let every = settings.integer("fourier_every").max(1) as usize;
+            let nyquist = 1.0 / (2.0 * every as f64 * dt);
+            if nyquist <= top {
+                return Err(format!(
+                    "Fourier sampling every {every} steps of {dt:.3e} s resolves up to \
+                     {nyquist:.4e} Hz, below the highest frequency the run transforms at, \
+                     {top:.4e} Hz; sample more often"
+                ));
+            }
+            Ok(every)
+        }
+        _ => {
+            let fastest = top.max(highest);
+            Ok(((1.0 / (AUTO_SAMPLES_PER_PERIOD * fastest * dt)).floor() as usize).max(1))
+        }
+    }
+}
+
+fn constant(value: &ExpressionValue, what: &str) -> Result<f64, String> {
+    value
+        .constant()
+        .ok_or_else(|| format!("{what} has no constant value"))
+}
+
+/// When a run stops.
+#[derive(Debug, Clone, Copy)]
+enum StopCriterion {
+    /// When the energy in the domain has decayed by `level_db` (negative)
+    /// from its peak; `time_limit` is the longest the run may take, if set.
+    EnergyDecay {
+        level_db: f64,
+        time_limit: Option<f64>,
+    },
+    /// After a fixed simulated time.
+    Duration { time: f64 },
+}
+
+impl StopCriterion {
+    fn from_settings(settings: &Settings) -> Self {
+        match settings.choice("stop") {
+            "duration" => StopCriterion::Duration {
+                time: settings.number("duration"),
+            },
+            _ => StopCriterion::EnergyDecay {
+                level_db: settings.number("level_db"),
+                time_limit: stop::time_limit(settings),
+            },
+        }
+    }
+}
+
+/// What all runs share: the materials, the grid and the stop criterion.
+struct Problem<'a> {
+    model: &'a Model,
+    materials: Materials,
+    space: Space,
+    stop: StopCriterion,
+    /// That the mesh resolves, Hz.
+    max_frequency: f64,
+    /// Where plane waves' 1D grids match the 3D grid's phase velocity, Hz.
+    center_frequency: f64,
+    /// Of probe spectra, Hz.
+    frequencies: Vec<f64>,
+    frame: Frame,
+    corrections: Corrections,
+}
+
+/// One run: which terminal (or none, for the simultaneous run), its
+/// drives, and the signal spectra are referred to.
+struct RunPlan {
+    terminal: Option<Terminal>,
+    drives: Vec<DriveSpec>,
+    reference: SignalId,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct DriveSpec {
+    terminal: Terminal,
+    amplitude: f64,
+    delay: f64,
+}
+
+/// A plane wave during a run, with its own signal, scaled and delayed.
+struct Driver {
+    terminal: Terminal,
+    name: String,
+    wave: Wave,
+    /// Peak E, V/m.
+    amplitude: f64,
+    factor: f64,
+    /// s.
+    delay: f64,
+    waveform: Waveform,
+    /// How much earlier its 1D grid's source runs than the wave reaches
+    /// the extent, s.
+    lead: f64,
+}
+
+impl Driver {
+    fn at(&mut self, time: f64) -> Result<f64, String> {
+        let time = time - self.delay;
+        if time < 0.0 {
+            return Ok(0.0);
+        }
+        Ok(self.factor * self.waveform.value(time)?)
+    }
+}
+
+impl<'a> Problem<'a> {
+    fn new(input: &SolverInput<'a>) -> Result<Self, String> {
+        let model = input.model;
+        let settings = input.settings;
+        let stop = StopCriterion::from_settings(settings);
+        let extent = model.domain.extent.ok_or("the domain has no extent")?;
+        let ranges: [(f64, f64); 3] = {
+            let along = |axis: Axis| {
+                extent
+                    .along(axis)
+                    .map(|range| (range.start, range.end))
+                    .ok_or("a 3D domain needs an extent along x, y and z")
+            };
+            [along(Axis::X)?, along(Axis::Y)?, along(Axis::Z)?]
+        };
+        let start = constant(
+            &model.frequencies_of_interest.start,
+            "the start of the frequencies of interest",
+        )?;
+        let end = constant(
+            &model.frequencies_of_interest.end,
+            "the end of the frequencies of interest",
+        )?;
+        let mut max_frequency = end;
+        let selected = input.setup.setup.excitations().unwrap_or_default();
+        for excitation in model
+            .excitations
+            .iter()
+            .filter(|e| selected.contains(&e.id))
+        {
+            if let Some(band) = model
+                .signals
+                .iter()
+                .find(|signal| signal.id == excitation.signal)
+                .and_then(|signal| signal.band)
+            {
+                max_frequency = max_frequency.max(band.end);
+            }
+        }
+        if let Some(reach) = model.output_reach() {
+            max_frequency = max_frequency.max(reach);
+        }
+        if max_frequency <= 0.0 {
+            return Err("the highest frequency must be positive".into());
+        }
+        let materials = Materials::new(
+            input,
+            model,
+            [
+                ranges[0].0,
+                ranges[1].0,
+                ranges[2].0,
+                ranges[0].1,
+                ranges[1].1,
+                ranges[2].1,
+            ],
+            max_frequency,
+        )?;
+        let cells_per_wavelength = settings.number("cells_per_wavelength");
+        let line_settings = LineSettings {
+            min_cell_size: settings.number("min_cell_size"),
+            max_grading: settings.number("max_grading"),
+        };
+        let size_for = |index: f64| C_0 / (max_frequency * index) / cells_per_wavelength;
+        let background = &materials.media[materials.background];
+        let lines = |axis: usize| {
+            let (start, end) = ranges[axis];
+            let mut breakpoints = Vec::new();
+            let mut targets = vec![Target {
+                start,
+                end,
+                size: if background.pec {
+                    f64::INFINITY
+                } else {
+                    size_for(background.max_index)
+                },
+            }];
+            for (_, bounds, material) in &materials.objects {
+                breakpoints.push(bounds[axis]);
+                breakpoints.push(bounds[axis + 3]);
+                let medium = &materials.media[*material];
+                if !medium.pec {
+                    targets.push(Target {
+                        start: bounds[axis].max(start),
+                        end: bounds[axis + 3].min(end),
+                        size: size_for(medium.max_index),
+                    });
+                }
+            }
+            mesh_lines((start, end), &breakpoints, &targets, &line_settings)
+        };
+        let boundaries = &model.domain.boundaries;
+        let ends = [
+            [boundaries.x_min, boundaries.x_max],
+            [boundaries.y_min, boundaries.y_max],
+            [Some(boundaries.z_min), Some(boundaries.z_max)],
+        ];
+        let pml = settings.integer("pml_cells").max(1) as usize;
+        let mut axes = Vec::with_capacity(3);
+        for (axis, [low, high]) in ends.into_iter().enumerate() {
+            let (Some(low), Some(high)) = (low, high) else {
+                return Err("a 3D domain needs a boundary on each of its six faces".into());
+            };
+            axes.push(Line::new(&lines(axis)?, [low, high].map(End::from), pml));
+        }
+        let lines: [Line; 3] = axes.try_into().expect("three axes");
+        let threads = match settings.integer("threads") {
+            0 => None,
+            n => Some(n.max(1) as usize),
+        };
+        let center_frequency = if end > start {
+            (start + end) / 2.0
+        } else {
+            max_frequency / 2.0
+        };
+        let space = Space::new(
+            lines,
+            &materials,
+            &SpaceSettings {
+                subpixel: settings.integer("subpixel").max(1) as usize,
+                threads,
+                pml_shift_frequency: if start > 0.0 {
+                    start / 10.0
+                } else {
+                    max_frequency / 1000.0
+                },
+            },
+            COURANT,
+        )?;
+        let frame = Frame::new(&space);
+        let corrections = Corrections::new(&space, &frame);
+        let frequencies =
+            spectral::linspace(start, end, settings.integer("frequency_points") as usize);
+        Ok(Self {
+            model,
+            materials,
+            space,
+            stop,
+            max_frequency,
+            center_frequency,
+            frequencies,
+            frame,
+            corrections,
+        })
+    }
+
+    fn mesh_diagnostic(&self) -> DiagnosticResult<Array> {
+        let lines = &self.space.lines;
+        let smallest = |h: &[f64]| h.iter().copied().fold(f64::INFINITY, f64::min);
+        let courant = self.space.dt
+            * C_0
+            * lines
+                .iter()
+                .map(|line| smallest(&line.h).powi(-2))
+                .sum::<f64>()
+                .sqrt();
+        let mut diagnostic = DiagnosticResult::new(MESH, "Mesh", None)
+            .number("dt", self.space.dt, "s")
+            .number("courant", courant, "")
+            .number("nodes", self.space.points() as f64, "")
+            .number(
+                "cells",
+                lines.iter().map(|line| line.h.len()).product::<usize>() as f64,
+                "",
+            )
+            .number("max_frequency", self.max_frequency, "Hz");
+        for (axis, name) in ["x", "y", "z"].into_iter().enumerate() {
+            let line = &lines[axis];
+            let centers: Vec<f64> = (0..line.h.len()).map(|c| line.center(c)).collect();
+            diagnostic = diagnostic
+                .number(&format!("lines_{name}"), line.len() as f64, "")
+                .number(&format!("extent_{name}_start"), line.nodes[line.first], "m")
+                .number(&format!("extent_{name}_end"), line.nodes[line.last], "m")
+                .array(name, Array::real("m", line.nodes.clone()), &[])
+                .array(&format!("cell_{name}"), Array::real("m", centers), &[])
+                .array(
+                    &format!("cell_size_{name}"),
+                    Array::real("m", line.h.clone()),
+                    &[&format!("cell_{name}")],
+                );
+        }
+        diagnostic
+    }
+
+    fn excitation(
+        &self,
+        id: crate::data::excitation::ExcitationId,
+    ) -> Result<&crate::data::model::ModelExcitation, String> {
+        self.model
+            .excitations
+            .iter()
+            .find(|excitation| excitation.id == id)
+            .ok_or_else(|| format!("excitation {} is not in the model", id.0))
+    }
+
+    fn alone(&self, terminal: Terminal) -> Result<RunPlan, String> {
+        Ok(RunPlan {
+            terminal: Some(terminal),
+            drives: vec![DriveSpec {
+                terminal,
+                amplitude: 1.0,
+                delay: 0.0,
+            }],
+            reference: self.excitation(terminal.excitation)?.signal,
+        })
+    }
+
+    fn together(&self, input: &SolverInput) -> Result<Option<RunPlan>, String> {
+        let Some(simultaneous) = input.setup.setup.simultaneous() else {
+            return Ok(None);
+        };
+        let drives = simultaneous
+            .drives
+            .iter()
+            .map(|drive| {
+                let value = |field: &Option<ExpressionValue>, default, what| {
+                    field
+                        .as_ref()
+                        .map_or(Ok(default), |value| constant(value, what))
+                };
+                Ok(DriveSpec {
+                    terminal: drive.terminal(),
+                    amplitude: value(&drive.amplitude, 1.0, "a drive's amplitude")?,
+                    delay: value(&drive.delay, 0.0, "a drive's delay")?,
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let first = drives.first().ok_or("a simultaneous run needs a drive")?;
+        let reference = match simultaneous.reference_signal {
+            Some(signal) => signal,
+            None => self.excitation(first.terminal.excitation)?.signal,
+        };
+        Ok(Some(RunPlan {
+            terminal: None,
+            drives,
+            reference,
+        }))
+    }
+
+    /// A drive's plane wave, checked against the faces it enters through.
+    fn driver(&self, input: &SolverInput, drive: &DriveSpec) -> Result<Driver, String> {
+        let excitation = self.excitation(drive.terminal.excitation)?;
+        let ExcitationKind::PlaneWave {
+            direction,
+            polarization,
+            amplitude,
+            ellipticity,
+            ..
+        } = &excitation.kind
+        else {
+            return Err(format!(
+                "excitation '{}' is not a plane wave, which the 3D FDTD does not support yet",
+                excitation.name
+            ));
+        };
+        if ellipticity
+            .as_ref()
+            .and_then(ExpressionValue::constant)
+            .is_some_and(|value| value != 0.0)
+        {
+            return Err(format!(
+                "plane wave '{}' is elliptical, which the 3D FDTD does not support yet",
+                excitation.name
+            ));
+        }
+        let (k, e) = plane_wave_vectors(
+            constant(&direction.theta, "the direction")?,
+            constant(&direction.phi, "the direction")?,
+            constant(&polarization.angle, "the polarization")?,
+        );
+        for (axis, name) in ["x", "y", "z"].into_iter().enumerate() {
+            let along = k[axis];
+            if along.abs() <= 1e-9 {
+                continue;
+            }
+            let line = &self.space.lines[axis];
+            if line.periodic() {
+                return Err(format!(
+                    "plane wave '{}' crosses the periodic {name} faces at an angle, which the 3D \
+                     FDTD does not support yet",
+                    excitation.name
+                ));
+            }
+            let (side, face) = if along > 0.0 {
+                (0, format!("{name}_min"))
+            } else {
+                (1, format!("{name}_max"))
+            };
+            if line.ends[side] != End::Open {
+                return Err(format!(
+                    "plane wave '{}' enters through the {face} face, which must be open",
+                    excitation.name
+                ));
+            }
+        }
+        Ok(Driver {
+            terminal: drive.terminal,
+            name: excitation.name.clone(),
+            wave: Wave::new(k, e),
+            amplitude: constant(amplitude, "the amplitude")?,
+            factor: drive.amplitude,
+            delay: drive.delay,
+            waveform: Waveform::of_model(input.project, self.model, excitation.signal)?,
+            lead: 0.0,
+        })
+    }
+
+    /// Steps one run to its stop and records it.
+    fn step(
+        &self,
+        input: &SolverInput,
+        plan: &Plan,
+        mesh: &GridMesh,
+        run_plan: &RunPlan,
+        context: &mut RunContext,
+    ) -> Result<recording::Run, SolverError> {
+        let failed = SolverError::Failed;
+        let space = &self.space;
+        let dt = space.dt;
+        let mut drivers = run_plan
+            .drives
+            .iter()
+            .map(|drive| self.driver(input, drive))
+            .collect::<Result<Vec<_>, String>>()
+            .map_err(failed)?;
+        let background = self.materials.values[self.materials.background][0];
+        let (eps, mu) = (background.eps, background.mu);
+        // The box's faces must lie in the background, which the 1D grids
+        // carry.
+        if let Some(at) = self
+            .corrections
+            .positions()
+            .find(|&at| self.materials.at(at) != self.materials.background)
+        {
+            let material = self.materials.at(at);
+            return Err(failed(format!(
+                "plane waves enter through a box two cells inside the open faces, which crosses \
+                 material '{}' near ({:.4e}, {:.4e}, {:.4e}) m; pad the open faces with the \
+                 background, more than two cells deep",
+                self.materials.names[material], at[0], at[1], at[2]
+            )));
+        }
+        let speed = 1.0 / (eps * mu).sqrt();
+        let eta = (mu / eps).sqrt();
+        let lines = &space.lines;
+        // The cells the waves cross: each axis' mean inside the extent.
+        let cells: [f64; 3] = std::array::from_fn(|axis| {
+            let line = &lines[axis];
+            (line.nodes[line.last] - line.nodes[line.first]) / (line.last - line.first) as f64
+        });
+        let corners: Vec<[f64; 3]> = (0..8)
+            .map(|corner| {
+                std::array::from_fn(|axis| {
+                    let line = &lines[axis];
+                    if corner >> axis & 1 == 0 {
+                        line.nodes[line.first]
+                    } else {
+                        line.nodes[line.last]
+                    }
+                })
+            })
+            .collect();
+        let mut incident = Vec::with_capacity(drivers.len());
+        for driver in &mut drivers {
+            let wave = driver.wave;
+            let (low, high) = self
+                .corrections
+                .positions()
+                .map(|at| wave.distance(at))
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), d| {
+                    (a.min(d), b.max(d))
+                });
+            // The signal is the wave's value where it reaches the extent;
+            // the 1D grid reaches the far corner too, which samples read.
+            let corner_distances = corners.iter().map(|&corner| wave.distance(corner));
+            let reference = corner_distances.clone().fold(f64::INFINITY, f64::min);
+            let far = corner_distances.fold(f64::NEG_INFINITY, f64::max);
+            let (low, high) = (low.min(reference), high.max(far));
+            let delta = matched_spacing(wave.direction, cells, dt, speed, self.center_frequency);
+            let aux = Aux::new(low, high, delta, (eps, mu), dt);
+            driver.lead = aux.lead(reference, speed);
+            incident.push(Incident {
+                wave,
+                aux,
+                scale: driver.amplitude,
+            });
+        }
+
+        let terminal = run_plan.terminal;
+        let drives: Vec<_> = drivers
+            .iter()
+            .map(|driver| recording::Drive {
+                terminal: driver.terminal,
+                incident: recording::Incident::Wave {
+                    amplitude: driver.amplitude,
+                    eta,
+                },
+            })
+            .collect();
+        let mut reference =
+            Waveform::of_model(input.project, self.model, run_plan.reference).map_err(failed)?;
+        let mut run = plan.time_run(terminal, &drives, dt);
+        let run_name = match terminal {
+            Some(_) => format!("excitation '{}'", drivers[0].name),
+            None => "the simultaneous run".to_owned(),
+        };
+        let signal_end = drivers
+            .iter()
+            .map(|driver| driver.waveform.end() + driver.delay)
+            .fold(0.0, f64::max);
+        let slowest = self
+            .materials
+            .media
+            .iter()
+            .filter(|medium| !medium.pec)
+            .map(|medium| medium.speed())
+            .fold(f64::INFINITY, f64::min);
+        let diagonal = (0..3)
+            .map(|axis| {
+                let line = &lines[axis];
+                (line.nodes[line.last] - line.nodes[line.first]).powi(2)
+            })
+            .sum::<f64>()
+            .sqrt();
+        let transit = diagonal / slowest;
+        let (end_time, decay) = match self.stop {
+            StopCriterion::Duration { time } => (time, None),
+            StopCriterion::EnergyDecay {
+                level_db,
+                time_limit,
+            } => (
+                time_limit.unwrap_or(stop::AUTOMATIC_FACTOR * (signal_end + transit)),
+                Some(10f64.powf(level_db / 10.0)),
+            ),
+        };
+        let steps = ((end_time / dt).ceil() as usize).min(MAX_STEPS);
+        let values = |drivers: &mut [Driver], time: f64, lead: bool| {
+            drivers
+                .iter_mut()
+                .map(|driver| driver.at(time + if lead { driver.lead } else { 0.0 }))
+                .collect::<Result<Vec<_>, String>>()
+        };
+        // The 1D grids start with their sources' first values.
+        let first = values(&mut drivers, 0.0, true).map_err(failed)?;
+        for (wave, value) in incident.iter_mut().zip(&first) {
+            wave.aux.step_e(*value);
+        }
+        let mut now = values(&mut drivers, 0.0, false).map_err(failed)?;
+        let mut fields = Fields::new(space);
+        run.step(
+            &View {
+                mesh,
+                fields: &fields,
+                incident: &incident,
+            },
+            Times {
+                e: 0.0,
+                h: -dt / 2.0,
+            },
+            reference.value(0.0).map_err(failed)?,
+            &now,
+        );
+
+        let mut peak_energy: f64 = 0.0;
+        let mut energy_db = f64::NEG_INFINITY;
+        let mut decayed = false;
+        let time_unit = input.project.units().time;
+        let (time_scale, time_symbol) = (time_unit.si_factor(), time_unit.symbol());
+        for n in 0..steps {
+            let time = (n + 1) as f64 * dt;
+            fields.update_h(space, |fields| {
+                Corrections::apply(&self.corrections.h, fields, &incident)
+            });
+            for wave in &mut incident {
+                wave.aux.step_h();
+            }
+            fields.update_e(space, |fields| {
+                Corrections::apply(&self.corrections.e, fields, &incident)
+            });
+            let next = values(&mut drivers, time, true).map_err(failed)?;
+            for (wave, value) in incident.iter_mut().zip(&next) {
+                wave.aux.step_e(*value);
+            }
+            now = values(&mut drivers, time, false).map_err(failed)?;
+            run.step(
+                &View {
+                    mesh,
+                    fields: &fields,
+                    incident: &incident,
+                },
+                Times {
+                    e: time,
+                    h: time - dt / 2.0,
+                },
+                reference.value(time).map_err(failed)?,
+                &now,
+            );
+            if n % ENERGY_INTERVAL == 0 || n + 1 == steps {
+                let energy = fields.energy(space);
+                peak_energy = peak_energy.max(energy);
+                energy_db = 10.0 * (energy / peak_energy).log10();
+                if let Some(level) = decay
+                    && time > signal_end
+                    && (peak_energy == 0.0 || energy <= level * peak_energy)
+                {
+                    decayed = true;
+                    break;
+                }
+            }
+            if n % PROGRESS_INTERVAL == 0 {
+                let fraction = match self.stop {
+                    StopCriterion::Duration { .. } => Some(time / end_time),
+                    StopCriterion::EnergyDecay { level_db, .. } if time > signal_end => {
+                        Some((energy_db / level_db).clamp(0.0, 1.0))
+                    }
+                    StopCriterion::EnergyDecay { .. } => None,
+                };
+                let shown = |seconds: f64| format!("{:.4} {time_symbol}", seconds / time_scale);
+                context.report(Progress {
+                    phase: Phase::Solving,
+                    fraction: fraction.map(|fraction| fraction.min(1.0)),
+                    terminal,
+                    message: match decay {
+                        Some(_) => format!("t = {}, energy {energy_db:.1} dB", shown(time)),
+                        None => format!("t = {} of {}", shown(time), shown(end_time)),
+                    },
+                });
+            }
+        }
+        let mut warnings = Vec::new();
+        if !decayed {
+            let ended = match decay {
+                Some(_) => stop::Ended::TimeLimit,
+                None => stop::Ended::Duration,
+            };
+            if let Some(warning) = stop::leftover(energy_db, ended) {
+                warnings.push(format!("{run_name}: {warning}"));
+            }
+        }
+        context.report(Progress {
+            terminal,
+            ..Progress::new(Phase::PostProcessing)
+        });
+        let mut recorded = run.finish(fields.energy(space), 0.0, 0.0);
+        recorded.warnings = warnings;
+        Ok(recorded)
+    }
+}

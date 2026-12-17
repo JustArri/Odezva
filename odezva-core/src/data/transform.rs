@@ -28,7 +28,9 @@ pub struct Scale<F> {
 
 /// Scales about `origin`, then rotates about it, then translates: a point p
 /// goes to `translate + origin + R·S·(p − origin)`. Every part is optional;
-/// none is the identity. Rotation turns +x towards +z and exists from 2D on.
+/// none is the identity. Rotation exists from 2D on and turns about `axis`
+/// through the pivot, y when absent: about y it turns +x towards +z, about
+/// z +x towards +y, about x +y towards +z.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -37,6 +39,9 @@ pub struct Transform<F> {
     pub translate: Option<Point<F>>,
     #[serde(default = "none", skip_serializing_if = "Option::is_none")]
     pub rotate: Option<F>,
+    /// The axis of `rotate`; 3D only, y when absent.
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub axis: Option<Axis>,
     #[serde(default = "none", skip_serializing_if = "Option::is_none")]
     pub scale: Option<Scale<F>>,
     /// The pivot of rotation and scale; the origin when absent.
@@ -54,6 +59,7 @@ impl<F> Default for Transform<F> {
         Self {
             translate: None,
             rotate: None,
+            axis: None,
             scale: None,
             origin: None,
         }
@@ -69,6 +75,7 @@ impl<F> Transform<F> {
     pub fn is_identity(&self) -> bool {
         self.translate.is_none()
             && self.rotate.is_none()
+            && self.axis.is_none()
             && self.scale.is_none()
             && self.origin.is_none()
     }
@@ -97,6 +104,16 @@ impl<F> Transform<F> {
                     ));
                 }
             }
+        }
+        if let Some(axis) = self.axis
+            && axis != Axis::Y
+            && dimension != Dimension::Three
+        {
+            return Err(format!(
+                "{what} rotates about {}, but {} projects turn about y only",
+                axis.name(),
+                dimension.label()
+            ));
         }
         if self.rotate.is_some() && dimension.axes().len() < 2 {
             return Err(format!(
@@ -140,6 +157,7 @@ impl<F> FieldSet<F> for Transform<F> {
         Transform {
             translate: self.translate.map(|point| point.map(f)),
             rotate: self.rotate.map(|value| f(&ROTATE, value)),
+            axis: self.axis,
             scale: self.scale.map(|scale| Scale {
                 x: scale.x.map(|value| f(&SCALE_X, value)),
                 y: scale.y.map(|value| f(&SCALE_Y, value)),
@@ -200,8 +218,14 @@ impl Affine {
             factor(scale.map(|scale| &scale.z)),
         ];
         let (sin, cos) = transform.rotate.unwrap_or(0.0).sin_cos();
-        // In the x–z plane, from +x towards +z; y stays.
-        let rotation = [[cos, 0.0, -sin], [0.0, 1.0, 0.0], [sin, 0.0, cos]];
+        let rotation = match transform.axis.unwrap_or(Axis::Y) {
+            // In the x–z plane, from +x towards +z; y stays.
+            Axis::Y => [[cos, 0.0, -sin], [0.0, 1.0, 0.0], [sin, 0.0, cos]],
+            // From +x towards +y.
+            Axis::Z => [[cos, -sin, 0.0], [sin, cos, 0.0], [0.0, 0.0, 1.0]],
+            // From +y towards +z.
+            Axis::X => [[1.0, 0.0, 0.0], [0.0, cos, -sin], [0.0, sin, cos]],
+        };
         let matrix: [[Real; 3]; 3] =
             std::array::from_fn(|row| std::array::from_fn(|col| rotation[row][col] * s[col]));
         let origin = transform.origin.as_ref().map_or([0.0; 3], xyz);
@@ -240,6 +264,27 @@ impl Affine {
         *self == Self::IDENTITY
     }
 
+    /// The map back, unless the matrix is singular.
+    pub fn inverse(&self) -> Option<Affine> {
+        let m = &self.matrix;
+        let cofactor = |r: usize, c: usize| {
+            let (r0, r1) = ((r + 1) % 3, (r + 2) % 3);
+            let (c0, c1) = ((c + 1) % 3, (c + 2) % 3);
+            m[r0][c0] * m[r1][c1] - m[r0][c1] * m[r1][c0]
+        };
+        let det: Real = (0..3).map(|c| m[0][c] * cofactor(0, c)).sum();
+        if det == 0.0 || !det.is_finite() {
+            return None;
+        }
+        let matrix: [[Real; 3]; 3] =
+            std::array::from_fn(|row| std::array::from_fn(|col| cofactor(col, row) / det));
+        let back = Self::apply_matrix(&matrix, self.offset);
+        Some(Affine {
+            matrix,
+            offset: back.map(|value| -value),
+        })
+    }
+
     /// The x–z part: `[[xx, xz], [zx, zz]]` and the offset `[x, z]`.
     pub fn plane(&self) -> ([[Real; 2]; 2], [Real; 2]) {
         let m = &self.matrix;
@@ -261,6 +306,7 @@ mod tests {
     #[test]
     fn transforms_scale_and_rotate_about_their_origin_then_translate() {
         let transform = Transform {
+            axis: None,
             translate: Some(Point::xz(10.0, 0.0)),
             rotate: Some(std::f64::consts::FRAC_PI_2),
             scale: Some(Scale {

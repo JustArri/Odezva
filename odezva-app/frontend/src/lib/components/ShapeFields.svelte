@@ -6,13 +6,15 @@
     import {
         outline,
         outlineBounds,
+        isSolid,
+        planeShapeLabels,
         shapeIn,
         shapeLabels,
         shapeSource,
         withField,
         formatPoints,
         parsePoints,
-        type ShapeType
+        type PlaneShapeType
     } from '$lib/shapes';
     import ExprInput from './ExprInput.svelte';
 
@@ -21,7 +23,7 @@
         unit,
         commit
     }: {
-        /** A 2D shape as the server last reported it. */
+        /** A shape as the server last reported it. */
         shape: ShapeExprInfo;
         /** The project's length unit. */
         unit: string;
@@ -38,7 +40,7 @@
     const or = (info: ExprInfo | undefined) => info ?? absent;
 
     /** Another type keeps the place and size of the current shape. */
-    function changeType(type: ShapeType) {
+    function changeType(type: PlaneShapeType) {
         const form = outline(shape);
         const bounds = form ? outlineBounds(form) : { x: [0, 10], z: [0, 10] };
         return commit(shapeIn(type, bounds.x as [number, number], bounds.z as [number, number]));
@@ -91,22 +93,33 @@
 </script>
 
 <div class="grid gap-3">
-    <label class="flex w-48 flex-col gap-1">
-        <span class="label">Shape</span>
-        <select
-            class="control"
-            value={shape.type}
-            onchange={(event) => changeType(event.currentTarget.value as ShapeType)}>
-            {#each Object.entries(shapeLabels) as [type, label] (type)}
-                <option value={type}>{label}</option>
-            {/each}
-        </select>
-    </label>
+    {#if isSolid(shape.type)}
+        <div class="flex w-48 flex-col gap-1">
+            <span class="label">Shape</span>
+            <span>{shapeLabels[shape.type]}</span>
+        </div>
+    {:else}
+        <label class="flex w-48 flex-col gap-1">
+            <span class="label">Shape</span>
+            <select
+                class="control"
+                value={shape.type}
+                onchange={(event) => changeType(event.currentTarget.value as PlaneShapeType)}>
+                {#each Object.entries(planeShapeLabels) as [type, label] (type)}
+                    <option value={type}>{label}</option>
+                {/each}
+            </select>
+        </label>
+    {/if}
 
     {#if shape.type === 'box'}
         <div class="grid grid-cols-2 gap-3">
             <ExprInput label="x min" {unit} info={shape.min.x!} commit={set('min.x')} />
             <ExprInput label="x max" {unit} info={shape.max.x!} commit={set('max.x')} />
+            {#if shape.min.y && shape.max.y}
+                <ExprInput label="y min" {unit} info={shape.min.y} commit={set('min.y')} />
+                <ExprInput label="y max" {unit} info={shape.max.y} commit={set('max.y')} />
+            {/if}
             <ExprInput label="z min" {unit} info={shape.min.z!} commit={set('min.z')} />
             <ExprInput label="z max" {unit} info={shape.max.z!} commit={set('max.z')} />
         </div>
@@ -198,7 +211,7 @@
                 </div>
             </div>
         {/if}
-    {:else}
+    {:else if shape.type === 'circle' || shape.type === 'ellipse' || shape.type === 'ring'}
         <div class="grid grid-cols-2 gap-3">
             <ExprInput label="Center x" {unit} info={shape.center.x!} commit={set('center.x')} />
             <ExprInput label="Center z" {unit} info={shape.center.z!} commit={set('center.z')} />
@@ -238,6 +251,54 @@
                     commit={set('end_angle')} />
             {/if}
         </div>
+    {:else if shape.type === 'sphere' || shape.type === 'ellipsoid'}
+        <div class="grid grid-cols-3 gap-3">
+            {#each ['x', 'y', 'z'] as const as axis (axis)}
+                <ExprInput
+                    label="Center {axis}"
+                    {unit}
+                    info={or(shape.center[axis])}
+                    commit={set(`center.${axis}`)} />
+            {/each}
+            {#if shape.type === 'sphere'}
+                <ExprInput label="Radius" {unit} info={shape.radius} commit={set('radius')} />
+            {:else}
+                {#each ['x', 'y', 'z'] as const as axis (axis)}
+                    <ExprInput
+                        label="Radius along {axis}"
+                        {unit}
+                        info={shape.radii[axis]}
+                        commit={set(`radii.${axis}`)} />
+                {/each}
+            {/if}
+        </div>
+    {:else if shape.type === 'cylinder'}
+        <div class="grid grid-cols-3 gap-3">
+            {#each ['start', 'end'] as const as end (end)}
+                {#each ['x', 'y', 'z'] as const as axis (axis)}
+                    <ExprInput
+                        label="{end === 'start' ? 'Start' : 'End'} {axis}"
+                        {unit}
+                        info={or(shape[end][axis])}
+                        commit={set(`${end}.${axis}`)} />
+                {/each}
+            {/each}
+            <ExprInput label="Radius" {unit} info={shape.radius} commit={set('radius')} />
+            <ExprInput
+                label="Inner radius"
+                {unit}
+                info={or(shape.inner_radius)}
+                commit={set('inner_radius')} />
+        </div>
+    {:else if shape.type === 'extrusion'}
+        <div class="grid grid-cols-3 gap-3">
+            <div class="flex flex-col gap-1">
+                <span class="label">Along</span>
+                <span>{shape.axis}</span>
+            </div>
+            <ExprInput label="From" {unit} info={shape.from} commit={set('from')} />
+            <ExprInput label="To" {unit} info={shape.to} commit={set('to')} />
+        </div>
     {/if}
 
     <p class="text-muted text-xs">
@@ -246,8 +307,14 @@
             angle to the end angle. An inner radius of 0 makes a disk or a pie slice.
         {:else if shape.type === 'polygon'}
             Points in order around the polygon; the last joins the first. Edges must not cross.
+        {:else if shape.type === 'cylinder'}
+            Leave the inner radius empty for a solid cylinder.
+        {:else if shape.type === 'extrusion'}
+            Its profile is set through the API for now.
         {/if}
-        Angles in degrees from +x towards +z, counterclockwise in the view. To turn, scale or move the
-        shape, use its transform.
+        {#if !isSolid(shape.type)}
+            Angles in degrees from +x towards +z, counterclockwise in the view.
+        {/if}
+        To turn, scale or move the shape, use its transform.
     </p>
 </div>

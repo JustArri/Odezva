@@ -30,6 +30,7 @@
 - [1D FDFD](solvers/fdfd-1d.md)
 - [2D FDTD](solvers/fdtd-2d.md)
 - [2D FDTD on a GPU](solvers/fdtd-2d-gpu.md)
+- [3D FDTD](solvers/fdtd-3d.md)
 
 # Running and results
 
@@ -72,6 +73,7 @@
 - [Several job services](design/job-services.md)
 - [Acceleration](design/acceleration.md)
 - [2D projects](design/project-2d.md)
+- [3D projects](design/project-3d.md)
 - [2D FDTD](design/fdtd-2d.md)
 - [2D FDTD materials](design/fdtd-2d-materials.md)
 - [2D FDTD ports](design/fdtd-2d-ports.md)
@@ -80,6 +82,7 @@
 - [2D FDTD Bloch-periodic cells](design/fdtd-2d-bloch.md)
 - [2D FDTD elements](design/fdtd-2d-elements.md)
 - [2D FDTD on a GPU](design/fdtd-2d-gpu.md)
+- [3D FDTD](design/fdtd-3d.md)
 - [Arrays](design/arrays.md)
 - [1D frequency domain](design/fdfd-1d.md)
 - [TDR](design/tdr.md)

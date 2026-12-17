@@ -60,8 +60,16 @@
                 <input type="radio" bind:group={dimension} value="two" />
                 <span>2D</span>
             </label>
+            <label class="flex items-center gap-2" title="x, y and z">
+                <input type="radio" bind:group={dimension} value="three" />
+                <span>3D</span>
+            </label>
             <span class="text-faint self-center text-xs">
-                {dimension === 'one' ? 'along z' : 'x–z plane, uniform along y'}
+                {dimension === 'one'
+                    ? 'along z'
+                    : dimension === 'two'
+                      ? 'x–z plane, uniform along y'
+                      : 'x, y and z; no 3D view yet'}
             </span>
         </div>
     </div>

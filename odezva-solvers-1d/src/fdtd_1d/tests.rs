@@ -60,6 +60,8 @@ fn boundaries(project: &mut Project, z_min: Boundary, z_max: Boundary) {
     project
         .update_domain(DomainPatch {
             boundaries: Some(Faces {
+                y_min: None,
+                y_max: None,
                 x_min: None,
                 x_max: None,
                 z_min,

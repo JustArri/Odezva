@@ -11,6 +11,8 @@ import type { Terminal } from '$lib/generated/runtime/models';
 export const faces: Record<Face, string> = {
     x_min: 'x min',
     x_max: 'x max',
+    y_min: 'y min',
+    y_max: 'y max',
     z_min: 'z min',
     z_max: 'z max'
 };

@@ -717,9 +717,11 @@
         magnetic: { label: 'PMC', style: 'stroke-accent [stroke-width:3]' },
         periodic: { label: 'periodic', style: 'stroke-ok [stroke-dasharray:6_2]' }
     };
-    const faceKeys: Face[] = ['x_min', 'x_max', 'z_min', 'z_max'];
+    /** The faces of the x–z plane: the y faces lie in it, not across. */
+    type PlaneFace = Exclude<Face, 'y_min' | 'y_max'>;
+    const faceKeys: PlaneFace[] = ['x_min', 'x_max', 'z_min', 'z_max'];
 
-    function faceLine(face: Face, outer: Bounds) {
+    function faceLine(face: PlaneFace, outer: Bounds) {
         const [x0, x1] = outer.x.map(px);
         const [z0, z1] = outer.z.map(pz);
         return {
@@ -756,6 +758,7 @@
         return details.excitations.flatMap((excitation, index): Source[] => {
             const kind = excitation.kind;
             if (kind.type === 'waveguide_port') {
+                if (kind.face === 'y_min' || kind.face === 'y_max') return [];
                 const line = faceLine(kind.face, extent.outer);
                 const alongX = kind.face === 'z_min' || kind.face === 'z_max';
                 const start = kind.region ? constant(kind.region.start.value) : null;
