@@ -175,7 +175,8 @@ fn adapter(instance: &wgpu::Instance) -> Result<wgpu::Adapter, String> {
 /// The adapter's name, or why there is none, without opening a device.
 #[cfg(test)]
 pub(super) fn probe() -> Result<String, String> {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
     adapter(&instance).map(|adapter| adapter.get_info().name)
 }
 
@@ -189,7 +190,8 @@ impl Engine {
         (targets_h, targets_e): (&[u32], &[u32]),
         largest: usize,
     ) -> Result<Self, String> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let instance =
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
         let adapter = adapter(&instance)?;
         let name = adapter.get_info().name;
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
@@ -938,7 +940,8 @@ mod bandwidth {
     #[test]
     #[ignore = "a benchmark of the GPU's memory"]
     fn copy_bandwidth() {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let instance =
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
         let Ok(adapter) = super::adapter(&instance) else {
             return;
         };

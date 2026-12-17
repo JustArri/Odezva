@@ -223,6 +223,18 @@ port's region moves out to the grid's held line, up to three nodes.
 `a_port_inside_a_metal_guide_launches_its_mode_whole` checks both
 subpixel settings.
 
+### GPU tests that passed without a GPU
+
+On WSL the GPU solvers found only llvmpipe and refused it, and their
+tests, which skip without a GPU, passed without running. wgpu hides
+Vulkan drivers that are not conformant, and WSL's, Mesa's Dozen (Vulkan
+on Direct3D 12), is one. The solvers now read wgpu's environment
+variables, so `WGPU_ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER=1` brings the
+GPU back; check that a run names the adapter it expects. On WSL,
+dropping wgpu's instance also unloads `libd3d12core.so` while its
+thread-exit hook is registered, and the thread then crashes as it exits:
+preloading the library (`LD_PRELOAD`) keeps it loaded.
+
 ## Project model
 
 ### Regions on the domain's edge
