@@ -18,6 +18,7 @@
         transform,
         unit,
         flat,
+        space = false,
         center,
         commit
     }: {
@@ -26,6 +27,8 @@
         unit: string;
         /** 2D: x and z, and rotation. 1D: z only. */
         flat: boolean;
+        /** 3D: x, y and z, and rotation about an axis. */
+        space?: boolean;
         /** The middle of what it transforms, before the transform, for “pivot to middle”. */
         center: XZ | null;
         /** Sends the whole new transform; throws with the server's message. */
@@ -38,7 +41,7 @@
     const identity = $derived(Object.keys(source).length === 0);
 
     /** Sets one part; an empty value removes it, and its group when that empties. */
-    function set(group: 'translate' | 'scale' | 'origin' | 'rotate', axis?: 'x' | 'z') {
+    function set(group: 'translate' | 'scale' | 'origin' | 'rotate', axis?: 'x' | 'y' | 'z') {
         return (expression: string) => {
             const next = JSON.parse(JSON.stringify(source)) as Record<string, unknown>;
             const empty = expression.trim() === '';
@@ -50,7 +53,9 @@
                 if (empty) delete part[axis];
                 else part[axis] = expression;
                 // A point needs every axis of the project: fill the other with its neutral value.
-                if (!empty && group !== 'scale' && flat) {
+                if (!empty && group !== 'scale' && space) {
+                    for (const other of ['x', 'y', 'z']) part[other] ??= '0';
+                } else if (!empty && group !== 'scale' && flat) {
                     const other = axis === 'x' ? 'z' : 'x';
                     part[other] ??= '0';
                 }
@@ -59,6 +64,14 @@
             }
             return commit(next as TransformString);
         };
+    }
+
+    /** The axis rotations turn about; y, the 2D plane's normal, is left out. */
+    function setAxis(axis: 'x' | 'y' | 'z') {
+        const next = { ...source };
+        if (axis === 'y') delete next.axis;
+        else next.axis = axis;
+        return commit(next);
     }
 
     /**
@@ -110,7 +123,47 @@
             </button>
         </div>
     </div>
-    {#if flat}
+    {#if space}
+        <div class="grid grid-cols-3 gap-3">
+            {#each ['x', 'y', 'z'] as const as axis (axis)}
+                <ExprInput
+                    label="Move {axis}"
+                    {unit}
+                    info={or(transform?.translate?.[axis])}
+                    commit={set('translate', axis)} />
+            {/each}
+            <ExprInput
+                label="Rotate"
+                unit="°"
+                info={or(transform?.rotate)}
+                commit={set('rotate')} />
+            <label class="flex flex-col gap-1">
+                <span class="label">About</span>
+                <select
+                    class="control"
+                    value={transform?.axis ?? 'y'}
+                    onchange={(event) => setAxis(event.currentTarget.value as 'x' | 'y' | 'z')}>
+                    <option value="x">x: +y towards +z</option>
+                    <option value="y">y: +x towards +z</option>
+                    <option value="z">z: +x towards +y</option>
+                </select>
+            </label>
+            <div></div>
+            {#each ['x', 'y', 'z'] as const as axis (axis)}
+                <ExprInput
+                    label="Scale {axis}"
+                    info={or(transform?.scale?.[axis])}
+                    commit={set('scale', axis)} />
+            {/each}
+            {#each ['x', 'y', 'z'] as const as axis (axis)}
+                <ExprInput
+                    label="Pivot {axis}"
+                    {unit}
+                    info={or(transform?.origin?.[axis])}
+                    commit={set('origin', axis)} />
+            {/each}
+        </div>
+    {:else if flat}
         <div class="grid grid-cols-2 gap-3">
             <ExprInput
                 label="Move x"
@@ -157,7 +210,7 @@
         </div>
     {/if}
     <p class="text-muted text-xs">
-        Scales{flat ? ' and rotates' : ''} about the pivot, then moves. A negative scale mirrors. Empty
-        means none{flat ? '; angles turn counterclockwise' : ''}. Values must be constant.
+        Scales{flat || space ? ' and rotates' : ''} about the pivot, then moves. A negative scale mirrors.
+        Empty means none{flat ? '; angles turn counterclockwise' : ''}. Values must be constant.
     </p>
 </section>

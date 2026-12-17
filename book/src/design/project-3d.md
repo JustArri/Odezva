@@ -91,13 +91,24 @@ As in every dimension: the later object in the geometry tree wins.
 
 ## In the GUI
 
-The 2D canvas edits one plane; 3D edits three: **three cuts** through
-the domain (x–y, x–z and y–z), each the 2D canvas with a slider for its
-position along the third axis. Shapes draw as their cut, which the
-shapes' containment already gives. A view of the whole structure in
-perspective needs a 3D renderer (three.js or wgpu in the browser), a new
-package, so it waits for the user. Results of plane monitors show in the
-2D field view, a volume's as a cut along a chosen axis.
+3D projects edit on a **perspective view** of the whole structure,
+drawn with three.js (the user agreed to the package on 2026-12-17), in the
+place the 2D canvas takes. It draws the solids in their material colors
+where their transforms put them, the domain with its padding (dashed),
+electric, magnetic and periodic faces as tinted planes, and the axes at
+the domain's corner. Drag turns the view, right-drag pans, the wheel
+zooms; a click on a solid selects it in the geometry section, and the
+selected one is outlined. The selected plane wave shows as arrows for its
+travel and its E, a waveguide port as its face, a probe as a dot and a
+monitor as its region's box. *See through* draws the solids translucent,
+for what lies inside others.
+
+Forms edit 3D shapes and transforms (x, y and z, and the rotation's
+axis); there is no dragging in 3D yet. **Three cuts** through the domain
+(x–y, x–z and y–z), each the 2D canvas with a slider along the third
+axis, would add drag editing; they wait until wanted. Results of plane
+monitors show in the 2D field view, a volume's as a cut along a chosen
+axis.
 
 ## Decisions
 
@@ -106,5 +117,5 @@ Proposed on 2026-12-17, to review:
 - 3D shapes: box, sphere, ellipsoid, cylinder (two points, optional inner
   radius) and extrusion of any 2D shape; cones next.
 - A rotation in 3D turns about x, y or z through the pivot; y by default.
-- The GUI edits on three cuts with the 2D canvas; a perspective view waits
-  for a renderer the user agrees to.
+- The GUI shows 3D projects in a three.js perspective view and edits them
+  in forms; cuts with the 2D canvas, for dragging, come later.

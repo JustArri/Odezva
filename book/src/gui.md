@@ -73,6 +73,28 @@
 - A **disabled** object (the Enabled box in its form) is not drawn; the
   object list marks it "disabled".
 
+## The 3D workspace
+
+3D projects show the whole structure in perspective where 2D shows its
+canvas: the solids in their material colors, the domain with its padding
+(dashed), electric, magnetic and periodic faces as tinted planes (the
+legend names them), and the axes at the domain's corner (x red, y green,
+z blue).
+
+- **Drag** turns the view, **right-drag** pans and the **wheel** zooms.
+  Until you move it, the view follows the canvas's size; *Fit* frames the
+  domain again.
+- **Click** a solid to select it in the geometry section; the selected
+  one is tinted and outlined. A click on empty space clears the selection.
+- *See through* (the eye) draws every solid translucent, to show what lies
+  inside others.
+- In the excitations section the selected plane wave shows as an arrow
+  along its travel with a red one along its E, a waveguide port as its
+  face; in the outputs section a probe shows as a dot and a monitor as its
+  region's box.
+- Shapes and transforms are edited in the form: x, y and z, and the axis a
+  rotation turns about.
+
 ## The 2D workspace
 
 2D projects edit on a canvas instead of the strip: the section's list

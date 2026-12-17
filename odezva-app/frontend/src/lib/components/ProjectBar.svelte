@@ -113,6 +113,13 @@
     }
 
     const button = 'btn btn-ghost';
+
+    const dimensionNames = {
+        one: 'One-dimensional',
+        two: 'Two-dimensional',
+        three: 'Three-dimensional'
+    };
+    const dimensionBadges = { one: '1D', two: '2D', three: '3D' };
 </script>
 
 <svelte:window {onkeydown} />
@@ -135,10 +142,8 @@
 
     <span
         class="text-faint rounded border border-current/30 px-1 text-[10px] font-medium"
-        title="{details.domain.dimension === 'two'
-            ? 'Two-dimensional'
-            : 'One-dimensional'} project · revision {details.revision}">
-        {details.domain.dimension === 'two' ? '2D' : '1D'}
+        title="{dimensionNames[details.domain.dimension]} project · revision {details.revision}">
+        {dimensionBadges[details.domain.dimension]}
     </span>
     {#if showsGeometry(page.params.section)}
         <button

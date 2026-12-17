@@ -1,0 +1,615 @@
+<script lang="ts" module>
+    /** Each project's camera, kept while sections change. */
+    const views = new Map<string, { position: number[]; target: number[] }>();
+</script>
+
+<script lang="ts">
+    import { page } from '$app/state';
+    import { onMount, untrack } from 'svelte';
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+    import Icon from '@iconify/svelte';
+    import scan from '@iconify-icons/lucide/scan';
+    import eye from '@iconify-icons/lucide/eye';
+    import type { Boundary, ExprInfo, Face, PointExprInfo } from '$lib/generated/editor/models';
+    import type { ProjectStore } from '$lib/state/project.svelte';
+    import { constant } from '$lib/geometry';
+    import type { Outline } from '$lib/shapes';
+    import {
+        axisIndex,
+        extent3d,
+        placedSolids,
+        profileAxes,
+        type Affine3,
+        type Box3,
+        type Solid,
+        type Vec3
+    } from '$lib/solids';
+    import { lengthUnits } from '$lib/units';
+    import { select, selectedId } from '$lib/selection';
+
+    let { store }: { store: ProjectStore } = $props();
+
+    const details = $derived(store.details!);
+    const unit = $derived(lengthUnits[details.units.length]);
+    const section = $derived(page.params.section);
+    const selected = $derived(selectedId());
+    const extent = $derived(extent3d(details));
+    const solids = $derived(placedSolids(details));
+
+    let host: HTMLDivElement;
+    let width = $state(800);
+    let height = $state(500);
+    /** Objects drawn see-through, to show what lies inside others. */
+    let seeThrough = $state(false);
+
+    /** Until the camera is turned, panned or zoomed, it follows the canvas size. */
+    let placed = untrack(() => views.has(store.id));
+
+    let renderer: THREE.WebGLRenderer | null = null;
+    let camera: THREE.PerspectiveCamera | null = null;
+    let controls: OrbitControls | null = null;
+    const scene = new THREE.Scene();
+    let content = new THREE.Group();
+    scene.add(content);
+    scene.add(new THREE.HemisphereLight(0xffffff, 0x666677, 2.2));
+    const sun = new THREE.DirectionalLight(0xffffff, 1.4);
+    sun.position.set(0.6, -1, 1.4);
+    scene.add(sun);
+
+    const render = () => renderer && camera && renderer.render(scene, camera);
+
+    // ---- Building the scene from the project.
+
+    function themeColor(name: string): THREE.Color {
+        const css = getComputedStyle(host).getPropertyValue(name).trim();
+        const color = new THREE.Color();
+        // Theme colors may be in a space three cannot parse; a canvas can.
+        const context = document.createElement('canvas').getContext('2d')!;
+        context.fillStyle = css || '#888';
+        color.setStyle(context.fillStyle);
+        return color;
+    }
+
+    const matrixOf = (map: Affine3) => {
+        const { m, o } = map;
+        return new THREE.Matrix4().set(...m[0], o[0], ...m[1], o[1], ...m[2], o[2], 0, 0, 0, 1);
+    };
+
+    /** A plane outline as a three.js shape in its own x–z, read as x–y. */
+    function planeShape(shape: Outline): THREE.Shape {
+        const out = new THREE.Shape();
+        switch (shape.kind) {
+            case 'polygon':
+                shape.points.forEach(([x, z], i) => (i ? out.lineTo(x, z) : out.moveTo(x, z)));
+                out.closePath();
+                return out;
+            case 'ellipse': {
+                const [cx, cz] = shape.center;
+                out.absellipse(
+                    cx,
+                    cz,
+                    shape.axes[0][0],
+                    shape.axes[1][1],
+                    0,
+                    2 * Math.PI,
+                    false,
+                    0
+                );
+                return out;
+            }
+            case 'ring': {
+                const { center, inner, outer, sector } = shape;
+                const [cx, cz] = center;
+                if (!sector) {
+                    out.absarc(cx, cz, outer, 0, 2 * Math.PI, false);
+                    if (inner > 0) {
+                        const hole = new THREE.Path();
+                        hole.absarc(cx, cz, inner, 0, 2 * Math.PI, true);
+                        out.holes.push(hole);
+                    }
+                    return out;
+                }
+                const end = sector.start + sector.sweep;
+                out.absarc(cx, cz, outer, sector.start, end, false);
+                if (inner > 0) out.absarc(cx, cz, inner, end, sector.start, true);
+                else out.lineTo(cx, cz);
+                out.closePath();
+                return out;
+            }
+        }
+    }
+
+    /** A solid's geometry in its own frame. */
+    function geometryOf(shape: Solid): THREE.BufferGeometry {
+        switch (shape.kind) {
+            case 'box': {
+                const size = [0, 1, 2].map((i) => Math.max(shape.max[i] - shape.min[i], 1e-9));
+                const geometry = new THREE.BoxGeometry(size[0], size[1], size[2]);
+                geometry.translate(
+                    ...([0, 1, 2].map((i) => (shape.min[i] + shape.max[i]) / 2) as Vec3)
+                );
+                return geometry;
+            }
+            case 'ellipsoid': {
+                const geometry = new THREE.SphereGeometry(1, 48, 24);
+                geometry.scale(...shape.radii);
+                geometry.translate(...shape.center);
+                return geometry;
+            }
+            case 'cylinder': {
+                const { start, end, radius, inner } = shape;
+                const axis = new THREE.Vector3(...end).sub(new THREE.Vector3(...start));
+                const length = axis.length();
+                const profile = new THREE.Shape();
+                profile.absarc(0, 0, radius, 0, 2 * Math.PI, false);
+                if (inner > 0) {
+                    const hole = new THREE.Path();
+                    hole.absarc(0, 0, inner, 0, 2 * Math.PI, true);
+                    profile.holes.push(hole);
+                }
+                const geometry = new THREE.ExtrudeGeometry(profile, {
+                    depth: Math.max(length, 1e-9),
+                    bevelEnabled: false,
+                    curveSegments: 48
+                });
+                const turn = new THREE.Quaternion().setFromUnitVectors(
+                    new THREE.Vector3(0, 0, 1),
+                    length > 0 ? axis.normalize() : new THREE.Vector3(0, 0, 1)
+                );
+                geometry.applyQuaternion(turn);
+                geometry.translate(...start);
+                return geometry;
+            }
+            case 'extrusion': {
+                const geometry = new THREE.ExtrudeGeometry(planeShape(shape.profile), {
+                    depth: Math.max(shape.to - shape.from, 1e-9),
+                    bevelEnabled: false,
+                    curveSegments: 48
+                });
+                // The profile's x and y, and the depth, to its axes.
+                const [a, b] = profileAxes[shape.axis].map((axis) => axisIndex[axis]);
+                const w = axisIndex[shape.axis];
+                const rows = [0, 1, 2].map(() => [0, 0, 0, 0]);
+                rows[a][0] = 1;
+                rows[b][1] = 1;
+                rows[w][2] = 1;
+                rows[w][3] = shape.from;
+                geometry.applyMatrix4(
+                    new THREE.Matrix4().fromArray([...rows.flat(), 0, 0, 0, 1]).transpose()
+                );
+                return geometry;
+            }
+        }
+    }
+
+    const value = (info: ExprInfo | undefined | null) => (info ? constant(info.value) : null);
+
+    function pointOf(p: PointExprInfo | undefined | null): THREE.Vector3 | null {
+        const [x, y, z] = [value(p?.x), value(p?.y), value(p?.z)];
+        return x == null || y == null || z == null ? null : new THREE.Vector3(x, y, z);
+    }
+
+    function boxLines(box: Box3, color: THREE.Color, dashed = false): THREE.LineSegments {
+        const size = [0, 1, 2].map((i) => Math.max(box.max[i] - box.min[i], 1e-9));
+        const geometry = new THREE.EdgesGeometry(new THREE.BoxGeometry(size[0], size[1], size[2]));
+        geometry.translate(...([0, 1, 2].map((i) => (box.min[i] + box.max[i]) / 2) as Vec3));
+        const material = dashed
+            ? new THREE.LineDashedMaterial({ color, dashSize: 0, gapSize: 0 })
+            : new THREE.LineBasicMaterial({ color });
+        const lines = new THREE.LineSegments(geometry, material);
+        if (dashed && material instanceof THREE.LineDashedMaterial) {
+            const span = Math.max(...size);
+            material.dashSize = span / 60;
+            material.gapSize = span / 80;
+            lines.computeLineDistances();
+        }
+        return lines;
+    }
+
+    /** A face of `box` as a flat quad. */
+    function faceQuad(box: Box3, face: Face, material: THREE.Material): THREE.Mesh {
+        const axis = axisIndex[face[0] as 'x' | 'y' | 'z'];
+        const at = face.endsWith('min') ? box.min[axis] : box.max[axis];
+        const [a, b] = [0, 1, 2].filter((i) => i !== axis);
+        const corner = (u: number, v: number) => {
+            const p: Vec3 = [0, 0, 0];
+            p[axis] = at;
+            p[a] = u ? box.max[a] : box.min[a];
+            p[b] = v ? box.max[b] : box.min[b];
+            return p;
+        };
+        const geometry = new THREE.BufferGeometry();
+        geometry.setAttribute(
+            'position',
+            new THREE.Float32BufferAttribute(
+                [
+                    corner(0, 0),
+                    corner(1, 0),
+                    corner(1, 1),
+                    corner(0, 0),
+                    corner(1, 1),
+                    corner(0, 1)
+                ].flat(),
+                3
+            )
+        );
+        return new THREE.Mesh(geometry, material);
+    }
+
+    const faces: Face[] = ['x_min', 'x_max', 'y_min', 'y_max', 'z_min', 'z_max'];
+    const wallColors: Partial<Record<Boundary, number>> = {
+        electric: 0x8a94a6,
+        magnetic: 0xb07ad8,
+        periodic: 0x4fb3a9
+    };
+    const walls = $derived(
+        [...new Set(faces.map((face) => details.domain.boundaries[face]))].filter(
+            (boundary): boundary is Boundary => !!boundary && boundary !== 'open'
+        )
+    );
+
+    function dispose(group: THREE.Object3D) {
+        group.traverse((node) => {
+            const drawn = node as THREE.Mesh;
+            drawn.geometry?.dispose();
+            const materials = drawn.material;
+            if (Array.isArray(materials)) materials.forEach((m) => m.dispose());
+            else materials?.dispose();
+        });
+    }
+
+    /** Object meshes by object id, for picking. */
+    let pickable: THREE.Mesh[] = [];
+
+    function build() {
+        if (!host) return;
+        scene.remove(content);
+        dispose(content);
+        content = new THREE.Group();
+        scene.add(content);
+        pickable = [];
+        const accent = themeColor('--color-accent');
+        const line = themeColor('--color-line-strong');
+        const fg = themeColor('--color-fg');
+        scene.background = themeColor('--color-inset');
+
+        const inGeometry = section === 'geometry';
+        for (const { object, solid, world } of solids) {
+            const material = details.materials.find((m) => m.id === object.material);
+            const { r, g, b, a } = material?.rgba ?? { r: 160, g: 160, b: 160, a: 255 };
+            const isSelected = inGeometry && object.id === selected;
+            const opacity = (seeThrough ? 0.3 : 1) * (a / 255);
+            const geometry = geometryOf(solid);
+            const mesh = new THREE.Mesh(
+                geometry,
+                new THREE.MeshStandardMaterial({
+                    color: new THREE.Color(`rgb(${r}, ${g}, ${b})`),
+                    emissive: isSelected ? accent : new THREE.Color(0),
+                    emissiveIntensity: isSelected ? 0.35 : 0,
+                    transparent: opacity < 1,
+                    opacity,
+                    depthWrite: opacity >= 1,
+                    side: THREE.DoubleSide,
+                    roughness: 0.75,
+                    metalness: 0.05,
+                    polygonOffset: true,
+                    polygonOffsetFactor: 1,
+                    polygonOffsetUnits: 1
+                })
+            );
+            const edges = new THREE.LineSegments(
+                new THREE.EdgesGeometry(geometry, 25),
+                new THREE.LineBasicMaterial({
+                    color: isSelected ? accent : fg,
+                    transparent: !isSelected,
+                    opacity: isSelected ? 1 : 0.25
+                })
+            );
+            for (const drawn of [mesh, edges]) {
+                drawn.matrixAutoUpdate = false;
+                drawn.matrix.copy(matrixOf(world));
+                if (isSelected) drawn.renderOrder = 2;
+                content.add(drawn);
+            }
+            mesh.userData.id = object.id;
+            pickable.push(mesh);
+        }
+
+        if (extent) {
+            content.add(boxLines(extent.outer, line, true));
+            for (const face of faces) {
+                const boundary = details.domain.boundaries[face];
+                const color = boundary && wallColors[boundary];
+                if (color == null) continue;
+                content.add(
+                    faceQuad(
+                        extent.outer,
+                        face,
+                        new THREE.MeshBasicMaterial({
+                            color,
+                            transparent: true,
+                            opacity: 0.12,
+                            depthWrite: false,
+                            side: THREE.DoubleSide
+                        })
+                    )
+                );
+            }
+            const span = Math.max(
+                ...[0, 1, 2].map((i) => extent.outer.max[i] - extent.outer.min[i])
+            );
+            const axes = new THREE.AxesHelper(span * 0.12);
+            axes.position.set(...extent.outer.min);
+            content.add(axes);
+        }
+
+        if (section === 'excitations') addExcitation(accent);
+        if (section === 'outputs') addOutput(accent);
+        render();
+    }
+
+    /** The selected excitation: a plane wave's travel and E, or a port's place. */
+    function addExcitation(accent: THREE.Color) {
+        const excitation = details.excitations.find((e) => e.id === selected);
+        if (!excitation || !extent) return;
+        const kind = excitation.kind;
+        const outer = extent.outer;
+        const center = new THREE.Vector3(
+            ...([0, 1, 2].map((i) => (outer.min[i] + outer.max[i]) / 2) as Vec3)
+        );
+        const span = Math.max(...[0, 1, 2].map((i) => outer.max[i] - outer.min[i]));
+        if (kind.type === 'plane_wave') {
+            const [theta, phi, psi] = [
+                value(kind.direction.theta),
+                value(kind.direction.phi),
+                value(kind.polarization.angle)
+            ];
+            if (theta == null || phi == null || psi == null) return;
+            const rad = Math.PI / 180;
+            const [st, ct, sp, cp, ss, cs] = [
+                Math.sin(theta * rad),
+                Math.cos(theta * rad),
+                Math.sin(phi * rad),
+                Math.cos(phi * rad),
+                Math.sin(psi * rad),
+                Math.cos(psi * rad)
+            ];
+            const k = new THREE.Vector3(st * cp, st * sp, ct);
+            const e = new THREE.Vector3(cs * ct * cp - ss * sp, cs * ct * sp + ss * cp, -cs * st);
+            const length = span * 0.45;
+            const tail = center.clone().addScaledVector(k, -span * 0.9);
+            content.add(new THREE.ArrowHelper(k, tail, length, accent, length * 0.2, length * 0.1));
+            content.add(
+                new THREE.ArrowHelper(e, tail, length * 0.5, 0xd9534f, length * 0.12, length * 0.06)
+            );
+        } else if (kind.type === 'waveguide_port') {
+            content.add(
+                faceQuad(
+                    outer,
+                    kind.face,
+                    new THREE.MeshBasicMaterial({
+                        color: accent,
+                        transparent: true,
+                        opacity: 0.3,
+                        depthWrite: false,
+                        side: THREE.DoubleSide
+                    })
+                )
+            );
+        } else if (kind.type === 'discrete_port') {
+            const [start, end] = [pointOf(kind.position), pointOf(kind.end)];
+            if (!start) return;
+            const points = end ? [start, end] : [start, start.clone()];
+            content.add(
+                new THREE.Line(
+                    new THREE.BufferGeometry().setFromPoints(points),
+                    new THREE.LineBasicMaterial({ color: accent })
+                )
+            );
+            content.add(marker(start, accent, span));
+        }
+    }
+
+    function marker(at: THREE.Vector3, color: THREE.Color, span: number): THREE.Mesh {
+        const dot = new THREE.Mesh(
+            new THREE.SphereGeometry(span * 0.01, 16, 8),
+            new THREE.MeshBasicMaterial({ color, depthTest: false })
+        );
+        dot.position.copy(at);
+        dot.renderOrder = 3;
+        return dot;
+    }
+
+    /** The selected output: a probe's point or a monitor's region. */
+    function addOutput(accent: THREE.Color) {
+        const output = details.outputs.find((o) => o.id === selected);
+        if (!output || !extent) return;
+        const kind = output.kind;
+        const outer = extent.outer;
+        const span = Math.max(...[0, 1, 2].map((i) => outer.max[i] - outer.min[i]));
+        if (kind.type === 'field_probe') {
+            const at = pointOf(kind.position);
+            if (at) content.add(marker(at, accent, span));
+        } else if (kind.type === 'field_monitor') {
+            const region: Box3 = kind.region
+                ? {
+                      min: [0, 1, 2].map(
+                          (i) =>
+                              value(kind.region!.min[(['x', 'y', 'z'] as const)[i]]) ?? outer.min[i]
+                      ) as Vec3,
+                      max: [0, 1, 2].map(
+                          (i) =>
+                              value(kind.region!.max[(['x', 'y', 'z'] as const)[i]]) ?? outer.max[i]
+                      ) as Vec3
+                  }
+                : outer;
+            content.add(boxLines(region, accent));
+        }
+    }
+
+    // ---- The camera.
+
+    function fit() {
+        if (!camera || !controls) return;
+        const box = extent?.outer ?? { min: [0, 0, 0], max: [10, 10, 10] };
+        const center = new THREE.Vector3(
+            ...([0, 1, 2].map((i) => (box.min[i] + box.max[i]) / 2) as Vec3)
+        );
+        const radius = 0.5 * Math.hypot(...[0, 1, 2].map((i) => box.max[i] - box.min[i])) || 10;
+        const fov = (camera.fov * Math.PI) / 180;
+        const fitting = Math.min(fov, 2 * Math.atan(Math.tan(fov / 2) * camera.aspect));
+        const distance = (radius / Math.sin(fitting / 2)) * 1.05;
+        const direction = new THREE.Vector3(1, -1.6, 0.9).normalize();
+        camera.position.copy(center).addScaledVector(direction, distance);
+        camera.near = distance / 1000;
+        camera.far = distance * 100;
+        camera.updateProjectionMatrix();
+        controls.target.copy(center);
+        controls.update();
+        views.delete(store.id);
+        placed = false;
+        render();
+    }
+
+    function remember() {
+        if (!camera || !controls || !placed) return;
+        views.set(store.id, {
+            position: camera.position.toArray(),
+            target: controls.target.toArray()
+        });
+    }
+
+    onMount(() => {
+        renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setPixelRatio(window.devicePixelRatio);
+        host.appendChild(renderer.domElement);
+        camera = new THREE.PerspectiveCamera(35, 1, 0.01, 1e6);
+        camera.up.set(0, 0, 1);
+        controls = new OrbitControls(camera, renderer.domElement);
+        controls.addEventListener('start', () => (placed = true));
+        controls.addEventListener('change', () => {
+            remember();
+            render();
+        });
+        const saved = untrack(() => views.get(store.id));
+        resize();
+        if (saved) {
+            camera.position.fromArray(saved.position);
+            controls.target.fromArray(saved.target);
+            const distance = camera.position.distanceTo(controls.target);
+            camera.near = distance / 1000;
+            camera.far = distance * 100;
+            camera.updateProjectionMatrix();
+            controls.update();
+        } else fit();
+        build();
+        return () => {
+            controls?.dispose();
+            dispose(content);
+            renderer?.dispose();
+            renderer?.domElement.remove();
+            renderer = null;
+        };
+    });
+
+    function resize() {
+        if (!renderer || !camera || width <= 0 || height <= 0) return;
+        renderer.setSize(width, height);
+        camera.aspect = width / height;
+        camera.updateProjectionMatrix();
+        if (placed) render();
+        else fit();
+    }
+
+    $effect(() => {
+        void [width, height];
+        untrack(resize);
+    });
+
+    $effect(() => {
+        // Rebuilds on any change to what is drawn.
+        void [solids, extent, selected, section, seeThrough, details.materials, details.domain];
+        void [details.excitations, details.outputs];
+        untrack(build);
+    });
+
+    // ---- Picking: a click, not a drag, selects the object under it.
+
+    let down: { x: number; y: number } | null = null;
+
+    function pick(event: PointerEvent) {
+        if (!down || !camera || section !== 'geometry') return;
+        const moved = Math.hypot(event.clientX - down.x, event.clientY - down.y);
+        down = null;
+        if (moved > 4) return;
+        const bounds = host.getBoundingClientRect();
+        const pointer = new THREE.Vector2(
+            ((event.clientX - bounds.left) / bounds.width) * 2 - 1,
+            -((event.clientY - bounds.top) / bounds.height) * 2 + 1
+        );
+        const ray = new THREE.Raycaster();
+        ray.setFromCamera(pointer, camera);
+        const hit = ray.intersectObjects(pickable, false)[0];
+        select(store.id, 'geometry', hit ? (hit.object.userData.id as number) : null);
+    }
+</script>
+
+<div
+    class="bg-inset relative min-h-0 flex-1 overflow-hidden select-none"
+    bind:clientWidth={width}
+    bind:clientHeight={height}>
+    <div
+        bind:this={host}
+        class="absolute inset-0"
+        role="presentation"
+        onpointerdown={(event) => (down = { x: event.clientX, y: event.clientY })}
+        onpointerup={pick}>
+    </div>
+
+    {#if !extent}
+        <p class="text-muted pointer-events-none absolute inset-x-0 top-1/2 text-center text-xs">
+            {details.geometry.length
+                ? 'An object has a field without a value yet.'
+                : 'No objects yet: add one to see the domain.'}
+        </p>
+    {/if}
+
+    <div
+        class="text-faint pointer-events-none absolute bottom-2 left-2 flex flex-col gap-0.5 text-[10px]">
+        {#if walls.length}
+            <span class="flex gap-2">
+                {#each walls as wall (wall)}
+                    <span class="flex items-center gap-1">
+                        <span
+                            class="inline-block size-2 rounded-sm"
+                            style="background: #{wallColors[wall]?.toString(16).padStart(6, '0')}">
+                        </span>
+                        {wall}
+                    </span>
+                {/each}
+            </span>
+        {/if}
+        <span>x red · y green · z blue · {unit} · drag turns, right-drag pans, wheel zooms</span>
+    </div>
+
+    <div class="absolute top-1.5 right-1.5 flex flex-col gap-1">
+        <button
+            type="button"
+            class="btn btn-ghost btn-sm bg-panel/80 size-7 px-0"
+            title="Fit the domain in the view"
+            aria-label="Fit the view"
+            onclick={fit}>
+            <Icon icon={scan} class="size-3.5" />
+        </button>
+        <button
+            type="button"
+            class={['btn btn-ghost btn-sm bg-panel/80 size-7 px-0', seeThrough && 'text-accent']}
+            title="See through objects: {seeThrough ? 'on' : 'off'}"
+            aria-label="See through objects"
+            aria-pressed={seeThrough}
+            onclick={() => (seeThrough = !seeThrough)}>
+            <Icon icon={eye} class="size-3.5" />
+        </button>
+    </div>
+</div>
