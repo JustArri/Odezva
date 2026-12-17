@@ -6,6 +6,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 ### Added
+ - a 3D FDTD solver that steps its fields on a GPU (`fdtd_3d_gpu`), 6–9 times faster on large runs
  - 3D projects with solids, six faces and rotations about any axis, and a 3D FDTD solver (`fdtd_3d`, phase 1: constant materials, perfect conductors, plane waves at any angle, probes and monitors)
  - a 2D FDTD solver that steps its fields on a GPU (`fdtd_2d_gpu`), 4–6 times faster on large runs
  - Roadmap items after the 3D FDTD: a bug-finding pass, the new project form, project organization and geometry tags

@@ -3,7 +3,8 @@
 Status: proposed on 2026-12-17, designed and started autonomously at the
 user's request; to review. Phase 1 is built
 ([solver](../solvers/fdtd-3d.md)); see [phase 1 as built](#phase-1-as-built)
-for where it differs from what follows.
+for where it differs from what follows, and [on a GPU](#on-a-gpu) for
+`fdtd_3d_gpu`.
 
 `fdtd_3d` solves Maxwell's equations by FDTD on a graded rectilinear Yee
 grid in x, y and z, for [3D projects](project-3d.md). It follows the
@@ -158,3 +159,25 @@ Built on 2026-12-17, to review. It differs from the plan above in these:
   waves' 1D grid with its matched spacing, now along any of three axes
   (`odezva_fdtd::plane`), moved out of the 2D solver; 2D uses them
   unchanged.
+
+## On a GPU
+
+Built on 2026-12-17, to review: `fdtd_3d_gpu`, phase 1 stepped on the
+GPU ([solver](../solvers/fdtd-3d-gpu.md)), as `fdtd_2d_gpu` was but for:
+
+- **The 1D grids on the GPU.** The plane waves' 1D grids step on the
+  GPU beside the fields, each correction interpolating them where its
+  term lies; the CPU sends only each wave's source per step. 2D's
+  corrections, computed on the CPU and sent per step, would cost some
+  10⁵ values a step in 3D.
+- **Corrections per target**: the terms that add to one value are summed
+  by one thread, so that waves, edges and corners never race.
+- **Copies in axis order**: H's ghosts and E's periodic copies run one
+  axis after another, as on the CPU, where an edge's copy reads another
+  axis' copy.
+- **Generated updates**: each component's update is written out for its
+  axes when the run starts, with ψ only where its axes have PML.
+- **Energy** sums ε E² and μ H² times each point's volume, from the axes'
+  lengths, instead of a weight per point.
+- **Not tried yet**: temporal blocking and 16-bit coefficient indices,
+  for the memory traffic that bounds the update.

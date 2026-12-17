@@ -97,5 +97,6 @@ The tests compare against analytic answers:
 
 On 12 threads, a dielectric sphere in an open box of about 0.9 million
 points (20 cells per wavelength, 60 mm at 10 GHz) steps at 88 steps a
-second; 2 ns takes 17 s (`cargo test --release -p odezva-solvers-3d
+second; 2 ns takes 17 s, 2.6 s on a GPU
+([`fdtd_3d_gpu`](fdtd-3d-gpu.md)) (`cargo test --release -p odezva-solvers-3d
 speed -- --ignored --nocapture`).

@@ -81,21 +81,38 @@ impl Aux {
 
     /// E (or H) at `distance` along the direction, linearly interpolated.
     pub fn value(&self, distance: f64, electric: bool) -> f64 {
-        let (values, offset) = if electric {
-            (&self.e, 0.0)
+        let values = if electric { &self.e } else { &self.h };
+        match self.stencil(distance, electric) {
+            Some((m, w)) => (1.0 - w) * values[m] + w * values[m + 1],
+            None => 0.0,
+        }
+    }
+
+    /// Where [`Aux::value`] interpolates: E's (or H's) m and m + 1, the
+    /// second weighing w; none past the grid's end, where the wave is 0.
+    pub fn stencil(&self, distance: f64, electric: bool) -> Option<(usize, f64)> {
+        let (count, offset) = if electric {
+            (self.e.len(), 0.0)
         } else {
-            (&self.h, 0.5)
+            (self.h.len(), 0.5)
         };
         let s = (distance - self.origin) / self.delta - offset;
         if s <= 0.0 {
-            return values[0];
+            return Some((0, 0.0));
         }
         let m = s.floor() as usize;
-        if m + 1 >= values.len() {
-            return 0.0;
-        }
-        let w = s - m as f64;
-        (1.0 - w) * values[m] + w * values[m + 1]
+        (m + 1 < count).then_some((m, s - m as f64))
+    }
+
+    /// E's and H's values now.
+    pub fn values(&self) -> (&[f64], &[f64]) {
+        (&self.e, &self.h)
+    }
+
+    /// The updates' coefficients: E ← ca·E − cb·(H − H₋₁) at nodes 1 to the
+    /// last but one, H ← da·H − db·(E₊₁ − E) at every cell.
+    pub fn coefficients(&self) -> [&[f64]; 4] {
+        [&self.ca, &self.cb, &self.da, &self.db]
     }
 }
 

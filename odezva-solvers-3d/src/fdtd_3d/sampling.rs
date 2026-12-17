@@ -14,7 +14,9 @@ use super::{
 };
 use crate::{
     jobs::results::{Array, Grid as ResultGrid},
-    recording::{Exit, Fields as RecordedFields, Frame as Sample, Loss, Lossy, Mesh, Placement},
+    recording::{
+        Exit, Fields as RecordedFields, Frame as Sample, Loss, Lossy, Mesh, Needs, Placement,
+    },
 };
 use odezva_fdtd::grid::Line;
 
@@ -82,6 +84,37 @@ impl<'a> GridMesh<'a> {
             }
         }
         point
+    }
+
+    pub fn tap_count(&self) -> usize {
+        self.taps.len()
+    }
+
+    /// The fields' array values `tap`'s samples read, for what they
+    /// `needs`, each once.
+    pub fn tap_reads(&self, tap: usize, needs: Needs) -> Vec<u32> {
+        let size = self.space.layout.size();
+        let wanted = |component: Component| match needs {
+            Needs::Electric => component.electric(),
+            Needs::Magnetic => !component.electric(),
+            Needs::Both => true,
+        };
+        let mut reads: Vec<u32> = self.taps[tap]
+            .iter()
+            .flat_map(|point| {
+                Component::ALL
+                    .into_iter()
+                    .filter(|&component| wanted(component))
+                    .flat_map(move |component| {
+                        point.components[component.index()]
+                            .iter()
+                            .map(move |weight| (component.index() * size + weight.index) as u32)
+                    })
+            })
+            .collect();
+        reads.sort_unstable();
+        reads.dedup();
+        reads
     }
 }
 

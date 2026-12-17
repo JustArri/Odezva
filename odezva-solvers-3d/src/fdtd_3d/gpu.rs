@@ -1,0 +1,1023 @@
+//! The 3D FDTD's field update on a GPU, through wgpu.
+//!
+//! The fields, ψ and the plane waves' 1D grids stay on the GPU in f32, so
+//! that a step crosses the bus only for the sources' drives and the values
+//! the recording reads. Steps run in batches: the GPU steps a batch and
+//! gathers, step by step, what the recording will read, while the CPU
+//! records the batch before, in f64.
+
+use super::{
+    sampling::GridMesh,
+    source::{Correction, Corrections, Incident},
+    space::{Component, Lattice, NONE, Space, plane_indices},
+};
+use crate::recording::Needs;
+use bytemuck::{Pod, Zeroable};
+use odezva_fdtd::grid::End;
+use std::collections::{HashMap, VecDeque};
+
+/// The most steps one batch takes.
+pub(super) const BATCH: usize = 64;
+/// Uniform buffers' offsets align to this.
+const STEP_STRIDE: u64 = 256;
+/// The energy kernel's most workgroups; each sums many points beyond.
+const ENERGY_GROUPS: usize = 1024;
+/// The fewest values the gather holds per batch, f32s.
+const GATHER_FLOOR: usize = 1 << 22;
+/// The update's workgroup: along x, y and z.
+const WORKGROUP: [usize; 3] = [64, 4, 1];
+/// A copy's target with this bit negates its source.
+const NEGATE: u32 = 1 << 31;
+/// A 1D grid point held where it is.
+const HELD: u32 = u32::MAX - 1;
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct Axis {
+    inv_node: f32,
+    inv_cell: f32,
+    b_node: f32,
+    c_node: f32,
+    b_cell: f32,
+    c_cell: f32,
+    slab_node: u32,
+    slab_cell: u32,
+    len_node: f32,
+    len_cell: f32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct Step {
+    k: u32,
+    gather_offset: u32,
+    gather_count: u32,
+    energy_slot: u32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct Term {
+    index: u32,
+    weight: f32,
+    factor: f32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct Record {
+    a: f32,
+    b: f32,
+    index: u32,
+    drive: u32,
+}
+
+/// The GPU the solver steps on: a discrete one first, never a CPU's
+/// software one.
+fn adapter(instance: &wgpu::Instance) -> Result<wgpu::Adapter, String> {
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        force_fallback_adapter: false,
+        compatible_surface: None,
+        apply_limit_buckets: false,
+    }))
+    .map_err(|error| format!("no GPU found: {error}"))?;
+    if adapter.get_info().device_type == wgpu::DeviceType::Cpu {
+        return Err(format!(
+            "no GPU found, only the software renderer {}; run the setup with the 3D FDTD",
+            adapter.get_info().name
+        ));
+    }
+    Ok(adapter)
+}
+
+/// The adapter's name, or why there is none, without opening a device.
+#[cfg(test)]
+pub(super) fn probe() -> Result<String, String> {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    adapter(&instance).map(|adapter| adapter.get_info().name)
+}
+
+/// What a batch brought back: per step, its gathered values, and its
+/// energy where asked for.
+struct Gathered {
+    values: Vec<f32>,
+    offsets: Vec<usize>,
+    energy: Vec<Option<f64>>,
+}
+
+/// The buffers one batch writes and reads back.
+struct Set {
+    drives: wgpu::Buffer,
+    gather_index: wgpu::Buffer,
+    gathered: wgpu::Buffer,
+    partials: wgpu::Buffer,
+    staging: wgpu::Buffer,
+    steps: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+}
+
+/// A batch on its way.
+struct Pending {
+    first: usize,
+    reads: Vec<Vec<u32>>,
+    set: usize,
+    index: wgpu::SubmissionIndex,
+    offsets: Vec<usize>,
+    slots: Vec<Option<usize>>,
+    gathered: u64,
+    partials: u64,
+}
+
+/// The batch whose results the recording is taking.
+struct Current {
+    first: usize,
+    count: usize,
+    reads: Vec<Vec<u32>>,
+    gathered: Gathered,
+}
+
+struct Pipelines {
+    update_h: wgpu::ComputePipeline,
+    update_e: wgpu::ComputePipeline,
+    correct_h: Option<wgpu::ComputePipeline>,
+    correct_e: Option<wgpu::ComputePipeline>,
+    /// Per axis, H's ghosts' copies and E's periodic ones, with their count.
+    copies_h: Vec<(wgpu::ComputePipeline, usize)>,
+    copies_e: Vec<(wgpu::ComputePipeline, usize)>,
+    aux_h: Option<wgpu::ComputePipeline>,
+    aux_e: Option<wgpu::ComputePipeline>,
+    gather: wgpu::ComputePipeline,
+    energy: wgpu::ComputePipeline,
+}
+
+/// A run's GPU: the fields and the 1D grids on it, what the recording
+/// reads, and the batches on their way.
+pub(super) struct Gpu {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    /// The adapter's name, for the job's log.
+    pub adapter: String,
+    s: [usize; 3],
+    targets: (usize, usize),
+    waves: usize,
+    aux: (usize, usize),
+    gather_capacity: usize,
+    groups: usize,
+    /// Two of everything a batch writes, so that one batch steps while
+    /// the last one's results are read.
+    sets: [Set; 2],
+    next_set: usize,
+    pipelines: Pipelines,
+    /// Per tap and what it needs, the array values it reads.
+    taps: HashMap<(usize, Needs), Vec<u32>>,
+    pending: VecDeque<Pending>,
+    current: Option<Current>,
+}
+
+impl Gpu {
+    /// The fields of `space` at 0 on a GPU, with the plane waves
+    /// `incident` as they are now and their corrections, and the taps of
+    /// `mesh`.
+    pub fn new(
+        space: &Space,
+        corrections: &Corrections,
+        incident: &[Incident],
+        mesh: &GridMesh,
+    ) -> Result<Self, String> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let adapter = adapter(&instance)?;
+        let name = adapter.get_info().name;
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("fdtd_3d_gpu"),
+            required_features: wgpu::Features::empty(),
+            required_limits: adapter.limits(),
+            experimental_features: wgpu::ExperimentalFeatures::disabled(),
+            memory_hints: wgpu::MemoryHints::Performance,
+            trace: wgpu::Trace::Off,
+        }))
+        .map_err(|error| format!("could not open the GPU {name}: {error}"))?;
+        let limits = device.limits();
+
+        let layout = space.layout;
+        let s = layout.s;
+        let size = layout.size();
+        let n: [usize; 3] = std::array::from_fn(|axis| space.lines[axis].len());
+        if 6 * size >= NEGATE as usize {
+            return Err("the grid has too many points for the GPU's indices".into());
+        }
+
+        let table: Vec<[f32; 4]> = space
+            .table
+            .iter()
+            .map(|entry| [entry.a as f32, entry.b as f32, entry.value as f32, 0.0])
+            .collect();
+        let mut axes = Vec::with_capacity(s.iter().sum());
+        for (axis, pml) in space.pml.iter().enumerate() {
+            let (node, cell) = (Lattice::Node.index(), Lattice::Cell.index());
+            for p in 0..s[axis] {
+                axes.push(Axis {
+                    inv_node: space.inverse[axis][node][p] as f32,
+                    inv_cell: space.inverse[axis][cell][p] as f32,
+                    b_node: pml.b[node][p] as f32,
+                    c_node: pml.c[node][p] as f32,
+                    b_cell: pml.b[cell][p] as f32,
+                    c_cell: pml.c[cell][p] as f32,
+                    slab_node: pml.slab[node][p],
+                    slab_cell: pml.slab[cell][p],
+                    len_node: space.length[axis][node][p] as f32,
+                    len_cell: space.length[axis][cell][p] as f32,
+                });
+            }
+        }
+
+        // ψ as the CPU keeps it, one list after another.
+        let mut psi_base = [[0usize; 3]; 6];
+        let mut psi_count = [[0usize; 3]; 6];
+        let mut psi_len = 0;
+        for component in Component::ALL {
+            let c = component.index();
+            for axis in 0..3 {
+                if axis == component.axis() {
+                    continue;
+                }
+                let count = space.pml[axis].count[component.lattice()[axis].index()];
+                let others: usize = (0..3).filter(|&a| a != axis).map(|a| s[a]).product();
+                psi_base[c][axis] = psi_len;
+                psi_count[c][axis] = count;
+                psi_len += count * others;
+            }
+        }
+
+        // The plane waves' 1D grids: every wave's E, then every H.
+        let lengths: Vec<(usize, usize)> = incident
+            .iter()
+            .map(|wave| {
+                let (e, h) = wave.aux.values();
+                (e.len(), h.len())
+            })
+            .collect();
+        let ae: usize = lengths.iter().map(|l| l.0).sum();
+        let ah: usize = lengths.iter().map(|l| l.1).sum();
+        let mut aux_values = vec![0f32; ae + ah];
+        let mut records = vec![Record::zeroed(); ae + ah];
+        let mut offsets = Vec::with_capacity(incident.len());
+        let (mut e_at, mut h_at) = (0, ae);
+        for (w, wave) in incident.iter().enumerate() {
+            let (e, h) = wave.aux.values();
+            let [ca, cb, da, db] = wave.aux.coefficients();
+            for (m, &value) in e.iter().enumerate() {
+                aux_values[e_at + m] = value as f32;
+                records[e_at + m] = if m == 0 {
+                    Record {
+                        drive: w as u32,
+                        ..Record::zeroed()
+                    }
+                } else if m + 1 == e.len() {
+                    Record {
+                        drive: HELD,
+                        ..Record::zeroed()
+                    }
+                } else {
+                    Record {
+                        a: ca[m] as f32,
+                        b: cb[m] as f32,
+                        index: (h_at + m - 1) as u32,
+                        drive: NONE,
+                    }
+                };
+            }
+            for (m, &value) in h.iter().enumerate() {
+                aux_values[h_at + m] = value as f32;
+                records[h_at + m] = Record {
+                    a: da[m] as f32,
+                    b: db[m] as f32,
+                    index: (e_at + m) as u32,
+                    drive: NONE,
+                };
+            }
+            offsets.push((e_at, h_at));
+            e_at += e.len();
+            h_at += h.len();
+        }
+
+        // The corrections, gathered per target.
+        let mut targets: Vec<[u32; 4]> = Vec::new();
+        let mut terms: Vec<Term> = Vec::new();
+        let mut gather_terms = |list: &[Correction]| {
+            let mut by_target: Vec<(usize, Term)> = Vec::new();
+            for correction in list {
+                let source = correction.source;
+                let electric = source.electric();
+                for (wave, &(e_at, h_at)) in incident.iter().zip(&offsets) {
+                    let share = if electric { wave.wave.e } else { wave.wave.h }[source.axis()];
+                    if share == 0.0 {
+                        continue;
+                    }
+                    let distance = wave.wave.distance(correction.at);
+                    let Some((m, weight)) = wave.aux.stencil(distance, electric) else {
+                        continue;
+                    };
+                    by_target.push((
+                        correction.target,
+                        Term {
+                            index: (if electric { e_at } else { h_at } + m) as u32,
+                            weight: weight as f32,
+                            factor: (correction.factor * wave.scale * share) as f32,
+                        },
+                    ));
+                }
+            }
+            by_target.sort_by_key(|&(target, _)| target);
+            let first = targets.len();
+            for (target, term) in by_target {
+                if targets.last().is_none_or(|last| last[0] as usize != target)
+                    || targets.len() == first
+                {
+                    targets.push([target as u32, terms.len() as u32, 0, 0]);
+                }
+                targets.last_mut().expect("a target")[2] += 1;
+                terms.push(term);
+            }
+            targets.len() - first
+        };
+        let jh = gather_terms(&corrections.h);
+        let je = gather_terms(&corrections.e);
+
+        // H's ghosts and E's periodic copies, per axis in order, as the CPU
+        // makes them.
+        let mut copies: Vec<[u32; 2]> = Vec::new();
+        let mut ranges_h = Vec::new();
+        let mut ranges_e = Vec::new();
+        for axis in 0..3 {
+            let line = &space.lines[axis];
+            let count = line.len();
+            let stride = layout.strides()[axis];
+            let add = |copies: &mut Vec<[u32; 2]>,
+                       component: Component,
+                       to: usize,
+                       from: usize,
+                       negate: bool| {
+                let base = component.index() * size;
+                for index in plane_indices(&layout, axis, to) {
+                    let source = index - to * stride + from * stride;
+                    let target = (base + index) as u32 | if negate { NEGATE } else { 0 };
+                    copies.push([target, (base + source) as u32]);
+                }
+            };
+            let start = copies.len();
+            for component in Component::H {
+                if component.lattice()[axis] != Lattice::Cell {
+                    continue;
+                }
+                match line.ends {
+                    [End::Periodic, _] => add(&mut copies, component, 0, count - 1, false),
+                    [low, high] => {
+                        if low == End::Magnetic {
+                            add(&mut copies, component, 0, 1, true);
+                        }
+                        if high == End::Magnetic {
+                            add(&mut copies, component, count, count - 1, true);
+                        }
+                    }
+                }
+            }
+            ranges_h.push(start..copies.len());
+            let start = copies.len();
+            for component in Component::E {
+                if component.lattice()[axis] == Lattice::Node && line.periodic() {
+                    add(&mut copies, component, count, 1, false);
+                }
+            }
+            ranges_e.push(start..copies.len());
+        }
+
+        // The recording's reads, per tap.
+        let mut taps = HashMap::new();
+        let mut largest = 0;
+        for tap in 0..mesh.tap_count() {
+            for needs in [Needs::Both, Needs::Electric, Needs::Magnetic] {
+                let reads = mesh.tap_reads(tap, needs);
+                if needs == Needs::Both {
+                    largest += reads.len();
+                }
+                taps.insert((tap, needs), reads);
+            }
+        }
+        let gather_capacity = (4 * largest).max(GATHER_FLOOR);
+        let groups = size.div_ceil(256).clamp(1, ENERGY_GROUPS);
+        let waves = incident.len();
+
+        let largest_binding = [4 * 6 * size, 4 * psi_len, 4 * gather_capacity]
+            .into_iter()
+            .max()
+            .unwrap_or(0) as u64;
+        let most = limits
+            .max_storage_buffer_binding_size
+            .min(limits.max_buffer_size);
+        if largest_binding > most {
+            return Err(format!(
+                "the grid needs {} MB in one buffer, more than the GPU {name} takes ({} MB); \
+                 run the setup with the 3D FDTD",
+                largest_binding >> 20,
+                most >> 20
+            ));
+        }
+
+        let storage = |label: &str, contents: &[u8]| {
+            use wgpu::util::DeviceExt;
+            // A binding may not be empty.
+            let mut bytes = contents.to_vec();
+            bytes.resize(bytes.len().max(16), 0);
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some(label),
+                contents: &bytes,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            })
+        };
+        let empty = |label: &str, bytes: usize, usage: wgpu::BufferUsages| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: bytes.max(16) as u64,
+                usage,
+                mapped_at_creation: false,
+            })
+        };
+        let storage_usage = wgpu::BufferUsages::STORAGE
+            | wgpu::BufferUsages::COPY_DST
+            | wgpu::BufferUsages::COPY_SRC;
+        let fields_buffer = empty("fields", 4 * 6 * size, storage_usage);
+        let psi = empty("psi", 4 * psi_len, storage_usage);
+        let places: Vec<u32> = space.places.clone();
+        let coef = storage("coefficients", bytemuck::cast_slice(&places));
+        let table = storage("table", bytemuck::cast_slice(&table));
+        let axes = storage("axes", bytemuck::cast_slice(&axes));
+        let targets_buffer = storage("targets", bytemuck::cast_slice(&targets));
+        let terms = storage("terms", bytemuck::cast_slice(&terms));
+        let copies_buffer = storage("copies", bytemuck::cast_slice(&copies));
+        let aux = storage("aux", bytemuck::cast_slice(&aux_values));
+        let records = storage("records", bytemuck::cast_slice(&records));
+        let set = || {
+            (
+                empty("drives", 4 * BATCH * waves, storage_usage),
+                empty("gather index", 4 * gather_capacity, storage_usage),
+                empty("gathered", 4 * gather_capacity, storage_usage),
+                empty("partials", 4 * BATCH * groups, storage_usage),
+                empty(
+                    "staging",
+                    4 * (gather_capacity + BATCH * groups),
+                    wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                ),
+                empty(
+                    "steps",
+                    STEP_STRIDE as usize * BATCH,
+                    wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                ),
+            )
+        };
+        let buffers = [set(), set()];
+
+        let source = shader(ShaderSpec {
+            n,
+            s,
+            size,
+            targets: (jh, je),
+            aux: (ae, ah),
+            waves,
+            groups,
+            psi_base,
+            psi_count,
+            copies: (&ranges_h, &ranges_e),
+        });
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("fdtd_3d"),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+
+        let entry = |binding: u32, kind: wgpu::BufferBindingType, dynamic: bool| {
+            wgpu::BindGroupLayoutEntry {
+                binding,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Buffer {
+                    ty: kind,
+                    has_dynamic_offset: dynamic,
+                    min_binding_size: None,
+                },
+                count: None,
+            }
+        };
+        let read = wgpu::BufferBindingType::Storage { read_only: true };
+        let write = wgpu::BufferBindingType::Storage { read_only: false };
+        let bind_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("fdtd_3d"),
+            entries: &[
+                entry(0, write, false),
+                entry(1, write, false),
+                entry(2, read, false),
+                entry(3, read, false),
+                entry(4, read, false),
+                entry(5, read, false),
+                entry(6, read, false),
+                entry(7, read, false),
+                entry(8, write, false),
+                entry(9, read, false),
+                entry(10, read, false),
+                entry(11, read, false),
+                entry(12, write, false),
+                entry(13, write, false),
+                entry(14, wgpu::BufferBindingType::Uniform, true),
+            ],
+        });
+        fn whole(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
+            wgpu::BindGroupEntry {
+                binding,
+                resource: buffer.as_entire_binding(),
+            }
+        }
+        let sets = buffers.map(
+            |(drives, gather_index, gathered, partials, staging, steps)| {
+                let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("fdtd_3d"),
+                    layout: &bind_layout,
+                    entries: &[
+                        whole(0, &fields_buffer),
+                        whole(1, &psi),
+                        whole(2, &coef),
+                        whole(3, &table),
+                        whole(4, &axes),
+                        whole(5, &targets_buffer),
+                        whole(6, &terms),
+                        whole(7, &copies_buffer),
+                        whole(8, &aux),
+                        whole(9, &records),
+                        whole(10, &drives),
+                        whole(11, &gather_index),
+                        whole(12, &gathered),
+                        whole(13, &partials),
+                        wgpu::BindGroupEntry {
+                            binding: 14,
+                            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                                buffer: &steps,
+                                offset: 0,
+                                size: wgpu::BufferSize::new(std::mem::size_of::<Step>() as u64),
+                            }),
+                        },
+                    ],
+                });
+                Set {
+                    drives,
+                    gather_index,
+                    gathered,
+                    partials,
+                    staging,
+                    steps,
+                    bind_group,
+                }
+            },
+        );
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("fdtd_3d"),
+            bind_group_layouts: &[Some(&bind_layout)],
+            immediate_size: 0,
+        });
+        let pipeline = |name: &str| {
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(name),
+                layout: Some(&pipeline_layout),
+                module: &module,
+                entry_point: Some(name),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        };
+        let some = |count: usize, name: &str| (count > 0).then(|| pipeline(name));
+        let copy_pipelines = |ranges: &[std::ops::Range<usize>], field: &str| {
+            ranges
+                .iter()
+                .enumerate()
+                .filter(|(_, range)| !range.is_empty())
+                .map(|(axis, range)| (pipeline(&format!("copy_{field}{axis}")), range.len()))
+                .collect()
+        };
+        let pipelines = Pipelines {
+            update_h: pipeline("update_h"),
+            update_e: pipeline("update_e"),
+            correct_h: some(jh, "correct_h"),
+            correct_e: some(je, "correct_e"),
+            copies_h: copy_pipelines(&ranges_h, "h"),
+            copies_e: copy_pipelines(&ranges_e, "e"),
+            aux_h: some(ah, "aux_h"),
+            aux_e: some(ae, "aux_e"),
+            gather: pipeline("gather"),
+            energy: pipeline("energy"),
+        };
+        Ok(Self {
+            device,
+            queue,
+            adapter: name,
+            s,
+            targets: (jh, je),
+            waves,
+            aux: (ae, ah),
+            gather_capacity,
+            groups,
+            sets,
+            next_set: 0,
+            pipelines,
+            taps,
+            pending: VecDeque::new(),
+            current: None,
+        })
+    }
+
+    /// What one step's recording reads, given the taps it samples.
+    pub fn reads(&self, taps: &[(usize, Needs)]) -> Vec<u32> {
+        let mut reads = Vec::new();
+        for key in taps {
+            if let Some(tap) = self.taps.get(key) {
+                reads.extend_from_slice(tap);
+            }
+        }
+        reads
+    }
+
+    /// How many values one batch may gather in all.
+    pub fn capacity(&self) -> usize {
+        self.gather_capacity
+    }
+
+    pub fn waves(&self) -> usize {
+        self.waves
+    }
+
+    /// Starts stepping the fields from step `first`, one step per entry of
+    /// `reads`, which says what to gather after it; `drives` holds each
+    /// step's sources, a row of every wave's, and `energy` whether to sum
+    /// the energy after it.
+    pub fn submit(
+        &mut self,
+        first: usize,
+        reads: Vec<Vec<u32>>,
+        drives: &[f32],
+        energy: &[bool],
+    ) -> Result<(), String> {
+        assert!(self.pending.len() < 2, "two batches at most are pending");
+        let steps = reads.len();
+        assert!(steps <= BATCH);
+        let set = self.next_set;
+        self.next_set = 1 - set;
+        let buffers = &self.sets[set];
+        if self.waves > 0 {
+            self.queue
+                .write_buffer(&buffers.drives, 0, bytemuck::cast_slice(drives));
+        }
+        let mut offsets = Vec::with_capacity(steps + 1);
+        let mut indices: Vec<u32> = Vec::new();
+        let mut uniforms = vec![0u8; STEP_STRIDE as usize * steps];
+        let mut slot = 0;
+        let mut slots = Vec::with_capacity(steps);
+        for (k, step_reads) in reads.iter().enumerate() {
+            offsets.push(indices.len());
+            let info = Step {
+                k: k as u32,
+                gather_offset: indices.len() as u32,
+                gather_count: step_reads.len() as u32,
+                energy_slot: slot as u32,
+            };
+            indices.extend_from_slice(step_reads);
+            slots.push(energy[k].then(|| {
+                slot += 1;
+                slot - 1
+            }));
+            let at = k * STEP_STRIDE as usize;
+            uniforms[at..at + std::mem::size_of::<Step>()]
+                .copy_from_slice(bytemuck::bytes_of(&info));
+        }
+        offsets.push(indices.len());
+        if indices.len() > self.gather_capacity {
+            return Err("a batch gathers more than the GPU's buffer holds".into());
+        }
+        self.queue.write_buffer(&buffers.steps, 0, &uniforms);
+        if !indices.is_empty() {
+            self.queue
+                .write_buffer(&buffers.gather_index, 0, bytemuck::cast_slice(&indices));
+        }
+
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: None,
+                timestamp_writes: None,
+            });
+            let grid: [u32; 3] = std::array::from_fn(|a| self.s[a].div_ceil(WORKGROUP[a]) as u32);
+            let linear = |count: usize| count.div_ceil(64) as u32;
+            let p = &self.pipelines;
+            let (jh, je) = self.targets;
+            let (ae, ah) = self.aux;
+            for (k, (step_reads, slot)) in reads.iter().zip(&slots).enumerate() {
+                let offset = [(k as u64 * STEP_STRIDE) as u32];
+                pass.set_bind_group(0, &buffers.bind_group, &offset);
+                pass.set_pipeline(&p.update_h);
+                pass.dispatch_workgroups(grid[0], grid[1], grid[2]);
+                if let Some(pipeline) = &p.correct_h {
+                    pass.set_pipeline(pipeline);
+                    pass.dispatch_workgroups(linear(jh), 1, 1);
+                }
+                for (pipeline, count) in &p.copies_h {
+                    pass.set_pipeline(pipeline);
+                    pass.dispatch_workgroups(linear(*count), 1, 1);
+                }
+                if let Some(pipeline) = &p.aux_h {
+                    pass.set_pipeline(pipeline);
+                    pass.dispatch_workgroups(linear(ah), 1, 1);
+                }
+                pass.set_pipeline(&p.update_e);
+                pass.dispatch_workgroups(grid[0], grid[1], grid[2]);
+                if let Some(pipeline) = &p.correct_e {
+                    pass.set_pipeline(pipeline);
+                    pass.dispatch_workgroups(linear(je), 1, 1);
+                }
+                for (pipeline, count) in &p.copies_e {
+                    pass.set_pipeline(pipeline);
+                    pass.dispatch_workgroups(linear(*count), 1, 1);
+                }
+                if let Some(pipeline) = &p.aux_e {
+                    pass.set_pipeline(pipeline);
+                    pass.dispatch_workgroups(linear(ae), 1, 1);
+                }
+                if !step_reads.is_empty() {
+                    pass.set_pipeline(&p.gather);
+                    pass.dispatch_workgroups(step_reads.len().div_ceil(256) as u32, 1, 1);
+                }
+                if slot.is_some() {
+                    pass.set_pipeline(&p.energy);
+                    pass.dispatch_workgroups(self.groups as u32, 1, 1);
+                }
+            }
+        }
+        let gathered = 4 * indices.len() as u64;
+        let partials = 4 * (slot * self.groups) as u64;
+        if gathered > 0 {
+            encoder.copy_buffer_to_buffer(&buffers.gathered, 0, &buffers.staging, 0, gathered);
+        }
+        if partials > 0 {
+            encoder.copy_buffer_to_buffer(
+                &buffers.partials,
+                0,
+                &buffers.staging,
+                self.partials_at(),
+                partials,
+            );
+        }
+        let index = self.queue.submit([encoder.finish()]);
+        self.pending.push_back(Pending {
+            first,
+            reads,
+            set,
+            index,
+            offsets,
+            slots,
+            gathered,
+            partials,
+        });
+        Ok(())
+    }
+
+    /// Where the partial sums sit in the staging buffer, bytes.
+    fn partials_at(&self) -> u64 {
+        4 * self.gather_capacity as u64
+    }
+
+    /// Whether a batch is pending.
+    pub fn pending(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
+    /// The step the next batch starts at: after the last one submitted.
+    pub fn next_start(&self) -> usize {
+        match (self.pending.back(), &self.current) {
+            (Some(pending), _) => pending.first + pending.reads.len(),
+            (None, Some(current)) => current.first + current.count,
+            (None, None) => 0,
+        }
+    }
+
+    /// Whether the current batch holds step `n`.
+    pub fn holds(&self, n: usize) -> bool {
+        self.current
+            .as_ref()
+            .is_some_and(|current| (current.first..current.first + current.count).contains(&n))
+    }
+
+    /// Waits for the oldest pending batch, which the recording then takes.
+    pub fn collect(&mut self) -> Result<(), String> {
+        let pending = self.pending.pop_front().expect("a pending batch");
+        let wait = wgpu::PollType::Wait {
+            submission_index: Some(pending.index.clone()),
+            timeout: None,
+        };
+        let failed = |error: wgpu::PollError| format!("the GPU failed: {error}");
+        let staging = &self.sets[pending.set].staging;
+        let end = if pending.partials > 0 {
+            self.partials_at() + pending.partials
+        } else {
+            pending.gathered
+        };
+        let (mut values, mut sums) = (Vec::new(), Vec::new());
+        if end > 0 {
+            let slice = staging.slice(0..end);
+            slice.map_async(wgpu::MapMode::Read, |_| {});
+            self.device.poll(wait).map_err(failed)?;
+            {
+                let view = slice
+                    .get_mapped_range()
+                    .map_err(|error| format!("could not read the GPU's results: {error}"))?;
+                values =
+                    bytemuck::cast_slice::<u8, f32>(&view[..pending.gathered as usize]).to_vec();
+                if pending.partials > 0 {
+                    let at = self.partials_at() as usize;
+                    sums =
+                        bytemuck::cast_slice::<u8, f32>(&view[at..at + pending.partials as usize])
+                            .to_vec();
+                }
+            }
+            staging.unmap();
+        } else {
+            self.device.poll(wait).map_err(failed)?;
+        }
+        let groups = self.groups;
+        let energy = pending
+            .slots
+            .iter()
+            .map(|slot| {
+                slot.map(|slot| {
+                    sums[slot * groups..(slot + 1) * groups]
+                        .iter()
+                        .map(|&value| value as f64)
+                        .sum()
+                })
+            })
+            .collect();
+        self.current = Some(Current {
+            first: pending.first,
+            count: pending.reads.len(),
+            reads: pending.reads,
+            gathered: Gathered {
+                values,
+                offsets: pending.offsets,
+                energy,
+            },
+        });
+        Ok(())
+    }
+
+    /// Puts what step `n` gathered into `f`, where the recording reads.
+    pub fn refresh(&self, n: usize, f: &mut [f64]) {
+        let current = self.current.as_ref().expect("a batch");
+        let k = n - current.first;
+        let at = current.gathered.offsets[k];
+        for (&index, &value) in current.reads[k].iter().zip(&current.gathered.values[at..]) {
+            f[index as usize] = value as f64;
+        }
+    }
+
+    /// The energy after step `n`, if its batch summed it.
+    pub fn energy(&self, n: usize) -> Option<f64> {
+        let current = self.current.as_ref()?;
+        let k = n.checked_sub(current.first)?;
+        current.gathered.energy.get(k).copied().flatten()
+    }
+}
+
+/// What the shader is compiled for.
+struct ShaderSpec<'a> {
+    n: [usize; 3],
+    s: [usize; 3],
+    size: usize,
+    targets: (usize, usize),
+    aux: (usize, usize),
+    waves: usize,
+    groups: usize,
+    psi_base: [[usize; 3]; 6],
+    psi_count: [[usize; 3]; 6],
+    copies: (&'a [std::ops::Range<usize>], &'a [std::ops::Range<usize>]),
+}
+
+/// The shader's source: the template with its constants, and each
+/// component's update written out for its axes.
+fn shader(spec: ShaderSpec) -> String {
+    let axis_names = ["x", "y", "z"];
+    let stride = ["1u", "SX", "(SX * SY)"];
+    let update = |component: Component| {
+        let electric = component.electric();
+        let c = component.index();
+        let u = component.axis();
+        let (v, w) = ((u + 1) % 3, (u + 2) % 3);
+        let lattice = if electric { "node" } else { "cell" };
+        // The span: E on cells along its own axis, H on cells along the
+        // other two.
+        let checks: Vec<String> = (0..3)
+            .filter(|&axis| (axis == u) == electric)
+            .map(|axis| {
+                format!(
+                    "p.{0} < N{1}",
+                    axis_names[axis],
+                    axis_names[axis].to_uppercase()
+                )
+            })
+            .collect();
+        let other = |axis: usize| Component::along(!electric, axis).index();
+        let derivative = |name: &str, field: usize, axis: usize| {
+            let r = format!("r{}", axis_names[axis]);
+            let difference = if electric {
+                format!(
+                    "f[{field}u * SIZE + i] - f[{field}u * SIZE + i - {}]",
+                    stride[axis]
+                )
+            } else {
+                format!(
+                    "f[{field}u * SIZE + i + {}] - f[{field}u * SIZE + i]",
+                    stride[axis]
+                )
+            };
+            let mut code = format!("        var {name} = ({difference}) * {r}.inv_{lattice};\n");
+            let count = spec.psi_count[c][axis];
+            if count > 0 {
+                let slab = format!("{r}.slab_{lattice}");
+                let place = match axis {
+                    0 => format!("{slab} + {count}u * (p.y + SY * p.z)"),
+                    1 => format!("{slab} + {count}u * (p.x + SX * p.z)"),
+                    _ => format!("p.x + SX * (p.y + SY * {slab})"),
+                };
+                code += &format!(
+                    "        if {slab} != NONE {{
+            let k = {base}u + {place};
+            let s = {r}.b_{lattice} * psi[k] + {r}.c_{lattice} * {name};
+            psi[k] = s;
+            {name} += s;
+        }}
+",
+                    base = spec.psi_base[c][axis],
+                );
+            }
+            code
+        };
+        let sign = if electric { "+" } else { "-" };
+        format!(
+            "    if {checks} {{
+        let t = {c}u * SIZE + i;
+        let place = coef[t];
+        if place != 0u || {held} {{
+            let ab = table[place];
+{dv}{dw}            f[t] = ab.x * f[t] {sign} ab.y * (dv - dw);
+        }}
+    }}
+",
+            checks = if checks.is_empty() {
+                "true".to_owned()
+            } else {
+                checks.join(" && ")
+            },
+            held = !electric,
+            dv = derivative("dv", other(w), v),
+            dw = derivative("dw", other(v), w),
+        )
+    };
+    let updates = |components: [Component; 3]| components.map(update).concat();
+    let mut copies = String::new();
+    for (field, ranges) in [("h", spec.copies.0), ("e", spec.copies.1)] {
+        for (axis, range) in ranges.iter().enumerate() {
+            copies += &format!(
+                "@compute @workgroup_size(64)
+fn copy_{field}{axis}(@builtin(global_invocation_id) id: vec3<u32>) {{
+    if id.x < {count}u {{
+        copy({start}u + id.x);
+    }}
+}}
+
+",
+                count = range.len(),
+                start = range.start,
+            );
+        }
+    }
+    include_str!("gpu.wgsl")
+        .replace("{NX}", &spec.n[0].to_string())
+        .replace("{NY}", &spec.n[1].to_string())
+        .replace("{NZ}", &spec.n[2].to_string())
+        .replace("{SX}", &spec.s[0].to_string())
+        .replace("{SY}", &spec.s[1].to_string())
+        .replace("{SIZE}", &spec.size.to_string())
+        .replace("{JH}", &spec.targets.0.to_string())
+        .replace("{JE}", &spec.targets.1.to_string())
+        .replace("{AE}", &spec.aux.0.to_string())
+        .replace("{AH}", &spec.aux.1.to_string())
+        .replace("{WAVES}", &spec.waves.to_string())
+        .replace("{EW}", &spec.groups.to_string())
+        .replace("{WG}", &WORKGROUP.map(|size| size.to_string()).join(", "))
+        .replace("{UPDATE_H}", &updates(Component::H))
+        .replace("{UPDATE_E}", &updates(Component::E))
+        .replace("{COPIES}", &copies)
+}

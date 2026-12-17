@@ -28,7 +28,7 @@ An accelerated solver is one more program the job service starts per job
 | Solver | Accelerates by | For | When |
 |---|---|---|---|
 | `fdtd_3d` | threads over flat arrays | everything, the reference | with 3D |
-| `fdtd_3d_gpu` | the GPU, Vulkan compute through wgpu | large 3D runs of constant materials, PEC, PML, plane waves, ports, probes and monitors | after `fdtd_3d` phase 1 |
+| `fdtd_3d_gpu` | the GPU, Vulkan compute through wgpu | large 3D runs of constant materials, PEC, PML, plane waves, ports, probes and monitors | phase 1 done ([measurements](../solvers/fdtd-3d-gpu.md#speed)) |
 | `fdtd_3d_subgrid` | finer cells only where needed, stepped more often (subgridding with local time steps) | small features in large domains | after the GPU solver |
 | `fdtd_2d` | threads, as now | 2D | done |
 | `fdtd_2d_gpu` | the GPU, as `fdtd_3d_gpu` would | large 2D runs of constant materials, PEC, PML, plane waves, ports, probes and monitors | done |
