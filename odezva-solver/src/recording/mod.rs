@@ -680,7 +680,7 @@ impl<'a> Plan<'a> {
                 let every = outputs::snapshot_every(step, top, dt);
                 let components = if field.is_scalar() { 1 } else { 3 };
                 let bytes = (points * components * 8) as f64;
-                let limit = outputs::MAX_SERIES_VALUES / points.max(1);
+                let limit = outputs::series_limit(*field, points);
                 let how = format!(
                     "every {every} time step{} ({}{}), {points} point{}, {} a snapshot",
                     if every == 1 { "" } else { "s" },
@@ -1089,6 +1089,7 @@ impl TimeRun<'_> {
     /// `dissipated` what elements' resistances took, over the whole run.
     pub fn finish(self, stored: f64, modulation: f64, dissipated: f64) -> Run {
         let plan = self.plan;
+        let warnings = series_warnings(plan, &self.outputs);
         let signal = self.waves.signal();
         let dimension = plan.input.model.domain.dimension;
         let mut outputs = Vec::new();
@@ -1147,9 +1148,52 @@ impl TimeRun<'_> {
             column: column
                 .zip(self.terminal)
                 .map(|(column, terminal)| (terminal, column)),
-            warnings: Vec::new(),
+            warnings,
         }
     }
+}
+
+/// A time monitor larger than this, in bytes, is noted in the warnings.
+const LARGE_SERIES_BYTES: f64 = 1e9;
+
+/// Notes on time monitors that stopped at their limit before the run
+/// ended, or that kept more than [`LARGE_SERIES_BYTES`].
+fn series_warnings(plan: &Plan, outputs: &[TimeOutput]) -> Vec<String> {
+    let unit = plan.input.project.units().time;
+    let shown = |seconds: f64| {
+        format!(
+            "{} {}",
+            significant(seconds / unit.si_factor(), 4),
+            unit.symbol()
+        )
+    };
+    let advice = "give it a step, a start and an end, or a smaller region";
+    plan.input
+        .model
+        .outputs
+        .iter()
+        .zip(outputs)
+        .filter_map(|(output, recorded)| {
+            let kept = recorded.series_kept()?;
+            let size = memory(kept.values as f64 * 8.0);
+            if kept.cut {
+                Some(format!(
+                    "'{}' kept only its first {} snapshots ({size}), up to {}: the most a \
+                     monitor keeps, so the rest of the run is not in it; {advice}",
+                    output.name,
+                    kept.snapshots,
+                    shown(kept.last)
+                ))
+            } else if kept.values as f64 * 8.0 > LARGE_SERIES_BYTES {
+                Some(format!(
+                    "'{}' kept {} snapshots, {size}, which take long to load; {advice}",
+                    output.name, kept.snapshots
+                ))
+            } else {
+                None
+            }
+        })
+        .collect()
 }
 
 /// The recording of one frequency-domain run.

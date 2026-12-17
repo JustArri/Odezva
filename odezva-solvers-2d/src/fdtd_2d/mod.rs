@@ -1981,7 +1981,7 @@ impl<'a> Problem<'a> {
             dissipated += books.dissipated;
         }
         let mut recorded = run.finish(stored, modulation, dissipated);
-        recorded.warnings = warnings;
+        recorded.warnings.extend(warnings);
         Ok((recorded, diagnostics))
     }
 }

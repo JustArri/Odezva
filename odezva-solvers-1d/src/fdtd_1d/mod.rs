@@ -1849,7 +1849,7 @@ impl Stepped<'_> {
         let mut recorded = self
             .run
             .finish(self.stored, self.modulation, self.dissipated);
-        recorded.warnings = self.warnings;
+        recorded.warnings.extend(self.warnings);
         (recorded, self.diagnostics)
     }
 }
