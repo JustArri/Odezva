@@ -47,8 +47,8 @@ done
 cd "$root" || exit 1
 echo "building the services${profile:+ (release)}…"
 # The runtime hosts the solver programs built beside it, so they share its
-# profile.
-cargo build -q "${profile[@]}" -p odezva-editor -p odezva-runtime -p odezva-solver -p odezva-solvers-1d -p odezva-solvers-2d -p odezva-solvers-3d || exit 1
+# profile. Not quiet, so that cargo shows what it compiles and its progress.
+cargo build "${profile[@]}" -p odezva-editor -p odezva-runtime -p odezva-solver -p odezva-solvers-1d -p odezva-solvers-2d -p odezva-solvers-3d || exit 1
 
 # Own process groups, so each service gets the forwarded Ctrl+C (background
 # jobs of a script otherwise ignore it) and the terminal's Ctrl+C reaches
