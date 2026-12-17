@@ -91,6 +91,48 @@ waves, PML edges and corners) race on a GPU. They are grouped per target
 value (CSR: targets with their first term and count), so one thread adds
 all of a value's terms.
 
+### Diverged fields passed for decayed
+
+A first build of the 3D conformal walls filled the fields with NaN in
+the first steps. The energy-decay stop compares the energy with its
+peak; NaN never raised the peak above 0, and a peak of 0 counts as
+decayed, so the run stopped after some 500 steps and returned NaN
+fields with no error, which a test's largest-error fold then skipped
+(`f64::max` ignores NaN). The 3D run now fails when its energy is not
+finite.
+
+### Periodic copies are not stepped
+
+The NaN came from cell faces on a periodic axis' last node. Its E are
+copies of the first node's, so their coefficients are 0, as a held E's
+are. The conformal floor weighted each edge by its E's coefficient; with
+all four at 0 it became 0/0 and the face's open area 0. The floor now
+uses the edges' shares alone, since their E all lie in the medium
+outside the conductor.
+
+### Monitors snap to grid lines
+
+A field monitor along a line samples the grid line nearest it, not the
+line itself. Comparing a cylinder's field on the line z = 50 mm with
+the series there left a constant offset of k·Δz (4 % for 0.4 mm at
+5 GHz) that looked like a solver error. Tests take the positions from
+the snapshot's own grid.
+
+### A rod in a periodic cell rings for long
+
+A cylinder across a cell periodic along its axis is a 2D scatterer, whose
+field decays as a power of time, not exponentially. Stopping on energy
+decay at −50 dB took 60 s for a small cell, so the test stops after a
+fixed 3 ns, when the 5 GHz response is complete.
+
+### Sampling varying materials in 3D
+
+Before a run, a material that varies is sampled over each region it
+fills, and over the run's duration, for the range of values the time
+step must allow. 2D takes 33 points per axis; 3D first took 33³, some
+36 000 points per region and axis, which made a small test spend over a
+minute before its first step. 3D takes 12 per axis (1 728 points).
+
 ## Project model
 
 ### Regions on the domain's edge

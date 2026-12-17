@@ -17,6 +17,7 @@ mod source;
 mod space;
 #[cfg(test)]
 mod tests;
+mod walls;
 
 use crate::{
     data::{
@@ -90,7 +91,8 @@ impl Solver for Fdtd3d {
             description: "Finite differences in the time domain on a graded rectilinear grid in \
                 x, y and z, with materials averaged over each cell and a convolutional PML. \
                 Materials may vary in space and time, be dispersive or nonlinear; perfect \
-                conductors, plane waves, probes and monitors."
+                conductors and lossy metals with conformal walls, plane waves, probes and \
+                monitors."
                 .into(),
             capabilities: Capabilities {
                 dimensions: vec![Dimension::Three],
@@ -99,7 +101,7 @@ impl Solver for Fdtd3d {
                 dispersion: true,
                 loss_tangent: true,
                 anisotropic_materials: true,
-                lossy_metal: false,
+                lossy_metal: true,
                 nonlinear_materials: true,
                 dispersion_tables: true,
                 touchstone_blocks: false,
@@ -164,15 +166,11 @@ impl Solver for Fdtd3dGpu {
         info.name = "3D FDTD (GPU)".into();
         info.description = "The 3D FDTD with its fields stepped on a GPU in single precision, \
             through Vulkan, Metal or DirectX 12; spectra and energies are summed in double \
-            precision. Materials may vary in space; perfect conductors, plane waves, probes \
-            and monitors."
+            precision. Materials may vary in space and time, be dispersive or nonlinear; \
+            perfect conductors with conformal walls, plane waves, probes and monitors."
             .into();
         let capabilities = &mut info.capabilities;
-        capabilities.time_varying_materials = false;
-        capabilities.dispersion = false;
-        capabilities.loss_tangent = false;
-        capabilities.nonlinear_materials = false;
-        capabilities.dispersion_tables = false;
+        capabilities.lossy_metal = false;
         info
     }
 
@@ -681,6 +679,7 @@ impl<'a> Problem<'a> {
                 } else {
                     max_frequency / 1000.0
                 },
+                max_frequency,
             },
             COURANT,
         )?;
@@ -1013,10 +1012,16 @@ impl<'a> Problem<'a> {
         let mut now = values(&mut drivers, 0.0, false).map_err(failed)?;
         let mut fields = Fields::new(space);
         let mut general = General::new(input, space, &self.materials).map_err(failed)?;
-        if device == Device::Gpu && !general.is_empty() {
+        let mut wall_state = space.walls.state();
+        let size = space.layout.size();
+        if let Some(wall) = space.walls.list.iter().find(|wall| {
+            let target = wall.component.index() * size + wall.index;
+            self.corrections.h.iter().any(|c| c.target == target)
+        }) {
+            let _ = wall;
             return Err(failed(
-                "materials that vary in time, are dispersive or are nonlinear are not stepped \
-                 on the GPU yet; use fdtd_3d"
+                "a conductor's wall cuts the plane waves' box; keep conductors more than two \
+                 cells inside the open faces"
                     .into(),
             ));
         }
@@ -1037,8 +1042,8 @@ impl<'a> Problem<'a> {
         let mut gpu = match device {
             Device::Cpu => None,
             Device::Gpu => {
-                let gpu =
-                    gpu::Gpu::new(space, &self.corrections, &incident, mesh).map_err(failed)?;
+                let gpu = gpu::Gpu::new(space, &self.corrections, &incident, mesh, &general)
+                    .map_err(failed)?;
                 tracing::info!("stepping on the GPU {}", gpu.adapter);
                 Some(gpu)
             }
@@ -1049,8 +1054,10 @@ impl<'a> Problem<'a> {
         };
         // Starts a batch at `start`, with the sources' drives through it
         // and what the recording reads after each step.
+        let materials = &self.materials;
         let launch = |gpu: &mut gpu::Gpu,
                       drivers: &mut [Driver],
+                      general: &mut General,
                       run: &recording::TimeRun,
                       start: usize|
          -> Result<(), SolverError> {
@@ -1069,11 +1076,24 @@ impl<'a> Problem<'a> {
                 reads.push(step_reads);
             }
             let count = reads.len();
-            let mut drives = Vec::with_capacity(count * gpu.waves());
+            // Per step the waves' drives, then the general points' values
+            // that change in time, evaluated as the CPU's step does: H's
+            // half a step before E's.
+            let mut drives = Vec::with_capacity(count * (gpu.waves() + gpu.values()));
             for k in 0..count {
                 let time = (start + k + 1) as f64 * dt;
                 let next = values(drivers, time, true).map_err(failed)?;
                 drives.extend(next.into_iter().map(|value| value as f32));
+                if gpu.values() > 0 {
+                    general
+                        .half_step(space, materials, time - dt / 2.0)
+                        .map_err(failed)?;
+                    let mut magnetic = Vec::new();
+                    general.values(false, &mut magnetic);
+                    general.whole_step(space, materials, time).map_err(failed)?;
+                    general.values(true, &mut drives);
+                    drives.extend(magnetic);
+                }
             }
             let energy: Vec<bool> = (start..start + count)
                 .map(|m| m % ENERGY_INTERVAL == 0 || m + 1 == steps)
@@ -1091,13 +1111,13 @@ impl<'a> Problem<'a> {
             if let Some(gpu) = &mut gpu {
                 if !gpu.holds(n) {
                     if !gpu.pending() {
-                        launch(gpu, &mut drivers, &run, n)?;
+                        launch(gpu, &mut drivers, &mut general, &run, n)?;
                     }
                     gpu.collect().map_err(failed)?;
                     // The next batch steps while this one is recorded.
                     let start = gpu.next_start();
                     if start < steps {
-                        launch(gpu, &mut drivers, &run, start)?;
+                        launch(gpu, &mut drivers, &mut general, &run, start)?;
                     }
                 }
                 for wave in &mut incident {
@@ -1109,7 +1129,7 @@ impl<'a> Problem<'a> {
                     .half_step(space, &self.materials, time - dt / 2.0)
                     .map_err(failed)?;
                 fields
-                    .update_h(space, &mut general, |fields| {
+                    .update_h(space, &mut general, &mut wall_state, |fields| {
                         Corrections::apply(&self.corrections.h, fields, &incident)
                     })
                     .map_err(failed)?;
@@ -1150,6 +1170,12 @@ impl<'a> Problem<'a> {
                         .expect("a batch sums the energy at each check"),
                     None => fields.energy(space, &general),
                 };
+                if !energy.is_finite() {
+                    return Err(failed(format!(
+                        "{run_name}: the fields diverged at t = {:.4} {time_symbol}",
+                        time / time_scale
+                    )));
+                }
                 last_energy = energy;
                 peak_energy = peak_energy.max(energy);
                 energy_db = 10.0 * (energy / peak_energy).log10();

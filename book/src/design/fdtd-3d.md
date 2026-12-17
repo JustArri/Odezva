@@ -194,6 +194,40 @@ ones, on the CPU. Conformal PEC with lossy metal is still to come.
 - **Not on the GPU** yet: `fdtd_3d_gpu` refuses general points, and its
   capabilities leave them out; space-varying materials step there.
 
+## Phase 2: conformal walls and lossy metal
+
+Built on 2026-12-17, to review, as the [2D conductors](fdtd-2d-conductors.md)
+but simpler: every H component lies at the middle of a cell face whose
+contour is four E edges, so one update covers all three.
+
+- **The face update** (Dey–Mittra): a face that a conductor cuts takes
+  μ A ∂H/∂t = −Σ ±ℓ E over its open area A and its edges' open lengths ℓ,
+  from 32 samples along each edge and 32² over the face. Faces in the
+  PML stay on the staircase.
+- **E in a conductor** whose edge is partly outside it is stepped, its
+  value standing for the open part, as in 2D; one wholly inside is held
+  at 0.
+- **The floor.** Gershgorin's bound is looser in 3D than in 2D (an
+  uncut cube's row at the Courant limit is 16/3, not 4), so it cannot
+  floor A directly. A cut face's row is held instead to its uncut row
+  times 0.95 / Courant², the share of the step the run leaves, which is
+  2D's margin. The edges' E all lie in the medium outside, so the floor
+  is the open edges' weighted share over that factor.
+- **Lossy metal** puts its surface impedance on the cut H as in 2D, the
+  wall's length over the face's open area as its weight. On the
+  staircase a lossy metal's faces still carry it, at the whole face.
+- **Not on the GPU**: lossy metal; `fdtd_3d_gpu` steps the perfect
+  conductors' walls with a kernel of its own after the H update.
+- **No energy balance** yet (phase 3), so the metal's loss row is still
+  to come; its test checks the reflection instead.
+
+Tests: a perfectly conducting cylinder across a cell periodic along y,
+against the series: with H along the axis 2 % and 0.7 % at 15 and 30
+cells per wavelength (the staircase 8 %); with E along it 4.9 % and 2.6 %
+(14 %), first order as in 2D. A lossy plate (σ = 100 S/m) reflects as
+its surface impedance says, within 1.5 %, and a perfectly conducting and
+a lossy sphere stay stable over 3·10⁴ steps.
+
 ## On a GPU
 
 Built on 2026-12-17, to review: `fdtd_3d_gpu`, phase 1 stepped on the
@@ -215,3 +249,17 @@ GPU ([solver](../solvers/fdtd-3d-gpu.md)), as `fdtd_2d_gpu` was but for:
   lengths, instead of a weight per point.
 - **Not tried yet**: temporal blocking and 16-bit coefficient indices,
   for the memory traffic that bounds the update.
+- **Conductors' walls** (phase 2): a kernel after the H update adds each
+  cut face's terms, one thread a face, from a buffer of headers and
+  terms as 2D's. Lossy metal is not stepped on the GPU yet.
+- **General points** (phase 2): a kernel before each update keeps the
+  points' fields (and E⊥² for nonlinear ones), and one after the
+  corrections steps them as the shared point does, from the drive the
+  fixed update took, with their fluxes and polarizations in a state
+  buffer. Values that change in time are evaluated on the CPU per batch,
+  replaying the CPU's order (μ_r and σ half a step before ε_r and σ_m),
+  and sent after the waves' drives, a slot per point. A nonlinear point's
+  Newton solve does not check its incremental permittivity on the GPU.
+  Against the CPU, a graded and time-varying Lorentz slab, a switching
+  Drude sphere with magnetic Debye terms and a χ⁽²⁾/χ⁽³⁾ block agree to
+  3·10⁻⁵ of the peak.

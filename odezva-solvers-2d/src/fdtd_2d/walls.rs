@@ -365,14 +365,23 @@ impl Geometry<'_> {
                 // The cell's row of the update, by Gershgorin's bound, may
                 // not pass what keeps the step stable: a cell whose open
                 // part is too small for its open edges counts as larger.
+                // The edges' E lie in the medium outside, alike: a copy on a
+                // periodic axis' last node, which is not stepped, counts as
+                // the others.
                 let b_h = space.seen(Component::Hy).b[i];
                 let (ex, ez) = (space.seen(Component::Ex), space.seen(Component::Ez));
+                let b_e = [ex.b[i], ex.b[i + sx], ez.b[i], ez.b[i + 1]];
+                let largest = b_e.iter().copied().fold(0.0, f64::max);
+                if largest == 0.0 {
+                    continue;
+                }
                 let row = 2.0
                     * b_h
-                    * (bottom * hx * ex.b[i] * space.izn[pz]
-                        + top * hx * ex.b[i + sx] * space.izn[pz + 1]
-                        + left * hz * ez.b[i] * space.ixn[px]
-                        + right * hz * ez.b[i + 1] * space.ixn[px + 1]);
+                    * largest
+                    * (bottom * hx * space.izn[pz]
+                        + top * hx * space.izn[pz + 1]
+                        + left * hz * space.ixn[px]
+                        + right * hz * space.ixn[px + 1]);
                 let open = (area * hx * hz).max(row / (4.0 * MARGIN)).min(hx * hz);
                 let terms = vec![
                     (Component::Ex, i, bottom * hx / open),

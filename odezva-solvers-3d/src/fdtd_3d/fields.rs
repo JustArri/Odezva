@@ -13,6 +13,7 @@
 use super::{
     general::General,
     space::{Component, Lattice, NONE, Space, span},
+    walls::WallState,
 };
 use odezva_fdtd::grid::End;
 
@@ -71,17 +72,26 @@ impl Fields {
         &self.f[component.index() * size..(component.index() + 1) * size]
     }
 
+    pub fn component_mut(&mut self, component: Component) -> &mut [f64] {
+        let size = self.f.len() / 6;
+        &mut self.f[component.index() * size..(component.index() + 1) * size]
+    }
+
     /// Steps H; `then` changes it (the plane waves' corrections) before
-    /// `general`'s points take their own values and the ghosts copy it.
+    /// conductors' walls add their part, `general`'s points take their own
+    /// values and the ghosts copy it.
     pub fn update_h(
         &mut self,
         space: &Space,
         general: &mut General,
+        walls: &mut WallState,
         then: impl FnOnce(&mut Self),
     ) -> Result<(), String> {
         general.keep(space, self, false);
+        space.walls.keep(walls, self);
         self.update(space, false);
         then(self);
+        space.walls.apply(walls, self);
         general.step(space, self, false)?;
         self.ghosts(space);
         Ok(())

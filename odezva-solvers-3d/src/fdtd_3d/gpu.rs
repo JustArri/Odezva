@@ -7,17 +7,21 @@
 //! records the batch before, in f64.
 
 use super::{
+    general::{General, coefficient_words},
     sampling::GridMesh,
     source::{Correction, Corrections, Incident},
     space::{Component, Lattice, NONE, Space, plane_indices},
 };
 use crate::recording::Needs;
 use bytemuck::{Pod, Zeroable};
-use odezva_fdtd::grid::End;
+use odezva_fdtd::{grid::End, point::Coefficients};
 use std::collections::{HashMap, VecDeque};
 
 /// The most steps one batch takes.
 pub(super) const BATCH: usize = 64;
+
+/// Words per term in the general buffer.
+const TERM_WORDS: usize = 8;
 /// Uniform buffers' offsets align to this.
 const STEP_STRIDE: u64 = 256;
 /// The energy kernel's most workgroups; each sums many points beyond.
@@ -142,6 +146,14 @@ struct Pipelines {
     update_e: wgpu::ComputePipeline,
     correct_h: Option<wgpu::ComputePipeline>,
     correct_e: Option<wgpu::ComputePipeline>,
+    /// Conductors' walls, with their count.
+    walls_h: Option<(wgpu::ComputePipeline, usize)>,
+    /// The general points' keeping before the update and their step
+    /// after it, E's and H's, with their counts.
+    keep_e: Option<(wgpu::ComputePipeline, usize)>,
+    keep_h: Option<(wgpu::ComputePipeline, usize)>,
+    general_e: Option<wgpu::ComputePipeline>,
+    general_h: Option<wgpu::ComputePipeline>,
     /// Per axis, H's ghosts' copies and E's periodic ones, with their count.
     copies_h: Vec<(wgpu::ComputePipeline, usize)>,
     copies_e: Vec<(wgpu::ComputePipeline, usize)>,
@@ -161,6 +173,9 @@ pub(super) struct Gpu {
     s: [usize; 3],
     targets: (usize, usize),
     waves: usize,
+    /// The general points' values per step that change in time, after the
+    /// waves' drives.
+    values: usize,
     aux: (usize, usize),
     gather_capacity: usize,
     groups: usize,
@@ -184,6 +199,7 @@ impl Gpu {
         corrections: &Corrections,
         incident: &[Incident],
         mesh: &GridMesh,
+        general: &General,
     ) -> Result<Self, String> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let adapter = adapter(&instance)?;
@@ -457,9 +473,90 @@ impl Gpu {
         let copies_buffer = storage("copies", bytemuck::cast_slice(&copies));
         let aux = storage("aux", bytemuck::cast_slice(&aux_values));
         let records = storage("records", bytemuck::cast_slice(&records));
+        // Conductors' walls: a header each (target, first term, count,
+        // factor), then the terms (E, weight).
+        let walls = &space.walls.list;
+        let mut words: Vec<u32> = Vec::new();
+        let mut wall_terms: Vec<u32> = Vec::new();
+        for wall in walls {
+            if wall.surface.is_some() {
+                return Err("lossy metals' walls are not stepped on the GPU yet".into());
+            }
+            words.extend([
+                (wall.component.index() * size + wall.index) as u32,
+                (wall_terms.len() / 2) as u32,
+                wall.terms.len() as u32,
+                (wall.b as f32).to_bits(),
+            ]);
+            for &(component, index, weight) in &wall.terms {
+                wall_terms.extend([
+                    (component.index() * size + index) as u32,
+                    (weight as f32).to_bits(),
+                ]);
+            }
+        }
+        words.extend(wall_terms);
+        let walls_buffer = storage("walls", bytemuck::cast_slice(&words));
+        // The general points, E's then H's: POINT_WORDS each (target,
+        // first term, term count, nonlinear, ε or μ, dt σ/2, ε₀χ⁽²⁾,
+        // ε₀χ⁽³⁾, and the place of its values in each step's drives where
+        // they change in time), then their terms, TERM_WORDS each (kind
+        // and four coefficients). Their state: per point the flux, the
+        // field before the update and E⊥², then per term its two values.
+        let mut points: Vec<u32> = Vec::new();
+        let mut point_terms: Vec<u32> = Vec::new();
+        let mut counts = [0usize; 2];
+        let mut values = 0usize;
+        let dt = space.dt;
+        for component in Component::E.into_iter().chain(Component::H) {
+            for point in general.points(component) {
+                counts[usize::from(!component.electric())] += 1;
+                let coefficients = point.coefficients();
+                let float = |value: f64| (value as f32).to_bits();
+                let slot = if general.changing(component) {
+                    values += 2 + 4 * coefficients.len();
+                    (values - 2 - 4 * coefficients.len()) as u32
+                } else {
+                    NONE
+                };
+                points.extend([
+                    (component.index() * size + point.index) as u32,
+                    (point_terms.len() / TERM_WORDS) as u32,
+                    coefficients.len() as u32,
+                    u32::from(point.nonlinear != (0.0, 0.0)),
+                    float(point.vacuum * point.relative),
+                    float(dt * point.conductivity() / 2.0),
+                    float(point.vacuum * point.nonlinear.0),
+                    float(point.vacuum * point.nonlinear.1),
+                    slot,
+                    0,
+                    0,
+                    0,
+                ]);
+                for term in coefficients {
+                    let kind = match term {
+                        Coefficients::Debye { .. } => 0,
+                        Coefficients::Pair { .. } => 1,
+                        Coefficients::Oscillator { .. } => 2,
+                    };
+                    point_terms.push(kind);
+                    point_terms.extend(coefficient_words(term).map(f32::to_bits));
+                    point_terms.extend([0; TERM_WORDS - 5]);
+                }
+            }
+        }
+        let general_points = counts[0] + counts[1];
+        let general_terms = point_terms.len() / TERM_WORDS;
+        points.extend(point_terms);
+        let general_buffer = storage("general", bytemuck::cast_slice(&points));
+        let general_state = empty(
+            "general state",
+            4 * (4 * general_points + 2 * general_terms),
+            storage_usage,
+        );
         let set = || {
             (
-                empty("drives", 4 * BATCH * waves, storage_usage),
+                empty("drives", 4 * BATCH * (waves + values), storage_usage),
                 empty("gather index", 4 * gather_capacity, storage_usage),
                 empty("gathered", 4 * gather_capacity, storage_usage),
                 empty("partials", 4 * BATCH * groups, storage_usage),
@@ -488,6 +585,10 @@ impl Gpu {
             psi_base,
             psi_count,
             copies: (&ranges_h, &ranges_e),
+            walls: walls.len(),
+            general: (counts[0], counts[1]),
+            values,
+            dt,
         });
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("fdtd_3d"),
@@ -526,6 +627,9 @@ impl Gpu {
                 entry(12, write, false),
                 entry(13, write, false),
                 entry(14, wgpu::BufferBindingType::Uniform, true),
+                entry(15, read, false),
+                entry(16, read, false),
+                entry(17, write, false),
             ],
         });
         fn whole(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
@@ -562,6 +666,9 @@ impl Gpu {
                                 size: wgpu::BufferSize::new(std::mem::size_of::<Step>() as u64),
                             }),
                         },
+                        whole(15, &walls_buffer),
+                        whole(16, &general_buffer),
+                        whole(17, &general_state),
                     ],
                 });
                 Set {
@@ -604,6 +711,11 @@ impl Gpu {
             update_e: pipeline("update_e"),
             correct_h: some(jh, "correct_h"),
             correct_e: some(je, "correct_e"),
+            walls_h: some(walls.len(), "walls_h").map(|pipeline| (pipeline, walls.len())),
+            keep_e: some(counts[0], "keep_e").map(|pipeline| (pipeline, counts[0])),
+            keep_h: some(counts[1], "keep_h").map(|pipeline| (pipeline, counts[1])),
+            general_e: some(counts[0], "general_e"),
+            general_h: some(counts[1], "general_h"),
             copies_h: copy_pipelines(&ranges_h, "h"),
             copies_e: copy_pipelines(&ranges_e, "e"),
             aux_h: some(ah, "aux_h"),
@@ -618,6 +730,7 @@ impl Gpu {
             s,
             targets: (jh, je),
             waves,
+            values,
             aux: (ae, ah),
             gather_capacity,
             groups,
@@ -650,6 +763,11 @@ impl Gpu {
         self.waves
     }
 
+    /// The general points' values per step that change in time.
+    pub fn values(&self) -> usize {
+        self.values
+    }
+
     /// Starts stepping the fields from step `first`, one step per entry of
     /// `reads`, which says what to gather after it; `drives` holds each
     /// step's sources, a row of every wave's, and `energy` whether to sum
@@ -667,7 +785,7 @@ impl Gpu {
         let set = self.next_set;
         self.next_set = 1 - set;
         let buffers = &self.sets[set];
-        if self.waves > 0 {
+        if !drives.is_empty() {
             self.queue
                 .write_buffer(&buffers.drives, 0, bytemuck::cast_slice(drives));
         }
@@ -719,11 +837,23 @@ impl Gpu {
             for (k, (step_reads, slot)) in reads.iter().zip(&slots).enumerate() {
                 let offset = [(k as u64 * STEP_STRIDE) as u32];
                 pass.set_bind_group(0, &buffers.bind_group, &offset);
+                if let Some((pipeline, count)) = &p.keep_h {
+                    pass.set_pipeline(pipeline);
+                    pass.dispatch_workgroups(linear(*count), 1, 1);
+                }
                 pass.set_pipeline(&p.update_h);
                 pass.dispatch_workgroups(grid[0], grid[1], grid[2]);
+                if let Some((pipeline, count)) = &p.walls_h {
+                    pass.set_pipeline(pipeline);
+                    pass.dispatch_workgroups(linear(*count), 1, 1);
+                }
                 if let Some(pipeline) = &p.correct_h {
                     pass.set_pipeline(pipeline);
                     pass.dispatch_workgroups(linear(jh), 1, 1);
+                }
+                if let (Some(pipeline), Some((_, count))) = (&p.general_h, &p.keep_h) {
+                    pass.set_pipeline(pipeline);
+                    pass.dispatch_workgroups(linear(*count), 1, 1);
                 }
                 for (pipeline, count) in &p.copies_h {
                     pass.set_pipeline(pipeline);
@@ -733,11 +863,19 @@ impl Gpu {
                     pass.set_pipeline(pipeline);
                     pass.dispatch_workgroups(linear(ah), 1, 1);
                 }
+                if let Some((pipeline, count)) = &p.keep_e {
+                    pass.set_pipeline(pipeline);
+                    pass.dispatch_workgroups(linear(*count), 1, 1);
+                }
                 pass.set_pipeline(&p.update_e);
                 pass.dispatch_workgroups(grid[0], grid[1], grid[2]);
                 if let Some(pipeline) = &p.correct_e {
                     pass.set_pipeline(pipeline);
                     pass.dispatch_workgroups(linear(je), 1, 1);
+                }
+                if let (Some(pipeline), Some((_, count))) = (&p.general_e, &p.keep_e) {
+                    pass.set_pipeline(pipeline);
+                    pass.dispatch_workgroups(linear(*count), 1, 1);
                 }
                 for (pipeline, count) in &p.copies_e {
                     pass.set_pipeline(pipeline);
@@ -903,6 +1041,12 @@ struct ShaderSpec<'a> {
     psi_base: [[usize; 3]; 6],
     psi_count: [[usize; 3]; 6],
     copies: (&'a [std::ops::Range<usize>], &'a [std::ops::Range<usize>]),
+    walls: usize,
+    /// The general points of E and of H.
+    general: (usize, usize),
+    /// The values per step that change in time.
+    values: usize,
+    dt: f64,
 }
 
 /// The shader's source: the template with its constants, and each
@@ -1016,6 +1160,11 @@ fn copy_{field}{axis}(@builtin(global_invocation_id) id: vec3<u32>) {{
         .replace("{AH}", &spec.aux.1.to_string())
         .replace("{WAVES}", &spec.waves.to_string())
         .replace("{EW}", &spec.groups.to_string())
+        .replace("{WALLS}", &spec.walls.to_string())
+        .replace("{GE}", &spec.general.0.to_string())
+        .replace("{GV}", &spec.values.to_string())
+        .replace("{GH}", &spec.general.1.to_string())
+        .replace("{DT}", &format!("{:e}", spec.dt as f32))
         .replace("{WG}", &WORKGROUP.map(|size| size.to_string()).join(", "))
         .replace("{UPDATE_H}", &updates(Component::H))
         .replace("{UPDATE_E}", &updates(Component::E))

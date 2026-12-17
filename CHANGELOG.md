@@ -6,6 +6,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 ### Added
+ - conformal walls, lossy metal and GPU dispersive, nonlinear and time-varying materials in the 3D FDTD; runs whose fields diverge now fail
  - Output, element, port and source forms edit x and z in 2D and x, y and z in 3D
  - 3D FDTD steps materials that vary in space and time, dispersive and nonlinear materials
  - a 3D view of 3D projects (three.js), with 3D shape and transform forms

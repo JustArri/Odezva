@@ -611,9 +611,14 @@ fn the_gpu_steps_as_the_cpu_does() {
             .unwrap();
         project
             .create_object(ObjectInput::new(
-                "block",
+                "rod",
                 PEC,
-                cuboid(("6", "6", "20"), ("10", "14", "22")),
+                Shape::Cylinder {
+                    start: point("8", "6", "21"),
+                    end: point("8", "14", "21"),
+                    radius: "1.7".into(),
+                    inner_radius: None,
+                },
             ))
             .unwrap();
         plane_wave(&mut project, theta, phi, psi);
@@ -1016,4 +1021,431 @@ fn a_sudden_permittivity_switch_splits_a_pulse_as_d_and_b_continuity_say() {
     let forward = peak(1, 2.5e-9, 4.8e-9) / incident;
     assert!((forward - 0.375).abs() < 0.01, "forward {forward}");
     assert!((backward - 0.125).abs() < 0.01, "backward {backward}");
+}
+
+/// Bessel's Jₙ(x), by the trapezoid rule over a period, which converges
+/// exponentially.
+fn bessel_j(n: i32, x: f64) -> f64 {
+    let samples = 256;
+    (0..samples)
+        .map(|k| {
+            let tau = 2.0 * PI * k as f64 / samples as f64;
+            (n as f64 * tau - x * tau.sin()).cos()
+        })
+        .sum::<f64>()
+        / samples as f64
+}
+
+/// Y₀(x) and Y₁(x) for x > 0 by their integrals (Simpson's rule), and Yₙ
+/// from them by the upward recurrence, which is stable.
+fn bessel_y(count: usize, x: f64) -> Vec<f64> {
+    let simpson = |f: &dyn Fn(f64) -> f64, a: f64, b: f64, steps: usize| {
+        let h = (b - a) / steps as f64;
+        let inner: f64 = (1..steps)
+            .map(|k| f(a + k as f64 * h) * if k % 2 == 1 { 4.0 } else { 2.0 })
+            .sum();
+        (f(a) + inner + f(b)) * h / 3.0
+    };
+    let order = |n: f64| {
+        let first = simpson(&|t: f64| (x * t.sin() - n * t).sin(), 0.0, PI, 2000) / PI;
+        let mut end = 1.0;
+        while x * f64::sinh(end) - n * end < 60.0 {
+            end += 0.5;
+        }
+        let second = simpson(
+            &|t: f64| ((n * t).exp() + (n * PI).cos() * (-n * t).exp()) * (-x * t.sinh()).exp(),
+            0.0,
+            end,
+            20_000,
+        ) / PI;
+        first - second
+    };
+    let mut y = vec![order(0.0), order(1.0)];
+    for n in 1..count {
+        let next = 2.0 * n as f64 / x * y[n] - y[n - 1];
+        y.push(next);
+    }
+    y
+}
+
+/// The analytic field along the axis of a perfectly conducting cylinder
+/// along y, `radius` m at `center` (x, z), at (x, z) m, for a unit plane
+/// wave along +z with phase 0 at z = 0 (e^{jωt}): E_y when E is `along`
+/// it, else η H_y.
+fn pec_rod_field(
+    frequency: f64,
+    along: bool,
+    radius: f64,
+    center: (f64, f64),
+    (x, z): (f64, f64),
+) -> Complex {
+    const TERMS: usize = 24;
+    let k = 2.0 * PI * frequency / C_0;
+    let (dx, dz) = (x - center.0, z - center.1);
+    let rho = dx.hypot(dz);
+    let angle = dx.atan2(dz);
+    let j = |n: i32, x: f64| bessel_j(n, x);
+    let dj = |n: i32, x: f64| (j(n - 1, x) - j(n + 1, x)) / 2.0;
+    let ya = bessel_y(TERMS + 2, k * radius);
+    let yr = bessel_y(TERMS + 2, k * rho);
+    let y_minus = |y: &[f64], n: i32| if n == 0 { -y[1] } else { y[n as usize - 1] };
+    let mut total = Complex::new(0.0, 0.0);
+    for n in 0..TERMS as i32 {
+        let ka = k * radius;
+        // The outgoing Hankel function Hₙ⁽²⁾ = Jₙ − j Yₙ at the wall.
+        let (value, wall) = if along {
+            (j(n, ka), Complex::new(j(n, ka), -ya[n as usize]))
+        } else {
+            (
+                dj(n, ka),
+                Complex::new(dj(n, ka), -(y_minus(&ya, n) - ya[n as usize + 1]) / 2.0),
+            )
+        };
+        let a = Complex::new(-value, 0.0) / wall;
+        let radial =
+            Complex::new(j(n, k * rho), 0.0) + a * Complex::new(j(n, k * rho), -yr[n as usize]);
+        let weight = if n == 0 { 1.0 } else { 2.0 };
+        total += Complex::cis(-PI / 2.0 * n as f64) * radial * (weight * (n as f64 * angle).cos());
+    }
+    Complex::cis(-k * center.1) * total
+}
+
+/// The largest error of the field along a perfectly conducting cylinder
+/// along y, 12 mm across, in a cell periodic along y, against the series,
+/// over the lines through its center at 5 GHz: E along the axis
+/// (`along`) or in the plane; at `cells` per wavelength with `subpixel`
+/// samples.
+fn pec_rod_error(along: bool, cells: &str, subpixel: &str) -> f64 {
+    let mut project = Project::new(
+        "fdtd 3d".into(),
+        Dimension::Three,
+        Units::default(),
+        Interval::new("1".into(), "10".into()),
+    )
+    .unwrap();
+    project
+        .update_domain(DomainPatch {
+            boundaries: Some(Faces {
+                x_min: Some(Boundary::Open),
+                x_max: Some(Boundary::Open),
+                y_min: Some(Boundary::Periodic),
+                y_max: Some(Boundary::Periodic),
+                z_min: Boundary::Open,
+                z_max: Boundary::Open,
+            }),
+            padding: Some(Faces::all(Dimension::Three, "0".to_owned())),
+            ..Default::default()
+        })
+        .unwrap();
+    project
+        .create_object(ObjectInput::new(
+            "space",
+            VACUUM,
+            cuboid(("0", "0", "0"), ("60", "2", "60")),
+        ))
+        .unwrap();
+    project
+        .create_object(ObjectInput::new(
+            "rod",
+            PEC,
+            Shape::Cylinder {
+                start: point("30", "0", "30"),
+                end: point("30", "2", "30"),
+                radius: "6".into(),
+                inner_radius: None,
+            },
+        ))
+        .unwrap();
+    plane_wave(&mut project, "0", "0", if along { "90" } else { "0" });
+    let field = if along {
+        MonitorField::E
+    } else {
+        MonitorField::H
+    };
+    for (min, max) in [
+        (("0", "1", "30"), ("60", "1", "30")),
+        (("30", "1", "0"), ("30", "1", "60")),
+    ] {
+        project
+            .create_output(OutputInput {
+                name: format!("{field:?} from {min:?}"),
+                kind: OutputKind::FieldMonitor {
+                    field,
+                    at: Sampling::Frequency {
+                        frequency: "5".into(),
+                    },
+                    region: Some(Region {
+                        min: point(min.0, min.1, min.2),
+                        max: point(max.0, max.1, max.2),
+                    }),
+                },
+            })
+            .unwrap();
+    }
+    let results = run_setup(
+        &mut project,
+        SolverSetup::new("fdtd_3d")
+            .with("cells_per_wavelength", cells)
+            .with("min_cell_size", "0.01")
+            .with("subpixel", subpixel)
+            .with_choice("stop", "duration")
+            .with("duration", "3"),
+    )
+    .unwrap();
+    let eta = (super::medium::MU_0 / super::medium::EPS_0).sqrt();
+    let scale = if along { 1.0 } else { eta };
+    let mut worst: f64 = 0.0;
+    for index in 0..2 {
+        let OutputData::FieldSnapshot(snapshot) = &results.outputs[index].data else {
+            panic!("field snapshot expected");
+        };
+        let Grid::Rectilinear {
+            x: Some(x),
+            z: Some(z),
+            ..
+        } = &snapshot.grid
+        else {
+            panic!("a rectilinear grid expected");
+        };
+        let (x, z) = (real(&x.data), real(&z.data));
+        let values = complex(&snapshot.y.data);
+        for (k, value) in values.iter().enumerate() {
+            // On the grid line nearest the center.
+            let at = if index == 0 {
+                (x[k % x.len()], z[0])
+            } else {
+                (x[0], z[k % z.len()])
+            };
+            let rho = (at.0 - 30e-3).hypot(at.1 - 30e-3);
+            // The wall's neighborhood is interpolated across it, and the
+            // open faces' layers reflect a little of what scatters.
+            let inside = |v: f64| (8e-3..=52e-3).contains(&v);
+            if rho < 7.5e-3 || !inside(at.0) || !inside(at.1) {
+                continue;
+            }
+            let expected = pec_rod_field(5e9, along, 6e-3, (30e-3, 30e-3), at);
+            worst = worst.max((*value * scale - expected).abs());
+        }
+    }
+    worst
+}
+
+#[test]
+fn conducting_cylinders_scatter_as_the_series_says_with_conformal_walls() {
+    // H along the axis: the cut faces' contours bring the staircase's 8 %
+    // to 2 % and 0.7 % at 15 and 30 cells per wavelength. E along it: 4.9 %
+    // and 2.6 %, against the staircase's 14 %, first order as in 2D.
+    for (along, coarse_limit, fine_limit) in [(false, 0.025, 0.01), (true, 0.06, 0.035)] {
+        let (coarse, fine, staircase) = (
+            pec_rod_error(along, "15", "4"),
+            pec_rod_error(along, "30", "4"),
+            pec_rod_error(along, "30", "1"),
+        );
+        assert!(
+            coarse < coarse_limit && fine < fine_limit,
+            "E along the axis {along}: {coarse} and {fine}"
+        );
+        assert!(
+            staircase > 4.0 * fine,
+            "E along the axis {along}: the staircase's {staircase}"
+        );
+    }
+}
+
+fn lossy_metal(project: &mut Project, sigma: &str) -> MaterialId {
+    project
+        .create_material(MaterialInput {
+            name: format!("metal {sigma}"),
+            preview_color: None,
+            kind: MaterialKind::LossyMetal(crate::data::material::lossy_metal::LossyMetal {
+                sigma: sigma.into(),
+                mu_r: "1".into(),
+            }),
+        })
+        .unwrap()
+}
+
+#[test]
+fn a_lossy_metal_plate_reflects_what_its_surface_impedance_says() {
+    // σ = 100 S/m: |R| is 0.92–0.97 over the band, so a perfect
+    // conductor's standing wave would be off by several percent.
+    let eta = (super::medium::MU_0 / super::medium::EPS_0).sqrt();
+    for (psi, component) in [("0", 0), ("90", 1)] {
+        let mut project = project(("2", "2", "60"), Boundary::Periodic, Boundary::Open);
+        let metal = lossy_metal(&mut project, "100");
+        project
+            .create_object(ObjectInput::new(
+                "plate",
+                metal,
+                cuboid(("0", "0", "40"), ("2", "2", "50")),
+            ))
+            .unwrap();
+        plane_wave(&mut project, "0", "0", psi);
+        for frequency in ["3", "5", "8"] {
+            line_monitor(&mut project, frequency, "1", "60");
+        }
+        let results = run(&mut project, "60");
+        for (index, frequency) in [3e9, 5e9, 8e9].into_iter().enumerate() {
+            let k = 2.0 * PI * frequency / C_0;
+            let z = crate::data::material::lossy_metal::surface_impedance(100.0, 1.0, frequency);
+            let r = (z - Complex::new(eta, 0.0)) / (z + Complex::new(eta, 0.0));
+            let worst = along_z(&results, index, component)
+                .into_iter()
+                .filter(|(z, _)| *z < 39e-3)
+                .map(|(z, value)| {
+                    let expected = Complex::cis(-k * z) + r * Complex::cis(-k * (80e-3 - z));
+                    (value - expected).abs()
+                })
+                .fold(0.0, f64::max);
+            assert!(worst < 0.015, "ψ {psi} at {frequency} Hz: off by {worst}");
+        }
+    }
+}
+
+#[test]
+fn curved_walls_stay_stable_over_a_long_run() {
+    // A perfectly conducting and a lossy metal sphere cut faces at every
+    // share; their floors keep the uncut time step. Over some 3·10⁴ steps
+    // the field decays and never grows back.
+    let mut project = project(("12", "12", "40"), Boundary::Periodic, Boundary::Open);
+    let metal = lossy_metal(&mut project, "1e4");
+    for (name, material, z) in [("pec", PEC, "12"), ("metal", metal, "28")] {
+        project
+            .create_object(ObjectInput::new(
+                name,
+                material,
+                Shape::Sphere {
+                    center: point("6", "6", z),
+                    radius: "4.3".into(),
+                },
+            ))
+            .unwrap();
+    }
+    plane_wave(&mut project, "0", "0", "40");
+    probe(&mut project, Component::X, ("2", "3", "20"));
+    let results = run_setup(
+        &mut project,
+        SolverSetup::new("fdtd_3d")
+            .with("cells_per_wavelength", "30")
+            .with("min_cell_size", "0.01")
+            .with_choice("stop", "duration")
+            .with("duration", "50"),
+    )
+    .unwrap();
+    let (_, _, values) = signal(&results, 0);
+    let peak = values.iter().fold(0.0f64, |p, v| p.max(v.abs()));
+    let tail = values[values.len() * 9 / 10..]
+        .iter()
+        .fold(0.0f64, |p, v| p.max(v.abs()));
+    assert!(
+        tail < 1e-5 * peak,
+        "the tail is {} of the peak",
+        tail / peak
+    );
+}
+
+#[test]
+fn general_materials_step_on_the_gpu_as_on_the_cpu() {
+    use crate::data::material::{DispersionTerm, Nonlinear};
+    if let Err(why) = super::gpu::probe() {
+        eprintln!("skipped: {why}");
+        return;
+    }
+    // A graded Lorentz slab whose term varies in time, a Drude sphere
+    // with magnetic Debye terms whose ε_r and σ_m switch, and a χ⁽³⁾
+    // block, crossed obliquely in an open box.
+    let mut project = project(("24", "24", "30"), Boundary::Open, Boundary::Open);
+    let lorentz = named(
+        &mut project,
+        "lorentz",
+        NormalMaterial {
+            electric_dispersion: vec![DispersionTerm::Lorentz {
+                delta: "1 + ($z - 6) / 4 + 0.3 * sin(20 * $t)".into(),
+                resonance_frequency: "7".into(),
+                damping: "1".into(),
+            }],
+            ..normal("2")
+        },
+    );
+    let drude = named(
+        &mut project,
+        "drude",
+        NormalMaterial {
+            electric_dispersion: vec![DispersionTerm::Drude {
+                plasma_frequency: "6".into(),
+                collision_frequency: "2".into(),
+            }],
+            magnetic_dispersion: vec![DispersionTerm::Debye {
+                delta: "1".into(),
+                relaxation_time: "0.03".into(),
+            }],
+            sigma_m: "1000 + 1000 * tanh(($t - 0.7) / 0.05)".into(),
+            ..normal("3 + 0.5 * tanh(($t - 0.5) / 0.1)")
+        },
+    );
+    let kerr = named(
+        &mut project,
+        "kerr",
+        NormalMaterial {
+            nonlinear: Some(Nonlinear {
+                chi2: Some("0.02".into()),
+                chi3: Some("0.05".into()),
+            }),
+            ..normal("1.5")
+        },
+    );
+    project
+        .create_object(ObjectInput::new(
+            "slab",
+            lorentz,
+            cuboid(("8", "8", "6"), ("16", "16", "10")),
+        ))
+        .unwrap();
+    project
+        .create_object(ObjectInput::new(
+            "sphere",
+            drude,
+            Shape::Sphere {
+                center: point("12", "12", "16"),
+                radius: "3".into(),
+            },
+        ))
+        .unwrap();
+    project
+        .create_object(ObjectInput::new(
+            "block",
+            kerr,
+            cuboid(("6", "6", "21"), ("18", "18", "25")),
+        ))
+        .unwrap();
+    plane_wave(&mut project, "25", "30", "60");
+    probe(&mut project, Component::X, ("12", "12", "27"));
+    probe(&mut project, Component::Y, ("8", "15", "13"));
+    line_monitor(&mut project, "6", "11", "30");
+    let setup = |id: &str| {
+        SolverSetup::new(id)
+            .with("cells_per_wavelength", "12")
+            .with("min_cell_size", "0.01")
+            .with_choice("stop", "duration")
+            .with("duration", "1.5")
+    };
+    let cpu = run_on(&mut project, setup("fdtd_3d"), &Fdtd3d).unwrap();
+    let gpu = run_on(&mut project, setup("fdtd_3d_gpu"), &Fdtd3dGpu).unwrap();
+    for (index, (a, b)) in flat(&cpu).iter().zip(&flat(&gpu)).enumerate() {
+        let peak = a.iter().map(|v| v.abs()).fold(0.0, f64::max);
+        let worst = a
+            .iter()
+            .zip(b)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f64::max);
+        eprintln!(
+            "output {index}, peak {peak:.3e}, off by {:.2e}",
+            worst / peak
+        );
+        assert!(peak > 0.0, "output {index} sees nothing");
+        assert!(
+            worst < 1e-4 * peak,
+            "output {index} is off by {worst} of {peak}"
+        );
+    }
 }
