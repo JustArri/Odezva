@@ -3,6 +3,7 @@ import { parseNpy, type NpyArray } from '$lib/api/npy';
 import { jobServiceUrl } from '$lib/api/services';
 import type {
     ArrayRef,
+    Extent,
     JobId,
     NetworkParameters,
     OutputId,
@@ -49,6 +50,59 @@ async function fetchNpy(url: string): Promise<ArrayBuffer> {
 /** One result array, fetched as `.npy`. */
 export function loadArray(job: JobId, owner: Owner, ref: ArrayRef): Promise<NpyArray> {
     return cached(datasetUrl(job, owner, ref.dataset));
+}
+
+/** Frames `start` to `start + count` of a result array along its first axis; not cached
+ * here, as whoever asks for frames keeps those it needs. */
+export async function loadFrames(
+    job: JobId,
+    owner: Owner,
+    ref: ArrayRef,
+    start: number,
+    count: number
+): Promise<NpyArray> {
+    const url = `${datasetUrl(job, owner, ref.dataset)}?start=${start}&count=${count}`;
+    return parseNpy(await fetchNpy(url));
+}
+
+const extents = new Map<string, Promise<Extent>>();
+
+/** The range of each of an output's `datasets`, and the largest magnitude of the vector
+ * they form, without fetching them. */
+export function loadExtent(job: JobId, output: OutputId, datasets: string[]): Promise<Extent> {
+    const query = new URLSearchParams({ datasets: datasets.join(',') });
+    const url = `${jobServiceUrl(job)}/api/jobs/${job}/results/${output}/extent?${query}`;
+    let entry = extents.get(url);
+    if (!entry) {
+        entry = fetchJson<Extent>(url);
+        entry.catch(() => extents.delete(url));
+        extents.set(url, entry);
+    }
+    return entry;
+}
+
+async function fetchJson<T>(url: string): Promise<T> {
+    let response: Response;
+    try {
+        response = await fetch(url);
+    } catch (error) {
+        throw new OfflineError('runtime', error);
+    }
+    const text = await response.text();
+    if (!response.ok) {
+        let body: { message?: string } | undefined;
+        try {
+            body = JSON.parse(text);
+        } catch {
+            body = undefined;
+        }
+        throw new ApiError(
+            response.status,
+            body?.message || text.trim() || response.statusText,
+            body
+        );
+    }
+    return JSON.parse(text);
 }
 
 /** An S-parameters output's matrix in the form `parameters`, `[frequency, i, j]`; for S,

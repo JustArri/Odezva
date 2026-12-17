@@ -332,6 +332,44 @@ fn the_store_keeps_jobs_and_results() {
         panic!("a grid along z expected");
     };
     assert_eq!(z.dataset, "e0m0.grid.z");
+
+    // Frames of a series read alone, and its extent without reading it.
+    let owner = Owner::Output(index.outputs[1].output);
+    let full = store.dataset(job.id, &owner, &movie.y.dataset).unwrap();
+    let (frames, width) = (full.shape[0], full.shape[1..].iter().product::<usize>());
+    let bytes = store
+        .dataset_frames(job.id, &owner, &movie.y.dataset, 1, 2)
+        .unwrap();
+    let (shape, data) = super::npy::read(bytes.as_slice()).unwrap();
+    assert_eq!(shape[0], 2);
+    assert_eq!(&shape[1..], &full.shape[1..]);
+    let ArrayData::Real(all) = &full.data else {
+        panic!("real values expected");
+    };
+    assert_eq!(data, ArrayData::Real(all[width..3 * width].to_vec()));
+    for (start, count) in [(frames, 1), (frames - 1, 2), (0, 0)] {
+        assert!(matches!(
+            store.dataset_frames(job.id, &owner, &movie.y.dataset, start, count),
+            Err(StoreError::Invalid(_))
+        ));
+    }
+    let names = [&movie.x, &movie.y, &movie.z].map(|array| array.dataset.clone());
+    let extent = store.extent(job.id, &owner, &names).unwrap();
+    let components = names.map(
+        |name| match store.dataset(job.id, &owner, &name).unwrap().data {
+            ArrayData::Real(values) => values,
+            ArrayData::Complex(_) => panic!("real values expected"),
+        },
+    );
+    for (range, values) in extent.datasets.iter().zip(&components) {
+        let min = values.iter().copied().fold(f64::INFINITY, f64::min);
+        let max = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        assert_eq!((range.min, range.max), (min, max));
+    }
+    let magnitude = (0..components[0].len())
+        .map(|i| components.iter().map(|c| c[i] * c[i]).sum::<f64>().sqrt())
+        .fold(0.0, f64::max);
+    assert!((extent.magnitude.unwrap() - magnitude).abs() <= 1e-12 * magnitude);
     let s = &index.outputs[4];
     let read = store
         .dataset(job.id, &Owner::Output(s.output), "values")

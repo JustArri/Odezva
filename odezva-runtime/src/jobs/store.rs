@@ -20,7 +20,7 @@ use crate::{
         network::{NetworkParameters, convert},
         npy,
         resonances::{Resonances, Span, fit_time_signal},
-        results::{Array, ArrayData, ArrayRef, Complex, OutputData, Results, SMatrix},
+        results::{Array, ArrayData, ArrayRef, Complex, Dtype, OutputData, Results, SMatrix},
         touchstone::{Touchstone, TouchstoneOptions, TouchstoneVersion},
     },
 };
@@ -30,9 +30,75 @@ use odezva_core::waveform::Waveform;
 use std::{
     fmt::{self, Write as _},
     fs::{self, File},
-    io::{self, BufReader, BufWriter, Write},
+    io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
 };
+
+/// The smallest and largest value of a stored array.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, utoipa::ToSchema)]
+pub struct Range {
+    pub min: f64,
+    pub max: f64,
+}
+
+impl Range {
+    fn include(&mut self, value: Complex, dtype: Dtype) {
+        let value = match dtype {
+            Dtype::Real => value.re,
+            Dtype::Complex => value.re.hypot(value.im),
+        };
+        self.min = self.min.min(value);
+        self.max = self.max.max(value);
+        if dtype == Dtype::Complex {
+            self.min = self.min.min(0.0);
+        }
+    }
+
+    /// An empty array's range is 0 to 0.
+    fn finish(self) -> Self {
+        if self.min > self.max {
+            Range { min: 0.0, max: 0.0 }
+        } else {
+            self
+        }
+    }
+}
+
+/// Stored arrays' ranges, and their largest magnitude as a vector.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, utoipa::ToSchema)]
+pub struct Extent {
+    /// Per array, in the order asked.
+    pub datasets: Vec<Range>,
+    /// The largest √(Σ |vᵢ|²) over the points; absent when the arrays'
+    /// shapes differ.
+    pub magnitude: Option<f64>,
+}
+
+/// Reads the next `count` values of `dtype` from `file` into `bytes`,
+/// handing each to `each` with its place in the chunk.
+fn read_values(
+    file: &mut impl Read,
+    dtype: Dtype,
+    bytes: &mut [u8],
+    count: usize,
+    mut each: impl FnMut(usize, Complex),
+) -> io::Result<()> {
+    let width = match dtype {
+        Dtype::Real => 8,
+        Dtype::Complex => 16,
+    };
+    let bytes = &mut bytes[..count * width];
+    file.read_exact(bytes)?;
+    let number = |at: usize| f64::from_le_bytes(bytes[at..at + 8].try_into().expect("8 bytes"));
+    for i in 0..count {
+        let value = match dtype {
+            Dtype::Real => Complex::new(number(8 * i), 0.0),
+            Dtype::Complex => Complex::new(number(16 * i), number(16 * i + 8)),
+        };
+        each(i, value);
+    }
+    Ok(())
+}
 
 /// What a dataset belongs to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -611,6 +677,119 @@ impl JobStore {
     ) -> Result<Vec<u8>, StoreError> {
         let array = self.dataset_ref(id, owner, dataset)?;
         Ok(fs::read(self.dataset_path(id, owner, &array.dataset))?)
+    }
+
+    /// Frames `start` to `start + count` of a stored array along its first
+    /// axis, as an `.npy` file of their own.
+    pub fn dataset_frames(
+        &self,
+        id: JobId,
+        owner: &Owner,
+        dataset: &str,
+        start: usize,
+        count: usize,
+    ) -> Result<Vec<u8>, StoreError> {
+        let array = self.dataset_ref(id, owner, dataset)?;
+        let Some((&frames, frame_shape)) = array.shape.split_first() else {
+            return Err(StoreError::Invalid(format!(
+                "dataset '{dataset}' has no frames: it is a single value"
+            )));
+        };
+        let end = start.checked_add(count).filter(|&end| end <= frames);
+        let Some(end) = end.filter(|_| count > 0) else {
+            return Err(StoreError::Invalid(format!(
+                "frames {start} to {} are not within the {frames} of dataset '{dataset}'",
+                start.saturating_add(count)
+            )));
+        };
+        let width = match array.dtype {
+            Dtype::Real => 8,
+            Dtype::Complex => 16,
+        };
+        let frame_bytes = frame_shape.iter().product::<usize>() * width;
+        let mut file = BufReader::new(File::open(self.dataset_path(id, owner, &array.dataset))?);
+        npy::read_preamble(&mut file)?;
+        file.seek(SeekFrom::Current((start * frame_bytes) as i64))?;
+        let shape: Vec<usize> = std::iter::once(end - start)
+            .chain(frame_shape.iter().copied())
+            .collect();
+        let mut bytes = npy::preamble(array.dtype, &shape)?;
+        let data = bytes.len();
+        bytes.resize(data + (end - start) * frame_bytes, 0);
+        file.read_exact(&mut bytes[data..])?;
+        Ok(bytes)
+    }
+
+    /// Each stored array's smallest and largest value (a complex one's
+    /// largest modulus, with 0 as its smallest), and the largest magnitude
+    /// of the vector they form point by point, when they share a shape.
+    pub fn extent(
+        &self,
+        id: JobId,
+        owner: &Owner,
+        datasets: &[String],
+    ) -> Result<Extent, StoreError> {
+        const CHUNK: usize = 1 << 16;
+        let arrays = datasets
+            .iter()
+            .map(|dataset| self.dataset_ref(id, owner, dataset))
+            .collect::<Result<Vec<_>, _>>()?;
+        let shared = arrays.windows(2).all(|pair| pair[0].shape == pair[1].shape);
+        let mut files = arrays
+            .iter()
+            .map(|array| {
+                let mut file =
+                    BufReader::new(File::open(self.dataset_path(id, owner, &array.dataset))?);
+                npy::read_preamble(&mut file)?;
+                Ok(file)
+            })
+            .collect::<Result<Vec<_>, StoreError>>()?;
+        let mut ranges = vec![
+            Range {
+                min: f64::INFINITY,
+                max: f64::NEG_INFINITY,
+            };
+            arrays.len()
+        ];
+        let mut magnitude: f64 = 0.0;
+        let mut bytes = vec![0u8; CHUNK * 16];
+        let mut squares = vec![0.0; CHUNK];
+        let mut remaining = arrays
+            .first()
+            .map_or(0, |array| array.shape.iter().product());
+        if !shared {
+            // Each array on its own, with no magnitude.
+            for ((array, file), range) in arrays.iter().zip(&mut files).zip(&mut ranges) {
+                let mut left: usize = array.shape.iter().product();
+                while left > 0 {
+                    let n = left.min(CHUNK);
+                    read_values(file, array.dtype, &mut bytes, n, |_, value| {
+                        range.include(value, array.dtype)
+                    })?;
+                    left -= n;
+                }
+            }
+            return Ok(Extent {
+                datasets: ranges.into_iter().map(Range::finish).collect(),
+                magnitude: None,
+            });
+        }
+        while remaining > 0 {
+            let n = remaining.min(CHUNK);
+            squares[..n].fill(0.0);
+            for ((array, file), range) in arrays.iter().zip(&mut files).zip(&mut ranges) {
+                read_values(file, array.dtype, &mut bytes, n, |i, value| {
+                    range.include(value, array.dtype);
+                    squares[i] += value.re * value.re + value.im * value.im;
+                })?;
+            }
+            magnitude = squares[..n].iter().fold(magnitude, |peak, &s| peak.max(s));
+            remaining -= n;
+        }
+        Ok(Extent {
+            datasets: ranges.into_iter().map(Range::finish).collect(),
+            magnitude: Some(magnitude.sqrt()),
+        })
     }
 
     /// Only for owners and datasets found in the index.

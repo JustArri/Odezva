@@ -317,6 +317,15 @@ other addresses). `bun run check` and
   files the server writes into a `Float64Array` (complex interleaved);
   `lib/results.ts` fetches them with `Accept: application/x-npy` and keeps
   the last 24 for the session, since results never change.
+- **Series a few frames at a time:** a field or scalar series is not
+  fetched whole (a monitor of the whole domain over time can take
+  gigabytes). `lib/seriesFrames.ts` fetches chunks of about 8 MB per
+  component around the frame shown, two ahead as playback goes on, and
+  keeps about 128 MB of them; the color scale comes from the `extent`
+  endpoint, so it holds still before every frame has loaded. Until a
+  frame arrives, the last one shown stays. For the dielectric lens's
+  monitor (2.4 MB a frame over three components) the loader keeps up with
+  about 80 frames a second.
 - **One uPlot wrapper** (`Plot.svelte`) for every result chart: it reads the
   theme's colors and redraws when the theme changes, follows its width,
   shades x ranges behind the curves and takes new data without rebuilding,

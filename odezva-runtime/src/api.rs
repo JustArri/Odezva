@@ -2,7 +2,7 @@
 
 use crate::{
     events::Notification,
-    jobs::store::{Owner, ResonanceRequest, StoreError},
+    jobs::store::{Extent, Owner, ResonanceRequest, StoreError},
     pool::{JobManager, JobsError},
     status::{Machine, ServiceStatus},
 };
@@ -92,6 +92,7 @@ pub fn api_router() -> OpenApiRouter<RuntimeState> {
         .routes(routes!(network))
         .routes(routes!(touchstone))
         .routes(routes!(resonances))
+        .routes(routes!(extent))
         .routes(routes!(dataset))
         .routes(routes!(diagnostic_dataset));
     let api = OpenApiRouter::new()
@@ -337,6 +338,21 @@ struct DatasetPath {
     output_id: OutputId,
     /// From the results index: `values`, `e0m0.values`, …
     dataset: String,
+}
+
+#[derive(Deserialize, IntoParams)]
+struct FramesQuery {
+    /// The first frame along the array's first axis; with `count`, only
+    /// those frames are served, the first axis shortened to them.
+    start: Option<usize>,
+    /// How many frames from `start` (default 0); absent: the whole array.
+    count: Option<usize>,
+}
+
+#[derive(Deserialize, IntoParams)]
+struct ExtentQuery {
+    /// Datasets of the output, comma-separated, such as `x,y,z`.
+    datasets: String,
 }
 
 #[derive(Deserialize, IntoParams)]
@@ -749,9 +765,10 @@ async fn results(
 #[utoipa::path(
     get,
     path = "/{job_id}/results/{output_id}/{dataset}",
-    params(DatasetPath),
     description = "One array. JSON by default; with `Accept: application/x-npy`, the NumPy file \
-        as stored (`numpy.load` reads it).",
+        as stored (`numpy.load` reads it). With `count`, only those frames along the first axis, \
+        such as a few time steps of a field series.",
+    params(DatasetPath, FramesQuery),
     responses(
         (status = OK, body = Array, description = "The array"),
         (status = OK, body = Vec<u8>, content_type = "application/x-npy", description = "The array as a NumPy file"),
@@ -765,9 +782,53 @@ async fn dataset(
         output_id,
         dataset,
     }): Path<DatasetPath>,
+    Query(frames): Query<FramesQuery>,
     headers: HeaderMap,
 ) -> JobResult<Response> {
-    serve_dataset(state, job_id, Owner::Output(output_id), dataset, &headers).await
+    serve_dataset(
+        state,
+        job_id,
+        Owner::Output(output_id),
+        dataset,
+        frames,
+        &headers,
+    )
+    .await
+}
+
+//--------------------------------------------------------------------------------------------------
+
+#[utoipa::path(
+    get,
+    path = "/{job_id}/results/{output_id}/extent",
+    params(OutputPath, ExtentQuery),
+    description = "The smallest and largest value of each dataset named, read without serving \
+        them: a color scale for a whole series before its frames load. A complex dataset gives \
+        its largest modulus, from 0. Datasets of one shape also give the largest magnitude of \
+        the vector they form point by point, such as |E| from its components.",
+    responses(
+        (status = OK, body = Extent, description = "The ranges, in the order asked"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Job, results or dataset not found"),
+    ),
+)]
+async fn extent(
+    State(state): State<RuntimeState>,
+    Path(OutputPath { job_id, output_id }): Path<OutputPath>,
+    Query(ExtentQuery { datasets }): Query<ExtentQuery>,
+) -> JobResult<Json<Extent>> {
+    let datasets: Vec<String> = datasets
+        .split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let extent = blocking(&state, move |jobs| {
+        Ok(jobs
+            .store()
+            .extent(job_id, &Owner::Output(output_id), &datasets)?)
+    })
+    .await?;
+    Ok(Json(extent))
 }
 
 //--------------------------------------------------------------------------------------------------
@@ -901,9 +962,9 @@ async fn resonances(
 #[utoipa::path(
     get,
     path = "/{job_id}/diagnostics/{diagnostic}/{dataset}",
-    params(DiagnosticDatasetPath),
+    params(DiagnosticDatasetPath, FramesQuery),
     description = "One array of a diagnostic. JSON by default; with `Accept: application/x-npy`, \
-        the NumPy file as stored.",
+        the NumPy file as stored. With `count`, only those frames along the first axis.",
     responses(
         (status = OK, body = Array, description = "The array"),
         (status = OK, body = Vec<u8>, content_type = "application/x-npy", description = "The array as a NumPy file"),
@@ -917,6 +978,7 @@ async fn diagnostic_dataset(
         diagnostic,
         dataset,
     }): Path<DiagnosticDatasetPath>,
+    Query(frames): Query<FramesQuery>,
     headers: HeaderMap,
 ) -> JobResult<Response> {
     serve_dataset(
@@ -924,20 +986,42 @@ async fn diagnostic_dataset(
         job_id,
         Owner::Diagnostic(diagnostic),
         dataset,
+        frames,
         &headers,
     )
     .await
 }
 
-/// A stored array, as JSON or as its `.npy` file if the client accepts it.
+/// A stored array or some of its frames, as JSON or as an `.npy` file if
+/// the client accepts it.
 async fn serve_dataset(
     state: RuntimeState,
     job_id: JobId,
     owner: Owner,
     dataset: String,
+    frames: FramesQuery,
     headers: &HeaderMap,
 ) -> JobResult<Response> {
-    if accepts_npy(headers) {
+    let npy = accepts_npy(headers);
+    if let Some(count) = frames.count {
+        let start = frames.start.unwrap_or(0);
+        let (bytes, unit) = blocking(&state, move |jobs| {
+            let store = jobs.store();
+            let unit = store.dataset_ref(job_id, &owner, &dataset)?.unit;
+            Ok((
+                store.dataset_frames(job_id, &owner, &dataset, start, count)?,
+                unit,
+            ))
+        })
+        .await?;
+        if npy {
+            return Ok(([(header::CONTENT_TYPE, "application/x-npy")], bytes).into_response());
+        }
+        let (shape, data) = npy::read(bytes.as_slice())
+            .map_err(|error| JobApiError::new(ErrorCode::Internal, error.to_string()))?;
+        return Ok(Json(Array { shape, unit, data }).into_response());
+    }
+    if npy {
         let bytes = blocking(&state, move |jobs| {
             Ok(jobs.store().dataset_file(job_id, &owner, &dataset)?)
         })

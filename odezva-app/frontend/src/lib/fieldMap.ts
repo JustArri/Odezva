@@ -13,13 +13,22 @@ export type MapPart = 're' | 'im' | 'abs';
  * (`frames`). A single line of points is plotted as a line instead.
  */
 export function isMap2d(arrays: Record<string, NpyArray>, frames = false): boolean {
-    const x = arrays['grid.x'];
-    const z = arrays['grid.z'];
     const field = arrays.x ?? arrays.y ?? arrays.z ?? arrays.values;
-    if (!x || !z || !field) return false;
-    const shape = frames ? field.shape.slice(1) : field.shape;
+    return !!field && isMap2dShape(arrays, field.shape, frames);
+}
+
+/** As {@link isMap2d}, for values of `shape` not fetched yet. */
+export function isMap2dShape(
+    grid: Record<string, NpyArray>,
+    fieldShape: number[],
+    frames = false
+): boolean {
+    const x = grid['grid.x'];
+    const z = grid['grid.z'];
+    if (!x || !z) return false;
+    const shape = frames ? fieldShape.slice(1) : fieldShape;
     return (
-        field.shape.length === (frames ? 3 : 2) &&
+        fieldShape.length === (frames ? 3 : 2) &&
         shape[0] >= 2 &&
         shape[1] >= 2 &&
         shape[0] === x.data.length &&
