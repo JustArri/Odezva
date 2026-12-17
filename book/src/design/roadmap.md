@@ -232,7 +232,8 @@ Left from the [conversion results](conversion.md):
 - **GPU acceleration** for 3D. Proposed since: one solver program per
   kind of acceleration, `fdtd_3d_gpu` beside `fdtd_3d`
   ([design](acceleration.md)); `fdtd_2d_gpu` is built
-  ([design](fdtd-2d-gpu.md)). Before that, inside each solver program: a
+  ([design](fdtd-2d-gpu.md)), and `fdtd_3d_gpu` for phase 1
+  ([solver](../solvers/fdtd-3d-gpu.md)). Before that, inside each solver program: a
   solver that can use a GPU says so as a setting of its own, such as the
   device. The project,
   job specs, results and the solver protocol stay as they are. Around it:

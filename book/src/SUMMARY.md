@@ -31,6 +31,7 @@
 - [2D FDTD](solvers/fdtd-2d.md)
 - [2D FDTD on a GPU](solvers/fdtd-2d-gpu.md)
 - [3D FDTD](solvers/fdtd-3d.md)
+- [3D FDTD on a GPU](solvers/fdtd-3d-gpu.md)
 
 # Running and results
 

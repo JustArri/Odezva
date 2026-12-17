@@ -9,6 +9,7 @@
 //! tables, as a GPU would step them.
 
 mod fields;
+mod gpu;
 mod medium;
 mod sampling;
 mod source;
@@ -141,57 +142,102 @@ impl Solver for Fdtd3d {
         input: &SolverInput,
         context: &mut RunContext,
     ) -> Result<Results<Array>, SolverError> {
-        context.report(Progress::new(Phase::Meshing));
-        let problem = Problem::new(input).map_err(SolverError::Failed)?;
-        let mut results = Results::default();
-        if input.wants(MESH) {
-            results.diagnostics.push(problem.mesh_diagnostic());
-        }
-        let mut mesh = GridMesh::new(&problem.space, problem.frame);
-        let plan = Plan::new(input, &mut mesh, problem.frequencies.clone())
-            .map_err(SolverError::Failed)?;
-        let every = fourier_every(
-            input.settings,
-            problem.space.dt,
-            plan.top_frequency(),
-            problem.max_frequency,
-        )
-        .map_err(SolverError::Failed)?;
-        let plan = plan.sampling_every(every);
-        results
-            .warnings
-            .extend(plan.snapshot_notes(problem.space.dt));
-        if let Some(diagnostic) = results.diagnostics.iter_mut().find(|d| d.id == MESH) {
-            plan.describe_monitors(problem.space.dt, diagnostic);
-        }
-        let plans = match problem.together(input).map_err(SolverError::Failed)? {
-            Some(together) => vec![together],
-            None => {
-                let selected = input.setup.setup.excitations().unwrap_or_default();
-                problem
-                    .model
-                    .terminals(selected)
-                    .into_iter()
-                    .map(|terminal| problem.alone(terminal))
-                    .collect::<Result<_, String>>()
-                    .map_err(SolverError::Failed)?
-            }
-        };
-        let mut columns = HashMap::new();
-        for run_plan in &plans {
-            let run = problem.step(input, &plan, &mesh, run_plan, context)?;
-            results.outputs.extend(run.outputs);
-            results.diagnostics.extend(run.diagnostics);
-            results.warnings.extend(run.warnings);
-            if let Some((terminal, column)) = run.column {
-                columns.insert(terminal, column);
-            }
-        }
-        results
-            .outputs
-            .extend(plan.finish(&columns).map_err(SolverError::Failed)?);
-        Ok(results)
+        solve(input, context, Device::Cpu)
     }
+}
+
+/// The 3D FDTD with its fields stepped on a GPU: the same grid, sources
+/// and recording.
+pub struct Fdtd3dGpu;
+
+impl Solver for Fdtd3dGpu {
+    fn info(&self) -> SolverInfo {
+        let mut info = Fdtd3d.info();
+        info.id = "fdtd_3d_gpu".into();
+        info.name = "3D FDTD (GPU)".into();
+        info.description = "The 3D FDTD with its fields stepped on a GPU in single precision, \
+            through Vulkan, Metal or DirectX 12; spectra and energies are summed in double \
+            precision. Phase 1: constant materials, perfect conductors, plane waves, probes and \
+            monitors."
+            .into();
+        info
+    }
+
+    fn mesher(&self) -> Option<std::sync::Arc<dyn Mesher>> {
+        Some(std::sync::Arc::new(Rectilinear3d))
+    }
+
+    fn run(
+        &self,
+        input: &SolverInput,
+        context: &mut RunContext,
+    ) -> Result<Results<Array>, SolverError> {
+        solve(input, context, Device::Gpu)
+    }
+}
+
+/// Where a run steps its fields.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Device {
+    Cpu,
+    Gpu,
+}
+
+fn solve(
+    input: &SolverInput,
+    context: &mut RunContext,
+    device: Device,
+) -> Result<Results<Array>, SolverError> {
+    context.report(Progress::new(Phase::Meshing));
+    let problem = Problem::new(input).map_err(SolverError::Failed)?;
+    let mut results = Results::default();
+    if input.wants(MESH) {
+        results.diagnostics.push(problem.mesh_diagnostic());
+    }
+    let mut mesh = GridMesh::new(&problem.space, problem.frame);
+    let plan =
+        Plan::new(input, &mut mesh, problem.frequencies.clone()).map_err(SolverError::Failed)?;
+    let every = fourier_every(
+        input.settings,
+        problem.space.dt,
+        plan.top_frequency(),
+        problem.max_frequency,
+    )
+    .map_err(SolverError::Failed)?;
+    let plan = plan.sampling_every(every);
+    results
+        .warnings
+        .extend(plan.snapshot_notes(problem.space.dt));
+    if let Some(diagnostic) = results.diagnostics.iter_mut().find(|d| d.id == MESH) {
+        plan.describe_monitors(problem.space.dt, diagnostic);
+    }
+    let plans = match problem.together(input).map_err(SolverError::Failed)? {
+        Some(together) => vec![together],
+        None => {
+            let selected = input.setup.setup.excitations().unwrap_or_default();
+            problem
+                .model
+                .terminals(selected)
+                .into_iter()
+                .map(|terminal| problem.alone(terminal))
+                .collect::<Result<_, String>>()
+                .map_err(SolverError::Failed)?
+        }
+    };
+    let mut columns = HashMap::new();
+    for run_plan in &plans {
+        let run = problem.step(input, &plan, &mesh, run_plan, context, device)?;
+        results.outputs.extend(run.outputs);
+        results.diagnostics.extend(run.diagnostics);
+        results.warnings.extend(run.warnings);
+        if let Some((terminal, column)) = run.column {
+            columns.insert(terminal, column);
+        }
+    }
+    results
+        .outputs
+        .extend(plan.finish(&columns).map_err(SolverError::Failed)?);
+    Ok(results)
 }
 
 /// Mesh lines along x, y and z through every object's bounding faces, as
@@ -784,6 +830,7 @@ impl<'a> Problem<'a> {
         mesh: &GridMesh,
         run_plan: &RunPlan,
         context: &mut RunContext,
+        device: Device,
     ) -> Result<recording::Run, SolverError> {
         let failed = SolverError::Failed;
         let space = &self.space;
@@ -932,22 +979,87 @@ impl<'a> Problem<'a> {
             &now,
         );
 
+        let mut gpu = match device {
+            Device::Cpu => None,
+            Device::Gpu => {
+                let gpu =
+                    gpu::Gpu::new(space, &self.corrections, &incident, mesh).map_err(failed)?;
+                tracing::info!("stepping on the GPU {}", gpu.adapter);
+                Some(gpu)
+            }
+        };
+        let times_of = |call: usize| Times {
+            e: call as f64 * dt,
+            h: call as f64 * dt - dt / 2.0,
+        };
+        // Starts a batch at `start`, with the sources' drives through it
+        // and what the recording reads after each step.
+        let launch = |gpu: &mut gpu::Gpu,
+                      drivers: &mut [Driver],
+                      run: &recording::TimeRun,
+                      start: usize|
+         -> Result<(), SolverError> {
+            let count = gpu::BATCH.min(steps - start);
+            let mut reads = Vec::with_capacity(count);
+            let mut gathered = 0;
+            let mut taps = Vec::new();
+            for k in 0..count {
+                taps.clear();
+                run.reads(start + k + 1, &times_of, &mut taps);
+                let step_reads = gpu.reads(&taps);
+                if k > 0 && gathered + step_reads.len() > gpu.capacity() {
+                    break;
+                }
+                gathered += step_reads.len();
+                reads.push(step_reads);
+            }
+            let count = reads.len();
+            let mut drives = Vec::with_capacity(count * gpu.waves());
+            for k in 0..count {
+                let time = (start + k + 1) as f64 * dt;
+                let next = values(drivers, time, true).map_err(failed)?;
+                drives.extend(next.into_iter().map(|value| value as f32));
+            }
+            let energy: Vec<bool> = (start..start + count)
+                .map(|m| m % ENERGY_INTERVAL == 0 || m + 1 == steps)
+                .collect();
+            gpu.submit(start, reads, &drives, &energy).map_err(failed)
+        };
         let mut peak_energy: f64 = 0.0;
         let mut energy_db = f64::NEG_INFINITY;
+        let mut last_energy = 0.0;
         let mut decayed = false;
         let time_unit = input.project.units().time;
         let (time_scale, time_symbol) = (time_unit.si_factor(), time_unit.symbol());
         for n in 0..steps {
             let time = (n + 1) as f64 * dt;
-            fields.update_h(space, |fields| {
-                Corrections::apply(&self.corrections.h, fields, &incident)
-            });
-            for wave in &mut incident {
-                wave.aux.step_h();
+            if let Some(gpu) = &mut gpu {
+                if !gpu.holds(n) {
+                    if !gpu.pending() {
+                        launch(gpu, &mut drivers, &run, n)?;
+                    }
+                    gpu.collect().map_err(failed)?;
+                    // The next batch steps while this one is recorded.
+                    let start = gpu.next_start();
+                    if start < steps {
+                        launch(gpu, &mut drivers, &run, start)?;
+                    }
+                }
+                for wave in &mut incident {
+                    wave.aux.step_h();
+                }
+                gpu.refresh(n, &mut fields.f);
+            } else {
+                fields.update_h(space, |fields| {
+                    Corrections::apply(&self.corrections.h, fields, &incident)
+                });
+                for wave in &mut incident {
+                    wave.aux.step_h();
+                }
+                fields.update_e(space, |fields| {
+                    Corrections::apply(&self.corrections.e, fields, &incident)
+                });
             }
-            fields.update_e(space, |fields| {
-                Corrections::apply(&self.corrections.e, fields, &incident)
-            });
             let next = values(&mut drivers, time, true).map_err(failed)?;
             for (wave, value) in incident.iter_mut().zip(&next) {
                 wave.aux.step_e(*value);
@@ -967,7 +1079,13 @@ impl<'a> Problem<'a> {
                 &now,
             );
             if n % ENERGY_INTERVAL == 0 || n + 1 == steps {
-                let energy = fields.energy(space);
+                let energy = match &gpu {
+                    Some(gpu) => gpu
+                        .energy(n)
+                        .expect("a batch sums the energy at each check"),
+                    None => fields.energy(space),
+                };
+                last_energy = energy;
                 peak_energy = peak_energy.max(energy);
                 energy_db = 10.0 * (energy / peak_energy).log10();
                 if let Some(level) = decay
@@ -1012,7 +1130,8 @@ impl<'a> Problem<'a> {
             terminal,
             ..Progress::new(Phase::PostProcessing)
         });
-        let mut recorded = run.finish(fields.energy(space), 0.0, 0.0);
+        // The last check was at the last step taken.
+        let mut recorded = run.finish(last_energy, 0.0, 0.0);
         recorded.warnings = warnings;
         Ok(recorded)
     }

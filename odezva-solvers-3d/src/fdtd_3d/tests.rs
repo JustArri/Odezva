@@ -1,6 +1,6 @@
 //! Checks against analytic solutions. Units: mm, GHz, ns.
 
-use super::Fdtd3d;
+use super::{Fdtd3d, Fdtd3dGpu};
 use crate::{
     data::{
         domain::{Boundary, Dimension, DomainPatch, Faces},
@@ -16,7 +16,7 @@ use crate::{
     jobs::{
         Job, JobSpec,
         results::{Array, ArrayData, Complex, Grid, OutputData, Results},
-        solver::{JobError, RunContext, run_job},
+        solver::{JobError, RunContext, Solver, run_job},
     },
     waveform::Waveform,
 };
@@ -156,6 +156,14 @@ fn run_setup(
     project: &mut Project,
     setup: SolverSetup<String>,
 ) -> Result<Results<Array>, JobError> {
+    run_on(project, setup, &Fdtd3d)
+}
+
+fn run_on(
+    project: &mut Project,
+    setup: SolverSetup<String>,
+    solver: &dyn Solver,
+) -> Result<Results<Array>, JobError> {
     let setup = project
         .create_setup(SetupInput {
             name: format!("td {}", project.revision()),
@@ -164,7 +172,7 @@ fn run_setup(
         .unwrap();
     let spec = JobSpec::new(project, setup, None).unwrap();
     let _ = Job::queued(&spec).unwrap();
-    run_job(&spec, &Fdtd3d, &mut RunContext::detached())
+    run_job(&spec, solver, &mut RunContext::detached())
 }
 
 /// A run at `cells` per wavelength to −60 dB.
@@ -464,9 +472,7 @@ fn a_sphere_scatters_symmetrically_about_its_planes_of_symmetry() {
 
 /// Steps per second on a grid of about a million points: a dielectric
 /// sphere in an open box, 2 ns.
-#[test]
-#[ignore = "a benchmark: cargo test --release -p odezva-solvers-3d speed -- --ignored --nocapture"]
-fn speed() {
+fn speed_of(solver: &dyn Solver, id: &str) {
     let mut project = project(("60", "60", "60"), Boundary::Open, Boundary::Open);
     let sphere = material(&mut project, "4", "0");
     project
@@ -481,20 +487,150 @@ fn speed() {
         .unwrap();
     plane_wave(&mut project, "0", "0", "0");
     probe(&mut project, Component::X, ("30", "30", "50"));
+    let cells = std::env::var("CELLS").unwrap_or_else(|_| "20".into());
+    let duration = std::env::var("DURATION").unwrap_or_else(|_| "2".into());
     let started = std::time::Instant::now();
-    let results = run_setup(
+    let results = run_on(
         &mut project,
-        SolverSetup::new("fdtd_3d")
-            .with("cells_per_wavelength", "20")
+        SolverSetup::new(id)
+            .with("cells_per_wavelength", &cells)
             .with("min_cell_size", "0.01")
             .with_choice("stop", "duration")
-            .with("duration", "2"),
+            .with("duration", &duration),
+        solver,
     )
     .unwrap();
     let elapsed = started.elapsed().as_secs_f64();
     let steps = signal(&results, 0).2.len();
     eprintln!(
-        "{steps} steps in {elapsed:.2} s: {:.1} steps/s",
+        "{id}, {cells} cells per wavelength: {steps} steps in {elapsed:.2} s: {:.1} steps/s",
         steps as f64 / elapsed
     );
+}
+
+#[test]
+#[ignore = "a benchmark: cargo test --release -p odezva-solvers-3d speed -- --ignored --nocapture"]
+fn speed() {
+    speed_of(&Fdtd3d, "fdtd_3d");
+}
+
+#[test]
+#[ignore = "a benchmark: cargo test --release -p odezva-solvers-3d speed -- --ignored --nocapture"]
+fn speed_gpu() {
+    if super::gpu::probe().is_err() {
+        return;
+    }
+    speed_of(&Fdtd3dGpu, "fdtd_3d_gpu");
+}
+
+/// Every output of two runs' results: probes' signals and monitors'
+/// values, as flat lists of real numbers.
+fn flat(results: &Results<Array>) -> Vec<Vec<f64>> {
+    let values = |data: &ArrayData| match data {
+        ArrayData::Real(values) => values.clone(),
+        ArrayData::Complex(values) => values.iter().flat_map(|c| [c.re, c.im]).collect(),
+    };
+    results
+        .outputs
+        .iter()
+        .map(|output| match &output.data {
+            OutputData::TimeSignal(signal) => values(&signal.values.data),
+            OutputData::FieldSnapshot(snapshot) => [&snapshot.x, &snapshot.y, &snapshot.z]
+                .into_iter()
+                .flat_map(|array| values(&array.data))
+                .collect(),
+            OutputData::FieldSeries(series) => [&series.x, &series.y, &series.z]
+                .into_iter()
+                .flat_map(|array| values(&array.data))
+                .collect(),
+            other => panic!("unexpected output {other:?}"),
+        })
+        .collect()
+}
+
+/// The GPU steps every boundary, materials, conductors and plane waves as
+/// the CPU does, to single precision.
+#[test]
+fn the_gpu_steps_as_the_cpu_does() {
+    if let Err(why) = super::gpu::probe() {
+        eprintln!("skipped: {why}");
+        return;
+    }
+    for (side, ends, theta, phi) in [
+        (Boundary::Open, Boundary::Open, "35", "20"),
+        (Boundary::Periodic, Boundary::Open, "0", "0"),
+        (Boundary::Magnetic, Boundary::Open, "180", "0"),
+    ] {
+        let mut project = project(("24", "24", "30"), side, ends);
+        let dielectric = material(&mut project, "3", "0.05");
+        project
+            .create_object(ObjectInput::new(
+                "sphere",
+                dielectric,
+                Shape::Sphere {
+                    center: point("12", "12", "15"),
+                    radius: "5".into(),
+                },
+            ))
+            .unwrap();
+        project
+            .create_object(ObjectInput::new(
+                "block",
+                PEC,
+                cuboid(("6", "6", "20"), ("10", "14", "22")),
+            ))
+            .unwrap();
+        plane_wave(&mut project, theta, phi, "30");
+        probe(&mut project, Component::X, ("12", "12", "8"));
+        probe(&mut project, Component::Y, ("3", "20", "27"));
+        probe(&mut project, Component::Z, ("0.5", "0.5", "0.5"));
+        line_monitor(&mut project, "6", "11", "30");
+        project
+            .create_output(OutputInput {
+                name: "E over time".into(),
+                kind: OutputKind::FieldMonitor {
+                    field: MonitorField::E,
+                    at: Sampling::Times {
+                        start: "0.2".into(),
+                        end: Some("0.6".into()),
+                        step: Some("0.1".into()),
+                    },
+                    region: None,
+                },
+            })
+            .unwrap();
+        let setup = |id: &str| {
+            SolverSetup::new(id)
+                .with("cells_per_wavelength", "12")
+                .with("min_cell_size", "0.01")
+                .with_choice("stop", "energy_decay")
+                .with("level_db", "-30")
+        };
+        let cpu = run_on(&mut project, setup("fdtd_3d"), &Fdtd3d).unwrap();
+        let gpu = run_on(&mut project, setup("fdtd_3d_gpu"), &Fdtd3dGpu).unwrap();
+        let (cpu, gpu) = (flat(&cpu), flat(&gpu));
+        assert_eq!(cpu.len(), gpu.len());
+        for (index, (a, b)) in cpu.iter().zip(&gpu).enumerate() {
+            assert_eq!(
+                a.len(),
+                b.len(),
+                "{side:?}: output {index} differs in length"
+            );
+            let peak = a.iter().map(|v| v.abs()).fold(0.0, f64::max);
+            let worst = a
+                .iter()
+                .zip(b)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0, f64::max);
+            eprintln!(
+                "{side:?}: output {index}, peak {peak:.3e}, off by {:.2e}",
+                worst / peak
+            );
+            assert!(peak > 0.0, "{side:?}: output {index} sees nothing");
+            assert!(
+                worst < 1e-4 * peak,
+                "{side:?}: output {index} is off by {worst} of {peak}"
+            );
+        }
+    }
 }
