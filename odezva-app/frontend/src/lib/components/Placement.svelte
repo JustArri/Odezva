@@ -1,18 +1,18 @@
 <script lang="ts">
-    import type { PointExprInfo, PointString } from '$lib/generated/editor/models';
+    import type { Dimension, PointExprInfo, PointString } from '$lib/generated/editor/models';
     import { errorMessage } from '$lib/api/fetch';
+    import { axesOf, pointSource } from '$lib/points';
     import ExprInput from './ExprInput.svelte';
 
     let {
-        flat,
+        dimension,
         unit,
         position,
         end,
         commitPosition,
         commitEnd
     }: {
-        /** Whether the project is 2D. */
-        flat: boolean;
+        dimension: Dimension;
         unit: string;
         position: PointExprInfo;
         /** In 2D, the other end of an edge in the plane. */
@@ -21,10 +21,9 @@
         commitEnd: (point: PointString | null) => Promise<unknown>;
     } = $props();
 
-    const source = (point: PointExprInfo): PointString =>
-        flat
-            ? { x: point.x?.expression ?? '0', z: point.z?.expression ?? '0' }
-            : { z: point.z?.expression ?? '0' };
+    const flat = $derived(dimension === 'two');
+    const axes = $derived(axesOf(dimension));
+    const source = (point: PointExprInfo): PointString => pointSource(point, dimension);
 
     let error = $state<string | null>(null);
 
@@ -45,19 +44,14 @@
 </script>
 
 <div class="grid gap-2">
-    <div class="grid grid-cols-2 gap-3">
-        {#if flat}
+    <div class="grid gap-3 {axes.length === 3 ? 'grid-cols-3' : 'grid-cols-2'}">
+        {#each axes as axis (axis)}
             <ExprInput
-                label="x"
+                label={axis}
                 {unit}
-                info={position.x!}
-                commit={(x) => commitPosition({ ...source(position), x })} />
-        {/if}
-        <ExprInput
-            label="z"
-            {unit}
-            info={position.z!}
-            commit={(z) => commitPosition({ ...source(position), z })} />
+                info={position[axis]!}
+                commit={(value) => commitPosition({ ...source(position), [axis]: value })} />
+        {/each}
     </div>
     {#if flat}
         <label class="flex items-center gap-2">

@@ -11,7 +11,6 @@
         Orders,
         OutputInfo,
         OutputKindString,
-        RegionString,
         SamplingString
     } from '$lib/generated/editor/models';
     import { ask } from '$lib/state/dialog.svelte';
@@ -19,7 +18,8 @@
     import { select, selectedId } from '$lib/selection';
     import { freshName } from '$lib/materials';
     import { toSource, withValue } from '$lib/source';
-    import { constant, domainExtent } from '$lib/geometry';
+    import { constant } from '$lib/geometry';
+    import { axesOf, boxRegion, middlePoint, pointText, regionText } from '$lib/points';
     import {
         formatNumber,
         frequencyScale,
@@ -45,6 +45,9 @@
         time: timeUnits[details.units.time]
     });
     const ports = $derived(details.excitations.filter((e) => 'modes' in e.kind));
+    const dimension = $derived(details.domain.dimension);
+    const axes = $derived(axesOf(dimension));
+    const columns = $derived(axes.length === 3 ? 'grid-cols-3' : 'grid-cols-2');
     let error = $state<string | null>(null);
 
     type OutputType = OutputKindString['type'];
@@ -64,15 +67,10 @@
     };
     const components: Component[] = ['x', 'y', 'z'];
 
-    function middle(): string {
-        const extent = domainExtent(details);
-        return extent ? formatNumber((extent.box.start + extent.box.end) / 2) : '0';
-    }
-
     function defaults(type: OutputType): OutputKindString {
         switch (type) {
             case 'field_probe':
-                return { type, field: 'e', component: 'x', position: { z: middle() } };
+                return { type, field: 'e', component: 'x', position: middlePoint(details) };
             case 'field_monitor': {
                 const end = constant(details.frequencies_of_interest.end.value);
                 const start = constant(details.frequencies_of_interest.start.value);
@@ -84,15 +82,6 @@
             case 'port_signals':
                 return { type };
         }
-    }
-
-    /** A region over the whole domain, to start from. */
-    function regionDefaults(): RegionString {
-        const extent = domainExtent(details);
-        const [start, end] = extent
-            ? [formatNumber(extent.box.start), formatNumber(extent.box.end)]
-            : ['0', '1'];
-        return { min: { z: start }, max: { z: end } };
     }
 
     /** The automatic snapshot step, to start a set one from: a twentieth of
@@ -135,7 +124,7 @@
         const kind = entry.kind;
         switch (kind.type) {
             case 'field_probe': {
-                const probe = `${probeFields[kind.field]}${kind.component} at z = ${kind.position.z?.expression} ${units.length}`;
+                const probe = `${probeFields[kind.field]}${kind.component} at ${pointText(kind.position, dimension)} ${units.length}`;
                 return kind.conversion ? `${probe} · conversion` : probe;
             }
             case 'field_monitor': {
@@ -144,9 +133,7 @@
                         ? `${monitorFields[kind.field]} at ${kind.at.frequency.expression} ${units.frequency}`
                         : `${monitorFields[kind.field]} over time`;
                 const region = kind.region;
-                return region
-                    ? `${at} · z ${region.min.z?.expression} to ${region.max.z?.expression} ${units.length}`
-                    : at;
+                return region ? `${at} · ${regionText(region, dimension)} ${units.length}` : at;
             }
             case 's_parameters': {
                 const count = kind.ports?.length ?? ports.length;
@@ -418,7 +405,7 @@
                         Records one field component at a point over time; its spectrum comes with
                         it.
                     </p>
-                    <div class="grid grid-cols-3 gap-3">
+                    <div class="grid grid-cols-2 gap-3">
                         <label class="flex flex-col gap-1">
                             <span class="label">Field</span>
                             <select
@@ -447,17 +434,21 @@
                                 {/each}
                             </select>
                         </label>
-                        <ExprInput
-                            label="Position z"
-                            unit={units.length}
-                            info={kind.position.z!}
-                            commit={(value) => patchKind(target, ['position', 'z'], value)} />
+                    </div>
+                    <div class="grid gap-3 {columns}">
+                        {#each axes as axis (axis)}
+                            <ExprInput
+                                label="Position {axis}"
+                                unit={units.length}
+                                info={kind.position[axis]!}
+                                commit={(value) => patchKind(target, ['position', axis], value)} />
+                        {/each}
                     </div>
                     {@render bandSection(target, kind.band ?? null)}
                     {@render conversionSection(target, kind.conversion ?? null)}
                 {:else if kind.type === 'field_monitor'}
                     <p class="text-muted">
-                        Records a field along the domain, or a region of it, at one frequency or at
+                        Records a field over the domain, or a region of it, at one frequency or at
                         times.
                     </p>
                     <div class="grid grid-cols-2 gap-3">
@@ -584,29 +575,28 @@
                                     patchKind(
                                         target,
                                         ['region'],
-                                        event.currentTarget.checked ? undefined : regionDefaults()
+                                        event.currentTarget.checked ? undefined : boxRegion(details)
                                     )
                                 )} />
                         The whole domain
                     </label>
                     {#if kind.region}
                         {@const region = kind.region}
-                        <div class="grid grid-cols-2 gap-3">
-                            <ExprInput
-                                label="From z"
-                                unit={units.length}
-                                info={region.min.z!}
-                                commit={(value) =>
-                                    patchKind(target, ['region', 'min', 'z'], value)} />
-                            <ExprInput
-                                label="To z"
-                                unit={units.length}
-                                info={region.max.z!}
-                                commit={(value) =>
-                                    patchKind(target, ['region', 'max', 'z'], value)} />
+                        <div class="grid gap-3 {columns}">
+                            {#each ['min', 'max'] as const as side (side)}
+                                {#each axes as axis (axis)}
+                                    <ExprInput
+                                        label="{side === 'min' ? 'From' : 'To'} {axis}"
+                                        unit={units.length}
+                                        info={region[side][axis]!}
+                                        commit={(value) =>
+                                            patchKind(target, ['region', side, axis], value)} />
+                                {/each}
+                            {/each}
                         </div>
                         <p class="text-muted text-xs">
-                            Equal ends record the one point nearest them.
+                            Along an axis where the region is thinner than a cell, the nearest node
+                            is taken: equal ends along every axis record one point.
                         </p>
                     {/if}
                 {:else if kind.type === 'energy_balance'}
