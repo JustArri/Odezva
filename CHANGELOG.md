@@ -164,6 +164,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
  - API test crate
 
 ### Fixed
+ - 3D waveguide ports over a guide's opening inside metal walls, which were refused or launched too little power, and the 3D view drawing a port over its whole face
  - job progress showed "energy NaN dB" before any field arrived
  - the 3D conformal walls lost energy and slowed TEM modes
  - the dev script showed no progress while building the services
