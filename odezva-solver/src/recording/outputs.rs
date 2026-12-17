@@ -351,6 +351,8 @@ pub(super) enum TimeOutput {
     Balance,
     /// Built by the run's waves.
     PortSignals,
+    /// A far field's running transform.
+    FarField(Box<super::far::FarRecording>),
     /// Nothing per run (S-parameters).
     Nothing,
 }
@@ -448,6 +450,9 @@ impl TimeOutput {
                     }
                 }
             }
+            (TimeOutput::FarField(mine), TimeOutput::FarField(theirs)) => {
+                mine.join_imaginary(theirs);
+            }
             _ => {}
         }
     }
@@ -500,6 +505,17 @@ impl TimeOutput {
                 if nearest == Some(k) {
                     sums.clone_from(their_sums);
                     *spectrum = *their_spectrum;
+                }
+            }
+            (TimeOutput::FarField(mine), TimeOutput::FarField(theirs)) => {
+                let distance = |f: &f64| (f - mine.frequency).abs();
+                let nearest = frequencies
+                    .iter()
+                    .enumerate()
+                    .min_by(|a, b| distance(a.1).total_cmp(&distance(b.1)))
+                    .map(|(index, _)| index);
+                if nearest == Some(k) {
+                    mine.adopt(theirs);
                 }
             }
             _ => {}
@@ -602,7 +618,8 @@ impl TimeOutput {
             },
             OutputKind::SParameters { .. }
             | OutputKind::EnergyBalance {}
-            | OutputKind::PortSignals { .. } => TimeOutput::Nothing,
+            | OutputKind::PortSignals { .. }
+            | OutputKind::FarField { .. } => TimeOutput::Nothing,
         }
     }
 
@@ -673,7 +690,7 @@ impl TimeOutput {
     /// Whether it transforms whole fields, which extrapolation cannot
     /// continue.
     pub fn transforms_fields(&self) -> bool {
-        matches!(self, TimeOutput::Frequency { .. })
+        matches!(self, TimeOutput::Frequency { .. } | TimeOutput::FarField(_))
     }
 
     /// The tap that record call `call` samples (0 is the call before the
@@ -726,7 +743,10 @@ impl TimeOutput {
                 let next = timing == Timing::Both && due(call + 1) && open(taken(call + 1));
                 (now || next).then_some((*tap, needs(*field)))
             }
-            TimeOutput::Balance | TimeOutput::PortSignals | TimeOutput::Nothing => None,
+            TimeOutput::Balance
+            | TimeOutput::PortSignals
+            | TimeOutput::FarField(_)
+            | TimeOutput::Nothing => None,
         }
     }
 
@@ -854,6 +874,7 @@ impl TimeOutput {
                     before.extend_from_slice(&frame.e);
                 }
             }
+            TimeOutput::FarField(recording) => recording.record(fields, times, signal),
             TimeOutput::Balance | TimeOutput::PortSignals | TimeOutput::Nothing => {}
         }
     }
@@ -938,7 +959,10 @@ impl TimeOutput {
                     z,
                 })
             }
-            TimeOutput::Balance | TimeOutput::PortSignals | TimeOutput::Nothing => return None,
+            TimeOutput::Balance
+            | TimeOutput::PortSignals
+            | TimeOutput::FarField(_)
+            | TimeOutput::Nothing => return None,
         })
     }
 }

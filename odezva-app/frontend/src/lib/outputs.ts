@@ -110,5 +110,19 @@ export function outputParameters(
             }
             return rows;
         }
+        case 'far_field':
+            return [
+                {
+                    label: 'Frequency',
+                    value: `${kind.frequency.expression} ${frequencyUnits[units.frequency]}`
+                },
+                {
+                    label: 'Surface',
+                    value: kind.region
+                        ? regionText(kind.region.min, kind.region.max, length)
+                        : 'automatic, just inside the open faces'
+                },
+                { label: 'Step', value: `${kind.step?.expression ?? '5'}°` }
+            ];
     }
 }

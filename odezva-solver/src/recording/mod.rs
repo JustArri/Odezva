@@ -13,6 +13,7 @@
 
 mod balance;
 mod extrapolation;
+mod far;
 mod outputs;
 pub mod spectral;
 #[cfg(test)]
@@ -39,6 +40,7 @@ use crate::{
     },
 };
 use balance::{Books, FrequencyBalance, TimeBalance};
+pub use far::{FarPowers, Huygens, HuygensTerm, Mirror};
 pub use outputs::Needs;
 use outputs::{FrequencyOutput, TimeOutput};
 use std::collections::HashMap;
@@ -199,6 +201,12 @@ pub trait Mesh {
     fn fluxes(&mut self) -> Vec<FluxLine> {
         Vec::new()
     }
+
+    /// The closed surface a far field is transformed from: just inside the
+    /// open faces, or on `region`'s faces, in [`Fields::huygens`]' order.
+    fn huygens(&mut self, _region: Option<&Region<f64>>) -> Result<Huygens, String> {
+        Err("this solver gives no far fields".into())
+    }
 }
 
 /// The fields, Cartesian in SI units, and the conductivities, at a tap's
@@ -303,6 +311,11 @@ pub trait Fields<T> {
     /// outgoing one (electric − magnetic) / 2.
     fn basis_waves(&self, _electric: &mut [T], _magnetic: &mut [T]) {}
 
+    /// At each term of far-field surface `surface` (numbered as planned,
+    /// from 0): the scattered field's tangential E (at E's time) and H (at
+    /// H's time), the incident wave's taken off inside a total-field box.
+    fn huygens(&self, _surface: usize, _e: &mut [T], _h: &mut [T]) {}
+
     /// The ideal source of the run's drive `drive`, if it is one: its
     /// voltage and the current it drives into the structure, per square in
     /// 1D (V/m and A/m). In the time domain the voltage is now and the
@@ -366,6 +379,8 @@ pub struct Plan<'a> {
     conversions: Vec<Shifted>,
     /// Every how many steps the running transforms take a sample.
     every: usize,
+    /// Per far-field output, in order, its surface.
+    huygens: Vec<Huygens>,
 }
 
 /// A conversion's orders and the frequencies it transforms at: every input
@@ -462,6 +477,7 @@ impl<'a> Plan<'a> {
         let mut taps = Vec::new();
         let mut count = 0;
         let mut balance = false;
+        let mut huygens = Vec::new();
         let conversions = input
             .model
             .outputs
@@ -492,6 +508,18 @@ impl<'a> Plan<'a> {
                     taps.push(None);
                     continue;
                 }
+                OutputKind::FarField { region, .. } => {
+                    let region = region.as_ref().map(|region| Region {
+                        min: point(&region.min),
+                        max: point(&region.max),
+                    });
+                    let surface = mesh
+                        .huygens(region.as_ref())
+                        .map_err(|error| format!("far field '{}': {error}", output.name))?;
+                    huygens.push(surface);
+                    taps.push(None);
+                    continue;
+                }
             };
             let grid = mesh.tap(&placement)?;
             taps.push(Some((count, grid)));
@@ -507,6 +535,7 @@ impl<'a> Plan<'a> {
             balance_stride: 1,
             conversions,
             every: 1,
+            huygens,
         })
     }
 
@@ -565,7 +594,8 @@ impl<'a> Plan<'a> {
                 OutputKind::FieldMonitor {
                     at: Sampling::Frequency { frequency },
                     ..
-                } => constant(frequency),
+                }
+                | OutputKind::FarField { frequency, .. } => constant(frequency),
                 _ => 0.0,
             };
             top = top.max(found.abs());
@@ -723,6 +753,7 @@ impl<'a> Plan<'a> {
     /// Starts recording a time-domain run, stepping by `dt`: of `terminal`
     /// alone, or of `drives` together when `terminal` is `None`.
     pub fn time_run(&self, terminal: Option<Terminal>, drives: &[Drive], dt: f64) -> TimeRun<'_> {
+        let mut surfaces = 0;
         let outputs = self
             .input
             .model
@@ -730,6 +761,22 @@ impl<'a> Plan<'a> {
             .iter()
             .zip(&self.taps)
             .map(|(output, tap)| {
+                if let OutputKind::FarField {
+                    frequency, step, ..
+                } = &output.kind
+                {
+                    let surface = surfaces;
+                    surfaces += 1;
+                    return TimeOutput::FarField(Box::new(far::FarRecording::new(
+                        surface,
+                        &self.huygens[surface],
+                        frequency.constant().unwrap_or_default(),
+                        step.as_ref()
+                            .and_then(ExpressionValue::constant)
+                            .unwrap_or(far::DEFAULT_STEP),
+                        self.every,
+                    )));
+                }
                 TimeOutput::new(
                     &output.kind,
                     tap.as_ref(),
@@ -1106,9 +1153,15 @@ impl TimeRun<'_> {
             )
         });
         let mut port_signals = self.waves.port_signals(plan).into_iter();
+        let mut surfaces = plan.huygens.iter();
         for (output, recorded) in plan.input.model.outputs.iter().zip(self.outputs) {
             let data = match recorded {
                 TimeOutput::Balance => balance.take(),
+                TimeOutput::FarField(recording) => {
+                    let surface = surfaces.next().expect("a surface per far field");
+                    let powers = self.waves.far_powers(plan, recording.frequency);
+                    Some(recording.finish(surface, dimension, powers))
+                }
                 TimeOutput::PortSignals => port_signals.next().flatten(),
                 recorded => recorded.finish(signal, &plan.frequencies),
             };

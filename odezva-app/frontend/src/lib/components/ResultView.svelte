@@ -43,6 +43,7 @@
         timeUnits
     } from '$lib/units';
     import DatasetDownloads from './DatasetDownloads.svelte';
+    import FarFieldView from './FarFieldView.svelte';
     import ResonanceFinder from './ResonanceFinder.svelte';
     import Playback from './Playback.svelte';
     import Plot, { type PlotBackdrop, type PlotBand, type PlotSeries } from './Plot.svelte';
@@ -233,6 +234,19 @@
                     { name: 'outgoing', ref: data.outgoing },
                     { name: 'values', ref: data.values },
                     { name: 'impedances', ref: data.impedances }
+                ];
+            case 'far_field':
+                return [
+                    { name: 'theta', ref: data.theta },
+                    { name: 'phi', ref: data.phi },
+                    { name: 'e_theta', ref: data.e_theta },
+                    { name: 'e_phi', ref: data.e_phi },
+                    { name: 'directivity', ref: data.directivity },
+                    ...(data.gain ? [{ name: 'gain', ref: data.gain }] : []),
+                    ...(data.realized_gain
+                        ? [{ name: 'realized_gain', ref: data.realized_gain }]
+                        : []),
+                    ...(data.rcs ? [{ name: 'rcs', ref: data.rcs }] : [])
                 ];
             case 'energy_balance':
                 return [
@@ -1680,6 +1694,12 @@
                 </div>
             {/if}
         </div>
+    {:else if result.data.type === 'far_field'}
+        <FarFieldView
+            data={result.data}
+            {arrays}
+            twoD={details.domain.dimension === 'two'}
+            frequencyUnit={details.units.frequency} />
     {/if}
 
     <DatasetDownloads job={job.id} output={result.output} arrays={refs} {fileName} />

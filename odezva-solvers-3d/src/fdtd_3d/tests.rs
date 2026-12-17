@@ -2546,3 +2546,193 @@ fn an_oblique_slab_in_a_bloch_cell_reflects_as_fresnel_says_at_each_frequencys_a
         assert!(worst < 0.015, "ψ {psi}: off by {worst}");
     }
 }
+
+/// A far field at `frequency` GHz, every `step` degrees.
+fn far_field(project: &mut Project, frequency: &str, step: &str) {
+    project
+        .create_output(OutputInput {
+            name: format!("far field {frequency}"),
+            kind: OutputKind::FarField {
+                frequency: frequency.into(),
+                region: None,
+                step: Some(step.into()),
+            },
+        })
+        .unwrap();
+}
+
+fn far_of(results: &Results<Array>) -> &crate::jobs::results::FarField<Array> {
+    results
+        .outputs
+        .iter()
+        .find_map(|result| match &result.data {
+            OutputData::FarField(far) => Some(far),
+            _ => None,
+        })
+        .expect("a far field")
+}
+
+/// The Mie series' backscattering cross section of a perfectly conducting
+/// sphere of radius `a` at wavenumber `k`, m².
+fn mie_backscatter(k: f64, a: f64) -> f64 {
+    let x = k * a;
+    // Riccati–Bessel ψ_n = x j_n(x) and χ_n = −x y_n(x), upwards.
+    let terms = (x + 4.0 * x.cbrt() + 4.0) as usize;
+    let mut psi = vec![x.sin(), x.sin() / x - x.cos()];
+    let mut chi = vec![x.cos(), x.cos() / x + x.sin()];
+    for n in 1..terms {
+        let f = (2 * n + 1) as f64 / x;
+        psi.push(f * psi[n] - psi[n - 1]);
+        chi.push(f * chi[n] - chi[n - 1]);
+    }
+    let xi = |n: usize| Complex::new(psi[n], -chi[n]);
+    let mut sum = Complex::ZERO;
+    for n in 1..terms {
+        let nf = n as f64;
+        let d_psi = psi[n - 1] - nf * psi[n] / x;
+        let d_xi = xi(n - 1) - xi(n) * (nf / x);
+        let a_n = Complex::new(d_psi, 0.0) / d_xi;
+        let b_n = Complex::new(psi[n], 0.0) / xi(n);
+        let sign = if n % 2 == 0 { 1.0 } else { -1.0 };
+        sum += (a_n - b_n) * (sign * (2 * n + 1) as f64);
+    }
+    PI * a * a * sum.abs().powi(2) / (x * x)
+}
+
+#[test]
+fn the_mie_series_backscatters_as_rayleigh_says_for_small_spheres() {
+    let (k, a) = (1.0, 0.02);
+    let expected = 9.0 * PI * a * a * (k * a).powi(4);
+    assert!((mie_backscatter(k, a) / expected - 1.0).abs() < 1e-3);
+}
+
+#[test]
+fn a_conducting_sphere_scatters_back_as_the_mie_series_says() {
+    let mut project = project(("40", "40", "40"), Boundary::Open, Boundary::Open);
+    project
+        .create_object(ObjectInput::new(
+            "sphere",
+            PEC,
+            Shape::Sphere {
+                center: point("20", "20", "20"),
+                radius: "7".into(),
+            },
+        ))
+        .unwrap();
+    plane_wave(&mut project, "0", "0", "0");
+    far_field(&mut project, "6", "10");
+    let results = run(&mut project, "25");
+    for warning in &results.warnings {
+        eprintln!("warning: {warning}");
+    }
+    let far = far_of(&results);
+    let rcs = real(&far.rcs.as_ref().expect("an RCS").data);
+    let columns = far.phi.shape[0];
+    // Travelling along +z, it comes back at θ = 180°.
+    let back = rcs[rcs.len() - columns];
+    let k = 2.0 * PI * 6e9 / C_0;
+    let expected = mie_backscatter(k, 7e-3);
+    eprintln!("backscatter {back:.4e} m², the Mie series {expected:.4e} m²");
+    assert!((back / expected - 1.0).abs() < 0.1, "{back} vs {expected}");
+    assert!(far.gain.is_none() && far.realized_gain.is_none());
+    if super::gpu::probe().is_ok() {
+        let results = run_on(
+            &mut project,
+            SolverSetup::new("fdtd_3d_gpu")
+                .with("cells_per_wavelength", "25")
+                .with("min_cell_size", "0.01")
+                .with_choice("stop", "energy_decay")
+                .with("level_db", "-60"),
+            &Fdtd3dGpu,
+        )
+        .unwrap();
+        let far = far_of(&results);
+        let gpu = real(&far.rcs.as_ref().expect("an RCS").data)[rcs.len() - columns];
+        eprintln!("on the GPU {gpu:.4e} m²");
+        assert!((gpu / back - 1.0).abs() < 1e-3, "the GPU's {gpu} vs {back}");
+    }
+}
+
+#[test]
+fn a_dipole_radiates_with_its_gain_as_directivity_and_its_realized_gain_mismatched() {
+    let mut project = project(("40", "40", "60"), Boundary::Open, Boundary::Open);
+    dipole(&mut project, "dipole", ("20", "20"), ("20", "40"));
+    s_parameters(&mut project);
+    far_field(&mut project, "3", "5");
+    let results = run_setup(
+        &mut project,
+        SolverSetup::new("fdtd_3d")
+            .with("cells_per_wavelength", "15")
+            .with("frequency_points", "10")
+            .with_choice("stop", "energy_decay")
+            .with("level_db", "-60"),
+    )
+    .unwrap();
+    let far = far_of(&results);
+    let directivity = real(&far.directivity.data);
+    let gain = real(&far.gain.as_ref().expect("a gain").data);
+    let realized = real(&far.realized_gain.as_ref().expect("a realized gain").data);
+    let peak = directivity.iter().copied().fold(0.0, f64::max);
+    let (frequencies, _, s) = s_matrix(&results);
+    let at = frequencies
+        .iter()
+        .position(|&f| (f - 3e9).abs() < 1.0)
+        .unwrap();
+    let mismatch = 1.0 - s[at].abs().powi(2);
+    let top = directivity.iter().position(|&value| value == peak).unwrap();
+    eprintln!(
+        "directivity {peak:.4}, gain {:.4}, realized {:.4}, 1 − |S11|² {mismatch:.4}",
+        gain[top], realized[top]
+    );
+    // A dipole a fifth of a wavelength long: 1.5 when short, 1.64 at half.
+    assert!((1.49..1.56).contains(&peak), "directivity {peak}");
+    // Lossless, but the short dipole takes 1.5% of what reaches it at
+    // 50 Ω: what it accepts is a small difference of two large powers.
+    assert!((gain[top] / peak - 1.0).abs() < 0.03, "gain {}", gain[top]);
+    assert!(
+        (realized[top] / gain[top] - mismatch).abs() < 0.02 * mismatch,
+        "realized gain {}",
+        realized[top]
+    );
+}
+
+#[test]
+fn a_monopole_on_a_ground_plane_has_twice_the_dipoles_directivity_above_it() {
+    let mut project = project(("40", "40", "30"), Boundary::Open, Boundary::Open);
+    project
+        .update_domain(DomainPatch {
+            boundaries: Some(Faces {
+                x_min: Some(Boundary::Open),
+                x_max: Some(Boundary::Open),
+                y_min: Some(Boundary::Open),
+                y_max: Some(Boundary::Open),
+                z_min: Boundary::Electric,
+                z_max: Boundary::Open,
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    dipole(&mut project, "monopole", ("20", "20"), ("0", "10"));
+    far_field(&mut project, "3", "5");
+    let results = run_setup(
+        &mut project,
+        SolverSetup::new("fdtd_3d")
+            .with("cells_per_wavelength", "15")
+            .with("frequency_points", "10")
+            .with_choice("stop", "energy_decay")
+            .with("level_db", "-60"),
+    )
+    .unwrap();
+    let far = far_of(&results);
+    let directivity = real(&far.directivity.data);
+    let columns = far.phi.shape[0];
+    let rows = far.theta.shape[0];
+    let peak = directivity.iter().copied().fold(0.0, f64::max);
+    let below = directivity[(rows - 2) * columns..]
+        .iter()
+        .copied()
+        .fold(0.0, f64::max);
+    eprintln!("directivity {peak:.4}");
+    assert!((2.98..3.12).contains(&peak), "directivity {peak}");
+    assert_eq!(below, 0.0, "a field behind the ground plane");
+}

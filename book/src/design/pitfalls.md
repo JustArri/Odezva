@@ -186,6 +186,17 @@ run says so), but an energy balance read before the tail is gone missed
 **Fix:** none in the solver; a run that needs the last 10⁻³ stops lower
 or later. `strip_run` in the 3D tests stops at −80 dB or 200 ns.
 
+### A far field on a ground plane lost 6 % of its directivity
+
+A monopole on an electric wall had directivity 2.87 where twice the
+dipole's 1.52 was due. The pattern's power, integrated over the sphere by
+the trapezoid rule in θ, counted the row at θ = 90° fully, but the field
+ends there: below the wall it is 0. The row is the end of the
+hemisphere's integral and weighs half.
+
+**Fix:** directions along a wall's plane count half in the pattern's
+power; the monopole now has 3.06.
+
 ## Project model
 
 ### Regions on the domain's edge

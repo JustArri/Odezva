@@ -312,6 +312,12 @@ bus's group index gives to within 10 % (the bend lengthens the path).
   listed mode is counted.
 - **Port signals** are each port's incident wave and the outgoing wave of
   the profile at the mode frequency, every step.
+- **Far fields** transform a contour one cell inside the open faces, or
+  on a region's sides: E_y and the mean of the tangential H either side
+  on nodes, the tangential E and the mean of H_y on cells, both systems
+  at once ([design](../design/far-fields.md)). The pattern runs around
+  the x–z plane, per meter along y; a plane wave's gives the scattering
+  width, within 2 % of a conducting cylinder's series.
 - **Extrapolation** keeps, besides the ports' outgoing waves and the
   probes, every mode profile's overlaps, so the S-parameters of ports
   that measure with several profiles are completed too. Field monitors

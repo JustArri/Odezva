@@ -134,7 +134,8 @@
                     field_monitor_times: 'Field monitor at times',
                     s_parameters: 'S-parameters',
                     energy_balance: 'Energy balance',
-                    port_signals: 'Port signals'
+                    port_signals: 'Port signals',
+                    far_field: 'Far field'
                 },
                 (c) => c.outputs
             )

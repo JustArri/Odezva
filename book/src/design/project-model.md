@@ -435,14 +435,17 @@ Output { name, kind: OutputKind }
 OutputKind
 ├── FieldProbe   { field: E | H, component, position }
 ├── FieldMonitor { field: E | H | PowerFlow | CurrentDensity, at: FrequencyPoint | TimeSamples }
-└── SParameters  { ports: all | list }
+├── SParameters  { ports: all | list }
+└── FarField     { frequency, region?, step? }
 ```
 
 - A probe records a field at one point; a time-domain solver gives a time
   signal, a frequency-domain solver values at its frequencies.
 - A monitor records a field over the domain, or a region of it, at given
   frequencies or times.
-- Later: far field, energy, voltage and current integrals.
+- A far field transforms a closed surface's fields to a pattern over
+  directions ([design](far-fields.md)).
+- Later: energy, voltage and current integrals.
 
 Implemented:
 

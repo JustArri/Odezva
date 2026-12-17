@@ -607,6 +607,48 @@ pub struct EnergyTotals {
     pub total_efficiency: Option<f64>,
 }
 
+/// A far-field pattern at one frequency, per unit of the run's reference
+/// signal: the field r E (√ρ E in 2D) without its e^{−jkr}, over
+/// directions (θ, φ). Through walls the transform takes images; directions
+/// behind a wall have no field.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FarField<A> {
+    /// Hz.
+    pub frequency: f64,
+    /// `[theta]`, rad: 0 to π, both ends, in 3D; 0 to 2π, without the
+    /// end, in the x–z plane in 2D (from z towards x).
+    pub theta: A,
+    /// `[phi]`, rad: 0 to 2π, without the end; `[0]` in 2D.
+    pub phi: A,
+    /// `[theta, phi]`, complex: V in 3D, V/√m in 2D.
+    pub e_theta: A,
+    /// `[theta, phi]`, complex.
+    pub e_phi: A,
+    /// `[theta, phi]`, real: 4πU/P (2πU/P per unit length in 2D), U the
+    /// radiation intensity and P the power the pattern carries.
+    pub directivity: A,
+    /// The power the pattern carries, W (W/m in 2D).
+    pub radiated_power: f64,
+    /// Where ports or sources drive the run: what they deliver to the
+    /// structure, W (W/m in 2D), and the gain 4πU over it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accepted_power: Option<f64>,
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub gain: Option<A>,
+    /// Where ports drive the run: what they bring in, W (W/m in 2D), and
+    /// the realized gain 4πU over it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stimulated_power: Option<f64>,
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub realized_gain: Option<A>,
+    /// Where a plane wave drives the run: the bistatic radar cross section
+    /// 4π|r E|²/|E_i|², m², of the scattered field; in 2D the scattering
+    /// width 2π|√ρ E|²/|E_i|², m.
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub rcs: Option<A>,
+}
+
 /// The data of one output.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -622,6 +664,7 @@ pub enum OutputData<A> {
     SMatrix(SMatrix<A>),
     ActiveSParameters(ActiveSParameters<A>),
     EnergyBalance(EnergyBalance<A>),
+    FarField(FarField<A>),
 }
 
 impl<A> OutputData<A> {
@@ -703,6 +746,22 @@ impl<A> OutputData<A> {
                     .as_ref()
                     .map(|values| ("tdr_impedance", values)),
             )
+            .collect(),
+            OutputData::FarField(data) => [
+                ("theta", &data.theta),
+                ("phi", &data.phi),
+                ("e_theta", &data.e_theta),
+                ("e_phi", &data.e_phi),
+                ("directivity", &data.directivity),
+            ]
+            .into_iter()
+            .chain(data.gain.as_ref().map(|values| ("gain", values)))
+            .chain(
+                data.realized_gain
+                    .as_ref()
+                    .map(|values| ("realized_gain", values)),
+            )
+            .chain(data.rcs.as_ref().map(|values| ("rcs", values)))
             .collect(),
             OutputData::ActiveSParameters(data) => vec![
                 ("frequencies", &data.frequencies),
@@ -844,6 +903,23 @@ impl<A> OutputData<A> {
                     .tdr_impedance
                     .map(|values| f("tdr_impedance", values))
                     .transpose()?,
+            }),
+            OutputData::FarField(data) => OutputData::FarField(FarField {
+                frequency: data.frequency,
+                theta: f("theta", data.theta)?,
+                phi: f("phi", data.phi)?,
+                e_theta: f("e_theta", data.e_theta)?,
+                e_phi: f("e_phi", data.e_phi)?,
+                directivity: f("directivity", data.directivity)?,
+                radiated_power: data.radiated_power,
+                accepted_power: data.accepted_power,
+                gain: data.gain.map(|values| f("gain", values)).transpose()?,
+                stimulated_power: data.stimulated_power,
+                realized_gain: data
+                    .realized_gain
+                    .map(|values| f("realized_gain", values))
+                    .transpose()?,
+                rcs: data.rcs.map(|values| f("rcs", values)).transpose()?,
             }),
             OutputData::ActiveSParameters(data) => {
                 OutputData::ActiveSParameters(ActiveSParameters {

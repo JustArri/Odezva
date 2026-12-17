@@ -214,7 +214,23 @@ pub enum OutputKind<F> {
         #[serde(default = "none", skip_serializing_if = "Option::is_none")]
         band: Option<Band<F>>,
     },
+    /// The far field at `frequency`, transformed from a closed surface
+    /// around the structure: just inside the open faces, or `region`'s
+    /// faces. Its pattern is taken every `step` (absent: 5°) in θ and φ;
+    /// in 2D over the angle θ in the x–z plane, from z towards x.
+    FarField {
+        frequency: F,
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        region: Option<Region<F>>,
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        step: Option<F>,
+    },
 }
+
+/// A far field's pattern step: at most 90°.
+pub static PATTERN_STEP: FieldSpec = FieldSpec::constant("step", Quantity::Angle).positive();
+pub static FAR_FIELD_FREQUENCY: FieldSpec =
+    FieldSpec::constant("frequency", Quantity::Frequency).positive();
 
 pub static FREQUENCY: FieldSpec = FieldSpec::constant("frequency", Quantity::Frequency).positive();
 pub static START: FieldSpec = FieldSpec::constant("start", Quantity::Time).non_negative();
@@ -330,6 +346,25 @@ impl<F> FieldSet<F> for OutputKind<F> {
             OutputKind::PortSignals { band, .. } => {
                 band.as_ref().map(FieldSet::fields).unwrap_or_default()
             }
+            OutputKind::FarField {
+                frequency,
+                region,
+                step,
+            } => {
+                let mut fields = vec![(
+                    FAR_FIELD_FREQUENCY.name.to_owned(),
+                    &FAR_FIELD_FREQUENCY,
+                    frequency,
+                )];
+                if let Some(region) = region {
+                    fields.extend(region.prefixed_fields("region."));
+                }
+                fields.extend(
+                    step.iter()
+                        .map(|step| (PATTERN_STEP.name.to_owned(), &PATTERN_STEP, step)),
+                );
+                fields
+            }
         }
     }
 
@@ -362,6 +397,15 @@ impl<F> FieldSet<F> for OutputKind<F> {
                 ports,
                 band: band.map(|band| band.map(f)),
             },
+            OutputKind::FarField {
+                frequency,
+                region,
+                step,
+            } => OutputKind::FarField {
+                frequency: f(&FAR_FIELD_FREQUENCY, frequency),
+                region: region.map(|region| region.map(f)),
+                step: step.map(|step| f(&PATTERN_STEP, step)),
+            },
         }
     }
 }
@@ -375,7 +419,9 @@ impl<F> OutputKind<F> {
             } => (band.as_ref(), conversion.as_ref()),
             OutputKind::SParameters { conversion, .. } => (None, conversion.as_ref()),
             OutputKind::PortSignals { band, .. } => (band.as_ref(), None),
-            OutputKind::FieldMonitor { .. } | OutputKind::EnergyBalance {} => (None, None),
+            OutputKind::FieldMonitor { .. }
+            | OutputKind::EnergyBalance {}
+            | OutputKind::FarField { .. } => (None, None),
         }
     }
 
@@ -388,13 +434,18 @@ impl<F> OutputKind<F> {
             OutputKind::FieldMonitor {
                 region: Some(region),
                 ..
+            }
+            | OutputKind::FarField {
+                region: Some(region),
+                ..
             } => region
                 .check_axes(dimension, "region")
                 .map_err(ProjectError::DimensionMismatch),
             OutputKind::FieldMonitor { .. }
             | OutputKind::SParameters { .. }
             | OutputKind::EnergyBalance {}
-            | OutputKind::PortSignals { .. } => Ok(()),
+            | OutputKind::PortSignals { .. }
+            | OutputKind::FarField { .. } => Ok(()),
         }
     }
 

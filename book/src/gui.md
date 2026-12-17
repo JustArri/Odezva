@@ -250,6 +250,15 @@ player and phase animation; a plane monitor opens across its thin axis,
 and a line of points plots along its axis. **Structure** draws the
 objects' section by the plane. Probe and region texts give x, y and z.
 
+A **far field** shows its quantity (realized gain, gain, directivity,
+radar cross section or |E|) in dB or linear, with a range in dB, and a
+summary: the peak and its direction, the powers, the radiation and total
+efficiencies, and the 3 dB beamwidth of the cut shown. In 3D a pattern
+surface, its radius and color the value, turns with a drag, beside a
+polar cut at a φ (over θ, the opposite side to the left) or at a θ (over
+φ); in 2D one polar plot runs around the x–z plane. Pointing at a polar
+plot reads it.
+
 Complex results (spectra, S-parameters, conversions) offer the same views,
 chosen per kind of chart and remembered:
 

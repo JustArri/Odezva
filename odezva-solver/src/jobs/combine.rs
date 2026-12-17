@@ -333,6 +333,11 @@ fn combine_data(
              for one"
                 .into(),
         )),
+        OutputData::FarField(_) => Ok(Err(
+            "a far field's gain and directivity are quadratic in the fields; solve the drives \
+             together for one"
+                .into(),
+        )),
         OutputData::EnergyBalance(_) => Ok(Err(
             "an energy balance is quadratic in the fields; solve the drives together for one"
                 .into(),

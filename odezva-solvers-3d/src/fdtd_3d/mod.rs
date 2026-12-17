@@ -159,6 +159,7 @@ impl Solver for Fdtd3d {
                     SParameters,
                     PortSignals,
                     EnergyBalance,
+                    FarField,
                 ],
             },
             settings: settings(),
@@ -281,7 +282,8 @@ fn solve(
         problem.frame,
         (&problem.ports, &problem.edges, problem.model),
         problem.material_ids(),
-    );
+    )
+    .with_background(problem.background());
     let plan = Plan::new(input, &mut mesh, problem.frequencies.clone())
         .map_err(SolverError::Failed)?
         .balance_points(input.settings.integer("balance_points").max(1) as usize);
@@ -363,7 +365,8 @@ impl Mesher for Rectilinear3d {
             problem.frame,
             (&problem.ports, &problem.edges, problem.model),
             problem.material_ids(),
-        );
+        )
+        .with_background(problem.background());
         Plan::new(input, &mut mesh, problem.frequencies.clone())
             .map_err(SolverError::Failed)?
             .describe_monitors(problem.space.dt, &mut diagnostic);
@@ -698,6 +701,15 @@ impl Driver {
 
 impl<'a> Problem<'a> {
     /// Each material's id, by its index.
+    /// The background's relative ε and μ, if constant and linear.
+    fn background(&self) -> Option<(f64, f64)> {
+        let index = self.materials.background;
+        self.materials.plain(index).then(|| {
+            let values = self.materials.values[index][0];
+            (values.eps * C_0 * C_0 * port::MU_0, values.mu / port::MU_0)
+        })
+    }
+
     fn material_ids(&self) -> Vec<crate::data::material::MaterialId> {
         let axis = &self.materials.axes[0];
         let mut ids = vec![crate::data::material::MaterialId(0); axis.list.len()];

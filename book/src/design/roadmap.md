@@ -225,8 +225,9 @@ Left from the [conversion results](conversion.md):
 
 ## 8. Later, with 2D and 3D
 
-- **Far field**: patterns, directivity, gain, realized gain, axial ratio,
-  beamwidth and side lobes; radar cross section for plane waves.
+- **Far field**, beyond its first step ([design](far-fields.md)): axial
+  ratio and polarization bases, side lobes, far fields of combined runs
+  and of periodic structures.
 - **Mixed-mode S-parameters**, with multi-conductor ports.
 - **Behavioral elements**, only if users need them: one element type
   whose current and charge are expressions of its voltage (`$v`), like

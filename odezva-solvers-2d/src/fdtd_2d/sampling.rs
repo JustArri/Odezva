@@ -21,13 +21,14 @@ use crate::{
     data::{
         domain::Face,
         excitation::{ExcitationKind, Terminal},
+        geometry::Region,
         material::MaterialId,
         model::Model,
     },
     jobs::results::{Array, Grid as ResultGrid},
     recording::{
-        Exit, ExitKind, Fields as RecordedFields, FluxLine, FluxOwner, Frame, Loss, Lossy, Mesh,
-        Needs, Placement, ReferencePlane,
+        Exit, ExitKind, Fields as RecordedFields, FluxLine, FluxOwner, Frame, Huygens, HuygensTerm,
+        Loss, Lossy, Mesh, Mirror, Needs, Placement, ReferencePlane,
     },
 };
 
@@ -63,6 +64,33 @@ struct FluxTerm {
     h_taps: [Tap; 2],
 }
 
+/// A far-field contour's samples: tangential E on its row, and H the mean
+/// of the rows of cells beside it, with their taps.
+#[derive(Debug, Clone, Default)]
+struct Contour {
+    electric: Vec<(usize, Tap)>,
+    magnetic: Vec<([usize; 2], [Tap; 2])>,
+}
+
+/// a × b.
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+/// The unit vector along `component`'s axis.
+fn unit(component: Component) -> [f64; 3] {
+    use Component::*;
+    match component {
+        Ex | Hx => [1.0, 0.0, 0.0],
+        Ey | Hy => [0.0, 1.0, 0.0],
+        Ez | Hz => [0.0, 0.0, 1.0],
+    }
+}
+
 /// One array value a sample takes, with its weight; `incident` when it
 /// lies outside the total-field box, where the incident field is added.
 #[derive(Debug, Clone, Copy)]
@@ -92,6 +120,9 @@ pub(super) struct GridMesh<'a> {
     /// The lossy scalars the balance asked for: component and array index.
     lossy: Vec<LossPoint>,
     fluxes: Vec<FluxTerm>,
+    contours: Vec<Contour>,
+    /// The background's relative ε and μ, if constant and linear.
+    background: Option<(f64, f64)>,
 }
 
 impl<'a> GridMesh<'a> {
@@ -120,7 +151,16 @@ impl<'a> GridMesh<'a> {
             ids,
             lossy: Vec::new(),
             fluxes: Vec::new(),
+            contours: Vec::new(),
+            background: None,
         }
+    }
+
+    /// The same mesh with the background's relative ε and μ, which far
+    /// fields are transformed in.
+    pub fn with_background(mut self, background: Option<(f64, f64)>) -> Self {
+        self.background = background;
+        self
     }
 
     pub fn tap_count(&self) -> usize {
@@ -166,6 +206,14 @@ impl<'a> GridMesh<'a> {
         for point in &self.lossy {
             if let LossPoint::Material(component, index) = *point {
                 reads.push((component, index));
+            }
+        }
+        for contour in &self.contours {
+            for (index, tap) in &contour.electric {
+                reads.push((tap.component, *index));
+            }
+            for (indices, taps) in &contour.magnetic {
+                reads.extend(indices.map(|index| (taps[0].component, index)));
             }
         }
         reads.sort_unstable_by_key(|&(component, index)| (component.index(), index));
@@ -272,10 +320,13 @@ impl<'a> GridMesh<'a> {
             FluxTerm {
                 e,
                 e_index: space.layout.at(ex, ez),
-                e_tap: self.tap(e, ex, ez),
+                e_tap: GridMesh::tap(self, e, ex, ez),
                 h,
                 h_index: [space.layout.at(below.0, below.1), space.layout.at(ex, ez)],
-                h_taps: [self.tap(h, below.0, below.1), self.tap(h, ex, ez)],
+                h_taps: [
+                    GridMesh::tap(self, h, below.0, below.1),
+                    GridMesh::tap(self, h, ex, ez),
+                ],
             }
         };
         for i in lo..=hi {
@@ -559,6 +610,149 @@ impl Mesh for GridMesh<'_> {
         }
         lines
     }
+
+    fn huygens(&mut self, region: Option<&Region<f64>>) -> Result<Huygens, String> {
+        use Component::*;
+        let space = self.space;
+        let medium = self.background.ok_or(
+            "far fields are transformed in the background, which must be constant, linear, \
+             not dispersive and the same along every axis",
+        )?;
+        // Per axis (x, z): the contour's first and last node.
+        let mut bounds = [[0usize; 2]; 2];
+        let mut mirrors = Vec::new();
+        for (slot, (line, name, axis)) in [(&space.x, "x", 0), (&space.z, "z", 2)]
+            .into_iter()
+            .enumerate()
+        {
+            if line.periodic() {
+                return Err(format!(
+                    "the domain is periodic along {name}: a far field needs open faces or walls"
+                ));
+            }
+            let inner = |end: usize| usize::from(line.ends[end] == End::Open) * FLUX_CELLS;
+            let (lo, hi) = (line.first + inner(0), line.last - inner(1));
+            let nearest = |at: f64| {
+                (lo..=hi)
+                    .min_by(|&a, &b| {
+                        (line.nodes[a] - at)
+                            .abs()
+                            .total_cmp(&(line.nodes[b] - at).abs())
+                    })
+                    .unwrap_or(lo)
+            };
+            let [first, last] = match region {
+                Some(region) => {
+                    let pick = |point: &crate::data::geometry::Point<f64>| {
+                        if axis == 0 { point.x } else { point.z }.unwrap_or(0.0)
+                    };
+                    let (a, b) = (pick(&region.min), pick(&region.max));
+                    [nearest(a.min(b)), nearest(a.max(b))]
+                }
+                None => [lo, hi],
+            };
+            if last <= first {
+                return Err(format!("the far field's contour has no cells along {name}"));
+            }
+            bounds[slot] = [first, last];
+            let mut walls = 0;
+            for (end, node) in [(0, first), (1, last)] {
+                let electric = match line.ends[end] {
+                    End::Electric => true,
+                    End::Magnetic => false,
+                    End::Open | End::Periodic => continue,
+                };
+                if node == if end == 0 { line.first } else { line.last } {
+                    walls += 1;
+                    mirrors.push(Mirror {
+                        axis,
+                        at: line.nodes[node],
+                        electric,
+                        min: end == 0,
+                    });
+                }
+            }
+            if walls > 1 {
+                return Err(format!(
+                    "the far field's contour lies between two walls along {name}, whose images \
+                     never end; make one of them open"
+                ));
+            }
+        }
+        let mut contour = Contour::default();
+        let mut huygens = Huygens {
+            mirrors,
+            medium,
+            ..Huygens::default()
+        };
+        for face in [Face::XMin, Face::XMax, Face::ZMin, Face::ZMax] {
+            let normal_z = matches!(face, Face::ZMin | Face::ZMax);
+            let min = matches!(face, Face::XMin | Face::ZMin);
+            let (n_slot, t_slot) = if normal_z { (1, 0) } else { (0, 1) };
+            let axis = [0, 2][n_slot];
+            if huygens
+                .mirrors
+                .iter()
+                .any(|mirror| mirror.axis == axis && mirror.min == min)
+            {
+                continue;
+            }
+            let row = bounds[n_slot][usize::from(!min)];
+            let tangent = if normal_z { &space.x } else { &space.z };
+            let [lo, hi] = bounds[t_slot];
+            let mut outward = [0.0; 3];
+            outward[axis] = if min { -1.0 } else { 1.0 };
+            let at = |tp: usize, np: usize| if normal_z { (tp, np) } else { (np, tp) };
+            let in_port = |node: bool, i: usize| {
+                self.ports
+                    .lines
+                    .iter()
+                    .any(|line| line.face == face && line.holds(node, i))
+            };
+            // E_y on nodes with H along the tangent; E along the tangent on
+            // cells with H_y. J = n̂ × H, M = −n̂ × E.
+            let (e_node, h_node) = if normal_z { (Ey, Hx) } else { (Ey, Hz) };
+            let (e_cell, h_cell) = if normal_z { (Ex, Hy) } else { (Ez, Hy) };
+            let mut add = |(e, h): (Component, Component), tp: usize, length: f64| {
+                let (ex, ez) = at(tp, row + 1);
+                let below = at(tp, row);
+                let e_tap = GridMesh::tap(self, e, ex, ez);
+                let place = [e_tap.x, 0.0, e_tap.z];
+                huygens.electric.push(HuygensTerm {
+                    at: place,
+                    current: cross(outward, unit(e)).map(|value| -value * length),
+                });
+                huygens.magnetic.push(HuygensTerm {
+                    at: place,
+                    current: cross(outward, unit(h)).map(|value| value * length),
+                });
+                contour.electric.push((space.layout.at(ex, ez), e_tap));
+                contour.magnetic.push((
+                    [space.layout.at(below.0, below.1), space.layout.at(ex, ez)],
+                    [
+                        GridMesh::tap(self, h, below.0, below.1),
+                        GridMesh::tap(self, h, ex, ez),
+                    ],
+                ));
+            };
+            for i in lo..=hi {
+                if in_port(true, i) {
+                    continue;
+                }
+                let left = if i > lo { tangent.h[i - 1] } else { 0.0 };
+                let right = if i < hi { tangent.h[i] } else { 0.0 };
+                add((e_node, h_node), i + 1, (left + right) / 2.0);
+            }
+            for c in lo..hi {
+                if in_port(false, c) {
+                    continue;
+                }
+                add((e_cell, h_cell), c + 1, tangent.h[c]);
+            }
+        }
+        self.contours.push(contour);
+        Ok(huygens)
+    }
 }
 
 /// The fields of a run at a step, for the recording.
@@ -807,6 +1001,35 @@ impl RecordedFields<f64> for View<'_> {
                     polarization: 0.0,
                 },
             };
+        }
+    }
+
+    fn huygens(&self, surface: usize, e: &mut [f64], h: &mut [f64]) {
+        let contour = &self.mesh.contours[surface];
+        // The scattered field: inside the total-field box, less the
+        // incident one.
+        let scattered = |index: usize, tap: Tap| {
+            let value = self
+                .fields
+                .component(tap.component)
+                .get(index)
+                .copied()
+                .unwrap_or(0.0);
+            if self.incident.is_empty() || !self.mesh.frame.total(tap.component, tap.px, tap.pz) {
+                return value;
+            }
+            value
+                - self
+                    .incident
+                    .iter()
+                    .map(|wave| wave.at(tap, self.part))
+                    .sum::<f64>()
+        };
+        for (value, &(index, tap)) in e.iter_mut().zip(&contour.electric) {
+            *value = scattered(index, tap);
+        }
+        for (value, &(indices, taps)) in h.iter_mut().zip(&contour.magnetic) {
+            *value = (scattered(indices[0], taps[0]) + scattered(indices[1], taps[1])) / 2.0;
         }
     }
 
