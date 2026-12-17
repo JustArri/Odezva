@@ -161,7 +161,7 @@ signal, and the Results page shows the job's warnings above its results.
 
 | Boundary | Implementation |
 |---|---|
-| `open` | `pml_cells` cells of convolutional PML (cubic σ, a frequency shift of a tenth of the lowest frequency of interest), backed by an electric wall |
+| `open` | `pml_cells` cells of convolutional PML (cubic σ, a stretch κ rising cubically to 15, a frequency shift of a tenth of the lowest frequency of interest), backed by an electric wall |
 | `electric` | Tangential E = 0 on the face |
 | `magnetic` | Tangential H = 0 on the face |
 | `periodic` | The grid wraps around; with a plane wave crossing it at an angle, with the wave's phase across the period (Bloch) |

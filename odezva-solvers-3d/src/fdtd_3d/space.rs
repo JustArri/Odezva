@@ -131,13 +131,15 @@ pub(super) struct Entry {
 }
 
 /// The CPML along one axis: per lattice, each p's coefficients (ψ ←
-/// b·ψ + c·∂) and its place among the axis' PML points, `NONE` outside.
+/// b·ψ + c·∂, ∂ already divided by κ), its place among the axis' PML
+/// points, `NONE` outside, and its stretch κ.
 #[derive(Debug, Clone)]
 pub(super) struct AxisPml {
     pub b: [Vec<f64>; 2],
     pub c: [Vec<f64>; 2],
     pub slab: [Vec<u32>; 2],
     pub count: [usize; 2],
+    pub kappa: [Vec<f64>; 2],
 }
 
 pub(super) const NONE: u32 = u32::MAX;
@@ -166,8 +168,13 @@ pub(super) struct Space {
     pub pool: Pool,
 }
 
-/// The CPML's grading: σ rises as the depth cubed.
+/// The CPML's grading: σ and κ rise as the depth cubed.
 const PML_ORDER: f64 = 3.0;
+/// κ at the CPML's outer end. Stretching the layer is what keeps it from
+/// feeding waves near a waveguide's cutoff, whose fields barely move
+/// along the layer: with κ = 1, metal walls and a scatterer let them grow
+/// without end.
+const PML_KAPPA: f64 = 15.0;
 
 /// Points' dual cells are sampled this many times along each axis (and
 /// once at their corners and middle) to tell one material from several.
@@ -215,8 +222,17 @@ impl Space {
             return Err("the grid gives no stable time step".into());
         }
 
-        let pml =
+        let pml: [AxisPml; 3] =
             std::array::from_fn(|axis| axis_pml(&lines[axis], dt, settings.pml_shift_frequency));
+        // Derivatives in the PML divide by its stretch κ.
+        let mut inverse = inverse;
+        for (axis, pml) in pml.iter().enumerate() {
+            for l in 0..2 {
+                for (inverse, kappa) in inverse[axis][l].iter_mut().zip(&pml.kappa[l]) {
+                    *inverse /= kappa;
+                }
+            }
+        }
 
         let mut space = Self {
             lines,
@@ -518,8 +534,9 @@ fn point_entry(
     }
 }
 
-/// The CPML of an axis: σ = σ_max d³ and α = α_max (1 − d) at depth d, with
-/// σ_max = 0.8 (m + 1) / (η₀ h) for the end cell h.
+/// The CPML of an axis: σ = σ_max d³, κ = 1 + (κ_max − 1) d³ and
+/// α = α_max (1 − d) at depth d, with σ_max = 0.8 (m + 1) / (η₀ h) for the
+/// end cell h.
 fn axis_pml(line: &Line, dt: f64, shift_frequency: f64) -> AxisPml {
     let n = line.len();
     let eta_0 = (MU_0 / EPS_0).sqrt();
@@ -537,24 +554,27 @@ fn axis_pml(line: &Line, dt: f64, shift_frequency: f64) -> AxisPml {
         };
         let sigma = 0.8 * (PML_ORDER + 1.0) / (eta_0 * h) * depth.powf(PML_ORDER);
         let alpha = alpha_max * (1.0 - depth);
-        let b = (-(sigma + alpha) * dt / EPS_0).exp();
+        let kappa = 1.0 + (PML_KAPPA - 1.0) * depth.powf(PML_ORDER);
+        let b = (-(sigma / kappa + alpha) * dt / EPS_0).exp();
         let c = if sigma > 0.0 {
-            sigma / (sigma + alpha) * (b - 1.0)
+            sigma / (sigma + kappa * alpha) * (b - 1.0)
         } else {
             0.0
         };
-        Some((b, c))
+        Some((b, c, kappa))
     };
     let mut pml = AxisPml {
         b: [vec![0.0; n + 1], vec![0.0; n + 1]],
         c: [vec![0.0; n + 1], vec![0.0; n + 1]],
         slab: [vec![NONE; n + 1], vec![NONE; n + 1]],
         count: [0, 0],
+        kappa: [vec![1.0; n + 1], vec![1.0; n + 1]],
     };
     for lattice in [Lattice::Node, Lattice::Cell] {
         let l = lattice.index();
         for p in span(lattice, n) {
-            if let Some((b, c)) = coefficients(position(line, lattice, p)) {
+            if let Some((b, c, kappa)) = coefficients(position(line, lattice, p)) {
+                pml.kappa[l][p] = kappa;
                 pml.b[l][p] = b;
                 pml.c[l][p] = c;
                 pml.slab[l][p] = pml.count[l] as u32;

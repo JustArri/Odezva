@@ -98,4 +98,5 @@
 - [Anisotropic materials](design/anisotropic-materials.md)
 - [Lossy metal](design/lossy-metal.md)
 - [Nonlinear materials](design/nonlinear-materials.md)
+- [Quirks and pitfalls](design/pitfalls.md)
 - [Roadmap](design/roadmap.md)

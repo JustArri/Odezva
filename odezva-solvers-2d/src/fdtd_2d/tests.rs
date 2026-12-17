@@ -2807,3 +2807,48 @@ fn runs_that_end_before_the_field_rings_down_warn_of_truncated_spectra() {
     let last = *time.last().unwrap();
     assert!(last <= 0.3e-9 && last > 0.2e-9, "ended at {last} s");
 }
+
+/// Between metal walls the waves near the channel's cutoff barely move
+/// along the open ends' PML. Without its stretch κ, a scatterer kept them
+/// growing long after the pulse had passed.
+#[test]
+fn metal_walls_with_a_scatterer_stay_stable() {
+    let mut project = project("24", "30", Boundary::Electric, Boundary::Open);
+    let dielectric = material(&mut project, "3", "0");
+    project
+        .create_object(ObjectInput::new(
+            "rod",
+            dielectric,
+            Shape::Circle {
+                center: Point::xz("12".into(), "15".into()),
+                radius: "5".into(),
+            },
+        ))
+        .unwrap();
+    project
+        .create_object(ObjectInput::new(
+            "block",
+            MaterialId(1),
+            Shape::rectangle(("6", "20"), ("10", "22")),
+        ))
+        .unwrap();
+    plane_wave(&mut project, "0", "90");
+    probe(&mut project, ProbeField::E, Component::Y, ("12", "8"));
+    let results = run_setup(
+        &mut project,
+        SolverSetup::new("fdtd_2d")
+            .with("cells_per_wavelength", "12")
+            .with("min_cell_size", "0.01")
+            .with_choice("stop", "duration")
+            .with("duration", "40"),
+    )
+    .unwrap();
+    let (_, step, values) = signal(&results, 0);
+    let peak = |from: f64, to: f64| {
+        values[(from * 1e-9 / step) as usize..(to * 1e-9 / step) as usize]
+            .iter()
+            .fold(0.0_f64, |peak, value| peak.max(value.abs()))
+    };
+    let (pulse, late) = (peak(0.0, 4.0), peak(36.0, 40.0));
+    assert!(late < pulse, "{late} after 36 ns, {pulse} in the pulse");
+}

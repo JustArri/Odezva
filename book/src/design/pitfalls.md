@@ -1,0 +1,120 @@
+# Quirks and pitfalls
+
+Problems met while building Odezva that were not obvious from the code,
+how they showed, and how they were solved. Each entry names the test
+that guards it, where there is one.
+
+## Solvers
+
+### Growing fields between metal walls
+
+**Seen in** the 2D and 3D FDTD: a channel with electric walls along its
+sides, open ends, a plane wave along it and any scatterer inside. Long
+after the pulse had passed, the field grew exponentially: about 25× in
+30 ns in 3D, and 7000× in 80 ns in 2D. The same project with open sides
+decayed as it should, and so did the empty channel.
+
+**Cause:** the CPML at the open ends. Between metal walls, waves just
+above the channel's cutoff travel very slowly along it, so they stay in
+the PML for a long time. CPML with only σ and the frequency shift α
+(κ = 1) is known to be weakly unstable for such waves: the scatterer
+keeps converting the pulse into them, and the PML fed them instead of
+absorbing them. Neither a smaller time step nor single precision was the
+cause; the CPU in f64 grew alike.
+
+**What did not help enough:** a larger α (10× the shift slowed the
+growth but did not stop it; 100× held it in 3D, but in 2D a larger α
+broke the port and slab-guide reflection tests), and a thicker PML (24 cells stopped it in 3D but doubles the
+PML's cost for every project).
+
+**Fix:** the PML also stretches the grid. κ rises from 1 at the PML's
+inner edge to 15 at its outer end, cubically like σ, and the derivatives
+inside the PML are divided by it (the inverse cell lengths), with
+b = exp(−(σ/κ + α) Δt/ε₀) and c = σ/(σ + κα) (b − 1) on the derivative
+already divided by κ. This is the standard CFS-CPML; the solvers simply
+had κ fixed at 1.
+
+**Choosing κ:**
+
+| κ_max | Lossless 2D case over 800 ns | 2D reflection tests |
+|---|---|---|
+| 1 (before) | grows without end: 2·10¹⁴ by 240 ns | pass |
+| 15 | creeps 0.86 → 1.04 | pass |
+| 20 | settles, 0.85 → 0.82 | one fails: TE \|S₁₁\| 1.0007·10⁻³ against 10⁻³ |
+| 30 | settles, 0.86 → 0.84 | four fail, \|S₁₁\| up to 0.03 |
+
+Of the values tried, κ = 15 is the largest the reflection tests accept.
+
+**Known limit:** with no loss anywhere, a field near cutoff can still
+creep up slowly, about 20 % over 800 ns (thousands of periods). Any loss
+in the scatterer makes it decay to nothing. A run that long, lossless and
+walled should be watched; a sturdier fix is to have ports, not open
+faces, end a waveguide.
+
+**Guarded by:** `metal_walls_with_a_scatterer_stay_stable` in both
+`fdtd_2d` and `fdtd_3d`. Each fails without κ.
+
+### Plane waves along metal walls
+
+A plane wave travelling along electric side walls has E tangential to the
+walls where the total-field box meets them, which the walls force to 0.
+The fields near the walls are then wrong during the pulse. It does not
+make them grow (that was the PML, above), but the setup is not
+meaningful; such a source should be refused, as a wave entering through
+a wall already is in 2D (`a_plane_wave_cannot_enter_through_a_wall`).
+
+### WGSL reserves `target`
+
+A WGSL variable named `target` fails to compile: the word is reserved.
+The 3D GPU shader calls it `place`.
+
+### GPU and CPU agreement
+
+The GPU solvers step in f32 and sum energies in f64. Against the CPU
+solvers (f64), fields agree to between 10⁻⁷ and 1.2·10⁻⁵ of their peak,
+so tests compare to 10⁻⁴ of the peak. Components that are 0 by symmetry
+show f32 noise around 3·10⁻⁷ of the peak.
+
+Corrections that write to one field value from several sources (plane
+waves, PML edges and corners) race on a GPU. They are grouped per target
+value (CSR: targets with their first term and count), so one thread adds
+all of a value's terms.
+
+## Results
+
+### S-matrices must list every array
+
+A run of the waveguide iris filter on the GPU panicked with "one dataset
+per array" in `odezva-solver/src/files.rs`. An S-matrix's `arrays()`
+left out its `reference_phases`, which `map` visits, so the files and
+the arrays no longer paired up. `arrays()` now lists them in the order
+`map` visits them, guarded by
+`s_matrices_list_every_array_in_the_order_map_visits_them`.
+
+### Compressing large datasets
+
+The runtime and editor compress responses (tower-http, gzip and br).
+For a large monitor this dominates loading: one 800 MB field component
+took 0.5 s uncompressed, but 13 s with br and 59 s with gzip in a release
+build (100 s and 244 s in a debug one). A field over time with no time
+step stores every frame: 2.4 GB for the dielectric lens's three
+components.
+
+## GUI
+
+### Grid items that will not shrink
+
+A grid or flex child keeps its content's minimum width by default, so a
+`<select>` with a long option ("Electric wall (PEC)") pushed the domain's
+face cards past the side panel beside the canvas. The fix pairs
+`min-w-0` (and `minmax(0, 1fr)` columns) with a container query, so the
+cards stack in one column when the panel is narrow rather than shrink
+until their options are cut off.
+
+## Development
+
+- `scripts/dev.sh` started as a background job (`&`) ignores SIGINT;
+  stop it with SIGTERM.
+- Debug builds are far slower than release ones for anything numeric,
+  compression included: `scripts/dev.sh --release` runs optimized
+  builds.

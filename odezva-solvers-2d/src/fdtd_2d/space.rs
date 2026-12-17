@@ -201,10 +201,17 @@ pub(super) struct Pml {
     pub cell_a: Vec<f64>,
     pub nodes: Vec<usize>,
     pub cells: Vec<usize>,
+    pub node_kappa: Vec<f64>,
+    pub cell_kappa: Vec<f64>,
 }
 
-/// PML profile: σ grows with the cube of the depth.
+/// PML profile: σ and κ grow with the cube of the depth.
 const PML_ORDER: f64 = 3.0;
+/// κ at the CPML's outer end. Stretching the layer is what keeps it from
+/// feeding waves near a waveguide's cutoff, whose fields barely move
+/// along the layer: with κ = 1, metal walls and a scatterer let them grow
+/// without end.
+const PML_KAPPA: f64 = 15.0;
 
 /// What the grid needs besides its axes.
 pub(super) struct SpaceSettings {
@@ -303,6 +310,16 @@ impl Space {
         )?;
         space.pml_x = pml(&space.x, space.dt, settings.pml_shift_frequency);
         space.pml_z = pml(&space.z, space.dt, settings.pml_shift_frequency);
+        // Derivatives in the PML divide by its stretch κ.
+        let stretch = |inverse: &mut [f64], kappa: &[f64]| {
+            for (inverse, kappa) in inverse.iter_mut().zip(kappa) {
+                *inverse /= kappa;
+            }
+        };
+        stretch(&mut space.ixn, &space.pml_x.node_kappa);
+        stretch(&mut space.ixc, &space.pml_x.cell_kappa);
+        stretch(&mut space.izn, &space.pml_z.node_kappa);
+        stretch(&mut space.izc, &space.pml_z.cell_kappa);
         if settings.pml_loss > 0.0 {
             space.pml_loss(settings.pml_loss);
         }
@@ -929,8 +946,9 @@ fn inverse_lengths(line: &Line, lattice: Lattice) -> Vec<f64> {
     inverse
 }
 
-/// The CPML of an axis: σ = σ_max d³ and α = α_max (1 − d) at depth d, with
-/// σ_max = 0.8 (m + 1) / (η₀ h) for the end cell h.
+/// The CPML of an axis: σ = σ_max d³, κ = 1 + (κ_max − 1) d³ and
+/// α = α_max (1 − d) at depth d, with σ_max = 0.8 (m + 1) / (η₀ h) for the
+/// end cell h.
 fn pml(line: &Line, dt: f64, shift_frequency: f64) -> Pml {
     let n = line.len();
     let eta_0 = (super::medium::MU_0 / EPS_0).sqrt();
@@ -948,13 +966,14 @@ fn pml(line: &Line, dt: f64, shift_frequency: f64) -> Pml {
         };
         let sigma = 0.8 * (PML_ORDER + 1.0) / (eta_0 * h) * depth.powf(PML_ORDER);
         let alpha = alpha_max * (1.0 - depth);
-        let b = (-(sigma + alpha) * dt / EPS_0).exp();
+        let kappa = 1.0 + (PML_KAPPA - 1.0) * depth.powf(PML_ORDER);
+        let b = (-(sigma / kappa + alpha) * dt / EPS_0).exp();
         let a = if sigma > 0.0 {
-            sigma / (sigma + alpha) * (b - 1.0)
+            sigma / (sigma + kappa * alpha) * (b - 1.0)
         } else {
             0.0
         };
-        Some((b, a))
+        Some((b, a, kappa))
     };
     let mut pml = Pml {
         node_b: vec![0.0; n + 1],
@@ -963,16 +982,20 @@ fn pml(line: &Line, dt: f64, shift_frequency: f64) -> Pml {
         cell_a: vec![0.0; n + 1],
         nodes: Vec::new(),
         cells: Vec::new(),
+        node_kappa: vec![1.0; n + 1],
+        cell_kappa: vec![1.0; n + 1],
     };
     for p in span(Lattice::Node, n) {
-        if let Some((b, a)) = coefficients(position(line, Lattice::Node, p)) {
+        if let Some((b, a, kappa)) = coefficients(position(line, Lattice::Node, p)) {
+            pml.node_kappa[p] = kappa;
             pml.node_b[p] = b;
             pml.node_a[p] = a;
             pml.nodes.push(p);
         }
     }
     for p in span(Lattice::Cell, n) {
-        if let Some((b, a)) = coefficients(position(line, Lattice::Cell, p)) {
+        if let Some((b, a, kappa)) = coefficients(position(line, Lattice::Cell, p)) {
+            pml.cell_kappa[p] = kappa;
             pml.cell_b[p] = b;
             pml.cell_a[p] = a;
             pml.cells.push(p);

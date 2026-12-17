@@ -63,10 +63,13 @@ inside a perfect conductor is held at 0.
 
 ## Boundaries
 
-Open faces take a CPML as in 2D, 12 cells by default; electric and
-magnetic faces hold the tangential E or H at 0; periodic faces wrap, with
-Bloch phases in phase 5. Edges and corners where PML slabs meet stretch
-along each of their axes, as CPML does by construction.
+Open faces take a CPML as in 2D, 12 cells by default, with the same
+stretch κ up to 15 (see
+[Quirks and pitfalls](pitfalls.md#growing-fields-between-metal-walls));
+electric and magnetic faces hold the tangential E or H at 0; periodic
+faces wrap, with Bloch phases in phase 5. Edges and corners where PML
+slabs meet stretch along each of their axes, as CPML does by
+construction.
 
 ## Sources
 
