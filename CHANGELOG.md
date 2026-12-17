@@ -6,6 +6,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 ### Added
+ - a 2D FDTD solver that steps its fields on a GPU (`fdtd_2d_gpu`), 4–6 times faster on large runs
  - Roadmap items after the 3D FDTD: a bug-finding pass, the new project form, project organization and geometry tags
  - Time monitors snap to whole time steps, take power at one instant, default to an automatic step, are estimated in the mesh preview, and play smoothly between frames
  - Warnings about energy left in the domain when an FDTD run ends, shown on the Results page, and a max_time setting for the energy-decay stop
