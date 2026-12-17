@@ -6,6 +6,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 ### Added
+ - Output, element, port and source forms edit x and z in 2D and x, y and z in 3D
  - 3D FDTD steps materials that vary in space and time, dispersive and nonlinear materials
  - a 3D view of 3D projects (three.js), with 3D shape and transform forms
  - job warnings name time monitors that their 800 MB cap cut short or that kept over 1 GB
