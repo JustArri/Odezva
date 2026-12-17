@@ -1132,7 +1132,7 @@ impl<'a> Problem<'a> {
         });
         // The last check was at the last step taken.
         let mut recorded = run.finish(last_energy, 0.0, 0.0);
-        recorded.warnings = warnings;
+        recorded.warnings.extend(warnings);
         Ok(recorded)
     }
 }

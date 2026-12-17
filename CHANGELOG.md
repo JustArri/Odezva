@@ -6,6 +6,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 ### Added
+ - job warnings name time monitors that their 800 MB cap cut short or that kept over 1 GB
  - `scripts/dev.sh --release` runs optimized builds of the services and solvers
  - a 3D FDTD solver that steps its fields on a GPU (`fdtd_3d_gpu`), 6–9 times faster on large runs
  - 3D projects with solids, six faces and rotations about any axis, and a 3D FDTD solver (`fdtd_3d`, phase 1: constant materials, perfect conductors, plane waves at any angle, probes and monitors)

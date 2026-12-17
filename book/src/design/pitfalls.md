@@ -106,6 +106,12 @@ with its color scale from a separate `extent` request (see
 [GUI](gui.md)). Ten frames of one lens component now take 15 ms, the
 extent of all three 1.4 s.
 
+That monitor had also stopped silently: its cap of 10⁸ values counted
+points but not components, so it took 2.4 GB, and it reached the cap at
+3.56 ns while the run went on. The cap now counts components (800 MB at
+most), and the job's warnings name a monitor the cap cut short, or one
+over 1 GB.
+
 ## GUI
 
 ### Grid items that will not shrink

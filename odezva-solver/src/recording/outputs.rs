@@ -23,8 +23,15 @@ use crate::{
 };
 use std::f64::consts::PI;
 
-/// At most this many values (snapshots × points) per time monitor.
+/// At most this many values (snapshots × points × components) per time
+/// monitor: 800 MB.
 pub const MAX_SERIES_VALUES: usize = 100_000_000;
+
+/// The most snapshots a time monitor of `field` over `points` points takes.
+pub fn series_limit(field: MonitorField, points: usize) -> usize {
+    let components = if field.is_scalar() { 1 } else { 3 };
+    (MAX_SERIES_VALUES / (points * components).max(1)).max(1)
+}
 
 /// Snapshots per period of the highest frequency of interest, for a time
 /// monitor without a step.
@@ -348,7 +355,47 @@ pub(super) enum TimeOutput {
     Nothing,
 }
 
+/// What a time monitor kept over a run.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SeriesKept {
+    pub snapshots: usize,
+    /// Values over every snapshot and component.
+    pub values: usize,
+    /// The time of the last snapshot, s.
+    pub last: f64,
+    /// Whether it stopped at its limit while the run went on.
+    pub cut: bool,
+}
+
 impl TimeOutput {
+    /// For a time monitor, what it kept.
+    pub fn series_kept(&self) -> Option<SeriesKept> {
+        let TimeOutput::Times {
+            field,
+            grid,
+            every,
+            steps,
+            first,
+            limit,
+            times,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        let snapshots = times.len();
+        let components = if field.is_scalar() { 1 } else { 3 };
+        // A snapshot would have been due after the last one.
+        let cut =
+            snapshots >= *limit && first.is_some_and(|first| *steps > first + snapshots * every);
+        Some(SeriesKept {
+            snapshots,
+            values: snapshots * grid_points(grid) * components,
+            last: times.last().copied().unwrap_or(0.0),
+            cut,
+        })
+    }
+
     /// Joins `other`, the same output of the run that stepped the
     /// imaginary part of a complex field this one stepped the real part
     /// of: transforms become the complex field's. Time signals and
@@ -549,7 +596,7 @@ impl TimeOutput {
                 steps: 0,
                 first: None,
                 before: Vec::new(),
-                limit: MAX_SERIES_VALUES / points.max(1),
+                limit: series_limit(*field, points),
                 times: Vec::new(),
                 rows: Default::default(),
             },
@@ -1134,4 +1181,53 @@ fn grid_shape(grid: &Grid<Array>) -> Vec<usize> {
 
 pub(super) fn grid_points(grid: &Grid<Array>) -> usize {
     grid_shape(grid).iter().product()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A time monitor of E over `points` points along z, every 2 steps from
+    /// step 3, with at most `limit` snapshots, after `steps` recorded steps.
+    fn monitor(points: usize, limit: usize, steps: usize) -> TimeOutput {
+        let taken = steps.saturating_sub(3).div_ceil(2).min(limit);
+        TimeOutput::Times {
+            field: MonitorField::E,
+            tap: 0,
+            grid: Grid::Rectilinear {
+                x: None,
+                y: None,
+                z: Some(Array::real("m", vec![0.0; points])),
+            },
+            frame: monitor_frame(MonitorField::E, points),
+            start: 0.0,
+            end: None,
+            step: 2e-12,
+            every: 2,
+            steps,
+            first: Some(3),
+            before: Vec::new(),
+            limit,
+            times: (0..taken).map(|k| k as f64 * 2e-12).collect(),
+            rows: Default::default(),
+        }
+    }
+
+    #[test]
+    fn a_time_monitor_knows_when_its_limit_cut_it_short() {
+        // Snapshots at steps 3, 5, 7 and 9: the limit, with the run ending
+        // before step 11 was due, or going on past it.
+        let full = monitor(10, 4, 10).series_kept().unwrap();
+        assert_eq!(
+            full,
+            SeriesKept {
+                snapshots: 4,
+                values: 4 * 10 * 3,
+                last: 6e-12,
+                cut: false
+            }
+        );
+        assert!(monitor(10, 4, 12).series_kept().unwrap().cut);
+        assert!(!monitor(10, 5, 12).series_kept().unwrap().cut);
+    }
 }
