@@ -151,6 +151,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
  - API test crate
 
 ### Fixed
+ - fields between metal walls with open ends no longer grow without end in the 2D and 3D FDTD
  - the domain's faces no longer overflow the panel beside the canvas
  - S-parameters of ports with reference planes no longer crash the solver when saved
  - The editor no longer opens a sample project at start
