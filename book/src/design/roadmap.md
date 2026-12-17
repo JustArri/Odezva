@@ -203,6 +203,20 @@ Left from the [conversion results](conversion.md):
 - **Geometry tags**: objects carry tags, and operations take them as
   well as single objects, such as enabling or disabling every object of
   a tag, or a setup leaving out the objects of a tag.
+- **Split jobs**: one job split into smaller parts, such as one port's
+  excitation, a frequency range or a sweep point, each sent to a
+  different machine's job service and combined afterwards. Results are
+  then stored through the project editor, not kept by the job services
+  that ran them, so a combination finds every part in one place. To
+  settle first: moving large results (a whole-domain field monitor can
+  take hundreds of megabytes) to the editor, every part using the same
+  mesh (the same mesher version and settings, see the mesh cache), and
+  job specs that ask for a subset of the runs. Worth most once 3D has
+  ports and sweeps exist. This reverses "results stay on the machine that
+  ran the job" in [Several job services](job-services.md).
+- **Mesh cache**: a mesh stored per geometry and mesher settings, so a
+  run reuses it instead of meshing again; settings that do not change
+  the mesh, such as the stop, keep it.
 
 ## 8. Later, with 2D and 3D
 
