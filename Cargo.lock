@@ -1339,6 +1339,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "odezva-solvers-3d"
+version = "0.1.0"
+dependencies = [
+ "odezva-core",
+ "odezva-fdtd",
+ "odezva-solver",
+ "serde_json",
+ "tracing",
+]
+
+[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"

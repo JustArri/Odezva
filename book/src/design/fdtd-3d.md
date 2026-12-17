@@ -1,7 +1,9 @@
 # The 3D FDTD
 
 Status: proposed on 2026-12-17, designed and started autonomously at the
-user's request; to review. Phase 1 is being built.
+user's request; to review. Phase 1 is built
+([solver](../solvers/fdtd-3d.md)); see [phase 1 as built](#phase-1-as-built)
+for where it differs from what follows.
 
 `fdtd_3d` solves Maxwell's equations by FDTD on a graded rectilinear Yee
 grid in x, y and z, for [3D projects](project-3d.md). It follows the
@@ -127,3 +129,32 @@ Proposed on 2026-12-17, to review:
 - Coefficients as tables of distinct pairs indexed per point, in the CPU
   solver too.
 - ψ only in the PML slabs.
+
+## Phase 1 as built
+
+Built on 2026-12-17, to review. It differs from the plan above in these:
+
+- **No extrapolation** yet: runs stop on energy decay or duration.
+- **Tests** replace the PEC cavity, which plane waves alone cannot
+  excite, with a perfectly conducting sheet and a lossy slab across a
+  periodic cell against their analytic fields. The TF/SF box is checked
+  by every probe reading nothing (below 10⁻⁴ of the pulse) once the pulse
+  has left an open box, at three oblique angles.
+- **Subpixel** sampling defaults to 4 per axis (64 samples a dual cell),
+  not 8: a cell is first checked at its 27 corners, edge middles and
+  middle, and only cells two materials share are sampled finely.
+- **Breakpoints** are only objects' bounding boxes, not extrusion
+  profiles' vertices.
+- **Coefficient indices** are `u32`; the table also holds each entry's ε
+  (or μ) and σ for the recording and the energy.
+- **A tangential E is held** where its own point lies in or on a
+  conductor: the middle of its dual cell is not the point on a graded
+  axis, and a face node would otherwise escape.
+- **Corrections before copies.** The TF/SF corrections are added before
+  periodic axes copy the first node to the last and fill H's ghosts;
+  copied first, the copies miss the incident field and the cell stops
+  being uniform near the box's faces.
+- **Shared code**: the mesh lines (`odezva_fdtd::grid`) and the plane
+  waves' 1D grid with its matched spacing, now along any of three axes
+  (`odezva_fdtd::plane`), moved out of the 2D solver; 2D uses them
+  unchanged.

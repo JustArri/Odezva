@@ -24,6 +24,21 @@ export async function appendObject(
     parent: number | null = null
 ): Promise<number> {
     const box = groupContentBounds(details, parent);
+    if (details.domain.dimension === 'three') {
+        // A cube beside what is there along x.
+        const x0 = box ? box.x[1] : 0;
+        const at = (value: number) => formatNumber(value);
+        return objects.create(target, {
+            name: freshName('object', details.geometry),
+            material: defaultMaterial(details),
+            shape: {
+                type: 'box',
+                min: { x: at(x0), y: '0', z: '0' },
+                max: { x: at(x0 + 10), y: '10', z: '10' }
+            },
+            parent
+        });
+    }
     if (details.domain.dimension === 'two') {
         // To the right of what is there, as tall as it.
         const [x0, z0, z1] = box ? [box.x[1], box.z[0], box.z[1]] : [0, 0, 10];

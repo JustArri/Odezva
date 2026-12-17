@@ -19,7 +19,8 @@
     const domain = $derived(details.domain);
     const unit = $derived(lengthUnits[details.units.length]);
     const flat = $derived(domain.dimension === 'two');
-    const extent = $derived(flat ? null : domainExtent(details));
+    const solid = $derived(domain.dimension === 'three');
+    const extent = $derived(flat || solid ? null : domainExtent(details));
     const plane = $derived(flat ? extent2d(details) : null);
     const background = $derived(details.materials.find((m) => m.id === domain.background));
     let error = $state<string | null>(null);
@@ -37,13 +38,22 @@
     const allFaces = [
         { key: 'x_min', label: 'x min' },
         { key: 'x_max', label: 'x max' },
+        { key: 'y_min', label: 'y min' },
+        { key: 'y_max', label: 'y max' },
         { key: 'z_min', label: 'z min' },
         { key: 'z_max', label: 'z max' }
     ] as const;
-    const faces = $derived(allFaces.filter((face) => flat || face.key.startsWith('z')));
+    // 1D projects have z faces, 2D ones x and z, 3D ones all six.
+    const faces = $derived(
+        allFaces.filter(
+            (face) => solid || face.key.startsWith('z') || (flat && face.key.startsWith('x'))
+        )
+    );
     const partner: Record<FaceKey, FaceKey> = {
         x_min: 'x_max',
         x_max: 'x_min',
+        y_min: 'y_max',
+        y_max: 'y_min',
         z_min: 'z_max',
         z_max: 'z_min'
     };
@@ -84,9 +94,12 @@
             <section>
                 <h2 class="text-base font-semibold">Domain</h2>
                 <p class="text-muted mt-1">
-                    {flat ? '2D in the x–z plane, uniform along y.' : '1D along z.'} The domain spans
-                    the objects plus the padding on each side; the background fills everything the objects
-                    leave.
+                    {solid
+                        ? '3D in x, y and z.'
+                        : flat
+                          ? '2D in the x–z plane, uniform along y.'
+                          : '1D along z.'} The domain spans the objects plus the padding on each side;
+                    the background fills everything the objects leave.
                 </p>
                 <p class="mt-3">
                     {#if plane}

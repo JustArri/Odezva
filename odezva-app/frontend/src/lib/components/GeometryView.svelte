@@ -715,6 +715,7 @@
             const kind = excitation.kind;
             if (!(kind.type === 'waveguide_port' || kind.type === 'plane_wave')) return [];
             const face = kind.type === 'waveguide_port' ? kind.face : waveFace(kind);
+            if (face === 'y_min' || face === 'y_max') return [];
             const slot = counts[face]++;
             return {
                 id: excitation.id,

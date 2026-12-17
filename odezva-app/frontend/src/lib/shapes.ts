@@ -13,13 +13,27 @@ import { treeOrder } from '$lib/tree';
 
 export type ShapeType = ShapeString['type'];
 
-export const shapeLabels: Record<ShapeType, string> = {
+/** The shapes of the x–z plane, which 2D projects take. */
+export type PlaneShapeType = 'box' | 'polygon' | 'circle' | 'ellipse' | 'ring';
+
+export const planeShapeLabels: Record<PlaneShapeType, string> = {
     box: 'Rectangle',
     polygon: 'Polygon',
     circle: 'Circle',
     ellipse: 'Ellipse',
     ring: 'Ring or arc'
 };
+
+export const shapeLabels: Record<ShapeType, string> = {
+    ...planeShapeLabels,
+    sphere: 'Sphere',
+    ellipsoid: 'Ellipsoid',
+    cylinder: 'Cylinder',
+    extrusion: 'Extrusion'
+};
+
+/** Whether a shape is a 3D solid, which the plane views do not draw. */
+export const isSolid = (type: ShapeType) => !(type in planeShapeLabels);
 
 type Info = { expression: string };
 
@@ -66,6 +80,34 @@ export function shapeSource(shape: ShapeExprInfo): ShapeString {
                 start_angle: optional(shape.start_angle),
                 end_angle: optional(shape.end_angle)
             };
+        case 'sphere':
+            return { type: 'sphere', center: point(shape.center), radius: shape.radius.expression };
+        case 'ellipsoid':
+            return {
+                type: 'ellipsoid',
+                center: point(shape.center),
+                radii: {
+                    x: shape.radii.x.expression,
+                    y: shape.radii.y.expression,
+                    z: shape.radii.z.expression
+                }
+            };
+        case 'cylinder':
+            return {
+                type: 'cylinder',
+                start: point(shape.start),
+                end: point(shape.end),
+                radius: shape.radius.expression,
+                inner_radius: optional(shape.inner_radius)
+            };
+        case 'extrusion':
+            return {
+                type: 'extrusion',
+                axis: shape.axis,
+                from: shape.from.expression,
+                to: shape.to.expression,
+                profile: shapeSource(shape.profile)
+            };
     }
 }
 
@@ -80,7 +122,9 @@ export function withField(shape: ShapeString, path: string, expression: string):
     let target = copy as Record<string, unknown>;
     for (const key of keys.slice(0, -1)) target = target[key] as Record<string, unknown>;
     const last = keys[keys.length - 1];
-    if (expression.trim() === '' && OPTIONAL.has(last)) delete target[last];
+    // A ring needs its inner radius; a cylinder is solid without one.
+    const optional = OPTIONAL.has(last) || (last === 'inner_radius' && copy.type === 'cylinder');
+    if (expression.trim() === '' && optional) delete target[last];
     else target[last] = expression;
     return copy as ShapeString;
 }
@@ -94,7 +138,7 @@ const fmt = (value: number) => String(Number(value.toPrecision(6)));
  * units: what the type picker turns a shape into.
  */
 export function shapeIn(
-    type: ShapeType,
+    type: PlaneShapeType,
     [x0, x1]: [number, number],
     [z0, z1]: [number, number]
 ): ShapeString {
@@ -221,6 +265,11 @@ export function outline(shape: ShapeExprInfo): Outline | null {
             }
             return { kind: 'ring', center, axes: IDENTITY_AXES, inner, outer, sector };
         }
+        case 'sphere':
+        case 'ellipsoid':
+        case 'cylinder':
+        case 'extrusion':
+            return null;
     }
 }
 

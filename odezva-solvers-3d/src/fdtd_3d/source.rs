@@ -1,0 +1,217 @@
+//! Plane waves through a total-field/scattered-field box.
+//!
+//! The box's faces sit two cells inside each open face; along a face that
+//! is not open the box reaches the wall, with no face there. Inside, the
+//! grid holds the total field, outside only what the structure scatters,
+//! so the PML sees no incident wave.
+//!
+//! Every update whose stencil crosses the box takes the incident field on
+//! the other side: the corrections are found from the stencil itself, so
+//! edges and corners need nothing of their own. The incident field comes
+//! from a 1D grid along the wave's direction ([`odezva_fdtd::plane::Aux`]),
+//! spaced so that its phase velocity matches the 3D grid's along the wave.
+
+use super::{
+    fields::Fields,
+    space::{Component, Lattice, Space, position, span},
+};
+use odezva_fdtd::{grid::End, plane::Aux};
+
+/// The total-field box: per axis, its first and last node, and whether it
+/// has a face at each end; the box takes in all of an axis with none.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Frame {
+    pub nodes: [[usize; 2]; 3],
+    pub faces: [[bool; 2]; 3],
+}
+
+impl Frame {
+    pub fn new(space: &Space) -> Self {
+        let faces = std::array::from_fn(|axis| space.lines[axis].ends.map(|end| end == End::Open));
+        Self {
+            nodes: std::array::from_fn(|axis| {
+                let line = &space.lines[axis];
+                [line.first + 2, line.last.saturating_sub(2)]
+            }),
+            faces,
+        }
+    }
+
+    /// Whether `component` at `p` holds the total field.
+    pub fn total(&self, component: Component, p: [usize; 3]) -> bool {
+        let lattice = component.lattice();
+        (0..3).all(|axis| {
+            let [low, high] = self.nodes[axis].map(|node| node as isize);
+            let [has_low, has_high] = self.faces[axis];
+            let i = p[axis] as isize - 1;
+            let above = !has_low || i >= low;
+            let below = !has_high
+                || match lattice[axis] {
+                    Lattice::Node => i <= high,
+                    Lattice::Cell => i < high,
+                };
+            above && below
+        })
+    }
+}
+
+/// A plane wave's direction and the unit fields it carries.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Wave {
+    pub direction: [f64; 3],
+    pub e: [f64; 3],
+    /// k̂ × ê: H for a unit E over the wave impedance.
+    pub h: [f64; 3],
+}
+
+impl Wave {
+    pub fn new(direction: [f64; 3], e: [f64; 3]) -> Self {
+        let [kx, ky, kz] = direction;
+        let [ex, ey, ez] = e;
+        Self {
+            direction,
+            e,
+            h: [ky * ez - kz * ey, kz * ex - kx * ez, kx * ey - ky * ex],
+        }
+    }
+
+    pub fn distance(&self, at: [f64; 3]) -> f64 {
+        (0..3).map(|a| self.direction[a] * at[a]).sum()
+    }
+}
+
+/// A plane wave during a run: its 1D grid and its scale.
+#[derive(Debug, Clone)]
+pub(super) struct Incident {
+    pub wave: Wave,
+    pub aux: Aux,
+    pub scale: f64,
+}
+
+impl Incident {
+    /// Component `component`'s incident value at `at`.
+    pub fn at(&self, component: Component, at: [f64; 3]) -> f64 {
+        let electric = component.electric();
+        let share = if electric { self.wave.e } else { self.wave.h }[component.axis()];
+        if share == 0.0 {
+            return 0.0;
+        }
+        self.scale * share * self.aux.value(self.wave.distance(at), electric)
+    }
+}
+
+/// An update across the box: `target` (in the fields' array) adds
+/// `factor` times the incident `source` at `at`.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Correction {
+    pub target: usize,
+    pub source: Component,
+    pub at: [f64; 3],
+    pub factor: f64,
+}
+
+/// The corrections of H's updates and of E's.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Corrections {
+    pub h: Vec<Correction>,
+    pub e: Vec<Correction>,
+}
+
+impl Corrections {
+    /// Every update of the grid whose stencil crosses the box.
+    pub fn new(space: &Space, frame: &Frame) -> Self {
+        let layout = space.layout;
+        let size = layout.size();
+        let n: [usize; 3] = std::array::from_fn(|axis| space.lines[axis].len());
+        let mut corrections = Self::default();
+        // Only points near the box's faces can cross it.
+        let near = |p: [usize; 3]| {
+            (0..3).any(|axis| {
+                let i = p[axis] as isize - 1;
+                frame.nodes[axis]
+                    .iter()
+                    .any(|&face| (i - face as isize).abs() <= 1)
+            })
+        };
+        for component in Component::ALL {
+            let electric = component.electric();
+            let u = component.axis();
+            let (v, w) = ((u + 1) % 3, (u + 2) % 3);
+            let lattice = component.lattice();
+            let list = if electric {
+                &mut corrections.e
+            } else {
+                &mut corrections.h
+            };
+            for pz in span(lattice[2], n[2]) {
+                for py in span(lattice[1], n[1]) {
+                    for px in span(lattice[0], n[0]) {
+                        let p = [px, py, pz];
+                        if !near(p) {
+                            continue;
+                        }
+                        let i = layout.at(p);
+                        let entry = space.entry(component, i);
+                        if entry.b == 0.0 {
+                            continue;
+                        }
+                        let total = frame.total(component, p);
+                        // The stencil's terms: (component, its point, the
+                        // term's sign in the update's sum, 1 / length).
+                        let mut terms = Vec::with_capacity(4);
+                        for (field, axis, sign) in [(w, v, 1.0), (v, w, -1.0)] {
+                            let source = Component::along(!electric, field);
+                            let inverse = space.inverse[axis][lattice[axis].index()][p[axis]];
+                            let (near, far) = if electric {
+                                let mut back = p;
+                                back[axis] -= 1;
+                                (p, back)
+                            } else {
+                                let mut ahead = p;
+                                ahead[axis] += 1;
+                                (ahead, p)
+                            };
+                            terms.push((source, near, sign * inverse));
+                            terms.push((source, far, -sign * inverse));
+                        }
+                        let update_sign = if electric { 1.0 } else { -1.0 };
+                        for (source, q, weight) in terms {
+                            if frame.total(source, q) == total {
+                                continue;
+                            }
+                            // Inside, the term took a scattered value that
+                            // lacks the incident one; outside, a total one
+                            // that has it.
+                            let side = if total { 1.0 } else { -1.0 };
+                            let at = std::array::from_fn(|axis| {
+                                position(&space.lines[axis], source.lattice()[axis], q[axis])
+                            });
+                            list.push(Correction {
+                                target: component.index() * size + i,
+                                source,
+                                at,
+                                factor: side * update_sign * entry.b * weight,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        corrections
+    }
+
+    /// Where the corrections take the incident field.
+    pub fn positions(&self) -> impl Iterator<Item = [f64; 3]> + '_ {
+        self.h.iter().chain(&self.e).map(|correction| correction.at)
+    }
+
+    pub fn apply(list: &[Correction], fields: &mut Fields, incident: &[Incident]) {
+        for correction in list {
+            let value: f64 = incident
+                .iter()
+                .map(|wave| wave.at(correction.source, correction.at))
+                .sum();
+            fields.f[correction.target] += correction.factor * value;
+        }
+    }
+}
