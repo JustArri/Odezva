@@ -9,6 +9,7 @@
 //! tables, as a GPU would step them.
 
 mod fields;
+mod general;
 mod gpu;
 mod medium;
 mod sampling;
@@ -42,6 +43,7 @@ use crate::{
     waveform::Waveform,
 };
 use fields::Fields;
+use general::General;
 use medium::{C_0, Materials};
 use odezva_fdtd::{
     grid::{End, Line, LineSettings, Target, mesh_lines},
@@ -61,6 +63,11 @@ const PROGRESS_INTERVAL: usize = 50;
 const MAX_STEPS: usize = 20_000_000;
 /// The time step as a share of the stable one.
 const COURANT: f64 = 0.95;
+
+/// Materials that vary in time are sampled over this many transits of the
+/// domain's diagonal, after twice the longest signal, when the run stops on
+/// energy decay.
+const SAMPLED_TRANSITS: f64 = 50.0;
 /// What automatic Fourier sampling resolves: four samples per period of
 /// the highest frequency in the run.
 const AUTO_SAMPLES_PER_PERIOD: f64 = 4.0;
@@ -82,19 +89,19 @@ impl Solver for Fdtd3d {
             version: env!("APP_VERSION").into(),
             description: "Finite differences in the time domain on a graded rectilinear grid in \
                 x, y and z, with materials averaged over each cell and a convolutional PML. \
-                Phase 1: constant materials, perfect conductors, plane waves, probes and \
-                monitors."
+                Materials may vary in space and time, be dispersive or nonlinear; perfect \
+                conductors, plane waves, probes and monitors."
                 .into(),
             capabilities: Capabilities {
                 dimensions: vec![Dimension::Three],
-                time_varying_materials: false,
-                space_varying_materials: false,
-                dispersion: false,
-                loss_tangent: false,
+                time_varying_materials: true,
+                space_varying_materials: true,
+                dispersion: true,
+                loss_tangent: true,
                 anisotropic_materials: true,
                 lossy_metal: false,
-                nonlinear_materials: false,
-                dispersion_tables: false,
+                nonlinear_materials: true,
+                dispersion_tables: true,
                 touchstone_blocks: false,
                 circuits: false,
                 output_bands: true,
@@ -157,9 +164,15 @@ impl Solver for Fdtd3dGpu {
         info.name = "3D FDTD (GPU)".into();
         info.description = "The 3D FDTD with its fields stepped on a GPU in single precision, \
             through Vulkan, Metal or DirectX 12; spectra and energies are summed in double \
-            precision. Phase 1: constant materials, perfect conductors, plane waves, probes and \
-            monitors."
+            precision. Materials may vary in space; perfect conductors, plane waves, probes \
+            and monitors."
             .into();
+        let capabilities = &mut info.capabilities;
+        capabilities.time_varying_materials = false;
+        capabilities.dispersion = false;
+        capabilities.loss_tangent = false;
+        capabilities.nonlinear_materials = false;
+        capabilities.dispersion_tables = false;
         info
     }
 
@@ -539,6 +552,7 @@ impl<'a> Problem<'a> {
             "the end of the frequencies of interest",
         )?;
         let mut max_frequency = end;
+        let mut longest_signal: f64 = 0.0;
         let selected = input.setup.setup.excitations().unwrap_or_default();
         for excitation in model
             .excitations
@@ -553,13 +567,37 @@ impl<'a> Problem<'a> {
             {
                 max_frequency = max_frequency.max(band.end);
             }
+            longest_signal = longest_signal
+                .max(Waveform::of_model(input.project, model, excitation.signal)?.end());
         }
+        // Drives start late by their delays.
+        longest_signal += input
+            .setup
+            .setup
+            .drives()
+            .iter()
+            .filter_map(|drive| drive.delay.as_ref()?.constant())
+            .fold(0.0, f64::max);
         if let Some(reach) = model.output_reach() {
             max_frequency = max_frequency.max(reach);
         }
         if max_frequency <= 0.0 {
             return Err("the highest frequency must be positive".into());
         }
+        // Materials that vary in time are sampled over the run, or over
+        // twice the longest signal and many transits when it stops on
+        // energy decay.
+        let duration = match stop {
+            StopCriterion::Duration { time } => time,
+            StopCriterion::EnergyDecay { .. } => {
+                let diagonal = ranges
+                    .iter()
+                    .map(|(start, end)| (end - start).powi(2))
+                    .sum::<f64>()
+                    .sqrt();
+                2.0 * longest_signal + SAMPLED_TRANSITS * diagonal / C_0
+            }
+        };
         let materials = Materials::new(
             input,
             model,
@@ -571,6 +609,7 @@ impl<'a> Problem<'a> {
                 ranges[1].1,
                 ranges[2].1,
             ],
+            duration,
             max_frequency,
         )?;
         let cells_per_wavelength = settings.number("cells_per_wavelength");
@@ -631,6 +670,7 @@ impl<'a> Problem<'a> {
             max_frequency / 2.0
         };
         let space = Space::new(
+            input,
             lines,
             &materials,
             &SpaceSettings {
@@ -841,6 +881,13 @@ impl<'a> Problem<'a> {
             .map(|drive| self.driver(input, drive))
             .collect::<Result<Vec<_>, String>>()
             .map_err(failed)?;
+        if !self.materials.plain(self.materials.background) {
+            return Err(failed(format!(
+                "plane waves travel in the background, '{}', which must be constant, linear, \
+                 not dispersive and the same along every axis",
+                self.materials.names[self.materials.background]
+            )));
+        }
         let background = self.materials.values[self.materials.background][0];
         let (eps, mu) = (background.eps, background.mu);
         // The box's faces must lie in the background, which the 1D grids
@@ -965,6 +1012,14 @@ impl<'a> Problem<'a> {
         }
         let mut now = values(&mut drivers, 0.0, false).map_err(failed)?;
         let mut fields = Fields::new(space);
+        let mut general = General::new(input, space, &self.materials).map_err(failed)?;
+        if device == Device::Gpu && !general.is_empty() {
+            return Err(failed(
+                "materials that vary in time, are dispersive or are nonlinear are not stepped \
+                 on the GPU yet; use fdtd_3d"
+                    .into(),
+            ));
+        }
         run.step(
             &View {
                 mesh,
@@ -1050,15 +1105,25 @@ impl<'a> Problem<'a> {
                 }
                 gpu.refresh(n, &mut fields.f);
             } else {
-                fields.update_h(space, |fields| {
-                    Corrections::apply(&self.corrections.h, fields, &incident)
-                });
+                general
+                    .half_step(space, &self.materials, time - dt / 2.0)
+                    .map_err(failed)?;
+                fields
+                    .update_h(space, &mut general, |fields| {
+                        Corrections::apply(&self.corrections.h, fields, &incident)
+                    })
+                    .map_err(failed)?;
                 for wave in &mut incident {
                     wave.aux.step_h();
                 }
-                fields.update_e(space, |fields| {
-                    Corrections::apply(&self.corrections.e, fields, &incident)
-                });
+                general
+                    .whole_step(space, &self.materials, time)
+                    .map_err(failed)?;
+                fields
+                    .update_e(space, &mut general, |fields| {
+                        Corrections::apply(&self.corrections.e, fields, &incident)
+                    })
+                    .map_err(failed)?;
             }
             let next = values(&mut drivers, time, true).map_err(failed)?;
             for (wave, value) in incident.iter_mut().zip(&next) {
@@ -1083,7 +1148,7 @@ impl<'a> Problem<'a> {
                     Some(gpu) => gpu
                         .energy(n)
                         .expect("a batch sums the energy at each check"),
-                    None => fields.energy(space),
+                    None => fields.energy(space, &general),
                 };
                 last_energy = energy;
                 peak_energy = peak_energy.max(energy);

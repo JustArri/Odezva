@@ -10,7 +10,10 @@
 //! E ← a·E + b·(∂H_w/∂v − ∂H_v/∂w), with backward differences over dual
 //! cells; (u, v, w) the component's axis and the next two, cyclically.
 
-use super::space::{Component, Lattice, NONE, Space, span};
+use super::{
+    general::General,
+    space::{Component, Lattice, NONE, Space, span},
+};
 use odezva_fdtd::grid::End;
 
 #[derive(Debug, Clone)]
@@ -69,18 +72,35 @@ impl Fields {
     }
 
     /// Steps H; `then` changes it (the plane waves' corrections) before
-    /// the ghosts copy it.
-    pub fn update_h(&mut self, space: &Space, then: impl FnOnce(&mut Self)) {
+    /// `general`'s points take their own values and the ghosts copy it.
+    pub fn update_h(
+        &mut self,
+        space: &Space,
+        general: &mut General,
+        then: impl FnOnce(&mut Self),
+    ) -> Result<(), String> {
+        general.keep(space, self, false);
         self.update(space, false);
         then(self);
+        general.step(space, self, false)?;
         self.ghosts(space);
+        Ok(())
     }
 
-    /// Steps E; `then` changes it before periodic axes copy it.
-    pub fn update_e(&mut self, space: &Space, then: impl FnOnce(&mut Self)) {
+    /// Steps E; `then` changes it before `general`'s points take their own
+    /// values and periodic axes copy it.
+    pub fn update_e(
+        &mut self,
+        space: &Space,
+        general: &mut General,
+        then: impl FnOnce(&mut Self),
+    ) -> Result<(), String> {
+        general.keep(space, self, true);
         self.update(space, true);
         then(self);
+        general.step(space, self, true)?;
         self.wrap(space);
+        Ok(())
     }
 
     /// Steps E or H at every point of their lattices, threads taking
@@ -229,8 +249,9 @@ impl Fields {
     }
 
     /// The energy in the grid, J: ½ ε E² + ½ μ H² over every point's dual
-    /// cell.
-    pub fn energy(&self, space: &Space) -> f64 {
+    /// cell, general points with their values as they are now and the
+    /// energy of nonlinear ones.
+    pub fn energy(&self, space: &Space, general: &General) -> f64 {
         let layout = space.layout;
         let size = layout.size();
         let planes = layout.s[2];
@@ -254,8 +275,15 @@ impl Fields {
                             if value == 0.0 {
                                 continue;
                             }
-                            let entry = &space.table[space.places[base + i] as usize];
-                            sum += 0.5 * entry.value * value * value * space.volume(component, p);
+                            let volume = space.volume(component, p);
+                            let absolute = match general.at(component, i) {
+                                Some(point) => {
+                                    sum += point.nonlinear_energy(value) * volume;
+                                    point.vacuum * point.relative
+                                }
+                                None => space.table[space.places[base + i] as usize].value,
+                            };
+                            sum += 0.5 * absolute * value * value * volume;
                         }
                     }
                 }
