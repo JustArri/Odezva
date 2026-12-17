@@ -51,6 +51,7 @@ impl Dimension {
         match self {
             Dimension::One => &[Axis::Z],
             Dimension::Two => &[Axis::X, Axis::Z],
+            Dimension::Three => &Axis::ALL,
         }
     }
 
@@ -62,6 +63,7 @@ impl Dimension {
         match self {
             Dimension::One => "1D",
             Dimension::Two => "2D",
+            Dimension::Three => "3D",
         }
     }
 }

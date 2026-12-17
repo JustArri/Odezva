@@ -53,12 +53,16 @@ fn project_in(
     project
         .update_domain(DomainPatch {
             boundaries: Some(Faces {
+                y_min: None,
+                y_max: None,
                 x_min: Some(x),
                 x_max: Some(x),
                 z_min: z,
                 z_max: z,
             }),
             padding: Some(Faces {
+                y_min: None,
+                y_max: None,
                 x_min: Some("0".into()),
                 x_max: Some("0".into()),
                 z_min: "0".into(),

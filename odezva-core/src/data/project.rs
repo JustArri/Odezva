@@ -2640,6 +2640,8 @@ mod tests {
         project
             .update_domain(DomainPatch {
                 padding: Some(Faces {
+                    y_min: None,
+                    y_max: None,
                     x_min: None,
                     x_max: None,
                     z_min: "0.5".into(),
@@ -2676,12 +2678,16 @@ mod tests {
         project
             .update_domain(DomainPatch {
                 padding: Some(Faces {
+                    y_min: None,
+                    y_max: None,
                     x_min: None,
                     x_max: None,
                     z_min: "-1".into(),
                     z_max: "0".into(),
                 }),
                 boundaries: Some(Faces {
+                    y_min: None,
+                    y_max: None,
                     x_min: None,
                     x_max: None,
                     z_min: Boundary::Periodic,
@@ -2867,6 +2873,8 @@ mod tests {
         project
             .update_domain(DomainPatch {
                 boundaries: Some(Faces {
+                    y_min: None,
+                    y_max: None,
                     x_min: None,
                     x_max: None,
                     z_min: Boundary::Electric,
@@ -4227,6 +4235,55 @@ mod tests {
         assert_eq!(loaded.setups(), project.setups());
     }
 
+    #[test]
+    fn three_dimensional_projects_take_solids_and_pad_six_faces() {
+        let mut project = Project::new(
+            "solid".into(),
+            Dimension::Three,
+            Units::default(),
+            Interval::new("1".into(), "2".into()),
+        )
+        .unwrap();
+        let vacuum = project.materials()[0].id;
+        let point = |x: &str, y: &str, z: &str| Point {
+            x: Some(x.to_owned()),
+            y: Some(y.to_owned()),
+            z: Some(z.to_owned()),
+        };
+        project
+            .create_object(ObjectInput::new(
+                "ball",
+                vacuum,
+                Shape::Sphere {
+                    center: point("0", "0", "0"),
+                    radius: "10".into(),
+                },
+            ))
+            .unwrap();
+        // A plane shape on its own is no 3D shape.
+        let flat = project.create_object(ObjectInput::new(
+            "disk",
+            vacuum,
+            Shape::Circle {
+                center: point("0", "0", "0"),
+                radius: "1".into(),
+            },
+        ));
+        assert!(matches!(flat, Err(ProjectError::DimensionMismatch(_))));
+        project
+            .update_domain(DomainPatch {
+                padding: Some(Faces::all(Dimension::Three, "5".to_owned())),
+                ..Default::default()
+            })
+            .unwrap();
+        let model = project.update_model();
+        assert!(model.issues.is_empty(), "{:?}", model.issues);
+        let extent = model.domain.extent.as_ref().unwrap();
+        assert_eq!(extent.min.y, Some(-0.015));
+        assert_eq!(extent.max.z, Some(0.015));
+        assert_eq!(project.domain().boundaries.iter().count(), 6);
+    }
+
     fn project_2d() -> Project {
         Project::new(
             "flat".into(),
@@ -4270,6 +4327,8 @@ mod tests {
         project
             .update_domain(DomainPatch {
                 padding: Some(Faces {
+                    y_min: None,
+                    y_max: None,
                     x_min: Some("1".into()),
                     x_max: Some("2".into()),
                     z_min: "3".into(),

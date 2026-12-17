@@ -1152,7 +1152,9 @@ impl<'a> Problem<'a> {
                     let (node, cell) = match face {
                         Face::ZMin => (grid.first, grid.first),
                         Face::ZMax => (grid.last, grid.last - 1),
-                        Face::XMin | Face::XMax => return Err("1D ports are on z faces".into()),
+                        Face::XMin | Face::XMax | Face::YMin | Face::YMax => {
+                            return Err("1D ports are on z faces".into());
+                        }
                     };
                     let eta = grid.cells[cell].eta();
                     let reference_impedance = match reference_impedance {

@@ -14,7 +14,7 @@ use crate::{
             ExprField, ExprInfo, FieldSet, FieldSpec, Quantity, check_fields, create_fields,
             delete_fields, field_ids, field_infos, field_specs, replace_fields,
         },
-        geometry::Point,
+        geometry::{Axis, Point},
         group::{GroupId, check_input_transform, some_or_null},
         material::MaterialId,
         project::ProjectError,
@@ -31,9 +31,9 @@ entity_id!(ObjectId);
 
 /// An object's shape, in the axes of the project's dimension, before its
 /// transform. `F` is the field type: sources in requests, fields in saved
-/// projects, values in the model. 1D has only boxes; 2D has every shape, in
-/// the x–z plane. Angles turn +x towards +z (counterclockwise with x to the
-/// right and z up).
+/// projects, values in the model. 1D has only boxes; 2D has the plane
+/// shapes in the x–z plane, 3D boxes and the solids. Angles turn +x
+/// towards +z (counterclockwise with x to the right and z up).
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -70,6 +70,35 @@ pub enum Shape<F> {
         #[serde(default = "none", skip_serializing_if = "Option::is_none")]
         end_angle: Option<F>,
     },
+    /// 3D: a ball.
+    Sphere {
+        center: Point<F>,
+        radius: F,
+    },
+    /// 3D: its radii along x, y and z.
+    Ellipsoid {
+        center: Point<F>,
+        radii: Radii3<F>,
+    },
+    /// 3D: a rod from `start` to `end`, a tube with an inner radius.
+    Cylinder {
+        start: Point<F>,
+        end: Point<F>,
+        radius: F,
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        inner_radius: Option<F>,
+    },
+    /// 3D: a plane shape swept along `axis` from `from` to `to`. The
+    /// profile's points give the plane's two other axes, in x, y, z order:
+    /// y and z along x, x and z along y (as in 2D), x and y along z. Its
+    /// angles turn the first towards the second.
+    Extrusion {
+        axis: Axis,
+        from: F,
+        to: F,
+        #[cfg_attr(feature = "openapi", schema(no_recursion))]
+        profile: Box<Shape<F>>,
+    },
 }
 
 /// An ellipse's semi-axes along x and z, before its transform.
@@ -81,6 +110,16 @@ pub struct Radii<F> {
     pub z: F,
 }
 
+/// An ellipsoid's semi-axes along x, y and z, before its transform.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Radii3<F> {
+    pub x: F,
+    pub y: F,
+    pub z: F,
+}
+
 /// `None`, without the `Default` bound `#[serde(default)]` puts on `F`.
 fn none<T>() -> Option<T> {
     None
@@ -88,6 +127,9 @@ fn none<T>() -> Option<T> {
 
 pub static RADIUS: FieldSpec = FieldSpec::constant("radius", Quantity::Length).positive();
 pub static RADIUS_X: FieldSpec = FieldSpec::constant("x", Quantity::Length).positive();
+pub static RADIUS_Y: FieldSpec = FieldSpec::constant("y", Quantity::Length).positive();
+pub static FROM: FieldSpec = FieldSpec::constant("from", Quantity::Length);
+pub static TO: FieldSpec = FieldSpec::constant("to", Quantity::Length);
 pub static RADIUS_Z: FieldSpec = FieldSpec::constant("z", Quantity::Length).positive();
 pub static INNER_RADIUS: FieldSpec =
     FieldSpec::constant("inner_radius", Quantity::Length).non_negative();
@@ -106,6 +148,10 @@ pub enum ShapeKind {
     Circle,
     Ellipse,
     Ring,
+    Sphere,
+    Ellipsoid,
+    Cylinder,
+    Extrusion,
 }
 
 impl ShapeKind {
@@ -116,7 +162,20 @@ impl ShapeKind {
             ShapeKind::Circle => "circle",
             ShapeKind::Ellipse => "ellipse",
             ShapeKind::Ring => "ring",
+            ShapeKind::Sphere => "sphere",
+            ShapeKind::Ellipsoid => "ellipsoid",
+            ShapeKind::Cylinder => "cylinder",
+            ShapeKind::Extrusion => "extrusion",
         }
+    }
+
+    /// Whether the shape is a solid, 3D only; the others are plane shapes
+    /// (and boxes, in every dimension).
+    pub fn is_solid(self) -> bool {
+        matches!(
+            self,
+            ShapeKind::Sphere | ShapeKind::Ellipsoid | ShapeKind::Cylinder | ShapeKind::Extrusion
+        )
     }
 }
 
@@ -167,6 +226,39 @@ impl<F> FieldSet<F> for Shape<F> {
                 optional(&mut fields, &START_ANGLE, start_angle);
                 optional(&mut fields, &END_ANGLE, end_angle);
             }
+            Shape::Sphere { center, radius } => {
+                fields.extend(center.prefixed_fields("center."));
+                fields.push(("radius".to_owned(), &RADIUS, radius));
+            }
+            Shape::Ellipsoid { center, radii } => {
+                fields.extend(center.prefixed_fields("center."));
+                fields.push(("radii.x".to_owned(), &RADIUS_X, &radii.x));
+                fields.push(("radii.y".to_owned(), &RADIUS_Y, &radii.y));
+                fields.push(("radii.z".to_owned(), &RADIUS_Z, &radii.z));
+            }
+            Shape::Cylinder {
+                start,
+                end,
+                radius,
+                inner_radius,
+            } => {
+                fields.extend(start.prefixed_fields("start."));
+                fields.extend(end.prefixed_fields("end."));
+                fields.push(("radius".to_owned(), &RADIUS, radius));
+                optional(&mut fields, &INNER_RADIUS, inner_radius);
+            }
+            Shape::Extrusion {
+                from, to, profile, ..
+            } => {
+                fields.push(("from".to_owned(), &FROM, from));
+                fields.push(("to".to_owned(), &TO, to));
+                fields.extend(
+                    profile
+                        .fields()
+                        .into_iter()
+                        .map(|(path, spec, value)| (format!("profile.{path}"), spec, value)),
+                );
+            }
         }
         fields
     }
@@ -204,6 +296,40 @@ impl<F> FieldSet<F> for Shape<F> {
                 start_angle: start_angle.map(|value| f(&START_ANGLE, value)),
                 end_angle: end_angle.map(|value| f(&END_ANGLE, value)),
             },
+            Shape::Sphere { center, radius } => Shape::Sphere {
+                center: center.map(f),
+                radius: f(&RADIUS, radius),
+            },
+            Shape::Ellipsoid { center, radii } => Shape::Ellipsoid {
+                center: center.map(f),
+                radii: Radii3 {
+                    x: f(&RADIUS_X, radii.x),
+                    y: f(&RADIUS_Y, radii.y),
+                    z: f(&RADIUS_Z, radii.z),
+                },
+            },
+            Shape::Cylinder {
+                start,
+                end,
+                radius,
+                inner_radius,
+            } => Shape::Cylinder {
+                start: start.map(f),
+                end: end.map(f),
+                radius: f(&RADIUS, radius),
+                inner_radius: inner_radius.map(|value| f(&INNER_RADIUS, value)),
+            },
+            Shape::Extrusion {
+                axis,
+                from,
+                to,
+                profile,
+            } => Shape::Extrusion {
+                axis,
+                from: f(&FROM, from),
+                to: f(&TO, to),
+                profile: Box::new(profile.map(f)),
+            },
         }
     }
 }
@@ -216,6 +342,10 @@ impl<F> Shape<F> {
             Shape::Circle { .. } => ShapeKind::Circle,
             Shape::Ellipse { .. } => ShapeKind::Ellipse,
             Shape::Ring { .. } => ShapeKind::Ring,
+            Shape::Sphere { .. } => ShapeKind::Sphere,
+            Shape::Ellipsoid { .. } => ShapeKind::Ellipsoid,
+            Shape::Cylinder { .. } => ShapeKind::Cylinder,
+            Shape::Extrusion { .. } => ShapeKind::Extrusion,
         }
     }
 
@@ -224,6 +354,21 @@ impl<F> Shape<F> {
     /// angles or neither.
     pub fn check_axes(&self, dimension: Dimension) -> Result<(), ProjectError> {
         let mismatch = ProjectError::DimensionMismatch;
+        let kind = self.kind();
+        if kind.is_solid() != (dimension == Dimension::Three) && kind != ShapeKind::Box {
+            return Err(mismatch(if kind.is_solid() {
+                format!(
+                    "{} shapes need a 3D project; {} has no solids",
+                    kind.name(),
+                    dimension.label()
+                )
+            } else {
+                format!(
+                    "{} shapes are plane shapes: 3D takes them as an extrusion's profile",
+                    kind.name()
+                )
+            }));
+        }
         if dimension == Dimension::One {
             match self {
                 Shape::Box { .. } => {}
@@ -271,7 +416,92 @@ impl<F> Shape<F> {
                 }
                 center.check_axes(dimension, "center").map_err(mismatch)
             }
+            Shape::Sphere { center, .. } | Shape::Ellipsoid { center, .. } => {
+                center.check_axes(dimension, "center").map_err(mismatch)
+            }
+            Shape::Cylinder { start, end, .. } => start
+                .check_axes(dimension, "start")
+                .and_then(|()| end.check_axes(dimension, "end"))
+                .map_err(mismatch),
+            Shape::Extrusion { axis, profile, .. } => {
+                if profile.kind().is_solid() {
+                    return Err(ProjectError::InvalidShape(format!(
+                        "an extrusion's profile is a plane shape, not a {}",
+                        profile.kind().name()
+                    )));
+                }
+                profile.check_profile_axes(*axis)
+            }
         }
+    }
+
+    /// Checks a plane shape as the profile of an extrusion along `axis`: its
+    /// points give the plane's two axes only.
+    fn check_profile_axes(&self, axis: Axis) -> Result<(), ProjectError> {
+        let plane = profile_axes(axis);
+        let point = |point: &Point<F>, what: &str| {
+            for each in Axis::ALL {
+                match (plane.contains(&each), point.get(each).is_some()) {
+                    (true, false) => {
+                        return Err(format!("profile.{what} needs {}", each.name()));
+                    }
+                    (false, true) => {
+                        return Err(format!(
+                            "profile.{what} gives {}, which a profile along {} does not have",
+                            each.name(),
+                            axis.name()
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+            Ok(())
+        };
+        let result = match self {
+            Shape::Box { min, max } => point(min, "min").and_then(|()| point(max, "max")),
+            Shape::Polygon { points } => {
+                if points.len() < 3 {
+                    return Err(ProjectError::InvalidShape(format!(
+                        "a polygon needs at least 3 points, not {}",
+                        points.len()
+                    )));
+                }
+                points
+                    .iter()
+                    .enumerate()
+                    .try_for_each(|(index, p)| point(p, &format!("points[{index}]")))
+            }
+            Shape::Circle { center, .. } | Shape::Ellipse { center, .. } => point(center, "center"),
+            Shape::Ring {
+                center,
+                start_angle,
+                end_angle,
+                ..
+            } => {
+                if start_angle.is_some() != end_angle.is_some() {
+                    return Err(ProjectError::InvalidShape(
+                        "a ring sector needs both start_angle and end_angle".into(),
+                    ));
+                }
+                point(center, "center")
+            }
+            Shape::Sphere { .. }
+            | Shape::Ellipsoid { .. }
+            | Shape::Cylinder { .. }
+            | Shape::Extrusion { .. } => Ok(()),
+        };
+        result.map_err(ProjectError::DimensionMismatch)
+    }
+}
+
+/// The two axes of an extrusion's profile along `axis`, in x, y, z order,
+/// which is the order its angles turn: an extrusion along y reads as a 2D
+/// shape in the x–z plane.
+pub fn profile_axes(axis: Axis) -> [Axis; 2] {
+    match axis {
+        Axis::X => [Axis::Y, Axis::Z],
+        Axis::Y => [Axis::X, Axis::Z],
+        Axis::Z => [Axis::X, Axis::Y],
     }
 }
 

@@ -9,7 +9,7 @@ use crate::{
         field::FieldSet,
         geometry::{Axis, Bounds, Point},
         model::ModelObject,
-        object::Shape,
+        object::{Shape, profile_axes},
         transform::Affine,
     },
     expressions::engine::ExpressionValue,
@@ -40,6 +40,266 @@ pub enum Outline {
         outer: Real,
         sector: Option<(Real, Real)>,
     },
+    /// A 3D shape: `solid` as written, moved by `map`. `inverse` takes a
+    /// point back into the solid's own coordinates.
+    Solid {
+        solid: Solid,
+        map: Affine,
+        inverse: Affine,
+    },
+}
+
+/// A 3D shape in its own coordinates, before its transform.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Solid {
+    Box {
+        min: [Real; 3],
+        max: [Real; 3],
+    },
+    /// A sphere has equal radii.
+    Ellipsoid {
+        center: [Real; 3],
+        radii: [Real; 3],
+    },
+    Cylinder {
+        start: [Real; 3],
+        end: [Real; 3],
+        radius: Real,
+        inner: Real,
+    },
+    /// `profile` is a plane outline whose (x, z) are the profile's two
+    /// axes ([`profile_axes`]).
+    Extrusion {
+        axis: Axis,
+        from: Real,
+        to: Real,
+        profile: Box<Outline>,
+    },
+}
+
+fn xyz(point: &Point<Real>) -> [Real; 3] {
+    [
+        point.x.unwrap_or(0.0),
+        point.y.unwrap_or(0.0),
+        point.z.unwrap_or(0.0),
+    ]
+}
+
+fn index(axis: Axis) -> usize {
+    match axis {
+        Axis::X => 0,
+        Axis::Y => 1,
+        Axis::Z => 2,
+    }
+}
+
+impl Solid {
+    fn new(shape: &Shape<Real>) -> Result<Self, ShapeError> {
+        let invalid = |message: String| Err(ShapeError::Invalid(message));
+        match shape {
+            Shape::Box { min, max } => {
+                let (min, max) = (xyz(min), xyz(max));
+                for axis in Axis::ALL {
+                    let (start, end) = (min[index(axis)], max[index(axis)]);
+                    if start >= end {
+                        return Err(ShapeError::Empty { axis, start, end });
+                    }
+                }
+                Ok(Solid::Box { min, max })
+            }
+            Shape::Sphere { center, radius } => Ok(Solid::Ellipsoid {
+                center: xyz(center),
+                radii: [*radius; 3],
+            }),
+            Shape::Ellipsoid { center, radii } => Ok(Solid::Ellipsoid {
+                center: xyz(center),
+                radii: [radii.x, radii.y, radii.z],
+            }),
+            Shape::Cylinder {
+                start,
+                end,
+                radius,
+                inner_radius,
+            } => {
+                let (start, end) = (xyz(start), xyz(end));
+                let inner = inner_radius.unwrap_or(0.0);
+                if inner >= *radius {
+                    return invalid(format!(
+                        "the inner radius {inner} m is not below the radius {radius} m"
+                    ));
+                }
+                let length = (0..3)
+                    .map(|i| (end[i] - start[i]).powi(2))
+                    .sum::<Real>()
+                    .sqrt();
+                if length <= 1e-12 * radius {
+                    return invalid("the cylinder's start and end are the same point".into());
+                }
+                Ok(Solid::Cylinder {
+                    start,
+                    end,
+                    radius: *radius,
+                    inner,
+                })
+            }
+            Shape::Extrusion {
+                axis,
+                from,
+                to,
+                profile,
+            } => {
+                if from >= to {
+                    return Err(ShapeError::Empty {
+                        axis: *axis,
+                        start: *from,
+                        end: *to,
+                    });
+                }
+                // The profile's two axes go to x and z, so the plane
+                // outline reads it.
+                let [a, b] = profile_axes(*axis);
+                let plane = |point: Point<Real>| Point {
+                    x: point.get(a).copied(),
+                    y: None,
+                    z: point.get(b).copied(),
+                };
+                let flat = (**profile).clone().map(&mut |_, value| value);
+                let flat = match flat {
+                    Shape::Box { min, max } => Shape::Box {
+                        min: plane(min),
+                        max: plane(max),
+                    },
+                    Shape::Polygon { points } => Shape::Polygon {
+                        points: points.into_iter().map(plane).collect(),
+                    },
+                    Shape::Circle { center, radius } => Shape::Circle {
+                        center: plane(center),
+                        radius,
+                    },
+                    Shape::Ellipse { center, radii } => Shape::Ellipse {
+                        center: plane(center),
+                        radii,
+                    },
+                    Shape::Ring {
+                        center,
+                        inner_radius,
+                        outer_radius,
+                        start_angle,
+                        end_angle,
+                    } => Shape::Ring {
+                        center: plane(center),
+                        inner_radius,
+                        outer_radius,
+                        start_angle,
+                        end_angle,
+                    },
+                    other => {
+                        return invalid(format!(
+                            "an extrusion's profile is a plane shape, not a {}",
+                            other.kind().name()
+                        ));
+                    }
+                };
+                Ok(Solid::Extrusion {
+                    axis: *axis,
+                    from: *from,
+                    to: *to,
+                    profile: Box::new(Outline::new(&flat, Dimension::Two)?),
+                })
+            }
+            other => invalid(format!("{} shapes are not solids", other.kind().name())),
+        }
+    }
+
+    /// The smallest axis-aligned box around the solid, in its own
+    /// coordinates.
+    fn bounds(&self) -> ([Real; 3], [Real; 3]) {
+        match self {
+            Solid::Box { min, max } => (*min, *max),
+            Solid::Ellipsoid { center, radii } => (
+                std::array::from_fn(|i| center[i] - radii[i]),
+                std::array::from_fn(|i| center[i] + radii[i]),
+            ),
+            Solid::Cylinder {
+                start, end, radius, ..
+            } => {
+                let d: [Real; 3] = std::array::from_fn(|i| end[i] - start[i]);
+                let length = d.iter().map(|v| v * v).sum::<Real>().sqrt();
+                // A disk of the radius normal to the axis reaches
+                // r·√(1 − dᵢ²) along each axis.
+                let reach: [Real; 3] = std::array::from_fn(|i| {
+                    radius * (1.0 - (d[i] / length).powi(2)).max(0.0).sqrt()
+                });
+                (
+                    std::array::from_fn(|i| start[i].min(end[i]) - reach[i]),
+                    std::array::from_fn(|i| start[i].max(end[i]) + reach[i]),
+                )
+            }
+            Solid::Extrusion {
+                axis,
+                from,
+                to,
+                profile,
+            } => {
+                let flat = profile.bounds();
+                let [a, b] = profile_axes(*axis);
+                let mut min = [0.0; 3];
+                let mut max = [0.0; 3];
+                min[index(*axis)] = *from;
+                max[index(*axis)] = *to;
+                min[index(a)] = flat.min.x.unwrap_or(0.0);
+                max[index(a)] = flat.max.x.unwrap_or(0.0);
+                min[index(b)] = flat.min.z.unwrap_or(0.0);
+                max[index(b)] = flat.max.z.unwrap_or(0.0);
+                (min, max)
+            }
+        }
+    }
+
+    /// Whether `p`, in the solid's own coordinates, lies in it, its surface
+    /// included.
+    fn contains(&self, p: [Real; 3]) -> bool {
+        match self {
+            Solid::Box { min, max } => (0..3).all(|i| p[i] >= min[i] && p[i] <= max[i]),
+            Solid::Ellipsoid { center, radii } => {
+                (0..3)
+                    .map(|i| ((p[i] - center[i]) / radii[i]).powi(2))
+                    .sum::<Real>()
+                    <= 1.0 + 1e-12
+            }
+            Solid::Cylinder {
+                start,
+                end,
+                radius,
+                inner,
+            } => {
+                let d: [Real; 3] = std::array::from_fn(|i| end[i] - start[i]);
+                let w: [Real; 3] = std::array::from_fn(|i| p[i] - start[i]);
+                let dd: Real = d.iter().map(|v| v * v).sum();
+                let t = (0..3).map(|i| w[i] * d[i]).sum::<Real>() / dd;
+                let tolerance = 1e-12;
+                if !(-tolerance..=1.0 + tolerance).contains(&t) {
+                    return false;
+                }
+                let r2: Real = (0..3).map(|i| (w[i] - t * d[i]).powi(2)).sum();
+                let slack = tolerance * radius;
+                r2 <= (radius + slack).powi(2) && (*inner == 0.0 || r2 >= (inner - slack).powi(2))
+            }
+            Solid::Extrusion {
+                axis,
+                from,
+                to,
+                profile,
+            } => {
+                let w = p[index(*axis)];
+                if w < *from || w > *to {
+                    return false;
+                }
+                let [a, b] = profile_axes(*axis);
+                profile.contains(&Point::xz(p[index(a)], p[index(b)]))
+            }
+        }
+    }
 }
 
 /// Why a shape is not valid, for the model's issues.
@@ -198,6 +458,13 @@ impl Outline {
             }
             return Ok(Outline::Interval { start, end });
         }
+        if dimension == Dimension::Three {
+            return Ok(Outline::Solid {
+                solid: Solid::new(shape)?,
+                map: Affine::IDENTITY,
+                inverse: Affine::IDENTITY,
+            });
+        }
         match shape {
             Shape::Box { min, max } => {
                 let ([x0, z0], [x1, z1]) = (xz(min), xz(max));
@@ -269,6 +536,12 @@ impl Outline {
                     sector,
                 })
             }
+            Shape::Sphere { .. }
+            | Shape::Ellipsoid { .. }
+            | Shape::Cylinder { .. }
+            | Shape::Extrusion { .. } => {
+                invalid(format!("{} shapes need a 3D project", shape.kind().name()))
+            }
         }
     }
 
@@ -276,6 +549,18 @@ impl Outline {
     pub fn transformed(self, map: &Affine) -> Self {
         if map.is_identity() {
             return self;
+        }
+        if let Outline::Solid {
+            solid, map: inner, ..
+        } = self
+        {
+            let map = map.then_after(&inner);
+            let inverse = map.inverse().unwrap_or(Affine::IDENTITY);
+            return Outline::Solid {
+                solid,
+                map,
+                inverse,
+            };
         }
         let (matrix, offset) = map.plane();
         let point = |p: [Real; 2]| {
@@ -292,6 +577,7 @@ impl Outline {
                 }
             }
             Outline::Polygon(points) => Outline::Polygon(points.into_iter().map(point).collect()),
+            Outline::Solid { .. } => unreachable!("moved above"),
             Outline::Ellipse { center, axes } => Outline::Ellipse {
                 center: point(center),
                 axes: product(&matrix, &axes),
@@ -315,6 +601,36 @@ impl Outline {
     /// The smallest axis-aligned box around the outline.
     pub fn bounds(&self) -> Bounds {
         let ([x0, z0], [x1, z1]) = match self {
+            Outline::Solid { solid, map, .. } => {
+                // The corners of the solid's own box, moved: exact unless
+                // the map turns it.
+                let (low, high) = solid.bounds();
+                let mut min = [Real::INFINITY; 3];
+                let mut max = [Real::NEG_INFINITY; 3];
+                for corner in 0..8 {
+                    let p: [Real; 3] = std::array::from_fn(|i| {
+                        if corner >> i & 1 == 0 {
+                            low[i]
+                        } else {
+                            high[i]
+                        }
+                    });
+                    let q = map.apply(p);
+                    for i in 0..3 {
+                        min[i] = min[i].min(q[i]);
+                        max[i] = max[i].max(q[i]);
+                    }
+                }
+                let point = |p: [Real; 3]| Point {
+                    x: Some(p[0]),
+                    y: Some(p[1]),
+                    z: Some(p[2]),
+                };
+                return Bounds {
+                    min: point(min),
+                    max: point(max),
+                };
+            }
             Outline::Interval { start, end } => {
                 return Bounds {
                     min: Point::z(*start),
@@ -386,6 +702,7 @@ impl Outline {
     pub fn contains(&self, point: &Point<Real>) -> bool {
         let [x, z] = xz(point);
         match self {
+            Outline::Solid { solid, inverse, .. } => solid.contains(inverse.apply(xyz(point))),
             Outline::Interval { start, end } => (start..=end).contains(&&z),
             Outline::Polygon(points) => {
                 // Even–odd crossings of a ray towards +x, and the edges
@@ -670,5 +987,99 @@ mod tests {
             Outline::new(&empty, Dimension::One),
             Err(ShapeError::Empty { axis: Axis::Z, .. })
         ));
+    }
+
+    fn xyz(x: Real, y: Real, z: Real) -> Point<Real> {
+        Point {
+            x: Some(x),
+            y: Some(y),
+            z: Some(z),
+        }
+    }
+
+    #[test]
+    fn spheres_and_cylinders_hold_their_insides() {
+        let sphere = Outline::new(
+            &Shape::Sphere {
+                center: xyz(1.0, 2.0, 3.0),
+                radius: 0.5,
+            },
+            Dimension::Three,
+        )
+        .unwrap();
+        assert!(sphere.contains(&xyz(1.0, 2.0, 3.4)));
+        assert!(!sphere.contains(&xyz(1.4, 2.4, 3.0)));
+        assert_eq!(sphere.bounds().min, xyz(0.5, 1.5, 2.5));
+
+        // A tube from the origin along (1, 1, 0).
+        let tube = Outline::new(
+            &Shape::Cylinder {
+                start: xyz(0.0, 0.0, 0.0),
+                end: xyz(1.0, 1.0, 0.0),
+                radius: 0.2,
+                inner_radius: Some(0.1),
+            },
+            Dimension::Three,
+        )
+        .unwrap();
+        assert!(tube.contains(&xyz(0.5, 0.5, 0.15)));
+        assert!(!tube.contains(&xyz(0.5, 0.5, 0.05)), "inside the bore");
+        assert!(!tube.contains(&xyz(1.2, 1.2, 0.15)), "past its end");
+        let bounds = tube.bounds();
+        let reach = 0.2 * (0.5 as Real).sqrt();
+        assert!((bounds.min.x.unwrap() + reach).abs() < 1e-12);
+        assert!((bounds.max.z.unwrap() - 0.2).abs() < 1e-12);
+    }
+
+    #[test]
+    fn extrusions_sweep_their_profile_in_the_other_two_axes() {
+        // A circle of radius 1 about (x, y) = (2, 3), from z = 0 to 5.
+        let rod = Outline::new(
+            &Shape::Extrusion {
+                axis: Axis::Z,
+                from: 0.0,
+                to: 5.0,
+                profile: Box::new(Shape::Circle {
+                    center: Point {
+                        x: Some(2.0),
+                        y: Some(3.0),
+                        z: None,
+                    },
+                    radius: 1.0,
+                }),
+            },
+            Dimension::Three,
+        )
+        .unwrap();
+        assert!(rod.contains(&xyz(2.5, 3.5, 4.0)));
+        assert!(!rod.contains(&xyz(2.5, 3.5, 5.5)));
+        assert!(!rod.contains(&xyz(3.5, 3.0, 1.0)));
+        let bounds = rod.bounds();
+        assert_eq!(bounds.min, xyz(1.0, 2.0, 0.0));
+        assert_eq!(bounds.max, xyz(3.0, 4.0, 5.0));
+    }
+
+    #[test]
+    fn solids_turn_about_the_axis_their_transform_names() {
+        use crate::data::transform::Affine;
+        // A box along x, turned a quarter about z, lies along y.
+        let bar = Outline::new(
+            &Shape::Box {
+                min: xyz(0.0, -0.1, -0.1),
+                max: xyz(1.0, 0.1, 0.1),
+            },
+            Dimension::Three,
+        )
+        .unwrap()
+        .transformed(&Affine::of(&Transform {
+            rotate: Some(std::f64::consts::FRAC_PI_2),
+            axis: Some(Axis::Z),
+            ..Default::default()
+        }));
+        assert!(bar.contains(&xyz(0.0, 0.9, 0.0)));
+        assert!(!bar.contains(&xyz(0.9, 0.0, 0.0)));
+        let bounds = bar.bounds();
+        assert!((bounds.max.y.unwrap() - 1.0).abs() < 1e-12);
+        assert!(bounds.max.x.unwrap() < 0.1 + 1e-12);
     }
 }
