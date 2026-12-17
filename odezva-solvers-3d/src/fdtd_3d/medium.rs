@@ -2,8 +2,10 @@
 //!
 //! They are the shared FDTD's, read once per axis: a component along x
 //! takes ε_xx (or μ_xx), one along y ε_yy, one along z ε_zz, which differ
-//! only for anisotropic materials. Phase 1 steps constant, linear,
-//! non-dispersive materials and perfect conductors.
+//! only for anisotropic materials. Points in materials that vary in time,
+//! are dispersive or are nonlinear take the general update
+//! ([`super::general`]); those that vary in space only take values at
+//! their place in the fixed update.
 
 use crate::{
     data::{
@@ -15,10 +17,11 @@ use crate::{
     jobs::solver::SolverInput,
 };
 pub(super) use odezva_fdtd::medium::{C_0, EPS_0, MU_0, Medium};
-use odezva_fdtd::medium::{Materials as AxisMaterials, Property};
+use odezva_fdtd::medium::{Material, Materials as AxisMaterials, Property, SPACE_SAMPLES};
 
-/// A material's constant values along one axis: ε and μ (absolute) and
-/// the conductivities.
+/// A material's values along one axis: ε and μ (absolute) and the
+/// conductivities, where they are constant; a varying one holds its value
+/// in vacuum, unused, since its points take theirs from the runtime.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct Values {
     pub eps: f64,
@@ -30,6 +33,8 @@ pub(super) struct Values {
 
 /// The materials of a model and the objects that place them.
 pub(super) struct Materials {
+    /// The shared materials as each axis sees them.
+    pub axes: [AxisMaterials; 3],
     /// Per material, its values along x, y and z.
     pub values: Vec<[Values; 3]>,
     pub names: Vec<String>,
@@ -43,11 +48,12 @@ pub(super) struct Materials {
 
 impl Materials {
     /// The materials of `model` inside `extent` (x0, y0, z0, x1, y1, z1,
-    /// m), up to `max_frequency` (Hz).
+    /// m), over `duration` (s) and up to `max_frequency` (Hz).
     pub fn new(
         input: &SolverInput,
         model: &Model,
         extent: [f64; 6],
+        duration: f64,
         max_frequency: f64,
     ) -> Result<Self, String> {
         let axes = [
@@ -72,24 +78,15 @@ impl Materials {
                 if material.metal.is_some() {
                     return unsupported("is a lossy metal");
                 }
-                if !material.electric.is_empty() || !material.magnetic.is_empty() {
-                    return unsupported("is dispersive");
-                }
-                if material.is_nonlinear() {
-                    return unsupported("is nonlinear");
-                }
-                let constant = |property: &Property| match *property {
-                    Property::Constant(value) => Ok(value),
-                    Property::Varying { .. } => Err(format!(
-                        "material '{}' varies in space or time, which the 3D FDTD does not step yet",
-                        material.name
-                    )),
+                let constant = |property: &Property, unused: f64| match *property {
+                    Property::Constant(value) => value,
+                    Property::Varying { .. } => unused,
                 };
                 Ok(Values {
-                    eps: constant(&material.eps_r)? * EPS_0,
-                    mu: constant(&material.mu_r)? * MU_0,
-                    sigma: constant(&material.sigma)?,
-                    sigma_m: constant(&material.sigma_m)?,
+                    eps: constant(&material.eps_r, 1.0) * EPS_0,
+                    mu: constant(&material.mu_r, 1.0) * MU_0,
+                    sigma: constant(&material.sigma, 0.0),
+                    sigma_m: constant(&material.sigma_m, 0.0),
                     pec: material.pec,
                 })
             };
@@ -113,9 +110,33 @@ impl Materials {
             let ([x0, y0, z0], [x1, y1, z1]) = (get(&bounds.min), get(&bounds.max));
             objects.push((outline, [x0, y0, z0, x1, y1, z1], index(object.material)?));
         }
-        // Constant materials need one sample each: inside one of their
-        // objects, or the extent's middle for the background.
+        let mut materials = Self {
+            axes,
+            values,
+            names,
+            media: Vec::new(),
+            background,
+            objects,
+        };
+        let samples = materials.samples(extent);
+        let mut media: Option<Vec<Medium>> = None;
+        for axis in &materials.axes {
+            let sampled = axis.media(input, &samples, duration, max_frequency)?;
+            media = Some(match media {
+                None => sampled,
+                Some(slowest) => slowest.into_iter().zip(sampled).map(slower).collect(),
+            });
+        }
+        materials.media = media.unwrap_or_default();
+        Ok(materials)
+    }
+
+    /// Where each material is sampled for its ranges: a varying one on a
+    /// grid over each region it fills, a constant one once.
+    fn samples(&self, extent: [f64; 6]) -> Vec<Vec<[f64; 3]>> {
+        let count = self.values.len();
         let mut samples = vec![Vec::new(); count];
+        let mut fallback = vec![Vec::new(); count];
         let middle = |b: [f64; 6]| {
             [
                 (b[0] + b[3]) / 2.0,
@@ -123,30 +144,86 @@ impl Materials {
                 (b[2] + b[5]) / 2.0,
             ]
         };
-        samples[background].push(middle(extent));
-        for (_, bounds, material) in &objects {
-            samples[*material].push(middle(*bounds));
-        }
-        for samples in &mut samples {
-            if samples.is_empty() {
-                samples.push(middle(extent));
+        let mut regions = vec![(extent, self.background)];
+        regions.extend(
+            self.objects
+                .iter()
+                .map(|&(_, bounds, material)| (bounds, material)),
+        );
+        let last = (SPACE_SAMPLES - 1) as f64;
+        for (bounds, material) in regions {
+            fallback[material].push(middle(bounds));
+            if !self.axes.iter().any(|axis| varies(&axis.list[material])) {
+                continue;
+            }
+            let b: [f64; 6] = std::array::from_fn(|k| {
+                if k < 3 {
+                    bounds[k].max(extent[k])
+                } else {
+                    bounds[k].min(extent[k])
+                }
+            });
+            for k in 0..SPACE_SAMPLES.pow(3) {
+                let f = [
+                    k % SPACE_SAMPLES,
+                    k / SPACE_SAMPLES % SPACE_SAMPLES,
+                    k / SPACE_SAMPLES.pow(2),
+                ]
+                .map(|i| i as f64 / last);
+                let at = std::array::from_fn(|a| b[a] + (b[a + 3] - b[a]) * f[a]);
+                if self.at(at) == material {
+                    samples[material].push(at);
+                }
             }
         }
-        let mut media: Option<Vec<Medium>> = None;
-        for axis in &axes {
-            let sampled = axis.media(input, &samples, 0.0, max_frequency)?;
-            media = Some(match media {
-                None => sampled,
-                Some(slowest) => slowest.into_iter().zip(sampled).map(slower).collect(),
-            });
+        for (samples, fallback) in samples.iter_mut().zip(fallback) {
+            if samples.is_empty() {
+                *samples = fallback;
+            }
         }
-        Ok(Self {
-            values,
-            names,
-            media: media.unwrap_or_default(),
-            background,
-            objects,
-        })
+        samples
+    }
+
+    /// Whether points of `electric` (else magnetic) components along
+    /// `axis` in material `index` take the general update: that side of it
+    /// varies in time, is dispersive or (for E) is nonlinear.
+    pub fn general(&self, electric: bool, axis: usize, index: usize) -> bool {
+        let material = &self.axes[axis].list[index];
+        if material.pec {
+            return false;
+        }
+        let in_time = |properties: [&Property; 2]| {
+            material.time_varying && properties.iter().any(|p| p.is_varying())
+        };
+        if electric {
+            !material.electric.is_empty()
+                || material.is_nonlinear()
+                || in_time([&material.eps_r, &material.sigma])
+        } else {
+            !material.magnetic.is_empty() || in_time([&material.mu_r, &material.sigma_m])
+        }
+    }
+
+    /// Whether that side of material `index` varies in space (only: one
+    /// that also varies in time is general), so takes values per point.
+    pub fn space_varying(&self, electric: bool, axis: usize, index: usize) -> bool {
+        let material = &self.axes[axis].list[index];
+        let (value, sigma) = if electric {
+            (&material.eps_r, &material.sigma)
+        } else {
+            (&material.mu_r, &material.sigma_m)
+        };
+        !material.pec && (value.is_varying() || sigma.is_varying())
+    }
+
+    /// Whether `index` is the same along every axis, constant, linear and
+    /// not dispersive: what a plane wave's 1D grid can step.
+    pub fn plain(&self, index: usize) -> bool {
+        let first = &self.values[index][0];
+        self.axes
+            .iter()
+            .all(|axis| !varies(&axis.list[index]) && plain_material(&axis.list[index]))
+            && self.values[index].iter().all(|values| values == first)
     }
 
     /// The material at (x, y, z): the last object there, else the
@@ -196,4 +273,26 @@ fn slower(pair: (Medium, Medium)) -> Medium {
         natural: a.natural.max(b.natural),
         ..a
     }
+}
+
+/// Whether a property of `material` varies in space or time.
+fn varies(material: &Material) -> bool {
+    [
+        &material.eps_r,
+        &material.mu_r,
+        &material.sigma,
+        &material.sigma_m,
+    ]
+    .iter()
+    .any(|property| property.is_varying())
+        || material
+            .electric
+            .iter()
+            .chain(&material.magnetic)
+            .any(|term| term.is_varying())
+}
+
+/// Linear and not dispersive.
+fn plain_material(material: &Material) -> bool {
+    material.electric.is_empty() && material.magnetic.is_empty() && !material.is_nonlinear()
 }

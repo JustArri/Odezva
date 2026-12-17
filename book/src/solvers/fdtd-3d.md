@@ -6,17 +6,17 @@ domain on a graded rectilinear Yee grid in x, y and z, for
 `odezva-fdtd-3d`, that the job service starts per job
 ([design](../design/fdtd-3d.md)).
 
-This is phase 1 of five. It takes constant materials (averaged where they
-meet, anisotropic along the axes), perfect conductors, every boundary
-with a convolutional PML on open faces, plane waves at any angle,
-probes, and field monitors at frequencies and at times. Its capabilities
-leave out what it cannot step yet: materials that vary in space or time,
-dispersion, loss tangents, nonlinearity, lossy metal, waveguide and
-discrete ports, elements and sources; a run that needs them fails and
-names the material or excitation.
+This is phase 2 of five, in part. It takes materials averaged where they
+meet and anisotropic along the axes, that may vary in space and time, be
+dispersive (Debye, Lorentz, Drude, loss tangents, tables) or nonlinear
+(χ⁽²⁾, χ⁽³⁾); perfect conductors, every boundary with a convolutional
+PML on open faces, plane waves at any angle, probes, and field monitors
+at frequencies and at times. Its capabilities leave out what it cannot
+step yet: lossy metal, waveguide and discrete ports, elements and
+sources; a run that needs them fails and names the material or
+excitation.
 
-The GUI edits 3D projects' domain, materials and solids but draws no 3D
-view yet; the 2D canvas leaves solids out.
+The GUI draws 3D projects in a 3D view and edits them in its forms.
 
 ## Settings
 
@@ -70,6 +70,14 @@ harmonically across the interface and arithmetically along it, weighted
 by how far the component points across it. A tangential E inside a
 perfect conductor, or on its face, is held at 0 (staircased).
 
+A material that varies in space only is read at each point and averaged
+as a constant one. Points that reach a material that varies in time, is
+dispersive or is nonlinear take the general update of the 1D and 2D
+solvers: each advances D (or B) with its poles and recovers E (or H)
+from it, every step. They cost far more than the fixed update, so a
+large dispersive object slows a run; `fdtd_3d_gpu` steps only materials
+that vary in space.
+
 ## Plane waves
 
 Plane waves enter through a total-field box two cells inside the open
@@ -90,6 +98,13 @@ The tests compare against analytic answers:
 - a lossy dielectric slab's standing and transmitted waves within 1.5 %
   at 60 cells per wavelength;
 - a perfectly conducting sheet reflects everything, within 1 %;
+- Lorentz and Drude slabs within 1.5 % of the analytic slab at 3, 5 and
+  8 GHz, both polarizations;
+- a graded slab's fields alike within 0.5 % through the fixed and the
+  general update;
+- χ⁽²⁾ and χ⁽³⁾ slabs' harmonics within 1 % of the weak-field solution;
+- ε_r switched from 1 to 4 under a pulse splits it as D and B continuity
+  say, within 1 %;
 - a conducting and a dielectric sphere scatter symmetrically about their
   planes of symmetry.
 

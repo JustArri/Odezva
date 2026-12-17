@@ -11,7 +11,8 @@
 //! the one a GPU kernel reads. Entry 0 holds E at 0: perfect conductors
 //! and walls.
 
-use super::medium::{EPS_0, MU_0, Materials, Values};
+use super::medium::{EPS_0, MU_0, Materials};
+use crate::jobs::solver::SolverInput;
 use odezva_fdtd::{
     grid::{End, Line},
     pool::Pool,
@@ -165,7 +166,52 @@ pub(super) struct Space {
     /// Per axis and lattice, the length at each p.
     pub length: [[Vec<f64>; 2]; 3],
     pub pml: [AxisPml; 3],
+    /// Per component, the points that take the general update.
+    pub sites: [Vec<Site>; 6],
     pub pool: Pool,
+}
+
+/// A point whose dual cell reaches a material that varies in time, is
+/// dispersive or is nonlinear: it takes the general update.
+#[derive(Debug, Clone)]
+pub(super) struct Site {
+    pub index: usize,
+    /// `(material, fill fraction)` of its dual cell, conductors left out.
+    pub sides: Vec<(usize, f64)>,
+    /// (x, y, z), m.
+    pub position: [f64; 3],
+}
+
+/// What a point's dual cell holds.
+#[derive(Debug, Clone)]
+enum Fill {
+    /// A perfect conductor: E held at 0, H in vacuum.
+    Conductor,
+    One(usize),
+    /// Several materials, conductors left out, with their shares and how
+    /// much the point's axis lies across their interface (0 to 1).
+    Mixed {
+        shares: Vec<(usize, f64)>,
+        across: f64,
+    },
+}
+
+impl Fill {
+    fn sides(&self) -> Vec<(usize, f64)> {
+        match self {
+            Fill::Conductor => Vec::new(),
+            Fill::One(material) => vec![(*material, 1.0)],
+            Fill::Mixed { shares, .. } => shares.clone(),
+        }
+    }
+}
+
+/// A point's update once its fill is known, or what is still to find.
+enum Found {
+    Entry(Entry),
+    Site(Site, Entry),
+    /// Values that vary in space, to be read at its position.
+    Varying(Fill, [f64; 3]),
 }
 
 /// The CPML's grading: σ and κ rise as the depth cubed.
@@ -182,6 +228,7 @@ const PROBES: [f64; 3] = [0.0, 0.5, 1.0];
 
 impl Space {
     pub fn new(
+        input: &SolverInput,
         lines: [Line; 3],
         materials: &Materials,
         settings: &SpaceSettings,
@@ -248,16 +295,29 @@ impl Space {
             inverse,
             length,
             pml,
+            sites: Default::default(),
             pool,
         };
-        space.average(materials, settings.subpixel.max(1));
+        space.average(input, materials, settings.subpixel.max(1))?;
         space.walls();
+        // Points the walls hold at 0 take no update.
+        for component in Component::ALL {
+            let base = component.index() * size;
+            let places = &space.places;
+            space.sites[component.index()].retain(|site| places[base + site.index] != 0);
+        }
         Ok(space)
     }
 
     /// Fills each component's places with its dual cell's material,
-    /// averaged where materials meet.
-    fn average(&mut self, materials: &Materials, subpixel: usize) {
+    /// averaged where materials meet; points in general materials become
+    /// sites, and values that vary in space are read at each point.
+    fn average(
+        &mut self,
+        input: &SolverInput,
+        materials: &Materials,
+        subpixel: usize,
+    ) -> Result<(), String> {
         let layout = self.layout;
         let dt = self.dt;
         let lines = &self.lines;
@@ -268,7 +328,8 @@ impl Space {
         // Each z plane's components on a task of its own; the table
         // merges after.
         let planes = layout.s[2];
-        let results: Vec<std::sync::Mutex<Vec<(usize, Entry)>>> = (0..planes)
+        type Plane = Vec<(Component, usize, Found)>;
+        let results: Vec<std::sync::Mutex<Plane>> = (0..planes)
             .map(|_| std::sync::Mutex::new(Vec::new()))
             .collect();
         let tasks = self.pool.threads() * 4;
@@ -286,9 +347,14 @@ impl Space {
                     for py in span(lattice[1], ny) {
                         for px in span(lattice[0], nx) {
                             let p = [px, py, pz];
-                            let entry =
-                                point_entry(component, p, lines, &extent, materials, subpixel, dt);
-                            found.push((component.index() * layout.size() + layout.at(p), entry));
+                            let (fill, position) =
+                                point_fill(component, p, lines, &extent, materials, subpixel);
+                            let index = layout.at(p);
+                            found.push((
+                                component,
+                                index,
+                                classify(component, index, fill, position, materials, dt),
+                            ));
                         }
                     }
                 }
@@ -296,17 +362,78 @@ impl Space {
             }
         };
         self.pool.run(tasks, &task);
+
         let mut places: HashMap<[u64; 4], u32> = HashMap::new();
         places.insert(key(&self.table[0]), 0);
+        let mut place = |table: &mut Vec<Entry>, entry: Entry| {
+            *places.entry(key(&entry)).or_insert_with(|| {
+                table.push(entry);
+                (table.len() - 1) as u32
+            })
+        };
+        // Points in materials that vary in space, per axis, for one
+        // runtime each.
+        let mut varying: [Vec<(Component, usize, Fill)>; 3] = Default::default();
+        let mut positions: [Vec<[f64; 3]>; 3] = Default::default();
         for plane in results {
-            for (index, entry) in plane.into_inner().expect("a plane") {
-                let place = *places.entry(key(&entry)).or_insert_with(|| {
-                    self.table.push(entry);
-                    (self.table.len() - 1) as u32
-                });
-                self.places[index] = place;
+            for (component, index, found) in plane.into_inner().expect("a plane") {
+                let at = component.index() * layout.size() + index;
+                match found {
+                    Found::Entry(entry) => self.places[at] = place(&mut self.table, entry),
+                    Found::Site(site, entry) => {
+                        self.places[at] = place(&mut self.table, entry);
+                        self.sites[component.index()].push(site);
+                    }
+                    Found::Varying(fill, position) => {
+                        let axis = component.axis();
+                        varying[axis].push((component, index, fill));
+                        positions[axis].push(position);
+                    }
+                }
             }
         }
+        for axis in 0..3 {
+            if varying[axis].is_empty() {
+                continue;
+            }
+            let along = &materials.axes[axis];
+            let mut runtime = along.runtime(input, positions[axis].iter().copied())?;
+            if let Some(runtime) = &mut runtime {
+                along.evaluate(runtime, 0.0)?;
+            }
+            for (k, (component, index, fill)) in varying[axis].iter().enumerate() {
+                let electric = component.electric();
+                let values = |material: usize| -> Result<(f64, f64), String> {
+                    let material = &along.list[material];
+                    let (value, sigma, vacuum, name) = if electric {
+                        (&material.eps_r, &material.sigma, EPS_0, "permittivity")
+                    } else {
+                        (&material.mu_r, &material.sigma_m, MU_0, "permeability")
+                    };
+                    let value = value.value(runtime.as_ref(), k);
+                    let sigma = sigma.value(runtime.as_ref(), k);
+                    if !(value.is_finite() && value > 0.0) {
+                        return Err(format!(
+                            "material '{}' has a relative {name} of {value} {}",
+                            material.name,
+                            place_of(positions[axis][k])
+                        ));
+                    }
+                    if !(sigma.is_finite() && sigma >= 0.0) {
+                        return Err(format!(
+                            "material '{}' has a conductivity of {sigma} {}",
+                            material.name,
+                            place_of(positions[axis][k])
+                        ));
+                    }
+                    Ok((vacuum * value, sigma))
+                };
+                let entry = entry_of(fill, electric, values, dt)?;
+                self.places[component.index() * layout.size() + index] =
+                    place(&mut self.table, entry);
+            }
+        }
+        Ok(())
     }
 
     /// Holds tangential E at 0 on electric walls and behind each PML, and
@@ -401,17 +528,16 @@ fn lengths(line: &Line, lattice: Lattice) -> Vec<f64> {
     lengths
 }
 
-/// The update of `component` at `p`: its dual cell's material, averaged
-/// where several meet.
-fn point_entry(
+/// What the dual cell of `component` at `p` holds, and the point's
+/// position (inside the extent).
+fn point_fill(
     component: Component,
     p: [usize; 3],
     lines: &[Line; 3],
     extent: &[[f64; 2]; 3],
     materials: &Materials,
     subpixel: usize,
-    dt: f64,
-) -> Entry {
+) -> (Fill, [f64; 3]) {
     let lattice = component.lattice();
     let axis = component.axis();
     // The dual cell, clamped into the extent: a PML continues the
@@ -432,18 +558,13 @@ fn point_entry(
     };
     // The material at the point itself, which on a graded axis is not
     // its dual cell's middle.
-    let own = materials.at(std::array::from_fn(|a| {
-        position(&lines[a], lattice[a], p[a]).clamp(extent[a][0], extent[a][1])
-    }));
-    let electric = component.electric();
-    let values = |material: usize| materials.values[material][axis];
-    if electric && values(own).pec {
-        return Entry {
-            a: 0.0,
-            b: 0.0,
-            value: EPS_0,
-            sigma: 0.0,
-        };
+    let position: [f64; 3] = std::array::from_fn(|a| {
+        super::space::position(&lines[a], lattice[a], p[a]).clamp(extent[a][0], extent[a][1])
+    });
+    let own = materials.at(position);
+    let pec = |material: usize| materials.values[material][axis].pec;
+    if component.electric() && pec(own) {
+        return (Fill::Conductor, position);
     }
     let bounds = [
         span[0][0], span[1][0], span[2][0], span[0][1], span[1][1], span[2][1],
@@ -461,70 +582,144 @@ fn point_entry(
             }
         }
     }
-    let (value, sigma) = if !mixed || subpixel == 1 {
-        let own = values(own);
-        if own.pec {
-            (MU_0, 0.0)
-        } else if electric {
-            (own.eps, own.sigma)
+    if !mixed || subpixel == 1 {
+        let fill = if pec(own) {
+            Fill::Conductor
         } else {
-            (own.mu, own.sigma_m)
-        }
-    } else {
-        // Subpixel samples over the dual cell; conductors left out. The
-        // interface's normal points from the cell's middle towards where
-        // its own material gathers.
-        let mut sum = 0.0;
-        let mut sum_inverse = 0.0;
-        let mut sum_sigma = 0.0;
-        let mut count = 0usize;
-        let mut normal = [0.0; 3];
-        let s = subpixel as f64;
-        for kz in 0..subpixel {
-            for ky in 0..subpixel {
-                for kx in 0..subpixel {
-                    let f = [kx, ky, kz].map(|k| (k as f64 + 0.5) / s);
-                    let material = materials.at(at(f));
-                    if material == own {
-                        for a in 0..3 {
-                            normal[a] += f[a] - 0.5;
-                        }
+            Fill::One(own)
+        };
+        return (fill, position);
+    }
+    // Subpixel samples over the dual cell; conductors left out. The
+    // interface's normal points from the cell's middle towards where its
+    // own material gathers.
+    let mut counts: Vec<(usize, usize)> = Vec::new();
+    let mut count = 0usize;
+    let mut normal = [0.0; 3];
+    let s = subpixel as f64;
+    for kz in 0..subpixel {
+        for ky in 0..subpixel {
+            for kx in 0..subpixel {
+                let f = [kx, ky, kz].map(|k| (k as f64 + 0.5) / s);
+                let material = materials.at(at(f));
+                if material == own {
+                    for a in 0..3 {
+                        normal[a] += f[a] - 0.5;
                     }
-                    let here: Values = values(material);
-                    if here.pec {
-                        continue;
-                    }
-                    let (value, sigma) = if electric {
-                        (here.eps, here.sigma)
-                    } else {
-                        (here.mu, here.sigma_m)
-                    };
-                    sum += value;
-                    sum_inverse += 1.0 / value;
-                    sum_sigma += sigma;
-                    count += 1;
                 }
+                if pec(material) {
+                    continue;
+                }
+                match counts.iter_mut().find(|(m, _)| *m == material) {
+                    Some((_, n)) => *n += 1,
+                    None => counts.push((material, 1)),
+                }
+                count += 1;
             }
         }
-        if count == 0 {
-            (if electric { EPS_0 } else { MU_0 }, 0.0)
+    }
+    if count == 0 {
+        return (Fill::Conductor, position);
+    }
+    // In each axis' own units, so cells of any shape weigh alike.
+    let scaled: [f64; 3] = std::array::from_fn(|a| normal[a] * (span[a][1] - span[a][0]));
+    let norm = scaled.iter().map(|v| v * v).sum::<f64>().sqrt();
+    let across = if norm > 0.0 {
+        (scaled[axis] / norm).powi(2)
+    } else {
+        0.5
+    };
+    let shares = counts
+        .into_iter()
+        .map(|(material, n)| (material, n as f64 / count as f64))
+        .collect();
+    (Fill::Mixed { shares, across }, position)
+}
+
+/// What a point of `fill` takes: its entry when its materials are
+/// constant, a site when one is general, else its values are still to read.
+fn classify(
+    component: Component,
+    index: usize,
+    fill: Fill,
+    position: [f64; 3],
+    materials: &Materials,
+    dt: f64,
+) -> Found {
+    let (electric, axis) = (component.electric(), component.axis());
+    let sides = fill.sides();
+    if sides
+        .iter()
+        .any(|&(material, _)| materials.general(electric, axis, material))
+    {
+        // The fixed update's coefficients at the lowest value each side
+        // takes: the general step recovers its drive from them.
+        let lowest = |material: usize| {
+            let medium = &materials.media[material];
+            if electric { medium.eps } else { medium.mu }
+        };
+        let value: f64 = sides.iter().map(|&(m, w)| w * lowest(m)).sum();
+        let entry = coefficients(value, 0.0, dt);
+        return Found::Site(
+            Site {
+                index,
+                sides,
+                position,
+            },
+            entry,
+        );
+    }
+    if sides
+        .iter()
+        .any(|&(material, _)| materials.space_varying(electric, axis, material))
+    {
+        return Found::Varying(fill, position);
+    }
+    let values = |material: usize| -> Result<(f64, f64), String> {
+        let values = materials.values[material][axis];
+        Ok(if electric {
+            (values.eps, values.sigma)
         } else {
-            let n = count as f64;
-            let (mean, mean_inverse) = (sum / n, sum_inverse / n);
-            // In each axis' own units, so cells of any shape weigh alike.
-            let scaled: [f64; 3] = std::array::from_fn(|a| normal[a] * (span[a][1] - span[a][0]));
-            let norm = scaled.iter().map(|v| v * v).sum::<f64>().sqrt();
-            let across = if norm > 0.0 {
-                (scaled[axis] / norm).powi(2)
-            } else {
-                0.5
-            };
-            (
-                1.0 / (across * mean_inverse + (1.0 - across) / mean),
-                sum_sigma / n,
-            )
+            (values.mu, values.sigma_m)
+        })
+    };
+    Found::Entry(entry_of(&fill, electric, values, dt).expect("constant values"))
+}
+
+/// The update of a point of `fill`, from each material's value and
+/// conductivity there: arithmetic means along an interface, harmonic across.
+fn entry_of(
+    fill: &Fill,
+    electric: bool,
+    values: impl Fn(usize) -> Result<(f64, f64), String>,
+    dt: f64,
+) -> Result<Entry, String> {
+    let (value, sigma) = match fill {
+        Fill::Conductor if electric => {
+            return Ok(Entry {
+                a: 0.0,
+                b: 0.0,
+                value: EPS_0,
+                sigma: 0.0,
+            });
+        }
+        Fill::Conductor => (MU_0, 0.0),
+        Fill::One(material) => values(*material)?,
+        Fill::Mixed { shares, across } => {
+            let (mut mean, mut mean_inverse, mut sigma) = (0.0, 0.0, 0.0);
+            for &(material, weight) in shares {
+                let (value, conductivity) = values(material)?;
+                mean += weight * value;
+                mean_inverse += weight / value;
+                sigma += weight * conductivity;
+            }
+            (1.0 / (across * mean_inverse + (1.0 - across) / mean), sigma)
         }
     };
+    Ok(coefficients(value, sigma, dt))
+}
+
+fn coefficients(value: f64, sigma: f64, dt: f64) -> Entry {
     let loss = sigma * dt / (2.0 * value);
     Entry {
         a: (1.0 - loss) / (1.0 + loss),
@@ -532,6 +727,10 @@ fn point_entry(
         value,
         sigma,
     }
+}
+
+fn place_of([x, y, z]: [f64; 3]) -> String {
+    format!("at ({x:.6e}, {y:.6e}, {z:.6e}) m")
 }
 
 /// The CPML of an axis: σ = σ_max d³, κ = 1 + (κ_max − 1) d³ and
