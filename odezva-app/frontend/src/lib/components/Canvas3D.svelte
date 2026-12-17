@@ -345,6 +345,7 @@
         }
 
         if (section === 'excitations') addExcitation(accent);
+        if (section === 'elements') addElement(accent);
         if (section === 'outputs') addOutput(accent);
         render();
     }
@@ -397,18 +398,61 @@
                     })
                 )
             );
-        } else if (kind.type === 'discrete_port') {
-            const [start, end] = [pointOf(kind.position), pointOf(kind.end)];
-            if (!start) return;
-            const points = end ? [start, end] : [start, start.clone()];
-            content.add(
-                new THREE.Line(
-                    new THREE.BufferGeometry().setFromPoints(points),
-                    new THREE.LineBasicMaterial({ color: accent })
-                )
-            );
-            content.add(marker(start, accent, span));
+        } else if (
+            kind.type === 'discrete_port' ||
+            kind.type === 'voltage_source' ||
+            kind.type === 'current_source'
+        ) {
+            addPath(kind.position, kind.end, accent, span);
         }
+    }
+
+    /** The selected element's path. */
+    function addElement(accent: THREE.Color) {
+        const element = details.elements.find((e) => e.id === selected);
+        if (!element || !extent) return;
+        const outer = extent.outer;
+        const span = Math.max(...[0, 1, 2].map((i) => outer.max[i] - outer.min[i]));
+        addPath(element.position, element.end, accent, span);
+    }
+
+    /**
+     * A path of edges as the solver meshes it: from the point along x, then
+     * y, then z to the end, with its device at the middle of its length.
+     */
+    function addPath(
+        position: Parameters<typeof pointOf>[0],
+        end: Parameters<typeof pointOf>[0] | null | undefined,
+        accent: THREE.Color,
+        span: number
+    ) {
+        const start = pointOf(position);
+        if (!start) return;
+        const last = end ? pointOf(end) : null;
+        const points = [start];
+        if (last) {
+            points.push(new THREE.Vector3(last.x, start.y, start.z));
+            points.push(new THREE.Vector3(last.x, last.y, start.z));
+            points.push(last);
+        }
+        content.add(
+            new THREE.Line(
+                new THREE.BufferGeometry().setFromPoints(points),
+                new THREE.LineBasicMaterial({ color: accent, depthTest: false })
+            )
+        );
+        // The device: halfway along the path.
+        const lengths = points.slice(1).map((point, k) => point.distanceTo(points[k]));
+        let rest = lengths.reduce((a, b) => a + b, 0) / 2;
+        let middle = start.clone();
+        for (let k = 0; k < lengths.length; k++) {
+            if (rest <= lengths[k] && lengths[k] > 0) {
+                middle = points[k].clone().lerp(points[k + 1], rest / lengths[k]);
+                break;
+            }
+            rest -= lengths[k];
+        }
+        content.add(marker(middle, accent, span));
     }
 
     function marker(at: THREE.Vector3, color: THREE.Color, span: number): THREE.Mesh {
@@ -530,7 +574,7 @@
     $effect(() => {
         // Rebuilds on any change to what is drawn.
         void [solids, extent, selected, section, seeThrough, details.materials, details.domain];
-        void [details.excitations, details.outputs];
+        void [details.excitations, details.outputs, details.elements];
         untrack(build);
     });
 

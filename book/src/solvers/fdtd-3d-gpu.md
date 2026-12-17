@@ -9,7 +9,8 @@ the GPU, spectra and energies are summed in f64 on the CPU. Its results
 agree with the 3D FDTD's to between 10⁻⁷ and 10⁻⁵ of their largest
 values ([design](../design/fdtd-3d.md#on-a-gpu)).
 
-It takes all that the 3D FDTD takes but lossy metal: materials averaged
+It takes all that the 3D FDTD takes but lossy metal, elements, discrete
+ports and sources: materials averaged
 where they meet, that may vary in space and time, be dispersive or
 nonlinear; perfect conductors with conformal walls, every boundary with
 a convolutional PML on open faces, plane waves at any angle, waveguide

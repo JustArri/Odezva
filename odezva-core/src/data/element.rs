@@ -772,9 +772,9 @@ fn check_parts<F>(
     circuit.check_shape()
 }
 
-/// Checks an edge's other end: 2D only, in its axes.
+/// Checks an edge's other end: 2D and 3D only, in its axes.
 pub(crate) fn check_end<F>(end: &Point<F>, dimension: Dimension) -> Result<(), ProjectError> {
-    if dimension != Dimension::Two {
+    if dimension == Dimension::One {
         return Err(ProjectError::DimensionMismatch(format!(
             "{} elements, discrete ports and sources sit at a point: they take no end",
             dimension.label()

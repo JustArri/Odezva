@@ -6,15 +6,17 @@ domain on a graded rectilinear Yee grid in x, y and z, for
 `odezva-fdtd-3d`, that the job service starts per job
 ([design](../design/fdtd-3d.md)).
 
-This is phase 3 of five. It takes materials averaged where they
+This is phase 4 of five. It takes materials averaged where they
 meet and anisotropic along the axes, that may vary in space and time, be
 dispersive (Debye, Lorentz, Drude, loss tangents, tables) or nonlinear
 (χ⁽²⁾, χ⁽³⁾); perfect conductors and lossy metals with conformal walls,
 every boundary with a convolutional PML on open faces, plane waves at
-any angle, waveguide ports with S-parameters and port signals, probes,
-field monitors at frequencies and at times, and the energy balance. Its
-capabilities leave out what it cannot step yet: discrete ports, elements
-and sources; a run that needs them fails and names the excitation.
+any angle, waveguide ports with S-parameters and port signals, lumped
+elements, diodes, Touchstone blocks, circuits, discrete ports and voltage
+and current sources on paths of edges, probes, field monitors at
+frequencies and at times, and the energy balance. Current densities and
+field sources are not taken yet; a run that needs them fails and names
+the excitation.
 
 The GUI draws 3D projects in a 3D view and edits them in its forms.
 
@@ -149,6 +151,26 @@ its port in a click.
 **Port signals** are the time series of each listed mode's incident and
 outgoing waves, a and b of its profile at the mode frequency, as in 2D
 ([outputs](../project/outputs.md#port-signals)).
+
+## Elements, discrete ports and sources
+
+Each spans a path of the grid's edges from its position to its end,
+along x, then y, then z ([elements](../project/elements.md#in-3d)). The
+mesher puts mesh lines through both ends; the path's middle edge holds
+the device and the others hold E at 0, a perfect wire. The device is the
+2D solver's, on one edge: the shared element engine steps it as a sheet
+of E = V/s against its J = I/s, s its pitch or 1 m, and its current I
+enters that edge's E as −b I/A, A the dual cell's face across the edge.
+Elements share none of their edges, and a run refuses a device on an
+edge the grid holds at 0 or one a conductor's wall cuts.
+
+A discrete port's S-parameters are its own power waves,
+b = (V − V_s/2)/√R, referred to the path; its resistance and what an
+element dissipates are their rows of the energy balance. In the tests a
+port across a strip line of impedance η₀ sees both halves to 2·10⁻³ in
+S₁₁, a resistor and a capacitor across the line load a port as the
+transmission line's formula says to 3·10⁻³, and two dipoles couple
+reciprocally, |S₂₁ − S₁₂| below 10⁻³ with a coupling above 0.05.
 
 ## Energy balance
 

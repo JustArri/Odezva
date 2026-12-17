@@ -82,8 +82,9 @@ construction.
   2D finite-difference eigenproblem on the port face's own Yee mesh, for
   the transverse E and H of each mode at the center frequency. Modes go
   in by a TF/SF face and come out by overlap integrals, as in 2D.
-- **Elements, discrete ports and sources** (phase 4) are edges of the
-  grid, as in 2D.
+- **Elements, discrete ports and sources** (phase 4) span paths of the
+  grid's edges, their device on the middle one
+  ([as built](#phase-4-elements-discrete-ports-and-sources)).
 
 ## Outputs
 
@@ -117,8 +118,8 @@ steps read which taps, which the GPU solver gathers by.
    (Dey–Mittra) with lossy metal.
 3. **Waveguide ports** with the 2D mode solver, S-parameters, port
    signals and the energy balance.
-4. **Elements** on edges: lumped elements, diodes, Touchstone blocks,
-   circuits, discrete ports and sources.
+4. **Elements** on paths of edges: lumped elements, diodes, Touchstone
+   blocks, circuits, discrete ports and sources.
 5. **Bloch-periodic cells** for oblique plane waves across periodic
    faces.
 
@@ -244,6 +245,32 @@ cells per wavelength (the staircase 8 %); with E along it 4.9 % and 2.6 %
 (14 %), first order as in 2D. A lossy plate (σ = 100 S/m) reflects as
 its surface impedance says, within 1.5 %, and a perfectly conducting and
 a lossy sphere stay stable over 3·10⁴ steps.
+
+## Phase 4: elements, discrete ports and sources
+
+Built on 2026-12-17, to review:
+
+- **Paths of edges**, as CST's discrete edge ports: both ends snap to
+  mesh lines, which the mesher puts through them, and the path runs
+  along x, then y, then z. One axis order keeps a path predictable from
+  its two points; a path along the shortest diagonal of the grid would
+  turn at each cell.
+- **The device on the middle edge**, the rest a perfect wire held at 0
+  through the coefficient table's entry 0. A device per edge instead
+  would split one resistor into a series of them whose values depend on
+  the mesh.
+- **The 2D engine as it is.** A device's E and J are V/s and I/s, s its
+  pitch for diodes, sources and circuits and 1 m for the rest, so the
+  shared engine needs no 3D change: the edge's weight g = ±Δ/s gives the
+  sheet's E, its coupling h = ±s/A turns the sheet's current into the
+  current density the edge's update takes. Energies and powers are the
+  engine's times s².
+- **Refused, not repaired**: a device on an edge held at 0 (in a
+  conductor, on an electric or open face, on a periodic axis' far face),
+  on a conductor's cut wall or on a general material's edge, and paths
+  sharing an edge.
+- **Not yet**: elements on the GPU, current densities and field
+  sources.
 
 ## On a GPU
 

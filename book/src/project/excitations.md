@@ -213,8 +213,8 @@ launches and receives, and defines S-parameters referred to its impedance.
 
 | Field | Values | Meaning |
 |---|---|---|
-| `position` | a point of constant lengths, `{ "z": … }` in 1D, `{ "x": …, "z": … }` in 2D | Where it is, strictly inside the domain |
-| `end` | 2D, optional, a point | The other end of the edge it spans in the plane |
+| `position` | a point of constant lengths, `{ "z": … }` in 1D, `{ "x": …, "z": … }` in 2D, `{ "x": …, "y": …, "z": … }` in 3D | Where it is, strictly inside the domain |
+| `end` | 2D, optional; 3D, required; a point | The other end of the edge it spans in the plane, or of its path in 3D |
 | `modes` | at least one; one in 2D | The polarizations it drives, each a terminal |
 | `impedance` | optional, resistance unit (Ω by default), positive, 50 Ω by default | Its internal impedance, which S-parameters are referred to |
 
@@ -245,6 +245,12 @@ launches and receives, and defines S-parameters referred to its impedance.
   along y, its one mode's angle is 0° or 180° along the edge, and it
   brings in 1 √(W/m). Across the middle of a parallel-plate line of height
   d it sees both halves, η₀d/2.
+- In 3D it spans a path of edges, as a [3D element](elements.md#in-3d)
+  does: its source and impedance on the middle edge, a perfect wire on the
+  rest. Its one mode's angle is 0° (from `position` to `end`) or 180°, and
+  it brings in 1 √W. Its S-parameters are referred to the path's ends, and
+  its impedance is the device's: across a strip line of impedance Z it
+  sees both halves, Z/2.
 
 Every project with ports of either kind can request
 [S-parameters](outputs.md#s-parameters); waveguide and discrete ports mix in
@@ -258,8 +264,8 @@ port, so neither has S-parameters or a row in an energy balance.
 
 | Field | Values | Meaning |
 |---|---|---|
-| `position` | a point of constant lengths, `{ "z": … }` in 1D, `{ "x": …, "z": … }` in 2D | Where it is, strictly inside the domain |
-| `end` | 2D, optional, a point | The other end of the edge it spans in the plane |
+| `position` | a point of constant lengths, `{ "z": … }` in 1D, `{ "x": …, "z": … }` in 2D, `{ "x": …, "y": …, "z": … }` in 3D | Where it is, strictly inside the domain |
+| `end` | 2D, optional; 3D, required; a point | The other end of the edge it spans in the plane, or of its path in 3D |
 | `polarization` | `{ "angle": … }`, degrees | The direction it drives, from x towards y; in 2D 0° along its edge or 180° |
 | `pitch` | a positive constant length | The period of the array of sources: across the 1D sheet, or along y in 2D |
 | `voltage` | constant, voltage unit (V by default) | A voltage source's peak, at the signal's peak |
@@ -286,6 +292,10 @@ port, so neither has S-parameters or a row in an energy balance.
   of the pitch side by side along y. Across a parallel-plate line of
   height d a voltage source holds Eₓ = V/d, and a current source of I with
   a pitch of 1 m drives I η₀d/2 across it.
+- In 3D a source spans a path of edges, as a [3D element](elements.md#in-3d)
+  does: one source on the middle edge, at 0° from `position` to `end` or
+  at 180°, and `pitch` plays no part. A voltage source of V holds
+  E = V/Δ on that edge, Δ its length.
 - Its position must lie strictly inside the domain (`outside_domain`),
   not where an element, a discrete port or another source is (`overlap`).
 - In an [energy balance](outputs.md#energy-balance) what a source brings
@@ -339,5 +349,4 @@ See [the design](../design/field-sources.md).
 ## Later
 
 Diodes take their bias themselves ([Diodes](elements.md#bias)). In 2D and 3D, plane waves at any angle, waveguide ports
-on a region of a face (`region`), modes found by a mode solver, and discrete
-ports on an edge between two points.
+on a region of a face (`region`) and modes found by a mode solver.

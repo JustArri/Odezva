@@ -24,7 +24,14 @@
     } from '$lib/excitations';
     import { extent2d } from '$lib/shapes';
     import { extent3d } from '$lib/solids';
-    import { axesOf, middlePoint, pointText, regionAroundMiddle, regionText } from '$lib/points';
+    import {
+        axesOf,
+        middlePoint,
+        pathEnd,
+        pointText,
+        regionAroundMiddle,
+        regionText
+    } from '$lib/points';
     import { formatNumber, lengthUnits, unitOf } from '$lib/units';
     import { ask } from '$lib/state/dialog.svelte';
     import type { ProjectStore } from '$lib/state/project.svelte';
@@ -98,7 +105,12 @@
             return { type, face, modes: [mode] };
         }
         if (type === 'discrete_port') {
-            return { type, position: middlePoint(details), modes: [tem('0')] };
+            return {
+                type,
+                position: middlePoint(details),
+                end: pathEnd(details),
+                modes: [tem('0')]
+            };
         }
         if (type === 'field_source') {
             // No fields yet: two samples of nothing, until some are imported.
@@ -132,6 +144,7 @@
         if (type === 'voltage_source' || type === 'current_source') {
             const source = {
                 position: middlePoint(details),
+                end: pathEnd(details),
                 polarization: { angle: '0' },
                 // 1 mm, 1 V and 1 A in the project's units.
                 pitch: formatNumber(1e-3 / length.scale)

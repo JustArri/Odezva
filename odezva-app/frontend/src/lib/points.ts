@@ -9,6 +9,7 @@ import type {
 import { domainExtent } from '$lib/geometry';
 import { extent2d } from '$lib/shapes';
 import { extent3d } from '$lib/solids';
+import { lengthScale } from '$lib/units';
 
 const axesByDimension: Record<Dimension, Axis[]> = {
     one: ['z'],
@@ -59,6 +60,18 @@ function pointWith(details: ProjectDetails, at: (range: [number, number]) => num
 /** The middle of the objects, to place something new at. */
 export const middlePoint = (details: ProjectDetails): PointString =>
     pointWith(details, ([start, end]) => (start + end) / 2);
+
+/**
+ * Where something new that spans a path ends in 3D: 1 mm along z from the
+ * middle, so that a new element, port or source has an edge to sit on.
+ * Elsewhere none.
+ */
+export function pathEnd(details: ProjectDetails): PointString | undefined {
+    if (details.domain.dimension !== 'three') return undefined;
+    const middle = middlePoint(details);
+    const step = 1e-3 / lengthScale[details.units.length];
+    return { ...middle, z: format(Number(middle.z) + step) };
+}
 
 /** The objects' bounding box, to start a region from; 0 to 1 without objects. */
 export function boxRegion(details: ProjectDetails): RegionString {

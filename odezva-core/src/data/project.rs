@@ -5017,6 +5017,68 @@ mod tests {
         );
     }
 
+    #[test]
+    fn three_dimensional_elements_span_paths_that_may_run_along_faces() {
+        let mut project = Project::new(
+            "box".into(),
+            Dimension::Three,
+            Units::default(),
+            Interval::new("1".into(), "2".into()),
+        )
+        .unwrap();
+        let vacuum = project.materials()[0].id;
+        let at = |x: &str, y: &str, z: &str| Point {
+            x: Some(x.to_owned()),
+            y: Some(y.to_owned()),
+            z: Some(z.to_owned()),
+        };
+        project
+            .create_object(ObjectInput::new(
+                "space",
+                vacuum,
+                Shape::Box {
+                    min: at("0", "0", "0"),
+                    max: at("10", "10", "10"),
+                },
+            ))
+            .unwrap();
+        project
+            .update_domain(DomainPatch {
+                padding: Some(Faces::all(Dimension::Three, "0".to_owned())),
+                ..Default::default()
+            })
+            .unwrap();
+        let mut element = |name: &str, end: Option<(&str, &str, &str)>| {
+            project
+                .create_element(ElementInput {
+                    name: name.into(),
+                    position: at("0", "5", "5"),
+                    end: end.map(|(x, y, z)| at(x, y, z)),
+                    circuit: Circuit::resistor("50"),
+                })
+                .unwrap()
+        };
+        element("bent", Some(("4", "7", "5")));
+        let point = element("point", None);
+        let empty = element("empty", Some(("0", "5", "5")));
+        let outside = element("outside", Some(("0", "5", "12")));
+        // On the face x = 0 all along.
+        element("along a face", Some(("0", "5", "8")));
+        assert_eq!(
+            issue_codes(&mut project),
+            [
+                (IssueTarget::Element { id: point }, IssueCode::InvalidShape),
+                (IssueTarget::Element { id: empty }, IssueCode::InvalidShape),
+                // Without an end it is a point, which lies strictly inside.
+                (IssueTarget::Element { id: point }, IssueCode::OutsideDomain),
+                (
+                    IssueTarget::Element { id: outside },
+                    IssueCode::OutsideDomain
+                ),
+            ]
+        );
+    }
+
     fn leaving_out(name: &str, disabled: Disabled) -> SetupInput {
         let mut input = setup(name, &[], None);
         input.setup.disabled = disabled;
