@@ -159,6 +159,9 @@ pub(super) struct SpaceSettings {
     pub max_frequency: f64,
     /// Whether to list the lossy points, for an energy balance.
     pub lossy: bool,
+    /// A matched loss in the PML, as a share of its σ: Bloch-periodic
+    /// runs damp the evanescent fields there that a CPML alone lets grow.
+    pub pml_loss: f64,
 }
 
 pub(super) struct Space {
@@ -331,6 +334,9 @@ impl Space {
             pool,
         };
         space.average(input, materials, settings.subpixel.max(1), settings.lossy)?;
+        if settings.pml_loss > 0.0 {
+            space.pml_loss(settings.pml_loss);
+        }
         space.walls();
         // Points the walls hold at 0 take no update.
         for component in Component::ALL {
@@ -347,6 +353,75 @@ impl Space {
             settings.max_frequency,
         )?;
         Ok(space)
+    }
+
+    /// Adds a loss of `share` of the PML's σ, as a rate σ/ε₀ shared by E
+    /// and H, to every point inside the PML.
+    fn pml_loss(&mut self, share: f64) {
+        let eta_0 = (MU_0 / EPS_0).sqrt();
+        let rate = |line: &Line, position: f64| {
+            let depth = line.pml_depth(position);
+            if depth <= 0.0 {
+                return 0.0;
+            }
+            let n = line.len();
+            let h = if position < line.nodes[line.first] {
+                line.h[0]
+            } else {
+                line.h[n - 2]
+            };
+            share * 0.8 * (PML_ORDER + 1.0) / (eta_0 * h) * depth.powf(PML_ORDER) / EPS_0
+        };
+        let size = self.layout.size();
+        let n: [usize; 3] = std::array::from_fn(|axis| self.lines[axis].len());
+        // Each base entry with each loss becomes one new entry.
+        let mut added = HashMap::new();
+        for component in Component::ALL {
+            let lattice = component.lattice();
+            let base = component.index() * size;
+            let rates: [Vec<f64>; 3] = std::array::from_fn(|axis| {
+                (0..=n[axis])
+                    .map(|p| {
+                        let line = &self.lines[axis];
+                        if span(lattice[axis], n[axis]).contains(&p) {
+                            rate(line, position(line, lattice[axis], p))
+                        } else {
+                            0.0
+                        }
+                    })
+                    .collect()
+            });
+            for pz in span(lattice[2], n[2]) {
+                for py in span(lattice[1], n[1]) {
+                    for px in span(lattice[0], n[0]) {
+                        let loss = (rates[0][px] + rates[1][py] + rates[2][pz]) * self.dt / 2.0;
+                        if loss == 0.0 {
+                            continue;
+                        }
+                        let i = base + self.layout.at([px, py, pz]);
+                        let place = self.places[i];
+                        let entry = self.table[place as usize];
+                        if entry.b == 0.0 {
+                            continue;
+                        }
+                        let table = &mut self.table;
+                        self.places[i] =
+                            *added.entry((place, loss.to_bits())).or_insert_with(|| {
+                                // a = (1 − s)/(1 + s), b = (dt/ε)/(1 + s): s
+                                // grows by the loss.
+                                let s = (1.0 - entry.a) / (1.0 + entry.a);
+                                let step = entry.b * (1.0 + s);
+                                table.push(Entry {
+                                    a: (1.0 - s - loss) / (1.0 + s + loss),
+                                    b: step / (1.0 + s + loss),
+                                    ..entry
+                                });
+                                (table.len() - 1) as u32
+                            });
+                    }
+                }
+            }
+        }
     }
 
     /// Fills each component's places with its dual cell's material,

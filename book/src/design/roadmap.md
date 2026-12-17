@@ -189,7 +189,9 @@ Left from the [conversion results](conversion.md):
   and lossy metals with conformal walls, every boundary, plane waves at
   any angle, probes and monitors; phase 3 is done: waveguide ports with
   S-parameters ([design](fdtd-3d-ports.md)), port signals and the energy
-  balance ([solver](../solvers/fdtd-3d.md)). 3D projects take solids, six faces
+  balance ([solver](../solvers/fdtd-3d.md)); phase 4 is done: elements,
+  discrete ports and sources on paths of edges; phase 5 is done:
+  Bloch-periodic cells for oblique plane waves. 3D projects take solids, six faces
   and rotations about any axis ([design](project-3d.md)); the GUI shows
   them in a three.js view and edits them in forms. Output forms still give
   positions and regions along z only, in 2D as in 3D.

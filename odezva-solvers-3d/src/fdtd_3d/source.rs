@@ -12,6 +12,7 @@
 //! spaced so that its phase velocity matches the 3D grid's along the wave.
 
 use super::{
+    bloch::{BlochWave, Part},
     fields::Fields,
     space::{Component, Lattice, Space, position, span},
 };
@@ -249,6 +250,20 @@ impl Corrections {
     /// Where the corrections take the incident field.
     pub fn positions(&self) -> impl Iterator<Item = [f64; 3]> + '_ {
         self.h.iter().chain(&self.e).map(|correction| correction.at)
+    }
+
+    /// Adds a Bloch-periodic run's waves of part `part`.
+    pub fn apply_bloch(list: &[Correction], fields: &mut Fields, waves: &[BlochWave], part: Part) {
+        if waves.is_empty() {
+            return;
+        }
+        for correction in list {
+            let value: f64 = waves
+                .iter()
+                .map(|wave| wave.at(correction.source, correction.at, part))
+                .sum();
+            fields.f[correction.target] += correction.factor * value;
+        }
     }
 
     pub fn apply(list: &[Correction], fields: &mut Fields, incident: &[Incident]) {
