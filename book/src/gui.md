@@ -95,6 +95,16 @@ z blue).
 - Shapes and transforms are edited in the form: x, y and z, and the axis a
   rotation turns about.
 
+## Points and regions
+
+Forms give a point or a region in the project's axes: z in 1D, x and z in
+2D, x, y and z in 3D. This holds for probes, monitor regions, elements,
+discrete ports, sources, field sources and current densities. A new probe,
+element, port or source starts at the middle of the objects' bounding box;
+a monitor region starts as that box, and a current density 1 mm around its
+middle along each axis. List summaries give points as `z = 3` in 1D and
+`(x, z)` or `(x, y, z)` otherwise.
+
 ## The 2D workspace
 
 2D projects edit on a canvas instead of the strip: the section's list

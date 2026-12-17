@@ -12,7 +12,7 @@
         ElementPatch,
         Topology
     } from '$lib/generated/editor/models';
-    import { middlePoint } from '$lib/shapes';
+    import { middlePoint, pointText } from '$lib/points';
     import { parseTouchstone } from '$lib/touchstoneImport';
     import { freshName } from '$lib/materials';
     import { ask } from '$lib/state/dialog.svelte';
@@ -43,7 +43,7 @@
     const canvas = workspaceCanvas();
 
     const details = $derived(store.details!);
-    const flat = $derived(details.domain.dimension === 'two');
+    const dimension = $derived(details.domain.dimension);
     const elements = $derived(details.elements);
     const element = $derived(elements.find((entry) => entry.id === selectedId()) ?? null);
     const units = $derived({
@@ -295,10 +295,7 @@
     const symbols: Record<Part, string> = { resistance: 'R', inductance: 'L', capacitance: 'C' };
 
     function summary(target: ElementInfo): string {
-        const place = (point: typeof target.position) =>
-            flat
-                ? `(${point.x?.expression ?? '?'}, ${point.z?.expression ?? '?'})`
-                : `z = ${point.z?.expression ?? '?'}`;
+        const place = (point: typeof target.position) => pointText(point, dimension);
         const z = target.end
             ? `${place(target.position)} to ${place(target.end)} ${units.length}`
             : `${place(target.position)} ${units.length}`;
@@ -395,13 +392,13 @@
                 <section class="grid gap-2">
                     <h3 class="font-semibold">Position</h3>
                     <Placement
-                        {flat}
+                        {dimension}
                         unit={units.length}
                         position={target.position}
                         end={target.end}
                         commitPosition={(position) => patch(target.id, { position })}
                         commitEnd={(end) => patch(target.id, { end })} />
-                    {#if !flat}
+                    {#if dimension === 'one'}
                         <p class="text-muted text-xs">
                             Constant, and strictly inside the domain. In 1D an element is a sheet
                             across the domain at z: RLC values or a one-port's admittance per

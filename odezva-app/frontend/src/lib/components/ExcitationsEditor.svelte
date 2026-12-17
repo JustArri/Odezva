@@ -20,8 +20,8 @@
         waveFace,
         waveField
     } from '$lib/excitations';
-    import { extent2d, middlePoint } from '$lib/shapes';
-    import { domainExtent } from '$lib/geometry';
+    import { extent2d } from '$lib/shapes';
+    import { axesOf, middlePoint, pointText, regionAroundMiddle, regionText } from '$lib/points';
     import { formatNumber, lengthUnits, unitOf } from '$lib/units';
     import { ask } from '$lib/state/dialog.svelte';
     import type { ProjectStore } from '$lib/state/project.svelte';
@@ -43,7 +43,9 @@
     const details = $derived(store.details!);
     const excitations = $derived(details.excitations);
     const excitation = $derived(excitations.find((entry) => entry.id === selectedId()) ?? null);
-    const flat = $derived(details.domain.dimension === 'two');
+    const dimension = $derived(details.domain.dimension);
+    const flat = $derived(dimension === 'two');
+    const axes = $derived(axesOf(dimension));
     const unit = $derived(lengthUnits[details.units.length]);
     const resistance = $derived(unitOf(details.units, 'resistance'));
     const length = $derived(unitOf(details.units, 'length'));
@@ -90,8 +92,6 @@
             const face = candidates.find((face) => !used.has(face)) ?? 'z_min';
             return { type, face, modes: [flat ? eigenmode('te_y', 1) : tem('0')] };
         }
-        const extent = domainExtent(details);
-        const z = extent ? formatNumber((extent.box.start + extent.box.end) / 2) : '0';
         if (type === 'discrete_port') {
             return { type, position: middlePoint(details), modes: [tem('0')] };
         }
@@ -99,7 +99,7 @@
             // No fields yet: two samples of nothing, until some are imported.
             return {
                 type,
-                position: { z },
+                position: middlePoint(details),
                 direction: { theta: '0', phi: '0' },
                 data: {
                     start: 0,
@@ -117,14 +117,9 @@
         }
         if (type === 'current_density') {
             // 1 mm around the middle, carrying 1 A/m as 1000 A/m².
-            const middle = extent ? (extent.box.start + extent.box.end) / 2 : 0;
-            const half = 0.5e-3 / length.scale;
             return {
                 type,
-                region: {
-                    min: { z: formatNumber(middle - half) },
-                    max: { z: formatNumber(middle + half) }
-                },
+                region: regionAroundMiddle(details, 0.5e-3 / length.scale),
                 polarization: { angle: '0' },
                 density: '1000'
             };
@@ -150,10 +145,7 @@
 
     /** Where a discrete port or a source sits: a point, or an edge in 2D. */
     function place(position: PointExprInfo, end: PointExprInfo | null | undefined): string {
-        const at = (point: PointExprInfo) =>
-            flat
-                ? `(${point.x?.expression ?? '?'}, ${point.z?.expression ?? '?'})`
-                : `z = ${point.z?.expression ?? '?'}`;
+        const at = (point: PointExprInfo) => pointText(point, dimension);
         return end ? `${at(position)} to ${at(end)} ${unit}` : `${at(position)} ${unit}`;
     }
 
@@ -187,10 +179,10 @@
                 Math.cos((kind.direction.theta.value.value * Math.PI) / 180) < 0
                     ? '−z'
                     : '+z';
-            return `Field source at z = ${kind.position.z?.expression} ${unit}, along ${along}, ${kind.data.e.length} samples · ${signal}`;
+            return `Field source at ${pointText(kind.position, dimension)} ${unit}, along ${along}, ${kind.data.e.length} samples · ${signal}`;
         }
         if (kind.type === 'current_density') {
-            return `Current density from ${kind.region.min.z?.expression} to ${kind.region.max.z?.expression} ${unit}, ${kind.density.expression} A/m², ${angleText(kind.polarization.angle)} · ${signal}`;
+            return `Current density ${regionText(kind.region, dimension)} ${unit}, ${kind.density.expression} A/m², ${angleText(kind.polarization.angle)} · ${signal}`;
         }
         const field = waveField(kind);
         const along = waveFace(kind) === 'z_min' ? '+z' : '−z';
@@ -491,7 +483,7 @@
                             parallel, η₀/2 ≈ 188 Ω.
                         </p>
                         <Placement
-                            {flat}
+                            {dimension}
                             {unit}
                             position={kind.position}
                             end={kind.end}
@@ -612,7 +604,7 @@
                         </p>
                     {/if}
                     <Placement
-                        {flat}
+                        {dimension}
                         {unit}
                         position={kind.position}
                         end={kind.end}
@@ -655,12 +647,14 @@
                         recorded with. The material around the plane must be constant, linear,
                         non-dispersive and isotropic.
                     </p>
-                    <div class="grid grid-cols-2 gap-3">
-                        <ExprInput
-                            label="z"
-                            {unit}
-                            info={kind.position.z!}
-                            commit={(value) => patchKind(target, ['position', 'z'], value)} />
+                    <div class="grid gap-3 {axes.length === 3 ? 'grid-cols-3' : 'grid-cols-2'}">
+                        {#each axes as axis (axis)}
+                            <ExprInput
+                                label={axis}
+                                {unit}
+                                info={kind.position[axis]!}
+                                commit={(value) => patchKind(target, ['position', axis], value)} />
+                        {/each}
                         <label class="grid gap-1">
                             <span class="label">Launches along</span>
                             <select
@@ -701,17 +695,20 @@
                         while another excitation drives, it is not there. In 1D the region is a
                         slab, and a thin one carries the surface current J·thickness.
                     </p>
+                    {@const region = kind.region}
+                    <div class="grid gap-3 {axes.length === 3 ? 'grid-cols-3' : 'grid-cols-2'}">
+                        {#each ['min', 'max'] as const as side (side)}
+                            {#each axes as axis (axis)}
+                                <ExprInput
+                                    label="{side === 'min' ? 'From' : 'To'} {axis}"
+                                    {unit}
+                                    info={region[side][axis]!}
+                                    commit={(value) =>
+                                        patchKind(target, ['region', side, axis], value)} />
+                            {/each}
+                        {/each}
+                    </div>
                     <div class="grid grid-cols-2 gap-3">
-                        <ExprInput
-                            label="From z"
-                            {unit}
-                            info={kind.region.min.z!}
-                            commit={(value) => patchKind(target, ['region', 'min', 'z'], value)} />
-                        <ExprInput
-                            label="To z"
-                            {unit}
-                            info={kind.region.max.z!}
-                            commit={(value) => patchKind(target, ['region', 'max', 'z'], value)} />
                         <ExprInput
                             label="Polarization angle"
                             unit="°"
