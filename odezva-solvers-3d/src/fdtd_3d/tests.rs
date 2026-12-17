@@ -556,12 +556,48 @@ fn the_gpu_steps_as_the_cpu_does() {
         eprintln!("skipped: {why}");
         return;
     }
-    for (side, ends, theta, phi) in [
-        (Boundary::Open, Boundary::Open, "35", "20"),
-        (Boundary::Periodic, Boundary::Open, "0", "0"),
-        (Boundary::Magnetic, Boundary::Open, "180", "0"),
+    // The walls take a wave along them with E across the electric ones and
+    // H across the magnetic ones.
+    for (side, y_side, ends, theta, phi, psi) in [
+        (
+            Boundary::Open,
+            Boundary::Open,
+            Boundary::Open,
+            "35",
+            "20",
+            "30",
+        ),
+        (
+            Boundary::Periodic,
+            Boundary::Periodic,
+            Boundary::Open,
+            "0",
+            "0",
+            "30",
+        ),
+        (
+            Boundary::Electric,
+            Boundary::Magnetic,
+            Boundary::Open,
+            "180",
+            "0",
+            "0",
+        ),
     ] {
         let mut project = project(("24", "24", "30"), side, ends);
+        project
+            .update_domain(DomainPatch {
+                boundaries: Some(Faces {
+                    x_min: Some(side),
+                    x_max: Some(side),
+                    y_min: Some(y_side),
+                    y_max: Some(y_side),
+                    z_min: ends,
+                    z_max: ends,
+                }),
+                ..Default::default()
+            })
+            .unwrap();
         let dielectric = material(&mut project, "3", "0.05");
         project
             .create_object(ObjectInput::new(
@@ -580,7 +616,7 @@ fn the_gpu_steps_as_the_cpu_does() {
                 cuboid(("6", "6", "20"), ("10", "14", "22")),
             ))
             .unwrap();
-        plane_wave(&mut project, theta, phi, "30");
+        plane_wave(&mut project, theta, phi, psi);
         probe(&mut project, Component::X, ("12", "12", "8"));
         probe(&mut project, Component::Y, ("3", "20", "27"));
         probe(&mut project, Component::Z, ("0.5", "0.5", "0.5"));
@@ -637,10 +673,26 @@ fn the_gpu_steps_as_the_cpu_does() {
 
 /// Between metal walls the waves near the channel's cutoff barely move
 /// along the open ends' PML. Without its stretch κ, a scatterer kept them
-/// growing long after the pulse had passed.
+/// growing long after the pulse had passed: from 2·10⁻⁴ at 12 ns to
+/// 1.3·10⁻³ at 40 ns here, where with κ they keep decaying.
 #[test]
 fn metal_walls_with_a_scatterer_stay_stable() {
+    // E across the electric x faces and H across the magnetic y faces, as
+    // a plane wave along them must have.
     let mut project = project(("24", "24", "30"), Boundary::Electric, Boundary::Open);
+    project
+        .update_domain(DomainPatch {
+            boundaries: Some(Faces {
+                x_min: Some(Boundary::Electric),
+                x_max: Some(Boundary::Electric),
+                y_min: Some(Boundary::Magnetic),
+                y_max: Some(Boundary::Magnetic),
+                z_min: Boundary::Open,
+                z_max: Boundary::Open,
+            }),
+            ..Default::default()
+        })
+        .unwrap();
     let dielectric = material(&mut project, "3", "0.05");
     project
         .create_object(ObjectInput::new(
@@ -659,7 +711,7 @@ fn metal_walls_with_a_scatterer_stay_stable() {
             cuboid(("6", "6", "20"), ("10", "14", "22")),
         ))
         .unwrap();
-    plane_wave(&mut project, "0", "0", "30");
+    plane_wave(&mut project, "0", "0", "0");
     probe(&mut project, Component::X, ("12", "12", "8"));
     let results = run_setup(
         &mut project,
@@ -667,7 +719,7 @@ fn metal_walls_with_a_scatterer_stay_stable() {
             .with("cells_per_wavelength", "12")
             .with("min_cell_size", "0.01")
             .with_choice("stop", "duration")
-            .with("duration", "16"),
+            .with("duration", "40"),
     )
     .unwrap();
     let (_, step, values) = signal(&results, 0);
@@ -676,9 +728,6 @@ fn metal_walls_with_a_scatterer_stay_stable() {
             .iter()
             .fold(0.0_f64, |peak, value| peak.max(value.abs()))
     };
-    let (pulse, late) = (peak(0.0, 2.0), peak(12.0, 16.0));
-    assert!(
-        late < 0.8 * pulse,
-        "{late} after 12 ns, {pulse} in the pulse"
-    );
+    let (early, late) = (peak(12.0, 16.0), peak(36.0, 40.0));
+    assert!(late < early, "{late} after 36 ns, {early} after 12 ns");
 }

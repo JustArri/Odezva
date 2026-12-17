@@ -1469,6 +1469,67 @@ fn build_excitations(
                     );
                 }
             }
+            // Along a wall it travels beside, a plane wave must already meet
+            // the wall's condition: E across an electric wall, H across a
+            // magnetic one. Otherwise only the total field obeys the wall,
+            // the injected and scattered fields do not, and both are wrong.
+            if let ExcitationKind::PlaneWave {
+                polarization,
+                ellipticity,
+                ..
+            } = &kind
+                && allowed
+                && let Some(psi) = polarization.angle.constant()
+            {
+                let (k, e) = super::excitation::plane_wave_vectors(theta, phi, psi);
+                let h = cross(k, e);
+                // An elliptical wave also turns E towards H.
+                let elliptical = ellipticity
+                    .as_ref()
+                    .and_then(|value| value.constant())
+                    .is_none_or(|value| value.abs() > ANGLE_TOLERANCE)
+                    && ellipticity.is_some();
+                for face in [
+                    Face::XMin,
+                    Face::XMax,
+                    Face::YMin,
+                    Face::YMax,
+                    Face::ZMin,
+                    Face::ZMax,
+                ] {
+                    let axis = face.axis() as usize;
+                    if k[axis].abs() > ANGLE_TOLERANCE {
+                        continue;
+                    }
+                    let Some(&boundary) = boundaries.get(face) else {
+                        continue;
+                    };
+                    let across = |v: [f64; 3]| (1.0_f64 - v[axis] * v[axis]).max(0.0).sqrt();
+                    let (field, along) = match boundary {
+                        Boundary::Electric => {
+                            ("E", across(e).max(if elliptical { across(h) } else { 0.0 }))
+                        }
+                        Boundary::Magnetic => {
+                            ("H", across(h).max(if elliptical { across(e) } else { 0.0 }))
+                        }
+                        Boundary::Open | Boundary::Periodic => continue,
+                    };
+                    if along > ANGLE_TOLERANCE {
+                        issue(
+                            "polarization.angle",
+                            IssueCode::BoundaryMismatch,
+                            format!(
+                                "plane wave '{}' travels along the {} face {}, with {field} \
+                                 along it, which that face holds at 0: turn the polarization \
+                                 so {field} crosses the face, or make the face open or periodic",
+                                excitation.name(),
+                                boundary.name(),
+                                face.name()
+                            ),
+                        );
+                    }
+                }
+            }
         }
         let place = match &kind {
             ExcitationKind::WaveguidePort { face, .. } => {
@@ -2757,6 +2818,14 @@ fn set(point: &mut Point<Real>, axis: Axis, value: Real) {
         Axis::Y => point.y = Some(value),
         Axis::Z => point.z = Some(value),
     }
+}
+
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
 }
 
 #[cfg(test)]

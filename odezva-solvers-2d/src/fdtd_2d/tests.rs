@@ -2810,7 +2810,8 @@ fn runs_that_end_before_the_field_rings_down_warn_of_truncated_spectra() {
 
 /// Between metal walls the waves near the channel's cutoff barely move
 /// along the open ends' PML. Without its stretch κ, a scatterer kept them
-/// growing long after the pulse had passed.
+/// growing long after the pulse had passed: a port's TE_y wave here grew
+/// about threefold every 10 ns, where with κ it holds.
 #[test]
 fn metal_walls_with_a_scatterer_stay_stable() {
     let mut project = project("24", "30", Boundary::Electric, Boundary::Open);
@@ -2832,7 +2833,7 @@ fn metal_walls_with_a_scatterer_stay_stable() {
             Shape::rectangle(("6", "20"), ("10", "22")),
         ))
         .unwrap();
-    plane_wave(&mut project, "0", "90");
+    eigen_port(&mut project, "in", Face::ZMin, &[(System::TeY, 1)], None);
     probe(&mut project, ProbeField::E, Component::Y, ("12", "8"));
     let results = run_setup(
         &mut project,
@@ -2840,6 +2841,7 @@ fn metal_walls_with_a_scatterer_stay_stable() {
             .with("cells_per_wavelength", "12")
             .with("min_cell_size", "0.01")
             .with_choice("stop", "duration")
+            .with("port_mode_frequency", "9")
             .with("duration", "40"),
     )
     .unwrap();
@@ -2849,6 +2851,9 @@ fn metal_walls_with_a_scatterer_stay_stable() {
             .iter()
             .fold(0.0_f64, |peak, value| peak.max(value.abs()))
     };
-    let (pulse, late) = (peak(0.0, 4.0), peak(36.0, 40.0));
-    assert!(late < pulse, "{late} after 36 ns, {pulse} in the pulse");
+    let (pulse, late) = (peak(0.0, 10.0), peak(30.0, 40.0));
+    assert!(
+        late < pulse,
+        "{late} after 30 ns, {pulse} in the first 10 ns"
+    );
 }

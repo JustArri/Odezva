@@ -4766,6 +4766,80 @@ mod tests {
     }
 
     #[test]
+    fn a_plane_wave_along_a_wall_must_meet_its_condition() {
+        let mut project = project_2d();
+        project
+            .create_object(ObjectInput::new(
+                "slab",
+                VACUUM,
+                Shape::rectangle(("0", "0"), ("1", "1")),
+            ))
+            .unwrap();
+        let wave = project
+            .create_excitation(ExcitationInput {
+                name: "wave".into(),
+                signal: None,
+                kind: ExcitationKind::plane_wave_z(true, "0", "1"),
+            })
+            .unwrap();
+        let check = |project: &mut Project, x: Boundary, psi: &str, ellipticity: Option<&str>| {
+            let mut kind = ExcitationKind::plane_wave_z(true, psi, "1");
+            if let ExcitationKind::PlaneWave {
+                ellipticity: value, ..
+            } = &mut kind
+            {
+                *value = ellipticity.map(Into::into);
+            }
+            project
+                .update_excitation(
+                    wave,
+                    ExcitationPatch {
+                        kind: Some(kind),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            project
+                .update_domain(DomainPatch {
+                    boundaries: Some(Faces {
+                        x_min: Some(x),
+                        x_max: Some(x),
+                        ..Faces::all(Dimension::Two, Boundary::Open)
+                    }),
+                    ..Default::default()
+                })
+                .unwrap();
+            project.update_model().issues.clone()
+        };
+
+        // Along z between x walls: E along x crosses them, E along y does
+        // not, and H is then along x.
+        assert!(check(&mut project, Boundary::Electric, "0", None).is_empty());
+        let issues = check(&mut project, Boundary::Electric, "90", None);
+        assert_eq!(issues.len(), 2, "{issues:?}");
+        assert_eq!(
+            (issues[0].code, issues[0].field.as_deref()),
+            (IssueCode::BoundaryMismatch, Some("polarization.angle"))
+        );
+        assert!(
+            issues[0]
+                .message
+                .starts_with("plane wave 'wave' travels along the electric face x_min, with E"),
+            "{}",
+            issues[0].message
+        );
+        assert!(check(&mut project, Boundary::Magnetic, "90", None).is_empty());
+        assert_eq!(check(&mut project, Boundary::Magnetic, "0", None).len(), 2);
+        // An elliptical wave turns E through both, so no wall suits it.
+        assert_eq!(
+            check(&mut project, Boundary::Electric, "0", Some("0.5")).len(),
+            2
+        );
+        assert!(check(&mut project, Boundary::Electric, "0", Some("0")).is_empty());
+        assert!(check(&mut project, Boundary::Periodic, "90", None).is_empty());
+    }
+
+    #[test]
     fn two_dimensional_elements_span_edges_along_y_or_the_grid_lines() {
         let mut project = project_2d();
         project
