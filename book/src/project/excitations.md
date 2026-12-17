@@ -86,6 +86,15 @@ Along −z, θ̂ points along −x, so ψ = 0 gives E along −x.
 The face it enters through must be `open` (otherwise `boundary_mismatch`):
 a wave cannot come from behind a wall, and a periodic domain has no outside.
 
+A wall the wave travels beside must already suit it, also
+`boundary_mismatch` on `polarization.angle`: E must cross an `electric`
+face, and H a `magnetic` one, since the wall holds the field along it at
+0. Along z between electric x faces, that is E along x (ψ = 0°); between
+magnetic x faces, E along y (ψ = 90°). An elliptical wave turns E through
+both directions, so no such wall suits it. With E along an electric wall,
+only the total field would obey the wall: the injected and scattered
+fields would not, and both would be wrong.
+
 In a solver, the wave is injected just inside its face with a
 total-field/scattered-field boundary: between that plane and the far side,
 the field is the total field (incident plus scattered); behind it, only what

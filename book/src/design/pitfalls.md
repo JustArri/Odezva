@@ -52,16 +52,27 @@ walled should be watched; a sturdier fix is to have ports, not open
 faces, end a waveguide.
 
 **Guarded by:** `metal_walls_with_a_scatterer_stay_stable` in both
-`fdtd_2d` and `fdtd_3d`. Each fails without κ.
+`fdtd_2d` and `fdtd_3d`. Each fails without κ. The setups measured above
+put E along the walls, which is now refused (next entry); the tests use
+allowed ones.
 
 ### Plane waves along metal walls
 
-A plane wave travelling along electric side walls has E tangential to the
-walls where the total-field box meets them, which the walls force to 0.
-The fields near the walls are then wrong during the pulse. It does not
-make them grow (that was the PML, above), but the setup is not
-meaningful; such a source should be refused, as a wave entering through
-a wall already is in 2D (`a_plane_wave_cannot_enter_through_a_wall`).
+A plane wave travelling along electric side walls had E tangential to
+the walls where the total-field box meets them, which the walls force to
+0. Only the total field then obeys the wall; the injected and the
+scattered fields do not, and both are wrong. The project model now
+refuses it (`boundary_mismatch` on the polarization): E must cross an
+electric wall the wave travels beside, H a magnetic one
+(`a_plane_wave_along_a_wall_must_meet_its_condition`).
+
+That made the first regression tests for the growing fields above
+invalid, since they used such a wave. Allowed setups still show the
+growth without κ, but more weakly: in 3D, electric x faces and magnetic
+y faces with E along x grow from 2·10⁻⁴ to 1.3·10⁻³ between 12 and 40 ns
+with κ = 1, and keep decaying with κ = 15. In 2D no allowed plane wave
+showed it, but a waveguide port's TE_y mode into the same channel did,
+about threefold every 10 ns, so the 2D test drives a port.
 
 ### WGSL reserves `target`
 
