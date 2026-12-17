@@ -4,6 +4,8 @@
     import pauseIcon from '@iconify-icons/lucide/pause';
     import { ui } from '$lib/state/ui.svelte';
     import { formatNumber } from '$lib/units';
+    import { playbackPosition } from '$lib/playback';
+    import { untrack } from 'svelte';
 
     let {
         times,
@@ -39,30 +41,21 @@
 
     let playing = $state(false);
 
-    // Advances by wall-clock time, so speeds above the display's refresh
-    // rate skip frames instead of slowing down.
+    // Advances by the display's frame times from where it started, so speeds
+    // above its refresh rate skip frames instead of slowing down. It reads
+    // the frame it starts from untracked: tracking it restarted the clock
+    // on every frame, at a time that could be after the next frame's, and
+    // the frames then stepped back.
     $effect(() => {
         if (!playing || count < 2) return;
         const fps = ui.playbackFps;
-        let start = performance.now();
-        let from = current;
-        if (smooth) {
-            // Continuously, wrapping from the last frame to the first.
-            const span = count - 1;
-            let request = requestAnimationFrame(function step(now) {
-                index = (from + ((now - start) * fps) / 1000) % span;
-                request = requestAnimationFrame(step);
-            });
-            return () => cancelAnimationFrame(request);
-        }
-        from = Math.round(from);
+        const continuous = smooth;
+        const frames = count;
+        const from = untrack(() => current);
+        let start: number | null = null;
         let request = requestAnimationFrame(function step(now) {
-            const advanced = Math.floor(((now - start) * fps) / 1000);
-            if (advanced > 0) {
-                index = (from + advanced) % count;
-                from = index;
-                start += (advanced * 1000) / fps;
-            }
+            start ??= now;
+            index = playbackPosition(from, ((now - start) * fps) / 1000, frames, continuous);
             request = requestAnimationFrame(step);
         });
         return () => cancelAnimationFrame(request);
@@ -148,7 +141,7 @@
         <span
             class="text-faint shrink-0 whitespace-nowrap tabular-nums"
             title="Between consecutive samples">
-            Δ{axis} = {formatNumber(spacing)}
+            Δ{axis} = {formatNumber(Number(spacing.toPrecision(4)))}
             {unit}
         </span>
     {/if}
