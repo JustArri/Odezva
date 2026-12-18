@@ -1,7 +1,8 @@
 # Compressing recordings
 
-Status: proposal (2026-12-18), not built. Measured, options weighed, a
-recommendation; the choices marked **to decide** wait for a yes.
+Status: built (2026-12-18), options 1–3 with zstd and our own container;
+see [Built](#built). Writing snapshots to disk as the run goes is still to
+come. The measurements and options below are the proposal it came from.
 
 ## The problem
 
@@ -82,4 +83,33 @@ recording, so it gains the same.
 
 **To decide**: adding the `zstd` crate (a new dependency; `flate2`, in
 the lock already, gives 7× instead of 10× at a third of the speed), and
-which container.
+which container. Decided: zstd, and our own container.
+
+## Built
+
+- `odezva_core::jobs::packed`: an array packed frame by frame, in one of
+  the encodings `double`, `single`, `bits16`, `bits12`, `bits8`, each frame
+  byte-shuffled and compressed with zstd at level 3. On disk,
+  `<dataset>.odz`: the chunks, then a JSON footer with their offsets (the
+  layout is in [Results](../results.md#storage)).
+- `ArrayData::Packed` holds such an array in memory. Time monitors push
+  each snapshot into one as they take it, so a run holds its recordings
+  packed; frequency monitors pack their phasors once, as one frame.
+- `precision` on a field monitor picks the encoding; `single` by default.
+- Over JSON (results sent inline by a remote solver) a packed array goes
+  as plain values with its `encoding` and `frame`, and the receiver packs
+  it again: requantizing values already on a frame's steps gives them
+  back.
+- The index's `ArrayRef` carries the `encoding`; the job service reads
+  `.odz` files a frame at a time for frame ranges and extents, and serves
+  every array as f64 `.npy` or JSON, so clients see no change.
+- The cap: a time monitor keeps snapshots until they take 1 GB packed
+  (`MAX_SERIES_BYTES`), instead of 10⁸ values; in f32 that is about 25
+  times as many values.
+
+Measured on the sphere at 12 cells (17³ points, 258 frames), the whole
+job's data went from 30 MB to 4.7 MB: the time monitor's components from
+10.1 MB to 1.3–1.7 MB each, the frequency monitors' from 79 kB to
+10–14 kB; served values agree with the f64 run to 5·10⁻⁸ of the peak.
+Small meshes gain less than the 40³ case measured above, since each
+frame's zstd frame has its own overhead and less to find.

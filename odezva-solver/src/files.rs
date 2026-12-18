@@ -10,7 +10,7 @@
 
 use crate::jobs::{
     npy,
-    results::{Array, ArrayRef, OutputResult, Results, dataset_name},
+    results::{Array, ArrayData, ArrayRef, OutputResult, Results, dataset_name},
 };
 use std::{
     fs::{self, File},
@@ -63,15 +63,24 @@ pub fn write_results(dir: &Path, results: Results<Array>) -> io::Result<Results<
     })
 }
 
-/// Writes `array` as `<dir>/<dataset>.npy` and returns its index entry.
+/// Writes `array` as `<dir>/<dataset>.npy`, or `.odz` when packed, and
+/// returns its index entry.
 fn write_array(dir: &Path, dataset: String, array: Array) -> io::Result<ArrayRef> {
-    let mut file = BufWriter::new(File::create(dir.join(format!("{dataset}.npy")))?);
-    npy::write(&mut file, &array.shape, &array.data)?;
-    file.flush()?;
-    Ok(ArrayRef {
+    let entry = ArrayRef {
         dataset,
         dtype: array.data.dtype(),
+        encoding: match &array.data {
+            ArrayData::Packed(packed) => Some(packed.encoding),
+            _ => None,
+        },
         shape: array.shape,
         unit: array.unit,
-    })
+    };
+    let mut file = BufWriter::new(File::create(dir.join(entry.file_name()))?);
+    match &array.data {
+        ArrayData::Packed(packed) => packed.write(&mut file, &entry.shape)?,
+        data => npy::write(&mut file, &entry.shape, data)?,
+    }
+    file.flush()?;
+    Ok(entry)
 }

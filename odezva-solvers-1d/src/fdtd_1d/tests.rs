@@ -22,12 +22,16 @@ use crate::{
     jobs::{
         Job, JobSpec,
         network::{NetworkParameters, convert},
+        packed::Encoding,
         results::{ArrayData, Complex, Grid, OutputData, Results},
         solver::{JobError, RunContext, Solver, SolverError, run_job},
     },
     waveform::Waveform,
 };
-use std::f64::consts::{FRAC_PI_2, PI};
+use std::{
+    borrow::Cow,
+    f64::consts::{FRAC_PI_2, PI},
+};
 
 const C_0: f64 = super::medium::C_0;
 const VACUUM: MaterialId = MaterialId(0);
@@ -156,6 +160,7 @@ fn monitor_in(
                     frequency: frequency.into(),
                 },
                 region,
+                precision: Default::default(),
             },
         })
         .unwrap();
@@ -242,17 +247,19 @@ fn run(project: &mut Project) -> Results<crate::jobs::results::Array> {
     .unwrap()
 }
 
+// A packed monitor's values are unpacked and leaked, for a test's
+// lifetime, so the helpers can lend them like plain ones.
 fn real(data: &ArrayData) -> &[f64] {
-    match data {
-        ArrayData::Real(values) => values,
-        ArrayData::Complex(_) => panic!("real values expected"),
+    match data.real_values().expect("real values expected") {
+        Cow::Borrowed(values) => values,
+        Cow::Owned(values) => values.leak(),
     }
 }
 
 fn complex(data: &ArrayData) -> &[Complex] {
-    match data {
-        ArrayData::Complex(values) => values,
-        ArrayData::Real(_) => panic!("complex values expected"),
+    match data.complex_values().expect("complex values expected") {
+        Cow::Borrowed(values) => values,
+        Cow::Owned(values) => values.leak(),
     }
 }
 
@@ -657,6 +664,7 @@ fn densities_over_time_are_half_e_d_and_the_conduction_loss() {
                         every: None,
                     },
                     region: Some(Region::z("45", "55")),
+                    precision: Encoding::Double,
                 },
             })
             .unwrap();
@@ -1916,6 +1924,7 @@ fn a_time_monitor_without_an_end_records_until_the_run_stops() {
                         every: Some("20".into()),
                     },
                     region: None,
+                    precision: Default::default(),
                 },
             })
             .unwrap();
@@ -6857,6 +6866,7 @@ fn time_monitors_sample_on_the_time_steps_and_take_power_at_one_time() {
                         every: every.map(Into::into),
                     },
                     region: Some(Region::z("50", "50")),
+                    precision: Default::default(),
                 },
             })
             .unwrap();
@@ -6932,6 +6942,7 @@ fn the_mesh_diagnostic_estimates_what_time_monitors_take() {
                         every: Some("21".into()),
                     },
                     region: None,
+                    precision: Default::default(),
                 },
             })
             .unwrap();
@@ -6957,7 +6968,10 @@ fn the_mesh_diagnostic_estimates_what_time_monitors_take() {
     );
     assert!(bounded.contains("11 snapshots"), "{bounded}");
     let open = text("open");
-    assert!(open.contains("until the run stops, at most"), "{open}");
+    assert!(
+        open.contains("until the run stops or its packed snapshots reach 1.00 GB"),
+        "{open}"
+    );
     let OutputData::FieldSeries(series) = &results.outputs[0].data else {
         panic!("a field series expected");
     };

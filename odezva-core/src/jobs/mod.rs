@@ -4,6 +4,7 @@
 
 pub mod network;
 pub mod npy;
+pub mod packed;
 pub mod resonances;
 pub mod results;
 pub mod touchstone;

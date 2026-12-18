@@ -1,4 +1,5 @@
 import type {
+    Encoding,
     ExcitationInfo,
     MonitorField,
     OutputKindExprInfo,
@@ -8,6 +9,15 @@ import type {
 import { frequencyUnits, lengthUnits, timeUnits } from '$lib/units';
 
 export const probeFields: Record<ProbeField, string> = { e: 'E', h: 'H' };
+/** A field monitor's precision. */
+export const precisions: Record<Encoding, string> = {
+    double: 'f64, exact',
+    single: 'f32',
+    bits16: '16 bits',
+    bits12: '12 bits',
+    bits8: '8 bits'
+};
+
 export const monitorFields: Record<MonitorField, string> = {
     e: 'E',
     h: 'H',

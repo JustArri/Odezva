@@ -5,6 +5,7 @@
 use super::{
     Combination, JobSpec,
     network::renormalize,
+    packed::Packed,
     results::{
         Array, ArrayData, Complex, FieldSnapshot, OutputData, OutputResult, PortSignals, Results,
         Spectrum, TimeSignal,
@@ -229,27 +230,32 @@ fn weighted(
     let first = arrays[0];
     let mut values = vec![Complex::ZERO; first.data.len()];
     for (array, factor) in arrays.iter().zip(factors) {
-        let ArrayData::Complex(data) = &array.data else {
+        let Some(data) = array.data.complex_values() else {
             return Err("expected complex values".into());
         };
         if array.shape != first.shape {
             return Err("the runs' arrays differ in shape".into());
         }
-        for (k, (sum, &value)) in values.iter_mut().zip(data).enumerate() {
+        for (k, (sum, &value)) in values.iter_mut().zip(data.iter()).enumerate() {
             *sum += value * factor[at(k)];
         }
     }
-    Ok(Array::new(
-        first.shape.clone(),
-        &first.unit,
-        ArrayData::Complex(values),
-    ))
+    // Packed as the runs' were.
+    let data = match &first.data {
+        ArrayData::Packed(packed) => ArrayData::Packed(Packed::of(
+            &ArrayData::Complex(values),
+            packed.encoding,
+            packed.frame,
+        )),
+        _ => ArrayData::Complex(values),
+    };
+    Ok(Array::new(first.shape.clone(), &first.unit, data))
 }
 
 fn real(array: &Array) -> Result<&[f64], String> {
     match &array.data {
         ArrayData::Real(values) => Ok(values),
-        ArrayData::Complex(_) => Err("expected real values".into()),
+        _ => Err("expected real values".into()),
     }
 }
 

@@ -53,6 +53,7 @@ A field over the domain, or over a region of it.
 | `at` | `frequency { frequency }`: the steady-state phasor at one frequency |
 |  | `times { start, end?, every? }`: snapshots from `start` to `end`, one every `every` time steps; without `end`, until the run stops; without `every`, at least 20 per period of the highest frequency of interest |
 | `region` | optional `{ min, max }`, two points of constant lengths: the box it records; absent, the whole domain |
+| `precision` | optional: how its values are stored, compressed; served as f64 either way. `single` (default): f32, about 10× smaller than plain f64; `double`: exact, about 3×; `bits16`, `bits12`, `bits8`: integers in steps of each snapshot's peak, about 37×, 60× and 150×, off by at most half a step (1.5·10⁻⁵ of the peak for 16 bits) |
 
 ```json
 { "name": "slab field", "kind": { "type": "field_monitor", "field": "e",
@@ -105,12 +106,15 @@ their spacing. A setup's [mesh preview](../solvers/capabilities.md) gives the ti
 how often each time monitor will take a snapshot and how much memory its
 snapshots need.
 
-A time monitor keeps at most 10⁸ values (800 MB): snapshots × points ×
-components, three for a vector field. One that reaches this while the run
-goes on stops there, and the job's warnings say so and up to when; the
-warnings also name any that kept more than 1 GB. A monitor of the whole
-domain at the automatic spacing reaches it quickly: have it sample every so
-many steps, give it a start and an end, or a smaller region.
+A time monitor packs each snapshot as it takes it, at its precision, and
+keeps them until they take 1 GB packed: in f32 that is some 2.5·10⁹ values
+(snapshots × points × components, three for a vector field), ten times
+that as plain f64. One that reaches this while the run goes on stops
+there, and the job's warnings say so and up to when; the warnings also
+name any that kept more than 1 GB as f64, which take long to load. A
+monitor of the whole domain at the automatic spacing grows fast: have it
+sample every so many steps, give it a start and an end, a smaller region
+or a lower precision.
 
 The result gives its values on a [grid](../results.md#field-grids): the
 solver's own sample points (cell centers or nodes) in meters. Results never

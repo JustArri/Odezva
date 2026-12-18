@@ -23,7 +23,7 @@ use crate::{
     },
     waveform::Waveform,
 };
-use std::f64::consts::PI;
+use std::{borrow::Cow, f64::consts::PI};
 
 mod gpu;
 
@@ -127,6 +127,7 @@ fn monitor(project: &mut Project, frequency: &str, region: Option<Region<String>
                     frequency: frequency.into(),
                 },
                 region,
+                precision: Default::default(),
             },
         })
         .unwrap();
@@ -183,17 +184,19 @@ fn run(project: &mut Project, cells: &str) -> Results<Array> {
     .unwrap()
 }
 
+// A packed monitor's values are unpacked and leaked, for a test's
+// lifetime, so the helpers can lend them like plain ones.
 fn real(data: &ArrayData) -> &[f64] {
-    match data {
-        ArrayData::Real(values) => values,
-        ArrayData::Complex(_) => panic!("real values expected"),
+    match data.real_values().expect("real values expected") {
+        Cow::Borrowed(values) => values,
+        Cow::Owned(values) => values.leak(),
     }
 }
 
 fn complex(data: &ArrayData) -> &[Complex] {
-    match data {
-        ArrayData::Complex(values) => values,
-        ArrayData::Real(_) => panic!("complex values expected"),
+    match data.complex_values().expect("complex values expected") {
+        Cow::Borrowed(values) => values,
+        Cow::Owned(values) => values.leak(),
     }
 }
 
@@ -1068,6 +1071,7 @@ fn a_lorentz_slab_loses_what_its_polarization_current_says() {
                     min: Point::xz("5".into(), "0".into()),
                     max: Point::xz("5".into(), "100".into()),
                 }),
+                precision: Default::default(),
             },
         })
         .unwrap();

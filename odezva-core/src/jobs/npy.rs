@@ -61,6 +61,9 @@ pub fn write(mut writer: impl Write, shape: &[usize], data: &ArrayData) -> io::R
             "array shape does not match its data",
         ));
     }
+    if let ArrayData::Packed(packed) = data {
+        return write(writer, shape, &packed.unpack());
+    }
     writer.write_all(&preamble(data.dtype(), shape)?)?;
 
     let mut bytes = Vec::with_capacity(data.len() * 16);
@@ -76,6 +79,7 @@ pub fn write(mut writer: impl Write, shape: &[usize], data: &ArrayData) -> io::R
                 bytes.extend_from_slice(&value.im.to_le_bytes());
             }
         }
+        ArrayData::Packed(_) => unreachable!("unpacked above"),
     }
     writer.write_all(&bytes)
 }

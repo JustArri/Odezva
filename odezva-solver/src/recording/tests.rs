@@ -16,12 +16,12 @@ use crate::{
     },
     jobs::{
         JobSpec,
-        results::{Array, ArrayData, Complex, OutputData, Results},
+        results::{Array, Complex, OutputData, Results},
         solver::{RunContext, run_job},
         test_solver::{TestKind, TestSolver},
     },
 };
-use std::f64::consts::PI;
+use std::{borrow::Cow, f64::consts::PI};
 
 const C_0: f64 = 299_792_458.0;
 const ETA_0: f64 = 376.730_313_668;
@@ -79,6 +79,7 @@ fn project() -> Project {
                     frequency: "5".into(),
                 },
                 region: None,
+                precision: Default::default(),
             },
         ),
         (
@@ -89,6 +90,7 @@ fn project() -> Project {
                     frequency: "5".into(),
                 },
                 region: None,
+                precision: Default::default(),
             },
         ),
         ("balance", OutputKind::EnergyBalance {}),
@@ -124,17 +126,23 @@ fn run(kind: TestKind) -> Results<Array> {
     run_job(&spec, &TestSolver::new(kind), &mut RunContext::detached()).unwrap()
 }
 
+// A packed monitor's values are unpacked and leaked, for a test's
+// lifetime, so the helpers can lend them like plain ones.
 fn complex(array: &Array) -> &[Complex] {
-    match &array.data {
-        ArrayData::Complex(values) => values,
-        ArrayData::Real(_) => panic!("complex values expected"),
+    match array
+        .data
+        .complex_values()
+        .expect("complex values expected")
+    {
+        Cow::Borrowed(values) => values,
+        Cow::Owned(values) => values.leak(),
     }
 }
 
 fn real(array: &Array) -> &[f64] {
-    match &array.data {
-        ArrayData::Real(values) => values,
-        ArrayData::Complex(_) => panic!("real values expected"),
+    match array.data.real_values().expect("real values expected") {
+        Cow::Borrowed(values) => values,
+        Cow::Owned(values) => values.leak(),
     }
 }
 
@@ -194,8 +202,10 @@ fn frequency_monitors_agree_between_the_domains() {
     let OutputData::FieldSnapshot(power) = &frequency.outputs[3].data else {
         panic!("a snapshot expected");
     };
+    // Stored in f32.
+    let flow = 0.5 / ETA_0;
     for value in complex(&power.z) {
-        assert!(close(*value, Complex::new(0.5 / ETA_0, 0.0), 1e-12));
+        assert!(close(*value, Complex::new(flow, 0.0), 1e-7 * flow));
     }
 }
 

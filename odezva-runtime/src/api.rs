@@ -771,8 +771,8 @@ async fn results(
     get,
     path = "/{job_id}/results/{output_id}/{dataset}",
     description = "One array. JSON by default; with `Accept: application/x-npy`, the NumPy file \
-        as stored (`numpy.load` reads it). With `count`, only those frames along the first axis, \
-        such as a few time steps of a field series.",
+        in f64, a packed one unpacked (`numpy.load` reads it). With `count`, only those frames \
+        along the first axis, such as a few time steps of a field series.",
     params(DatasetPath, FramesQuery),
     responses(
         (status = OK, body = Array, description = "The array"),

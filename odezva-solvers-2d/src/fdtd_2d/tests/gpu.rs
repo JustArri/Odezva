@@ -122,6 +122,7 @@ fn time_monitor(project: &mut Project, field: MonitorField, end: Option<&str>) {
                     every: Some("10".into()),
                 },
                 region: None,
+                precision: Default::default(),
             },
         })
         .unwrap();

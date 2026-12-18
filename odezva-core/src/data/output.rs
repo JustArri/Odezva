@@ -21,12 +21,17 @@ use crate::{
         ExpressionId,
         engine::{ChangeSet, Engine},
     },
+    jobs::packed::Encoding,
 };
 use serde::{Deserialize, Serialize};
 
 entity_id!(OutputId);
 
 /// `None`, without the `Default` bound `#[serde(default)]` puts on `F`.
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
 fn none<T>() -> Option<T> {
     None
 }
@@ -189,11 +194,14 @@ pub enum OutputKind<F> {
         conversion: Option<Conversion<F>>,
     },
     /// A field over `region` of the domain; absent or `null`, all of it.
+    /// Its values are stored with `precision` (default `single`).
     FieldMonitor {
         field: MonitorField,
         at: Sampling<F>,
         #[serde(default = "none", skip_serializing_if = "Option::is_none")]
         region: Option<Region<F>>,
+        #[serde(default, skip_serializing_if = "is_default")]
+        precision: Encoding,
     },
     /// S-parameters between ports; `ports` absent or `null` means every
     /// port. With `conversion`, the conversion matrix of its orders too.
@@ -384,10 +392,16 @@ impl<F> FieldSet<F> for OutputKind<F> {
                 band: band.map(|band| band.map(f)),
                 conversion: conversion.map(|conversion| conversion.map(f)),
             },
-            OutputKind::FieldMonitor { field, at, region } => OutputKind::FieldMonitor {
+            OutputKind::FieldMonitor {
+                field,
+                at,
+                region,
+                precision,
+            } => OutputKind::FieldMonitor {
                 field,
                 at: at.map(f),
                 region: region.map(|region| region.map(f)),
+                precision,
             },
             OutputKind::SParameters { ports, conversion } => OutputKind::SParameters {
                 ports,
