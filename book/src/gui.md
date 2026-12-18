@@ -225,10 +225,25 @@ values in a table, their arrays plotted against their axes (two-dimensional
 ones with a slider).
 
 A surface current or charge monitor (3D projects; its region box reads
-**Every conductor** when unchecked) gives values on the conductors'
-triangles. The Results section names how many and offers them as arrays
-and as **VTK** (`.vtp`) for ParaView; drawing them on the structure is
-still to come ([design](design/surface-currents.md#in-the-gui)).
+**Every conductor** when unchecked) shows in the 3D view: the
+conductors' triangles colored by their value, with the structure drawn
+as for planes ([design](design/surface-currents.md#in-the-gui)).
+
+- The current shows as a component, its magnitude or the whole vector,
+  with the parts, peak, RMS, dB and the phase player of field maps; a
+  time monitor plays its frames. The charge, a complex scalar at a
+  frequency, has Re, Im, |·|, RMS and the player.
+- Each triangle is one value. **Interpolate** blends them at the corners
+  within a face (cells whose normals are within about 37°), not across
+  a box's edge.
+- The triangles stand a little out of the metal, so both faces of a
+  thin sheet show.
+- **Arrows** (under **View**) stand on the surface along the current at
+  the instant shown, one per cube of about the chosen density and per
+  face direction.
+- The readout gives the value under the pointer, the triangle's position
+  and its normal out of the metal.
+- **Data and downloads** has the arrays and **VTK** (`.vtp`).
 
 Fields are plotted along z in 1D, with the objects behind them as bands.
 In 2D, monitors show as a **map** over x–z, z up and at equal scales,

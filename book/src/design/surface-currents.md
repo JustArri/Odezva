@@ -1,8 +1,8 @@
 # Surface currents
 
-Status: phase 1 built (2026-12-18), with surface charge: the results,
-the 3D FDTD on the CPU and the GPU, the `.vtp` export and the monitor
-form; the GUI's view (phase 2) and 2D (phase 3) are next. Item 10 of
+Status: phases 1 and 2 built (2026-12-18), with surface charge: the
+results, the 3D FDTD on the CPU and the GPU, the `.vtp` export, the
+monitor form and the GUI's view. 2D (phase 3) is next. Item 10 of
 [3D field views](field-views-3d.md).
 
 A **surface current** monitor records the current on conductors'
