@@ -212,8 +212,42 @@ export function pixelIndices(
     );
 }
 
-/** RGBA pixels of a `[nx, nz]` map, `width` by `height`, x to the right and z up;
- * each pixel takes the nearest grid point, so uneven grids keep their geometry. */
+/** For each of `pixels` pixel centers spread over [start, end], the grid
+ * point at or below it along the ascending `coords` and the share of the
+ * next one, 0–1, for linear interpolation. */
+export function pixelBrackets(
+    coords: ArrayLike<number>,
+    start: number,
+    end: number,
+    pixels: number
+): { index: Int32Array; weight: Float32Array } {
+    const index = new Int32Array(pixels);
+    const weight = new Float32Array(pixels);
+    const n = coords.length;
+    for (let p = 0; p < pixels; p++) {
+        const at = start + ((p + 0.5) / pixels) * (end - start);
+        if (n < 2 || at <= coords[0]) continue;
+        if (at >= coords[n - 1]) {
+            index[p] = n - 1;
+            continue;
+        }
+        let low = 0;
+        let high = n - 1;
+        while (high - low > 1) {
+            const middle = (low + high) >> 1;
+            if (coords[middle] <= at) low = middle;
+            else high = middle;
+        }
+        index[p] = low;
+        weight[p] = (at - coords[low]) / (coords[low + 1] - coords[low] || 1);
+    }
+    return { index, weight };
+}
+
+/** RGBA pixels of a `[nx, nz]` map, `width` by `height`, x to the right and z up.
+ * Each pixel takes the nearest grid point, so uneven grids keep their geometry,
+ * or with `smooth` the values interpolated linearly between the four around it;
+ * one that is not finite makes the pixel take the nearest. */
 export function rasterize(
     values: ArrayLike<number>,
     x: ArrayLike<number>,
@@ -222,19 +256,38 @@ export function rasterize(
     height: number,
     range: [number, number],
     colormap: ColormapId,
-    dark: boolean
+    dark: boolean,
+    smooth = false
 ): Uint8ClampedArray<ArrayBuffer> {
     const table = colormapTable(colormap, dark);
     const last = TABLE_SIZE - 1;
+    const nx = x.length;
     const nz = z.length;
-    const columns = pixelIndices(x, x[0], x[x.length - 1], width);
+    const columns = pixelIndices(x, x[0], x[nx - 1], width);
     const rows = pixelIndices(z, z[nz - 1], z[0], height);
+    const across = smooth ? pixelBrackets(x, x[0], x[nx - 1], width) : null;
+    const up = smooth ? pixelBrackets(z, z[nz - 1], z[0], height) : null;
+    const value = (c: number, r: number): number => {
+        const nearest = values[columns[c] * nz + rows[r]];
+        if (!across || !up) return nearest;
+        const i = across.index[c];
+        const k = up.index[r];
+        const i1 = Math.min(i + 1, nx - 1);
+        const k1 = Math.min(k + 1, nz - 1);
+        const wx = across.weight[c];
+        const wz = up.weight[r];
+        const a = values[i * nz + k];
+        const b = values[i1 * nz + k];
+        const d = values[i * nz + k1];
+        const e = values[i1 * nz + k1];
+        const blended = (1 - wz) * ((1 - wx) * a + wx * b) + wz * ((1 - wx) * d + wx * e);
+        return Number.isFinite(blended) ? blended : nearest;
+    };
     const span = range[1] - range[0] || 1;
     const out = new Uint8ClampedArray(width * height * 4);
     for (let r = 0; r < height; r++) {
-        const k = rows[r];
         for (let c = 0; c < width; c++) {
-            const t = (values[columns[c] * nz + k] - range[0]) / span;
+            const t = (value(c, r) - range[0]) / span;
             const entry =
                 3 * Math.round(Math.min(Math.max(Number.isFinite(t) ? t : 0, 0), 1) * last);
             const at = 4 * (r * width + c);

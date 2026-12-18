@@ -12,6 +12,7 @@ import {
     mapRange,
     mapValues,
     nearest,
+    pixelBrackets,
     rasterize,
     signed,
     ticks
@@ -141,6 +142,18 @@ test('rasterized maps put x to the right and z up', () => {
     expect(pixel(1, 1)).toBe(lit);
     expect(pixel(0, 1) === lit).toBe(false);
     expect(pixel(1, 0) === lit).toBe(false);
+});
+
+test('smooth maps blend between grid points', () => {
+    // Along x from 0 to 1 over four pixels, at centers 1/8, 3/8, 5/8 and 7/8.
+    const { index, weight } = pixelBrackets([0, 1], 0, 1, 4);
+    expect(Array.from(index).join()).toBe('0,0,0,0');
+    expect(Array.from(weight).join()).toBe('0.125,0.375,0.625,0.875');
+    const nearest = rasterize([0, 0, 1, 1], [0, 1], [0, 1], 4, 1, [0, 1], 'gray', false);
+    const smooth = rasterize([0, 0, 1, 1], [0, 1], [0, 1], 4, 1, [0, 1], 'gray', false, true);
+    const reds = (pixels: Uint8ClampedArray) => [0, 1, 2, 3].map((c) => pixels[4 * c]);
+    expect(new Set(reds(nearest)).size).toBe(2);
+    expect(new Set(reds(smooth)).size).toBe(4);
 });
 
 test('equal aspect fits the box', () => {

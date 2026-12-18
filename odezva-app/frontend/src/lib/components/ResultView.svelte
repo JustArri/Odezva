@@ -478,13 +478,13 @@
     );
 
     // The material map of the job's snapshot, drawn behind fields; for a
-    // series, sampled at its times.
+    // series, sampled at its times. Job services map 1D runs only.
     let map = $state.raw<MapFrames | null>(null);
     $effect(() => {
         const data = result.data;
         const loaded = arrays;
         map = null;
-        if (!ui.sampledColors || !loaded) return;
+        if (!ui.sampledColors || !loaded || details.domain.dimension !== 'one') return;
         let query: MapQuery = {};
         if (data.type === 'field_series' || data.type === 'scalar_series') {
             if (!snapshotUnits) return;
@@ -1812,6 +1812,7 @@
     <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
         {@render heading()}
         <div class="text-muted ml-auto flex flex-wrap items-center gap-3 text-xs">
+            {@render smoothControl()}
             {#if structure.length}
                 {@render structureControls()}
             {/if}
@@ -1899,6 +1900,19 @@
                 </optgroup>
             {/each}
         </select>
+    </label>
+{/snippet}
+
+{#snippet smoothControl()}
+    <label
+        class="flex items-center gap-1.5"
+        title="Blend between grid points, or show each point's value over its cell">
+        <input
+            type="checkbox"
+            class="accent-(--c-accent)"
+            checked={ui.fieldSmooth}
+            onchange={(event) => (ui.fieldSmooth = event.currentTarget.checked)} />
+        Interpolate
     </label>
 {/snippet}
 
