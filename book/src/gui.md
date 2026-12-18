@@ -386,8 +386,9 @@ mouse controls show as the view's tooltip. Computed values, on color bars, in
 readouts, in the player and across the results (charts, far fields,
 resonances, diagnostics), show four significant digits with a true
 minus sign, and an exponent only past 10⁵ or below 10⁻³; values typed
-in, such as a monitor's frequency, show whole. The button at the top right hides
-or shows the controls, remembered. They fold into cards, which scroll
+in, such as a monitor's frequency, show whole. The button at the top right, or N
+as in Blender (not while typing in a field), hides or shows the
+controls, remembered. They fold into cards, which scroll
 together when taller than the view, with a thin bar that shows only
 while the pointer is over them, as in
 Blender's side panels: the first, titled with what the result is (such

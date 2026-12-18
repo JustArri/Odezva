@@ -13,14 +13,28 @@
         button?: string;
         children: Snippet;
     } = $props();
+
+    /** N shows or hides the controls, as in Blender, unless a field is being typed in. */
+    function onkeydown(event: KeyboardEvent) {
+        if (event.key.toLowerCase() !== 'n' || event.defaultPrevented || event.repeat) return;
+        if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+        const target = event.target as HTMLElement | null;
+        if (target?.closest('input, textarea, select, [contenteditable]')) return;
+        // Handled once even when two views are open.
+        event.preventDefault();
+        ui.viewPanel = !ui.viewPanel;
+    }
 </script>
+
+<svelte:window {onkeydown} />
 
 <!-- A view's controls over its right side, as Blender's sidebar over its viewport; the
 button shows or hides them, remembered. -->
 <button
     type="button"
     class={['btn btn-ghost btn-sm bg-panel/80 absolute size-7 px-0', button]}
-    title={ui.viewPanel ? 'Hide the controls' : 'Show the controls'}
+    title={ui.viewPanel ? 'Hide the controls (N)' : 'Show the controls (N)'}
+    aria-keyshortcuts="N"
     aria-label={ui.viewPanel ? 'Hide the controls' : 'Show the controls'}
     aria-expanded={ui.viewPanel}
     onclick={() => (ui.viewPanel = !ui.viewPanel)}>
