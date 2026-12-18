@@ -3,11 +3,25 @@
     import plus from '@iconify-icons/lucide/plus';
     import gear from '@iconify-icons/lucide/settings';
     import cpu from '@iconify-icons/lucide/cpu';
+    import x from '@iconify-icons/lucide/x';
+    import { closeProject } from '$lib/closeProject';
+    import { errorMessage } from '$lib/api/fetch';
+    import { ask } from '$lib/state/dialog.svelte';
     import { page } from '$app/state';
     import { openProjects } from '$lib/state/projects.svelte';
     import ConnectionIndicator from './ConnectionIndicator.svelte';
 
     const current = $derived(page.params.id);
+
+    async function close(project: { id: string; name: string; unsaved: boolean }) {
+        try {
+            await closeProject(project.id, project.name, project.unsaved);
+        } catch (failure) {
+            await ask(`‘${project.name}’ did not close`, errorMessage(failure), [
+                { label: 'OK', value: 'ok', tone: 'primary' }
+            ]);
+        }
+    }
 </script>
 
 <header class="border-line bg-panel flex h-10 shrink-0 items-stretch gap-3 border-b pr-2 pl-3">
@@ -25,21 +39,36 @@
 
     <nav class="flex min-w-0 flex-1 items-stretch overflow-x-auto" aria-label="Open projects">
         {#each openProjects() as project (project.id)}
-            <a
-                href="/projects/{project.id}"
+            <div
                 class={[
-                    'text-muted hover:text-fg flex max-w-56 items-center gap-2 px-3 transition-colors',
+                    'group text-muted hover:text-fg flex max-w-60 items-center transition-colors',
                     project.id === current && 'text-fg shadow-[inset_0_-2px_0_var(--c-accent)]'
-                ]}
-                aria-current={project.id === current ? 'page' : undefined}>
-                <span class="truncate">{project.name}</span>
-                {#if project.dirty}
-                    <span
-                        class="bg-accent size-1.5 shrink-0 rounded-full"
-                        title="Edits not in the model yet">
-                    </span>
-                {/if}
-            </a>
+                ]}>
+                <a
+                    href="/projects/{project.id}"
+                    class="flex min-w-0 items-center gap-2 self-stretch pl-3"
+                    aria-current={project.id === current ? 'page' : undefined}>
+                    <span class="truncate">{project.name}</span>
+                    {#if project.dirty}
+                        <span
+                            class="bg-accent size-1.5 shrink-0 rounded-full"
+                            title="Edits not in the model yet">
+                        </span>
+                    {/if}
+                </a>
+                <button
+                    type="button"
+                    class={[
+                        'hover:bg-hover hover:text-fg mx-1 rounded p-0.5',
+                        project.id === current ? 'opacity-70' : 'opacity-0 group-hover:opacity-70',
+                        'focus-visible:opacity-100'
+                    ]}
+                    title="Close {project.name}"
+                    aria-label="Close {project.name}"
+                    onclick={() => close(project)}>
+                    <Icon icon={x} class="size-3.5" />
+                </button>
+            </div>
         {/each}
         <a
             href="/"

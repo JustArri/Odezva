@@ -47,7 +47,8 @@
 
 {#if store?.details}
     <div class="flex min-h-0 flex-1">
-        <SectionNav projectId={id} />
+        <!-- The results have their own menu, their list, so the sections shrink to icons. -->
+        <SectionNav projectId={id} compact={page.params.section === 'results'} />
         <div class="flex min-w-0 flex-1 flex-col">
             <ProjectBar {store} />
             {#if showsGeometry(page.params.section) && ui.geometryOpen && store.details.domain.dimension === 'one'}

@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { fitToPane } from '$lib/fitPane';
     import { colormapGradient } from '$lib/colormaps';
     import {
         fitAspect,
@@ -78,28 +79,11 @@
     $effect(() => {
         const element = root;
         if (!element) return;
-        let pane = element.parentElement;
-        while (pane && !/(auto|scroll)/.test(getComputedStyle(pane).overflowY)) {
-            pane = pane.parentElement;
-        }
-        if (!pane) return;
-        const scroller = pane;
-        const measure = () => {
-            const box = scroller.getBoundingClientRect();
-            const own = element.getBoundingClientRect();
-            let last: Element = element;
-            while (last.nextElementSibling instanceof HTMLElement) last = last.nextElementSibling;
-            const below = last.getBoundingClientRect().bottom - own.bottom;
-            const top = own.top - box.top + scroller.scrollTop;
-            const bottom = parseFloat(getComputedStyle(scroller).paddingBottom) || 0;
-            const chrome = own.height - canvasHeight();
-            fitHeight = scroller.clientHeight - top - bottom - below - chrome;
-        };
-        const observer = new ResizeObserver(measure);
-        observer.observe(scroller);
-        if (element.parentElement) observer.observe(element.parentElement);
-        measure();
-        return () => observer.disconnect();
+        return fitToPane(
+            element,
+            () => canvasHeight(),
+            (height) => (fitHeight = height)
+        );
     });
 
     // The canvas's laid-out height, so the rest of the map's own height is known.

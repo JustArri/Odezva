@@ -1023,7 +1023,7 @@
             {/each}
         </dl>
     {/if}
-    {#if normals.length}
+    {#if normals.length && !arrays}
         {@render cuttingPlane()}
     {/if}
     {#if loadError}
@@ -2186,61 +2186,75 @@
     planeValues: ((cut: Record<string, NpyArray>) => ArrayLike<number> | null) | null
 )}
     {@const shown = shownScale(values, planeValues, range, unit, diverging)}
-    <!-- One row of heading and controls leaves the map the most height. -->
-    <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
-        {@render heading()}
-        <div class="text-muted ml-auto flex flex-wrap items-center gap-3 text-xs">
-            {@render smoothControl()}
-            {@render scaleControls(diverging, unit)}
-            {#if structure.length}
-                {@render structureControls()}
-            {/if}
-            {#if vectorShown}
-                {@render vectorColormapPicker()}
-            {:else}
-                {@render colormapPicker(diverging ? 'diverging' : 'sequential')}
-            {/if}
+    <!-- On a wide pane the controls stand in a column beside the view, which takes the
+    rest of the width and the pane's height; on a narrow one they stand above it. -->
+    <div class="@container">
+        <div class="flex flex-col-reverse gap-x-5 gap-y-3 @3xl:flex-row">
+            <div class="min-w-0 flex-1">
+                {#if shows3d && planeValues && grid3d}
+                    <FieldView3D
+                        grid={grid3d}
+                        planes={fieldPlanes(
+                            shown.planeValues ?? planeValues,
+                            !!arrowOptions && !arrowOptions.volume
+                        )}
+                        arrows={arrowOptions}
+                        vectorColors={vectorShown ? ui.fieldVectorColormap : null}
+                        diverging={shown.diverging}
+                        range={shown.range}
+                        {details}
+                        blank={conductors}
+                        lengthUnit={units.length.name}
+                        valueName={name}
+                        valueUnit={shown.unit} />
+                {:else}
+                    <FieldMap
+                        axes={mapAxes}
+                        x={scaled(grid['grid.x'], units.length.scale)}
+                        z={scaled(grid['grid.z'], units.length.scale)}
+                        values={shown.values}
+                        regions={grid['grid.materials']?.data ?? null}
+                        blank={conductors}
+                        {materialsAt}
+                        diverging={shown.diverging}
+                        lengthUnit={units.length.name}
+                        valueName={name}
+                        valueUnit={shown.unit}
+                        range={shown.range}
+                        structure={ui.structure.show ? structure : []}
+                        structureOpacity={ui.structure.opacity}
+                        vectors={vectorShown
+                            ? {
+                                  ...arrowVectors((seriesRefs ? seriesFrames : grid) ?? {}),
+                                  colors: ui.fieldVectorColormap
+                              }
+                            : null} />
+                {/if}
+            </div>
+            <aside
+                class="grid content-start gap-3 @3xl:w-72 @3xl:shrink-0"
+                aria-label="View controls">
+                <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+                    {@render heading()}
+                </div>
+                {#if normals.length}
+                    {@render cuttingPlane()}
+                {/if}
+                <div class="text-muted flex flex-wrap items-center gap-3 text-xs">
+                    {@render smoothControl()}
+                    {@render scaleControls(diverging, unit)}
+                    {#if structure.length}
+                        {@render structureControls()}
+                    {/if}
+                    {#if vectorShown}
+                        {@render vectorColormapPicker()}
+                    {:else}
+                        {@render colormapPicker(diverging ? 'diverging' : 'sequential')}
+                    {/if}
+                </div>
+            </aside>
         </div>
     </div>
-    {#if shows3d && planeValues && grid3d}
-        <FieldView3D
-            grid={grid3d}
-            planes={fieldPlanes(
-                shown.planeValues ?? planeValues,
-                !!arrowOptions && !arrowOptions.volume
-            )}
-            arrows={arrowOptions}
-            vectorColors={vectorShown ? ui.fieldVectorColormap : null}
-            diverging={shown.diverging}
-            range={shown.range}
-            {details}
-            blank={conductors}
-            lengthUnit={units.length.name}
-            valueName={name}
-            valueUnit={shown.unit} />
-    {:else}
-        <FieldMap
-            axes={mapAxes}
-            x={scaled(grid['grid.x'], units.length.scale)}
-            z={scaled(grid['grid.z'], units.length.scale)}
-            values={shown.values}
-            regions={grid['grid.materials']?.data ?? null}
-            blank={conductors}
-            {materialsAt}
-            diverging={shown.diverging}
-            lengthUnit={units.length.name}
-            valueName={name}
-            valueUnit={shown.unit}
-            range={shown.range}
-            structure={ui.structure.show ? structure : []}
-            structureOpacity={ui.structure.opacity}
-            vectors={vectorShown
-                ? {
-                      ...arrowVectors((seriesRefs ? seriesFrames : grid) ?? {}),
-                      colors: ui.fieldVectorColormap
-                  }
-                : null} />
-    {/if}
 {/snippet}
 
 {#snippet cuttingPlane()}
