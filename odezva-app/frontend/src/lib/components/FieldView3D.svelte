@@ -639,7 +639,7 @@
 <!-- Everything stands over the view, which takes the whole area: the scale and readout at
 the top left, the color bar at the left edge, the controls on the right, a player at the bottom. -->
 <div
-    class="group/view bg-inset relative min-w-0 overflow-hidden rounded select-none"
+    class="group/view bg-inset relative min-w-0 overflow-hidden select-none"
     style:height="{viewHeight}px"
     bind:this={root}
     bind:clientWidth={width}>

@@ -1023,16 +1023,11 @@
     }
 </script>
 
-<div class="grid gap-5">
-    {#if parameters.length}
-        <dl class="flex flex-wrap gap-x-6 gap-y-1 text-xs" aria-label="Parameters">
-            {#each parameters as { label, value } (label)}
-                <div class="flex gap-1.5">
-                    <dt class="text-muted">{label}</dt>
-                    <dd>{value}</dd>
-                </div>
-            {/each}
-        </dl>
+<!-- A map runs to the pane's edges; the rest keeps a margin. -->
+<div class={['grid gap-5', !downloadsAside && 'p-5']}>
+    <!-- A map shows them in its controls, so the view starts at the top. -->
+    {#if parameters.length && !downloadsAside}
+        {@render parameterList()}
     {/if}
     {#if normals.length && !arrays}
         {@render cuttingPlane()}
@@ -1041,10 +1036,7 @@
         <p class="text-danger">{loadError}</p>
     {:else if !arrays && grid && isGrid2d(grid)}
         <div class="grid gap-1">
-            {#snippet heading()}
-                <h4 class="eyebrow">{mapHeading()}</h4>
-            {/snippet}
-            {@render map2d(grid, null, true, quantity, '', null, heading, null)}
+            {@render map2d(grid, null, true, quantity, '', null, mapHeading(), null, null)}
         </div>
     {:else if !arrays || (seriesRefs && !extent)}
         <p class="text-muted">Loading…</p>
@@ -1127,6 +1119,7 @@
             band={frequencyBand} />
     {:else if result.data.type === 'field_snapshot' && isMap2d(arrays)}
         {@const data = result.data}
+        {@const title = `Field at ${formatNumber(data.frequency / units.frequency.scale)} ${units.frequency.name}`}
         {@const phase = phaseFrames[Math.min(phaseFrame, phaseFrames.length - 1)]}
         {@const instant = phase === 0 ? 'Re' : phase === 270 ? 'Im' : null}
         {@const name =
@@ -1151,10 +1144,6 @@
                     : `|${phasorName(mapShown)}|`}
         <div class="grid gap-1">
             {#snippet heading()}
-                <h4 class="eyebrow">
-                    Field at {formatNumber(data.frequency / units.frequency.scale)}
-                    {units.frequency.name}
-                </h4>
                 {@render mapPicker(true)}
             {/snippet}
             {#if mapPartShown === 'phase'}
@@ -1165,6 +1154,7 @@
                     name,
                     fieldLabel || '1',
                     phaseRange,
+                    title,
                     heading,
                     (cut) => phaseValues(cut, mapShown, phase),
                     player,
@@ -1178,6 +1168,7 @@
                     name,
                     fieldLabel || '1',
                     volumeRange,
+                    title,
                     heading,
                     (cut) => mapValues(cut, mapShown, mapPartShown),
                     player,
@@ -1278,7 +1269,6 @@
             : null}
         <div class="grid gap-1">
             {#snippet heading()}
-                <h4 class="eyebrow">Field over time</h4>
                 {@render mapPicker(false)}
             {/snippet}
             {@render map2d(
@@ -1292,6 +1282,7 @@
                       : componentName(mapShown),
                 fieldLabel || '1',
                 seriesRange,
+                'Field over time',
                 heading,
                 (cut) => mapValues(cut, mapShown, mapShown === 'magnitude' ? 'abs' : 're'),
                 timePlayer
@@ -1340,12 +1331,6 @@
         {@const data = result.data}
         {@const values = arrays.values.data}
         <div class="grid gap-1">
-            {#snippet heading()}
-                <h4 class="eyebrow">
-                    Averaged at {formatNumber(data.frequency / units.frequency.scale)}
-                    {units.frequency.name}
-                </h4>
-            {/snippet}
             {@render map2d(
                 arrays,
                 values,
@@ -1353,7 +1338,8 @@
                 quantity,
                 data.values.unit,
                 volumeRange,
-                heading,
+                `Averaged at ${formatNumber(data.frequency / units.frequency.scale)} ${units.frequency.name}`,
+                null,
                 (cut) => cut.values.data
             )}
         </div>
@@ -1376,9 +1362,6 @@
         {@const data = result.data}
         {@const times = arrays.times}
         <div class="grid gap-1">
-            {#snippet heading()}
-                <h4 class="eyebrow">Over time</h4>
-            {/snippet}
             {@render map2d(
                 arrays,
                 seriesFrames?.values.data ?? null,
@@ -1386,7 +1369,8 @@
                 quantity,
                 data.values.unit,
                 seriesRange,
-                heading,
+                'Over time',
+                null,
                 (cut) => cut.values?.data ?? null,
                 timePlayer
             )}
@@ -2097,6 +2081,17 @@
     {/if}
 </div>
 
+{#snippet parameterList()}
+    <dl class="flex flex-wrap gap-x-6 gap-y-1 text-xs" aria-label="Parameters">
+        {#each parameters as { label, value } (label)}
+            <div class="flex gap-1.5">
+                <dt class="text-muted">{label}</dt>
+                <dd>{value}</dd>
+            </div>
+        {/each}
+    </dl>
+{/snippet}
+
 {#snippet downloads(bare = false)}
     <DatasetDownloads
         job={job.id}
@@ -2163,7 +2158,8 @@
 {/snippet}
 
 {#snippet mapPicker(parts: boolean)}
-    <div class="flex gap-1 text-xs" role="group" aria-label="Field component">
+    <dt class="text-muted">Shows</dt>
+    <dd class="-ml-2 flex flex-wrap gap-1" role="group" aria-label="Field component">
         {#each mapChoices as c (c)}
             <button
                 type="button"
@@ -2182,9 +2178,10 @@
                             : vectorName} />{:else}{@render componentLabel(c)}{/if}
             </button>
         {/each}
-    </div>
+    </dd>
     {#if parts}
-        <div class="flex gap-1 text-xs" role="group" aria-label="Part of the complex value">
+        <dt class="text-muted">Part</dt>
+        <dd class="-ml-2 flex flex-wrap gap-1" role="group" aria-label="Part of the complex value">
             {#each ['re', 'im', 'abs', 'peak', 'rms'] as const as p (p)}
                 {@const on =
                     p === 're' || p === 'im'
@@ -2214,7 +2211,7 @@
                     {partNames[p]}
                 </button>
             {/each}
-        </div>
+        </dd>
     {/if}
 {/snippet}
 
@@ -2225,7 +2222,8 @@
     name: string,
     unit: string,
     range: [number, number] | null,
-    heading: Snippet,
+    title: string,
+    heading: Snippet | null,
     planeValues: ((cut: Record<string, NpyArray>) => ArrayLike<number> | null) | null,
     player: Snippet | null = null,
     side: Snippet | null = null
@@ -2244,10 +2242,17 @@
     {/snippet}
     <!-- The view takes the whole area, with its controls over it. -->
     {#snippet panel()}
-        <SideCard name="quantity" title="Quantity">
-            <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
-                {@render heading()}
-            </div>
+        <SideCard name="quantity" {title}>
+            <!-- What the result is, then what of it shows, as aligned rows. -->
+            <dl class="grid grid-cols-[auto_1fr] items-center gap-x-3 gap-y-1.5">
+                {#if downloadsAside}
+                    {#each parameters as { label, value } (label)}
+                        <dt class="text-muted">{label}</dt>
+                        <dd>{value}</dd>
+                    {/each}
+                {/if}
+                {@render heading?.()}
+            </dl>
         </SideCard>
         {#if normals.length}
             <SideCard name="view" title="View">
@@ -2305,29 +2310,32 @@
             overlay={player ? overlay : undefined}
             {panel} />
     {:else}
-        <FieldMap
-            axes={mapAxes}
-            x={scaled(grid['grid.x'], units.length.scale)}
-            z={scaled(grid['grid.z'], units.length.scale)}
-            values={shown.values}
-            regions={grid['grid.materials']?.data ?? null}
-            blank={conductors}
-            {materialsAt}
-            diverging={shown.diverging}
-            lengthUnit={units.length.name}
-            valueName={name}
-            valueUnit={shown.unit}
-            range={shown.range}
-            structure={ui.structure.show ? structure : []}
-            structureOpacity={ui.structure.opacity}
-            overlay={player ? overlay : undefined}
-            {panel}
-            vectors={vectorShown
-                ? {
-                      ...arrowVectors((seriesRefs ? seriesFrames : grid) ?? {}),
-                      colors: ui.fieldVectorColormap
-                  }
-                : null} />
+        <!-- A flat map keeps a margin for its axes; the 3D view runs to the edges. -->
+        <div class="px-5 pt-4">
+            <FieldMap
+                axes={mapAxes}
+                x={scaled(grid['grid.x'], units.length.scale)}
+                z={scaled(grid['grid.z'], units.length.scale)}
+                values={shown.values}
+                regions={grid['grid.materials']?.data ?? null}
+                blank={conductors}
+                {materialsAt}
+                diverging={shown.diverging}
+                lengthUnit={units.length.name}
+                valueName={name}
+                valueUnit={shown.unit}
+                range={shown.range}
+                structure={ui.structure.show ? structure : []}
+                structureOpacity={ui.structure.opacity}
+                overlay={player ? overlay : undefined}
+                {panel}
+                vectors={vectorShown
+                    ? {
+                          ...arrowVectors((seriesRefs ? seriesFrames : grid) ?? {}),
+                          colors: ui.fieldVectorColormap
+                      }
+                    : null} />
+        </div>
     {/if}
 {/snippet}
 

@@ -334,12 +334,14 @@ remembered. The planes stand in aligned rows, each with its switch,
 slider and position, under a **Planes** switch for all of them (a dash
 when only some are on). A monitor one node thick has only its own plane,
 which shows alone, named "the monitor's plane", with no slider. A
-map's view takes the whole width and the pane's height, and everything
-stands over it, as in Blender's viewport: the range shown and the hints
+map's view runs to the pane's edges, and everything stands over it, as
+in Blender's viewport: the range shown and the hints
 at the top left, the color bar at the left edge, the controls on the
 right and the player at the bottom. The button at the top right hides
 or shows the controls, remembered. They fold into cards, as in
-Blender's side panels: **Quantity**, **View**, **Display**,
+Blender's side panels: the first, titled with what the result is (such
+as **Field at 5 GHz**), lists its quantity, frequency and region, then
+what shows of it and which part, in aligned rows; then **View**, **Display**,
 **Playback** and **Data and downloads**, the last closed at first; each
 card stays open or folded as last left. The player lies over the view's
 bottom edge, as on a video: the slider across, the buttons and the
