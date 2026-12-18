@@ -263,6 +263,58 @@ export function pixelBrackets(
     return { index, weight };
 }
 
+/** The value of a `[nx, nz]` map at (`a`, `b`), as its pixel there shows it: the nearest
+ * node's, or with `smooth` blended linearly among the four around it of `region` (all four
+ * without `regions`), else the nearest one of it; NaN if no node near has it. */
+export function valueAt(
+    values: ArrayLike<number>,
+    x: ArrayLike<number>,
+    z: ArrayLike<number>,
+    a: number,
+    b: number,
+    smooth: boolean,
+    regions: ArrayLike<number> | null = null,
+    region: number | null = null
+): number {
+    const nz = z.length;
+    const near = nearest(x, a) * nz + nearest(z, b);
+    const own = (node: number) => !regions || region === null || regions[node] === region;
+    if (smooth && x.length > 1 && nz > 1) {
+        const [i, s] = bracket(x, a);
+        const [k, t] = bracket(z, b);
+        let sum = 0;
+        let weights = 0;
+        for (const [node, weight] of [
+            [i * nz + k, (1 - s) * (1 - t)],
+            [(i + 1) * nz + k, s * (1 - t)],
+            [i * nz + k + 1, (1 - s) * t],
+            [(i + 1) * nz + k + 1, s * t]
+        ]) {
+            if (!own(node) || !Number.isFinite(values[node])) continue;
+            sum += weight * values[node];
+            weights += weight;
+        }
+        if (weights > 1e-9) return sum / weights;
+    }
+    return own(near) ? values[near] : NaN;
+}
+
+/** The index of the coordinate at or below `value` in ascending `coords`, one short of the
+ * last, and how far `value` is toward the next, 0–1. */
+function bracket(coords: ArrayLike<number>, value: number): [number, number] {
+    const n = coords.length;
+    if (value <= coords[0]) return [0, 0];
+    if (value >= coords[n - 1]) return [n - 2, 1];
+    let low = 0;
+    let high = n - 1;
+    while (high - low > 1) {
+        const middle = (low + high) >> 1;
+        if (coords[middle] <= value) low = middle;
+        else high = middle;
+    }
+    return [low, (value - coords[low]) / (coords[low + 1] - coords[low] || 1)];
+}
+
 /** RGBA pixels of a `[nx, nz]` map, `width` by `height`, x to the right and z up.
  * Each pixel takes the nearest grid point, so uneven grids keep their geometry,
  * or with `smooth` the values interpolated linearly between the four around it;

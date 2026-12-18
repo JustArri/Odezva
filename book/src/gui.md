@@ -253,6 +253,12 @@ with a color bar and the value under the mouse below it:
   plays the length of the vector at each instant. A 1D monitor has the
   same **Phase** button beside its component: the curve at each instant
   between ±|c|, on a fixed axis.
+- In the 3D view, the pointer reads the plane under it. The readout
+  gives the value there, blended between nodes like the pixel when
+  **Interpolate** is on, its point, and a swatch of the pixel's color. A
+  mark on the color scale shows where the value sits. Clear pixels
+  (conductors) let the pointer through to the plane behind. While the
+  field plays, the readout follows it.
 - **Arrows** (3D view, field monitors) show the field's direction at the
   instant shown: the phase played, else φ = 0° (−90° for **Im**), or the
   series' frame.
