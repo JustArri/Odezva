@@ -137,6 +137,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
  - Project model
 
 ### Changed
+ - the 3D FDTD sets up and steps faster: about 3x on the CPU and on the GPU for a 2.5M-point grid
  - time monitors take a snapshot every Nth time step, automatic or set, instead of at a step in seconds, and their playback shows the spacing
  - 2D field views fit the results pane: the heading and controls share one row and the map sizes to the space left, player included
  - Where objects overlap, the later entry of the geometry list wins and is drawn in front, replacing the per-object priority; drag rows, Alt+Up/Down or the order buttons reorder the list.
