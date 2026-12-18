@@ -235,6 +235,34 @@ dropping wgpu's instance also unloads `libd3d12core.so` while its
 thread-exit hook is registered, and the thread then crashes as it exits:
 preloading the library (`LD_PRELOAD`) keeps it loaded.
 
+### Threads that slept between a step's loops
+
+**Seen in** the 3D FDTD on 16 threads: a grid of half a million points
+stepped its fields in a millisecond, yet each of a step's parallel loops
+waited about as long again. Its workers spun a few microseconds after a
+loop and then slept, and the serial work between loops (the plane
+wave's corrections, the 1D grids, the recording) took longer than that,
+so each loop first woke 15 threads, one after another.
+
+**Fix:** the pool's workers spin for a millisecond before they sleep,
+and the corrections find their 1D grids' points once per run. The
+kernel took a quarter less time; the results are bit for bit the same.
+
+### Setup that outlasted the run
+
+**Seen in** the 3D FDTD on a GPU: of an 11 s run on 2.5 million points,
+the GPU stepped for 2 s. Meshing took 7.7 s: the conformal walls'
+search sampled every face near any object, conductor or not, on one
+thread, and the averaging probed 27 points of every cell inside the
+background's box. Opening the GPU took another second on WSL, most of it
+finding the adapter, and each run of a solve opened it again.
+
+**Fix:** the walls look only near conductors, on every thread; a cell
+whose probes all lie in one untransformed box takes that box's material
+without probing; the GPU opens once per solve, on its own thread while
+the grid is built. The same run takes 3 s, its grid and results bit for
+bit the same.
+
 ## Project model
 
 ### Regions on the domain's edge

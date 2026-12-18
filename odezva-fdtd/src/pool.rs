@@ -2,8 +2,8 @@
 //! without starting threads each time: starting and joining a dozen costs
 //! about a millisecond, as much as stepping tens of thousands of points.
 //!
-//! Workers spin briefly between jobs, since the next one usually follows
-//! within microseconds, and then sleep until one comes.
+//! Workers spin for a millisecond between jobs, since the next one usually
+//! follows within it, and then sleep until one comes.
 
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
@@ -12,10 +12,39 @@ use std::{
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     thread::JoinHandle,
+    time::{Duration, Instant},
 };
 
-/// How long a waiting thread spins before it sleeps.
-const SPINS: usize = 200;
+/// How long a waiting thread spins before it sleeps: longer than the
+/// work a step does between its loops, which otherwise finds the workers
+/// asleep and waits some tens of microseconds for each to wake.
+const SPIN: Duration = Duration::from_millis(1);
+
+/// Spins until it is time to sleep, reading the clock every so many spins.
+struct Spinner {
+    spins: usize,
+    start: Option<Instant>,
+}
+
+impl Spinner {
+    fn new() -> Self {
+        Self {
+            spins: 0,
+            start: None,
+        }
+    }
+
+    /// Spins once and says so, or says that it is time to sleep.
+    fn spin(&mut self) -> bool {
+        self.spins += 1;
+        let keep = !self.spins.is_multiple_of(64)
+            || self.start.get_or_insert_with(Instant::now).elapsed() < SPIN;
+        if keep {
+            std::hint::spin_loop();
+        }
+        keep
+    }
+}
 
 /// A job's tasks, its lifetime erased: [`Pool::run`] does not return
 /// before every worker is done with it.
@@ -90,12 +119,9 @@ impl Pool {
         }
         let mine = catch_unwind(AssertUnwindSafe(|| take(shared, task)));
         // Wait for the workers, spinning first.
-        let mut spins = 0;
+        let mut spinner = Spinner::new();
         while shared.busy.load(Ordering::Acquire) != 0 {
-            if spins < SPINS {
-                spins += 1;
-                std::hint::spin_loop();
-            } else {
+            if !spinner.spin() {
                 let guard = shared.lock.lock().expect("the pool's lock");
                 if shared.busy.load(Ordering::Acquire) != 0 {
                     drop(shared.done.wait(guard).expect("the pool's lock"));
@@ -165,7 +191,7 @@ fn work(shared: &Shared) {
     let mut seen = 0;
     loop {
         // Wait for a new job, spinning first.
-        let mut spins = 0;
+        let mut spinner = Spinner::new();
         loop {
             if shared.stop.load(Ordering::Acquire) {
                 return;
@@ -173,10 +199,7 @@ fn work(shared: &Shared) {
             if shared.generation.load(Ordering::Acquire) != seen {
                 break;
             }
-            if spins < SPINS {
-                spins += 1;
-                std::hint::spin_loop();
-            } else {
+            if !spinner.spin() {
                 let guard = shared.lock.lock().expect("the pool's lock");
                 if shared.generation.load(Ordering::Acquire) == seen
                     && !shared.stop.load(Ordering::Acquire)

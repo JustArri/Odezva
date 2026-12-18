@@ -97,6 +97,38 @@ fn adapter(instance: &wgpu::Instance) -> Result<wgpu::Adapter, String> {
     Ok(adapter)
 }
 
+/// A GPU opened for a solve, which its runs share: opening one takes
+/// about a second (most of it finding the adapter), which the solve
+/// spends meshing meanwhile.
+#[derive(Clone)]
+pub(super) struct Opened {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    name: String,
+}
+
+/// Opens the GPU the solver steps on.
+pub(super) fn open() -> Result<Opened, String> {
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let adapter = adapter(&instance)?;
+    let name = adapter.get_info().name;
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("fdtd_3d_gpu"),
+        required_features: wgpu::Features::empty(),
+        required_limits: adapter.limits(),
+        experimental_features: wgpu::ExperimentalFeatures::disabled(),
+        memory_hints: wgpu::MemoryHints::Performance,
+        trace: wgpu::Trace::Off,
+    }))
+    .map_err(|error| format!("could not open the GPU {name}: {error}"))?;
+    Ok(Opened {
+        device,
+        queue,
+        name,
+    })
+}
+
 /// The adapter's name, or why there is none, without opening a device.
 #[cfg(test)]
 pub(super) fn probe() -> Result<String, String> {
@@ -203,6 +235,7 @@ impl Gpu {
     /// `mesh`.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
+        opened: &Opened,
         space: &Space,
         corrections: &Corrections,
         incident: &[Incident],
@@ -211,19 +244,11 @@ impl Gpu {
         mesh: &GridMesh,
         general: &General,
     ) -> Result<Self, String> {
-        let instance =
-            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
-        let adapter = adapter(&instance)?;
-        let name = adapter.get_info().name;
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("fdtd_3d_gpu"),
-            required_features: wgpu::Features::empty(),
-            required_limits: adapter.limits(),
-            experimental_features: wgpu::ExperimentalFeatures::disabled(),
-            memory_hints: wgpu::MemoryHints::Performance,
-            trace: wgpu::Trace::Off,
-        }))
-        .map_err(|error| format!("could not open the GPU {name}: {error}"))?;
+        let Opened {
+            device,
+            queue,
+            name,
+        } = opened.clone();
         let limits = device.limits();
 
         let layout = space.layout;
@@ -518,7 +543,18 @@ impl Gpu {
             | wgpu::BufferUsages::COPY_SRC;
         let fields_buffer = empty("fields", 4 * 6 * size, storage_usage);
         let psi = empty("psi", 4 * psi_len, storage_usage);
-        let places: Vec<u32> = space.places.clone();
+        // Two places to a word where they fit in 16 bits, which saves a
+        // quarter of what the update reads and writes.
+        let narrow = space.table.len() <= 1 << 16;
+        let places: Vec<u32> = if narrow {
+            space
+                .places
+                .chunks(2)
+                .map(|pair| pair[0] | pair.get(1).map_or(0, |high| high << 16))
+                .collect()
+        } else {
+            space.places.clone()
+        };
         let coef = storage("coefficients", bytemuck::cast_slice(&places));
         let table = storage("table", bytemuck::cast_slice(&table));
         let axes = storage("axes", bytemuck::cast_slice(&axes));
@@ -643,6 +679,7 @@ impl Gpu {
             general: (counts[0], counts[1]),
             values,
             dt,
+            narrow,
         });
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("fdtd_3d"),
@@ -1102,6 +1139,8 @@ struct ShaderSpec<'a> {
     /// The values per step that change in time.
     values: usize,
     dt: f64,
+    /// Whether `coef` holds two places to a word.
+    narrow: bool,
 }
 
 /// The shader's source: the template with its constants, and each
@@ -1167,7 +1206,7 @@ fn shader(spec: ShaderSpec) -> String {
         format!(
             "    if {checks} {{
         let t = {c}u * SIZE + i;
-        let place = coef[t];
+        let place = place_of(t);
         if place != 0u || {held} {{
             let ab = table[place];
 {dv}{dw}            f[t] = ab.x * f[t] {sign} ab.y * (dv - dw);
@@ -1220,6 +1259,7 @@ fn copy_{field}{axis}(@builtin(global_invocation_id) id: vec3<u32>) {{
         .replace("{GV}", &spec.values.to_string())
         .replace("{GH}", &spec.general.1.to_string())
         .replace("{DT}", &format!("{:e}", spec.dt as f32))
+        .replace("{NARROW}", &spec.narrow.to_string())
         .replace("{WG}", &WORKGROUP.map(|size| size.to_string()).join(", "))
         .replace("{UPDATE_H}", &updates(Component::H))
         .replace("{UPDATE_E}", &updates(Component::E))

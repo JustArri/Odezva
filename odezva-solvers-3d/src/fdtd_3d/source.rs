@@ -265,14 +265,82 @@ impl Corrections {
             fields.f[correction.target] += correction.factor * value;
         }
     }
+}
 
-    pub fn apply(list: &[Correction], fields: &mut Fields, incident: &[Incident]) {
-        for correction in list {
-            let value: f64 = incident
+/// Corrections with each wave's place in its 1D grid worked out once: the
+/// grids' points stay where they are, and only their values change. Each
+/// adds the waves' incident `source` at its `at`, in the order of their
+/// targets, and each target's in the order of the list.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Prepared {
+    /// Per correction its target, factor and terms' end.
+    list: Vec<(usize, f64, usize)>,
+    terms: Vec<Term>,
+}
+
+/// One wave's part of a correction: `scale` times its 1D grid's values
+/// interpolated at m and m + 1, the second weighing `w`, or `scale` times
+/// 0 where `m` is `OUTSIDE`.
+#[derive(Debug, Clone, Copy)]
+struct Term {
+    wave: usize,
+    electric: bool,
+    m: usize,
+    w: f64,
+    scale: f64,
+}
+
+const OUTSIDE: usize = usize::MAX;
+
+impl Prepared {
+    pub fn new(list: &[Correction], incident: &[Incident]) -> Self {
+        let mut prepared = Self::default();
+        let mut order: Vec<&Correction> = list.iter().collect();
+        order.sort_by_key(|correction| correction.target);
+        for correction in order {
+            let electric = correction.source.electric();
+            for (index, wave) in incident.iter().enumerate() {
+                let shares = if electric { wave.wave.e } else { wave.wave.h };
+                let share = shares[correction.source.axis()];
+                let stencil = wave
+                    .aux
+                    .stencil(wave.wave.distance(correction.at), electric);
+                let (m, w, scale) = match (share, stencil) {
+                    (0.0, _) => (OUTSIDE, 0.0, 0.0),
+                    (_, None) => (OUTSIDE, 0.0, wave.scale * share),
+                    (_, Some((m, w))) => (m, w, wave.scale * share),
+                };
+                prepared.terms.push(Term {
+                    wave: index,
+                    electric,
+                    m,
+                    w,
+                    scale,
+                });
+            }
+            prepared
+                .list
+                .push((correction.target, correction.factor, prepared.terms.len()));
+        }
+        prepared
+    }
+
+    pub fn apply(&self, fields: &mut Fields, incident: &[Incident]) {
+        let mut first = 0;
+        for &(target, factor, end) in &self.list {
+            let value: f64 = self.terms[first..end]
                 .iter()
-                .map(|wave| wave.at(correction.source, correction.at))
+                .map(|term| {
+                    if term.m == OUTSIDE {
+                        return term.scale * 0.0;
+                    }
+                    let (e, h) = incident[term.wave].aux.values();
+                    let values = if term.electric { e } else { h };
+                    term.scale * ((1.0 - term.w) * values[term.m] + term.w * values[term.m + 1])
+                })
                 .sum();
-            fields.f[correction.target] += correction.factor * value;
+            fields.f[target] += factor * value;
+            first = end;
         }
     }
 }

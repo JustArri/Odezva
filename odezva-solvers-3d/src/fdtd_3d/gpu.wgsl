@@ -4,7 +4,7 @@
 //
 // Every component lives in `f` at its index times SIZE plus its point's
 // index px + SX·(py + SY·pz); each point's place in the table of
-// coefficients alike in `coef`. ψ lives only in the PML slabs, per
+// coefficients alike in `coef`, two to a word when NARROW. ψ lives only in the PML slabs, per
 // component and axis of differentiation, as the CPU solver keeps it.
 
 const NX: u32 = {NX}u;
@@ -25,6 +25,7 @@ const GH: u32 = {GH}u;
 // The general points' values per step after the waves' drives.
 const GV: u32 = {GV}u;
 const DT: f32 = {DT};
+const NARROW: bool = {NARROW};
 
 const NONE: u32 = 0xffffffffu;
 const HELD: u32 = 0xfffffffeu;
@@ -102,6 +103,14 @@ struct Record {
 // Per point its flux, the field before the update and E⊥²; then per term
 // its two values (P and the last P, or P's real and imaginary parts).
 @group(0) @binding(17) var<storage, read_write> state: array<f32>;
+
+// The place in the table of the point at `t` in `f`.
+fn place_of(t: u32) -> u32 {
+    if NARROW {
+        return (coef[t >> 1u] >> ((t & 1u) * 16u)) & 0xffffu;
+    }
+    return coef[t];
+}
 
 fn inside(p: vec3<u32>) -> bool {
     return p.x >= 1u && p.y >= 1u && p.z >= 1u && p.x <= NX && p.y <= NY && p.z <= NZ;
@@ -211,7 +220,7 @@ fn advance(k: u32) {
         half_loss = drives[values + 1u];
     }
     let old = state[4u * k + 1u];
-    let entry = table[coef[at]];
+    let entry = table[place_of(at)];
     let drive = (f[at] - entry.x * old) / entry.y;
     let flux = state[4u * k] + DT * drive;
     var numerator = flux - half_loss * old;
@@ -416,7 +425,7 @@ fn energy(
         for (var c = 0u; c < 6u; c++) {
             let v = f[c * SIZE + i];
             if v != 0.0 {
-                sum += 0.5 * table[coef[c * SIZE + i]].z * v * v * volumes[c];
+                sum += 0.5 * table[place_of(c * SIZE + i)].z * v * v * volumes[c];
             }
         }
         i += EW * 256u;
