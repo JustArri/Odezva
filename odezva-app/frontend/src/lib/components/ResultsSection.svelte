@@ -227,10 +227,11 @@
                     {/each}
                 {/if}
             </ul>
-            <div class="min-w-0 flex-1 overflow-auto p-5">
+            <!-- Results keep their own margin, so a map can run to the edges. -->
+            <div class="min-w-0 flex-1 overflow-auto">
                 {#if job && diagnostic}
                     {#key `${job.id}/d${diagnostics.indexOf(diagnostic)}`}
-                        <DiagnosticView {store} {job} result={diagnostic} />
+                        <div class="p-5"><DiagnosticView {store} {job} result={diagnostic} /></div>
                     {/key}
                 {:else if job && result}
                     {#key `${job.id}/${results.outputs.indexOf(result)}`}
