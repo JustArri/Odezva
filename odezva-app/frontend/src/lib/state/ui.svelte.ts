@@ -22,6 +22,7 @@ interface Layout {
     sampledColors: boolean;
     structure: StructureSetting;
     fieldSmooth: boolean;
+    field3d: boolean;
     fieldColormaps: Partial<Record<ColormapKind, ColormapId>>;
     complexViews: Record<string, string>;
     canvasGrids: Record<string, CanvasGrid>;
@@ -71,6 +72,7 @@ const defaults: Layout = {
     sampledColors: true,
     structure: { show: true, opacity: 0.25 },
     fieldSmooth: true,
+    field3d: false,
     fieldColormaps: {},
     complexViews: {},
     canvasGrids: {},
@@ -206,6 +208,14 @@ export const ui = {
     },
     set fieldSmooth(smooth: boolean) {
         state.fieldSmooth = smooth;
+        remember();
+    },
+    /** Whether 3D fields show in a 3D view rather than on one flat cut. */
+    get field3d(): boolean {
+        return state.field3d === true;
+    },
+    set field3d(three: boolean) {
+        state.field3d = three;
         remember();
     },
     /** The color map of 2D field maps of a kind; signed values and magnitudes each keep their own. */
