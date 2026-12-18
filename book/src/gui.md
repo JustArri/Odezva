@@ -338,7 +338,10 @@ map's view runs to the pane's edges, and everything stands over it, as
 in Blender's viewport: the value under the pointer at the top left, the
 color bar with its unit at the left edge, the lettered axes at the
 origin, the controls on the right and the player at the bottom. The
-mouse controls show as the view's tooltip. The button at the top right hides
+mouse controls show as the view's tooltip. Computed values, on color bars, in
+readouts and in the player, show four significant digits with a true
+minus sign, and an exponent only past 10⁵ or below 10⁻³; values typed
+in, such as a monitor's frequency, show whole. The button at the top right hides
 or shows the controls, remembered. They fold into cards, as in
 Blender's side panels: the first, titled with what the result is (such
 as **Field at 5 GHz**), lists its quantity, frequency and region, then

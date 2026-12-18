@@ -41,7 +41,8 @@
         lengthScale,
         lengthUnits,
         timeScale,
-        timeUnits
+        timeUnits,
+        formatValue
     } from '$lib/units';
     import DatasetDownloads from './DatasetDownloads.svelte';
     import SideCard from './SideCard.svelte';
@@ -760,7 +761,7 @@
                     return v && db(v);
                 }),
             range: [floor, 0],
-            unit: `dB re ${formatNumber(reference)} ${unit}`,
+            unit: `dB re ${formatValue(reference)} ${unit}`,
             diverging: false
         };
     }
@@ -1525,7 +1526,7 @@
                                 class="control w-20 py-0.5 text-xs"
                                 inputmode="decimal"
                                 aria-label="Reference impedance of port {index + 1}"
-                                value={formatNumber(references[index])}
+                                value={formatValue(references[index])}
                                 onchange={(event) =>
                                     setImpedance(
                                         data.reference_impedances,
@@ -1535,7 +1536,7 @@
                             Ω
                         {:else}
                             <span class="text-faint">
-                                ({formatNumber(data.reference_impedances[index])} Ω)
+                                ({formatValue(data.reference_impedances[index])} Ω)
                             </span>
                         {/if}
                     </span>
@@ -1588,7 +1589,7 @@
             {/snippet}
             <p class="text-muted text-xs">
                 Referred to each port’s own wave impedance:
-                {data.wave_impedances?.map((value) => `${formatNumber(value)} Ω`).join(', ')}.
+                {data.wave_impedances?.map((value) => `${formatValue(value)} Ω`).join(', ')}.
             </p>
         {/if}
     {:else if result.data.type === 'port_signals'}
@@ -1715,7 +1716,7 @@
                         say. Within the band:
                         {#each shownWaves as { wave, i } (`${wave}${i}`)}
                             {wave}{i + 1}
-                            {formatNumber(total(column(densities[wave as 'a' | 'b'], i, count)))}
+                            {formatValue(total(column(densities[wave as 'a' | 'b'], i, count)))}
                             {energyUnit}{' '}
                         {/each}
                         ({bins} frequencies).
@@ -1877,7 +1878,7 @@
                     <span class="mr-4">
                         {index + 1} = {terminalLabel(details, port)}
                         <span class="text-faint">
-                            ({formatNumber(data.reference_impedances[index])} Ω{driven.includes(
+                            ({formatValue(data.reference_impedances[index])} Ω{driven.includes(
                                 index
                             )
                                 ? ''
@@ -2034,7 +2035,7 @@
                                 <tr>
                                     <th class="text-muted pr-4 text-left font-normal">{label}</th>
                                     <td class="pr-4 text-right">
-                                        {formatNumber(value)}
+                                        {formatValue(value)}
                                         {totals.unit}
                                     </td>
                                     <td class="text-muted text-right">
@@ -2414,7 +2415,7 @@
                             'text-right whitespace-nowrap tabular-nums',
                             !planes3d[axis].on && 'opacity-40'
                         ]}>
-                        {axis} = {formatNumber(grid3d ? grid3d[axis][index] : 0)}
+                        {axis} = {formatValue(grid3d ? grid3d[axis][index] : 0)}
                         {units.length.name}
                     </span>
                 {/each}
@@ -2519,7 +2520,7 @@
                     oninput={(event) => (sliceIndex = event.currentTarget.valueAsNumber)} />
             {/if}
             <span class="tabular-nums">
-                {normal} = {formatNumber(planeAt)}
+                {normal} = {formatValue(planeAt)}
                 {units.length.name}
             </span>
         {/if}
@@ -2643,11 +2644,11 @@
             {/each}
         </select>
         <span class="tabular-nums" title="The instant within one period">
-            t = {formatNumber(((phase / 360) * period) / units.time.scale)}
+            t = {formatValue(((phase / 360) * period) / units.time.scale)}
             {#if compact}
-                / {formatNumber(period / units.time.scale)} {units.time.name}
+                / {formatValue(period / units.time.scale)} {units.time.name}
             {:else}
-                {units.time.name} of a period of {formatNumber(period / units.time.scale)}
+                {units.time.name} of a period of {formatValue(period / units.time.scale)}
                 {units.time.name}
             {/if}
         </span>

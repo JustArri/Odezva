@@ -12,7 +12,7 @@
         type VectorColors
     } from '$lib/fieldMap';
     import { ui } from '$lib/state/ui.svelte';
-    import { formatNumber } from '$lib/units';
+    import { formatValue } from '$lib/units';
     import MathName from './MathName.svelte';
     import VectorLegend from './VectorLegend.svelte';
 
@@ -251,13 +251,13 @@
                 {#each xTicks as t (t)}
                     <line x1={px(t)} x2={px(t)} y1={box.height} y2={box.height + 4} />
                     <text x={px(t)} y={box.height + 16} text-anchor="middle" stroke="none">
-                        {formatNumber(t)}
+                        {formatValue(t)}
                     </text>
                 {/each}
                 {#each zTicks as t (t)}
                     <line x1={-4} x2={0} y1={pz(t)} y2={pz(t)} />
                     <text x={-7} y={pz(t)} dy="0.32em" text-anchor="end" stroke="none">
-                        {formatNumber(t)}
+                        {formatValue(t)}
                     </text>
                 {/each}
                 <text x={box.width / 2} y={box.height + 34} text-anchor="middle" stroke="none">
@@ -281,7 +281,7 @@
                 <g transform="translate({box.width + 16} 0)">
                     {#each barTicks as t (t)}
                         <line x1={12} x2={16} y1={pBar(t)} y2={pBar(t)} />
-                        <text x={19} y={pBar(t)} dy="0.32em" stroke="none">{formatNumber(t)}</text>
+                        <text x={19} y={pBar(t)} dy="0.32em" stroke="none">{formatValue(t)}</text>
                     {/each}
                     {#if values && !vectors}
                         <text x={0} y={box.height + 16} stroke="none" class="fill-muted">
@@ -313,18 +313,18 @@
         {#if !values}
             Loading the field…
         {:else if hover}
-            {axes[0]} = {formatNumber(x[hover.i])}
-            {lengthUnit}, {axes[1]} = {formatNumber(z[hover.k])}
+            {axes[0]} = {formatValue(x[hover.i])}
+            {lengthUnit}, {axes[1]} = {formatValue(z[hover.k])}
             {lengthUnit}: <MathName name={valueName} /> = {#if vectors}{@const node =
                     hover.i * z.length + hover.k}({(['x', 'y', 'z'] as const)
-                    .map((c) => formatNumber(vectors[c]?.[node] ?? 0))
-                    .join(', ')}), length {formatNumber(values[node])}{:else}{formatNumber(
+                    .map((c) => formatValue(vectors[c]?.[node] ?? 0))
+                    .join(', ')}), length {formatValue(values[node])}{:else}{formatValue(
                     values[hover.i * z.length + hover.k]
                 )}{/if}
             {valueUnit}
         {:else if vectors}
             <!-- The bar shows a scalar's range; the vector legend has no numbers. -->
-            <MathName name={valueName} /> full color at {formatNumber(range[1])}
+            <MathName name={valueName} /> full color at {formatValue(range[1])}
             {valueUnit}
         {/if}
     </p>

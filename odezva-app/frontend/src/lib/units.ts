@@ -139,6 +139,26 @@ export function formatNumber(value: number): string {
     return String(Number(value.toPrecision(6)));
 }
 
+/**
+ * A computed value as results show it: `digits` significant digits, trailing zeros dropped,
+ * a true minus sign, and an exponent only past 10⁵ or below 10⁻³. Values the user typed keep
+ * `formatNumber`, which loses nothing.
+ */
+export function formatValue(value: number, digits = 4): string {
+    if (!Number.isFinite(value)) return String(value);
+    const magnitude = Math.abs(value);
+    let text: string;
+    if (magnitude !== 0 && (magnitude >= 1e5 || magnitude < 1e-3)) {
+        text = value
+            .toExponential(digits - 1)
+            .replace(/\.?0+e/, 'e')
+            .replace('e+', 'e');
+    } else {
+        text = String(Number(value.toPrecision(digits)));
+    }
+    return text.replaceAll('-', '−');
+}
+
 /** How many SI units one display unit is: `value_SI / scale` gives display. */
 export const lengthScale: Record<LengthUnit, number> = {
     m: 1,

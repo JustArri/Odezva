@@ -48,7 +48,7 @@
     import { geometryOf, matrixOf } from '$lib/solidMeshes';
     import { placedSolids } from '$lib/solids';
     import { ui } from '$lib/state/ui.svelte';
-    import { formatNumber } from '$lib/units';
+    import { formatValue } from '$lib/units';
     import MathName from './MathName.svelte';
     import VectorLegend from './VectorLegend.svelte';
     import type { VectorColormapId } from '$lib/vectorColormaps';
@@ -660,12 +660,12 @@ the top left, the color bar at the left edge, the controls on the right, a playe
                 </span>
                 <MathName name={valueName} /> =
                 {#if probe.components}
-                    ({probe.components.map((v) => formatNumber(v)).join(', ')}), length
+                    ({probe.components.map((v) => formatValue(v)).join(', ')}), length
                 {/if}
-                {Number.isFinite(probe.value) ? formatNumber(probe.value) : '—'}
+                {Number.isFinite(probe.value) ? formatValue(probe.value) : '—'}
                 {valueUnit}
                 <span class="text-muted">
-                    at ({probe.at.map((v) => formatNumber(v)).join(', ')}) {lengthUnit}
+                    at ({probe.at.map((v) => formatValue(v)).join(', ')}) {lengthUnit}
                 </span>
             </div>
         {/if}
@@ -675,13 +675,13 @@ the top left, the color bar at the left edge, the controls on the right, a playe
             <div
                 class="bg-panel/80 text-muted grid justify-items-center gap-1 self-start rounded p-1 text-[11px] tabular-nums">
                 <VectorLegend colors={vectorColors} {dark} size={48} />
-                <span>full at {formatNumber(scale.range[1])}</span>
+                <span>full at {formatValue(scale.range[1])}</span>
                 <span class="text-faint">{scale.unit}</span>
             </div>
         {:else}
             <div
                 class="bg-panel/80 text-muted flex flex-col items-center justify-between gap-1 rounded px-1 py-1 text-[11px] tabular-nums">
-                <span>{formatNumber(scale.range[1])}</span>
+                <span>{formatValue(scale.range[1])}</span>
                 <div
                     class="relative w-3 flex-1 rounded-sm"
                     role="img"
@@ -697,7 +697,7 @@ the top left, the color bar at the left edge, the controls on the right, a playe
                         </span>
                     {/if}
                 </div>
-                <span>{formatNumber(scale.range[0])}</span>
+                <span>{formatValue(scale.range[0])}</span>
                 <span class="text-faint" title="The unit of the color scale">{scale.unit}</span>
             </div>
         {/if}
