@@ -50,7 +50,7 @@
     import Plot, { type PlotBackdrop, type PlotBand, type PlotSeries } from './Plot.svelte';
     import ComplexChart, { type ComplexCurve } from './ComplexChart.svelte';
     import FieldMap from './FieldMap.svelte';
-    import FieldView3D, { type FieldPlane } from './FieldView3D.svelte';
+    import FieldView3D, { type ArrowOptions, type FieldPlane } from './FieldView3D.svelte';
     import {
         fieldSymbol,
         isMap2d,
@@ -410,17 +410,21 @@
         )
     );
 
-    /** The planes switched on, each with `values` of the arrays cut by it. */
+    /** The planes switched on, each with `values` of the arrays cut by it, and with
+     * `arrows` the field's vectors on it. */
     function fieldPlanes(
-        values: (sliced: Record<string, NpyArray>) => ArrayLike<number> | null
+        values: (sliced: Record<string, NpyArray>) => ArrayLike<number> | null,
+        arrows = false
     ): FieldPlane[] {
         const source = seriesRefs ? rawFrames : loadedArrays;
         return AXES3.filter((axis) => planes3d[axis].on && volume).map((axis) => {
             const index = index3d(axis);
+            const cut = source && volume ? sliceArrays(source, volume, axis, index) : null;
             return {
                 normal: axis,
                 index,
-                values: source && volume ? values(sliceArrays(source, volume, axis, index)) : null,
+                values: cut && values(cut),
+                vectors: cut && arrows && arrowsShown ? arrowVectors(cut) : null,
                 regions:
                     loadedGrid && volume
                         ? (sliceArrays(loadedGrid, volume, axis, index)['grid.materials']?.data ??
@@ -749,6 +753,86 @@
     let phaseFrame = $state(0);
     /** Whether a 1D snapshot plays through its period rather than showing its parts. */
     let linePhase = $state(false);
+    // Arrows show a field's direction in 3D: at the instant played, else at φ = 0 (or −90°
+    // for the imaginary part); a series' frame.
+    const arrowsShown = $derived(
+        ui.fieldArrows.show &&
+            (result.data.type === 'field_snapshot' || result.data.type === 'field_series')
+    );
+
+    /** The phase arrows show a snapshot at, degrees. */
+    const arrowPhase = $derived(
+        mapPartShown === 'phase'
+            ? (phaseFrames[Math.min(phaseFrame, phaseFrames.length - 1)] ?? 0)
+            : mapPartShown === 'im'
+              ? -90
+              : 0
+    );
+
+    /** The real field's components on a cut, at the instant arrows show. */
+    function arrowVectors(cut: Record<string, NpyArray>): Partial<Record<Axis3, Float64Array>> {
+        const snapshot = result.data.type === 'field_snapshot';
+        const out: Partial<Record<Axis3, Float64Array>> = {};
+        for (const c of AXES3)
+            if (cut[c])
+                out[c] = snapshot ? phaseValues(cut, c, arrowPhase) : mapValues(cut, c, 're');
+        return out;
+    }
+
+    /** The whole field's peak over the period, for arrows through the volume. */
+    const volumePeak = $derived.by(() => {
+        if (!arrowsShown || ui.fieldArrows.where !== 'volume' || seriesRefs || !loadedArrays)
+            return null;
+        return mapRange(mapValues(loadedArrays, 'magnitude', 'peak'), false)[1];
+    });
+
+    // Arrows hold their scale as the field plays: a snapshot's peak over the period on the
+    // planes, a series' largest magnitude.
+    const arrowOptions = $derived.by<ArrowOptions | null>(() => {
+        if (!arrowsShown || !shows3d) return null;
+        const { density, scaled, where } = ui.fieldArrows;
+        let top: number | null = null;
+        if (result.data.type === 'field_series') top = extent?.magnitude ?? null;
+        else if (mapPartShown === 'phase')
+            top =
+                where === 'volume'
+                    ? volumePeak
+                    : Math.max(
+                          0,
+                          ...fieldPlanes((cut) => mapValues(cut, 'magnitude', 'peak')).map(
+                              (plane) => (plane.values ? mapRange(plane.values, false)[1] : 0)
+                          )
+                      );
+        const source = seriesRefs ? rawFrames : loadedArrays;
+        const name =
+            result.data.type === 'field_snapshot'
+                ? `${magnitudeName} at φ = ${arrowPhase}°`
+                : magnitudeName;
+        const unit = fieldLabel || '1';
+        if (where !== 'volume') return { density, scaled, top, name, unit };
+        if (!source) return null;
+        // Read only at the nodes arrows stand on.
+        const fields = AXES3.map((c) => source[c] ?? null);
+        const angle = (arrowPhase * Math.PI) / 180;
+        const [cos, sin] = [Math.cos(angle), Math.sin(angle)];
+        const at = (node: number) =>
+            fields.map((field) =>
+                !field
+                    ? 0
+                    : field.complex
+                      ? field.data[2 * node] * cos - field.data[2 * node + 1] * sin
+                      : field.data[node]
+            ) as [number, number, number];
+        return {
+            density,
+            scaled,
+            top,
+            name,
+            unit,
+            volume: { at, regions: loadedGrid?.['grid.materials']?.data ?? null }
+        };
+    });
+
     // Counts that divide 360, so every frame falls on a whole degree.
     const phaseCounts = [12, 18, 24, 36, 60, 72, 120, 180, 360];
 
@@ -2047,7 +2131,11 @@
     {#if shows3d && planeValues && grid3d}
         <FieldView3D
             grid={grid3d}
-            planes={fieldPlanes(shown.planeValues ?? planeValues)}
+            planes={fieldPlanes(
+                shown.planeValues ?? planeValues,
+                !!arrowOptions && !arrowOptions.volume
+            )}
+            arrows={arrowOptions}
             diverging={shown.diverging}
             range={shown.range}
             {details}
@@ -2135,6 +2223,63 @@
                     {units.length.name}
                 </span>
             {/each}
+            {#if result.data.type === 'field_snapshot' || result.data.type === 'field_series'}
+                {@const arrows = ui.fieldArrows}
+                <label
+                    class="flex items-center gap-1.5"
+                    title="The field's direction on the planes, at the instant shown">
+                    <input
+                        type="checkbox"
+                        class="accent-(--c-accent)"
+                        checked={arrows.show}
+                        onchange={(event) =>
+                            (ui.fieldArrows = { ...arrows, show: event.currentTarget.checked })} />
+                    Arrows
+                </label>
+                <select
+                    class="control h-7 w-auto py-0 text-xs"
+                    aria-label="Where arrows stand"
+                    title="Arrows through the whole volume, colored by strength, or on the planes shown"
+                    disabled={!arrows.show}
+                    value={arrows.where}
+                    onchange={(event) =>
+                        (ui.fieldArrows = {
+                            ...arrows,
+                            where: event.currentTarget.value === 'planes' ? 'planes' : 'volume'
+                        })}>
+                    <option value="volume">In the volume</option>
+                    <option value="planes">On the planes</option>
+                </select>
+                <select
+                    class="control h-7 w-auto py-0 text-xs"
+                    aria-label="Arrow density"
+                    title="Arrows along a plane's longer side"
+                    disabled={!arrows.show}
+                    value={arrows.density}
+                    onchange={(event) =>
+                        (ui.fieldArrows = {
+                            ...arrows,
+                            density: Number(event.currentTarget.value)
+                        })}>
+                    {#each [10, 15, 20, 30, 40] as count (count)}
+                        <option value={count}>{count} across</option>
+                    {/each}
+                </select>
+                <select
+                    class="control h-7 w-auto py-0 text-xs"
+                    aria-label="Arrow length"
+                    title="Whether an arrow's length follows the field's strength"
+                    disabled={!arrows.show}
+                    value={arrows.scaled ? 'scaled' : 'fixed'}
+                    onchange={(event) =>
+                        (ui.fieldArrows = {
+                            ...arrows,
+                            scaled: event.currentTarget.value === 'scaled'
+                        })}>
+                    <option value="scaled">Length by value</option>
+                    <option value="fixed">Fixed length</option>
+                </select>
+            {/if}
         {:else}
             <span class="text-muted">Cutting plane</span>
             <div class="flex gap-1" role="group" aria-label="Normal to">

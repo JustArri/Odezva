@@ -253,6 +253,20 @@ with a color bar and the value under the mouse below it:
   plays the length of the vector at each instant. A 1D monitor has the
   same **Phase** button beside its component: the curve at each instant
   between ±|c|, on a fixed axis.
+- **Arrows** (3D view, field monitors) show the field's direction at the
+  instant shown: the phase played, else φ = 0° (−90° for **Im**), or the
+  series' frame.
+  - **In the volume** (the default, as in CST) stands them on a lattice
+    through the whole volume, colored by strength. With no plane shown,
+    the color scale is theirs, |E⃗| at that phase.
+  - **On the planes** draws them dark on the planes shown.
+  - About as many as chosen stand along the longer side, each at its
+    nearest node. None stand in conductors, nor where the field is under
+    8 % (3 % on planes) of the top.
+  - **Length by value** makes an arrow as long as its spacing at the
+    top, the peak over the period or the series. A short one keeps 40 %
+    of the full width, so it still shows. **Fixed length** draws them all
+    full.
 - A time monitor plays its frames with the same player as in 1D, on one
   color scale for the whole run, so frames compare. **Smooth** (on by
   default) plays between frames too, blending the two around each moment

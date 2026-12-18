@@ -9,6 +9,25 @@
         values: ArrayLike<number> | null;
         /** Each node's material id, as `values`; null if the solver gave none. */
         regions: ArrayLike<number> | null;
+        /** The real field's components at each node, as `values`, for arrows. */
+        vectors?: Partial<Record<Axis3, ArrayLike<number>>> | null;
+    };
+
+    /** Arrows: about `density` along the longer side of the volume or of each plane, as long
+     * as their spacing at `top` (or the largest shown) when `scaled`, else all that long. */
+    export type ArrowOptions = {
+        density: number;
+        scaled: boolean;
+        top: number | null;
+        /** What their colors show, for the color scale when no plane is shown. */
+        name: string;
+        unit: string;
+        /** Through the volume, colored by strength: the field at a node (x outer, z inner),
+         * and the nodes' materials. Without it, dark arrows on the planes' `vectors`. */
+        volume?: {
+            at: (node: number) => [number, number, number];
+            regions: ArrayLike<number> | null;
+        } | null;
     };
 </script>
 
@@ -16,11 +35,12 @@
     import { onMount, untrack } from 'svelte';
     import * as THREE from 'three';
     import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+    import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
     import Icon from '@iconify/svelte';
     import scan from '@iconify-icons/lucide/scan';
     import type { ProjectDetails } from '$lib/generated/editor/models';
-    import { colormapGradient } from '$lib/colormaps';
-    import { mapRange, rasterize } from '$lib/fieldMap';
+    import { colormapColor, colormapGradient } from '$lib/colormaps';
+    import { mapRange, nearest, rasterize } from '$lib/fieldMap';
     import { planeAxes, sectionMaterials, type PlaneSpan } from '$lib/fieldSlice';
     import { geometryOf, matrixOf } from '$lib/solidMeshes';
     import { placedSolids } from '$lib/solids';
@@ -38,6 +58,7 @@
         lengthUnit,
         valueName,
         valueUnit,
+        arrows = null,
         height = 480
     }: {
         /** The volume's node coordinates along x, y and z, in display units. */
@@ -53,6 +74,8 @@
         lengthUnit: string;
         valueName: string;
         valueUnit: string;
+        /** Arrows of the planes' `vectors`, or none. */
+        arrows?: ArrowOptions | null;
         height?: number;
     } = $props();
 
@@ -72,7 +95,15 @@
         return () => observer.disconnect();
     });
 
-    const colormap = $derived(ui.fieldColormap(diverging ? 'diverging' : 'sequential'));
+    /** The top of the arrows' colors, while they color by strength. */
+    let arrowTop = $state<number | null>(null);
+    // With no plane shown, the color scale is the arrows'.
+    const arrowScale = $derived(
+        !!arrows?.volume && arrowTop !== null && !planes.some((plane) => plane.values)
+    );
+    const colormap = $derived(
+        ui.fieldColormap(diverging && !arrowScale ? 'diverging' : 'sequential')
+    );
     const range = $derived.by<[number, number]>(() => {
         if (fixed) return fixed;
         const shown = planes.filter((plane) => plane.values);
@@ -85,6 +116,12 @@
         }
         return mapRange(all, diverging);
     });
+
+    const scale = $derived(
+        arrowScale && arrows
+            ? { range: [0, arrowTop ?? 1], name: arrows.name, unit: arrows.unit }
+            : { range, name: valueName, unit: valueUnit }
+    );
 
     const box = $derived({
         min: AXES.map((a) => grid[a][0]) as [number, number, number],
@@ -104,6 +141,7 @@
     scene.add(sun);
     let structure = new THREE.Group();
     const fields = new THREE.Group();
+    let arrowMesh: THREE.InstancedMesh | null = null;
     scene.add(structure, fields);
     /** Until the camera is turned, panned or zoomed, it follows the view's size. */
     let placed = false;
@@ -279,7 +317,136 @@
             quad.texture.needsUpdate = true;
         }
         for (const normal of AXES) if (!shown.has(normal)) removeQuad(normal);
+        buildArrows();
         render();
+    }
+
+    /** An arrow one long along +y, centered: a thin shaft and a cone. */
+    function arrowGeometry(): THREE.BufferGeometry {
+        const shaft = new THREE.CylinderGeometry(0.05, 0.05, 0.6, 8);
+        shaft.translate(0, -0.2, 0);
+        const head = new THREE.ConeGeometry(0.17, 0.4, 12);
+        head.translate(0, 0.3, 0);
+        const arrow = mergeGeometries([shaft, head])!;
+        shaft.dispose();
+        head.dispose();
+        return arrow;
+    }
+
+    /** The field's direction on each plane, sampled on a regular lattice at the nearest node;
+     * none in conductors, where the field is weak or where it is unknown. */
+    function buildArrows() {
+        if (arrowMesh) {
+            scene.remove(arrowMesh);
+            dispose(arrowMesh);
+            arrowMesh = null;
+        }
+        arrowTop = null;
+        if (!arrows) return;
+        type Sample = { at: THREE.Vector3; v: THREE.Vector3; spacing: number };
+        const samples: Sample[] = [];
+        let largest = 0;
+        const add = (at: THREE.Vector3, v: THREE.Vector3, spacing: number) => {
+            if (![v.x, v.y, v.z].every(Number.isFinite)) return;
+            samples.push({ at, v, spacing });
+            largest = Math.max(largest, v.length());
+        };
+        const volume = arrows.volume;
+        if (volume) {
+            // A lattice through the volume, each arrow at its nearest node.
+            const spans = AXES.map((a) => grid[a][grid[a].length - 1] - grid[a][0]);
+            const spacing = Math.max(...spans) / arrows.density;
+            const counts = spans.map((span) =>
+                span > 0 ? Math.max(1, Math.round(span / spacing)) : 1
+            );
+            const [, ny, nz] = AXES.map((a) => grid[a].length);
+            for (let i = 0; i < counts[0]; i++)
+                for (let j = 0; j < counts[1]; j++)
+                    for (let k = 0; k < counts[2]; k++) {
+                        const at = new THREE.Vector3(
+                            ...[i, j, k].map(
+                                (n, a) => grid[AXES[a]][0] + ((n + 0.5) * spans[a]) / counts[a]
+                            )
+                        );
+                        const [ni, nj, nk] = AXES.map((a, c) =>
+                            nearest(grid[a], at.getComponent(c))
+                        );
+                        const node = (ni * ny + nj) * nz + nk;
+                        if (volume.regions && blank?.has(volume.regions[node])) continue;
+                        add(at, new THREE.Vector3(...volume.at(node)), spacing);
+                    }
+        } else {
+            for (const plane of planes) {
+                const vectors = plane.vectors;
+                if (!vectors) continue;
+                const [across, up] = planeAxes[plane.normal];
+                const xs = grid[across];
+                const zs = grid[up];
+                const spanA = xs[xs.length - 1] - xs[0];
+                const spanB = zs[zs.length - 1] - zs[0];
+                if (!(spanA > 0 && spanB > 0)) continue;
+                const spacing = Math.max(spanA, spanB) / arrows.density;
+                const along = Math.max(1, Math.round(spanA / spacing));
+                const upward = Math.max(1, Math.round(spanB / spacing));
+                for (let i = 0; i < along; i++) {
+                    for (let k = 0; k < upward; k++) {
+                        const a = xs[0] + ((i + 0.5) * spanA) / along;
+                        const b = zs[0] + ((k + 0.5) * spanB) / upward;
+                        const node = nearest(xs, a) * zs.length + nearest(zs, b);
+                        if (plane.regions && blank?.has(plane.regions[node])) continue;
+                        const at = new THREE.Vector3();
+                        at.setComponent(AXES.indexOf(across), a);
+                        at.setComponent(AXES.indexOf(up), b);
+                        at.setComponent(
+                            AXES.indexOf(plane.normal),
+                            grid[plane.normal][plane.index]
+                        );
+                        const v = new THREE.Vector3(
+                            ...AXES.map((c) => Number(vectors[c]?.[node] ?? 0))
+                        );
+                        add(at, v, spacing);
+                    }
+                }
+            }
+        }
+        const top = arrows.top && arrows.top > 0 ? arrows.top : largest;
+        if (!(top > 0)) return;
+        if (volume) arrowTop = top;
+        // The weakest would only clutter, more so through a volume.
+        const weakest = (volume ? 0.08 : 0.03) * top;
+        const kept = samples.filter(({ v }) => v.length() > weakest);
+        if (!kept.length) return;
+        const mesh = new THREE.InstancedMesh(
+            arrowGeometry(),
+            new THREE.MeshStandardMaterial({
+                color: volume ? 0xffffff : 0x17191c,
+                roughness: 0.6
+            }),
+            kept.length
+        );
+        const yAxis = new THREE.Vector3(0, 1, 0);
+        const matrix = new THREE.Matrix4();
+        const turn = new THREE.Quaternion();
+        const color = new THREE.Color();
+        const sequential = ui.fieldColormap('sequential');
+        kept.forEach(({ at, v, spacing }, i) => {
+            const strength = Math.min(v.length() / top, 1);
+            const full = 0.9 * spacing;
+            const length = full * (arrows.scaled ? strength : 1);
+            // Short arrows keep some width, so they still show, and their color.
+            const width = Math.max(length, 0.4 * full);
+            turn.setFromUnitVectors(yAxis, v.clone().normalize());
+            matrix.compose(at, turn, new THREE.Vector3(width, length, width));
+            mesh.setMatrixAt(i, matrix);
+            if (volume) {
+                const [r, g, b] = colormapColor(strength, sequential, dark);
+                mesh.setColorAt(i, color.setRGB(r / 255, g / 255, b / 255, THREE.SRGBColorSpace));
+            }
+        });
+        mesh.instanceMatrix.needsUpdate = true;
+        if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+        arrowMesh = mesh;
+        scene.add(mesh);
     }
 
     function fit() {
@@ -324,6 +491,7 @@
             controls?.dispose();
             dispose(structure);
             dispose(fields);
+            if (arrowMesh) dispose(arrowMesh);
             renderer?.dispose();
             renderer?.domElement.remove();
             renderer = null;
@@ -345,7 +513,7 @@
     });
 
     $effect(() => {
-        void [planes, range, colormap, dark, ui.fieldSmooth, grid, blank];
+        void [planes, range, colormap, dark, ui.fieldSmooth, grid, blank, arrows];
         untrack(buildFields);
     });
 </script>
@@ -370,18 +538,20 @@
             </button>
         </div>
         <div class="text-muted flex flex-col justify-between text-[11px] tabular-nums">
-            <span>{formatNumber(range[1])}</span>
+            <span>{formatNumber(scale.range[1])}</span>
             <div
                 class="w-3 flex-1 rounded-sm"
                 role="img"
-                aria-label="Color scale of {valueName}"
+                aria-label="Color scale of {scale.name}"
                 style:background={colormapGradient(colormap, dark)}>
             </div>
-            <span>{formatNumber(range[0])}</span>
+            <span>{formatNumber(scale.range[0])}</span>
         </div>
     </div>
     <p class="text-muted text-xs tabular-nums">
-        <MathName name={valueName} /> from {formatNumber(range[0])} to {formatNumber(range[1])}
-        {valueUnit}
+        <MathName name={scale.name} /> from {formatNumber(scale.range[0])} to {formatNumber(
+            scale.range[1]
+        )}
+        {scale.unit}
     </p>
 </div>

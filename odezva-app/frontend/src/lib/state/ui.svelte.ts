@@ -25,11 +25,21 @@ interface Layout {
     fieldDb: boolean;
     fieldDbFloor: number;
     field3d: boolean;
+    fieldArrows: ArrowSetting;
     fieldColormaps: Partial<Record<ColormapKind, ColormapId>>;
     complexViews: Record<string, string>;
     canvasGrids: Record<string, CanvasGrid>;
     meshViews: Record<string, MeshSetting>;
 }
+
+/** Whether 3D views draw the field's direction as arrows, through the volume or on the
+ * planes, about how many along the longer side, and whether their length follows the field. */
+export type ArrowSetting = {
+    show: boolean;
+    where: 'volume' | 'planes';
+    density: number;
+    scaled: boolean;
+};
 
 /** Whether 2D field maps draw the objects over the field, and how opaque their fill is, 0–1. */
 export type StructureSetting = { show: boolean; opacity: number };
@@ -77,6 +87,7 @@ const defaults: Layout = {
     fieldDb: false,
     fieldDbFloor: -40,
     field3d: false,
+    fieldArrows: { show: false, where: 'volume', density: 20, scaled: true },
     fieldColormaps: {},
     complexViews: {},
     canvasGrids: {},
@@ -237,6 +248,23 @@ export const ui = {
     },
     set field3d(three: boolean) {
         state.field3d = three;
+        remember();
+    },
+    get fieldArrows(): ArrowSetting {
+        const setting = state.fieldArrows;
+        const density = setting?.density;
+        return {
+            show: setting?.show === true,
+            where: setting?.where === 'planes' ? 'planes' : 'volume',
+            density:
+                Number.isInteger(density) && density >= 4 && density <= 64
+                    ? density
+                    : defaults.fieldArrows.density,
+            scaled: setting?.scaled !== false
+        };
+    },
+    set fieldArrows(setting: ArrowSetting) {
+        state.fieldArrows = setting;
         remember();
     },
     /** The color map of 2D field maps of a kind; signed values and magnitudes each keep their own. */
