@@ -1,5 +1,8 @@
 <script lang="ts">
     import { goto } from '$app/navigation';
+    import Icon from '@iconify/svelte';
+    import folderIcon from '@iconify-icons/lucide/folder';
+    import folderOpenIcon from '@iconify-icons/lucide/folder-open';
     import * as api from '$lib/generated/editor/api';
     import type { SavedProject } from '$lib/generated/editor/models';
     import { errorMessage } from '$lib/api/fetch';
@@ -254,10 +257,10 @@
     </li>
 {/snippet}
 
-{#snippet folderBlock(folder: Folder, depth: number)}
+{#snippet folderBlock(folder: Folder)}
     {@const shut = collapsed.includes(folder.path)}
     {@const total = count(folder)}
-    <li style:padding-left="{depth * 1}rem">
+    <li>
         {#if editing?.from === folder.path}
             {@render folderInput()}
         {:else}
@@ -266,7 +269,7 @@
                 aria-label="Folder {folder.path}"
                 class={[
                     'flex items-center gap-2 px-4 py-2',
-                    dropTarget === folder.path && 'bg-accent/10'
+                    dropTarget === folder.path ? 'bg-accent/10' : 'bg-inset/70'
                 ]}
                 {...dropZone(folder.path)}>
                 <button
@@ -275,6 +278,9 @@
                     aria-expanded={!shut}
                     onclick={() => toggle(folder.path)}>
                     <span class="text-muted w-3 text-xs">{shut ? '▸' : '▾'}</span>
+                    <Icon
+                        icon={shut ? folderIcon : folderOpenIcon}
+                        class="text-accent size-4 shrink-0" />
                     <span class="truncate">{folder.name}</span>
                     <span class="text-faint text-xs font-normal">{total}</span>
                 </button>
@@ -299,15 +305,18 @@
                 </button>
             </div>
         {/if}
-        {#if !shut}
-            <ul class="divide-line border-line divide-y border-t">
-                {#each folder.folders as child (child.path)}
-                    {@render folderBlock(child, 1)}
-                {/each}
-                {#each folder.projects as saved (saved.id)}
-                    {@render projectRow(saved, false)}
-                {/each}
-            </ul>
+        {#if !shut && (folder.folders.length || folder.projects.length)}
+            <!-- A folder's contents stand in from its header, behind a guide line. -->
+            <div class="border-line border-t">
+                <ul class="divide-line border-accent/40 ml-6 divide-y border-l-2">
+                    {#each folder.folders as child (child.path)}
+                        {@render folderBlock(child)}
+                    {/each}
+                    {#each folder.projects as saved (saved.id)}
+                        {@render projectRow(saved, false)}
+                    {/each}
+                </ul>
+            </div>
         {/if}
     </li>
 {/snippet}
@@ -363,7 +372,7 @@
                 <li>{@render folderInput()}</li>
             {/if}
             {#each tree.folders as folder (folder.path)}
-                {@render folderBlock(folder, 0)}
+                {@render folderBlock(folder)}
             {/each}
             {#each tree.projects as saved (saved.id)}
                 {@render projectRow(saved, false)}
