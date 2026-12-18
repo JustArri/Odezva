@@ -28,8 +28,9 @@
 
     const xRange = $derived({ min: xs[0] ?? 0, max: xs.at(-1) ?? 1 });
     const yRange = $derived.by(() => {
-        let min = yMin ?? Math.min(...ys);
-        let max = yMax ?? Math.max(...ys);
+        const finite = ys.filter(Number.isFinite);
+        let min = yMin ?? Math.min(...finite);
+        let max = yMax ?? Math.max(...finite);
         if (!(max > min)) {
             min -= 1;
             max += 1;
@@ -48,7 +49,20 @@
         );
     };
 
-    const points = $derived(xs.map((value, index) => `${x(value)},${y(ys[index])}`).join(' '));
+    // A gap where a value is missing, such as inside a conductor.
+    const runs = $derived.by(() => {
+        const out: string[] = [];
+        let run: string[] = [];
+        xs.forEach((value, index) => {
+            if (Number.isFinite(ys[index])) run.push(`${x(value)},${y(ys[index])}`);
+            else if (run.length) {
+                out.push(run.join(' '));
+                run = [];
+            }
+        });
+        if (run.length) out.push(run.join(' '));
+        return out;
+    });
     const xTicks = $derived(ticks(xRange.min, xRange.max, Math.max(2, Math.floor(width / 90))));
     const yTicks = $derived(ticks(yRange.min, yRange.max, 4));
 </script>
@@ -94,6 +108,8 @@
             {xLabel}
         </text>
         <text x={4} y={10} class="fill-faint text-[10px]">{yLabel}</text>
-        <polyline {points} fill="none" class="stroke-accent" stroke-width="1.5" />
+        {#each runs as points, index (index)}
+            <polyline {points} fill="none" class="stroke-accent" stroke-width="1.5" />
+        {/each}
     </svg>
 </div>

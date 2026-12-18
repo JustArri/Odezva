@@ -15,6 +15,11 @@
     import { formatValue } from '$lib/units';
     import { isolineLevels, isolines as isolineSegments } from '$lib/isolines';
     import MathName from './MathName.svelte';
+    import LineChart from './LineChart.svelte';
+    import Icon from '@iconify/svelte';
+    import rulerIcon from '@iconify-icons/lucide/ruler-dimension-line';
+    import closeIcon from '@iconify-icons/lucide/x';
+    import { sampleAlong } from '$lib/fieldLine';
     import VectorLegend from './VectorLegend.svelte';
 
     let {
@@ -192,7 +197,42 @@
 
     let hover = $state<{ i: number; k: number } | null>(null);
 
+    // The field along a line: with the ruler on, a drag on the map draws the line, and a
+    // plot shows the values along it.
+    let drawing = $state(false);
+    let line = $state<{ from: [number, number]; to: [number, number] } | null>(null);
+    let dragging = false;
+
+    /** The pointer's place on the map, in its units. */
+    function placeOf(event: PointerEvent): [number, number] {
+        const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
+        const fx = Math.min(Math.max((event.clientX - rect.left) / rect.width, 0), 1);
+        const fz = Math.min(Math.max(1 - (event.clientY - rect.top) / rect.height, 0), 1);
+        return [xMin + fx * (xMax - xMin), zMin + fz * (zMax - zMin)];
+    }
+
+    function onDown(event: PointerEvent) {
+        if (!drawing) return;
+        const at = placeOf(event);
+        line = { from: at, to: at };
+        dragging = true;
+        (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+    }
+
+    function onUp() {
+        dragging = false;
+        // A click without a drag leaves no line.
+        if (line && line.from[0] === line.to[0] && line.from[1] === line.to[1]) line = null;
+    }
+
+    const profile = $derived.by(() => {
+        if (!line || !values) return null;
+        const skip = regions && blank?.size ? (node: number) => blank.has(regions[node]) : null;
+        return sampleAlong(values, x, z, line.from, line.to, 240, skip);
+    });
+
     function onMove(event: PointerEvent) {
+        if (dragging && line) line = { from: line.from, to: placeOf(event) };
         const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
         const fx = (event.clientX - rect.left) / rect.width;
         const fz = 1 - (event.clientY - rect.top) / rect.height;
@@ -210,13 +250,57 @@
     {#if panel}
         <ViewPanel>{@render panel()}</ViewPanel>
     {/if}
+    {#if values && !vectors}
+        <button
+            type="button"
+            class={[
+                'btn btn-ghost btn-sm bg-panel/80 absolute top-1.5 size-7 px-0',
+                panel ? 'right-10' : 'right-1.5',
+                drawing && 'text-accent'
+            ]}
+            title={drawing
+                ? 'Stop drawing lines; the plot stays until closed'
+                : 'The field along a line: drag across the map to draw one'}
+            aria-label="Field along a line"
+            aria-pressed={drawing}
+            onclick={() => (drawing = !drawing)}>
+            <Icon icon={rulerIcon} class="size-3.5" />
+        </button>
+    {/if}
+    {#if profile && line}
+        <!-- From the filled end to the open one. -->
+        <div
+            class="bg-panel/90 border-line absolute top-3 left-16 z-10 w-96 max-w-[calc(100%-5rem)] rounded-md border px-2 py-1.5 backdrop-blur-sm">
+            <div class="text-muted flex items-center gap-2 text-xs">
+                <span class="tabular-nums">
+                    <MathName name={valueName} /> from ({formatValue(line.from[0])}, {formatValue(
+                        line.from[1]
+                    )}) to ({formatValue(line.to[0])}, {formatValue(line.to[1])})
+                    {lengthUnit}
+                </span>
+                <button
+                    type="button"
+                    class="btn btn-ghost btn-sm ml-auto size-6 px-0"
+                    title="Remove the line"
+                    aria-label="Remove the line"
+                    onclick={() => (line = null)}>
+                    <Icon icon={closeIcon} class="size-3.5" />
+                </button>
+            </div>
+            <LineChart
+                xs={profile.distance}
+                ys={profile.value}
+                xLabel="distance ({lengthUnit})"
+                yLabel={valueUnit} />
+        </div>
+    {/if}
     <div
         class="group/view relative"
         style:height="{box.height + margin.top + margin.bottom}px"
         style:width="{margin.left + box.width + margin.right + barWidth}px">
         <canvas
             bind:this={canvas}
-            class="absolute cursor-crosshair"
+            class={['absolute cursor-crosshair', drawing && 'touch-none']}
             style:left="{margin.left}px"
             style:top="{margin.top}px"
             style:width="{box.width}px"
@@ -224,6 +308,8 @@
             style:image-rendering={ui.fieldSmooth ? 'auto' : 'pixelated'}
             aria-label="{valueName} over x and z"
             onpointermove={onMove}
+            onpointerdown={onDown}
+            onpointerup={onUp}
             onpointerleave={() => (hover = null)}>
         </canvas>
         {#if overlay}
@@ -297,6 +383,23 @@
                     stroke="none">
                     {zLabel}
                 </text>
+                {#if line}
+                    <line
+                        x1={px(line.from[0])}
+                        y1={pz(line.from[1])}
+                        x2={px(line.to[0])}
+                        y2={pz(line.to[1])}
+                        class="stroke-fg"
+                        stroke-width="1.5" />
+                    <circle cx={px(line.from[0])} cy={pz(line.from[1])} r="3" class="fill-fg" />
+                    <circle
+                        cx={px(line.to[0])}
+                        cy={pz(line.to[1])}
+                        r="3"
+                        fill="none"
+                        class="stroke-fg"
+                        stroke-width="1.5" />
+                {/if}
                 {#if hover}
                     <circle
                         cx={px(x[hover.i])}
