@@ -28,7 +28,20 @@ button shows or hides them, remembered. -->
 </button>
 {#if ui.viewPanel}
     <div
-        class="absolute top-10 right-1.5 grid max-h-[calc(100%-7.5rem)] w-72 max-w-[calc(100%-1rem)] content-start gap-2 overflow-y-auto">
+        class="view-panel absolute top-10 right-1.5 grid max-h-[calc(100%-7.5rem)] w-72 max-w-[calc(100%-1rem)] content-start gap-2 overflow-y-auto overscroll-contain">
         {@render children()}
     </div>
 {/if}
+
+<style>
+    /* The cards scroll as one, as Blender's sidebar does, with no bar standing beside them
+    over the view: a thin one shows only while the pointer is over the cards. */
+    .view-panel {
+        scrollbar-width: thin;
+        scrollbar-color: transparent transparent;
+        scrollbar-gutter: auto;
+    }
+    .view-panel:hover {
+        scrollbar-color: var(--c-line-strong) transparent;
+    }
+</style>

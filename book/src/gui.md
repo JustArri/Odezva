@@ -356,25 +356,28 @@ with a color bar and the value under the mouse below it:
   the project's as it is now, not as the job ran it.
 
 In 3D a monitor's volume shows on a **cutting plane**, as CST's 2D/3D
-plots do: buttons pick the plane (yz, xz or xy, normal to x, y or z), a
-slider moves it through the monitor's nodes, and its position shows
-beside it. The plane is drawn as the 2D map above, with every view,
+plots do: buttons pick the plane (yz, xz or xy, normal to x, y or z),
+and a position field moves it through the monitor's nodes. As Blender's
+number fields, the field shows the position, filled as far as it lies
+along the volume: a drag sideways moves it (Shift for finer), a click
+types a position, which goes to the nearest node, and the arrow keys
+step one node. The plane is drawn as the 2D map above, with every view,
 player and phase animation; a plane monitor opens across its thin axis,
 and a line of points plots along its axis. **Structure** draws the
 objects' section by the plane. Probe and region texts give x, y and z.
 
 **3D** beside **Cut** shows the field in a 3D view instead: a plane normal
 to each axis, each switched on or off and moved through the nodes by its
-own slider, crossing inside the volume's box with the objects drawn
+own position field, crossing inside the volume's box with the objects drawn
 see-through (**Structure** and **Fill** apply). A drag turns it, a
 right-drag pans and the wheel zooms. Every view of the cut works on the
 planes: components, parts, the phase animation and a time monitor's
 player, on one color scale for all the planes shown. The choice is
-remembered. The planes stand in aligned rows, each with its switch,
-slider and position, under a **Planes** switch for all of them (a dash
+remembered. The planes stand in aligned rows, each with its switch and
+position field, under a **Planes** switch for all of them (a dash
 when only some are on). They start off, so the view opens on the
 objects. A monitor one node thick has only its own plane, which starts
-on and shows alone, named "the monitor's plane", with no slider. A
+on and shows alone, named "the monitor's plane", with its position fixed. A
 map's view runs to the pane's edges, and everything stands over it, as
 in Blender's viewport: the value under the pointer at the top left, the
 color bar with its unit at the left edge, the lettered axes at the
@@ -384,7 +387,9 @@ readouts, in the player and across the results (charts, far fields,
 resonances, diagnostics), show four significant digits with a true
 minus sign, and an exponent only past 10⁵ or below 10⁻³; values typed
 in, such as a monitor's frequency, show whole. The button at the top right hides
-or shows the controls, remembered. They fold into cards, as in
+or shows the controls, remembered. They fold into cards, which scroll
+together when taller than the view, with a thin bar that shows only
+while the pointer is over them, as in
 Blender's side panels: the first, titled with what the result is (such
 as **Field at 5 GHz**), lists its quantity, frequency and region, then
 what shows of it and which part, in aligned rows; then **View**,

@@ -46,6 +46,7 @@
     } from '$lib/units';
     import DatasetDownloads from './DatasetDownloads.svelte';
     import SideCard from './SideCard.svelte';
+    import NodeField from './NodeField.svelte';
     import FarFieldView from './FarFieldView.svelte';
     import MathName from './MathName.svelte';
     import ResonanceFinder from './ResonanceFinder.svelte';
@@ -2406,10 +2407,10 @@
             <!-- One row per plane, aligned: its switch, its position along its normal, and where it is. -->
             {@const onCount = planes3dShown.filter((axis) => planeOn(axis)).length}
             <div
-                class="border-line grid grid-cols-[auto_minmax(8rem,14rem)_auto] items-center gap-x-2 gap-y-1 rounded-md border px-2 py-1"
+                class="border-line grid w-full grid-cols-[auto_1fr] items-center gap-x-2 gap-y-1 rounded-md border px-2 py-1"
                 role="group"
                 aria-label="Planes">
-                <label class="col-span-3 flex items-center gap-1.5" title="Every plane at once">
+                <label class="col-span-2 flex items-center gap-1.5" title="Every plane at once">
                     <input
                         type="checkbox"
                         class="accent-(--c-accent)"
@@ -2439,33 +2440,29 @@
                                 })} />
                         {planeAxes[axis].join('')}
                     </label>
-                    {#if count > 1}
-                        <input
-                            type="range"
-                            class="range w-full"
-                            style:--fill="{(index / (count - 1)) * 100}%"
-                            min="0"
-                            max={count - 1}
-                            step="1"
-                            value={index}
+                    {#if count > 1 && grid3d}
+                        <NodeField
+                            nodes={grid3d[axis]}
+                            {index}
+                            name={axis}
+                            unit={units.length.name}
+                            label="Position along {axis}"
                             disabled={!planeOn(axis)}
-                            aria-label="Position along {axis}"
-                            oninput={(event) =>
-                                (planes3d[axis] = {
-                                    ...planes3d[axis],
-                                    index: event.currentTarget.valueAsNumber
-                                })} />
+                            onchange={(next) =>
+                                (planes3d[axis] = { ...planes3d[axis], index: next })} />
                     {:else}
-                        <span class="text-faint">the monitor's plane</span>
+                        <span
+                            class={[
+                                'text-faint flex justify-between gap-2 tabular-nums',
+                                !planeOn(axis) && 'opacity-40'
+                            ]}>
+                            the monitor's plane
+                            <span>
+                                {axis} = {formatValue(grid3d ? grid3d[axis][index] : 0)}
+                                {units.length.name}
+                            </span>
+                        </span>
                     {/if}
-                    <span
-                        class={[
-                            'text-right whitespace-nowrap tabular-nums',
-                            !planeOn(axis) && 'opacity-40'
-                        ]}>
-                        {axis} = {formatValue(grid3d ? grid3d[axis][index] : 0)}
-                        {units.length.name}
-                    </span>
                 {/each}
             </div>
             {#if result.data.type === 'field_snapshot' || result.data.type === 'field_series'}
@@ -2635,22 +2632,22 @@
                     </button>
                 {/each}
             </div>
-            {#if planeCount > 1}
-                <input
-                    type="range"
-                    class="range w-48"
-                    style:--fill="{(planeIndex / (planeCount - 1)) * 100}%"
-                    min="0"
-                    max={planeCount - 1}
-                    step="1"
-                    value={planeIndex}
-                    aria-label="Position along {normal}"
-                    oninput={(event) => (sliceIndex = event.currentTarget.valueAsNumber)} />
+            {#if planeCount > 1 && loadedGrid?.[`grid.${normal}`]}
+                <div class="w-full">
+                    <NodeField
+                        nodes={scaled(loadedGrid[`grid.${normal}`], units.length.scale)}
+                        index={planeIndex}
+                        name={normal}
+                        unit={units.length.name}
+                        label="Position along {normal}"
+                        onchange={(next) => (sliceIndex = next)} />
+                </div>
+            {:else}
+                <span class="tabular-nums">
+                    {normal} = {formatValue(planeAt)}
+                    {units.length.name}
+                </span>
             {/if}
-            <span class="tabular-nums">
-                {normal} = {formatValue(planeAt)}
-                {units.length.name}
-            </span>
         {/if}
     </div>
 {/snippet}
