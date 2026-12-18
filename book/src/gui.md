@@ -267,11 +267,11 @@ with a color bar and the value under the mouse below it:
   frame counts are multiples of four so 270° is a frame. **|·|**,
   **Peak** and **RMS** hold over the whole period; playing or moving the
   player from them shows the field at that instant again. Each frame
-  (36 by default, 10° apart; the count is chosen below the player and
+  (36 by default, 10° apart; the count is chosen in the player and
   remembered) shows the field at that instant, Re{c·e^{jφ}} of
   each phasor c, so the real part is φ = 0° and the imaginary part
-  φ = −90°. The color scale holds the peak over the period, and the time
-  of the frame within it shows below. With the magnitude chosen, it
+  φ = −90°. The color scale holds the peak over the period, and the
+  player shows the frame's time within it, such as t = 0.05 / 0.2 ns. With the magnitude chosen, it
   plays the length of the vector at each instant. A 1D monitor has the
   same **Phase** button beside its component: the curve at each instant
   between ±|c|, on a fixed axis.
@@ -342,8 +342,8 @@ mouse controls show as the view's tooltip. The button at the top right hides
 or shows the controls, remembered. They fold into cards, as in
 Blender's side panels: the first, titled with what the result is (such
 as **Field at 5 GHz**), lists its quantity, frequency and region, then
-what shows of it and which part, in aligned rows; then **View**, **Display**,
-**Playback** and **Data and downloads**, the last closed at first; each
+what shows of it and which part, in aligned rows; then **View**,
+**Display** and **Data and downloads**, the last closed at first; each
 card stays open or folded as last left. The player lies over the view's
 bottom edge, as on a video: the slider across, the buttons and the
 instant below it, hidden while playing unless the pointer is over the

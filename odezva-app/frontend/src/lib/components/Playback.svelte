@@ -5,7 +5,7 @@
     import { ui } from '$lib/state/ui.svelte';
     import { formatNumber } from '$lib/units';
     import { playbackPosition } from '$lib/playback';
-    import { untrack } from 'svelte';
+    import { untrack, type Snippet } from 'svelte';
 
     let {
         times,
@@ -15,7 +15,8 @@
         index = $bindable(0),
         playing = $bindable(false),
         overlay = false,
-        onmove
+        onmove,
+        children
     }: {
         /** The sample times (or other axis values), in display units. */
         times: ArrayLike<number>;
@@ -30,6 +31,8 @@
         overlay?: boolean;
         /** Called when the user plays it or moves it. */
         onmove?: () => void;
+        /** More controls at its end, such as the frames of a period. */
+        children?: Snippet;
     } = $props();
 
     const smooth = $derived(smoothing && ui.playbackSmooth);
@@ -156,4 +159,5 @@
             {unit}
         </span>
     {/if}
+    {@render children?.()}
 </div>
