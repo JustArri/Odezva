@@ -6,6 +6,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 ### Added
+ - a single-precision setting for the 3D FDTD on the CPU, about 1.6x faster on large grids
  - extrapolated energy-decay stops in the 3D FDTD, on the CPU and the GPU
  - far-field outputs in 2D and 3D: patterns, directivity, gain, realized gain and radar cross section, with a 3D pattern view and polar cuts
  - 3D Bloch-periodic cells for plane waves crossing periodic faces at an angle
