@@ -200,8 +200,8 @@ Left from the [conversion results](conversion.md):
 
 - **A bug-finding pass** over the whole program, services, solvers and
   GUI, before more features.
-- **The new project form**: its frequency fields sit out of line with the
-  fields around them.
+- **The new project form**: done (2026-12-18); its frequency range has a
+  heading of its own, and its fields line up with the units above.
 - **Project organization**: sections or folders for saved projects, and
   each project's creation and last-modified dates, shown in the list and
   sortable.
