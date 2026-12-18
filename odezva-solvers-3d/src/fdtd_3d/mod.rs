@@ -1781,6 +1781,7 @@ impl<'a> Problem<'a> {
         let mut extrapolated = false;
         let time_unit = input.project.units().time;
         let (time_scale, time_symbol) = (time_unit.si_factor(), time_unit.symbol());
+        let stepping = std::time::Instant::now();
         for n in 0..steps {
             let time = (n + 1) as f64 * dt;
             if n % 64 == 0 {
@@ -1791,13 +1792,15 @@ impl<'a> Problem<'a> {
                     if !gpu.pending() {
                         launch(gpu, &mut drivers, &mut general, &run, n, next_check)?;
                     }
-                    gpu.collect().map_err(failed)?;
-                    // The next batch steps while this one is recorded, but
-                    // not past a check, which may stop the run.
+                    // The next batch is queued before this one is waited
+                    // for, so that the GPU steps on while this one is read
+                    // back and recorded; but not past a check, which may
+                    // stop the run.
                     let start = gpu.next_start();
                     if start < steps && (extrapolation.is_none() || next_check > start) {
                         launch(gpu, &mut drivers, &mut general, &run, start, next_check)?;
                     }
+                    gpu.collect().map_err(failed)?;
                 }
                 for wave in &mut incident {
                     wave.aux.step_h();
@@ -2005,6 +2008,7 @@ impl<'a> Problem<'a> {
                 });
             }
         }
+        tracing::info!("stepped in {:.2} s", stepping.elapsed().as_secs_f64());
         if extrapolated {
             for warning in run.extrapolate(signal_end) {
                 warnings.push(format!("{run_name}: {warning}"));

@@ -38,8 +38,14 @@ and reads back only what the recording samples. Steps run in batches of
 probes and monitors read, the ports' measuring planes, whose
 overlaps the CPU takes in f64, and the energy balance's flux surfaces
 and lossy points, and summing the energy where the stop checks it, while
-the CPU records the batch before. Each component's update is written out for its axes
+the CPU records the batch before; the next batch is queued before the
+CPU waits for one, so the GPU never waits for the CPU. Each component's update is written out for its axes
 when the run starts, with its PML terms only where its axes have PML.
+Each dispatch costs a step some 7 µs on an RTX 3090 under WSL whatever it
+does, so work that touches nothing in common shares one: the plane
+waves' and ports' 1D grids step in workgroups of the field update past
+the grid's, the energy and the gathered values are taken in one, and the
+general points' fields are kept for E and H at once.
 
 Points in materials that vary in time, are dispersive or are nonlinear
 step on the GPU too, after the fixed update, as on the CPU. Their values
@@ -52,19 +58,19 @@ end a check later or sooner than on the CPU.
 ## Speed
 
 A dielectric sphere in an open box, 2 ns, on an RTX 3090 against 32
-threads of a Ryzen 9 7950X3D (`cargo test --release -p odezva-solvers-3d
+threads of a Ryzen 9 7950X3D, each run alone (`cargo test --release -p odezva-solvers-3d
 speed -- --ignored --nocapture`, `CELLS` setting the cells per
 wavelength):
 
 | Cells per wavelength | Steps | `fdtd_3d` | `fdtd_3d_gpu` | Faster |
 |---|---|---|---|---|
-| 20 (0.53 M points) | 1477 | 3.0 s | 1.9 s | 1.6× |
-| 30 | 2242 | 11.5 s | 2.5 s | 4.7× |
-| 40 (2.5 M points) | 2953 | 33.4 s | 3.6 s | 9.3× |
+| 20 (0.53 M points) | 1477 | 3.1 s | 1.7 s | 1.8× |
+| 30 | 2242 | 11.9 s | 2.2 s | 5.4× |
+| 40 (2.5 M points) | 2953 | 33.9 s | 3.3 s | 10.3× |
 
 The GPU opens on a thread of its own while the grid is built, which
 hides the second WSL takes to find it, and a solve's runs share it. Of
-the 40-cell run, the GPU steps for about 2 s, some 4 billion points a
+the 40-cell run, the GPU steps for about 1.8 s, some 4 billion points a
 second. The update moves some 85 bytes a point and step: each point's
 place in the table of coefficients takes 16 bits where the table has
 no more than 65 536 entries, 32 otherwise. The shape of its workgroups

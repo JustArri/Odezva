@@ -11,6 +11,10 @@ const NX: u32 = {NX}u;
 const NY: u32 = {NY}u;
 const NZ: u32 = {NZ}u;
 const SX: u32 = {SX}u;
+// The update's workgroups along x, y and z; more along z step the 1D grids.
+const GX: u32 = {GX}u;
+const GY: u32 = {GY}u;
+const GZ: u32 = {GZ}u;
 const SY: u32 = {SY}u;
 const SIZE: u32 = {SIZE}u;
 const JH: u32 = {JH}u;
@@ -116,8 +120,23 @@ fn inside(p: vec3<u32>) -> bool {
     return p.x >= 1u && p.y >= 1u && p.z >= 1u && p.x <= NX && p.y <= NY && p.z <= NZ;
 }
 
+// The place among the 1D grids' points of an invocation in the workgroups
+// past the grid's.
+fn beyond(group: vec3<u32>, local: u32) -> u32 {
+    return (((group.z - GZ) * GY + group.y) * GX + group.x) * {WG_SIZE}u + local;
+}
+
+// The 1D grids' H, with the grid's H: they share nothing.
 @compute @workgroup_size({WG})
-fn update_h(@builtin(global_invocation_id) p: vec3<u32>) {
+fn update_h(
+    @builtin(global_invocation_id) p: vec3<u32>,
+    @builtin(workgroup_id) group: vec3<u32>,
+    @builtin(local_invocation_index) local: u32,
+) {
+    if group.z >= GZ {
+        aux_h(beyond(group, local));
+        return;
+    }
     if !inside(p) {
         return;
     }
@@ -128,8 +147,18 @@ fn update_h(@builtin(global_invocation_id) p: vec3<u32>) {
 {UPDATE_H}
 }
 
+// The 1D grids' E, with the grid's E: the H corrections, which read the
+// 1D grids' E, are done, and the E corrections read only their H.
 @compute @workgroup_size({WG})
-fn update_e(@builtin(global_invocation_id) p: vec3<u32>) {
+fn update_e(
+    @builtin(global_invocation_id) p: vec3<u32>,
+    @builtin(workgroup_id) group: vec3<u32>,
+    @builtin(local_invocation_index) local: u32,
+) {
+    if group.z >= GZ {
+        aux_e(beyond(group, local));
+        return;
+    }
     if !inside(p) {
         return;
     }
@@ -190,17 +219,11 @@ fn keep(k: u32) {
     state[4u * k + 2u] = transverse;
 }
 
+// Before the step, E's and H's alike: E does not change before its update.
 @compute @workgroup_size(64)
-fn keep_e(@builtin(global_invocation_id) id: vec3<u32>) {
-    if id.x < GE {
+fn keep_all(@builtin(global_invocation_id) id: vec3<u32>) {
+    if id.x < GE + GH {
         keep(id.x);
-    }
-}
-
-@compute @workgroup_size(64)
-fn keep_h(@builtin(global_invocation_id) id: vec3<u32>) {
-    if id.x < GH {
-        keep(GE + id.x);
     }
 }
 
@@ -360,52 +383,59 @@ fn copy(o: u32) {
 
 {COPIES}
 
-@compute @workgroup_size(64)
-fn aux_h(@builtin(global_invocation_id) id: vec3<u32>) {
-    if id.x >= AH {
+fn aux_h(j: u32) {
+    if j >= AH {
         return;
     }
-    let r = records[AE + id.x];
-    let k = AE + id.x;
+    let r = records[AE + j];
+    let k = AE + j;
     aux[k] = r.a * aux[k] - r.b * (aux[r.index + 1u] - aux[r.index]);
 }
 
-@compute @workgroup_size(64)
-fn aux_e(@builtin(global_invocation_id) id: vec3<u32>) {
-    if id.x >= AE {
+fn aux_e(j: u32) {
+    if j >= AE {
         return;
     }
-    let r = records[id.x];
+    let r = records[j];
     if r.drive == HELD {
         return;
     }
     if r.drive != NONE {
-        aux[id.x] = drives[step.k * (WAVES + GV) + r.drive];
+        aux[j] = drives[step.k * (WAVES + GV) + r.drive];
         return;
     }
-    aux[id.x] = r.a * aux[id.x] - r.b * (aux[r.index + 1u] - aux[r.index]);
-}
-
-@compute @workgroup_size(256)
-fn gather(@builtin(global_invocation_id) id: vec3<u32>) {
-    if id.x >= step.gather_count {
-        return;
-    }
-    let o = step.gather_offset + id.x;
-    gathered[o] = f[gather_index[o]];
+    aux[j] = r.a * aux[j] - r.b * (aux[r.index + 1u] - aux[r.index]);
 }
 
 var<workgroup> sums: array<f32, 256>;
 
-// ½ ε E² + ½ μ H² over every point's dual cell, one partial sum per
-// workgroup; ghosts have no length and add nothing.
+// What the recording reads after a step: the energy in the first EW
+// workgroups when the step sums it, then the gathered values.
 @compute @workgroup_size(256)
-fn energy(
+fn record(
     @builtin(local_invocation_id) local: vec3<u32>,
     @builtin(workgroup_id) group: vec3<u32>,
 ) {
+    var first = 0u;
+    if step.energy_slot != NONE {
+        if group.x < EW {
+            energy(local.x, group.x);
+            return;
+        }
+        first = EW;
+    }
+    let id = (group.x - first) * 256u + local.x;
+    if id < step.gather_count {
+        let o = step.gather_offset + id;
+        gathered[o] = f[gather_index[o]];
+    }
+}
+
+// ½ ε E² + ½ μ H² over every point's dual cell, one partial sum per
+// workgroup; ghosts have no length and add nothing.
+fn energy(local: u32, group: u32) {
     var sum = 0.0;
-    var i = group.x * 256u + local.x;
+    var i = group * 256u + local;
     while i < SIZE {
         let px = i % SX;
         let py = (i / SX) % SY;
@@ -430,15 +460,15 @@ fn energy(
         }
         i += EW * 256u;
     }
-    sums[local.x] = sum;
+    sums[local] = sum;
     workgroupBarrier();
     for (var width = 128u; width > 0u; width >>= 1u) {
-        if local.x < width {
-            sums[local.x] += sums[local.x + width];
+        if local < width {
+            sums[local] += sums[local + width];
         }
         workgroupBarrier();
     }
-    if local.x == 0u {
-        partials[step.energy_slot * EW + group.x] = sums[0];
+    if local == 0u {
+        partials[step.energy_slot * EW + group] = sums[0];
     }
 }

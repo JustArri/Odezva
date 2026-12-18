@@ -183,19 +183,15 @@ struct Pipelines {
     correct_e: Option<wgpu::ComputePipeline>,
     /// Conductors' walls, with their count.
     walls_h: Option<(wgpu::ComputePipeline, usize)>,
-    /// The general points' keeping before the update and their step
-    /// after it, E's and H's, with their counts.
-    keep_e: Option<(wgpu::ComputePipeline, usize)>,
-    keep_h: Option<(wgpu::ComputePipeline, usize)>,
-    general_e: Option<wgpu::ComputePipeline>,
-    general_h: Option<wgpu::ComputePipeline>,
+    /// The general points' keeping before the step, with their count,
+    /// and their step after each update, E's and H's with their counts.
+    keep: Option<(wgpu::ComputePipeline, usize)>,
+    general_e: Option<(wgpu::ComputePipeline, usize)>,
+    general_h: Option<(wgpu::ComputePipeline, usize)>,
     /// Per axis, H's ghosts' copies and E's periodic ones, with their count.
     copies_h: Vec<(wgpu::ComputePipeline, usize)>,
     copies_e: Vec<(wgpu::ComputePipeline, usize)>,
-    aux_h: Option<wgpu::ComputePipeline>,
-    aux_e: Option<wgpu::ComputePipeline>,
-    gather: wgpu::ComputePipeline,
-    energy: wgpu::ComputePipeline,
+    record: wgpu::ComputePipeline,
 }
 
 /// A run's GPU: the fields and the 1D grids on it, what the recording
@@ -429,6 +425,13 @@ impl Gpu {
         };
         let jh = gather_terms(&corrections.h, false);
         let je = gather_terms(&corrections.e, true);
+        // The 1D grids step with the grid's updates, between the
+        // corrections: the H corrections read only their E, the E
+        // corrections only their H.
+        debug_assert!(targets.iter().enumerate().all(|(t, place)| {
+            (place[1]..place[1] + place[2])
+                .all(|k| ((terms[k as usize].index as usize) < ae) == (t < jh))
+        }));
 
         // H's ghosts and E's periodic copies, per axis in order, as the CPU
         // makes them.
@@ -667,6 +670,7 @@ impl Gpu {
         let source = shader(ShaderSpec {
             n,
             s,
+            grid: grid(s),
             size,
             targets: (jh, je),
             aux: (ae, ah),
@@ -803,16 +807,13 @@ impl Gpu {
             correct_h: some(jh, "correct_h"),
             correct_e: some(je, "correct_e"),
             walls_h: some(walls.len(), "walls_h").map(|pipeline| (pipeline, walls.len())),
-            keep_e: some(counts[0], "keep_e").map(|pipeline| (pipeline, counts[0])),
-            keep_h: some(counts[1], "keep_h").map(|pipeline| (pipeline, counts[1])),
-            general_e: some(counts[0], "general_e"),
-            general_h: some(counts[1], "general_h"),
+            keep: some(counts[0] + counts[1], "keep_all")
+                .map(|pipeline| (pipeline, counts[0] + counts[1])),
+            general_e: some(counts[0], "general_e").map(|pipeline| (pipeline, counts[0])),
+            general_h: some(counts[1], "general_h").map(|pipeline| (pipeline, counts[1])),
             copies_h: copy_pipelines(&ranges_h, "h"),
             copies_e: copy_pipelines(&ranges_e, "e"),
-            aux_h: some(ah, "aux_h"),
-            aux_e: some(ae, "aux_e"),
-            gather: pipeline("gather"),
-            energy: pipeline("energy"),
+            record: pipeline("record"),
         };
         Ok(Self {
             device,
@@ -892,7 +893,7 @@ impl Gpu {
                 k: k as u32,
                 gather_offset: indices.len() as u32,
                 gather_count: step_reads.len() as u32,
-                energy_slot: slot as u32,
+                energy_slot: if energy[k] { slot as u32 } else { NONE },
             };
             indices.extend_from_slice(step_reads);
             slots.push(energy[k].then(|| {
@@ -921,20 +922,26 @@ impl Gpu {
                 label: None,
                 timestamp_writes: None,
             });
-            let grid: [u32; 3] = std::array::from_fn(|a| self.s[a].div_ceil(WORKGROUP[a]) as u32);
+            let grid = grid(self.s);
+            // The 1D grids' points take workgroups past the grid's along z.
+            let layer = (grid[0] * grid[1]) as usize * WORKGROUP.iter().product::<usize>();
+            let (ae, ah) = self.aux;
+            let (z_h, z_e) = (
+                grid[2] + ah.div_ceil(layer) as u32,
+                grid[2] + ae.div_ceil(layer) as u32,
+            );
             let linear = |count: usize| count.div_ceil(64) as u32;
             let p = &self.pipelines;
             let (jh, je) = self.targets;
-            let (ae, ah) = self.aux;
             for (k, (step_reads, slot)) in reads.iter().zip(&slots).enumerate() {
                 let offset = [(k as u64 * STEP_STRIDE) as u32];
                 pass.set_bind_group(0, &buffers.bind_group, &offset);
-                if let Some((pipeline, count)) = &p.keep_h {
+                if let Some((pipeline, count)) = &p.keep {
                     pass.set_pipeline(pipeline);
                     pass.dispatch_workgroups(linear(*count), 1, 1);
                 }
                 pass.set_pipeline(&p.update_h);
-                pass.dispatch_workgroups(grid[0], grid[1], grid[2]);
+                pass.dispatch_workgroups(grid[0], grid[1], z_h);
                 if let Some((pipeline, count)) = &p.walls_h {
                     pass.set_pipeline(pipeline);
                     pass.dispatch_workgroups(linear(*count), 1, 1);
@@ -943,7 +950,7 @@ impl Gpu {
                     pass.set_pipeline(pipeline);
                     pass.dispatch_workgroups(linear(jh), 1, 1);
                 }
-                if let (Some(pipeline), Some((_, count))) = (&p.general_h, &p.keep_h) {
+                if let Some((pipeline, count)) = &p.general_h {
                     pass.set_pipeline(pipeline);
                     pass.dispatch_workgroups(linear(*count), 1, 1);
                 }
@@ -951,21 +958,13 @@ impl Gpu {
                     pass.set_pipeline(pipeline);
                     pass.dispatch_workgroups(linear(*count), 1, 1);
                 }
-                if let Some(pipeline) = &p.aux_h {
-                    pass.set_pipeline(pipeline);
-                    pass.dispatch_workgroups(linear(ah), 1, 1);
-                }
-                if let Some((pipeline, count)) = &p.keep_e {
-                    pass.set_pipeline(pipeline);
-                    pass.dispatch_workgroups(linear(*count), 1, 1);
-                }
                 pass.set_pipeline(&p.update_e);
-                pass.dispatch_workgroups(grid[0], grid[1], grid[2]);
+                pass.dispatch_workgroups(grid[0], grid[1], z_e);
                 if let Some(pipeline) = &p.correct_e {
                     pass.set_pipeline(pipeline);
                     pass.dispatch_workgroups(linear(je), 1, 1);
                 }
-                if let (Some(pipeline), Some((_, count))) = (&p.general_e, &p.keep_e) {
+                if let Some((pipeline, count)) = &p.general_e {
                     pass.set_pipeline(pipeline);
                     pass.dispatch_workgroups(linear(*count), 1, 1);
                 }
@@ -973,17 +972,11 @@ impl Gpu {
                     pass.set_pipeline(pipeline);
                     pass.dispatch_workgroups(linear(*count), 1, 1);
                 }
-                if let Some(pipeline) = &p.aux_e {
-                    pass.set_pipeline(pipeline);
-                    pass.dispatch_workgroups(linear(ae), 1, 1);
-                }
-                if !step_reads.is_empty() {
-                    pass.set_pipeline(&p.gather);
-                    pass.dispatch_workgroups(step_reads.len().div_ceil(256) as u32, 1, 1);
-                }
-                if slot.is_some() {
-                    pass.set_pipeline(&p.energy);
-                    pass.dispatch_workgroups(self.groups as u32, 1, 1);
+                let groups =
+                    if slot.is_some() { self.groups } else { 0 } + step_reads.len().div_ceil(256);
+                if groups > 0 {
+                    pass.set_pipeline(&p.record);
+                    pass.dispatch_workgroups(groups as u32, 1, 1);
                 }
             }
         }
@@ -1125,6 +1118,8 @@ impl Gpu {
 struct ShaderSpec<'a> {
     n: [usize; 3],
     s: [usize; 3],
+    /// The update's workgroups along each axis.
+    grid: [u32; 3],
     size: usize,
     targets: (usize, usize),
     aux: (usize, usize),
@@ -1141,6 +1136,11 @@ struct ShaderSpec<'a> {
     dt: f64,
     /// Whether `coef` holds two places to a word.
     narrow: bool,
+}
+
+/// The update's workgroups along each axis, for arrays of `s` points.
+fn grid(s: [usize; 3]) -> [u32; 3] {
+    std::array::from_fn(|a| s[a].div_ceil(WORKGROUP[a]) as u32)
 }
 
 /// The shader's source: the template with its constants, and each
@@ -1261,6 +1261,13 @@ fn copy_{field}{axis}(@builtin(global_invocation_id) id: vec3<u32>) {{
         .replace("{DT}", &format!("{:e}", spec.dt as f32))
         .replace("{NARROW}", &spec.narrow.to_string())
         .replace("{WG}", &WORKGROUP.map(|size| size.to_string()).join(", "))
+        .replace(
+            "{WG_SIZE}",
+            &WORKGROUP.iter().product::<usize>().to_string(),
+        )
+        .replace("{GX}", &spec.grid[0].to_string())
+        .replace("{GY}", &spec.grid[1].to_string())
+        .replace("{GZ}", &spec.grid[2].to_string())
         .replace("{UPDATE_H}", &updates(Component::H))
         .replace("{UPDATE_E}", &updates(Component::E))
         .replace("{COPIES}", &copies)
