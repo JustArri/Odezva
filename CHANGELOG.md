@@ -6,6 +6,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
 ### Added
+ - a design proposal for compressing recordings
  - a 3D view of 3D field monitors, with cutting planes normal to each axis inside the volume and its objects
  - folders for saved projects, and each project's creation and last-saved dates, sortable in the list
  - a single-precision setting for the 3D FDTD on the CPU, about 1.6x faster on large grids
