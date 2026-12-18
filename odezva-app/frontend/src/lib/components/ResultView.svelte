@@ -2300,6 +2300,9 @@
         <SideCard name="display" title="Display">
             <div class="text-muted flex flex-wrap items-center gap-3">
                 {@render smoothControl()}
+                {#if !vectorShown}
+                    {@render isolineControls()}
+                {/if}
                 {@render scaleControls(diverging, unit)}
                 {#if structure.length}
                     {@render structureControls()}
@@ -2342,6 +2345,7 @@
             valueUnit={shown.unit}
             overlay={player ? overlay : undefined}
             iso={isoValues(shown.planeValues ?? planeValues)}
+            isolines={ui.fieldIsolines.show && !vectorShown ? ui.fieldIsolines.count : null}
             streams={streamOptions}
             {panel} />
     {:else}
@@ -2364,6 +2368,7 @@
                 structureOpacity={ui.structure.opacity}
                 overlay={player ? overlay : undefined}
                 {panel}
+                isolines={ui.fieldIsolines.show && !vectorShown ? ui.fieldIsolines.count : null}
                 vectors={vectorShown
                     ? {
                           ...arrowVectors((seriesRefs ? seriesFrames : grid) ?? {}),
@@ -2775,6 +2780,34 @@
                 {units.time.name}
             {/if}
         </span>
+    </div>
+{/snippet}
+
+{#snippet isolineControls()}
+    {@const setting = ui.fieldIsolines}
+    <div class="flex items-center gap-1.5" role="group" aria-label="Isolines">
+        <label
+            class="flex items-center gap-1.5"
+            title="Lines of equal value, evenly spaced inside the color scale">
+            <input
+                type="checkbox"
+                class="accent-(--c-accent)"
+                checked={setting.show}
+                onchange={(event) =>
+                    (ui.fieldIsolines = { ...setting, show: event.currentTarget.checked })} />
+            Isolines
+        </label>
+        <select
+            class="control h-7 w-auto py-0 text-xs"
+            aria-label="How many isolines"
+            disabled={!setting.show}
+            value={setting.count}
+            onchange={(event) =>
+                (ui.fieldIsolines = { ...setting, count: Number(event.currentTarget.value) })}>
+            {#each [3, 5, 9, 15, 19] as n (n)}
+                <option value={n}>{n} levels</option>
+            {/each}
+        </select>
     </div>
 {/snippet}
 
