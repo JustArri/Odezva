@@ -33,44 +33,55 @@
     }
 </script>
 
-<div class="grid gap-1">
-    <h4 class="eyebrow">Data</h4>
-    <ul class="grid gap-0.5 text-xs">
-        {#each arrays as { name, ref } (ref.dataset)}
-            <li class="flex items-center gap-2">
-                <button
-                    type="button"
-                    class="text-accent inline-flex items-center gap-1 hover:underline"
-                    title="Download {name} as a NumPy file"
-                    onclick={() => save(name, ref)}>
-                    <Icon icon={download} class="size-3.5" />{name}.npy
-                </button>
-                <span class="text-faint">
-                    {ref.dtype} [{ref.shape.join(' × ')}]{ref.unit ? ` · ${ref.unit}` : ''}
-                </span>
-                <a
-                    class="text-faint ml-auto font-mono hover:underline"
-                    href={datasetUrl(job, output, ref.dataset)}
-                    target="_blank"
-                    rel="noreferrer"
-                    title="The same array as JSON">
-                    JSON
-                </a>
-            </li>
-        {/each}
-    </ul>
-    {#if vtk && typeof output === 'number'}
-        <a
-            class="text-accent inline-flex items-center gap-1 text-xs hover:underline"
-            href={vtkUrl(job, output)}
-            download
-            title={vtk === 'series'
-                ? 'Every frame as VTK rectilinear grids with a .pvd collection, zipped, for ParaView, VisIt or PyVista'
-                : 'The field as a VTK rectilinear grid, real and imaginary parts, for ParaView, VisIt or PyVista'}>
-            <Icon icon={download} class="size-3.5" />{vtk === 'series'
-                ? 'VTK (.zip)'
-                : 'VTK (.vtr)'}
-        </a>
-    {/if}
-    {#if error}<p class="text-danger text-xs">{error}</p>{/if}
-</div>
+<!-- Folded, so the downloads take no room until wanted. -->
+<details class="group">
+    <summary class="eyebrow hover:text-fg w-fit cursor-pointer select-none">
+        Data and downloads
+        <span class="text-faint font-normal normal-case">
+            · {arrays.length}
+            {arrays.length === 1 ? 'array' : 'arrays'}{vtk && typeof output === 'number'
+                ? ' · VTK'
+                : ''}
+        </span>
+    </summary>
+    <div class="mt-1 grid gap-1">
+        <ul class="grid gap-0.5 text-xs">
+            {#each arrays as { name, ref } (ref.dataset)}
+                <li class="flex items-center gap-2">
+                    <button
+                        type="button"
+                        class="text-accent inline-flex items-center gap-1 hover:underline"
+                        title="Download {name} as a NumPy file"
+                        onclick={() => save(name, ref)}>
+                        <Icon icon={download} class="size-3.5" />{name}.npy
+                    </button>
+                    <span class="text-faint">
+                        {ref.dtype} [{ref.shape.join(' × ')}]{ref.unit ? ` · ${ref.unit}` : ''}
+                    </span>
+                    <a
+                        class="text-faint ml-auto font-mono hover:underline"
+                        href={datasetUrl(job, output, ref.dataset)}
+                        target="_blank"
+                        rel="noreferrer"
+                        title="The same array as JSON">
+                        JSON
+                    </a>
+                </li>
+            {/each}
+        </ul>
+        {#if vtk && typeof output === 'number'}
+            <a
+                class="text-accent inline-flex items-center gap-1 text-xs hover:underline"
+                href={vtkUrl(job, output)}
+                download
+                title={vtk === 'series'
+                    ? 'Every frame as VTK rectilinear grids with a .pvd collection, zipped, for ParaView, VisIt or PyVista'
+                    : 'The field as a VTK rectilinear grid, real and imaginary parts, for ParaView, VisIt or PyVista'}>
+                <Icon icon={download} class="size-3.5" />{vtk === 'series'
+                    ? 'VTK (.zip)'
+                    : 'VTK (.vtr)'}
+            </a>
+        {/if}
+        {#if error}<p class="text-danger text-xs">{error}</p>{/if}
+    </div>
+</details>

@@ -650,24 +650,19 @@
 
     // A 2D snapshot's map: a component or the magnitude, and its part.
     let mapComponent = $state<MapComponent | null>(null);
-    let mapPart = $state<MapPart | 'phase'>('re');
+    // `phase` is the field at the instant the player shows, Re{c·e^{jφ}}: Re and Im are its
+    // instants φ = 0° and −90°; the other parts hold over the whole period.
+    let mapPart = $state<MapPart | 'phase'>('phase');
     const mapShown = $derived<MapComponent>(
         mapComponent && mapChoices.includes(mapComponent) ? mapComponent : shown
     );
-    // The magnitude has no real or imaginary part, but has a value at each
-    // phase; a component's peak is its |·|.
+    // The vector shows only at an instant; a component's peak is its |·|.
     const mapPartShown = $derived<MapPart | 'phase'>(
-        mapShown === 'magnitude'
-            ? mapPart === 're' || mapPart === 'im'
-                ? 'abs'
-                : mapPart
-            : mapShown === 'vector'
-              ? mapPart === 'im' || mapPart === 'phase'
-                  ? mapPart
-                  : 're'
-              : mapPart === 'peak'
-                ? 'abs'
-                : mapPart
+        mapPart === 're' || mapPart === 'im' || mapShown === 'vector'
+            ? 'phase'
+            : mapShown !== 'magnitude' && mapPart === 'peak'
+              ? 'abs'
+              : mapPart
     );
     /** Whether a map shows the whole vector, colored by its components. */
     const vectorShown = $derived(
@@ -685,6 +680,9 @@
         phase: 'Phase'
     } as const;
     const partTitles: Partial<Record<MapPart | 'phase', string>> = {
+        re: 'The real part: the field at φ = 0°, where the player stands',
+        im: 'The imaginary part: the field at φ = −90° (270°), where the player stands',
+        abs: 'The modulus, which holds over the whole period',
         peak: 'The largest the magnitude gets over one period',
         rms: 'The root-mean-square value over one period',
         phase: 'Play the field through one period, Re{c·e^{jφ}}'
@@ -855,8 +853,12 @@
         };
     });
 
-    // Counts that divide 360, so every frame falls on a whole degree.
-    const phaseCounts = [12, 18, 24, 36, 60, 72, 120, 180, 360];
+    // Counts that divide 360 by quarters too, so Im (270°) is a frame.
+    const phaseCounts = [12, 24, 36, 60, 72, 120, 180, 360];
+    /** The frame at `degrees`, or the nearest. */
+    const phaseFrameAt = (degrees: number) =>
+        Math.round((degrees / 360) * phaseFrames.length) % phaseFrames.length;
+    const shownPhase = $derived(phaseFrames[Math.min(phaseFrame, phaseFrames.length - 1)] ?? 0);
 
     // Another count keeps the phase shown as near as its frames allow.
     function setPhaseFrames(count: number) {
@@ -1115,20 +1117,27 @@
     {:else if result.data.type === 'field_snapshot' && isMap2d(arrays)}
         {@const data = result.data}
         {@const phase = phaseFrames[Math.min(phaseFrame, phaseFrames.length - 1)]}
+        {@const instant = phase === 0 ? 'Re' : phase === 270 ? 'Im' : null}
         {@const name =
-            mapShown === 'vector'
-                ? mapPartShown === 'phase'
-                    ? vectorName
-                    : `${partNames[mapPartShown]} ${phasorVectorName}`
+            mapPartShown === 'phase'
+                ? mapShown === 'vector'
+                    ? instant
+                        ? `${instant} ${phasorVectorName}`
+                        : `${vectorName} at φ = ${phase}°`
+                    : mapShown === 'magnitude'
+                      ? instant
+                          ? `|${instant} ${phasorVectorName}|`
+                          : `${magnitudeName} at φ = ${phase}°`
+                      : instant
+                        ? `${instant} ${phasorName(mapShown)}`
+                        : `${componentName(mapShown)} at φ = ${phase}°`
                 : mapShown === 'magnitude'
                   ? mapPartShown === 'peak' || mapPartShown === 'rms'
                       ? `${partNames[mapPartShown]} ${magnitudeName}`
                       : phasorMagnitudeName
-                  : mapPartShown === 'phase'
-                    ? componentName(mapShown)
-                    : mapPartShown === 'rms'
-                      ? `RMS ${componentName(mapShown)}`
-                      : `${partNames[mapPartShown]} ${phasorName(mapShown)}`}
+                  : mapPartShown === 'rms'
+                    ? `RMS ${componentName(mapShown)}`
+                    : `|${phasorName(mapShown)}|`}
         <div class="grid gap-1">
             {#snippet heading()}
                 <h4 class="eyebrow">
@@ -1138,19 +1147,16 @@
                 {@render mapPicker(true)}
             {/snippet}
             {#if mapPartShown === 'phase'}
-                {@const period = 1 / data.frequency}
                 {@render map2d(
                     arrays,
                     phaseValues(arrays, mapShown, phase),
                     signedMap,
-                    `${name} at φ = ${phase}°`,
+                    name,
                     fieldLabel || '1',
                     phaseRange,
                     heading,
                     (cut) => phaseValues(cut, mapShown, phase)
                 )}
-                <Playback times={phaseFrames} unit="°" axis="φ" bind:index={phaseFrame} />
-                {@render phaseFrameControls(period, phase)}
             {:else}
                 {@render map2d(
                     arrays,
@@ -1163,6 +1169,16 @@
                     (cut) => mapValues(cut, mapShown, mapPartShown)
                 )}
             {/if}
+            <!-- One player for every part: moving it shows the field at that instant. -->
+            <Playback
+                times={phaseFrames}
+                unit="°"
+                axis="φ"
+                bind:index={phaseFrame}
+                onmove={() => {
+                    if (mapPartShown !== 'phase') mapPart = 'phase';
+                }} />
+            {@render phaseFrameControls(1 / data.frequency, phase)}
         </div>
     {:else if result.data.type === 'field_snapshot'}
         {@const data = result.data}
@@ -2126,27 +2142,32 @@
     </div>
     {#if parts}
         <div class="flex gap-1 text-xs" role="group" aria-label="Part of the complex value">
-            {#each ['re', 'im', 'abs', 'peak', 'rms', 'phase'] as const as p (p)}
+            {#each ['re', 'im', 'abs', 'peak', 'rms'] as const as p (p)}
+                {@const on =
+                    p === 're' || p === 'im'
+                        ? mapPartShown === 'phase' && shownPhase === (p === 're' ? 0 : 270)
+                        : mapPartShown === p}
                 <button
                     type="button"
                     class={[
                         'rounded-md px-2 py-0.5 disabled:opacity-40',
-                        mapPartShown === p
-                            ? 'bg-accent-soft text-accent'
-                            : 'text-muted hover:bg-hover'
+                        on ? 'bg-accent-soft text-accent' : 'text-muted hover:bg-hover'
                     ]}
-                    aria-pressed={mapPartShown === p}
-                    disabled={mapShown === 'magnitude'
-                        ? p === 're' || p === 'im'
-                        : mapShown === 'vector'
-                          ? p === 'abs' || p === 'peak' || p === 'rms'
-                          : p === 'peak'}
+                    aria-pressed={on}
+                    disabled={mapShown === 'vector'
+                        ? p === 'abs' || p === 'peak' || p === 'rms'
+                        : mapShown !== 'magnitude' && p === 'peak'}
                     title={mapShown === 'vector' && (p === 'abs' || p === 'peak' || p === 'rms')
-                        ? 'The vector shows at an instant: its real or imaginary part, or a phase'
+                        ? 'The vector shows at an instant: Re, Im or where the player stands'
                         : mapShown !== 'magnitude' && p === 'peak'
                           ? "A component's peak is its |·|"
                           : partTitles[p]}
-                    onclick={() => (mapPart = p)}>
+                    onclick={() => {
+                        if (p === 're' || p === 'im') {
+                            mapPart = 'phase';
+                            phaseFrame = phaseFrameAt(p === 're' ? 0 : 270);
+                        } else mapPart = p;
+                    }}>
                     {partNames[p]}
                 </button>
             {/each}
@@ -2246,15 +2267,31 @@
             </div>
         {/if}
         {#if shows3d}
-            <!-- Each plane's switch, position and place together, so a wrapped row reads. -->
-            {#each planes3dShown as axis (axis)}
-                {@const count = count3d(axis)}
-                {@const index = index3d(axis)}
-                <div
-                    class="border-line flex items-center gap-1.5 rounded-md border px-2 py-0.5"
-                    role="group"
-                    aria-label="The {planeAxes[axis].join('')} plane">
-                    <label class="flex items-center gap-1.5" title="The plane normal to {axis}">
+            <!-- One row per plane, aligned: its switch, its position along its normal, and where it is. -->
+            {@const onCount = planes3dShown.filter((axis) => planes3d[axis].on).length}
+            <div
+                class="border-line grid grid-cols-[auto_minmax(8rem,14rem)_auto] items-center gap-x-2 gap-y-1 rounded-md border px-2 py-1"
+                role="group"
+                aria-label="Planes">
+                <label class="col-span-3 flex items-center gap-1.5" title="Every plane at once">
+                    <input
+                        type="checkbox"
+                        class="accent-(--c-accent)"
+                        checked={onCount === planes3dShown.length}
+                        indeterminate={onCount > 0 && onCount < planes3dShown.length}
+                        onchange={(event) => {
+                            const on = event.currentTarget.checked;
+                            for (const axis of planes3dShown)
+                                planes3d[axis] = { ...planes3d[axis], on };
+                        }} />
+                    Planes
+                </label>
+                {#each planes3dShown as axis (axis)}
+                    {@const count = count3d(axis)}
+                    {@const index = index3d(axis)}
+                    <label
+                        class="flex items-center gap-1.5 pl-3 tabular-nums"
+                        title="The plane normal to {axis}">
                         <input
                             type="checkbox"
                             class="accent-(--c-accent)"
@@ -2269,7 +2306,7 @@
                     {#if count > 1}
                         <input
                             type="range"
-                            class="range w-24"
+                            class="range w-full"
                             style:--fill="{(index / (count - 1)) * 100}%"
                             min="0"
                             max={count - 1}
@@ -2282,14 +2319,19 @@
                                     ...planes3d[axis],
                                     index: event.currentTarget.valueAsNumber
                                 })} />
+                    {:else}
+                        <span class="text-faint">the monitor's plane</span>
                     {/if}
-                    <span class={['tabular-nums', !planes3d[axis].on && 'opacity-40']}>
-                        {count > 1 ? '' : "the monitor's plane,"}
+                    <span
+                        class={[
+                            'text-right whitespace-nowrap tabular-nums',
+                            !planes3d[axis].on && 'opacity-40'
+                        ]}>
                         {axis} = {formatNumber(grid3d ? grid3d[axis][index] : 0)}
                         {units.length.name}
                     </span>
-                </div>
-            {/each}
+                {/each}
+            </div>
             {#if result.data.type === 'field_snapshot' || result.data.type === 'field_series'}
                 {@const arrows = ui.fieldArrows}
                 <div
