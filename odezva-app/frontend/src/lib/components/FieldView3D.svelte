@@ -236,7 +236,69 @@
     /** Until the camera is turned, panned or zoomed, it follows the view's size. */
     let placed = false;
 
-    const render = () => renderer && camera && renderer.render(scene, camera);
+    // Looking along an axis, as Fusion 360's view cube does, the view is orthographic, so
+    // the faces show true to scale; turning it returns to perspective.
+    let ortho: THREE.OrthographicCamera | null = null;
+    /** The axis looked along, signed, while the view is orthographic. */
+    let face = $state<{ axis: Axis3; sign: 1 | -1 } | null>(null);
+    /** The direction from the target to the camera while looking along an axis. */
+    let faceDirection = new THREE.Vector3();
+    const viewing = () => (face ? ortho : camera);
+
+    const render = () => {
+        const shown = viewing();
+        if (renderer && shown) renderer.render(scene, shown);
+    };
+
+    /** Looks along `axis` from its `sign` side, orthographically, the volume fitted. */
+    function lookAlong(axis: Axis3, sign: 1 | -1) {
+        if (!ortho || !controls || !camera) return;
+        const center = new THREE.Vector3(...box.min.map((min, a) => (min + box.max[a]) / 2));
+        const size = box.max.map((max, a) => max - box.min[a]);
+        const a = AXES.indexOf(axis);
+        // The extents across the view: z stays up, except looking along z, where y is.
+        const [across, up] = a === 2 ? [size[0], size[1]] : [size[a === 0 ? 1 : 0], size[2]];
+        const aspect = width / viewHeight || 1;
+        const half = 0.55 * Math.max(up, across / aspect) || 10;
+        Object.assign(ortho, {
+            left: -half * aspect,
+            right: half * aspect,
+            top: half,
+            bottom: -half,
+            zoom: 1
+        });
+        const distance = 4 * Math.hypot(...size) || 100;
+        ortho.near = distance / 1000;
+        ortho.far = distance * 100;
+        ortho.updateProjectionMatrix();
+        faceDirection = new THREE.Vector3().setComponent(a, sign);
+        // Straight down z the up axis would be the view's: a hair's tilt keeps y up on screen.
+        if (a === 2) faceDirection.y = -1e-4 * sign;
+        faceDirection.normalize();
+        ortho.position.copy(center).addScaledVector(faceDirection, distance);
+        face = { axis, sign };
+        controls.object = ortho;
+        controls.target.copy(center);
+        controls.update();
+        placed = true;
+        render();
+        readProbe();
+    }
+
+    /** Back to the perspective camera where the orthographic one stood, at the same scale. */
+    function leaveFace() {
+        if (!face || !ortho || !camera || !controls) return;
+        const direction = ortho.position.clone().sub(controls.target).normalize();
+        const half = ortho.top / ortho.zoom;
+        const distance = half / Math.tan((camera.fov * Math.PI) / 180 / 2);
+        camera.position.copy(controls.target).addScaledVector(direction, distance);
+        camera.near = distance / 1000;
+        camera.far = distance * 100;
+        camera.updateProjectionMatrix();
+        face = null;
+        controls.object = camera;
+        controls.update();
+    }
 
     // The field under the pointer, on the first plane it shows through to.
     const raycaster = new THREE.Raycaster();
@@ -253,7 +315,7 @@
         probe = null;
         if (!pointer || !camera) return;
         scene.updateMatrixWorld();
-        raycaster.setFromCamera(pointer, camera);
+        raycaster.setFromCamera(pointer, viewing()!);
         const owners = new Map([...quads].map(([normal, quad]) => [quad.mesh, normal]));
         for (const hit of raycaster.intersectObjects([...owners.keys()], false)) {
             const normal = owners.get(hit.object as THREE.Mesh);
@@ -625,6 +687,10 @@
 
     function fit() {
         if (!camera || !controls) return;
+        if (face) {
+            face = null;
+            controls.object = camera;
+        }
         const center = new THREE.Vector3(...box.min.map((min, a) => (min + box.max[a]) / 2));
         const radius = 0.5 * Math.hypot(...box.max.map((max, a) => max - box.min[a])) || 10;
         const fov = (camera.fov * Math.PI) / 180;
@@ -647,6 +713,12 @@
         renderer.setSize(width, viewHeight);
         camera.aspect = width / viewHeight;
         camera.updateProjectionMatrix();
+        if (ortho) {
+            const half = ortho.top;
+            ortho.left = -half * (width / viewHeight);
+            ortho.right = half * (width / viewHeight);
+            ortho.updateProjectionMatrix();
+        }
         if (placed) render();
         else fit();
     }
@@ -659,7 +731,14 @@
         camera.up.set(0, 0, 1);
         controls = new OrbitControls(camera, renderer.domElement);
         controls.addEventListener('start', () => (placed = true));
+        ortho = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.01, 1e6);
+        ortho.up.set(0, 0, 1);
         controls.addEventListener('change', () => {
+            // Turned away from the axis: perspective again. Zooming and panning keep it.
+            if (face && ortho) {
+                const direction = ortho.position.clone().sub(controls!.target).normalize();
+                if (direction.dot(faceDirection) < 0.99999) leaveFace();
+            }
             render();
             readProbe();
         });
@@ -793,6 +872,28 @@ the top left, the color bar at the left edge, the controls on the right, a playe
         onclick={fit}>
         <Icon icon={scan} class="size-3.5" />
     </button>
+    <!-- Views along each axis, orthographic, as Fusion 360's view cube; again for the far side. -->
+    <div
+        class={['absolute top-1.5 flex gap-1', panel ? 'right-[4.75rem]' : 'right-10']}
+        role="group"
+        aria-label="Views along an axis">
+        {#each AXES as axis (axis)}
+            {@const on = face?.axis === axis}
+            <button
+                type="button"
+                class={[
+                    'btn btn-ghost btn-sm bg-panel/80 h-7 min-w-7 px-1 text-xs tabular-nums',
+                    on && 'text-accent'
+                ]}
+                aria-pressed={on}
+                title={on
+                    ? `Looking along ${face?.sign === 1 ? '−' : '+'}${axis}, orthographic; again for the other side, turn the view for perspective`
+                    : `Look along −${axis}, from its + side, orthographic`}
+                onclick={() => lookAlong(axis, on && face?.sign === 1 ? -1 : 1)}>
+                {on && face?.sign === -1 ? '−' : ''}{axis.toUpperCase()}
+            </button>
+        {/each}
+    </div>
     {#if panel}
         <ViewPanel>{@render panel()}</ViewPanel>
     {/if}
