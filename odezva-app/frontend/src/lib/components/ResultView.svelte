@@ -840,6 +840,36 @@
 
     // Arrows hold their scale as the field plays: a snapshot's peak over the period on the
     // planes, a series' largest magnitude.
+    /** The field vector at a volume node, at the instant shown: the phase arrows take, or
+     * the series' frame. */
+    const volumeAt = $derived.by(() => {
+        const source = seriesRefs ? rawFrames : loadedArrays;
+        if (!source) return null;
+        const fields = AXES3.map((c) => source[c] ?? null);
+        if (!fields.some(Boolean)) return null;
+        const angle = (arrowPhase * Math.PI) / 180;
+        const [cos, sin] = [Math.cos(angle), Math.sin(angle)];
+        return (node: number) =>
+            fields.map((field) =>
+                !field
+                    ? 0
+                    : field.complex
+                      ? field.data[2 * node] * cos - field.data[2 * node + 1] * sin
+                      : field.data[node]
+            ) as [number, number, number];
+    });
+
+    /** Field lines through the volume, while they are on. */
+    const streamOptions = $derived(
+        ui.fieldStreams.show &&
+            shows3d &&
+            planes3dShown.length === 3 &&
+            volumeAt &&
+            (result.data.type === 'field_snapshot' || result.data.type === 'field_series')
+            ? { at: volumeAt, skip: inConductor, count: ui.fieldStreams.count }
+            : null
+    );
+
     const arrowOptions = $derived.by<ArrowOptions | null>(() => {
         if (!arrowsShown || !shows3d) return null;
         const { density, scaled, where } = ui.fieldArrows;
@@ -864,17 +894,8 @@
         if (where !== 'volume') return { density, scaled, top, name, unit };
         if (!source) return null;
         // Read only at the nodes arrows stand on.
-        const fields = AXES3.map((c) => source[c] ?? null);
-        const angle = (arrowPhase * Math.PI) / 180;
-        const [cos, sin] = [Math.cos(angle), Math.sin(angle)];
-        const at = (node: number) =>
-            fields.map((field) =>
-                !field
-                    ? 0
-                    : field.complex
-                      ? field.data[2 * node] * cos - field.data[2 * node + 1] * sin
-                      : field.data[node]
-            ) as [number, number, number];
+        const at = volumeAt;
+        if (!at) return null;
         return {
             density,
             scaled,
@@ -2321,6 +2342,7 @@
             valueUnit={shown.unit}
             overlay={player ? overlay : undefined}
             iso={isoValues(shown.planeValues ?? planeValues)}
+            streams={streamOptions}
             {panel} />
     {:else}
         <!-- A flat map keeps a margin for its axes; the 3D view runs to the edges. -->
@@ -2545,6 +2567,44 @@
                         <span class={['tabular-nums', !iso.show && 'opacity-40']}>
                             {Math.round(iso.level * 100)} %
                         </span>
+                    </div>
+                {/if}
+                <!-- Lines along the field, at the instant shown, through the volume. -->
+                {#if planes3dShown.length === 3}
+                    {@const streams = ui.fieldStreams}
+                    <div
+                        class="border-line flex flex-wrap items-center gap-1.5 rounded-md border px-2 py-0.5"
+                        role="group"
+                        aria-label="Field lines">
+                        <label
+                            class="flex items-center gap-1.5"
+                            title="Lines along the field at the instant shown, from where it is strongest, colored by strength">
+                            <input
+                                type="checkbox"
+                                class="accent-(--c-accent)"
+                                checked={streams.show}
+                                onchange={(event) =>
+                                    (ui.fieldStreams = {
+                                        ...streams,
+                                        show: event.currentTarget.checked
+                                    })} />
+                            Field lines
+                        </label>
+                        <select
+                            class="control h-7 w-auto py-0 text-xs"
+                            aria-label="How many field lines"
+                            title="How many lines at most"
+                            disabled={!streams.show}
+                            value={streams.count}
+                            onchange={(event) =>
+                                (ui.fieldStreams = {
+                                    ...streams,
+                                    count: Number(event.currentTarget.value)
+                                })}>
+                            {#each [10, 20, 40, 80, 160] as n (n)}
+                                <option value={n}>{n} lines</option>
+                            {/each}
+                        </select>
                     </div>
                 {/if}
             {/if}

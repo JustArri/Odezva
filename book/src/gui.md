@@ -302,6 +302,15 @@ with a color bar and the value under the mouse below it:
   the view returns to perspective from where it stood, at the same
   scale. Looking along z keeps y up on screen. **Fit** returns to the
   first perspective view.
+- **Field lines** (3D view, volume field monitors) trace the field at
+  the instant shown, as arrows take it, up to the number chosen. Each
+  line steps along the field's direction by RK4, the field trilinear in
+  each cell, and stops at the volume's edge, at a conductor, where the
+  field falls under 2 % of its largest, or where it closes on itself, as
+  around a wire. Seeds go where the field is strongest, one in each of
+  about as many blocks as lines and none where a line already passes, so
+  the lines spread. They are colored by strength on the sequential
+  colors, the strongest full.
 - An **Isosurface** (3D view, volume monitors) shows where the value
   shown reaches a level through the whole volume, at the slider's share
   of the color range: a signed value has one surface at each sign, a

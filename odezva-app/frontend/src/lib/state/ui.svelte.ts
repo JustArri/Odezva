@@ -32,6 +32,7 @@ interface Layout {
     field3d: boolean;
     fieldArrows: ArrowSetting;
     fieldIso: IsoSetting;
+    fieldStreams: StreamSetting;
     fieldColormaps: Partial<Record<ColormapKind, ColormapId>>;
     fieldVectorColormap: VectorColormapId;
     complexViews: Record<string, string>;
@@ -55,6 +56,9 @@ export type ArrowSetting = {
 /** Isosurfaces through a volume, at `level` of the color range from its bottom, 0–1; a
  * signed field has one at each sign, at `level` of its largest magnitude. */
 export type IsoSetting = { show: boolean; level: number };
+
+/** Field lines through a volume, at most `count`. */
+export type StreamSetting = { show: boolean; count: number };
 
 /** Whether 2D field maps draw the objects over the field, and how opaque their fill is, 0–1. */
 export type StructureSetting = { show: boolean; opacity: number };
@@ -104,6 +108,7 @@ const defaults: Layout = {
     field3d: false,
     fieldArrows: { show: false, where: 'volume', density: 20, scaled: true },
     fieldIso: { show: false, level: 0.5 },
+    fieldStreams: { show: false, count: 40 },
     fieldColormaps: {},
     fieldVectorColormap: DEFAULT_VECTOR_COLORMAP,
     complexViews: {},
@@ -270,6 +275,18 @@ export const ui = {
     },
     set field3d(three: boolean) {
         state.field3d = three;
+        remember();
+    },
+    get fieldStreams(): StreamSetting {
+        const setting = state.fieldStreams;
+        const count = setting?.count;
+        return {
+            show: setting?.show === true,
+            count: Number.isInteger(count) && count >= 5 && count <= 400 ? count : 40
+        };
+    },
+    set fieldStreams(setting: StreamSetting) {
+        state.fieldStreams = setting;
         remember();
     },
     get fieldIso(): IsoSetting {
