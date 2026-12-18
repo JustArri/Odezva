@@ -262,7 +262,7 @@ impl Corrections {
                 .iter()
                 .map(|wave| wave.at(correction.source, correction.at, part))
                 .sum();
-            fields.f[correction.target] += correction.factor * value;
+            fields.add(correction.target, correction.factor * value);
         }
     }
 }
@@ -339,7 +339,7 @@ impl Prepared {
                     term.scale * ((1.0 - term.w) * values[term.m] + term.w * values[term.m + 1])
                 })
                 .sum();
-            fields.f[target] += factor * value;
+            fields.add(target, factor * value);
             first = end;
         }
     }

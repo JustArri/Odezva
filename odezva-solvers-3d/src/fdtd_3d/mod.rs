@@ -51,7 +51,7 @@ use crate::{
 };
 use bloch::{Bloch, BlochWave, Part};
 use edges::{EdgeRun, Edges};
-use fields::Fields;
+use fields::{Fields, Precision};
 use general::General;
 use medium::{C_0, Materials};
 use odezva_fdtd::{
@@ -229,6 +229,8 @@ impl Solver for Fdtd3dGpu {
             perfect conductors with conformal walls, plane waves, waveguide ports, probes and \
             monitors."
             .into();
+        // It steps in single precision on the GPU.
+        info.settings.retain(|setting| setting.key != "precision");
         let capabilities = &mut info.capabilities;
         capabilities.lossy_metal = false;
         capabilities.touchstone_blocks = false;
@@ -566,6 +568,18 @@ fn settings() -> Vec<SettingSpec> {
                  there; the waves between interpolate them. 1 measures with the profile at the \
                  mode frequency alone.",
             ),
+        SettingSpec::choice(
+            "precision",
+            "Precision",
+            &[("double", "Double"), ("single", "Single")],
+        )
+        .grouped("Performance")
+        .described(
+            "The precision the fields are kept and stepped in. Single halves their memory and, \
+             on large grids that the memory's bandwidth bounds, nearly halves the update's \
+             time; its results differ from double's by some 10⁻⁵ of their largest values, as \
+             the GPU's do. Spectra and energies are summed in double precision either way.",
+        ),
         SettingSpec::integer("threads", "Threads", 0)
             .min(0.0, true)
             .max(1024.0, true)
@@ -1584,13 +1598,18 @@ impl<'a> Problem<'a> {
         let first = values(&mut drivers, 0.0, true).map_err(failed)?;
         step_e(&mut incident, &mut launched, &mut bloch_waves, &first);
         let mut now = values(&mut drivers, 0.0, false).map_err(failed)?;
-        let mut fields = Fields::new(space);
+        // A GPU's run keeps the fields it reads back in double precision.
+        let precision = match opened.is_none() && input.settings.choice("precision") == "single" {
+            true => Precision::Single,
+            false => Precision::Double,
+        };
+        let mut fields = Fields::new(space, precision);
         let mut general = General::new(input, space, &self.materials).map_err(failed)?;
         let mut wall_state = space.walls.state();
         // A Bloch-periodic run's imaginary part, stepped beside the real.
         let mut imaginary = match bloch {
             Some(_) => Some(Imaginary {
-                fields: Fields::new(space),
+                fields: Fields::new(space, precision),
                 general: General::new(input, space, &self.materials).map_err(failed)?,
                 walls: space.walls.state(),
             }),
@@ -1783,7 +1802,7 @@ impl<'a> Problem<'a> {
                 for port in &mut launched {
                     port.aux.step_h();
                 }
-                gpu.refresh(n, &mut fields.f);
+                gpu.refresh(n, fields.doubles_mut());
             } else {
                 general
                     .half_step(space, &self.materials, time - dt / 2.0)

@@ -43,6 +43,7 @@ The GUI draws 3D projects in a 3D view and edits them in its forms.
 | `fourier_every` | Results | steps between samples, for `every` | 4 |
 | `port_mode_frequency` | Ports | where ports solve the modes they launch and number them; 0 takes the middle of the frequencies of interest | 0 |
 | `port_mode_samples` | Ports | 1 to 16: frequencies across the band at which ports measure each mode with its profile there | 5 |
+| `precision` | Performance | `double` or `single`: the precision the fields are kept and stepped in | `double` |
 | `threads` | Performance | 0 picks one per 16 384 points, at most half the hardware threads | 0 |
 
 ## Fields
@@ -303,11 +304,11 @@ odezva-solvers-3d speed -- --ignored --nocapture`; `CELLS`, `DURATION`
 and `THREADS` change the cells per wavelength, the time and the
 threads):
 
-| Cells per wavelength | Points | Steps | `fdtd_3d` | `fdtd_3d_gpu` |
-|---|---|---|---|---|
-| 20 | 0.53 M | 1477 | 3.0 s | 1.9 s |
-| 30 | | 2242 | 11.5 s | 2.5 s |
-| 40 | 2.5 M | 2953 | 33.4 s | 3.6 s |
+| Cells per wavelength | Points | Steps | `fdtd_3d` | single | `fdtd_3d_gpu` |
+|---|---|---|---|---|---|
+| 20 | 0.53 M | 1477 | 3.0 s | 2.2 s | 1.9 s |
+| 30 | | 2242 | 11.5 s | 8.0 s | 2.5 s |
+| 40 | 2.5 M | 2953 | 33.4 s | 20.6 s | 3.6 s |
 
 The update steps each row along x in loops of their own, the CPML's ψ
 added only where the row has any, and each z plane's components in turn,
@@ -316,3 +317,13 @@ planes. On one thread it steps a point's six components in some 15 ns;
 from about 8 cores on, large grids are bound by the memory's bandwidth
 instead. Meshing and averaging the materials take 0.2 s of the 40-cell
 run.
+
+With `precision` set to `single` the fields and the CPML's ψ are kept
+and stepped in single precision, the update's coefficients rounded to
+it, as on the GPU; everything else (walls, ports, corrections, the
+recording) reads and writes single points in double precision, and
+spectra and energies are summed in it. It halves the fields' memory and
+on large grids nearly halves the update's time. Its results agree with
+double precision's to some 10⁻⁵ of their largest values (the test's
+plane waves across every kind of boundary, a lossy sphere and a
+conductor: within 2·10⁻⁵), as the GPU's do.

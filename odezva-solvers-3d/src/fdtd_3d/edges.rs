@@ -240,7 +240,7 @@ impl EdgeRun<'_> {
         self.edges
             .list
             .iter()
-            .map(|edge| edge.g * fields.component(edge.component)[edge.index])
+            .map(|edge| edge.g * fields.at(edge.component, edge.index))
             .collect()
     }
 
@@ -271,7 +271,7 @@ impl EdgeRun<'_> {
             .step(dt, &self.cb, &mut e, &self.before, time, drive)?;
         for (k, edge) in self.edges.list.iter().enumerate() {
             let current = (free[k] - e[k]) / self.cb[k];
-            fields.component_mut(edge.component)[edge.index] -= self.couplings[k] * current;
+            fields.add_at(edge.component, edge.index, -(self.couplings[k] * current));
         }
         Ok(())
     }

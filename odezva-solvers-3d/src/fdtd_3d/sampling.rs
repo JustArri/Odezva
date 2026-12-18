@@ -878,7 +878,7 @@ impl View<'_> {
                 let incident = weight
                     .incident
                     .map_or(0.0, |at| self.incident(component, at));
-                let value = weight.weight * (values[weight.index] + incident);
+                let value = weight.weight * (values.at(weight.index) + incident);
                 let entry = space.entry(component, weight.index);
                 (field + value, flux + entry.value * value)
             })
@@ -1036,7 +1036,7 @@ impl RecordedFields<f64> for View<'_> {
                     polarization: 0.0,
                 },
                 LossPoint::Material(component, index) => {
-                    let field = self.fields.component(component)[index];
+                    let field = self.fields.at(component, index);
                     match self.general.at(component, index) {
                         Some(point) => Loss {
                             field,
@@ -1062,11 +1062,11 @@ impl RecordedFields<f64> for View<'_> {
             _ => 0.0,
         };
         for (value, &(component, index, at)) in e.iter_mut().zip(&surface.electric) {
-            *value = self.fields.component(component)[index] - incident(component, at);
+            *value = self.fields.at(component, index) - incident(component, at);
         }
         for (value, &(component, indices, at)) in h.iter_mut().zip(&surface.magnetic) {
             let values = self.fields.component(component);
-            *value = (values[indices[0]] - incident(component, at[0]) + values[indices[1]]
+            *value = (values.at(indices[0]) - incident(component, at[0]) + values.at(indices[1])
                 - incident(component, at[1]))
                 / 2.0;
         }
@@ -1077,9 +1077,14 @@ impl RecordedFields<f64> for View<'_> {
             at.map_or(0.0, |at| self.incident(component, at))
         };
         for (k, term) in self.mesh.fluxes.iter().enumerate() {
-            e[k] = term.e_share * self.fields.component(term.e)[term.e_index];
+            e[k] = term.e_share * self.fields.at(term.e, term.e_index);
             let values = self.fields.component(term.h);
-            h[k] = term.h_index.iter().map(|&index| values[index]).sum::<f64>() / 2.0;
+            h[k] = term
+                .h_index
+                .iter()
+                .map(|&index| values.at(index))
+                .sum::<f64>()
+                / 2.0;
             if self.incident.is_empty() && self.bloch.is_empty() {
                 continue;
             }

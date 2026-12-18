@@ -245,7 +245,7 @@ impl Walls {
     pub fn keep(&self, state: &mut WallState, fields: &Fields) {
         for (last, &k) in state.last.iter_mut().zip(&self.surfaces) {
             let wall = &self.list[k];
-            *last = fields.component(wall.component)[wall.index];
+            *last = fields.at(wall.component, wall.index);
         }
     }
 
@@ -256,7 +256,7 @@ impl Walls {
             let curl: f64 = wall
                 .terms
                 .iter()
-                .map(|&(component, index, weight)| weight * fields.component(component)[index])
+                .map(|&(component, index, weight)| weight * fields.at(component, index))
                 .sum();
             let memory = match &wall.surface {
                 Some(found) => {
@@ -270,10 +270,9 @@ impl Walls {
                 }
                 None => 0.0,
             };
-            let value = &mut fields.component_mut(wall.component)[wall.index];
-            *value += wall.b * (curl + memory);
+            fields.add_at(wall.component, wall.index, wall.b * (curl + memory));
             if let Some(found) = &wall.surface {
-                let (before, after) = (state.last[surface], *value);
+                let (before, after) = (state.last[surface], fields.at(wall.component, wall.index));
                 // The update took the wall's E as R (before + after)/2 less
                 // the memory, which the currents still held from before.
                 let resistance: f64 = found.terms.iter().map(|term| term.resistance).sum();

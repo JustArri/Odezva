@@ -1269,20 +1269,20 @@ impl PortMode {
     /// basis profile `k`, or the launch's for `k` past the basis.
     fn overlaps(&self, fields: &Fields, k: usize) -> (f64, f64) {
         let (electric, magnetic) = &self.measure.weights[k.min(self.basis.len())];
-        let f = &fields.f;
+
         let e: f64 = self
             .measure
             .e
             .iter()
             .zip(electric)
-            .map(|(&i, w)| w * f[i])
+            .map(|(&i, w)| w * fields.get(i))
             .sum();
         let h: f64 = self
             .measure
             .h
             .iter()
             .zip(magnetic)
-            .map(|(&[a, b], w)| w * (f[a] + f[b]))
+            .map(|(&[a, b], w)| w * (fields.get(a) + fields.get(b)))
             .sum();
         (e, h)
     }
@@ -1445,7 +1445,10 @@ impl PortIncident {
 
     fn apply(&self, list: &[(usize, f64, f64, bool)], fields: &mut Fields) {
         for &(target, factor, distance, electric) in list {
-            fields.f[target] += factor * self.scale * self.aux.value(distance, electric);
+            fields.add(
+                target,
+                factor * self.scale * self.aux.value(distance, electric),
+            );
         }
     }
 }
