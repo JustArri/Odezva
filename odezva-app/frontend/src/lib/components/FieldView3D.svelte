@@ -44,6 +44,7 @@
     } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
     import { isosurface } from '$lib/isosurface';
     import { streamlines } from '$lib/streamlines';
+    import { isolineLevels, isolines } from '$lib/isolines';
     import Icon from '@iconify/svelte';
     import scan from '@iconify-icons/lucide/scan';
     import type { ProjectDetails } from '$lib/generated/editor/models';
@@ -62,6 +63,7 @@
         overlay,
         panel,
         iso = null,
+        isolines: isolineCount = null,
         streams = null,
         grid,
         planes,
@@ -101,6 +103,8 @@
         panel?: Snippet;
         /** Isosurfaces of `values` over the whole volume, at `level` of the color range;
          * a signed range has one at each sign. */
+        /** How many isolines each plane draws, inside the color scale; none when null. */
+        isolines?: number | null;
         /** Field lines of `at`, the field at each node, at most `count`. */
         streams?: {
             at: (node: number) => [number, number, number];
@@ -515,8 +519,45 @@
         quads.delete(normal);
     }
 
+    const isolineGroup = new THREE.Group();
+    fields.add(isolineGroup);
+
+    /** A plane's isolines, as segments in the volume. */
+    function planeIsolines(plane: FieldPlane, levels: number[]) {
+        if (!plane.values) return;
+        const [across, up] = planeAxes[plane.normal];
+        const skip =
+            plane.regions && blank?.size ? (node: number) => blank.has(plane.regions![node]) : null;
+        const flat = isolines(plane.values, grid[across], grid[up], levels, skip);
+        if (!flat.length) return;
+        const [a, u, n] = [across, up, plane.normal].map((axis) => AXES.indexOf(axis));
+        const at = grid[plane.normal][plane.index];
+        const positions = new Float32Array((flat.length / 2) * 3);
+        for (let p = 0; p < flat.length / 2; p++) {
+            positions[3 * p + a] = flat[2 * p];
+            positions[3 * p + u] = flat[2 * p + 1];
+            positions[3 * p + n] = at;
+        }
+        const geometry = new THREE.BufferGeometry();
+        geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+        isolineGroup.add(
+            new THREE.LineSegments(
+                geometry,
+                new THREE.LineBasicMaterial({
+                    // Dark in either theme: they lie on the colors, which are bright.
+                    color: 0x000000,
+                    transparent: true,
+                    opacity: 0.6
+                })
+            )
+        );
+    }
+
     /** Each plane as a quad textured with its values, at its place in the volume. */
     function buildFields() {
+        dispose(isolineGroup);
+        isolineGroup.clear();
+        const levels = isolineCount && !vectorColors ? isolineLevels(range, isolineCount) : [];
         const shown = new Set<Axis3>();
         for (const plane of planes) {
             if (!plane.values) continue;
@@ -549,7 +590,11 @@
                     new THREE.MeshBasicMaterial({
                         map: texture,
                         side: THREE.DoubleSide,
-                        alphaTest: 0.5
+                        alphaTest: 0.5,
+                        // Behind the isolines drawn in it.
+                        polygonOffset: true,
+                        polygonOffsetFactor: 1,
+                        polygonOffsetUnits: 1
                     })
                 );
                 // The quad's x and y along the plane's axes, its normal along the plane's.
@@ -591,6 +636,7 @@
             );
             quad.context.putImageData(new ImageData(pixels, w, h), 0, 0);
             quad.texture.needsUpdate = true;
+            if (levels.length) planeIsolines(plane, levels);
         }
         for (const normal of AXES) if (!shown.has(normal)) removeQuad(normal);
         buildArrows();
@@ -812,7 +858,7 @@
     });
 
     $effect(() => {
-        void [planes, range, colormap, dark, ui.fieldSmooth, grid, blank, arrows];
+        void [planes, range, colormap, dark, ui.fieldSmooth, grid, blank, arrows, isolineCount];
         untrack(buildFields);
     });
 

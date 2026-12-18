@@ -13,6 +13,7 @@
     } from '$lib/fieldMap';
     import { ui } from '$lib/state/ui.svelte';
     import { formatValue } from '$lib/units';
+    import { isolineLevels, isolines as isolineSegments } from '$lib/isolines';
     import MathName from './MathName.svelte';
     import VectorLegend from './VectorLegend.svelte';
 
@@ -34,8 +35,11 @@
         range: fixed = null,
         maxHeight = 720,
         axes = ['x', 'z'],
-        vectors = null
+        vectors = null,
+        isolines = null
     }: {
+        /** How many isolines to draw, inside the color scale; none when null. */
+        isolines?: number | null;
         /** Ascending node coordinates, in display units. */
         x: ArrayLike<number>;
         z: ArrayLike<number>;
@@ -160,6 +164,18 @@
         canvas.getContext('2d')?.putImageData(new ImageData(pixels, width, height), 0, 0);
     });
 
+    // Isolines in world units, y = −z, as the structure is drawn.
+    const isolinePath = $derived.by(() => {
+        if (!isolines || !values || vectors) return '';
+        const skip = regions && blank?.size ? (node: number) => blank.has(regions[node]) : null;
+        const flat = isolineSegments(values, x, z, isolineLevels(range, isolines), skip);
+        const parts: string[] = [];
+        for (let s = 0; s < flat.length; s += 4) {
+            parts.push(`M${flat[s]} ${-flat[s + 1]}L${flat[s + 2]} ${-flat[s + 3]}`);
+        }
+        return parts.join('');
+    });
+
     const xTicks = $derived(ticks(xMin, xMax, Math.max(2, Math.round(box.width / 90))));
     const zTicks = $derived(ticks(zMin, zMax, Math.max(2, Math.round(box.height / 60))));
     const barTicks = $derived(values && !vectors ? ticks(range[0], range[1], 4) : []);
@@ -224,6 +240,18 @@
             width={margin.left + box.width + margin.right + barWidth}
             height={box.height + margin.top + margin.bottom}>
             <g transform="translate({margin.left} {margin.top})" class="fill-muted stroke-muted">
+                {#if isolinePath}
+                    <svg width={box.width} height={box.height} overflow="hidden">
+                        <path
+                            transform={world}
+                            d={isolinePath}
+                            fill="none"
+                            stroke="#000"
+                            stroke-opacity="0.6"
+                            stroke-width="1"
+                            vector-effect="non-scaling-stroke" />
+                    </svg>
+                {/if}
                 {#if structure.length}
                     <svg width={box.width} height={box.height} overflow="hidden">
                         <g transform={world}>

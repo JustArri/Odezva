@@ -33,6 +33,7 @@ interface Layout {
     fieldArrows: ArrowSetting;
     fieldIso: IsoSetting;
     fieldStreams: StreamSetting;
+    fieldIsolines: IsolineSetting;
     fieldColormaps: Partial<Record<ColormapKind, ColormapId>>;
     fieldVectorColormap: VectorColormapId;
     complexViews: Record<string, string>;
@@ -56,6 +57,9 @@ export type ArrowSetting = {
 /** Isosurfaces through a volume, at `level` of the color range from its bottom, 0–1; a
  * signed field has one at each sign, at `level` of its largest magnitude. */
 export type IsoSetting = { show: boolean; level: number };
+
+/** Isolines over field maps and planes, `count` levels inside the color scale. */
+export type IsolineSetting = { show: boolean; count: number };
 
 /** Field lines through a volume, at most `count`. */
 export type StreamSetting = { show: boolean; count: number };
@@ -109,6 +113,7 @@ const defaults: Layout = {
     fieldArrows: { show: false, where: 'volume', density: 20, scaled: true },
     fieldIso: { show: false, level: 0.5 },
     fieldStreams: { show: false, count: 40 },
+    fieldIsolines: { show: false, count: 9 },
     fieldColormaps: {},
     fieldVectorColormap: DEFAULT_VECTOR_COLORMAP,
     complexViews: {},
@@ -275,6 +280,18 @@ export const ui = {
     },
     set field3d(three: boolean) {
         state.field3d = three;
+        remember();
+    },
+    get fieldIsolines(): IsolineSetting {
+        const setting = state.fieldIsolines;
+        const count = setting?.count;
+        return {
+            show: setting?.show === true,
+            count: Number.isInteger(count) && count >= 1 && count <= 40 ? count : 9
+        };
+    },
+    set fieldIsolines(setting: IsolineSetting) {
+        state.fieldIsolines = setting;
         remember();
     },
     get fieldStreams(): StreamSetting {

@@ -302,6 +302,14 @@ with a color bar and the value under the mouse below it:
   the view returns to perspective from where it stood, at the same
   scale. Looking along z keeps y up on screen. **Fit** returns to the
   first perspective view.
+- **Isolines** (Display card, scalar field maps) draw lines of equal
+  value on a flat map and on each plane of the 3D view: 3 to 19 levels
+  spread evenly inside the color scale, its ends left out, so on a
+  diverging scale an odd count puts one at zero. They are found by
+  marching squares on the nodes, each crossing placed linearly along a
+  cell's edge; an ambiguous cell joins as its mean says. Cells touching
+  a conductor draw none. They are dark in either theme, since they lie
+  on the colors.
 - **Field lines** (3D view, volume field monitors) trace the field at
   the instant shown, as arrows take it, up to the number chosen. Each
   line steps along the field's direction by RK4, the field trilinear in
