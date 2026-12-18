@@ -16,6 +16,8 @@ export function pendingDialog(): Request | null {
 
 /** Asks the user; answers the chosen value, or `null` for Cancel. */
 export function ask(title: string, message: string, choices: Choice[]): Promise<string | null> {
+    // Only one shows at a time: the one it replaces is cancelled.
+    state.request?.resolve(null);
     return new Promise((resolve) => {
         state.request = {
             title,

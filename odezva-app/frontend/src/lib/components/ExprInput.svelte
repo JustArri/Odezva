@@ -58,18 +58,19 @@
     });
 
     async function send() {
-        editing = false;
         if (draft === info.expression) {
+            editing = false;
             rejected = null;
             return;
         }
+        // Still editing until the answer: a rejected text stays to fix.
         busy = true;
         try {
             await commit(draft);
             rejected = null;
+            editing = false;
         } catch (error) {
             rejected = errorMessage(error);
-            editing = true;
         } finally {
             busy = false;
         }
