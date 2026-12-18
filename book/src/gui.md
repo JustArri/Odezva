@@ -80,8 +80,8 @@
 3D projects show the whole structure in perspective where 2D shows its
 canvas: the solids in their material colors, the domain with its padding
 (dashed), electric, magnetic and periodic faces as tinted planes (the
-legend names them), and the axes at the domain's corner (x red, y green,
-z blue).
+legend names them), and the axes at the domain's corner, red x, green y
+and blue z, each lettered at its tip.
 
 - **Drag** turns the view, **right-drag** pans and the **wheel** zooms.
   Until you move it, the view follows the canvas's size; *Fit* frames the
@@ -335,9 +335,10 @@ slider and position, under a **Planes** switch for all of them (a dash
 when only some are on). A monitor one node thick has only its own plane,
 which shows alone, named "the monitor's plane", with no slider. A
 map's view runs to the pane's edges, and everything stands over it, as
-in Blender's viewport: the range shown and the hints
-at the top left, the color bar at the left edge, the controls on the
-right and the player at the bottom. The button at the top right hides
+in Blender's viewport: the value under the pointer at the top left, the
+color bar with its unit at the left edge, the lettered axes at the
+origin, the controls on the right and the player at the bottom. The
+mouse controls show as the view's tooltip. The button at the top right hides
 or shows the controls, remembered. They fold into cards, as in
 Blender's side panels: the first, titled with what the result is (such
 as **Field at 5 GHz**), lists its quantity, frequency and region, then
