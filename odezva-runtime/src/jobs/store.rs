@@ -6,7 +6,7 @@
 //! ├── spec.json       the JobSpec
 //! ├── results.json    Results<ArrayRef>, the index
 //! └── data/
-//!     ├── <output id>/<dataset>.npy
+//!     ├── <output id>/<dataset>.npy  (or .odz: packed, see `packed`)
 //!     └── diagnostics/<diagnostic id>/<dataset>.npy
 //! ```
 //!
@@ -19,6 +19,7 @@ use crate::{
         Job, JobId, JobSpec, JobState,
         network::{NetworkParameters, convert},
         npy,
+        packed::Footer,
         resonances::{Resonances, Span, fit_time_signal},
         results::{Array, ArrayData, ArrayRef, Complex, Dtype, OutputData, Results, SMatrix},
         touchstone::{Touchstone, TouchstoneOptions, TouchstoneVersion},
@@ -30,7 +31,7 @@ use odezva_core::waveform::Waveform;
 use std::{
     fmt::{self, Write as _},
     fs::{self, File},
-    io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write},
+    io::{self, BufReader, BufWriter, Read, Write},
     path::{Path, PathBuf},
 };
 
@@ -98,6 +99,100 @@ fn read_values(
         each(i, value);
     }
     Ok(())
+}
+
+/// A stored array's values, read in order: from an `.npy` file or a packed
+/// one, a frame at a time.
+struct Source {
+    file: BufReader<File>,
+    dtype: Dtype,
+    /// A packed file's footer, the chunk read next, and the values of the
+    /// last one read not yet handed out.
+    packed: Option<(Footer, usize, Vec<Complex>, usize)>,
+}
+
+impl Source {
+    fn open(path: &Path, array: &ArrayRef) -> io::Result<Self> {
+        let mut file = BufReader::new(File::open(path)?);
+        let packed = match array.encoding {
+            Some(_) => Some((Footer::read(&mut file)?, 0, Vec::new(), 0)),
+            None => {
+                npy::read_preamble(&mut file)?;
+                None
+            }
+        };
+        Ok(Self {
+            file,
+            dtype: array.dtype,
+            packed,
+        })
+    }
+
+    /// Hands the next `count` values to `each`, with their place among them.
+    fn read(
+        &mut self,
+        count: usize,
+        bytes: &mut Vec<u8>,
+        mut each: impl FnMut(usize, Complex),
+    ) -> io::Result<()> {
+        let Some((footer, next, buffer, at)) = &mut self.packed else {
+            let width = match self.dtype {
+                Dtype::Real => 8,
+                Dtype::Complex => 16,
+            };
+            if bytes.len() < count * width {
+                bytes.resize(count * width, 0);
+            }
+            return read_values(&mut self.file, self.dtype, bytes, count, each);
+        };
+        let mut done = 0;
+        while done < count {
+            if *at == buffer.len() {
+                if *next == footer.chunks() {
+                    return Err(io::ErrorKind::UnexpectedEof.into());
+                }
+                *buffer = complex_values(footer.read_chunk(&mut self.file, *next)?);
+                *next += 1;
+                *at = 0;
+            }
+            let n = (count - done).min(buffer.len() - *at);
+            for (i, &value) in buffer[*at..*at + n].iter().enumerate() {
+                each(done + i, value);
+            }
+            *at += n;
+            done += n;
+        }
+        Ok(())
+    }
+
+    /// Passes over the next `count` values.
+    fn skip(&mut self, count: usize) -> io::Result<()> {
+        let width = match self.dtype {
+            Dtype::Real => 8,
+            Dtype::Complex => 16,
+        };
+        let Some((footer, next, buffer, at)) = &mut self.packed else {
+            self.file.seek_relative((count * width) as i64)?;
+            return Ok(());
+        };
+        let target = (*next * footer.frame - (buffer.len() - *at)) + count;
+        *next = target / footer.frame;
+        buffer.clear();
+        *at = 0;
+        let within = target % footer.frame;
+        if within > 0 {
+            self.read(within, &mut Vec::new(), |_, _| {})?;
+        }
+        Ok(())
+    }
+}
+
+fn complex_values(data: ArrayData) -> Vec<Complex> {
+    match data {
+        ArrayData::Real(values) => values.into_iter().map(|v| Complex::new(v, 0.0)).collect(),
+        ArrayData::Complex(values) => values,
+        ArrayData::Packed(packed) => complex_values(packed.unpack()),
+    }
 }
 
 /// What a dataset belongs to.
@@ -338,8 +433,16 @@ impl JobStore {
     /// One stored array.
     pub fn dataset(&self, id: JobId, owner: &Owner, dataset: &str) -> Result<Array, StoreError> {
         let array = self.dataset_ref(id, owner, dataset)?;
-        let path = self.dataset_path(id, owner, &array.dataset);
-        let (shape, data) = npy::read(BufReader::new(File::open(path)?))?;
+        let path = self.dataset_path(id, owner, &array);
+        let mut file = BufReader::new(File::open(path)?);
+        let (shape, data) = match array.encoding {
+            Some(_) => {
+                let footer = Footer::read(&mut file)?;
+                let data = footer.read_all(&mut file)?;
+                (footer.shape, data)
+            }
+            None => npy::read(file)?,
+        };
         Ok(Array {
             shape,
             unit: array.unit,
@@ -667,7 +770,8 @@ impl JobStore {
         fit_time_signal(&values, start, step, band, window_start).map_err(StoreError::Invalid)
     }
 
-    /// The raw `.npy` file of a dataset, checked against the index.
+    /// A dataset as an `.npy` file in f64, checked against the index: the
+    /// stored file, or a packed one unpacked.
     pub fn dataset_file(
         &self,
         id: JobId,
@@ -675,7 +779,13 @@ impl JobStore {
         dataset: &str,
     ) -> Result<Vec<u8>, StoreError> {
         let array = self.dataset_ref(id, owner, dataset)?;
-        Ok(fs::read(self.dataset_path(id, owner, &array.dataset))?)
+        if array.encoding.is_none() {
+            return Ok(fs::read(self.dataset_path(id, owner, &array))?);
+        }
+        let stored = self.dataset(id, owner, dataset)?;
+        let mut bytes = Vec::new();
+        npy::write(&mut bytes, &stored.shape, &stored.data)?;
+        Ok(bytes)
     }
 
     /// Frames `start` to `start + count` of a stored array along its first
@@ -705,17 +815,21 @@ impl JobStore {
             Dtype::Real => 8,
             Dtype::Complex => 16,
         };
-        let frame_bytes = frame_shape.iter().product::<usize>() * width;
-        let mut file = BufReader::new(File::open(self.dataset_path(id, owner, &array.dataset))?);
-        npy::read_preamble(&mut file)?;
-        file.seek(SeekFrom::Current((start * frame_bytes) as i64))?;
+        let frame = frame_shape.iter().product::<usize>();
+        let mut source = Source::open(&self.dataset_path(id, owner, &array), &array)?;
+        source.skip(start * frame)?;
         let shape: Vec<usize> = std::iter::once(end - start)
             .chain(frame_shape.iter().copied())
             .collect();
         let mut bytes = npy::preamble(array.dtype, &shape)?;
-        let data = bytes.len();
-        bytes.resize(data + (end - start) * frame_bytes, 0);
-        file.read_exact(&mut bytes[data..])?;
+        bytes.reserve((end - start) * frame * width);
+        let mut scratch = Vec::new();
+        source.read((end - start) * frame, &mut scratch, |_, value| {
+            bytes.extend_from_slice(&value.re.to_le_bytes());
+            if array.dtype == Dtype::Complex {
+                bytes.extend_from_slice(&value.im.to_le_bytes());
+            }
+        })?;
         Ok(bytes)
     }
 
@@ -736,13 +850,8 @@ impl JobStore {
         let shared = arrays.windows(2).all(|pair| pair[0].shape == pair[1].shape);
         let mut files = arrays
             .iter()
-            .map(|array| {
-                let mut file =
-                    BufReader::new(File::open(self.dataset_path(id, owner, &array.dataset))?);
-                npy::read_preamble(&mut file)?;
-                Ok(file)
-            })
-            .collect::<Result<Vec<_>, StoreError>>()?;
+            .map(|array| Source::open(&self.dataset_path(id, owner, array), array))
+            .collect::<io::Result<Vec<_>>>()?;
         let mut ranges = vec![
             Range {
                 min: f64::INFINITY,
@@ -762,9 +871,7 @@ impl JobStore {
                 let mut left: usize = array.shape.iter().product();
                 while left > 0 {
                     let n = left.min(CHUNK);
-                    read_values(file, array.dtype, &mut bytes, n, |_, value| {
-                        range.include(value, array.dtype)
-                    })?;
+                    file.read(n, &mut bytes, |_, value| range.include(value, array.dtype))?;
                     left -= n;
                 }
             }
@@ -777,7 +884,7 @@ impl JobStore {
             let n = remaining.min(CHUNK);
             squares[..n].fill(0.0);
             for ((array, file), range) in arrays.iter().zip(&mut files).zip(&mut ranges) {
-                read_values(file, array.dtype, &mut bytes, n, |i, value| {
+                file.read(n, &mut bytes, |i, value| {
                     range.include(value, array.dtype);
                     squares[i] += value.re * value.re + value.im * value.im;
                 })?;
@@ -792,13 +899,13 @@ impl JobStore {
     }
 
     /// Only for owners and datasets found in the index.
-    fn dataset_path(&self, id: JobId, owner: &Owner, dataset: &str) -> PathBuf {
+    fn dataset_path(&self, id: JobId, owner: &Owner, array: &ArrayRef) -> PathBuf {
         let data = self.dir(id).join("data");
         let dir = match owner {
             Owner::Output(output) => data.join(output.to_string()),
             Owner::Diagnostic(diagnostic) => data.join("diagnostics").join(diagnostic),
         };
-        dir.join(format!("{dataset}.npy"))
+        dir.join(array.file_name())
     }
 
     /// Deletes a job and its results.

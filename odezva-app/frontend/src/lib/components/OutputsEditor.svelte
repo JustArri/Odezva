@@ -1,7 +1,7 @@
 <script lang="ts">
     import WorkspaceCanvas from './WorkspaceCanvas.svelte';
     import { formPane, workspaceCanvas } from '$lib/state/workspace';
-    import { monitorFields, probeFields } from '$lib/outputs';
+    import { monitorFields, precisions, probeFields } from '$lib/outputs';
     import * as edits from '$lib/edits';
     import { errorMessage } from '$lib/api/fetch';
     import type {
@@ -492,6 +492,21 @@
                                     )}>
                                 <option value="frequency">At a frequency</option>
                                 <option value="times">At times</option>
+                            </select>
+                        </label>
+                        <label class="flex flex-col gap-1">
+                            <span class="label">Precision</span>
+                            <select
+                                class={select_}
+                                value={kind.precision ?? 'single'}
+                                title="How the values are stored, compressed: f64 exact (about 3× smaller than plain f64), f32 (about 10×), or 16, 12 or 8 bits of each snapshot's peak (about 37×, 60× and 150×). Served as f64 either way."
+                                onchange={(event) =>
+                                    run(() =>
+                                        patchKind(target, ['precision'], event.currentTarget.value)
+                                    )}>
+                                {#each Object.entries(precisions) as [value, label] (value)}
+                                    <option {value}>{label}</option>
+                                {/each}
                             </select>
                         </label>
                     </div>

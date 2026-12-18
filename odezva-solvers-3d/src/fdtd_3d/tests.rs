@@ -20,7 +20,7 @@ use crate::{
     },
     waveform::Waveform,
 };
-use std::f64::consts::PI;
+use std::{borrow::Cow, f64::consts::PI};
 
 const C_0: f64 = super::medium::C_0;
 const VACUUM: MaterialId = MaterialId(0);
@@ -134,6 +134,7 @@ fn line_monitor(project: &mut Project, frequency: &str, middle: &str, length: &s
                     min: point(middle, middle, "0"),
                     max: point(middle, middle, length),
                 }),
+                precision: Default::default(),
             },
         })
         .unwrap();
@@ -198,17 +199,19 @@ fn run(project: &mut Project, cells: &str) -> Results<Array> {
     .unwrap()
 }
 
+// A packed monitor's values are unpacked and leaked, for a test's
+// lifetime, so the helpers can lend them like plain ones.
 fn real(data: &ArrayData) -> &[f64] {
-    match data {
-        ArrayData::Real(values) => values,
-        ArrayData::Complex(_) => panic!("real values expected"),
+    match data.real_values().expect("real values expected") {
+        Cow::Borrowed(values) => values,
+        Cow::Owned(values) => values.leak(),
     }
 }
 
 fn complex(data: &ArrayData) -> &[Complex] {
-    match data {
-        ArrayData::Complex(values) => values,
-        ArrayData::Real(_) => panic!("complex values expected"),
+    match data.complex_values().expect("complex values expected") {
+        Cow::Borrowed(values) => values,
+        Cow::Owned(values) => values.leak(),
     }
 }
 
@@ -542,9 +545,9 @@ fn speed_gpu() {
 /// Every output of two runs' results: probes' signals and monitors'
 /// values, as flat lists of real numbers.
 fn flat(results: &Results<Array>) -> Vec<Vec<f64>> {
-    let values = |data: &ArrayData| match data {
-        ArrayData::Real(values) => values.clone(),
-        ArrayData::Complex(values) => values.iter().flat_map(|c| [c.re, c.im]).collect(),
+    let values = |data: &ArrayData| match data.complex_values() {
+        Some(values) => values.iter().flat_map(|c| [c.re, c.im]).collect(),
+        None => real(data).to_vec(),
     };
     results
         .outputs
@@ -654,6 +657,7 @@ fn the_gpu_and_single_precision_step_as_the_cpu_does() {
                         every: Some("10".into()),
                     },
                     region: None,
+                    precision: Default::default(),
                 },
             })
             .unwrap();
@@ -1202,6 +1206,7 @@ fn pec_rod_error(along: bool, cells: &str, subpixel: &str) -> f64 {
                         min: point(min.0, min.1, min.2),
                         max: point(max.0, max.1, max.2),
                     }),
+                    precision: Default::default(),
                 },
             })
             .unwrap();

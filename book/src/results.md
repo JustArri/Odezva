@@ -82,12 +82,13 @@ name, `shape`, `unit` and `dtype`.
 |---|---|
 | `GET /api/jobs/{id}/results` | The index: every result with its datasets' names, shapes, units and types |
 | `GET /api/jobs/{id}/results/{output_id}/{dataset}` | The array as JSON |
-| the same with `Accept: application/x-npy` | The array as a NumPy `.npy` file |
+| the same with `Accept: application/x-npy` | The array as a NumPy `.npy` file, in f64 (a packed one unpacked) |
 | the same with `?start=k&count=n` | Only frames k to k + n along the first axis, such as a few time steps of a field series |
 | `GET /api/jobs/{id}/results/{output_id}/extent?datasets=x,y,z` | Each dataset's smallest and largest value, and the largest magnitude of the vector they form, without fetching them |
 
-`.npy` files are sent uncompressed: arrays of floats barely compress, and
-compressing a large one took far longer than sending it.
+`.npy` files are sent uncompressed: f64 arrays barely compress, and
+compressing a large one took far longer than sending it. Field monitors are
+stored packed (see below) and unpacked as they are served.
 
 As JSON, an array is `{ "shape": [...], "unit": "V/m", "dtype": "real",
 "values": [...] }`; complex values are `{ "re": …, "im": … }`.
@@ -228,11 +229,30 @@ be described as they were set up even after the project changed.
 ├── spec.json       the job spec
 ├── results.json    the results index
 └── data/
-    ├── <output id>/<dataset>.npy
+    ├── <output id>/<dataset>.npy   or .odz, packed
     └── diagnostics/<diagnostic id>/<dataset>.npy
 ```
 
 The `.npy` files are exactly what `numpy.save` writes (format 1.0, complex
 values as `complex128`), so you can also read them straight from disk.
+
+Field monitors' arrays are packed, as their `precision` says: the index
+gives such an array's `encoding`, and its file is `<dataset>.odz`. Each
+frame (a snapshot of a time monitor; a frequency monitor's array is one)
+is its values in that encoding, their bytes grouped by significance (each
+value's first byte, then each value's second, …) and compressed with
+zstd, so any frame reads alone:
+
+```text
+ODZARR01 | chunk 0 | chunk 1 | … | footer (JSON) | footer length (u64, little-endian)
+```
+
+The footer is `{ "dtype", "shape", "encoding", "frame", "offsets" }`:
+`frame` values a chunk, and each chunk's offset with the end of the last.
+A chunk is its scale (an f64: 1, or for `bits16`, `bits12` and `bits8` the
+value of one step) followed by one zstd frame; values are little-endian
+f64, f32, or signed 16- or 8-bit integers times the scale, complex ones as
+real and imaginary parts in turn. Arrays sent as JSON carry `encoding` and
+`frame` beside their values when packed.
 Results stay until their job is deleted; closing or deleting a project
 leaves its jobs.

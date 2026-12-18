@@ -4,6 +4,7 @@
 //! Result types are generic over the array type `A`: [`Array`] holds the
 //! data, [`ArrayRef`] names a stored dataset (see the job service's store).
 
+use super::packed::{Encoding, Packed};
 use crate::data::{
     domain::Face,
     element::ElementId,
@@ -105,13 +106,110 @@ impl std::ops::Div for Complex {
     }
 }
 
-/// The values of an array, in row-major order.
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "dtype", content = "values", rename_all = "snake_case")]
+/// The values of an array, in row-major order. Packed values serialize
+/// plain, with their `encoding` and `frame` (values per frame) beside them.
+#[derive(Debug, Clone, PartialEq)]
 pub enum ArrayData {
     Real(Vec<f64>),
     Complex(Vec<Complex>),
+    /// Frames packed as a monitor recorded them: see [`super::packed`].
+    Packed(Packed),
+}
+
+/// [`ArrayData`] as JSON.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "openapi", schema(as = ArrayData))]
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "dtype", content = "values", rename_all = "snake_case")]
+enum PlainData {
+    Real(Vec<f64>),
+    Complex(Vec<Complex>),
+}
+
+impl Serialize for ArrayData {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let unpacked;
+        let (plain, packed) = match self {
+            ArrayData::Packed(packed) => {
+                unpacked = packed.unpack();
+                (&unpacked, Some(packed))
+            }
+            plain => (plain, None),
+        };
+        let mut map = serializer.serialize_map(None)?;
+        match plain {
+            ArrayData::Real(values) => {
+                map.serialize_entry("dtype", &Dtype::Real)?;
+                map.serialize_entry("values", values)?;
+            }
+            ArrayData::Complex(values) => {
+                map.serialize_entry("dtype", &Dtype::Complex)?;
+                map.serialize_entry("values", values)?;
+            }
+            ArrayData::Packed(_) => unreachable!("unpacked above"),
+        }
+        // So a receiver packs the values as the sender had them.
+        if let Some(packed) = packed {
+            map.serialize_entry("encoding", &packed.encoding)?;
+            map.serialize_entry("frame", &packed.frame)?;
+        }
+        map.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for ArrayData {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Wire {
+            #[serde(flatten)]
+            data: PlainData,
+            #[serde(default)]
+            encoding: Option<Encoding>,
+            #[serde(default)]
+            frame: Option<usize>,
+        }
+        let wire = Wire::deserialize(deserializer)?;
+        let data = match wire.data {
+            PlainData::Real(values) => ArrayData::Real(values),
+            PlainData::Complex(values) => ArrayData::Complex(values),
+        };
+        Ok(match wire.encoding {
+            Some(encoding) => {
+                let frame = wire.frame.unwrap_or(data.len());
+                if frame == 0 || !data.len().is_multiple_of(frame) {
+                    return Err(serde::de::Error::custom(
+                        "a packed array's frame does not divide its values",
+                    ));
+                }
+                ArrayData::Packed(Packed::of(&data, encoding, frame))
+            }
+            None => data,
+        })
+    }
+}
+
+#[cfg(feature = "openapi")]
+impl utoipa::PartialSchema for ArrayData {
+    fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+        <PlainData as utoipa::PartialSchema>::schema()
+    }
+}
+
+#[cfg(feature = "openapi")]
+impl utoipa::ToSchema for ArrayData {
+    fn name() -> std::borrow::Cow<'static, str> {
+        <PlainData as utoipa::ToSchema>::name()
+    }
+
+    fn schemas(
+        schemas: &mut Vec<(
+            String,
+            utoipa::openapi::RefOr<utoipa::openapi::schema::Schema>,
+        )>,
+    ) {
+        <PlainData as utoipa::ToSchema>::schemas(schemas)
+    }
 }
 
 impl ArrayData {
@@ -119,6 +217,7 @@ impl ArrayData {
         match self {
             ArrayData::Real(values) => values.len(),
             ArrayData::Complex(values) => values.len(),
+            ArrayData::Packed(packed) => packed.len(),
         }
     }
 
@@ -130,6 +229,39 @@ impl ArrayData {
         match self {
             ArrayData::Real(_) => Dtype::Real,
             ArrayData::Complex(_) => Dtype::Complex,
+            ArrayData::Packed(packed) => packed.dtype,
+        }
+    }
+
+    /// Real values, borrowed or unpacked; `None` for complex ones.
+    pub fn real_values(&self) -> Option<std::borrow::Cow<'_, [f64]>> {
+        match self {
+            ArrayData::Real(values) => Some(values.into()),
+            ArrayData::Complex(_) => None,
+            ArrayData::Packed(packed) => match packed.unpack() {
+                ArrayData::Real(values) => Some(values.into()),
+                _ => None,
+            },
+        }
+    }
+
+    /// Complex values, borrowed or unpacked; `None` for real ones.
+    pub fn complex_values(&self) -> Option<std::borrow::Cow<'_, [Complex]>> {
+        match self {
+            ArrayData::Complex(values) => Some(values.into()),
+            ArrayData::Real(_) => None,
+            ArrayData::Packed(packed) => match packed.unpack() {
+                ArrayData::Complex(values) => Some(values.into()),
+                _ => None,
+            },
+        }
+    }
+
+    /// The values unpacked, if packed.
+    pub fn plain(self) -> ArrayData {
+        match self {
+            ArrayData::Packed(packed) => packed.unpack(),
+            plain => plain,
         }
     }
 }
@@ -187,11 +319,28 @@ impl Array {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArrayRef {
-    /// Unique within its output or diagnostic; the file is `<dataset>.npy`.
+    /// Unique within its output or diagnostic; the file is `<dataset>.npy`,
+    /// or `<dataset>.odz` when packed.
     pub dataset: String,
     pub shape: Vec<usize>,
     pub unit: String,
     pub dtype: Dtype,
+    /// How the array is packed; absent: plain `.npy` in f64. Served as
+    /// f64 `.npy` either way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encoding: Option<Encoding>,
+}
+
+impl ArrayRef {
+    /// The array's file name.
+    pub fn file_name(&self) -> String {
+        let extension = if self.encoding.is_some() {
+            "odz"
+        } else {
+            "npy"
+        };
+        format!("{}.{extension}", self.dataset)
+    }
 }
 
 /// A real signal sampled evenly in time.

@@ -76,6 +76,7 @@ fn project() -> Project {
                     every: Some("50".into()),
                 },
                 region: None,
+                precision: Default::default(),
             },
         ),
         (
@@ -310,7 +311,14 @@ fn the_store_keeps_jobs_and_results() {
             let read = store
                 .dataset(job.id, &Owner::Output(stored.output), &reference.dataset)
                 .unwrap();
-            assert_eq!(&read, array, "{}", reference.dataset);
+            // Packed arrays read back unpacked.
+            assert_eq!(read.shape, array.shape, "{}", reference.dataset);
+            assert_eq!(
+                read.data,
+                array.data.clone().plain(),
+                "{}",
+                reference.dataset
+            );
         }
     }
     let probe = &index.outputs[2];
@@ -359,7 +367,7 @@ fn the_store_keeps_jobs_and_results() {
     let components = names.map(
         |name| match store.dataset(job.id, &owner, &name).unwrap().data {
             ArrayData::Real(values) => values,
-            ArrayData::Complex(_) => panic!("real values expected"),
+            _ => panic!("real values expected"),
         },
     );
     for (range, values) in extent.datasets.iter().zip(&components) {

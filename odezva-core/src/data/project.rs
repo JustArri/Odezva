@@ -4077,6 +4077,7 @@ mod tests {
                         every: Some("20".into()),
                     },
                     region: None,
+                    precision: Default::default(),
                 },
             })
             .unwrap();
@@ -4160,6 +4161,7 @@ mod tests {
                     every: Some("20".into()),
                 },
                 region: Some(Region::z("2", "4")),
+                precision: Default::default(),
             },
         };
         let open = project
@@ -4205,6 +4207,7 @@ mod tests {
                     frequency: "5".into(),
                 },
                 region: Some(region),
+                precision: Default::default(),
             },
         };
         project

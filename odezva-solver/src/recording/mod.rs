@@ -667,9 +667,8 @@ impl<'a> Plan<'a> {
                 let every = outputs::snapshot_every(asked, top, dt);
                 let components = if field.is_scalar() { 1 } else { 3 };
                 let bytes = (points * components * 8) as f64;
-                let limit = outputs::series_limit(*field, points);
                 let how = format!(
-                    "every {every} time step{} ({}{}), {points} point{}, {} a snapshot",
+                    "every {every} time step{} ({}{}), {points} point{}, {} a snapshot as f64",
                     if every == 1 { "" } else { "s" },
                     shown(every as f64 * dt),
                     if asked.is_none() { ", automatic" } else { "" },
@@ -683,13 +682,11 @@ impl<'a> Plan<'a> {
                     (Some(start), Some(end)) => {
                         let period = every as f64 * dt;
                         let count = ((end - start) / period + 1e-9).floor() as usize + 1;
-                        let count = count.min(limit);
                         format!("{count} snapshots, {}", memory(count as f64 * bytes))
                     }
                     _ => format!(
-                        "until the run stops, at most {limit} snapshots ({}, {})",
-                        shown(limit as f64 * every as f64 * dt),
-                        memory(limit as f64 * bytes)
+                        "until the run stops or its packed snapshots reach {}",
+                        memory(outputs::MAX_SERIES_BYTES as f64)
                     ),
                 };
                 Some((output.name.clone(), format!("{how}; {span}")))
@@ -1178,8 +1175,7 @@ fn series_warnings(plan: &Plan, outputs: &[TimeOutput]) -> Vec<String> {
             unit.symbol()
         )
     };
-    let advice =
-        "have it sample every so many steps, give it a start and an end, or a smaller region";
+    let advice = "have it sample every so many steps, give it a start and an end, a smaller region or a lower precision";
     plan.input
         .model
         .outputs
@@ -1187,7 +1183,11 @@ fn series_warnings(plan: &Plan, outputs: &[TimeOutput]) -> Vec<String> {
         .zip(outputs)
         .filter_map(|(output, recorded)| {
             let kept = recorded.series_kept()?;
-            let size = memory(kept.values as f64 * 8.0);
+            let size = format!(
+                "{} as f64, {} packed",
+                memory(kept.values as f64 * 8.0),
+                memory(kept.bytes as f64)
+            );
             if kept.cut {
                 Some(format!(
                     "'{}' kept only its first {} snapshots ({size}), up to {}: the most a \

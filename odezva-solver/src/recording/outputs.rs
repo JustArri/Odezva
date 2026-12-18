@@ -14,24 +14,18 @@ use crate::{
     data::output::{Component, MonitorField, OutputKind, ProbeField, Sampling},
     expressions::engine::ExpressionValue,
     jobs::{
+        packed::{Encoding, Packed},
         resonances::Modes,
         results::{
-            Array, ArrayData, Complex, FieldSeries, FieldSnapshot, Grid, OutputData, ScalarSeries,
-            ScalarSnapshot, Spectrum, TimeSignal,
+            Array, ArrayData, Complex, Dtype, FieldSeries, FieldSnapshot, Grid, OutputData,
+            ScalarSeries, ScalarSnapshot, Spectrum, TimeSignal,
         },
     },
 };
 use std::f64::consts::PI;
 
-/// At most this many values (snapshots × points × components) per time
-/// monitor: 800 MB.
-pub const MAX_SERIES_VALUES: usize = 100_000_000;
-
-/// The most snapshots a time monitor of `field` over `points` points takes.
-pub fn series_limit(field: MonitorField, points: usize) -> usize {
-    let components = if field.is_scalar() { 1 } else { 3 };
-    (MAX_SERIES_VALUES / (points * components).max(1)).max(1)
-}
+/// A time monitor keeps snapshots, packed, until they take this many bytes.
+pub const MAX_SERIES_BYTES: usize = 1_000_000_000;
 
 /// Snapshots per period of the highest frequency of interest, at least,
 /// for a time monitor that leaves its spacing to the solver.
@@ -317,6 +311,7 @@ pub(super) enum TimeOutput {
         grid: Grid<Array>,
         frame: Frame<f64>,
         frequency: f64,
+        precision: Encoding,
         sums: Sums,
         spectrum: Complex,
         /// Every how many steps it takes a sample, and the steps so far.
@@ -338,10 +333,13 @@ pub(super) enum TimeOutput {
         first: Option<usize>,
         /// E one step before a snapshot, for a quantity that needs both.
         before: Vec<[f64; 3]>,
-        /// The most snapshots it takes.
+        /// The most snapshots it takes: as many as come, until its packed
+        /// snapshots reach [`MAX_SERIES_BYTES`].
         limit: usize,
         times: Vec<f64>,
+        /// A snapshot's components, then each component's snapshots.
         rows: [Vec<f64>; 3],
+        packed: Vec<Packed>,
     },
     /// Built by the run's energy balance.
     Balance,
@@ -359,6 +357,8 @@ pub struct SeriesKept {
     pub snapshots: usize,
     /// Values over every snapshot and component.
     pub values: usize,
+    /// Their size packed, bytes.
+    pub bytes: usize,
     /// The time of the last snapshot, s.
     pub last: f64,
     /// Whether it stopped at its limit while the run went on.
@@ -376,6 +376,7 @@ impl TimeOutput {
             first,
             limit,
             times,
+            packed,
             ..
         } = self
         else {
@@ -389,6 +390,7 @@ impl TimeOutput {
         Some(SeriesKept {
             snapshots,
             values: snapshots * grid_points(grid) * components,
+            bytes: packed.iter().map(Packed::bytes).sum(),
             last: times.last().copied().unwrap_or(0.0),
             cut,
         })
@@ -572,6 +574,7 @@ impl TimeOutput {
             OutputKind::FieldMonitor {
                 field,
                 at: Sampling::Frequency { frequency },
+                precision,
                 ..
             } => TimeOutput::Frequency {
                 field: *field,
@@ -579,6 +582,7 @@ impl TimeOutput {
                 grid: grid.clone(),
                 frame: monitor_frame(*field, points),
                 frequency: constant(frequency),
+                precision: *precision,
                 sums: Sums::new(*field, points),
                 spectrum: Complex::ZERO,
                 every,
@@ -587,6 +591,7 @@ impl TimeOutput {
             OutputKind::FieldMonitor {
                 field,
                 at: Sampling::Times { start, end, every },
+                precision,
                 ..
             } => TimeOutput::Times {
                 field: *field,
@@ -603,9 +608,12 @@ impl TimeOutput {
                 steps: 0,
                 first: None,
                 before: Vec::new(),
-                limit: series_limit(*field, points),
+                limit: usize::MAX,
                 times: Vec::new(),
                 rows: Default::default(),
+                packed: (0..if field.is_scalar() { 1 } else { 3 })
+                    .map(|_| Packed::new(Dtype::Real, *precision, points))
+                    .collect(),
             },
             OutputKind::SParameters { .. }
             | OutputKind::EnergyBalance {}
@@ -811,6 +819,7 @@ impl TimeOutput {
                 limit,
                 times: taken,
                 rows,
+                packed,
                 ..
             } => {
                 let timing = timing(*field);
@@ -820,6 +829,7 @@ impl TimeOutput {
                 };
                 let step = *steps;
                 *steps += 1;
+                let mut full = None;
                 // Snapshots on every `every`th step up to its end, the
                 // next one `(taken − taken so far)·every` steps away.
                 let open = |taken: usize, due_at: f64| {
@@ -849,6 +859,13 @@ impl TimeOutput {
                             row.push(value);
                         }
                     }
+                    for (row, packed) in rows.iter_mut().zip(packed.iter_mut()) {
+                        packed.push_real(row);
+                        row.clear();
+                    }
+                    if packed.iter().map(Packed::bytes).sum::<usize>() >= MAX_SERIES_BYTES {
+                        full = Some(taken.len());
+                    }
                 }
                 // E for the next step's snapshot, at H's time between them.
                 before.clear();
@@ -859,6 +876,9 @@ impl TimeOutput {
                     // A snapshot this step averaged its E: sample afresh.
                     fields.sample(*tap, frame);
                     before.extend_from_slice(&frame.e);
+                }
+                if let Some(taken) = full {
+                    *limit = taken;
                 }
             }
             TimeOutput::FarField(recording) => recording.record(fields, times, signal),
@@ -912,32 +932,35 @@ impl TimeOutput {
                 field,
                 grid,
                 frequency,
+                precision,
                 sums,
                 spectrum,
                 ..
             } => {
                 let points = grid_points(&grid);
                 let phasors = (0..points).map(|i| sums.at(i, spectrum));
-                snapshot(field, frequency, grid, phasors)
+                snapshot(field, frequency, precision, grid, phasors)
             }
             TimeOutput::Times {
                 field,
                 grid,
                 times,
-                rows,
+                packed,
                 ..
             } => {
                 let shape = [vec![times.len()], grid_shape(&grid)].concat();
-                let array = |row| Array::new(shape.clone(), field.unit(), ArrayData::Real(row));
+                let mut arrays = packed.into_iter().map(|packed| {
+                    Array::new(shape.clone(), field.unit(), ArrayData::Packed(packed))
+                });
+                let mut array = || arrays.next().expect("a packed array per component");
                 if field.is_scalar() {
-                    let [values, ..] = rows;
                     return Some(OutputData::ScalarSeries(ScalarSeries {
                         times: Array::real("s", times),
                         grid,
-                        values: array(values),
+                        values: array(),
                     }));
                 }
-                let [x, y, z] = rows.map(array);
+                let [x, y, z] = [array(), array(), array()];
                 OutputData::FieldSeries(FieldSeries {
                     times: Array::real("s", times),
                     grid,
@@ -971,6 +994,7 @@ pub(super) enum FrequencyOutput {
         grid: Grid<Array>,
         frame: Frame<Complex>,
         frequency: f64,
+        precision: Encoding,
         solved: bool,
     },
     Balance,
@@ -1006,6 +1030,7 @@ impl FrequencyOutput {
             OutputKind::FieldMonitor {
                 field,
                 at: Sampling::Frequency { frequency },
+                precision,
                 ..
             } => FrequencyOutput::Frequency {
                 field: *field,
@@ -1013,6 +1038,7 @@ impl FrequencyOutput {
                 grid: grid.clone(),
                 frame: Frame::new(points),
                 frequency: constant(frequency),
+                precision: *precision,
                 solved: false,
             },
             // A frequency-domain solver has no time monitors.
@@ -1066,11 +1092,12 @@ impl FrequencyOutput {
                 grid,
                 frame,
                 frequency,
+                precision,
                 solved: true,
                 ..
             } => {
                 let phasors = (0..frame.e.len()).map(|i| Phasors::of(&frame, i));
-                snapshot(field, frequency, grid, phasors)
+                snapshot(field, frequency, precision, grid, phasors)
             }
             _ => return None,
         })
@@ -1080,6 +1107,7 @@ impl FrequencyOutput {
 fn snapshot(
     field: MonitorField,
     frequency: f64,
+    precision: Encoding,
     grid: Grid<Array>,
     phasors: impl Iterator<Item = Phasors>,
 ) -> OutputData<Array> {
@@ -1090,7 +1118,7 @@ fn snapshot(
         return OutputData::ScalarSnapshot(ScalarSnapshot {
             frequency,
             grid,
-            values: Array::new(shape, field.unit(), ArrayData::Real(values)),
+            values: packed(shape, field.unit(), ArrayData::Real(values), precision),
         });
     }
     let mut columns: [Vec<Complex>; 3] = Default::default();
@@ -1099,8 +1127,14 @@ fn snapshot(
             column.push(value);
         }
     }
-    let [x, y, z] =
-        columns.map(|column| Array::new(shape.clone(), field.unit(), ArrayData::Complex(column)));
+    let [x, y, z] = columns.map(|column| {
+        packed(
+            shape.clone(),
+            field.unit(),
+            ArrayData::Complex(column),
+            precision,
+        )
+    });
     OutputData::FieldSnapshot(FieldSnapshot {
         frequency,
         grid,
@@ -1108,6 +1142,16 @@ fn snapshot(
         y,
         z,
     })
+}
+
+/// A snapshot packed as one frame.
+fn packed(shape: Vec<usize>, unit: &str, data: ArrayData, precision: Encoding) -> Array {
+    let values = data.len();
+    Array::new(
+        shape,
+        unit,
+        ArrayData::Packed(Packed::of(&data, precision, values)),
+    )
 }
 
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -1220,6 +1264,7 @@ mod tests {
             limit,
             times: (0..taken).map(|k| k as f64 * 2e-12).collect(),
             rows: Default::default(),
+            packed: Vec::new(),
         }
     }
 
@@ -1233,6 +1278,7 @@ mod tests {
             SeriesKept {
                 snapshots: 4,
                 values: 4 * 10 * 3,
+                bytes: 0,
                 last: 6e-12,
                 cut: false
             }

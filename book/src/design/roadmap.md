@@ -105,10 +105,12 @@ Left from the [conversion results](conversion.md):
   show already.
 - Voltage and current monitors (E along a path, H around a loop), from 2D
   on.
-- **Compressed recordings**: field monitors in f32, compressed per frame
-  and written as the run goes, so whole-run recordings in 3D fit on disk
-  and in memory; proposed, with measurements
-  ([design](recording-compression.md)).
+- **Compressed recordings**: done (2026-12-18): field monitors packed per
+  frame (f32 by default, a *precision* per monitor), byte-shuffled and
+  compressed with zstd as they record, served as f64; time monitors keep
+  1 GB packed instead of 800 MB raw ([design](recording-compression.md)).
+  Still to come: writing snapshots to disk as the run goes, so a recording
+  is bounded by the disk rather than memory.
 - **3D field views**: cutting planes in a 3D view are done (2026-12-18).
   Still to come: arrows (vector plots) on a plane or in the volume, the
   field on objects' surfaces (such as surface current on metals), and
