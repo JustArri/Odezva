@@ -247,7 +247,10 @@ export function pixelBrackets(
 /** RGBA pixels of a `[nx, nz]` map, `width` by `height`, x to the right and z up.
  * Each pixel takes the nearest grid point, so uneven grids keep their geometry,
  * or with `smooth` the values interpolated linearly between the four around it;
- * one that is not finite makes the pixel take the nearest. */
+ * one that is not finite makes the pixel take the nearest. With `regions`, each
+ * node's material id, a pixel blends only nodes of its nearest node's material,
+ * since the field jumps between materials, and one whose material is in `blank`
+ * (conductors) stays transparent. */
 export function rasterize(
     values: ArrayLike<number>,
     x: ArrayLike<number>,
@@ -257,7 +260,9 @@ export function rasterize(
     range: [number, number],
     colormap: ColormapId,
     dark: boolean,
-    smooth = false
+    smooth = false,
+    regions: ArrayLike<number> | null = null,
+    blank: ReadonlySet<number> | null = null
 ): Uint8ClampedArray<ArrayBuffer> {
     const table = colormapTable(colormap, dark);
     const last = TABLE_SIZE - 1;
@@ -267,7 +272,8 @@ export function rasterize(
     const rows = pixelIndices(z, z[nz - 1], z[0], height);
     const across = smooth ? pixelBrackets(x, x[0], x[nx - 1], width) : null;
     const up = smooth ? pixelBrackets(z, z[nz - 1], z[0], height) : null;
-    const value = (c: number, r: number): number => {
+    // A pixel belongs to its nearest node's material and blends only nodes of that one.
+    const value = (c: number, r: number, region: number | null): number => {
         const nearest = values[columns[c] * nz + rows[r]];
         if (!across || !up) return nearest;
         const i = across.index[c];
@@ -276,21 +282,33 @@ export function rasterize(
         const k1 = Math.min(k + 1, nz - 1);
         const wx = across.weight[c];
         const wz = up.weight[r];
-        const a = values[i * nz + k];
-        const b = values[i1 * nz + k];
-        const d = values[i * nz + k1];
-        const e = values[i1 * nz + k1];
-        const blended = (1 - wz) * ((1 - wx) * a + wx * b) + wz * ((1 - wx) * d + wx * e);
-        return Number.isFinite(blended) ? blended : nearest;
+        const corners: [number, number][] = [
+            [i * nz + k, (1 - wx) * (1 - wz)],
+            [i1 * nz + k, wx * (1 - wz)],
+            [i * nz + k1, (1 - wx) * wz],
+            [i1 * nz + k1, wx * wz]
+        ];
+        let sum = 0;
+        let total = 0;
+        for (const [at, weight] of corners) {
+            if (weight === 0 || (regions && region !== null && regions[at] !== region)) continue;
+            sum += weight * values[at];
+            total += weight;
+        }
+        const blended = sum / total;
+        return total > 0 && Number.isFinite(blended) ? blended : nearest;
     };
     const span = range[1] - range[0] || 1;
     const out = new Uint8ClampedArray(width * height * 4);
     for (let r = 0; r < height; r++) {
         for (let c = 0; c < width; c++) {
-            const t = (value(c, r) - range[0]) / span;
+            const at = 4 * (r * width + c);
+            const region = regions ? regions[columns[c] * nz + rows[r]] : null;
+            // Conductors hold no field: left clear for the structure to show.
+            if (region !== null && blank?.has(region)) continue;
+            const t = (value(c, r, region) - range[0]) / span;
             const entry =
                 3 * Math.round(Math.min(Math.max(Number.isFinite(t) ? t : 0, 0), 1) * last);
-            const at = 4 * (r * width + c);
             out[at] = table[entry];
             out[at + 1] = table[entry + 1];
             out[at + 2] = table[entry + 2];

@@ -441,6 +441,12 @@ pub enum Grid<A> {
         y: Option<A>,
         #[serde(default = "none", skip_serializing_if = "Option::is_none")]
         z: Option<A>,
+        /// The material each point's values belong to, by id, real, of
+        /// the grid's shape; from solvers that tell. A point on a
+        /// conductor's surface belongs to the side outside it. Dataset
+        /// `grid.materials`.
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        materials: Option<A>,
     },
     /// Scattered points, for solvers without a structured mesh:
     /// `[points, axes]`, m; shape `[points]`. Dataset `grid.positions`.
@@ -454,25 +460,34 @@ impl<A> Grid<A> {
             x: None,
             y: None,
             z: Some(z),
+            materials: None,
         }
     }
 
     fn arrays(&self) -> Vec<(&'static str, &A)> {
         match self {
-            Grid::Rectilinear { x, y, z } => [("grid.x", x), ("grid.y", y), ("grid.z", z)]
-                .into_iter()
-                .filter_map(|(name, array)| Some((name, array.as_ref()?)))
-                .collect(),
+            Grid::Rectilinear { x, y, z, materials } => [
+                ("grid.x", x),
+                ("grid.y", y),
+                ("grid.z", z),
+                ("grid.materials", materials),
+            ]
+            .into_iter()
+            .filter_map(|(name, array)| Some((name, array.as_ref()?)))
+            .collect(),
             Grid::Points { positions } => vec![("grid.positions", positions)],
         }
     }
 
     fn map<B, E>(self, f: &mut impl FnMut(&'static str, A) -> Result<B, E>) -> Result<Grid<B>, E> {
         Ok(match self {
-            Grid::Rectilinear { x, y, z } => Grid::Rectilinear {
+            Grid::Rectilinear { x, y, z, materials } => Grid::Rectilinear {
                 x: x.map(|array| f("grid.x", array)).transpose()?,
                 y: y.map(|array| f("grid.y", array)).transpose()?,
                 z: z.map(|array| f("grid.z", array)).transpose()?,
+                materials: materials
+                    .map(|array| f("grid.materials", array))
+                    .transpose()?,
             },
             Grid::Points { positions } => Grid::Points {
                 positions: f("grid.positions", positions)?,

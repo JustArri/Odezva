@@ -8,6 +8,8 @@
         x,
         z,
         values,
+        regions = null,
+        blank = null,
         diverging,
         lengthUnit,
         valueName,
@@ -23,6 +25,10 @@
         z: ArrayLike<number>;
         /** `[nx, nz]` values, x outer; null while they load, which draws the axes and structure alone. */
         values: ArrayLike<number> | null;
+        /** Each node's material id, as `values`: the map blends only within a material. */
+        regions?: ArrayLike<number> | null;
+        /** Materials that hold no field, left clear. */
+        blank?: ReadonlySet<number> | null;
         /** Signed values, colored about zero with the diverging color map chosen. */
         diverging: boolean;
         lengthUnit: string;
@@ -127,7 +133,9 @@
             range,
             colormap,
             dark,
-            ui.fieldSmooth
+            ui.fieldSmooth,
+            regions,
+            blank
         );
         canvas.getContext('2d')?.putImageData(new ImageData(pixels, width, height), 0, 0);
     });

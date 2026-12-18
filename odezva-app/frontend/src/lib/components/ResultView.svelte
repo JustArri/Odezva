@@ -138,7 +138,7 @@
     /** A field result's grid arrays, named like their datasets. */
     function gridRefs(grid: GridArrayRef): { name: string; ref: ArrayRef }[] {
         if (grid.type === 'points') return [{ name: 'grid.positions', ref: grid.positions }];
-        return (['x', 'y', 'z'] as const).flatMap((axis) => {
+        return (['x', 'y', 'z', 'materials'] as const).flatMap((axis) => {
             const ref = grid[axis];
             return ref ? [{ name: `grid.${axis}`, ref }] : [];
         });
@@ -384,6 +384,15 @@
             : null
     );
 
+    /** Materials that hold no field, whose nodes maps leave clear. */
+    const conductors = $derived(
+        new Set(
+            details.materials
+                .filter((material) => material.kind.type === 'pec')
+                .map((material) => Number(material.id))
+        )
+    );
+
     /** The planes switched on, each with `values` of the arrays cut by it. */
     function fieldPlanes(
         values: (sliced: Record<string, NpyArray>) => ArrayLike<number> | null
@@ -394,7 +403,12 @@
             return {
                 normal: axis,
                 index,
-                values: source && volume ? values(sliceArrays(source, volume, axis, index)) : null
+                values: source && volume ? values(sliceArrays(source, volume, axis, index)) : null,
+                regions:
+                    loadedGrid && volume
+                        ? (sliceArrays(loadedGrid, volume, axis, index)['grid.materials']?.data ??
+                          null)
+                        : null
             };
         });
     }
@@ -1882,6 +1896,7 @@
             {diverging}
             {range}
             {details}
+            blank={conductors}
             lengthUnit={units.length.name}
             valueName={name}
             valueUnit={unit} />
@@ -1891,6 +1906,8 @@
             x={scaled(grid['grid.x'], units.length.scale)}
             z={scaled(grid['grid.z'], units.length.scale)}
             {values}
+            regions={grid['grid.materials']?.data ?? null}
+            blank={conductors}
             {diverging}
             lengthUnit={units.length.name}
             valueName={name}

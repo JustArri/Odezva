@@ -316,7 +316,8 @@ fn solve(
         (&problem.ports, &problem.edges, problem.model),
         ids,
     )
-    .with_background(problem.background());
+    .with_background(problem.background())
+    .with_materials(&problem.materials);
     let plan = Plan::new(input, &mut mesh, problem.frequencies.clone())
         .map_err(SolverError::Failed)?
         .balance_points(input.settings.integer("balance_points").max(1) as usize);
@@ -410,7 +411,8 @@ impl Mesher for Rectilinear2d {
             (&problem.ports, &problem.edges, problem.model),
             ids,
         )
-        .with_background(problem.background());
+        .with_background(problem.background())
+        .with_materials(&problem.materials);
         Plan::new(input, &mut mesh, problem.frequencies.clone())
             .map_err(SolverError::Failed)?
             .describe_monitors(problem.space.dt, &mut diagnostic);

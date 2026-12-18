@@ -3009,3 +3009,56 @@ fn a_line_current_radiates_alike_every_way_with_its_gain_its_directivity() {
     assert!((gain[0] - 1.0).abs() < 0.02, "gain {}", gain[0]);
     assert!(far.realized_gain.is_none());
 }
+
+#[test]
+fn monitors_keep_the_normal_field_jump_at_a_dielectric_interface() {
+    // Half the periodic cell, x < 5 mm, of εr 4; the wave along z with E
+    // along x, normal to the interface, where εE (D) is continuous.
+    let mut project = project("10", "100", Boundary::Periodic, Boundary::Open);
+    let dielectric = material(&mut project, "4", "0");
+    project
+        .create_object(ObjectInput::new(
+            "half",
+            dielectric,
+            Shape::rectangle(("0", "40"), ("5", "60")),
+        ))
+        .unwrap();
+    plane_wave(&mut project, "0", "0");
+    monitor(
+        &mut project,
+        "5",
+        Some(Region {
+            min: Point::xz("0".into(), "50".into()),
+            max: Point::xz("10".into(), "50".into()),
+        }),
+    );
+    let results = run(&mut project, "60");
+    let OutputData::FieldSnapshot(snapshot) = &results.outputs[0].data else {
+        panic!("field snapshot expected");
+    };
+    let Grid::Rectilinear {
+        x: Some(x),
+        materials: Some(materials),
+        ..
+    } = &snapshot.grid
+    else {
+        panic!("a rectilinear grid with materials expected");
+    };
+    let (x, materials, ex) = (
+        real(&x.data),
+        real(&materials.data),
+        complex(&snapshot.x.data),
+    );
+    let id = dielectric.0 as f64;
+    let below = x.iter().rposition(|&x| x < 5e-3 - 1e-9).unwrap();
+    let above = x.iter().position(|&x| x > 5e-3 + 1e-9).unwrap();
+    let on = x.iter().position(|&x| (x - 5e-3).abs() < 1e-9).unwrap();
+    assert_eq!(materials[below], id);
+    assert_ne!(materials[above], id);
+    let ratio = ex[above].abs() / ex[below].abs();
+    assert!((ratio - 4.0).abs() < 0.2, "Ex jumps by {ratio}");
+    // The node on the interface takes its own material's side whole.
+    let side = if materials[on] == id { below } else { above };
+    let off = (ex[on] - ex[side]).abs() / ex[side].abs();
+    assert!(off < 0.02, "the interface node is {off} off its side");
+}

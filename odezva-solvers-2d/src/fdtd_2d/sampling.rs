@@ -12,6 +12,7 @@ use super::{
     fields::Fields,
     general::General,
     grid::End,
+    medium::Materials,
     port::{MEASURE_CELLS, PortIncident, Ports},
     source::{Box2, Incident, Part, Source, Tap},
     space::{Component, Lattice, Space, position, span},
@@ -25,7 +26,7 @@ use crate::{
         material::MaterialId,
         model::Model,
     },
-    jobs::results::{Array, Grid as ResultGrid},
+    jobs::results::{Array, ArrayData, Grid as ResultGrid},
     recording::{
         Exit, ExitKind, Fields as RecordedFields, FluxLine, FluxOwner, Frame, Huygens, HuygensTerm,
         Loss, Lossy, Mesh, Mirror, Needs, Placement, ReferencePlane,
@@ -123,6 +124,8 @@ pub(super) struct GridMesh<'a> {
     contours: Vec<Contour>,
     /// The background's relative ε and μ, if constant and linear.
     background: Option<(f64, f64)>,
+    /// The materials' geometry, which sample points take their side from.
+    materials: Option<&'a Materials>,
 }
 
 impl<'a> GridMesh<'a> {
@@ -153,7 +156,53 @@ impl<'a> GridMesh<'a> {
             fluxes: Vec::new(),
             contours: Vec::new(),
             background: None,
+            materials: None,
         }
+    }
+
+    /// The same mesh with the materials, so that samples interpolate only
+    /// within their own: see [`GridMesh::point`].
+    pub fn with_materials(mut self, materials: &'a Materials) -> Self {
+        self.materials = Some(materials);
+        self
+    }
+
+    /// The materials of samples at `points` (x, z), by id, as
+    /// [`Self::side_at`] gives them; `None` without the materials.
+    fn materials_at(
+        &self,
+        shape: Vec<usize>,
+        points: impl Iterator<Item = (f64, f64)>,
+    ) -> Option<Array> {
+        self.materials?;
+        let ids = points
+            .map(|(x, z)| {
+                self.side_at(x, z)
+                    .and_then(|side| self.ids.get(side))
+                    .map_or(f64::NAN, |id| id.0 as f64)
+            })
+            .collect();
+        Some(Array::new(shape, "", ArrayData::Real(ids)))
+    }
+
+    /// The material a sample at (x, z) belongs to: the one there, except
+    /// that a point on a perfect conductor's surface takes the side outside
+    /// it, where its field is.
+    fn side_at(&self, x: f64, z: f64) -> Option<usize> {
+        let materials = self.materials?;
+        let conductor = |material: usize| materials.material(material).pec;
+        let own = materials.at(x, z);
+        if !conductor(own) {
+            return Some(own);
+        }
+        let nudge =
+            |line: &super::grid::Line| 1e-6 * (line.nodes[line.last] - line.nodes[line.first]);
+        let (dx, dz) = (nudge(&self.space.x), nudge(&self.space.z));
+        [(-dx, 0.0), (dx, 0.0), (0.0, -dz), (0.0, dz)]
+            .into_iter()
+            .map(|(ox, oz)| materials.at(x + ox, z + oz))
+            .find(|&material| !conductor(material))
+            .or(Some(own))
     }
 
     /// The same mesh with the background's relative ε and μ, which far
@@ -346,10 +395,20 @@ impl<'a> GridMesh<'a> {
         lines
     }
 
-    /// The point (x, z) as each component's bilinear stencil.
+    /// The point (x, z) as each component's bilinear stencil, over the
+    /// grid's values of the sample's own material only where it has some:
+    /// across an interface the normal field jumps, and an E a conductor
+    /// cuts holds the field of its open part. Inside a perfect conductor
+    /// every field is 0.
     fn point(&self, x: f64, z: f64) -> Point {
         let space = self.space;
         let mut point = Point::default();
+        let side = self.side_at(x, z);
+        if let (Some(side), Some(materials)) = (side, self.materials)
+            && materials.material(side).pec
+        {
+            return point;
+        }
         for component in Component::ALL {
             let (lx, lz) = component.lattice();
             let along_x = bracket(&space.x, lx, x);
@@ -372,6 +431,19 @@ impl<'a> GridMesh<'a> {
                         weight,
                         incident,
                     });
+                }
+            }
+            let Some(side) = side.and_then(|side| u16::try_from(side).ok()) else {
+                continue;
+            };
+            let sides = &space.seen[component.index()].side;
+            let weights = &mut point.components[component.index()];
+            let own = |weight: &Weight| sides[weight.index] == side;
+            let total: f64 = weights.iter().filter(|w| own(w)).map(|w| w.weight).sum();
+            if total > 0.0 && weights.iter().any(|w| !own(w)) {
+                weights.retain(own);
+                for weight in weights.iter_mut() {
+                    weight.weight /= total;
                 }
             }
         }
@@ -419,6 +491,7 @@ impl Mesh for GridMesh<'_> {
                         x: Some(Array::real("m", vec![px])),
                         y: None,
                         z: Some(Array::real("m", vec![pz])),
+                        materials: self.materials_at(vec![1, 1], [(px, pz)].into_iter()),
                     },
                 )
             }
@@ -454,19 +527,20 @@ impl Mesh for GridMesh<'_> {
                 };
                 let xs = range(x, bound(|r| r.min.x), bound(|r| r.max.x));
                 let zs = range(z, bound(|r| r.min.z), bound(|r| r.max.z));
-                let mut points = Vec::with_capacity(xs.len() * zs.len());
                 // Values index x first, then z.
-                for &i in &xs {
-                    for &k in &zs {
-                        points.push(self.point(x.nodes[i], z.nodes[k]));
-                    }
-                }
+                let nodes: Vec<(f64, f64)> = xs
+                    .iter()
+                    .flat_map(|&i| zs.iter().map(move |&k| (x.nodes[i], z.nodes[k])))
+                    .collect();
+                let points: Vec<Point> = nodes.iter().map(|&(x, z)| self.point(x, z)).collect();
+                let materials = self.materials_at(vec![xs.len(), zs.len()], nodes.into_iter());
                 (
                     points,
                     ResultGrid::Rectilinear {
                         x: Some(Array::real("m", xs.iter().map(|&i| x.nodes[i]).collect())),
                         y: None,
                         z: Some(Array::real("m", zs.iter().map(|&k| z.nodes[k]).collect())),
+                        materials,
                     },
                 )
             }

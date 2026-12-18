@@ -283,8 +283,12 @@ bus's group index gives to within 10 % (the bend lengthens the path).
 ## Outputs
 
 - **Probes** interpolate each component bilinearly from its own lattice
-  at the probe's point. Outside the total-field box they add the incident
-  field, so probes and monitors always see the total field.
+  at the probe's point, using only the lattice points of the sample's
+  own material where it has some, as in
+  [3D](fdtd-3d.md#probes-and-monitors): the normal field jumps across an
+  interface, and inside a perfect conductor every field is 0. Outside the
+  total-field box they add the incident field, so probes and monitors
+  always see the total field.
 - **Monitors** take the extent's nodes inside their region, x first; a
   region thinner than a cell takes the nearest line of nodes.
 - Frequency and time monitors, and probes' spectra, work as in the
