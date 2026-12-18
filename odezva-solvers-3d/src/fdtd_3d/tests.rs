@@ -3073,3 +3073,365 @@ fn monitors_hold_no_field_in_a_perfect_conductor_and_the_surface_field_outside()
         assert!((pole - 3.0).abs() < 0.25, "Ex at the {sign} pole: {pole}");
     }
 }
+
+/// A surface monitor of `field` at `frequency` GHz inside `region`.
+fn surface_monitor(
+    project: &mut Project,
+    field: MonitorField,
+    frequency: &str,
+    region: Option<Region<String>>,
+) {
+    project
+        .create_output(OutputInput {
+            name: format!("{field:?} at {frequency}"),
+            kind: OutputKind::FieldMonitor {
+                field,
+                at: Sampling::Frequency {
+                    frequency: frequency.into(),
+                },
+                region,
+                precision: Default::default(),
+            },
+        })
+        .unwrap();
+}
+
+/// A surface result's facets: (point, normal, area, material) and the
+/// values, three per facet for a vector, one for a scalar.
+struct SurfaceValues {
+    centroids: Vec<[f64; 3]>,
+    normals: Vec<[f64; 3]>,
+    areas: Vec<f64>,
+    materials: Vec<f64>,
+    values: Vec<Vec<Complex>>,
+}
+
+fn surface_of(results: &Results<Array>, index: usize) -> SurfaceValues {
+    let (grid, values) = match &results.outputs[index].data {
+        OutputData::FieldSnapshot(snapshot) => (
+            &snapshot.grid,
+            [&snapshot.x, &snapshot.y, &snapshot.z]
+                .map(|array| complex(&array.data).to_vec())
+                .to_vec(),
+        ),
+        OutputData::ScalarSnapshot(snapshot) => (
+            &snapshot.grid,
+            vec![complex(&snapshot.values.data).to_vec()],
+        ),
+        _ => panic!("a snapshot expected"),
+    };
+    let Grid::Surface {
+        vertices,
+        normals,
+        areas,
+        materials,
+        ..
+    } = grid
+    else {
+        panic!("a surface grid expected");
+    };
+    let vertices = real(&vertices.data);
+    let centroids = vertices
+        .chunks(9)
+        .map(|v| std::array::from_fn(|i| (v[i] + v[3 + i] + v[6 + i]) / 3.0))
+        .collect();
+    SurfaceValues {
+        centroids,
+        normals: real(&normals.data)
+            .chunks(3)
+            .map(|n| [n[0], n[1], n[2]])
+            .collect(),
+        areas: real(&areas.data).to_vec(),
+        materials: real(&materials.data).to_vec(),
+        values,
+    }
+}
+
+/// A plate (thick, or a tenth of a cell) across a periodic cell under a
+/// normal plane wave: J_s = 2 n × H_inc on its lit face, none behind.
+fn plate_current(thickness: &str) {
+    let mut project = project(("2", "2", "100"), Boundary::Periodic, Boundary::Open);
+    let top = format!("{}", 50.0 + thickness.parse::<f64>().unwrap());
+    project
+        .create_object(ObjectInput::new(
+            "plate",
+            PEC,
+            cuboid(("0", "0", "50"), ("2", "2", &top)),
+        ))
+        .unwrap();
+    plane_wave(&mut project, "0", "0", "0");
+    surface_monitor(&mut project, MonitorField::SurfaceCurrent, "5", None);
+    let results = run(&mut project, "60");
+    let surface = surface_of(&results, 0);
+    let k = 2.0 * PI * 5e9 / C_0;
+    let eta = 376.730_313_412;
+    let lit = Complex::cis(-k * 50e-3) * (2.0 / eta);
+    let (mut lit_area, mut dark_area) = (0.0, 0.0);
+    let mut worst: f64 = 0.0;
+    for (i, normal) in surface.normals.iter().enumerate() {
+        let j = [0, 1, 2].map(|c| surface.values[c][i]);
+        let area = surface.areas[i];
+        assert!(
+            normal[2].abs() > 1.0 - 1e-9,
+            "a side face at {:?}",
+            surface.centroids[i]
+        );
+        if normal[2] < 0.0 {
+            lit_area += area;
+            worst = worst.max((j[0] - lit).abs() / lit.abs());
+            worst = worst.max((j[1].abs() + j[2].abs()) / lit.abs());
+        } else {
+            dark_area += area;
+            let dark = j.iter().map(|v| v.abs()).fold(0.0, f64::max);
+            assert!(dark < 0.01 * lit.abs(), "{dark} behind the plate");
+        }
+    }
+    assert!((lit_area - 4e-6).abs() < 1e-12, "lit area {lit_area}");
+    assert!((dark_area - 4e-6).abs() < 1e-12, "dark area {dark_area}");
+    eprintln!("plate {thickness} mm: J_s off by {worst:.2e}");
+    assert!(worst < 0.02, "J_s off by {worst}");
+}
+
+#[test]
+fn a_conducting_plate_carries_twice_the_incident_current_on_its_lit_face() {
+    plate_current("10");
+}
+
+#[test]
+fn a_thin_sheet_keeps_both_faces() {
+    plate_current("0.1");
+}
+
+/// A coaxial line at 4 GHz, matched at both ends: per length, the inner
+/// conductor's current and charge from J_s and ρ_s over a stretch of it,
+/// and the outer's; I = c Q′ for a TEM wave, and the outer carries the
+/// opposite. Returns (I inner, I outer, c Q′ inner, c Q′ outer).
+fn coax_surface(solver: &dyn crate::jobs::solver::Solver, id: &str) -> [Complex; 4] {
+    let mut project = guide(("24", "24", "30"), ("2", "6"));
+    project
+        .create_object(ObjectInput::new(
+            "outer",
+            PEC,
+            cuboid(("0", "0", "0"), ("24", "24", "30")),
+        ))
+        .unwrap();
+    let cylinder = |radius: &str| Shape::Cylinder {
+        start: point("12", "12", "0"),
+        end: point("12", "12", "30"),
+        radius: radius.into(),
+        inner_radius: None,
+    };
+    project
+        .create_object(ObjectInput::new("dielectric", VACUUM, cylinder("10")))
+        .unwrap();
+    project
+        .create_object(ObjectInput::new("inner", PEC, cylinder("3")))
+        .unwrap();
+    eigen_port(&mut project, "in", Face::ZMin, &[1]);
+    eigen_port(&mut project, "out", Face::ZMax, &[1]);
+    let stretch = Region {
+        min: point("0", "0", "10"),
+        max: point("24", "24", "20"),
+    };
+    surface_monitor(
+        &mut project,
+        MonitorField::SurfaceCurrent,
+        "4",
+        Some(stretch.clone()),
+    );
+    surface_monitor(
+        &mut project,
+        MonitorField::SurfaceCharge,
+        "4",
+        Some(stretch),
+    );
+    let results = run_on(
+        &mut project,
+        SolverSetup::new(id)
+            .with("cells_per_wavelength", "40")
+            .with("pml_cells", "24")
+            .with("subpixel", "4")
+            .with("min_cell_size", "0.01")
+            .with_choice("stop", "energy_decay")
+            .with("level_db", "-50"),
+        solver,
+    )
+    .unwrap();
+    let current = surface_of(&results, 0);
+    let charge = surface_of(&results, 1);
+    // Per length: the area-weighted mean times the circumference, as the
+    // region keeps whole triangles past its ends.
+    let radius = |at: &[f64; 3]| (at[0] - 12e-3).hypot(at[1] - 12e-3);
+    let mut sums = [Complex::ZERO; 4];
+    let mut areas = [0.0; 4];
+    for (i, at) in current.centroids.iter().enumerate() {
+        let outer = usize::from(radius(at) > 6e-3);
+        assert!(current.normals[i][2].abs() < 1e-9, "a cap at {at:?}");
+        sums[outer] += current.values[2][i] * current.areas[i];
+        areas[outer] += current.areas[i];
+    }
+    for (i, at) in charge.centroids.iter().enumerate() {
+        let outer = usize::from(radius(at) > 6e-3);
+        sums[2 + outer] += charge.values[0][i] * (charge.areas[i] * C_0);
+        areas[2 + outer] += charge.areas[i];
+    }
+    for k in 0..4 {
+        let circumference = 2.0 * PI * if k % 2 == 0 { 3e-3 } else { 10e-3 };
+        sums[k] = sums[k] * (circumference / areas[k]);
+    }
+    // Every facet lies on the inner conductor or the bore: its corners'
+    // centroid within a chord's depth of the radius.
+    for at in &current.centroids {
+        let r = radius(at);
+        assert!(
+            (r - 3e-3).abs() < 0.03 * 3e-3 || (r - 10e-3).abs() < 0.03 * 10e-3,
+            "a facet at r = {r}"
+        );
+    }
+    eprintln!(
+        "coax: I {:.4e} / {:.4e}, c Q′ {:.4e} / {:.4e}",
+        sums[0].abs(),
+        sums[1].abs(),
+        sums[2].abs(),
+        sums[3].abs()
+    );
+    sums
+}
+
+#[test]
+fn a_coaxial_lines_surface_current_and_charge_agree_and_balance() {
+    // The inner conductor, 2.4 cells in radius, carries 3 % less than the
+    // outer at 40 cells per wavelength, 1.5 % at 80: the mesh's error,
+    // first order. I = c Q′ holds within 0.1 % at both.
+    let [inner, outer, q_inner, q_outer] = coax_surface(&super::Fdtd3d, "fdtd_3d");
+    let scale = inner.abs();
+    assert!(scale > 0.0);
+    let off = |a: Complex, b: Complex| (a - b).abs() / scale;
+    let (outer, q_outer) = (outer * -1.0, q_outer * -1.0);
+    assert!(
+        off(inner, outer) < 0.04,
+        "outer current off by {}",
+        off(inner, outer)
+    );
+    assert!(
+        off(inner, q_inner) < 0.002,
+        "I against c Q′ off by {}",
+        off(inner, q_inner)
+    );
+    assert!(
+        off(q_inner, q_outer) < 0.04,
+        "outer charge off by {}",
+        off(q_inner, q_outer)
+    );
+}
+
+#[test]
+fn surfaces_record_on_the_gpu_as_on_the_cpu() {
+    if let Err(why) = super::gpu::probe() {
+        eprintln!("skipped: {why}");
+        return;
+    }
+    let cpu = coax_surface(&super::Fdtd3d, "fdtd_3d");
+    let gpu = coax_surface(&Fdtd3dGpu, "fdtd_3d_gpu");
+    for (a, b) in cpu.iter().zip(&gpu) {
+        let off = (*a - *b).abs() / cpu[0].abs();
+        assert!(off < 1e-3, "GPU off by {off}");
+    }
+}
+
+#[test]
+fn each_conductor_surface_is_taken_once() {
+    // A metal block with a vacuum box inside it, and a dielectric box on
+    // the block's top: the cavity's six walls, the block's faces in the
+    // grid but under the dielectric, and the dielectric's face where it
+    // overhangs nothing.
+    let mut project = project(("40", "40", "40"), Boundary::Open, Boundary::Open);
+    project
+        .create_object(ObjectInput::new(
+            "block",
+            PEC,
+            cuboid(("10", "10", "10"), ("30", "30", "30")),
+        ))
+        .unwrap();
+    project
+        .create_object(ObjectInput::new(
+            "cavity",
+            VACUUM,
+            cuboid(("15", "15", "15"), ("25", "25", "25")),
+        ))
+        .unwrap();
+    let glass = material(&mut project, "4", "0");
+    project
+        .create_object(ObjectInput::new(
+            "glass",
+            glass,
+            cuboid(("10", "10", "30"), ("30", "30", "35")),
+        ))
+        .unwrap();
+    plane_wave(&mut project, "0", "0", "0");
+    surface_monitor(&mut project, MonitorField::SurfaceCurrent, "5", None);
+    let results = run(&mut project, "20");
+    let surface = surface_of(&results, 0);
+    let total: f64 = surface.areas.iter().sum();
+    // The block's outside, 6 faces of 20 × 20 mm, and the cavity's, 6 of
+    // 10 × 10; the glass on top neither adds nor takes any.
+    let expected = 6.0 * 400e-6 + 6.0 * 100e-6;
+    assert!(
+        (total - expected).abs() < 1e-9,
+        "area {total} of {expected}"
+    );
+    assert!(surface.materials.iter().all(|&m| m == PEC.0 as f64));
+    // Normals out of the metal: into the cavity there, out of the block
+    // elsewhere.
+    for (at, n) in surface.centroids.iter().zip(&surface.normals) {
+        let from_center: f64 = (0..3).map(|i| (at[i] - 20e-3) * n[i]).sum();
+        let in_cavity = (0..3).all(|i| (at[i] - 20e-3).abs() <= 5e-3 + 1e-9);
+        assert_eq!(from_center < 0.0, in_cavity, "normal {n:?} at {at:?}");
+    }
+}
+
+#[test]
+fn a_lossy_plates_surface_current_takes_what_the_balance_says() {
+    // The power the surface impedance takes from J_s, Re(Z_s) |J_s|² / 2
+    // over the face, against the metal's share in the energy balance.
+    let eta = (super::medium::MU_0 / super::medium::EPS_0).sqrt();
+    let mut project = project(("2", "2", "60"), Boundary::Periodic, Boundary::Open);
+    let metal = lossy_metal(&mut project, "100");
+    project
+        .create_object(ObjectInput::new(
+            "plate",
+            metal,
+            cuboid(("0", "0", "40"), ("2", "2", "50")),
+        ))
+        .unwrap();
+    plane_wave(&mut project, "0", "0", "0");
+    surface_monitor(&mut project, MonitorField::SurfaceCurrent, "5", None);
+    energy_balance(&mut project);
+    let results = run(&mut project, "60");
+    let surface = surface_of(&results, 0);
+    let z = crate::data::material::lossy_metal::surface_impedance(100.0, 1.0, 5e9);
+    let taken: f64 = (0..surface.areas.len())
+        .map(|i| {
+            let j2: f64 = (0..3).map(|c| surface.values[c][i].abs().powi(2)).sum();
+            z.re * j2 / 2.0 * surface.areas[i]
+        })
+        .sum();
+    let incident = 4e-6 / (2.0 * eta);
+    let balance = balance_of(&results);
+    let frequencies = real(&balance.frequencies.data);
+    let share: Vec<f64> = row(&balance.materials, 0)
+        .iter()
+        .zip(real(&balance.incident.data))
+        .map(|(absorbed, incident)| absorbed / incident)
+        .collect();
+    let k = frequencies.partition_point(|&f| f < 5e9);
+    let t = (5e9 - frequencies[k - 1]) / (frequencies[k] - frequencies[k - 1]);
+    let expected = share[k - 1] + t * (share[k] - share[k - 1]);
+    let off = (taken / incident - expected).abs() / expected;
+    eprintln!(
+        "lossy plate: {:.4} of {:.4}, off by {off:.2e}",
+        taken / incident,
+        expected
+    );
+    assert!(off < 0.02, "the surface's loss off by {off}");
+}

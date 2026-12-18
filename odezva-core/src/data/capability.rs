@@ -206,6 +206,9 @@ pub enum OutputType {
     FieldMonitorFrequency,
     /// A field monitor at sampled times.
     FieldMonitorTimes,
+    /// A monitor on conductors' surfaces: surface current or charge, at a
+    /// frequency or over time.
+    SurfaceMonitor,
     SParameters,
     EnergyBalance,
     PortSignals,
@@ -244,6 +247,9 @@ impl<F> OutputKind<F> {
     pub fn kind_type(&self) -> OutputType {
         match self {
             OutputKind::FieldProbe { .. } => OutputType::FieldProbe,
+            OutputKind::FieldMonitor { field, .. } if field.is_surface() => {
+                OutputType::SurfaceMonitor
+            }
             OutputKind::FieldMonitor {
                 at: Sampling::Frequency { .. },
                 ..

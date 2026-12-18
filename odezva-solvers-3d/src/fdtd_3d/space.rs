@@ -124,6 +124,12 @@ impl Layout {
         px + self.s[0] * (py + self.s[1] * pz)
     }
 
+    /// The point at `index`, as [`Layout::at`] numbers them.
+    pub fn point(&self, index: usize) -> [usize; 3] {
+        let [sx, sy, _] = self.s;
+        [index % sx, (index / sx) % sy, index / (sx * sy)]
+    }
+
     /// How far apart neighbors along each axis are.
     pub fn strides(&self) -> [usize; 3] {
         [1, self.s[0], self.s[0] * self.s[1]]

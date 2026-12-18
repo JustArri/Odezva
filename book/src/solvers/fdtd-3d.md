@@ -155,6 +155,39 @@ nodes inside. A sample on a perfect conductor's surface belongs to the
 side outside it, where its field is; inside one, every field is 0.
 Monitors record each node's material as `grid.materials`.
 
+## Surface currents
+
+Surface current and charge monitors ([outputs](../project/outputs.md#field-monitor))
+lay triangles about a local cell across over every solid's faces, from
+its shape and transform, and keep those with a conductor on one side and
+not the other, as the objects' order resolves them, each surface once
+([design](../design/surface-currents.md)). Faces on the domain's own
+boundary, as a plate across a periodic cell, are left out.
+
+Each triangle samples H (or D = εE) at its point on the true surface,
+moved out along its normal by half the local step, d = ½ Σ |nᵢ| Δᵢ: on a
+face along grid lines, the H beside it where Yee puts it. Each component
+is trilinear over its own lattice points on the outer side that the
+walls leave open, reweighted. On a curved face, the field read d out is
+carried back to the surface by the face's shape operator S: tangential H
+by (I + d S), normal D by (1 + d tr S), first order in d and exact for
+a wire or a bore; without it a wire 2.4 cells in radius read 17 % low.
+Outside a plane wave's total-field box the incident field is added.
+
+The tests:
+
+- a perfectly conducting plate, 10 mm thick or a tenth of a cell, under a
+  normal plane wave carries 2 n × H_inc on its lit face within 0.07 %, and
+  nothing behind;
+- a coaxial line: I = c Q′ from J_s and ρ_s within 0.1 % on both
+  conductors, and the outer carries the inner's opposite within 3 % at
+  40 cells per wavelength (1.5 % at 80, the mesh's error);
+- a lossy metal plate: Re(Z_s) |J_s|² / 2 over its face matches the
+  energy balance's metal loss within 10⁻⁴;
+- a metal block with a vacuum box inside and a dielectric on top gives
+  its outside and the cavity's walls, once each, normals out of the metal;
+- the GPU solver gives the CPU's values within 10⁻³.
+
 ## Ports
 
 A waveguide port ([excitations](../project/excitations.md#in-3d)) takes

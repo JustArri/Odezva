@@ -495,6 +495,9 @@ impl Mesh for GridMesh<'_> {
                     },
                 )
             }
+            Placement::Surface(_) => {
+                return Err("the 2D FDTD does not record surfaces yet".into());
+            }
             Placement::Region(region) => {
                 let range = |line: &super::grid::Line, low: Option<f64>, high: Option<f64>| {
                     let nodes: Vec<usize> = (line.first..=line.last)

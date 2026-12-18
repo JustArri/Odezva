@@ -63,10 +63,13 @@ pub enum Needs {
 
 fn timing(field: MonitorField) -> Timing {
     match field {
-        MonitorField::E | MonitorField::CurrentDensity | MonitorField::ElectricEnergyDensity => {
-            Timing::Electric
+        MonitorField::E
+        | MonitorField::CurrentDensity
+        | MonitorField::ElectricEnergyDensity
+        | MonitorField::SurfaceCharge => Timing::Electric,
+        MonitorField::H | MonitorField::MagneticEnergyDensity | MonitorField::SurfaceCurrent => {
+            Timing::Magnetic
         }
-        MonitorField::H | MonitorField::MagneticEnergyDensity => Timing::Magnetic,
         MonitorField::PowerFlow | MonitorField::PowerLossDensity => Timing::Both,
     }
 }
@@ -217,6 +220,8 @@ impl Sums {
             MonitorField::PowerLossDensity => {
                 ([true, false, true, true], [true, false, true, true])
             }
+            MonitorField::SurfaceCurrent => ([false; 4], [true, false, false, false]),
+            MonitorField::SurfaceCharge => ([false, true, false, false], [false; 4]),
         };
         let sums = |needed: bool| vec![[Complex::ZERO; 3]; if needed { points } else { 0 }];
         Self {
@@ -310,6 +315,8 @@ pub(super) enum TimeOutput {
         field: MonitorField,
         tap: usize,
         grid: Grid<Array>,
+        /// A surface's normals, else empty.
+        normals: Vec<[f64; 3]>,
         frame: Frame<f64>,
         frequency: f64,
         precision: Encoding,
@@ -323,6 +330,8 @@ pub(super) enum TimeOutput {
         field: MonitorField,
         tap: usize,
         grid: Grid<Array>,
+        /// A surface's normals, else empty.
+        normals: Vec<[f64; 3]>,
         frame: Frame<f64>,
         start: f64,
         /// `None`: until the run stops.
@@ -584,6 +593,7 @@ impl TimeOutput {
                 field: *field,
                 tap: *tap,
                 grid: grid.clone(),
+                normals: surface_normals(grid),
                 frame: monitor_frame(*field, points),
                 frequency: constant(frequency),
                 precision: *precision,
@@ -601,6 +611,7 @@ impl TimeOutput {
                 field: *field,
                 tap: *tap,
                 grid: grid.clone(),
+                normals: surface_normals(grid),
                 frame: monitor_frame(*field, points),
                 start: constant(start),
                 end: end.as_ref().map(constant),
@@ -830,6 +841,7 @@ impl TimeOutput {
                 times: taken,
                 rows,
                 packed,
+                normals,
                 ..
             } => {
                 let timing = timing(*field);
@@ -864,7 +876,8 @@ impl TimeOutput {
                         &mut rows[..]
                     };
                     for i in 0..frame.e.len() {
-                        let values = instantaneous(*field, frame, i);
+                        let normal = normals.get(i).copied().unwrap_or_default();
+                        let values = instantaneous(*field, frame, i, normal);
                         for (row, value) in rows.iter_mut().zip(values) {
                             row.push(value);
                         }
@@ -946,6 +959,7 @@ impl TimeOutput {
             TimeOutput::Frequency {
                 field,
                 grid,
+                normals,
                 frequency,
                 precision,
                 sums,
@@ -954,7 +968,7 @@ impl TimeOutput {
             } => {
                 let points = grid_points(&grid);
                 let phasors = (0..points).map(|i| sums.at(i, spectrum));
-                snapshot(field, frequency, precision, grid, phasors)
+                snapshot(field, frequency, precision, grid, &normals, phasors)
             }
             TimeOutput::Times {
                 field,
@@ -1007,6 +1021,7 @@ pub(super) enum FrequencyOutput {
         field: MonitorField,
         tap: usize,
         grid: Grid<Array>,
+        normals: Vec<[f64; 3]>,
         frame: Frame<Complex>,
         frequency: f64,
         precision: Encoding,
@@ -1051,6 +1066,7 @@ impl FrequencyOutput {
                 field: *field,
                 tap: *tap,
                 grid: grid.clone(),
+                normals: surface_normals(grid),
                 frame: Frame::new(points),
                 frequency: constant(frequency),
                 precision: *precision,
@@ -1105,6 +1121,7 @@ impl FrequencyOutput {
             FrequencyOutput::Frequency {
                 field,
                 grid,
+                normals,
                 frame,
                 frequency,
                 precision,
@@ -1112,7 +1129,7 @@ impl FrequencyOutput {
                 ..
             } => {
                 let phasors = (0..frame.e.len()).map(|i| Phasors::of(&frame, i));
-                snapshot(field, frequency, precision, grid, phasors)
+                snapshot(field, frequency, precision, grid, &normals, phasors)
             }
             _ => return None,
         })
@@ -1124,10 +1141,24 @@ fn snapshot(
     frequency: f64,
     precision: Encoding,
     grid: Grid<Array>,
+    normals: &[[f64; 3]],
     phasors: impl Iterator<Item = Phasors>,
 ) -> OutputData<Array> {
     let shape = grid_shape(&grid);
     let angular = 2.0 * PI * frequency;
+    let normal = |i: usize| normals.get(i).copied().unwrap_or_default();
+    if field == MonitorField::SurfaceCharge {
+        // Linear in the fields: a phasor, not an average.
+        let values = phasors
+            .enumerate()
+            .map(|(i, at)| complex_dot(normal(i), at.d))
+            .collect();
+        return OutputData::ScalarSnapshot(ScalarSnapshot {
+            frequency,
+            grid,
+            values: packed(shape, field.unit(), ArrayData::Complex(values), precision),
+        });
+    }
     if field.is_scalar() {
         let values = phasors.map(|at| average(field, &at, angular)).collect();
         return OutputData::ScalarSnapshot(ScalarSnapshot {
@@ -1137,8 +1168,8 @@ fn snapshot(
         });
     }
     let mut columns: [Vec<Complex>; 3] = Default::default();
-    for at in phasors {
-        for (column, value) in columns.iter_mut().zip(phasor(field, &at)) {
+    for (i, at) in phasors.enumerate() {
+        for (column, value) in columns.iter_mut().zip(phasor(field, &at, normal(i))) {
             column.push(value);
         }
     }
@@ -1180,7 +1211,8 @@ fn real_dot(a: [Complex; 3], b: [Complex; 3]) -> f64 {
 
 /// A monitored quantity at point `i` of `frame`, at one time: a vector, or
 /// a scalar in its first component.
-fn instantaneous(field: MonitorField, frame: &Frame<f64>, i: usize) -> [f64; 3] {
+/// On a surface, `normal` is the cell's, out of the conductor.
+fn instantaneous(field: MonitorField, frame: &Frame<f64>, i: usize, normal: [f64; 3]) -> [f64; 3] {
     let (e, h) = (frame.e[i], frame.h[i]);
     match field {
         MonitorField::E => e,
@@ -1200,14 +1232,48 @@ fn instantaneous(field: MonitorField, frame: &Frame<f64>, i: usize) -> [f64; 3] 
             0.0,
             0.0,
         ],
+        MonitorField::SurfaceCurrent => cross(normal, h),
+        MonitorField::SurfaceCharge => [dot(normal, frame.d[i]), 0.0, 0.0],
+    }
+}
+
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+/// a·b for a real `a`.
+fn complex_dot(a: [f64; 3], b: [Complex; 3]) -> Complex {
+    b[0] * a[0] + b[1] * a[1] + b[2] * a[2]
+}
+
+/// A surface grid's normals, one per cell; empty for any other grid.
+fn surface_normals(grid: &Grid<Array>) -> Vec<[f64; 3]> {
+    let Grid::Surface { normals, .. } = grid else {
+        return Vec::new();
+    };
+    match &normals.data {
+        ArrayData::Real(values) => values.as_chunks::<3>().0.to_vec(),
+        _ => Vec::new(),
     }
 }
 
 /// The phasor of a vector quantity; the power flow is the complex Poynting
 /// vector ½ E × H*.
-fn phasor(field: MonitorField, at: &Phasors) -> [Complex; 3] {
+fn phasor(field: MonitorField, at: &Phasors, normal: [f64; 3]) -> [Complex; 3] {
     match field {
         MonitorField::H => at.h,
+        MonitorField::SurfaceCurrent => {
+            let (n, h) = (normal, at.h);
+            [
+                h[2] * n[1] - h[1] * n[2],
+                h[0] * n[2] - h[2] * n[0],
+                h[1] * n[0] - h[0] * n[1],
+            ]
+        }
         MonitorField::CurrentDensity => at.current,
         MonitorField::PowerFlow => {
             let (e, h) = (at.e, at.h.map(Complex::conj));
@@ -1246,6 +1312,7 @@ fn grid_shape(grid: &Grid<Array>) -> Vec<usize> {
             .map(|axis| axis.data.len())
             .collect(),
         Grid::Points { positions } => vec![positions.shape[0]],
+        Grid::Surface { areas, .. } => vec![areas.data.len()],
     }
 }
 
@@ -1264,6 +1331,7 @@ mod tests {
         TimeOutput::Times {
             field: MonitorField::E,
             tap: 0,
+            normals: Vec::new(),
             grid: Grid::Rectilinear {
                 x: None,
                 y: None,

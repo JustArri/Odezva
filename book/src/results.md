@@ -29,7 +29,7 @@ have one result for the whole run (`terminal` is null).
 | `Spectrum` | `frequencies`, `values` (complex) |
 | `FieldSnapshot` | `frequency`, a `grid`, components `x`, `y`, `z` (complex phasors, the grid's shape) |
 | `FieldSeries` | `times`, a `grid`, components `x`, `y`, `z` (real, `[times, …the grid's shape]`) |
-| `ScalarSnapshot` | `frequency`, a `grid`, `values` (real, the grid's shape): an energy or loss density averaged over a period |
+| `ScalarSnapshot` | `frequency`, a `grid`, `values` (the grid's shape): real for an energy or loss density averaged over a period, complex for a phasor such as the surface charge |
 | `ScalarSeries` | `times`, a `grid`, `values` (real, `[times, …the grid's shape]`) |
 | `SMatrix` | `terminals`, `reference_impedances` (Ω), `frequencies`, `values` (complex, `[frequency, i, j]`: S_ij with terminal j excited); `wave_impedances` (Ω, each port's own, which a conversion is referred to); `reference_phases` (rad, `[frequency, terminal]`: the phase a wave gains from its port to its reference plane, negative for a plane inside); `cutoff_frequencies` (Hz, per terminal, absent when none cut off: below it the terminal's S-parameters are 0); with a conversion, `conversion` |
 | `ActiveSParameters` | `terminals` (the listed port modes), `reference_impedances` (Ω), `frequencies`; the F-parameters `incident` and `outgoing` (complex, √(W/m²) in 1D, `[frequency, terminal]`: aᵢ and bᵢ over the reference signal); `driven` (indices into `terminals`), and their `values` (complex, `[frequency, driven]`: Sᵢ = bᵢ/aᵢ) and `impedances` (complex, Ω, `[frequency, driven]`) |
@@ -58,7 +58,12 @@ Field snapshots and series give every component on one grid, in meters:
 grid
 ├── rectilinear { x?, y?, z?,     coordinates along each axis the project has
 │                 materials? }   the material id of each point, from solvers that tell
-└── points { positions }         [points, axes], for solvers without a structured mesh
+├── points { positions }         [points, axes], for solvers without a structured mesh
+└── surface { vertices,          [vertices, 3], m
+              cells,             [cells, 3], vertex indices, real
+              normals,           [cells, 3], unit, out of the conductor
+              areas,             [cells], m²
+              materials }        [cells], each cell's conductor
 ```
 
 - On a **rectilinear** grid the values sit at every combination of the
@@ -71,6 +76,11 @@ grid
   values belong to (the 2D and 3D FDTD give it): the field jumps between
   materials, so a reader should not interpolate across them. A point on a
   perfect conductor's surface belongs to the side outside it.
+- A **surface** holds values per cell, a triangle's value at its
+  centroid: `[cells]` for a scalar snapshot, `[times, cells]` for a
+  series. A script integrates over it with the areas and normals alone:
+  Σ J_s,z · area over a stretch of a wire, divided by its length, is the
+  wire's current. Surface current and charge monitors give it.
 - Grids are datasets too: `grid.z` (prefixed like the rest, `e0m0.grid.z`)
   or `grid.positions`.
 
@@ -160,8 +170,8 @@ See the [design](design/touchstone.md).
 
 ## VTK files
 
-A field or scalar map on a rectilinear grid as VTK XML, for ParaView,
-VisIt or PyVista:
+A field or scalar map on a rectilinear grid or a surface as VTK XML, for
+ParaView, VisIt or PyVista:
 
 ```
 GET /api/jobs/{id}/results/{output_id}/vtk
@@ -171,7 +181,9 @@ GET /api/jobs/{id}/results/{output_id}/vtk
   imaginary parts as vectors named by the field (`E_re`, `E_im`; `H`, `S`
   for the power flow, `J` for the current density), or the scalar
   (`w_e`, `w_m`, `p_loss`).
-- A **series** is a zip of a `.vtr` per frame, each with its time, and a
+- A **surface** is polydata, `.vtp`: its triangles with the values as
+  cell data, `J_s_re` and `J_s_im`, or `rho_s_re` and `rho_s_im`.
+- A **series** is a zip of a file per frame, each with its time, and a
   `.pvd` collection of them, which ParaView opens as a time series.
 - Coordinates are in m; an axis the result does not have is one point
   at 0. Each file has `material`, each point's material id, where the

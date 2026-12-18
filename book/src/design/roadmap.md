@@ -114,8 +114,9 @@ Left from the [conversion results](conversion.md):
 - **3D field views**: cutting planes in a 3D view, dB scales, peak and
   RMS, VTK export and arrows (in the volume or on the planes) are done
   (2026-12-18), then isosurfaces, field lines, isolines and the field
-  along a line. Next: surface currents and charge on metals
-  ([design](surface-currents.md)); the rest are candidates in
+  along a line. Surface currents and charge on metals are recorded in
+  3D (2026-12-18, [design](surface-currents.md)); next their view in the
+  GUI, then 2D. The rest are candidates in
   [3D field views](field-views-3d.md).
 
 ## 5. Project model

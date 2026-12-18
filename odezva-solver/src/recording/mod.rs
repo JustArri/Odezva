@@ -56,6 +56,11 @@ pub enum Placement {
     Point(Point<f64>),
     /// A monitor's region; `None` is the whole domain.
     Region(Option<Region<f64>>),
+    /// Conductors' surfaces within a region (`None`: all of them), for
+    /// surface current and charge: the solver's mesh of them as a
+    /// [`Grid::Surface`], each cell sampled just outside its conductor,
+    /// along its normal.
+    Surface(Option<Region<f64>>),
 }
 
 /// Where a port's waves are referred to, as the phase a wave gains on its
@@ -493,11 +498,15 @@ impl<'a> Plan<'a> {
         for output in &input.model.outputs {
             let placement = match &output.kind {
                 OutputKind::FieldProbe { position, .. } => Placement::Point(point(position)),
-                OutputKind::FieldMonitor { region, .. } => {
-                    Placement::Region(region.as_ref().map(|region| Region {
+                OutputKind::FieldMonitor { region, field, .. } => {
+                    let region = region.as_ref().map(|region| Region {
                         min: point(&region.min),
                         max: point(&region.max),
-                    }))
+                    });
+                    match field.is_surface() {
+                        true => Placement::Surface(region),
+                        false => Placement::Region(region),
+                    }
                 }
                 OutputKind::EnergyBalance {} => {
                     balance = true;

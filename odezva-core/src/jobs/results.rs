@@ -451,6 +451,24 @@ pub enum Grid<A> {
     /// Scattered points, for solvers without a structured mesh:
     /// `[points, axes]`, m; shape `[points]`. Dataset `grid.positions`.
     Points { positions: A },
+    /// Conductors' surfaces as a mesh, the values one per cell: triangles
+    /// in 3D, segments of the outlines in 2D (per unit length along y).
+    /// Shape `[cells]`.
+    Surface {
+        /// `[vertices, 3]`, m. Dataset `grid.vertices`.
+        vertices: A,
+        /// `[cells, 3]` (or `[cells, 2]` in 2D), indices into `vertices`,
+        /// real. Dataset `grid.cells`.
+        cells: A,
+        /// `[cells, 3]`, unit, out of the conductor. Dataset
+        /// `grid.normals`.
+        normals: A,
+        /// `[cells]`, m² (m in 2D). Dataset `grid.areas`.
+        areas: A,
+        /// `[cells]`, the conductor's material id, real. Dataset
+        /// `grid.materials`.
+        materials: A,
+    },
 }
 
 impl<A> Grid<A> {
@@ -476,6 +494,19 @@ impl<A> Grid<A> {
             .filter_map(|(name, array)| Some((name, array.as_ref()?)))
             .collect(),
             Grid::Points { positions } => vec![("grid.positions", positions)],
+            Grid::Surface {
+                vertices,
+                cells,
+                normals,
+                areas,
+                materials,
+            } => vec![
+                ("grid.vertices", vertices),
+                ("grid.cells", cells),
+                ("grid.normals", normals),
+                ("grid.areas", areas),
+                ("grid.materials", materials),
+            ],
         }
     }
 
@@ -491,6 +522,19 @@ impl<A> Grid<A> {
             },
             Grid::Points { positions } => Grid::Points {
                 positions: f("grid.positions", positions)?,
+            },
+            Grid::Surface {
+                vertices,
+                cells,
+                normals,
+                areas,
+                materials,
+            } => Grid::Surface {
+                vertices: f("grid.vertices", vertices)?,
+                cells: f("grid.cells", cells)?,
+                normals: f("grid.normals", normals)?,
+                areas: f("grid.areas", areas)?,
+                materials: f("grid.materials", materials)?,
             },
         })
     }
@@ -526,15 +570,16 @@ pub struct FieldSeries<A> {
     pub z: A,
 }
 
-/// A scalar quantity at one frequency, such as an energy density averaged
-/// over a period.
+/// A scalar quantity at one frequency: an energy density averaged over a
+/// period (real), or the phasor of a linear one, such as surface charge
+/// (complex).
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ScalarSnapshot<A> {
     /// Hz.
     pub frequency: f64,
     pub grid: Grid<A>,
-    /// The grid's shape, real.
+    /// The grid's shape: real for an average, complex for a phasor.
     pub values: A,
 }
 

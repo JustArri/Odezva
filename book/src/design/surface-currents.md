@@ -1,6 +1,8 @@
 # Surface currents
 
-Status: proposal (2026-12-18), for review. Item 10 of
+Status: phase 1 built (2026-12-18), with surface charge: the results,
+the 3D FDTD on the CPU and the GPU, the `.vtp` export and the monitor
+form; the GUI's view (phase 2) and 2D (phase 3) are next. Item 10 of
 [3D field views](field-views-3d.md).
 
 A **surface current** monitor records the current on conductors'
@@ -109,11 +111,16 @@ reweighted; the same for D (ε E) for the charge. Then J_s = n × H and
 Inside a lossy metal the grid holds no field, so the same n × H is the
 whole current in the skin per unit width, as HFSS defines it.
 
-Half a cell out, H around a wire of radius a has fallen by a / (a + d).
-The tests decide whether that needs a correction: sampling also at 2d
-and extrapolating linearly to the surface, which costs nothing more
-than a second read. On a flat surface along grid lines, H is read where
-it lives and needs none.
+Half a cell out, H around a wire of radius a has fallen by a / (a + d):
+17 % for a wire 2.4 cells in radius, which the coax test showed. So each
+facet carries its **shape operator** S, how its normal turns along it,
+and the sample is carried back to the surface: with no current or
+charge just outside a conductor and H's normal part 0 on it, the
+tangential H at the surface is (I + d S) H at d, and the normal D is
+(1 + d tr S) D_n, to first order and exactly for a wire or a bore. It is
+a fixed matrix per facet, so the values stay linear. Extrapolating from
+samples at d and 2d, the other option, left 5 % on that wire. On a flat
+surface along grid lines, H is read where it lives and S is 0.
 
 A plane wave's total-field box: outside it the grid holds the scattered
 field, so samples there add the incident one, as the volume monitors'
@@ -195,9 +202,18 @@ triangles and their values as cell data, for ParaView.
    readout.
 3. **2D**: outlines as segments, in the 2D FDTD and the same view.
 
-## To decide
+## Decided
 
-- Whether surface charge comes in phase 1 or later: it is a second
-  quantity on the same surface, cheap to add, and few look at it.
-- The triangle size: one cell by default, or a setting on the monitor
-  (finer for the GUI's look, coarser for smaller time recordings).
+- Surface charge came in phase 1.
+- Triangles are about a cell across, the smallest of an object's mean
+  cells along x, y and z; no setting yet. An object past 400 000
+  triangles gets larger ones.
+
+## Built
+
+The tessellation is `odezva-core`'s `facets` (each facet's corners, its
+point on the true surface, normal and shape operator); the 3D FDTD's
+`surfaces` picks the conductors' faces, and its sampling the surface tap.
+The tests are in [the 3D FDTD](../solvers/fdtd-3d.md#surface-currents):
+the coax's current and charge agree within 0.1 %, its two conductors
+within 3 % at 40 cells per wavelength, the mesh's first-order error.

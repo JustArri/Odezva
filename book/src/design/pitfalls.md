@@ -223,6 +223,24 @@ port's region moves out to the grid's held line, up to three nodes.
 `a_port_inside_a_metal_guide_launches_its_mode_whole` checks both
 subpixel settings.
 
+### Surface current low on a thin wire
+
+**Seen in** the 3D FDTD's surface current monitor: on a coaxial line at
+40 cells per wavelength, the inner conductor (3 mm, 2.4 cells in radius)
+carried 30–40 % less current than the outer one, yet I = c Q′ held on
+each within 0.04 %.
+
+**Cause:** the samples are taken half a cell out, where Yee puts H, and
+around a wire H falls as 1/r: a / (a + d) is 0.83 there. The charge,
+from D_r, falls alike, which is why the two agreed.
+
+**Fix:** each facet carries its shape operator S from the geometry, and
+the sample is carried back to the surface by (I + d S) for H and
+(1 + d tr S) for the normal D, exact for a wire or a bore and still
+linear. The two conductors then agree within 3 %, 1.5 % at twice the
+resolution. Guarded by
+`a_coaxial_lines_surface_current_and_charge_agree_and_balance`.
+
 ### GPU tests that passed without a GPU
 
 On WSL the GPU solvers found only llvmpipe and refused it, and their

@@ -49,10 +49,10 @@ A field over the domain, or over a region of it.
 
 | Field | Values |
 |---|---|
-| `field` | `e`, `h`, `power_flow`, `current_density`, `electric_energy_density`, `magnetic_energy_density`, `power_loss_density` |
+| `field` | `e`, `h`, `power_flow`, `current_density`, `electric_energy_density`, `magnetic_energy_density`, `power_loss_density`; on conductors' surfaces, `surface_current`, `surface_charge` |
 | `at` | `frequency { frequency }`: the steady-state phasor at one frequency |
 |  | `times { start, end?, every? }`: snapshots from `start` to `end`, one every `every` time steps; without `end`, until the run stops; without `every`, at least 20 per period of the highest frequency of interest |
-| `region` | optional `{ min, max }`, two points of constant lengths: the box it records; absent, the whole domain |
+| `region` | optional `{ min, max }`, two points of constant lengths: the box it records; absent, the whole domain (for a surface quantity, the conductors' faces inside it; absent, every conductor's) |
 | `precision` | optional: how its values are stored, compressed; served as f64 either way. `single` (default): f32, about 10× smaller than plain f64; `double`: exact, about 3×; `bits16`, `bits12`, `bits8`: integers in steps of each snapshot's peak, about 37×, 60× and 150×, off by at most half a step (1.5·10⁻⁵ of the peak for 16 bits) |
 
 ```json
@@ -80,6 +80,18 @@ A field over the domain, or over a region of it.
   loss, conductive and dispersive. In time it is σE² + σ_m H², the
   conduction losses only, since a polarization gives back part of what it
   takes within a period.
+- **Surface current** J_s = n × H (A/m) and **surface charge**
+  ρ_s = n · D (C/m²) are recorded on the faces of perfect conductors and
+  lossy metals, n pointing out of the metal: triangles about a cell
+  across, on a [surface grid](../results.md#field-grids). The current is a
+  vector, the charge a scalar whose frequency result is a complex phasor.
+  Both are linear, so a combination of runs sums them. Each surface
+  counts once: a metal's own faces, or another object's where it bounds a
+  metal (a vacuum box cut into a block); none between two touching
+  metals; both faces of a sheet thinner than a cell. On a lossy metal J_s
+  is the whole current in its skin per unit width. The 3D FDTD records
+  them ([how](../solvers/fdtd-3d.md#surface-currents)); 1D and 2D
+  setups refuse them, and the GUI offers them in 3D projects only.
 - The densities are scalars: their results are `ScalarSnapshot` and
   `ScalarSeries`. They are quadratic in the fields, so a combination of
   runs cannot sum them, as it cannot the power flow
