@@ -9,8 +9,13 @@
         TimeUnit
     } from '$lib/generated/editor/models';
     import { frequencyUnits, lengthUnits, timeUnits } from '$lib/units';
+    import { savedFolders } from '$lib/state/saved.svelte';
 
     let name = $state('');
+    /** Where its first save goes; empty is the top. */
+    let picked = $state('');
+    // A folder deleted or renamed meanwhile falls back to the top.
+    const folder = $derived(savedFolders().includes(picked) ? picked : '');
     let dimension = $state<Dimension>('one');
     let length = $state<LengthUnit>('mm');
     let frequency = $state<FrequencyUnit>('GHz');
@@ -28,6 +33,7 @@
             const { data } = ok(
                 await api.createProject({
                     name: name.trim(),
+                    folder,
                     dimension,
                     units: { length, frequency, time },
                     frequencies_of_interest: { start, end }
@@ -48,6 +54,19 @@
     <label class="flex flex-col gap-1">
         <span class="label">Name</span>
         <input class={field} bind:value={name} required placeholder="Dielectric slab" />
+    </label>
+    <label class="flex flex-col gap-1">
+        <span class="label">Folder</span>
+        <select
+            class={field}
+            title="Where the first save puts it"
+            value={folder}
+            onchange={(event) => (picked = event.currentTarget.value)}>
+            <option value="">Top</option>
+            {#each savedFolders() as path (path)}
+                <option value={path}>{path}</option>
+            {/each}
+        </select>
     </label>
     <div class="flex flex-col gap-1">
         <span class="label">Dimension</span>

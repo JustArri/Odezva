@@ -123,6 +123,11 @@ pub struct CreateProject {
     pub units: Units,
     /// Expressions in the project's frequency unit; they must be constant.
     pub frequencies_of_interest: Interval<String>,
+
+    /// The folder its first save goes into, such as `antennas/patches`; it
+    /// must exist. Defaults to the top.
+    #[serde(default)]
+    pub folder: String,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -191,13 +196,17 @@ async fn list_projects(State(state): State<AppState>) -> Json<Vec<ProjectSummary
     request_body = CreateProject,
     responses(
         (status = CREATED, body = ProjectSummary, description = "Project created and open"),
-        (status = BAD_REQUEST, body = ErrorBody, description = "Empty name, or a bound of the frequencies of interest uses $t, $x, $y or $z"),
+        (status = BAD_REQUEST, body = ErrorBody, description = "Empty name, an invalid folder path, or a bound of the frequencies of interest uses $t, $x, $y or $z"),
+        (status = NOT_FOUND, body = ErrorBody, description = "No such folder"),
     ),
 )]
 async fn create_project(
     State(state): State<AppState>,
     Json(request): Json<CreateProject>,
 ) -> ApiResult<(StatusCode, Json<ProjectSummary>)> {
+    let folder = project_files::check_folder(&request.folder)
+        .await
+        .map_err(folder_error)?;
     let project = Project::new(
         request.name,
         request.dimension,
@@ -206,6 +215,9 @@ async fn create_project(
     )
     .map_err(project_error)?;
     let id = ProjectId::random();
+    if !folder.is_empty() {
+        state.first_folders.lock().unwrap().insert(id, folder);
+    }
     let summary = open(&state, id, project).await?;
     Ok((StatusCode::CREATED, Json(summary)))
 }
@@ -271,6 +283,7 @@ async fn close_project(
             }
             RemoveError::ProjectInUse => ApiError::new(ErrorCode::InUse, error.to_string()),
         })?;
+    state.first_folders.lock().unwrap().remove(&project_id);
     state.publish(project_id, &project, ProjectChangeKind::Closed);
     Ok(StatusCode::NO_CONTENT)
 }
@@ -293,9 +306,16 @@ async fn save_project(
 ) -> ApiResult<StatusCode> {
     let project = get_project(&state, project_id).await?;
     let mut project = project.write().await;
-    project_files::save(project_id, &project)
+    let folder = state
+        .first_folders
+        .lock()
+        .unwrap()
+        .get(&project_id)
+        .cloned();
+    project_files::save(project_id, &project, folder.as_deref().unwrap_or(""))
         .await
         .map_err(ApiError::internal)?;
+    state.first_folders.lock().unwrap().remove(&project_id);
     project.mark_saved();
     state.publish(project_id, &project, ProjectChangeKind::Saved);
     Ok(StatusCode::NO_CONTENT)

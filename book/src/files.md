@@ -28,8 +28,10 @@ the APIs.
 Saved projects are organized in folders, which are plain directories of the
 projects directory, nested as deep as wanted. A file is found by its id
 wherever it is, so a tool may move files between folders itself; saving
-writes over a project's file where it is, and a first save puts it at the
-top. Folder names may not start with a dot (such directories are ignored)
+writes over a project's file where it is, and a first save puts it in the
+folder `POST /api/projects` named in its `folder` (which must exist; empty
+or left out is the top), making that folder again if it was deleted
+meanwhile. Folder names may not start with a dot (such directories are ignored)
 or hold characters some systems refuse in file names.
 
 | Request | Does |
@@ -42,9 +44,11 @@ or hold characters some systems refuse in file names.
 | `DELETE /api/project-folders?path=…` | Deletes an empty folder; 409 when it holds anything |
 
 Each of these sends a `SavedProjects` event on `/api/events`, so clients list
-again. The GUI's project list shows the folders as a tree that drags
-projects between folders, sorts by name, last save or creation, and filters
-by name and folder.
+again. The GUI's project list shows the folders as a tree: a folder's
+button makes a folder inside it, and projects and folders drag into another
+folder (outlined while a drop would move them) or onto the list for the top.
+It sorts by name, last save or creation, and filters by name and folder.
+The New project form picks the folder of the first save.
 
 ## Schema
 
