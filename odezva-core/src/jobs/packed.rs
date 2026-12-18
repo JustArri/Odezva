@@ -2,7 +2,9 @@
 //! an array without frames is one) in single precision or as integers of
 //! its peak (or exactly), its bytes shuffled by significance and compressed with zstd.
 //! Field monitors are kept and stored so, a tenth of their size in f64 or
-//! less, and a reader takes any frame alone.
+//! less, and a reader takes any frame alone. A time monitor's frames may
+//! go to a file as it records them ([`Packed::spilled`]), finished into the
+//! stored file when the results are written.
 //!
 //! A packed file (`<dataset>.odz`) holds the chunks one after another, then
 //! a JSON footer, then the footer's length as a little-endian `u64`:
@@ -17,7 +19,14 @@
 
 use super::results::{ArrayData, Complex, Dtype};
 use serde::{Deserialize, Serialize};
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::{
+    borrow::Cow,
+    fmt,
+    fs::{self, File, OpenOptions},
+    io::{self, BufWriter, Read, Seek, SeekFrom, Write},
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicUsize, Ordering},
+};
 
 pub const MAGIC: &[u8; 8] = b"ODZARR01";
 
@@ -62,14 +71,40 @@ impl Encoding {
     }
 }
 
-/// An array's frames, each packed as the recording took it.
-#[derive(Debug, Clone, PartialEq)]
+/// An array's frames, each packed as the recording took it: in memory, or
+/// appended to a file as they come ([`Packed::spilled`]).
 pub struct Packed {
     pub dtype: Dtype,
     pub encoding: Encoding,
     /// Values per frame.
     pub frame: usize,
-    pub chunks: Vec<Vec<u8>>,
+    chunks: Chunks,
+}
+
+enum Chunks {
+    Memory(Vec<Vec<u8>>),
+    File(Spill),
+}
+
+/// Chunks in a file of their own: a packed file still without its footer.
+/// Removed when dropped, unless saved.
+struct Spill {
+    path: PathBuf,
+    file: File,
+    /// Where each chunk starts, then where the last ends.
+    offsets: Vec<u64>,
+    /// The first write that failed: the rest are not written, and saving
+    /// gives it back.
+    error: Option<io::Error>,
+    saved: bool,
+}
+
+impl Drop for Spill {
+    fn drop(&mut self) {
+        if !self.saved {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
 }
 
 impl Packed {
@@ -78,8 +113,38 @@ impl Packed {
             dtype,
             encoding,
             frame,
-            chunks: Vec::new(),
+            chunks: Chunks::Memory(Vec::new()),
         }
+    }
+
+    /// An array whose chunks go to a new file in `dir` as they come, so
+    /// they take no memory.
+    pub fn spilled(dtype: Dtype, encoding: Encoding, frame: usize, dir: &Path) -> io::Result<Self> {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let name = format!(
+            "{}-{}.part",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        );
+        let path = dir.join(name);
+        let mut file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&path)?;
+        file.write_all(MAGIC)?;
+        Ok(Self {
+            dtype,
+            encoding,
+            frame,
+            chunks: Chunks::File(Spill {
+                path,
+                file,
+                offsets: vec![MAGIC.len() as u64],
+                error: None,
+                saved: false,
+            }),
+        })
     }
 
     /// Packs `data` whole, `frame` values a chunk.
@@ -97,7 +162,7 @@ impl Packed {
                 }
             }
             ArrayData::Packed(other) => {
-                for chunk in 0..other.chunks.len() {
+                for chunk in 0..other.count() {
                     match other.unpack_chunk(chunk) {
                         ArrayData::Real(values) => packed.push_real(&values),
                         ArrayData::Complex(values) => packed.push_complex(&values),
@@ -109,47 +174,112 @@ impl Packed {
         packed
     }
 
+    /// Whether its chunks are in a file rather than in memory.
+    pub fn is_spilled(&self) -> bool {
+        matches!(self.chunks, Chunks::File(_))
+    }
+
+    /// Frames packed.
+    pub fn count(&self) -> usize {
+        match &self.chunks {
+            Chunks::Memory(chunks) => chunks.len(),
+            Chunks::File(spill) => spill.offsets.len() - 1,
+        }
+    }
+
     /// Values over every frame.
     pub fn len(&self) -> usize {
-        self.chunks.len() * self.frame
+        self.count() * self.frame
     }
 
     pub fn is_empty(&self) -> bool {
-        self.chunks.is_empty()
+        self.count() == 0
     }
 
     /// The packed size, bytes.
     pub fn bytes(&self) -> usize {
-        self.chunks.iter().map(Vec::len).sum()
+        match &self.chunks {
+            Chunks::Memory(chunks) => chunks.iter().map(Vec::len).sum(),
+            Chunks::File(spill) => {
+                (spill.offsets[spill.offsets.len() - 1] - spill.offsets[0]) as usize
+            }
+        }
     }
 
     pub fn push_real(&mut self, values: &[f64]) {
         debug_assert_eq!(self.dtype, Dtype::Real);
         debug_assert_eq!(values.len(), self.frame);
-        self.chunks.push(pack(values, self.encoding));
+        self.push(pack(values, self.encoding));
     }
 
     pub fn push_complex(&mut self, values: &[Complex]) {
         debug_assert_eq!(self.dtype, Dtype::Complex);
         debug_assert_eq!(values.len(), self.frame);
         let flat: Vec<f64> = values.iter().flat_map(|c| [c.re, c.im]).collect();
-        self.chunks.push(pack(&flat, self.encoding));
+        self.push(pack(&flat, self.encoding));
+    }
+
+    fn push(&mut self, chunk: Vec<u8>) {
+        match &mut self.chunks {
+            Chunks::Memory(chunks) => chunks.push(chunk),
+            Chunks::File(spill) => {
+                if spill.error.is_some() {
+                    return;
+                }
+                let end = spill.offsets[spill.offsets.len() - 1];
+                // At the end: reads in between move the cursor.
+                let written = spill
+                    .file
+                    .seek(SeekFrom::Start(end))
+                    .and_then(|_| spill.file.write_all(&chunk));
+                match written {
+                    Ok(()) => spill.offsets.push(end + chunk.len() as u64),
+                    Err(error) => spill.error = Some(error),
+                }
+            }
+        }
+    }
+
+    /// Chunk `chunk`'s bytes.
+    fn chunk(&self, chunk: usize) -> io::Result<Cow<'_, [u8]>> {
+        match &self.chunks {
+            Chunks::Memory(chunks) => Ok(Cow::Borrowed(&chunks[chunk])),
+            Chunks::File(spill) => {
+                let (start, end) = (spill.offsets[chunk], spill.offsets[chunk + 1]);
+                let mut file = File::open(&spill.path)?;
+                file.seek(SeekFrom::Start(start))?;
+                let mut bytes = vec![0u8; (end - start) as usize];
+                file.read_exact(&mut bytes)?;
+                Ok(Cow::Owned(bytes))
+            }
+        }
     }
 
     /// One frame's values.
+    ///
+    /// # Panics
+    ///
+    /// When a spilled chunk cannot be read back.
     pub fn unpack_chunk(&self, chunk: usize) -> ArrayData {
         let numbers = self.frame * self.width();
-        let values = unpack(&self.chunks[chunk], self.encoding, numbers)
-            .expect("a chunk packed here unpacks");
+        let bytes = self.chunk(chunk).expect("a packed chunk reads back");
+        let values = unpack(&bytes, self.encoding, numbers).expect("a chunk packed here unpacks");
         plain(self.dtype, values)
     }
 
     /// Every value, plain.
+    ///
+    /// # Panics
+    ///
+    /// When a spilled chunk cannot be read back.
     pub fn unpack(&self) -> ArrayData {
         let numbers = self.frame * self.width();
-        let mut all = Vec::with_capacity(self.chunks.len() * numbers);
-        for chunk in &self.chunks {
-            all.extend(unpack(chunk, self.encoding, numbers).expect("a chunk packed here unpacks"));
+        let mut all = Vec::with_capacity(self.count() * numbers);
+        for chunk in 0..self.count() {
+            let bytes = self.chunk(chunk).expect("a packed chunk reads back");
+            all.extend(
+                unpack(&bytes, self.encoding, numbers).expect("a chunk packed here unpacks"),
+            );
         }
         plain(self.dtype, all)
     }
@@ -162,26 +292,111 @@ impl Packed {
         }
     }
 
-    /// Writes the packed file of an array of `shape`.
-    pub fn write(&self, mut writer: impl Write, shape: &[usize]) -> io::Result<()> {
-        writer.write_all(MAGIC)?;
-        let mut offsets = Vec::with_capacity(self.chunks.len() + 1);
-        let mut at = MAGIC.len() as u64;
-        for chunk in &self.chunks {
-            offsets.push(at);
-            writer.write_all(chunk)?;
-            at += chunk.len() as u64;
-        }
-        offsets.push(at);
-        let footer = serde_json::to_vec(&Footer {
+    fn footer(&self, shape: &[usize], offsets: Vec<u64>) -> io::Result<Vec<u8>> {
+        let mut footer = serde_json::to_vec(&Footer {
             dtype: self.dtype,
             shape: shape.to_vec(),
             encoding: self.encoding,
             frame: self.frame,
             offsets,
         })?;
-        writer.write_all(&footer)?;
-        writer.write_all(&(footer.len() as u64).to_le_bytes())
+        let length = footer.len() as u64;
+        footer.extend_from_slice(&length.to_le_bytes());
+        Ok(footer)
+    }
+
+    /// Writes the packed file of an array of `shape`.
+    pub fn write(&self, mut writer: impl Write, shape: &[usize]) -> io::Result<()> {
+        writer.write_all(MAGIC)?;
+        let mut offsets = Vec::with_capacity(self.count() + 1);
+        let mut at = MAGIC.len() as u64;
+        for chunk in 0..self.count() {
+            let bytes = self.chunk(chunk)?;
+            offsets.push(at);
+            writer.write_all(&bytes)?;
+            at += bytes.len() as u64;
+        }
+        offsets.push(at);
+        writer.write_all(&self.footer(shape, offsets)?)
+    }
+
+    /// Saves the packed file of an array of `shape` as `path`: a spilled
+    /// array's own file, finished and moved there.
+    pub fn save(self, path: &Path, shape: &[usize]) -> io::Result<()> {
+        let footer = self.footer(
+            shape,
+            match &self.chunks {
+                Chunks::File(spill) => spill.offsets.clone(),
+                Chunks::Memory(_) => Vec::new(),
+            },
+        )?;
+        let Chunks::File(mut spill) = self.chunks else {
+            let mut file = BufWriter::new(File::create(path)?);
+            self.write(&mut file, shape)?;
+            return file.flush();
+        };
+        if let Some(error) = spill.error.take() {
+            return Err(error);
+        }
+        let end = spill.offsets[spill.offsets.len() - 1];
+        spill.file.seek(SeekFrom::Start(end))?;
+        spill.file.write_all(&footer)?;
+        spill.file.sync_data()?;
+        if fs::rename(&spill.path, path).is_err() {
+            // Another file system.
+            fs::copy(&spill.path, path)?;
+            return Ok(());
+        }
+        spill.saved = true;
+        Ok(())
+    }
+}
+
+impl Clone for Packed {
+    /// A spilled array's copy is in memory.
+    fn clone(&self) -> Self {
+        let chunks = match &self.chunks {
+            Chunks::Memory(chunks) => chunks.clone(),
+            Chunks::File(_) => (0..self.count())
+                .map(|chunk| {
+                    self.chunk(chunk)
+                        .expect("a packed chunk reads back")
+                        .into_owned()
+                })
+                .collect(),
+        };
+        Self {
+            dtype: self.dtype,
+            encoding: self.encoding,
+            frame: self.frame,
+            chunks: Chunks::Memory(chunks),
+        }
+    }
+}
+
+impl PartialEq for Packed {
+    fn eq(&self, other: &Self) -> bool {
+        self.dtype == other.dtype
+            && self.encoding == other.encoding
+            && self.frame == other.frame
+            && self.count() == other.count()
+            && (0..self.count()).all(|chunk| match (self.chunk(chunk), other.chunk(chunk)) {
+                (Ok(a), Ok(b)) => a == b,
+                _ => false,
+            })
+    }
+}
+
+impl fmt::Debug for Packed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Packed")
+            .field("dtype", &self.dtype)
+            .field("encoding", &self.encoding)
+            .field("frame", &self.frame)
+            .field("frames", &self.count())
+            .field("bytes", &self.bytes())
+            .field("spilled", &self.is_spilled())
+            .finish()
     }
 }
 
@@ -458,5 +673,41 @@ mod tests {
             serde_json::from_str(r#"{"shape":[2],"unit":"","dtype":"real","values":[1.0,2.0]}"#)
                 .unwrap();
         assert_eq!(plain.data, ArrayData::Real(vec![1.0, 2.0]));
+    }
+
+    #[test]
+    fn spilled_frames_live_in_a_file_until_saved() {
+        let dir = std::env::temp_dir().join(format!("odezva-spill-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let parts = || fs::read_dir(&dir).unwrap().count();
+        let frames: Vec<Vec<f64>> = (0..5).map(|f| wave(300, f as f64)).collect();
+        let mut memory = Packed::new(Dtype::Real, Encoding::Bits16, 300);
+        let mut spilled = Packed::spilled(Dtype::Real, Encoding::Bits16, 300, &dir).unwrap();
+        for frame in &frames {
+            memory.push_real(frame);
+            spilled.push_real(frame);
+            // Reads between pushes leave appending alone.
+            assert_eq!(spilled.unpack_chunk(0), memory.unpack_chunk(0));
+        }
+        assert!(spilled.is_spilled());
+        assert_eq!(spilled.count(), 5);
+        assert_eq!(spilled.bytes(), memory.bytes());
+        assert_eq!(spilled, memory);
+        assert_eq!(spilled.unpack(), memory.unpack());
+        assert!(!spilled.clone().is_spilled());
+
+        let path = dir.join("x.odz");
+        spilled.save(&path, &[5, 300]).unwrap();
+        assert_eq!(parts(), 1, "the part file became the stored one");
+        let mut file = File::open(&path).unwrap();
+        let footer = Footer::read(&mut file).unwrap();
+        assert_eq!(footer.read_all(&mut file).unwrap(), memory.unpack());
+
+        // Unsaved, it leaves nothing behind.
+        let dropped = Packed::spilled(Dtype::Real, Encoding::Single, 3, &dir).unwrap();
+        assert_eq!(parts(), 2);
+        drop(dropped);
+        assert_eq!(parts(), 1);
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

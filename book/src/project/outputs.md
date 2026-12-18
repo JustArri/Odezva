@@ -107,14 +107,16 @@ how often each time monitor will take a snapshot and how much memory its
 snapshots need.
 
 A time monitor packs each snapshot as it takes it, at its precision, and
-keeps them until they take 1 GB packed: in f32 that is some 2.5·10⁹ values
-(snapshots × points × components, three for a vector field), ten times
-that as plain f64. One that reaches this while the run goes on stops
-there, and the job's warnings say so and up to when; the warnings also
-name any that kept more than 1 GB as f64, which take long to load. A
-monitor of the whole domain at the automatic spacing grows fast: have it
-sample every so many steps, give it a start and an end, a smaller region
-or a lower precision.
+in a job service writes it to disk straight away, so a recording is
+bounded by the disk rather than memory. Run without a job directory (a
+solver library called directly, or a remote solver sending its arrays back
+inline), it keeps them in memory until they take 1 GB packed: in f32 some
+2.5·10⁹ values (snapshots × points × components, three for a vector
+field), and stops there, the job's warnings saying so and up to when. The
+warnings also name any monitor that kept more than 1 GB as f64, which
+takes long to load. A monitor of the whole domain at the automatic spacing
+grows fast: have it sample every so many steps, give it a start and an
+end, a smaller region or a lower precision.
 
 The result gives its values on a [grid](../results.md#field-grids): the
 solver's own sample points (cell centers or nodes) in meters. Results never

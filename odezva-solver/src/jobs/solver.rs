@@ -18,6 +18,7 @@ use crate::{
     },
 };
 use std::{
+    fs,
     path::Path,
     sync::{
         Arc,
@@ -33,6 +34,10 @@ pub struct SolverInput<'a> {
     pub model: &'a Model,
     pub setup: &'a ModelSetup,
     pub settings: &'a Settings,
+    /// Where time monitors write their snapshots as they take them, so
+    /// they hold no memory; `None`: they keep them in memory, up to
+    /// [`crate::recording::outputs::MAX_SERIES_BYTES`].
+    pub recording: Option<&'a Path>,
 }
 
 impl SolverInput<'_> {
@@ -183,6 +188,7 @@ pub fn mesh_job(
         model: &model,
         setup,
         settings: &settings,
+        recording: None,
     };
     Ok(mesher.mesh(&input)?)
 }
@@ -212,6 +218,7 @@ pub fn port_modes_job(
         model: &model,
         setup,
         settings: &settings,
+        recording: None,
     };
     Ok(solver.port_modes(&input).transpose()?)
 }
@@ -267,27 +274,42 @@ pub fn run_job(
     solver: &dyn Solver,
     context: &mut RunContext,
 ) -> Result<Results<Array>, JobError> {
-    with_input(spec, solver, context, |input, context| {
+    with_input(spec, solver, context, None, |input, context| {
         solver.run(input, context)
     })
 }
 
 /// Runs a job as [`run_job`] does, with its arrays written under `dir`.
+/// Time monitors write their snapshots as they go into a directory beside
+/// it, `<dir>.recording`, removed when the job ends.
 pub fn run_job_into(
     spec: &JobSpec,
     solver: &dyn Solver,
     context: &mut RunContext,
     dir: &Path,
 ) -> Result<Results<ArrayRef>, JobError> {
-    with_input(spec, solver, context, |input, context| {
-        solver.run_into(input, context, dir)
-    })
+    let mut name = dir.file_name().unwrap_or_default().to_owned();
+    name.push(".recording");
+    let recording = dir.with_file_name(name);
+    let created = fs::create_dir_all(&recording).is_ok();
+    let result = with_input(
+        spec,
+        solver,
+        context,
+        created.then_some(recording.as_path()),
+        |input, context| solver.run_into(input, context, dir),
+    );
+    if created {
+        let _ = fs::remove_dir_all(&recording);
+    }
+    result
 }
 
 fn with_input<T>(
     spec: &JobSpec,
     solver: &dyn Solver,
     context: &mut RunContext,
+    recording: Option<&Path>,
     run: impl FnOnce(&SolverInput, &mut RunContext) -> Result<T, SolverError>,
 ) -> Result<T, JobError> {
     context.report(Progress::new(Phase::Preparing));
@@ -311,6 +333,7 @@ fn with_input<T>(
         model: &model,
         setup,
         settings: &settings,
+        recording,
     };
     Ok(run(&input, context)?)
 }

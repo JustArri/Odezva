@@ -76,11 +76,15 @@ fn write_array(dir: &Path, dataset: String, array: Array) -> io::Result<ArrayRef
         shape: array.shape,
         unit: array.unit,
     };
-    let mut file = BufWriter::new(File::create(dir.join(entry.file_name()))?);
-    match &array.data {
-        ArrayData::Packed(packed) => packed.write(&mut file, &entry.shape)?,
-        data => npy::write(&mut file, &entry.shape, data)?,
+    let path = dir.join(entry.file_name());
+    match array.data {
+        // A spilled one's file moves here.
+        ArrayData::Packed(packed) => packed.save(&path, &entry.shape)?,
+        data => {
+            let mut file = BufWriter::new(File::create(path)?);
+            npy::write(&mut file, &entry.shape, &data)?;
+            file.flush()?;
+        }
     }
-    file.flush()?;
     Ok(entry)
 }

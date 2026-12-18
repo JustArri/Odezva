@@ -228,6 +228,7 @@ be described as they were set up even after the project changed.
 ├── job.json        the job with its state
 ├── spec.json       the job spec
 ├── results.json    the results index
+├── data.recording/ while it runs: time monitors' snapshots so far
 └── data/
     ├── <output id>/<dataset>.npy   or .odz, packed
     └── diagnostics/<diagnostic id>/<dataset>.npy

@@ -109,8 +109,8 @@ Left from the [conversion results](conversion.md):
   frame (f32 by default, a *precision* per monitor), byte-shuffled and
   compressed with zstd as they record, served as f64; time monitors keep
   1 GB packed instead of 800 MB raw ([design](recording-compression.md)).
-  Still to come: writing snapshots to disk as the run goes, so a recording
-  is bounded by the disk rather than memory.
+  Snapshots go to disk as the run goes (2026-12-18), so in a job service a
+  recording is bounded by the disk rather than memory.
 - **3D field views**: cutting planes in a 3D view are done (2026-12-18).
   Still to come: arrows (vector plots) on a plane or in the volume, the
   field on objects' surfaces (such as surface current on metals), and
