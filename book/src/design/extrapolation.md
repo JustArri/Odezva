@@ -88,9 +88,8 @@ rest of its sum from the last check's modes in closed form:
 
 Σₙ≥N x(tₙ) e^{−jωtₙ} = Σₖ Aₖ e^{σₖ(t_N − t₀)} e^{−jωt_N} / (1 − e^{(σₖ − jω)Δt}),
 
-summed over each mode and its conjugate. The modes' squares give the
-energy each port took away, Σₙ x(tₙ)² Δt, in closed form too. This is
-exact for the fitted modes and needs no further field steps.
+summed over each mode and its conjugate. This is exact for the fitted
+modes and needs no further field steps.
 
 | Result | Completed |
 |---|---|
@@ -98,7 +97,7 @@ exact for the fitted modes and needs no further field steps.
 | Port signals' spectra | yes; their time signals stop at the run's end |
 | Probe spectra, absolute spectra and conversion functions | yes |
 | Source voltage and current spectra, delivered power | yes |
-| The power each port took away | yes |
+| The energy balance's totals | no: the energy each port took away and each source gave stays that up to the stop, like the energy stored and absorbed by then, so that the totals add up |
 | Field monitors at frequencies, the power balance's spectra | no: they need the whole field. They keep the truncated sum, with a warning |
 
 The [energy diagnostic](diagnostics.md) records why the run stopped.

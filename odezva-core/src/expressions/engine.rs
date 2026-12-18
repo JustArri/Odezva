@@ -614,7 +614,16 @@ impl Engine {
         }
 
         // Counters only need to stay ahead of the stored ids; repair rather than
-        // reject a counter that a hand edit left behind.
+        // reject a counter that a hand edit left behind. Bounded, so that
+        // counting on cannot wrap onto a live id.
+        const MAX_ID: usize = 1 << 32;
+        if engine.expressions.keys().any(|id| id.0 >= MAX_ID)
+            || engine.parameters.keys().any(|id| id.0 >= MAX_ID)
+            || stored.next_expr_id > MAX_ID
+            || stored.next_param_id > MAX_ID
+        {
+            return Err(format!("an expression or parameter id is above {MAX_ID}"));
+        }
         let next_expr_id = engine.expressions.keys().map(|id| id.0 + 1).max();
         let next_param_id = engine.parameters.keys().map(|id| id.0 + 1).max();
         engine.next_expr_id = stored.next_expr_id.max(next_expr_id.unwrap_or(0));

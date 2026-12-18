@@ -303,6 +303,9 @@ where
     }
 }
 
+/// The bound on a loaded id, far above any real collection's.
+const MAX_LOADED_ID: usize = 1 << 20;
+
 impl<'de, T> serde::Deserialize<'de> for StableIndexVector<T>
 where
     T: serde::Deserialize<'de>,
@@ -312,6 +315,14 @@ where
         D: serde::Deserializer<'de>,
     {
         let map = HashMap::<usize, T>::deserialize(deserializer)?;
+        // Loading allocates up to the largest id: an absurd one would
+        // abort the process.
+        if let Some(id) = map.keys().find(|&&id| id >= MAX_LOADED_ID) {
+            return Err(serde::de::Error::custom(format!(
+                "id {id} is too large; ids go up to {}",
+                MAX_LOADED_ID - 1
+            )));
+        }
         Ok(map.into())
     }
 }

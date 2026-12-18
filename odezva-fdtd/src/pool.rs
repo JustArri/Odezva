@@ -129,10 +129,12 @@ impl Pool {
             }
         }
         *shared.job.lock().expect("the pool's job") = None;
+        // Cleared before either panic, so the pool's next run starts clean.
+        let panicked = shared.panicked.swap(false, Ordering::Relaxed);
         if let Err(panic) = mine {
             std::panic::resume_unwind(panic);
         }
-        if shared.panicked.swap(false, Ordering::Relaxed) {
+        if panicked {
             panic!("a task of the pool panicked");
         }
     }

@@ -1865,23 +1865,31 @@ impl Stepped<'_> {
 /// The electromagnetic energy in the extent per unit area, J/m², with the
 /// permittivities and permeabilities of the general points as they are now.
 fn energy(grid: &Grid, general: &General, e: &[f64], h: &[f64]) -> f64 {
-    let electric: f64 = (grid.first..=grid.last)
+    // A periodic grid's last node is its first again, whose dual length
+    // already wraps around.
+    let nodes = if grid.low == End::Periodic {
+        grid.first..grid.last
+    } else {
+        grid.first..grid.last + 1
+    };
+    let electric: f64 = nodes
+        .clone()
         .map(|i| grid.node_eps[i] * e[i] * e[i] * grid.dual[i])
         .sum();
     let magnetic: f64 = (grid.first..grid.last)
         .map(|j| grid.cells[j].mu * h[j] * h[j] * grid.h[j])
         .sum();
     // The general points' own values replace the grid's.
-    let (nodes, cells) = general.absolutes();
-    let nodes: f64 = nodes
-        .filter(|&(i, _)| (grid.first..=grid.last).contains(&i))
+    let (general_nodes, cells) = general.absolutes();
+    let general_nodes: f64 = general_nodes
+        .filter(|&(i, _)| nodes.contains(&i))
         .map(|(i, eps)| (eps - grid.node_eps[i]) * e[i] * e[i] * grid.dual[i])
         .sum();
     let cells: f64 = cells
         .filter(|&(j, _)| (grid.first..grid.last).contains(&j))
         .map(|(j, mu)| (mu - grid.cells[j].mu) * h[j] * h[j] * grid.h[j])
         .sum();
-    (electric + magnetic + nodes + cells) / 2.0 + general.nonlinear_energy(grid, e)
+    (electric + magnetic + general_nodes + cells) / 2.0 + general.nonlinear_energy(grid, e)
 }
 
 /// How a run's wave comes in: through a one-sided total-field/scattered-

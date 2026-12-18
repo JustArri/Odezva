@@ -297,6 +297,13 @@ impl Cells {
 
     /// The fields of `wave` at `frequency`.
     fn solve(&self, problem: &Problem, wave: &Wave, frequency: f64) -> Result<Solved, String> {
+        if frequency <= 0.0 {
+            // The stencils divide by ω: every value would be NaN.
+            return Err(
+                "the 1D FDFD cannot solve at 0 Hz; start the frequencies of interest above 0"
+                    .into(),
+            );
+        }
         let grid = &problem.grid;
         let w = 2.0 * PI * frequency;
         let (first, last) = (grid.first, grid.last);
@@ -428,7 +435,7 @@ impl Exact {
 }
 
 /// Solves the tridiagonal system without pivoting; `None` when a pivot
-/// vanishes.
+/// vanishes or is not a number.
 fn thomas(
     lower: &[Complex],
     diagonal: &[Complex],
@@ -444,7 +451,7 @@ fn thomas(
         } else {
             diagonal[i] - lower[i] * c[i - 1]
         };
-        if pivot.abs() <= 1e-14 * scale {
+        if !pivot.abs().is_finite() || pivot.abs() <= 1e-14 * scale {
             return None;
         }
         c[i] = upper[i] / pivot;

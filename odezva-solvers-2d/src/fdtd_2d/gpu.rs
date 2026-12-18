@@ -295,6 +295,23 @@ impl Engine {
         }
         let groups = (6 * size).div_ceil(256).clamp(1, ENERGY_GROUPS);
         let gather_capacity = (4 * largest).max(GATHER_FLOOR);
+        // Past the device's limits, wgpu would panic at the binding.
+        let largest_binding = [4 * 8 * size, 4 * (gather_capacity + BATCH * groups)]
+            .into_iter()
+            .max()
+            .unwrap_or(0) as u64;
+        let limits = device.limits();
+        let most = limits
+            .max_storage_buffer_binding_size
+            .min(limits.max_buffer_size);
+        if largest_binding > most {
+            return Err(format!(
+                "the grid needs {} MB in one buffer, more than the GPU {name} takes ({} MB); \
+                 run the setup with the 2D FDTD",
+                largest_binding >> 20,
+                most >> 20
+            ));
+        }
 
         let storage = |label: &str, contents: &[u8], writable: bool| {
             use wgpu::util::DeviceExt;

@@ -613,10 +613,10 @@ impl TimeWaves {
             return;
         };
         let exits = histories.outgoing.len();
-        let next = histories.outgoing.first().map_or(0, Vec::len) as f64 * self.dt;
+        // The energies stay those up to the stop, like the energy stored
+        // and absorbed by then that the balance sets against them.
         for (index, model) in modes.iter().take(exits).enumerate() {
             self.dfts[index].add_tail(model);
-            self.energies[index] += model.square_tail(next, self.dt) * self.dt;
         }
         for dfts in &mut self.conversions {
             for ((index, _, _), dft) in plan.port_exits().zip(dfts.iter_mut()) {
@@ -650,7 +650,6 @@ impl TimeWaves {
             {
                 voltage.add_tail(v);
                 current.add_tail(i);
-                self.injected += v.product_tail(i, next, next - self.dt / 2.0, self.dt) * self.dt;
             }
         }
     }

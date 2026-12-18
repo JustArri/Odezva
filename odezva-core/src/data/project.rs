@@ -624,7 +624,7 @@ impl Project {
         fields.extend(definition.setups.rescaled_fields(setting_quantity));
         let engine = &mut self.definition.expressions;
         let mut unscaled = Vec::new();
-        let mut changes = ChangeSet::default();
+        let mut rewrites = Vec::new();
         for (field, spec, quantity, label) in fields {
             let Some(quantity) = quantity else {
                 unscaled.push(label);
@@ -634,8 +634,17 @@ impl Project {
             let rewritten =
                 crate::data::rescale::rescale_source(source, 1.0 / ratio(quantity), length, time);
             if rewritten != source {
-                changes.merge(field.set(spec, rewritten, engine)?);
+                rewrites.push((field, spec, rewritten));
             }
+        }
+        // All or nothing: a field set before another is rejected would
+        // keep its new value under the old units.
+        for (_, spec, rewritten) in &rewrites {
+            spec.check(rewritten)?;
+        }
+        let mut changes = ChangeSet::default();
+        for (field, spec, rewritten) in rewrites {
+            changes.merge(field.set(spec, rewritten, engine)?);
         }
         self.definition.units = units;
         self.finish_edit(&changes);
