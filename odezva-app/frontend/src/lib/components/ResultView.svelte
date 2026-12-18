@@ -386,6 +386,10 @@
         z: { on: true, index: null }
     });
     const AXES3: Axis3[] = ['x', 'y', 'z'];
+    // Planes with area: a monitor one node thick has only its own, the others are lines.
+    const planes3dShown = $derived(
+        volume ? AXES3.filter((axis) => AXES3.every((b, a) => b === axis || volume[a] > 1)) : []
+    );
     const count3d = (axis: Axis3) => (volume ? volume[AXES3.indexOf(axis)] : 1);
     const index3d = (axis: Axis3) =>
         Math.min(
@@ -418,21 +422,24 @@
         arrows = false
     ): FieldPlane[] {
         const source = seriesRefs ? rawFrames : loadedArrays;
-        return AXES3.filter((axis) => planes3d[axis].on && volume).map((axis) => {
-            const index = index3d(axis);
-            const cut = source && volume ? sliceArrays(source, volume, axis, index) : null;
-            return {
-                normal: axis,
-                index,
-                values: cut && values(cut),
-                vectors: cut && ((arrows && arrowsShown) || vectorShown) ? arrowVectors(cut) : null,
-                regions:
-                    loadedGrid && volume
-                        ? (sliceArrays(loadedGrid, volume, axis, index)['grid.materials']?.data ??
-                          null)
-                        : null
-            };
-        });
+        return planes3dShown
+            .filter((axis) => planes3d[axis].on)
+            .map((axis) => {
+                const index = index3d(axis);
+                const cut = source && volume ? sliceArrays(source, volume, axis, index) : null;
+                return {
+                    normal: axis,
+                    index,
+                    values: cut && values(cut),
+                    vectors:
+                        cut && ((arrows && arrowsShown) || vectorShown) ? arrowVectors(cut) : null,
+                    regions:
+                        loadedGrid && volume
+                            ? (sliceArrays(loadedGrid, volume, axis, index)['grid.materials']
+                                  ?.data ?? null)
+                            : null
+                };
+            });
     }
 
     // A series' frames, and the range of its values for a color scale that holds still.
@@ -2239,99 +2246,114 @@
             </div>
         {/if}
         {#if shows3d}
-            {#each AXES3 as axis (axis)}
+            <!-- Each plane's switch, position and place together, so a wrapped row reads. -->
+            {#each planes3dShown as axis (axis)}
                 {@const count = count3d(axis)}
                 {@const index = index3d(axis)}
-                <label class="flex items-center gap-1.5" title="The plane normal to {axis}">
-                    <input
-                        type="checkbox"
-                        class="accent-(--c-accent)"
-                        checked={planes3d[axis].on}
-                        onchange={(event) =>
-                            (planes3d[axis] = {
-                                ...planes3d[axis],
-                                on: event.currentTarget.checked
-                            })} />
-                    {planeAxes[axis].join('')}
-                </label>
-                {#if count > 1}
-                    <input
-                        type="range"
-                        class="range w-24"
-                        style:--fill="{(index / (count - 1)) * 100}%"
-                        min="0"
-                        max={count - 1}
-                        step="1"
-                        value={index}
-                        disabled={!planes3d[axis].on}
-                        aria-label="Position along {axis}"
-                        oninput={(event) =>
-                            (planes3d[axis] = {
-                                ...planes3d[axis],
-                                index: event.currentTarget.valueAsNumber
-                            })} />
-                {/if}
-                <span class={['tabular-nums', !planes3d[axis].on && 'opacity-40']}>
-                    {axis} = {formatNumber(grid3d ? grid3d[axis][index] : 0)}
-                    {units.length.name}
-                </span>
+                <div
+                    class="border-line flex items-center gap-1.5 rounded-md border px-2 py-0.5"
+                    role="group"
+                    aria-label="The {planeAxes[axis].join('')} plane">
+                    <label class="flex items-center gap-1.5" title="The plane normal to {axis}">
+                        <input
+                            type="checkbox"
+                            class="accent-(--c-accent)"
+                            checked={planes3d[axis].on}
+                            onchange={(event) =>
+                                (planes3d[axis] = {
+                                    ...planes3d[axis],
+                                    on: event.currentTarget.checked
+                                })} />
+                        {planeAxes[axis].join('')}
+                    </label>
+                    {#if count > 1}
+                        <input
+                            type="range"
+                            class="range w-24"
+                            style:--fill="{(index / (count - 1)) * 100}%"
+                            min="0"
+                            max={count - 1}
+                            step="1"
+                            value={index}
+                            disabled={!planes3d[axis].on}
+                            aria-label="Position along {axis}"
+                            oninput={(event) =>
+                                (planes3d[axis] = {
+                                    ...planes3d[axis],
+                                    index: event.currentTarget.valueAsNumber
+                                })} />
+                    {/if}
+                    <span class={['tabular-nums', !planes3d[axis].on && 'opacity-40']}>
+                        {count > 1 ? '' : "the monitor's plane,"}
+                        {axis} = {formatNumber(grid3d ? grid3d[axis][index] : 0)}
+                        {units.length.name}
+                    </span>
+                </div>
             {/each}
             {#if result.data.type === 'field_snapshot' || result.data.type === 'field_series'}
                 {@const arrows = ui.fieldArrows}
-                <label
-                    class="flex items-center gap-1.5"
-                    title="The field's direction on the planes, at the instant shown">
-                    <input
-                        type="checkbox"
-                        class="accent-(--c-accent)"
-                        checked={arrows.show}
+                <div
+                    class="border-line flex flex-wrap items-center gap-1.5 rounded-md border px-2 py-0.5"
+                    role="group"
+                    aria-label="Arrows">
+                    <label
+                        class="flex items-center gap-1.5"
+                        title="The field's direction on the planes, at the instant shown">
+                        <input
+                            type="checkbox"
+                            class="accent-(--c-accent)"
+                            checked={arrows.show}
+                            onchange={(event) =>
+                                (ui.fieldArrows = {
+                                    ...arrows,
+                                    show: event.currentTarget.checked
+                                })} />
+                        Arrows
+                    </label>
+                    <select
+                        class="control h-7 w-auto py-0 text-xs"
+                        aria-label="Where arrows stand"
+                        title="Arrows through the whole volume, colored by strength, or on the planes shown"
+                        disabled={!arrows.show}
+                        value={arrows.where}
                         onchange={(event) =>
-                            (ui.fieldArrows = { ...arrows, show: event.currentTarget.checked })} />
-                    Arrows
-                </label>
-                <select
-                    class="control h-7 w-auto py-0 text-xs"
-                    aria-label="Where arrows stand"
-                    title="Arrows through the whole volume, colored by strength, or on the planes shown"
-                    disabled={!arrows.show}
-                    value={arrows.where}
-                    onchange={(event) =>
-                        (ui.fieldArrows = {
-                            ...arrows,
-                            where: event.currentTarget.value === 'planes' ? 'planes' : 'volume'
-                        })}>
-                    <option value="volume">In the volume</option>
-                    <option value="planes">On the planes</option>
-                </select>
-                <select
-                    class="control h-7 w-auto py-0 text-xs"
-                    aria-label="Arrow density"
-                    title="Arrows along a plane's longer side"
-                    disabled={!arrows.show}
-                    value={arrows.density}
-                    onchange={(event) =>
-                        (ui.fieldArrows = {
-                            ...arrows,
-                            density: Number(event.currentTarget.value)
-                        })}>
-                    {#each [10, 15, 20, 30, 40] as count (count)}
-                        <option value={count}>{count} across</option>
-                    {/each}
-                </select>
-                <select
-                    class="control h-7 w-auto py-0 text-xs"
-                    aria-label="Arrow length"
-                    title="Whether an arrow's length follows the field's strength"
-                    disabled={!arrows.show}
-                    value={arrows.scaled ? 'scaled' : 'fixed'}
-                    onchange={(event) =>
-                        (ui.fieldArrows = {
-                            ...arrows,
-                            scaled: event.currentTarget.value === 'scaled'
-                        })}>
-                    <option value="scaled">Length by value</option>
-                    <option value="fixed">Fixed length</option>
-                </select>
+                            (ui.fieldArrows = {
+                                ...arrows,
+                                where: event.currentTarget.value === 'planes' ? 'planes' : 'volume'
+                            })}>
+                        <option value="volume">In the volume</option>
+                        <option value="planes">On the planes</option>
+                    </select>
+                    <select
+                        class="control h-7 w-auto py-0 text-xs"
+                        aria-label="Arrow density"
+                        title="Arrows along a plane's longer side"
+                        disabled={!arrows.show}
+                        value={arrows.density}
+                        onchange={(event) =>
+                            (ui.fieldArrows = {
+                                ...arrows,
+                                density: Number(event.currentTarget.value)
+                            })}>
+                        {#each [10, 15, 20, 30, 40] as count (count)}
+                            <option value={count}>{count} across</option>
+                        {/each}
+                    </select>
+                    <select
+                        class="control h-7 w-auto py-0 text-xs"
+                        aria-label="Arrow length"
+                        title="Whether an arrow's length follows the field's strength"
+                        disabled={!arrows.show}
+                        value={arrows.scaled ? 'scaled' : 'fixed'}
+                        onchange={(event) =>
+                            (ui.fieldArrows = {
+                                ...arrows,
+                                scaled: event.currentTarget.value === 'scaled'
+                            })}>
+                        <option value="scaled">Length by value</option>
+                        <option value="fixed">Fixed length</option>
+                    </select>
+                </div>
             {/if}
         {:else}
             <span class="text-muted">Cutting plane</span>
