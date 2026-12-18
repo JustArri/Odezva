@@ -115,8 +115,8 @@ Left from the [conversion results](conversion.md):
   RMS, VTK export and arrows (in the volume or on the planes) are done
   (2026-12-18), then isosurfaces, field lines, isolines and the field
   along a line. Surface currents and charge on metals are recorded in
-  3D (2026-12-18, [design](surface-currents.md)); next their view in the
-  GUI, then 2D. The rest are candidates in
+  3D and shown in the GUI (2026-12-18, [design](surface-currents.md));
+  2D next. The rest are candidates in
   [3D field views](field-views-3d.md).
 
 ## 5. Project model

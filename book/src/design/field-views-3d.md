@@ -6,8 +6,8 @@ COMSOL's arrow volume or a ParaView glyph filter) and on the planes
 (as CFD tools mostly draw them). Phase 2 started the same day:
 isosurfaces (6), field lines (7), as lines rather than tubes, and
 isolines on planes and flat maps (4), and the field along a line drawn
-on a flat map (3). Surface currents and charge (10) are recorded since
-the same day; their view is next. The rest is a proposal. The
+on a flat map (3). Surface currents and charge (10) are recorded and
+shown since the same day. The rest is a proposal. The
 candidates for showing 3D field results beyond the cutting planes built so far,
 from CST and other tools.
 

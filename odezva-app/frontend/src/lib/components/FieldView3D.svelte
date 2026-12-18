@@ -13,6 +13,22 @@
         vectors?: Partial<Record<Axis3, ArrayLike<number>>> | null;
     };
 
+    /** Values on conductors' triangles: per cell, with its normal, in display units. */
+    export type FieldSurface = {
+        /** 3 coordinates per vertex. */
+        vertices: ArrayLike<number>;
+        /** 3 vertex indices per cell. */
+        cells: ArrayLike<number>;
+        /** 3 components per cell, unit, out of the conductor. */
+        normals: ArrayLike<number>;
+        /** Each cell's material id. */
+        materials: ArrayLike<number>;
+        /** One per cell; null while they load. */
+        values: ArrayLike<number> | null;
+        /** The real field's components per cell, for arrows and vector colors. */
+        vectors?: Partial<Record<Axis3, ArrayLike<number>>> | null;
+    };
+
     /** Arrows: about `density` along the longer side of the volume or of each plane, as long
      * as their spacing at `top` (or the largest shown) when `scaled`, else all that long. */
     export type ArrowOptions = {
@@ -52,6 +68,8 @@
     import { mapRange, nearest, rasterize, valueAt } from '$lib/fieldMap';
     import { planeAxes, sectionMaterials, type PlaneSpan } from '$lib/fieldSlice';
     import { geometryOf, matrixOf } from '$lib/solidMeshes';
+    import { arrowCells, centroids, cornerCells, cornerValues } from '$lib/surfaceView';
+    import { vectorColor } from '$lib/vectorColormaps';
     import { placedSolids } from '$lib/solids';
     import { ui } from '$lib/state/ui.svelte';
     import { formatValue } from '$lib/units';
@@ -67,6 +85,7 @@
         streams = null,
         grid,
         planes,
+        surface = null,
         diverging,
         range: fixed = null,
         details,
@@ -81,6 +100,8 @@
         /** The volume's node coordinates along x, y and z, in display units. */
         grid: Record<Axis3, ArrayLike<number>>;
         planes: FieldPlane[];
+        /** A surface's values, drawn on its triangles. */
+        surface?: FieldSurface | null;
         diverging: boolean;
         /** The color scale's range; from the planes' values when absent. */
         range?: [number, number] | null;
@@ -153,13 +174,17 @@
     let arrowTop = $state<number | null>(null);
     // With no plane shown, the color scale is the arrows'.
     const arrowScale = $derived(
-        !!arrows?.volume && arrowTop !== null && !planes.some((plane) => plane.values)
+        !!arrows?.volume &&
+            arrowTop !== null &&
+            !planes.some((plane) => plane.values) &&
+            !surface?.values
     );
     const colormap = $derived(
         ui.fieldColormap(diverging && !arrowScale ? 'diverging' : 'sequential')
     );
     const range = $derived.by<[number, number]>(() => {
         if (fixed) return fixed;
+        if (surface?.values) return mapRange(surface.values, diverging);
         const shown = planes.filter((plane) => plane.values);
         if (!shown.length) return [0, 1];
         const all = new Float64Array(shown.reduce((sum, p) => sum + p.values!.length, 0));
@@ -354,6 +379,8 @@
         color: string;
         /** The vector's components, when the planes show it whole. */
         components: number[] | null;
+        /** The surface's normal there, out of the conductor. */
+        normal?: number[];
     } | null>(null);
 
     function readProbe() {
@@ -361,6 +388,27 @@
         if (!pointer || !camera) return;
         scene.updateMatrixWorld();
         raycaster.setFromCamera(pointer, viewing()!);
+        if (surfaceMesh && surface) {
+            const hit = raycaster.intersectObject(surfaceMesh, false)[0];
+            if (hit?.faceIndex == null) return;
+            const cell = hit.faceIndex;
+            const value = surface.values ? Number(surface.values[cell]) : NaN;
+            const color = surfaceMesh.geometry.getAttribute('color');
+            const rgb = new THREE.Color(
+                color.getX(3 * cell),
+                color.getY(3 * cell),
+                color.getZ(3 * cell)
+            ).getStyle(THREE.SRGBColorSpace);
+            const vectors = vectorColors ? surface.vectors : null;
+            const components = vectors
+                ? AXES.map((axis) => Number(vectors[axis]?.[cell] ?? 0))
+                : null;
+            const normal = [0, 1, 2].map((a) => Number(surface.normals[3 * cell + a]));
+            // On the triangle itself, not where its offset outward puts it.
+            const at = hit.point.toArray().map((v, a) => v - normal[a] * surfaceLift);
+            probe = { at, value, color: rgb, components, normal };
+            return;
+        }
         const owners = new Map([...quads].map(([normal, quad]) => [quad.mesh, normal]));
         for (const hit of raycaster.intersectObjects([...owners.keys()], false)) {
             const normal = owners.get(hit.object as THREE.Mesh);
@@ -639,9 +687,100 @@
             if (levels.length) planeIsolines(plane, levels);
         }
         for (const normal of AXES) if (!shown.has(normal)) removeQuad(normal);
+        buildSurface();
         buildArrows();
         render();
         readProbe();
+    }
+
+    let surfaceMesh: THREE.Mesh | null = null;
+    /** What the surface's mesh was built for, and its corners' cells for blending. */
+    let surfaceBuilt: {
+        vertices: ArrayLike<number>;
+        corners: ReturnType<typeof cornerCells>;
+    } | null = null;
+    /** How far the surface's triangles stand out of the conductor, so that both faces of a
+     * thin sheet show and the objects' own faces do not cover them. */
+    let surfaceLift = 0;
+
+    function removeSurface() {
+        if (!surfaceMesh) return;
+        fields.remove(surfaceMesh);
+        dispose(surfaceMesh);
+        surfaceMesh = null;
+        surfaceBuilt = null;
+    }
+
+    /** The surface's triangles, each colored by its value, or blended at its corners within
+     * its face when interpolating. */
+    function buildSurface() {
+        if (!surface) {
+            removeSurface();
+            return;
+        }
+        const count = Math.floor(surface.cells.length / 3);
+        if (surfaceBuilt?.vertices !== surface.vertices) {
+            removeSurface();
+            surfaceLift = 2e-3 * Math.max(...box.max.map((max, a) => max - box.min[a]), 1e-9);
+            const positions = new Float32Array(9 * count);
+            for (let c = 0; c < count; c++)
+                for (let k = 0; k < 3; k++) {
+                    const v = surface.cells[3 * c + k];
+                    for (let a = 0; a < 3; a++)
+                        positions[9 * c + 3 * k + a] =
+                            surface.vertices[3 * v + a] + surfaceLift * surface.normals[3 * c + a];
+                }
+            const geometry = new THREE.BufferGeometry();
+            geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+            geometry.setAttribute(
+                'color',
+                new THREE.BufferAttribute(new Float32Array(9 * count), 3)
+            );
+            surfaceMesh = new THREE.Mesh(
+                geometry,
+                new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide })
+            );
+            fields.add(surfaceMesh);
+            surfaceBuilt = { vertices: surface.vertices, corners: cornerCells(surface) };
+        }
+        const colors = surfaceMesh!.geometry.getAttribute('color') as THREE.BufferAttribute;
+        const values = surface.values;
+        const corners =
+            values && ui.fieldSmooth && !vectorColors
+                ? cornerValues(surfaceBuilt!.corners, values)
+                : null;
+        const [low, high] = range;
+        const color = new THREE.Color();
+        const empty = themeColor('--color-line-strong');
+        const vectors = vectorColors ? surface.vectors : null;
+        for (let c = 0; c < count; c++)
+            for (let k = 0; k < 3; k++) {
+                const corner = 3 * c + k;
+                const value = corners ? corners[corner] : values ? Number(values[c]) : NaN;
+                let rgb: [number, number, number] | null = null;
+                if (vectors && vectorColors)
+                    rgb = vectorColor(
+                        ...(AXES.map((axis) => Number(vectors[axis]?.[c] ?? 0)) as [
+                            number,
+                            number,
+                            number
+                        ]),
+                        high,
+                        vectorColors,
+                        dark
+                    );
+                else if (Number.isFinite(value))
+                    rgb = colormapColor(
+                        Math.min(Math.max((value - low) / (high - low || 1), 0), 1),
+                        colormap,
+                        dark
+                    );
+                if (rgb)
+                    color.setRGB(rgb[0] / 255, rgb[1] / 255, rgb[2] / 255, THREE.SRGBColorSpace);
+                else color.copy(empty);
+                colors.setXYZ(corner, color.r, color.g, color.b);
+            }
+        colors.needsUpdate = true;
     }
 
     /** An arrow one long along +y, centered: a thin shaft and a cone. */
@@ -675,7 +814,26 @@
             largest = Math.max(largest, v.length());
         };
         const volume = arrows.volume;
-        if (volume) {
+        if (surface?.vectors) {
+            // On the surface's cells, a little out of it, along the current.
+            const vectors = surface.vectors;
+            const spans = box.max.map((max, a) => max - box.min[a]);
+            const spacing = Math.max(...spans) / arrows.density;
+            const centers = centroids(surface);
+            for (const cell of arrowCells(centers, surface.normals, spacing)) {
+                const lift = 0.15 * spacing;
+                const at = new THREE.Vector3(
+                    ...[0, 1, 2].map(
+                        (a) => centers[3 * cell + a] + lift * surface.normals[3 * cell + a]
+                    )
+                );
+                add(
+                    at,
+                    new THREE.Vector3(...AXES.map((c) => Number(vectors[c]?.[cell] ?? 0))),
+                    spacing
+                );
+            }
+        } else if (volume) {
             // A lattice through the volume, each arrow at its nearest node.
             const spans = AXES.map((a) => grid[a][grid[a].length - 1] - grid[a][0]);
             const spacing = Math.max(...spans) / arrows.density;
@@ -836,6 +994,7 @@
             controls?.dispose();
             dispose(structure);
             dispose(fields);
+            surfaceMesh = null;
             if (arrowMesh) dispose(arrowMesh);
             renderer?.dispose();
             renderer?.domElement.remove();
@@ -858,7 +1017,8 @@
     });
 
     $effect(() => {
-        void [planes, range, colormap, dark, ui.fieldSmooth, grid, blank, arrows, isolineCount];
+        void [planes, surface, vectorColors];
+        void [range, colormap, dark, ui.fieldSmooth, grid, blank, arrows, isolineCount];
         untrack(buildFields);
     });
 
@@ -908,6 +1068,9 @@ the top left, the color bar at the left edge, the controls on the right, a playe
                 {valueUnit}
                 <span class="text-muted">
                     at ({probe.at.map((v) => formatValue(v)).join(', ')}) {lengthUnit}
+                    {#if probe.normal}
+                        · n = ({probe.normal.map((v) => formatValue(v)).join(', ')})
+                    {/if}
                 </span>
             </div>
         {/if}

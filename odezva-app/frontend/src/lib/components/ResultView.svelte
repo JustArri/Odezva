@@ -416,6 +416,43 @@
             : null
     );
 
+    /** Values on conductors' surfaces, as triangles; how many. */
+    const surfaceCells = $derived.by(() => {
+        const data = result.data;
+        if (!('grid' in data) || data.grid.type !== 'surface') return null;
+        return data.grid.areas.shape[0] ?? 0;
+    });
+
+    /** A surface's triangles in display units, once its grid has loaded. */
+    const surfaceGrid = $derived.by(() => {
+        const g = loadedGrid;
+        if (surfaceCells === null || !g?.['grid.vertices'] || !g['grid.cells']) return null;
+        return {
+            vertices: scaled(g['grid.vertices'], units.length.scale),
+            cells: g['grid.cells'].data,
+            normals: g['grid.normals'].data,
+            materials: g['grid.materials'].data
+        };
+    });
+
+    /** The surface's box, as a grid of its two ends along each axis. */
+    const surfaceBox = $derived.by(() => {
+        if (!surfaceGrid) return null;
+        const { vertices } = surfaceGrid;
+        const ends = AXES3.map((_, a) => {
+            let [low, high] = [Infinity, -Infinity];
+            for (let i = a; i < vertices.length; i += 3) {
+                low = Math.min(low, vertices[i]);
+                high = Math.max(high, vertices[i]);
+            }
+            return low <= high ? [low, high] : [0, 1];
+        });
+        return { x: ends[0], y: ends[1], z: ends[2] };
+    });
+
+    /** Whether `values` show as a map: over a plane, or on a surface. */
+    const isMap = (values: Record<string, NpyArray>) => isMap2d(values) || !!surfaceGrid;
+
     /** The isosurfaces' values over the whole volume, as `values` gives them for a cut, or
      * none while they are off. */
     function isoValues(
@@ -522,6 +559,7 @@
     const seriesMap2d = $derived.by(() => {
         const first = seriesRefs && Object.values(seriesRefs)[0];
         if (!arrays || !first) return false;
+        if (surfaceCells !== null) return true;
         if (!volume) return isMap2dShape(arrays, first.shape, true);
         const [across, up] = planeAxes[normal].map((axis) => ['x', 'y', 'z'].indexOf(axis));
         return isMap2dShape(arrays, [first.shape[0], volume[across], volume[up]], true);
@@ -686,7 +724,7 @@
     const downloadsAside = $derived(
         !!arrays &&
             (((result.data.type === 'field_snapshot' || result.data.type === 'scalar_snapshot') &&
-                isMap2d(arrays)) ||
+                isMap(arrays)) ||
                 ((result.data.type === 'field_series' || result.data.type === 'scalar_series') &&
                     !!seriesMap2d))
     );
@@ -791,13 +829,6 @@
         };
     }
 
-    /** Values on conductors' surfaces, as triangles; how many. */
-    const surfaceCells = $derived.by(() => {
-        const data = result.data;
-        if (!('grid' in data) || data.grid.type !== 'surface') return null;
-        return data.grid.areas.shape[0] ?? 0;
-    });
-
     /**
      * Maps on a rectilinear grid or a surface export as VTK: one file, or a
      * series' frames.
@@ -886,10 +917,15 @@
     );
 
     const arrowOptions = $derived.by<ArrowOptions | null>(() => {
-        if (!arrowsShown || !shows3d) return null;
+        if (!arrowsShown || !(shows3d || surfaceGrid)) return null;
         const { density, scaled, where } = ui.fieldArrows;
         let top: number | null = null;
         if (result.data.type === 'field_series') top = extent?.magnitude ?? null;
+        else if (surfaceGrid)
+            top =
+                mapPartShown === 'phase' && loadedArrays
+                    ? mapRange(mapValues(loadedArrays, 'magnitude', 'peak'), false)[1]
+                    : null;
         else if (mapPartShown === 'phase')
             top =
                 where === 'volume'
@@ -906,7 +942,7 @@
                 ? `${magnitudeName} at φ = ${arrowPhase}°`
                 : magnitudeName;
         const unit = fieldLabel || '1';
-        if (where !== 'volume') return { density, scaled, top, name, unit };
+        if (where !== 'volume' || surfaceGrid) return { density, scaled, top, name, unit };
         if (!source) return null;
         // Read only at the nodes arrows stand on.
         const at = volumeAt;
@@ -937,7 +973,7 @@
     // A volume's cuts and planes share one scale, the whole volume's, so they compare: a
     // weak cut does not fill the colors as a strong one does.
     const phaseRange = $derived.by<[number, number] | null>(() => {
-        if (!arrays || result.data.type !== 'field_snapshot' || !isMap2d(arrays)) return null;
+        if (!arrays || result.data.type !== 'field_snapshot' || !isMap(arrays)) return null;
         const whole = volume && loadedArrays ? loadedArrays : arrays;
         return mapRange(mapValues(whole, mapShown, 'abs'), signedMap);
     });
@@ -1091,11 +1127,6 @@
     {/if}
     {#if loadError}
         <p class="text-danger">{loadError}</p>
-    {:else if surfaceCells !== null}
-        <p class="text-muted">
-            {surfaceCells} triangles on the conductors' surfaces. They do not show here yet: download
-            the VTK file for ParaView, or the arrays.
-        </p>
     {:else if !arrays && grid && isGrid2d(grid)}
         <div class="grid gap-1">
             {@render map2d(grid, null, true, quantity, '', null, mapHeading(), null, null)}
@@ -1179,7 +1210,7 @@
             timeScale={units.time.scale}
             timeUnit={units.time.name}
             band={frequencyBand} />
-    {:else if result.data.type === 'field_snapshot' && isMap2d(arrays)}
+    {:else if result.data.type === 'field_snapshot' && isMap(arrays)}
         {@const data = result.data}
         {@const title = `Field at ${formatNumber(data.frequency / units.frequency.scale)} ${units.frequency.name}`}
         {@const phase = phaseFrames[Math.min(phaseFrame, phaseFrames.length - 1)]}
@@ -1386,7 +1417,62 @@
                 smoothing
                 bind:index={frame} />
         </div>
-    {:else if result.data.type === 'scalar_snapshot' && isMap2d(arrays)}
+    {:else if result.data.type === 'scalar_snapshot' && isMap(arrays) && arrays.values.complex}
+        <!-- A phasor, such as the surface charge: its parts, or played through a period. -->
+        {@const data = result.data}
+        {@const phasorValues = { x: arrays.values }}
+        {@const phase = phaseFrames[Math.min(phaseFrame, phaseFrames.length - 1)]}
+        {@const instant = phase === 0 ? 'Re' : phase === 270 ? 'Im' : null}
+        {@const part = mapPartShown === 'peak' ? 'abs' : mapPartShown}
+        {@const name =
+            part === 'phase'
+                ? instant
+                    ? `${instant} ${quantity}`
+                    : `${quantity} at φ = ${phase}°`
+                : part === 'rms'
+                  ? `RMS ${quantity}`
+                  : part === 'abs'
+                    ? `|${quantity}|`
+                    : `${partNames[part]} ${quantity}`}
+        {@const whole = mapValues(phasorValues, 'x', 'abs')}
+        <div class="grid gap-1">
+            {#snippet heading()}
+                {@render mapPicker(true, false)}
+            {/snippet}
+            {@render map2d(
+                arrays,
+                part === 'phase'
+                    ? phaseValues(phasorValues, 'x', phase)
+                    : mapValues(phasorValues, 'x', part),
+                part === 'phase' || part === 're' || part === 'im',
+                name,
+                data.values.unit,
+                part === 'phase' || part === 're' || part === 'im'
+                    ? mapRange(whole, true)
+                    : part === 'abs'
+                      ? mapRange(whole, false)
+                      : null,
+                `At ${formatNumber(data.frequency / units.frequency.scale)} ${units.frequency.name}`,
+                heading,
+                null,
+                player
+            )}
+            {#snippet player()}
+                <Playback
+                    overlay
+                    times={phaseFrames}
+                    unit="°"
+                    axis="φ"
+                    bind:index={phaseFrame}
+                    bind:playing={playerPlaying}
+                    onmove={() => {
+                        if (mapPartShown !== 'phase') mapPart = 'phase';
+                    }}>
+                    {@render phaseFrameControls(1 / data.frequency, phase, true)}
+                </Playback>
+            {/snippet}
+        </div>
+    {:else if result.data.type === 'scalar_snapshot' && isMap(arrays)}
         {@const data = result.data}
         {@const values = arrays.values.data}
         <div class="grid gap-1">
@@ -2216,28 +2302,30 @@
     </div>
 {/snippet}
 
-{#snippet mapPicker(parts: boolean)}
-    <dt class="text-muted">Shows</dt>
-    <dd class="-ml-2 flex flex-wrap gap-1" role="group" aria-label="Field component">
-        {#each mapChoices as c (c)}
-            <button
-                type="button"
-                class={[
-                    'rounded-md px-2 py-0.5',
-                    mapShown === c ? 'bg-accent-soft text-accent' : 'text-muted hover:bg-hover'
-                ]}
-                aria-pressed={mapShown === c}
-                onclick={() => (mapComponent = c)}>
-                {#if c === 'magnitude'}<MathName
-                        name={phasor
-                            ? phasorMagnitudeName
-                            : magnitudeName} />{:else if c === 'vector'}<MathName
-                        name={phasor
-                            ? phasorVectorName
-                            : vectorName} />{:else}{@render componentLabel(c)}{/if}
-            </button>
-        {/each}
-    </dd>
+{#snippet mapPicker(parts: boolean, shows = true)}
+    {#if shows}
+        <dt class="text-muted">Shows</dt>
+        <dd class="-ml-2 flex flex-wrap gap-1" role="group" aria-label="Field component">
+            {#each mapChoices as c (c)}
+                <button
+                    type="button"
+                    class={[
+                        'rounded-md px-2 py-0.5',
+                        mapShown === c ? 'bg-accent-soft text-accent' : 'text-muted hover:bg-hover'
+                    ]}
+                    aria-pressed={mapShown === c}
+                    onclick={() => (mapComponent = c)}>
+                    {#if c === 'magnitude'}<MathName
+                            name={phasor
+                                ? phasorMagnitudeName
+                                : magnitudeName} />{:else if c === 'vector'}<MathName
+                            name={phasor
+                                ? phasorVectorName
+                                : vectorName} />{:else}{@render componentLabel(c)}{/if}
+                </button>
+            {/each}
+        </dd>
+    {/if}
     {#if parts}
         <dt class="text-muted">Part</dt>
         <dd class="-ml-2 flex flex-wrap gap-1" role="group" aria-label="Part of the complex value">
@@ -2316,11 +2404,17 @@
             <SideCard name="view" title="View">
                 {@render cuttingPlane()}
             </SideCard>
+        {:else if surfaceGrid && (result.data.type === 'field_snapshot' || result.data.type === 'field_series')}
+            <SideCard name="view" title="View">
+                <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+                    {@render arrowControls()}
+                </div>
+            </SideCard>
         {/if}
         <SideCard name="display" title="Display">
             <div class="text-muted flex flex-wrap items-center gap-3">
                 {@render smoothControl()}
-                {#if !vectorShown}
+                {#if !vectorShown && !surfaceGrid}
                     {@render isolineControls()}
                 {/if}
                 {@render scaleControls(diverging, unit)}
@@ -2347,7 +2441,30 @@
             </SideCard>
         {/if}
     {/snippet}
-    {#if shows3d && planeValues && grid3d}
+    {#if surfaceGrid && surfaceBox}
+        {@const source = seriesRefs ? seriesFrames : grid}
+        <FieldView3D
+            grid={surfaceBox}
+            planes={[]}
+            surface={{
+                ...surfaceGrid,
+                values: shown.values,
+                vectors:
+                    source && (arrowOptions || vectorShown) && source.x
+                        ? arrowVectors(source)
+                        : null
+            }}
+            arrows={arrowOptions}
+            vectorColors={vectorShown ? ui.fieldVectorColormap : null}
+            diverging={shown.diverging}
+            range={shown.range}
+            {details}
+            lengthUnit={units.length.name}
+            valueName={name}
+            valueUnit={shown.unit}
+            overlay={player ? overlay : undefined}
+            {panel} />
+    {:else if shows3d && planeValues && grid3d}
         <FieldView3D
             grid={grid3d}
             planes={fieldPlanes(
@@ -2397,6 +2514,76 @@
                     : null} />
         </div>
     {/if}
+{/snippet}
+
+{#snippet arrowControls()}
+    {@const arrows = ui.fieldArrows}
+    <div
+        class="border-line flex flex-wrap items-center gap-1.5 rounded-md border px-2 py-0.5"
+        role="group"
+        aria-label="Arrows">
+        <label
+            class="flex items-center gap-1.5"
+            title={surfaceGrid
+                ? "The current's direction on the surface, at the instant shown"
+                : "The field's direction on the planes, at the instant shown"}>
+            <input
+                type="checkbox"
+                class="accent-(--c-accent)"
+                checked={arrows.show}
+                onchange={(event) =>
+                    (ui.fieldArrows = {
+                        ...arrows,
+                        show: event.currentTarget.checked
+                    })} />
+            Arrows
+        </label>
+        {#if !surfaceGrid}
+            <select
+                class="control h-7 w-auto py-0 text-xs"
+                aria-label="Where arrows stand"
+                title="Arrows through the whole volume, colored by strength, or on the planes shown"
+                disabled={!arrows.show}
+                value={arrows.where}
+                onchange={(event) =>
+                    (ui.fieldArrows = {
+                        ...arrows,
+                        where: event.currentTarget.value === 'planes' ? 'planes' : 'volume'
+                    })}>
+                <option value="volume">In the volume</option>
+                <option value="planes">On the planes</option>
+            </select>
+        {/if}
+        <select
+            class="control h-7 w-auto py-0 text-xs"
+            aria-label="Arrow density"
+            title="Arrows along a plane's longer side"
+            disabled={!arrows.show}
+            value={arrows.density}
+            onchange={(event) =>
+                (ui.fieldArrows = {
+                    ...arrows,
+                    density: Number(event.currentTarget.value)
+                })}>
+            {#each [10, 15, 20, 30, 40] as count (count)}
+                <option value={count}>{count} across</option>
+            {/each}
+        </select>
+        <select
+            class="control h-7 w-auto py-0 text-xs"
+            aria-label="Arrow length"
+            title="Whether an arrow's length follows the field's strength"
+            disabled={!arrows.show}
+            value={arrows.scaled ? 'scaled' : 'fixed'}
+            onchange={(event) =>
+                (ui.fieldArrows = {
+                    ...arrows,
+                    scaled: event.currentTarget.value === 'scaled'
+                })}>
+            <option value="scaled">Length by value</option>
+            <option value="fixed">Fixed length</option>
+        </select>
+    </div>
 {/snippet}
 
 {#snippet cuttingPlane()}
@@ -2485,69 +2672,7 @@
                 {/each}
             </div>
             {#if result.data.type === 'field_snapshot' || result.data.type === 'field_series'}
-                {@const arrows = ui.fieldArrows}
-                <div
-                    class="border-line flex flex-wrap items-center gap-1.5 rounded-md border px-2 py-0.5"
-                    role="group"
-                    aria-label="Arrows">
-                    <label
-                        class="flex items-center gap-1.5"
-                        title="The field's direction on the planes, at the instant shown">
-                        <input
-                            type="checkbox"
-                            class="accent-(--c-accent)"
-                            checked={arrows.show}
-                            onchange={(event) =>
-                                (ui.fieldArrows = {
-                                    ...arrows,
-                                    show: event.currentTarget.checked
-                                })} />
-                        Arrows
-                    </label>
-                    <select
-                        class="control h-7 w-auto py-0 text-xs"
-                        aria-label="Where arrows stand"
-                        title="Arrows through the whole volume, colored by strength, or on the planes shown"
-                        disabled={!arrows.show}
-                        value={arrows.where}
-                        onchange={(event) =>
-                            (ui.fieldArrows = {
-                                ...arrows,
-                                where: event.currentTarget.value === 'planes' ? 'planes' : 'volume'
-                            })}>
-                        <option value="volume">In the volume</option>
-                        <option value="planes">On the planes</option>
-                    </select>
-                    <select
-                        class="control h-7 w-auto py-0 text-xs"
-                        aria-label="Arrow density"
-                        title="Arrows along a plane's longer side"
-                        disabled={!arrows.show}
-                        value={arrows.density}
-                        onchange={(event) =>
-                            (ui.fieldArrows = {
-                                ...arrows,
-                                density: Number(event.currentTarget.value)
-                            })}>
-                        {#each [10, 15, 20, 30, 40] as count (count)}
-                            <option value={count}>{count} across</option>
-                        {/each}
-                    </select>
-                    <select
-                        class="control h-7 w-auto py-0 text-xs"
-                        aria-label="Arrow length"
-                        title="Whether an arrow's length follows the field's strength"
-                        disabled={!arrows.show}
-                        value={arrows.scaled ? 'scaled' : 'fixed'}
-                        onchange={(event) =>
-                            (ui.fieldArrows = {
-                                ...arrows,
-                                scaled: event.currentTarget.value === 'scaled'
-                            })}>
-                        <option value="scaled">Length by value</option>
-                        <option value="fixed">Fixed length</option>
-                    </select>
-                </div>
+                {@render arrowControls()}
                 <!-- Where the shown value reaches a level, through the whole volume. -->
                 {#if planes3dShown.length === 3}
                     {@const iso = ui.fieldIso}
