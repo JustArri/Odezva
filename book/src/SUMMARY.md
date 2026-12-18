@@ -48,6 +48,7 @@
 - [Project model](design/project-model.md)
 - [GUI](design/gui.md)
 - [Recording outputs](design/recording.md)
+- [Compressing recordings](design/recording-compression.md)
 - [Material colors](design/material-colors.md)
 - [Loss tangent](design/loss-tangent.md)
 - [Dispersion tables](design/dispersion-tables.md)

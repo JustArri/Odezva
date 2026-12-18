@@ -105,6 +105,10 @@ Left from the [conversion results](conversion.md):
   show already.
 - Voltage and current monitors (E along a path, H around a loop), from 2D
   on.
+- **Compressed recordings**: field monitors in f32, compressed per frame
+  and written as the run goes, so whole-run recordings in 3D fit on disk
+  and in memory; proposed, with measurements
+  ([design](recording-compression.md)).
 - **3D field views**: cutting planes in a 3D view are done (2026-12-18).
   Still to come: arrows (vector plots) on a plane or in the volume, the
   field on objects' surfaces (such as surface current on metals), and
