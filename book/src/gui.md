@@ -23,7 +23,9 @@
 ```
 
 - **Projects** open as tabs, on their geometry. The start page lists open
-  and saved projects and creates new ones.
+  and saved projects and creates new ones. A tab's × closes its project
+  like **Close**, asking first if it has unsaved edits, and moves on to
+  the next open project.
 - **Parameters** are a tab of the bottom panel, next to Issues and Jobs, so
   they can be edited from any section, with the field that uses them in
   view.
@@ -331,8 +333,12 @@ player, on one color scale for all the planes shown. The choice is
 remembered. The planes stand in aligned rows, each with its switch,
 slider and position, under a **Planes** switch for all of them (a dash
 when only some are on). A monitor one node thick has only its own plane,
-which shows alone, named "the monitor's plane", with no slider. The view
-fills the pane's height, keeping what follows it in sight. A result's
+which shows alone, named "the monitor's plane", with no slider. On a
+wide pane a map's controls stand in a column on its right, and the view
+takes the rest of the width and fills the pane's height, keeping the
+player below it in sight; on a narrow pane the controls stand above it.
+On the results page the sections shrink to icons, since the results
+have their own list beside them. A result's
 arrays and VTK files fold under **Data and downloads**, closed until
 opened.
 

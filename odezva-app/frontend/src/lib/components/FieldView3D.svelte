@@ -33,6 +33,7 @@
 
 <script lang="ts">
     import { onMount, untrack } from 'svelte';
+    import { fitToPane } from '$lib/fitPane';
     import * as THREE from 'three';
     import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
     import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
@@ -93,28 +94,11 @@
     $effect(() => {
         const element = root;
         if (!element) return;
-        let pane = element.parentElement;
-        while (pane && !/(auto|scroll)/.test(getComputedStyle(pane).overflowY)) {
-            pane = pane.parentElement;
-        }
-        if (!pane) return;
-        const scroller = pane;
-        const measure = () => {
-            const box = scroller.getBoundingClientRect();
-            const own = element.getBoundingClientRect();
-            let last: Element = element;
-            while (last.nextElementSibling instanceof HTMLElement) last = last.nextElementSibling;
-            const below = last.getBoundingClientRect().bottom - own.bottom;
-            const top = own.top - box.top + scroller.scrollTop;
-            const bottom = parseFloat(getComputedStyle(scroller).paddingBottom) || 0;
-            const chrome = own.height - untrack(() => viewHeight);
-            fitHeight = Math.floor(scroller.clientHeight - top - bottom - below - chrome);
-        };
-        const observer = new ResizeObserver(measure);
-        observer.observe(scroller);
-        if (element.parentElement) observer.observe(element.parentElement);
-        measure();
-        return () => observer.disconnect();
+        return fitToPane(
+            element,
+            () => untrack(() => viewHeight),
+            (height) => (fitHeight = height)
+        );
     });
 
     const AXES: Axis3[] = ['x', 'y', 'z'];

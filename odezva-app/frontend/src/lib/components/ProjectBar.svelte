@@ -4,10 +4,9 @@
     import save from '@iconify-icons/lucide/save';
     import x from '@iconify-icons/lucide/x';
     import refresh from '@iconify-icons/lucide/refresh-cw';
-    import { goto } from '$app/navigation';
     import * as api from '$lib/generated/editor/api';
     import { errorMessage } from '$lib/api/fetch';
-    import { ask } from '$lib/state/dialog.svelte';
+    import { closeProject } from '$lib/closeProject';
     import { ui } from '$lib/state/ui.svelte';
     import type { ProjectStore } from '$lib/state/project.svelte';
     import RunButton from './RunButton.svelte';
@@ -62,27 +61,9 @@
         });
     }
 
-    async function close() {
-        if (!details.unsaved) {
-            await run('close', async () => {
-                await api.closeProject(store.id);
-                await goto('/');
-            });
-            return;
-        }
-        const answer = await ask(
-            `Close ‘${details.name}’?`,
-            'Edits since the last save are lost unless you save first.',
-            [
-                { label: 'Close without saving', value: 'discard', tone: 'danger' },
-                { label: 'Save and close', value: 'save', tone: 'primary' }
-            ]
-        );
-        if (!answer) return;
-        await run('close', async () => {
-            if (answer === 'save') await api.saveProject(store.id);
-            await api.closeProject(store.id);
-            await goto('/');
+    function close() {
+        return run('close', async () => {
+            await closeProject(store.id, details.name, details.unsaved);
         });
     }
 
