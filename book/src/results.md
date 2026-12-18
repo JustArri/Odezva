@@ -158,6 +158,30 @@ Numbers have ten significant digits; a NaN entry is written `NaN`.
 
 See the [design](design/touchstone.md).
 
+## VTK files
+
+A field or scalar map on a rectilinear grid as VTK XML, for ParaView,
+VisIt or PyVista:
+
+```
+GET /api/jobs/{id}/results/{output_id}/vtk
+```
+
+- A **snapshot** is one rectilinear grid, `.vtr`: the phasor's real and
+  imaginary parts as vectors named by the field (`E_re`, `E_im`; `H`, `S`
+  for the power flow, `J` for the current density), or the scalar
+  (`w_e`, `w_m`, `p_loss`).
+- A **series** is a zip of a `.vtr` per frame, each with its time, and a
+  `.pvd` collection of them, which ParaView opens as a time series.
+- Coordinates are in m; an axis the result does not have is one point
+  at 0. Each file has `material`, each point's material id, where the
+  solver gives it (−1 where none). Values are Float64, appended raw.
+- The `Content-Disposition` names the file after the output.
+- `invalid_request` for an output that is no map, or one on scattered
+  points; a zip past 4 GiB is refused too.
+
+The GUI offers it under a map's data as **VTK**.
+
 ## Resonances
 
 The frequencies, decay rates and Q factors of the modes that ring in a

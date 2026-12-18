@@ -730,6 +730,15 @@
         };
     }
 
+    /** Maps on a rectilinear grid export as VTK: one file, or a series' frames. */
+    const vtkKind = $derived.by<'snapshot' | 'series' | null>(() => {
+        const data = result.data;
+        if (!('grid' in data) || data.grid.type !== 'rectilinear') return null;
+        if (data.type === 'field_snapshot' || data.type === 'scalar_snapshot') return 'snapshot';
+        if (data.type === 'field_series' || data.type === 'scalar_series') return 'series';
+        return null;
+    });
+
     /** Whether a part shows signed values, colored about zero. */
     const signedPart = (part: MapPart | 'phase') => part === 're' || part === 'im';
     const kindsDiverging: ColormapKind[] = ['diverging', 'sequential'];
@@ -738,6 +747,8 @@
     // One period of a snapshot, as the field goes through it: Re{c·e^{jφ}} at each phase.
     const phaseFrames = $derived(phases(ui.phaseFrames));
     let phaseFrame = $state(0);
+    /** Whether a 1D snapshot plays through its period rather than showing its parts. */
+    let linePhase = $state(false);
     // Counts that divide 360, so every frame falls on a whole degree.
     const phaseCounts = [12, 18, 24, 36, 60, 72, 120, 180, 360];
 
@@ -1019,23 +1030,7 @@
                     (cut) => phaseValues(cut, mapShown, phase)
                 )}
                 <Playback times={phaseFrames} unit="°" axis="φ" bind:index={phaseFrame} />
-                <div class="text-muted flex flex-wrap items-center gap-3 text-xs">
-                    <select
-                        class="control h-7 w-auto py-0 text-xs"
-                        aria-label="Frames per period"
-                        title="Frames per period"
-                        value={ui.phaseFrames}
-                        onchange={(event) => setPhaseFrames(Number(event.currentTarget.value))}>
-                        {#each phaseCounts.includes(ui.phaseFrames) ? phaseCounts : [...phaseCounts, ui.phaseFrames].sort((a, b) => a - b) as count (count)}
-                            <option value={count}>{count} frames</option>
-                        {/each}
-                    </select>
-                    <span class="tabular-nums">
-                        t = {formatNumber(((phase / 360) * period) / units.time.scale)}
-                        {units.time.name} of a period of {formatNumber(period / units.time.scale)}
-                        {units.time.name}
-                    </span>
-                </div>
+                {@render phaseFrameControls(period, phase)}
             {:else}
                 {@render map2d(
                     arrays,
@@ -1052,6 +1047,9 @@
     {:else if result.data.type === 'field_snapshot'}
         {@const data = result.data}
         {@const field = arrays[shown]}
+        {@const phase = phaseFrames[Math.min(phaseFrame, phaseFrames.length - 1)]}
+        {@const modulus = complexPart(field, 'abs')}
+        {@const peak = Math.max(...Array.from(modulus).filter(Number.isFinite), 0) || 1}
         <div class="grid gap-1">
             <div class="flex items-center gap-3">
                 <h4 class="eyebrow">
@@ -1059,26 +1057,62 @@
                     {units.frequency.name}
                 </h4>
                 {@render componentPicker()}
+                <button
+                    type="button"
+                    class={[
+                        'rounded-md px-2 py-0.5 text-xs',
+                        linePhase ? 'bg-accent-soft text-accent' : 'text-muted hover:bg-hover'
+                    ]}
+                    aria-pressed={linePhase}
+                    title={'Play the field through one period, Re{c·e^{jφ}}, between ±|c|'}
+                    onclick={() => (linePhase = !linePhase)}>
+                    Phase
+                </button>
             </div>
-            <Plot
-                x={scaled(arrays['grid.z'], units.length.scale)}
-                series={[
-                    { label: `|${phasorName(shown)}|`, values: complexPart(field, 'abs') },
-                    {
-                        label: `Re ${phasorName(shown)}`,
-                        values: complexPart(field, 're'),
-                        dash: true
-                    },
-                    {
-                        label: `Im ${phasorName(shown)}`,
-                        values: complexPart(field, 'im'),
-                        dash: true
-                    }
-                ] satisfies PlotSeries[]}
-                xLabel="z ({units.length.name})"
-                yLabel={fieldLabel || '1'}
-                bands={map ? [] : geometry}
-                backdrop={backdrop()} />
+            {#if linePhase}
+                {@const period = 1 / data.frequency}
+                <Plot
+                    x={scaled(arrays['grid.z'], units.length.scale)}
+                    series={[
+                        {
+                            label: `${componentName(shown)} at φ = ${phase}°`,
+                            values: phaseValues({ [shown]: field }, shown, phase)
+                        },
+                        { label: `|${phasorName(shown)}|`, values: modulus, dash: true },
+                        {
+                            label: `−|${phasorName(shown)}|`,
+                            values: modulus.map((v) => -v),
+                            dash: true
+                        }
+                    ] satisfies PlotSeries[]}
+                    xLabel="z ({units.length.name})"
+                    yLabel={fieldLabel || '1'}
+                    yRange={[-peak, peak]}
+                    bands={map ? [] : geometry}
+                    backdrop={backdrop()} />
+                <Playback times={phaseFrames} unit="°" axis="φ" bind:index={phaseFrame} />
+                {@render phaseFrameControls(period, phase)}
+            {:else}
+                <Plot
+                    x={scaled(arrays['grid.z'], units.length.scale)}
+                    series={[
+                        { label: `|${phasorName(shown)}|`, values: complexPart(field, 'abs') },
+                        {
+                            label: `Re ${phasorName(shown)}`,
+                            values: complexPart(field, 're'),
+                            dash: true
+                        },
+                        {
+                            label: `Im ${phasorName(shown)}`,
+                            values: complexPart(field, 'im'),
+                            dash: true
+                        }
+                    ] satisfies PlotSeries[]}
+                    xLabel="z ({units.length.name})"
+                    yLabel={fieldLabel || '1'}
+                    bands={map ? [] : geometry}
+                    backdrop={backdrop()} />
+            {/if}
         </div>
     {:else if result.data.type === 'field_series' && seriesMap2d}
         {@const times = arrays.times}
@@ -1887,7 +1921,7 @@
             frequencyUnit={details.units.frequency} />
     {/if}
 
-    <DatasetDownloads job={job.id} output={result.output} arrays={refs} {fileName} />
+    <DatasetDownloads job={job.id} output={result.output} arrays={refs} {fileName} vtk={vtkKind} />
 </div>
 
 {#snippet conversionChart(
@@ -2227,6 +2261,26 @@
             }} />
         {unit}
     </label>
+{/snippet}
+
+{#snippet phaseFrameControls(period: number, phase: number)}
+    <div class="text-muted flex flex-wrap items-center gap-3 text-xs">
+        <select
+            class="control h-7 w-auto py-0 text-xs"
+            aria-label="Frames per period"
+            title="Frames per period"
+            value={ui.phaseFrames}
+            onchange={(event) => setPhaseFrames(Number(event.currentTarget.value))}>
+            {#each phaseCounts.includes(ui.phaseFrames) ? phaseCounts : [...phaseCounts, ui.phaseFrames].sort((a, b) => a - b) as count (count)}
+                <option value={count}>{count} frames</option>
+            {/each}
+        </select>
+        <span class="tabular-nums">
+            t = {formatNumber(((phase / 360) * period) / units.time.scale)}
+            {units.time.name} of a period of {formatNumber(period / units.time.scale)}
+            {units.time.name}
+        </span>
+    </div>
 {/snippet}
 
 {#snippet smoothControl()}

@@ -14,15 +14,20 @@
 
 use crate::{
     APP_ID,
-    data::{excitation::ExcitationKind, output::OutputId, units::FrequencyUnit},
+    data::{
+        excitation::ExcitationKind,
+        output::{MonitorField, OutputId, OutputKind},
+        units::FrequencyUnit,
+    },
     jobs::{
         Job, JobId, JobSpec, JobState,
         network::{NetworkParameters, convert},
         npy,
         packed::Footer,
         resonances::{Resonances, Span, fit_time_signal},
-        results::{Array, ArrayData, ArrayRef, Complex, Dtype, OutputData, Results, SMatrix},
+        results::{Array, ArrayData, ArrayRef, Complex, Dtype, Grid, OutputData, Results, SMatrix},
         touchstone::{Touchstone, TouchstoneOptions, TouchstoneVersion},
+        vtk::{self, PointArray, PointValues, VtkGrid},
     },
 };
 use chrono::Utc;
@@ -635,22 +640,214 @@ impl JobStore {
             references: &references,
             comments: &comments,
         };
-        let stem: String = name
-            .chars()
-            .map(|c| match c {
-                'a'..='z' | 'A'..='Z' | '0'..='9' | '-' | '_' | '.' => c,
-                _ => '_',
-            })
-            .collect();
-        let stem = if stem.is_empty() {
-            "network".to_owned()
-        } else {
-            stem
-        };
+        let stem = file_stem(&name, "network");
         Ok((
             format!("{stem}.{}", touchstone.extension()),
             touchstone.write(),
         ))
+    }
+
+    /// Output `output`'s field or scalar map as VTK: its file name, its
+    /// content type and its bytes. A snapshot is one `.vtr` with the
+    /// phasor's real and imaginary parts; a series a zip of a `.pvd` and a
+    /// `.vtr` per frame. Each has the points' materials when the result has
+    /// them, −1 where none.
+    pub fn vtk(
+        &self,
+        id: JobId,
+        output: OutputId,
+    ) -> Result<(String, &'static str, Vec<u8>), StoreError> {
+        let index = self.results(id)?;
+        let result = index
+            .outputs
+            .into_iter()
+            .find(|result| result.output == output)
+            .ok_or_else(|| StoreError::Invalid(format!("job {id} has no output {output}")))?;
+        let spec = self.spec(id)?;
+        let field = spec
+            .project
+            .outputs()
+            .into_iter()
+            .find(|entry| entry.id == output)
+            .and_then(|entry| match entry.kind {
+                OutputKind::FieldMonitor { field, .. } => Some(field),
+                _ => None,
+            });
+        let symbol = match field {
+            Some(MonitorField::E) => "E",
+            Some(MonitorField::H) => "H",
+            Some(MonitorField::PowerFlow) => "S",
+            Some(MonitorField::CurrentDensity) => "J",
+            Some(MonitorField::ElectricEnergyDensity) => "w_e",
+            Some(MonitorField::MagneticEnergyDensity) => "w_m",
+            Some(MonitorField::PowerLossDensity) => "p_loss",
+            None => "values",
+        };
+        let owner = Owner::Output(output);
+        let load = |array: &ArrayRef| self.dataset(id, &owner, &array.dataset);
+        let not_map = || {
+            StoreError::Invalid(format!(
+                "output {output} of job {id} is no field or scalar map; VTK export takes those"
+            ))
+        };
+        let grid = match &result.data {
+            OutputData::FieldSnapshot(data) => &data.grid,
+            OutputData::FieldSeries(data) => &data.grid,
+            OutputData::ScalarSnapshot(data) => &data.grid,
+            OutputData::ScalarSeries(data) => &data.grid,
+            _ => return Err(not_map()),
+        };
+        let Grid::Rectilinear { x, y, z, materials } = grid else {
+            return Err(StoreError::Invalid(
+                "VTK export takes rectilinear grids, not scattered points".to_owned(),
+            ));
+        };
+        let axis = |array: &Option<ArrayRef>| -> Result<Vec<f64>, StoreError> {
+            match array {
+                Some(array) => Ok(load(array)?
+                    .data
+                    .real_values()
+                    .ok_or_else(not_map)?
+                    .into_owned()),
+                None => Ok(vec![0.0]),
+            }
+        };
+        let axes = [axis(x)?, axis(y)?, axis(z)?];
+        let points: usize = axes.iter().map(Vec::len).product();
+        let materials: Option<Vec<i32>> = materials
+            .as_ref()
+            .map(|array| -> Result<Vec<i32>, StoreError> {
+                let values = load(array)?
+                    .data
+                    .real_values()
+                    .ok_or_else(not_map)?
+                    .into_owned();
+                Ok(values
+                    .iter()
+                    .map(|&m| if m.is_finite() { m as i32 } else { -1 })
+                    .collect())
+            })
+            .transpose()?;
+        let grid = VtkGrid {
+            axes: [&axes[0], &axes[1], &axes[2]],
+        };
+        let with_materials = |mut arrays: Vec<PointArray>| {
+            if let Some(materials) = &materials {
+                arrays.push(PointArray {
+                    name: "material".to_owned(),
+                    components: 1,
+                    values: PointValues::Int(materials.clone()),
+                });
+            }
+            arrays
+        };
+        // Real values of `[frames, points]` or `[points]`, of every component given.
+        let real = |array: &ArrayRef| -> Result<Vec<f64>, StoreError> {
+            Ok(load(array)?
+                .data
+                .real_values()
+                .ok_or_else(not_map)?
+                .into_owned())
+        };
+        let interleave = |components: &[Vec<f64>], frame: usize| {
+            let mut out = Vec::with_capacity(points * 3);
+            for point in 0..points {
+                for component in components {
+                    out.push(
+                        component
+                            .get(frame * points + point)
+                            .copied()
+                            .unwrap_or(0.0),
+                    );
+                }
+            }
+            out
+        };
+        let stem = file_stem(&result.name, "field");
+        match &result.data {
+            OutputData::FieldSnapshot(data) => {
+                let mut parts = [Vec::new(), Vec::new()];
+                for array in [&data.x, &data.y, &data.z] {
+                    let values = load(array)?.data;
+                    let complex = values.complex_values();
+                    let (re, im): (Vec<f64>, Vec<f64>) = match complex {
+                        Some(values) => values.iter().map(|c| (c.re, c.im)).unzip(),
+                        None => (
+                            values.real_values().ok_or_else(not_map)?.into_owned(),
+                            vec![0.0; points],
+                        ),
+                    };
+                    parts[0].push(re);
+                    parts[1].push(im);
+                }
+                let (re_name, im_name) = (format!("{symbol}_re"), format!("{symbol}_im"));
+                let arrays = with_materials(vec![
+                    PointArray {
+                        name: re_name.clone(),
+                        components: 3,
+                        values: PointValues::Float(interleave(&parts[0], 0)),
+                    },
+                    PointArray {
+                        name: im_name,
+                        components: 3,
+                        values: PointValues::Float(interleave(&parts[1], 0)),
+                    },
+                ]);
+                Ok((
+                    format!("{stem}.vtr"),
+                    "application/xml",
+                    grid.write(&arrays, Some(&re_name), None),
+                ))
+            }
+            OutputData::ScalarSnapshot(data) => {
+                let values = real(&data.values)?;
+                let arrays = with_materials(vec![PointArray {
+                    name: symbol.to_owned(),
+                    components: 1,
+                    values: PointValues::Float(values),
+                }]);
+                Ok((
+                    format!("{stem}.vtr"),
+                    "application/xml",
+                    grid.write(&arrays, None, None),
+                ))
+            }
+            OutputData::FieldSeries(data) => {
+                let components = [real(&data.x)?, real(&data.y)?, real(&data.z)?];
+                series_zip(
+                    &grid,
+                    &stem,
+                    &real(&data.times)?,
+                    |frame| {
+                        with_materials(vec![PointArray {
+                            name: symbol.to_owned(),
+                            components: 3,
+                            values: PointValues::Float(interleave(&components, frame)),
+                        }])
+                    },
+                    Some(symbol),
+                )
+            }
+            OutputData::ScalarSeries(data) => {
+                let values = real(&data.values)?;
+                series_zip(
+                    &grid,
+                    &stem,
+                    &real(&data.times)?,
+                    |frame| {
+                        with_materials(vec![PointArray {
+                            name: symbol.to_owned(),
+                            components: 1,
+                            values: PointValues::Float(
+                                values[frame * points..(frame + 1) * points].to_vec(),
+                            ),
+                        }])
+                    },
+                    None,
+                )
+            }
+            _ => Err(not_map()),
+        }
     }
 
     /// Resonances fitted to one of output `output`'s time signals: `dataset`
@@ -985,4 +1182,45 @@ fn impedances(given: Option<&[f64]>, count: usize) -> Result<Option<Vec<f64>>, S
         )));
     }
     Ok(Some(impedances))
+}
+
+/// `name` as a file name's stem, characters other systems may refuse made
+/// `_`; `fallback` when nothing is left.
+fn file_stem(name: &str, fallback: &str) -> String {
+    let stem: String = name
+        .chars()
+        .map(|c| match c {
+            'a'..='z' | 'A'..='Z' | '0'..='9' | '-' | '_' | '.' => c,
+            _ => '_',
+        })
+        .collect();
+    if stem.is_empty() {
+        fallback.to_owned()
+    } else {
+        stem
+    }
+}
+
+/// A series as a zip of a `.vtr` per frame, `frames` giving each one's
+/// arrays, and a `.pvd` collection of them at `times`, s.
+fn series_zip(
+    grid: &VtkGrid,
+    stem: &str,
+    times: &[f64],
+    frames: impl Fn(usize) -> Vec<PointArray>,
+    vectors: Option<&str>,
+) -> Result<(String, &'static str, Vec<u8>), StoreError> {
+    let mut files = Vec::with_capacity(times.len() + 1);
+    let mut listed = Vec::with_capacity(times.len());
+    for (frame, &time) in times.iter().enumerate() {
+        let name = format!("{stem}_{frame:05}.vtr");
+        files.push((
+            name.clone(),
+            grid.write(&frames(frame), vectors, Some(time)),
+        ));
+        listed.push((time, name));
+    }
+    files.push((format!("{stem}.pvd"), vtk::collection(&listed).into_bytes()));
+    let zip = vtk::zip(&files).map_err(|why| StoreError::Invalid(why.to_owned()))?;
+    Ok((format!("{stem}.zip"), "application/zip", zip))
 }

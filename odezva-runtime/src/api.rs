@@ -91,6 +91,7 @@ pub fn api_router() -> OpenApiRouter<RuntimeState> {
         .routes(routes!(results))
         .routes(routes!(network))
         .routes(routes!(touchstone))
+        .routes(routes!(vtk))
         .routes(routes!(resonances))
         .routes(routes!(extent))
         .routes(routes!(dataset))
@@ -923,6 +924,44 @@ async fn touchstone(
             ),
         ],
         text,
+    )
+        .into_response())
+}
+
+//--------------------------------------------------------------------------------------------------
+
+#[utoipa::path(
+    get,
+    path = "/{job_id}/results/{output_id}/vtk",
+    params(OutputPath),
+    description = "A field or scalar map as VTK XML, for ParaView, VisIt or PyVista: a snapshot \
+        as one rectilinear grid (`.vtr`) with the phasor's real and imaginary parts as vectors \
+        (`E_re`, `E_im`), a series as a zip of a `.pvd` collection and a `.vtr` per frame. \
+        Coordinates in m; `material` holds each point's material id where the solver gives it, \
+        −1 where none.",
+    responses(
+        (status = OK, body = Vec<u8>, content_type = "application/octet-stream", description = "The file, with a Content-Disposition naming it"),
+        (status = BAD_REQUEST, body = ErrorBody, description = "The output is no map on a rectilinear grid"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Job or results not found"),
+    ),
+)]
+async fn vtk(
+    State(state): State<RuntimeState>,
+    Path(OutputPath { job_id, output_id }): Path<OutputPath>,
+) -> JobResult<Response> {
+    let (name, content_type, bytes) = blocking(&state, move |jobs| {
+        Ok(jobs.store().vtk(job_id, output_id)?)
+    })
+    .await?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, content_type.to_owned()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{name}\""),
+            ),
+        ],
+        bytes,
     )
         .into_response())
 }

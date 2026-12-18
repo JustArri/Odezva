@@ -8,6 +8,7 @@ pub mod packed;
 pub mod resonances;
 pub mod results;
 pub mod touchstone;
+pub mod vtk;
 
 use crate::data::{
     excitation::Terminal,
