@@ -382,16 +382,19 @@
     // A 3D view draws the field on a plane normal to each axis switched on,
     // inside the volume with the objects.
     const shows3d = $derived(ui.field3d && !!volume && !volumeLine);
-    let planes3d = $state<Record<Axis3, { on: boolean; index: number | null }>>({
-        x: { on: true, index: null },
-        y: { on: true, index: null },
-        z: { on: true, index: null }
+    // Each plane's switch, null until switched: planes start off, so the view opens on the
+    // objects, but a monitor one node thick shows its only plane.
+    let planes3d = $state<Record<Axis3, { on: boolean | null; index: number | null }>>({
+        x: { on: null, index: null },
+        y: { on: null, index: null },
+        z: { on: null, index: null }
     });
     const AXES3: Axis3[] = ['x', 'y', 'z'];
     // Planes with area: a monitor one node thick has only its own, the others are lines.
     const planes3dShown = $derived(
         volume ? AXES3.filter((axis) => AXES3.every((b, a) => b === axis || volume[a] > 1)) : []
     );
+    const planeOn = (axis: Axis3): boolean => planes3d[axis].on ?? planes3dShown.length === 1;
     const count3d = (axis: Axis3) => (volume ? volume[AXES3.indexOf(axis)] : 1);
     const index3d = (axis: Axis3) =>
         Math.min(
@@ -425,7 +428,7 @@
     ): FieldPlane[] {
         const source = seriesRefs ? rawFrames : loadedArrays;
         return planes3dShown
-            .filter((axis) => planes3d[axis].on)
+            .filter((axis) => planeOn(axis))
             .map((axis) => {
                 const index = index3d(axis);
                 const cut = source && volume ? sliceArrays(source, volume, axis, index) : null;
@@ -2356,7 +2359,7 @@
         {/if}
         {#if shows3d}
             <!-- One row per plane, aligned: its switch, its position along its normal, and where it is. -->
-            {@const onCount = planes3dShown.filter((axis) => planes3d[axis].on).length}
+            {@const onCount = planes3dShown.filter((axis) => planeOn(axis)).length}
             <div
                 class="border-line grid grid-cols-[auto_minmax(8rem,14rem)_auto] items-center gap-x-2 gap-y-1 rounded-md border px-2 py-1"
                 role="group"
@@ -2383,7 +2386,7 @@
                         <input
                             type="checkbox"
                             class="accent-(--c-accent)"
-                            checked={planes3d[axis].on}
+                            checked={planeOn(axis)}
                             onchange={(event) =>
                                 (planes3d[axis] = {
                                     ...planes3d[axis],
@@ -2400,7 +2403,7 @@
                             max={count - 1}
                             step="1"
                             value={index}
-                            disabled={!planes3d[axis].on}
+                            disabled={!planeOn(axis)}
                             aria-label="Position along {axis}"
                             oninput={(event) =>
                                 (planes3d[axis] = {
@@ -2413,7 +2416,7 @@
                     <span
                         class={[
                             'text-right whitespace-nowrap tabular-nums',
-                            !planes3d[axis].on && 'opacity-40'
+                            !planeOn(axis) && 'opacity-40'
                         ]}>
                         {axis} = {formatValue(grid3d ? grid3d[axis][index] : 0)}
                         {units.length.name}

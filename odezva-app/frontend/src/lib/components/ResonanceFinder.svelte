@@ -3,7 +3,7 @@
     import { errorMessage } from '$lib/api/fetch';
     import type { JobId, OutputId, Resonances } from '$lib/generated/runtime/models';
     import { loadResonances } from '$lib/results';
-    import { formatNumber } from '$lib/units';
+    import { formatNumber, formatValue } from '$lib/units';
 
     let {
         job,
@@ -134,14 +134,14 @@
                             <td class="py-1 pr-4">
                                 {formatNumber(mode.frequency / frequencyScale)}
                             </td>
-                            <td class="py-1 pr-4">{formatNumber(mode.q)}</td>
+                            <td class="py-1 pr-4">{formatValue(mode.q)}</td>
                             <td class="py-1 pr-4">{mode.decay_rate.toExponential(4)}</td>
                             <td class="py-1 pr-4">
                                 {mode.amplitude != null ? mode.amplitude.toExponential(3) : '—'}
                             </td>
                             <td class="py-1">
                                 {mode.phase != null
-                                    ? formatNumber((mode.phase * 180) / Math.PI)
+                                    ? formatValue((mode.phase * 180) / Math.PI)
                                     : '—'}
                             </td>
                         </tr>
@@ -151,8 +151,8 @@
         {/if}
         <p class="text-muted text-xs">
             Fitted from
-            {found.window ? formatNumber(found.window.start / timeScale) : '?'} to
-            {found.window ? formatNumber(found.window.end / timeScale) : '?'}
+            {found.window ? formatValue(found.window.start / timeScale) : '?'} to
+            {found.window ? formatValue(found.window.end / timeScale) : '?'}
             {timeUnit}, after the drives end; amplitudes and phases at the window’s start.
             {#if found.residual != null}
                 Residual {found.residual.toExponential(1)}: the share of the signal in the band the

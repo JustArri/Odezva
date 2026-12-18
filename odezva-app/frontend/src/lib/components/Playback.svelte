@@ -3,7 +3,7 @@
     import playIcon from '@iconify-icons/lucide/play';
     import pauseIcon from '@iconify-icons/lucide/pause';
     import { ui } from '$lib/state/ui.svelte';
-    import { formatNumber } from '$lib/units';
+    import { formatValue } from '$lib/units';
     import { playbackPosition } from '$lib/playback';
     import { untrack, type Snippet } from 'svelte';
 
@@ -155,7 +155,7 @@
         <span
             class="text-faint shrink-0 whitespace-nowrap tabular-nums"
             title="Between consecutive samples">
-            Δ{axis} = {formatNumber(Number(spacing.toPrecision(4)))}
+            Δ{axis} = {formatValue(spacing)}
             {unit}
         </span>
     {/if}

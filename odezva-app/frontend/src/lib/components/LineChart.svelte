@@ -1,6 +1,6 @@
 <script lang="ts">
     import { ticks } from '$lib/geometry';
-    import { formatNumber } from '$lib/units';
+    import { formatValue } from '$lib/units';
 
     let {
         xs,
@@ -78,7 +78,7 @@
                 y={y(tick) + 3}
                 text-anchor="end"
                 class="fill-muted text-[10px] tabular-nums">
-                {formatNumber(tick)}
+                {formatValue(tick)}
             </text>
         {/each}
         {#each xTicks as tick (tick)}
@@ -87,7 +87,7 @@
                 y={height - pad.bottom + 13}
                 text-anchor="middle"
                 class="fill-muted text-[10px] tabular-nums">
-                {formatNumber(tick)}
+                {formatValue(tick)}
             </text>
         {/each}
         <text x={width - pad.right} y={height - 3} text-anchor="end" class="fill-faint text-[10px]">

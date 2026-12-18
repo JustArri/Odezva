@@ -1,6 +1,6 @@
 <script lang="ts">
     import type { ComplexSeries } from '$lib/complexViews';
-    import { formatNumber } from '$lib/units';
+    import { formatNumber, formatValue } from '$lib/units';
 
     let {
         curves,
@@ -116,11 +116,11 @@
         const re = values.re[hover.index];
         const im = values.im[hover.index];
         const complex = (a: number, b: number) =>
-            `${formatNumber(a)} ${b < 0 ? '−' : '+'} j${formatNumber(Math.abs(b))}`;
+            `${formatValue(a)} ${b < 0 ? '−' : '+'} j${formatValue(Math.abs(b))}`;
         const lines = [
             `${label} at ${formatNumber(frequencies[hover.index])} ${frequencyUnit}`,
             `${complex(re, im)} ${unit}`.trim(),
-            `|·| ${formatNumber(Math.hypot(re, im))}, ∠ ${formatNumber((Math.atan2(im, re) * 180) / Math.PI)}°`
+            `|·| ${formatValue(Math.hypot(re, im))}, ∠ ${formatValue((Math.atan2(im, re) * 180) / Math.PI)}°`
         ];
         if (mode === 'smith') {
             // z = (1 + Γ) / (1 − Γ), normalized to the reference impedance.
@@ -192,7 +192,7 @@
             {:else}
                 {#each rings as ring (ring)}
                     <text x={CENTER + (ring / outer) * R + 2} y={CENTER - 3}>
-                        {formatNumber(ring)}
+                        {formatValue(ring)}
                     </text>
                 {/each}
                 <text x={SIZE - 10} y={CENTER + 12} text-anchor="end">Re</text>

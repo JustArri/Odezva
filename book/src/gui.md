@@ -332,14 +332,16 @@ planes: components, parts, the phase animation and a time monitor's
 player, on one color scale for all the planes shown. The choice is
 remembered. The planes stand in aligned rows, each with its switch,
 slider and position, under a **Planes** switch for all of them (a dash
-when only some are on). A monitor one node thick has only its own plane,
-which shows alone, named "the monitor's plane", with no slider. A
+when only some are on). They start off, so the view opens on the
+objects. A monitor one node thick has only its own plane, which starts
+on and shows alone, named "the monitor's plane", with no slider. A
 map's view runs to the pane's edges, and everything stands over it, as
 in Blender's viewport: the value under the pointer at the top left, the
 color bar with its unit at the left edge, the lettered axes at the
 origin, the controls on the right and the player at the bottom. The
 mouse controls show as the view's tooltip. Computed values, on color bars, in
-readouts and in the player, show four significant digits with a true
+readouts, in the player and across the results (charts, far fields,
+resonances, diagnostics), show four significant digits with a true
 minus sign, and an exponent only past 10⁵ or below 10⁻³; values typed
 in, such as a monitor's frequency, show whole. The button at the top right hides
 or shows the controls, remembered. They fold into cards, as in

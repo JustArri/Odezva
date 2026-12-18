@@ -20,7 +20,7 @@ export function labeledAxes(length: number): THREE.Group {
                 transparent: true
             })
         );
-        label.scale.setScalar(0.035);
+        label.scale.setScalar(0.018);
         label.renderOrder = 10;
         label.position.setComponent(axis, length * 1.12);
         group.add(label);
