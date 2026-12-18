@@ -47,11 +47,8 @@ function number(mesh: DiagnosticResultArray, name: string): number {
     return value.value;
 }
 
-/** Condenses a mesher's answer, in meters, to what the view draws. */
-export function meshView(mesh: DiagnosticResultArray, metersPerUnit: number): MeshView {
-    const nodes = reals(mesh, 'z').map((z) => z / metersPerUnit);
-    const sizes = reals(mesh, 'cell_size').map((h) => h / metersPerUnit);
-    const per = reals(mesh, 'cells_per_wavelength');
+/** Neighboring cells along a line merged into runs of one resolution. */
+function cellRuns(nodes: number[], sizes: number[], per: number[]): CellRun[] {
     const runs: CellRun[] = [];
     for (let j = 0; j < sizes.length; j++) {
         const kind = resolution(per[j]);
@@ -72,6 +69,14 @@ export function meshView(mesh: DiagnosticResultArray, metersPerUnit: number): Me
                 perWavelength: [per[j], per[j]]
             });
     }
+    return runs;
+}
+
+/** Condenses a mesher's answer, in meters, to what the view draws. */
+export function meshView(mesh: DiagnosticResultArray, metersPerUnit: number): MeshView {
+    const nodes = reals(mesh, 'z').map((z) => z / metersPerUnit);
+    const sizes = reals(mesh, 'cell_size').map((h) => h / metersPerUnit);
+    const runs = cellRuns(nodes, sizes, reals(mesh, 'cells_per_wavelength'));
     return {
         nodes,
         extent: [
@@ -153,5 +158,42 @@ export function meshView2d(mesh: DiagnosticResultArray, metersPerUnit: number): 
         sizes: [Math.min(...sizes), Math.max(...sizes)],
         fewest: number(mesh, 'fewest_cells_per_wavelength'),
         patches
+    };
+}
+
+/**
+ * A 3D mesh in project length units: the lines along x, y and z, the
+ * extent the PMLs sit outside of, and along each axis its slabs of cells in
+ * runs of one resolution, each slab by its worst cell.
+ */
+export type MeshView3d = {
+    lines: [number[], number[], number[]];
+    extent: { min: [number, number, number]; max: [number, number, number] };
+    cells: [number, number, number];
+    sizes: [number, number];
+    fewest: number;
+    runs: [CellRun[], CellRun[], CellRun[]];
+};
+
+/** Condenses a 3D mesher's answer, in meters, to what the view draws. */
+export function meshView3d(mesh: DiagnosticResultArray, metersPerUnit: number): MeshView3d {
+    const axes = ['x', 'y', 'z'] as const;
+    const lines = axes.map((a) => reals(mesh, a).map((value) => value / metersPerUnit));
+    const sizes = axes.map((a) => reals(mesh, `cell_size_${a}`).map((h) => h / metersPerUnit));
+    const runs = axes.map((a, i) =>
+        cellRuns(lines[i], sizes[i], reals(mesh, `cells_per_wavelength_${a}`))
+    );
+    const scaled = (name: string) => number(mesh, name) / metersPerUnit;
+    const all = sizes.flat();
+    return {
+        lines: lines as MeshView3d['lines'],
+        extent: {
+            min: axes.map((a) => scaled(`extent_${a}_start`)) as [number, number, number],
+            max: axes.map((a) => scaled(`extent_${a}_end`)) as [number, number, number]
+        },
+        cells: sizes.map((h) => h.length) as [number, number, number],
+        sizes: [Math.min(...all), Math.max(...all)],
+        fewest: number(mesh, 'fewest_cells_per_wavelength'),
+        runs: runs as MeshView3d['runs']
     };
 }

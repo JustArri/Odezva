@@ -88,6 +88,14 @@ z blue).
   one is tinted and outlined. A click on empty space clears the selection.
 - *See through* (the eye) draws every solid translucent, to show what lies
   inside others.
+- **Mesh:** the grid-lines button draws the mesh a setup's mesher makes
+  of the updated model on one plane, normal to x, y or z (yz, xz or xy,
+  moved line by line with the slider): its lines, with the PML tinted
+  around the extent, whose box is drawn. Along the extent's edges, bands
+  mark the slabs of cells whose worst cell has fewer than 20 cells per
+  wavelength (amber) or fewer than 10 (red). Above the view it names the
+  setup and gives the cells along x, y and z, the cell sizes and the
+  fewest cells per wavelength.
 - In the excitations section the selected plane wave shows as an arrow
   along its travel with a red one along its E, a waveguide port as its
   face; in the outputs section a probe shows as a dot and a monitor as its
