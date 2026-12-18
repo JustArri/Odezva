@@ -199,7 +199,10 @@ Left from the [conversion results](conversion.md):
 ## 7. After the 3D FDTD
 
 - **A bug-finding pass** over the whole program, services, solvers and
-  GUI, before more features.
+  GUI: done (2026-12-18); 23 bugs fixed. Open: whether the editor should
+  stop reusing a deleted entity's id (undo, other clients and stored
+  results can mistake the new entity for the old one), and whether the
+  1D FDFD should solve 0 Hz as a DC limit rather than refuse it.
 - **The new project form**: done (2026-12-18); its frequency range has a
   heading of its own, and its fields line up with the units above.
 - **Project organization**: sections or folders for saved projects, and
