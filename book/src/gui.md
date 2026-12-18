@@ -302,6 +302,13 @@ with a color bar and the value under the mouse below it:
   the view returns to perspective from where it stood, at the same
   scale. Looking along z keeps y up on screen. **Fit** returns to the
   first perspective view.
+- **Field along a line** (the ruler at a flat map's top right, scalar
+  maps): with it on, a drag across the map draws a line, from the filled
+  end to the open one, and a plot over the map's top shows the values
+  along it, by distance, blended between the nodes. It has a gap where
+  the line crosses a conductor, and follows the phase or time as they
+  play. Another drag draws a new line; × removes it. In a 3D view,
+  **Cut** shows a plane flat, where the ruler is.
 - **Isolines** (Display card, scalar field maps) draw lines of equal
   value on a flat map and on each plane of the 3D view: 3 to 19 levels
   spread evenly inside the color scale, its ends left out, so on a

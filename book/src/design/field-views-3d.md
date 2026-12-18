@@ -5,7 +5,8 @@ and RMS, VTK export, and arrows, both through the volume (as in CST,
 COMSOL's arrow volume or a ParaView glyph filter) and on the planes
 (as CFD tools mostly draw them). Phase 2 started the same day:
 isosurfaces (6), field lines (7), as lines rather than tubes, and
-isolines on planes and flat maps (4). The rest is a proposal. The
+isolines on planes and flat maps (4), and the field along a line drawn
+on a flat map (3). The rest is a proposal. The
 candidates for showing 3D field results beyond the cutting planes built so far,
 from CST and other tools.
 
