@@ -113,8 +113,9 @@ Left from the [conversion results](conversion.md):
   recording is bounded by the disk rather than memory.
 - **3D field views**: cutting planes in a 3D view, dB scales, peak and
   RMS, VTK export and arrows (in the volume or on the planes) are done
-  (2026-12-18). Still to come: isosurfaces, streamlines, the field on
-  objects' surfaces (such as surface current on metals); candidates in
+  (2026-12-18), then isosurfaces, field lines, isolines and the field
+  along a line. Next: surface currents and charge on metals
+  ([design](surface-currents.md)); the rest are candidates in
   [3D field views](field-views-3d.md).
 
 ## 5. Project model
