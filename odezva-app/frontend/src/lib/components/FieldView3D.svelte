@@ -81,8 +81,41 @@
         arrows?: ArrowOptions | null;
         /** Planes colored by the whole vector, their `vectors`, whose length is `values`. */
         vectorColors?: VectorColormapId | null;
+        /** The view's height until it is fitted to the pane that scrolls it. */
         height?: number;
     } = $props();
+
+    // The view fills the pane that scrolls it, with its readout and what follows it, such
+    // as a player, still in sight.
+    let root = $state<HTMLDivElement>();
+    let fitHeight = $state<number | null>(null);
+    const viewHeight = $derived(Math.max(360, Math.min(1400, fitHeight ?? height)));
+    $effect(() => {
+        const element = root;
+        if (!element) return;
+        let pane = element.parentElement;
+        while (pane && !/(auto|scroll)/.test(getComputedStyle(pane).overflowY)) {
+            pane = pane.parentElement;
+        }
+        if (!pane) return;
+        const scroller = pane;
+        const measure = () => {
+            const box = scroller.getBoundingClientRect();
+            const own = element.getBoundingClientRect();
+            let last: Element = element;
+            while (last.nextElementSibling instanceof HTMLElement) last = last.nextElementSibling;
+            const below = last.getBoundingClientRect().bottom - own.bottom;
+            const top = own.top - box.top + scroller.scrollTop;
+            const bottom = parseFloat(getComputedStyle(scroller).paddingBottom) || 0;
+            const chrome = own.height - untrack(() => viewHeight);
+            fitHeight = Math.floor(scroller.clientHeight - top - bottom - below - chrome);
+        };
+        const observer = new ResizeObserver(measure);
+        observer.observe(scroller);
+        if (element.parentElement) observer.observe(element.parentElement);
+        measure();
+        return () => observer.disconnect();
+    });
 
     const AXES: Axis3[] = ['x', 'y', 'z'];
     /** The most texels along a plane's longer side. */
@@ -559,8 +592,8 @@
 
     function resize() {
         if (!renderer || !camera || width <= 0) return;
-        renderer.setSize(width, height);
-        camera.aspect = width / height;
+        renderer.setSize(width, viewHeight);
+        camera.aspect = width / viewHeight;
         camera.updateProjectionMatrix();
         if (placed) render();
         else fit();
@@ -593,7 +626,7 @@
     });
 
     $effect(() => {
-        void [width, height];
+        void [width, viewHeight];
         untrack(resize);
     });
 
@@ -612,11 +645,11 @@
     });
 </script>
 
-<div class="grid gap-1">
+<div class="grid gap-1" bind:this={root}>
     <div class="flex gap-3">
         <div
             class="bg-inset relative min-w-0 flex-1 overflow-hidden rounded select-none"
-            style:height="{height}px"
+            style:height="{viewHeight}px"
             bind:clientWidth={width}>
             <div bind:this={host} class="absolute inset-0" role="presentation"></div>
             {#if probe}

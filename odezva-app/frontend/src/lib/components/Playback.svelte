@@ -12,7 +12,8 @@
         unit,
         axis = 't',
         smoothing = false,
-        index = $bindable(0)
+        index = $bindable(0),
+        onmove
     }: {
         /** The sample times (or other axis values), in display units. */
         times: ArrayLike<number>;
@@ -21,6 +22,8 @@
         /** Whether it offers to play between frames, `index` then fractional. */
         smoothing?: boolean;
         index?: number;
+        /** Called when the user plays it or moves it. */
+        onmove?: () => void;
     } = $props();
 
     const smooth = $derived(smoothing && ui.playbackSmooth);
@@ -89,7 +92,10 @@
         class="btn btn-secondary size-7 shrink-0 px-0"
         aria-label={playing ? 'Pause' : 'Play'}
         disabled={count < 2}
-        onclick={() => (playing = !playing)}>
+        onclick={() => {
+            playing = !playing;
+            if (playing) onmove?.();
+        }}>
         <Icon icon={playing ? pauseIcon : playIcon} class="size-3.5" />
     </button>
     <select
@@ -128,6 +134,7 @@
         oninput={(event) => {
             playing = false;
             index = Number(event.currentTarget.value);
+            onmove?.();
         }} />
     <span
         class="shrink-0 text-right whitespace-nowrap tabular-nums"

@@ -259,7 +259,12 @@ with a color bar and the value under the mouse below it:
   A disk of the x–y plane, with swatches for ±z, stands for the color
   scale. The top of the range takes full color, and **Max** sets it. The
   readout gives the components and the length.
-- **Phase** plays a frequency monitor through one period: each frame
+- A frequency monitor's map always has a player through one period
+  under it, and **Re** and **Im** are two of its instants: φ = 0° and
+  φ = −90° (270°). They stay lit while the player stands there, and
+  frame counts are multiples of four so 270° is a frame. **|·|**,
+  **Peak** and **RMS** hold over the whole period; playing or moving the
+  player from them shows the field at that instant again. Each frame
   (36 by default, 10° apart; the count is chosen below the player and
   remembered) shows the field at that instant, Re{c·e^{jφ}} of
   each phasor c, so the real part is φ = 0° and the imaginary part
@@ -323,9 +328,13 @@ see-through (**Structure** and **Fill** apply). A drag turns it, a
 right-drag pans and the wheel zooms. Every view of the cut works on the
 planes: components, parts, the phase animation and a time monitor's
 player, on one color scale for all the planes shown. The choice is
-remembered. Each plane's switch, slider and position sit together. A
-monitor one node thick has only its own plane, which shows alone, named
-"the monitor's plane", with no slider.
+remembered. The planes stand in aligned rows, each with its switch,
+slider and position, under a **Planes** switch for all of them (a dash
+when only some are on). A monitor one node thick has only its own plane,
+which shows alone, named "the monitor's plane", with no slider. The view
+fills the pane's height, keeping what follows it in sight. A result's
+arrays and VTK files fold under **Data and downloads**, closed until
+opened.
 
 A **far field** shows its quantity (realized gain, gain, directivity,
 radar cross section or |E|) in dB or linear, with a range in dB, and a

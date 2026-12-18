@@ -180,7 +180,7 @@ GET /api/jobs/{id}/results/{output_id}/vtk
 - `invalid_request` for an output that is no map, or one on scattered
   points; a zip past 4 GiB is refused too.
 
-The GUI offers it under a map's data as **VTK**.
+The GUI offers it as **VTK** under a map's **Data and downloads**.
 
 ## Resonances
 
