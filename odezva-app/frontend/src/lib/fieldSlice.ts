@@ -1,8 +1,9 @@
 import type { NpyArray } from '$lib/api/npy';
 import type { ProjectDetails } from '$lib/generated/editor/models';
 import { cssColor } from '$lib/materials';
-import type { Outline } from '$lib/shapes';
+import { drawOrder, outline, type Outline } from '$lib/shapes';
 import { placedSolids, type Affine3, type Solid, type Vec3 } from '$lib/solids';
+import { objectWorld } from '$lib/transform';
 
 export type Axis3 = 'x' | 'y' | 'z';
 
@@ -245,36 +246,28 @@ export function rasterLoops(inside: Uint8Array, nu: number, nv: number): [number
     return loops;
 }
 
-/** A plane's span: across it from `across[0]` to `across[1]`, up from `up[0]` to `up[1]`. */
-export type PlaneSpan = { across: [number, number]; up: [number, number] };
-
 /**
- * Where the enabled objects cut the plane at `at` along `normal`, as a
- * 2D map draws its structure: one outline per object, sampled on a raster
- * of up to `samples` points along the longer side, in project units with
- * y = −up. Later objects cover earlier ones, as in the model.
+ * Which enabled object holds the center of each cell of an `nu` × `nv`
+ * raster over the plane at `at` along `normal`, by its index in `placed`
+ * (−1 for none), at `i · nv + j` with `j` counted up. The last object
+ * holding a point owns it, as in the model.
  */
-export function sectionStructure(
+function sectionOwners(
     details: ProjectDetails,
     normal: Axis3,
     at: number,
     span: PlaneSpan,
-    samples = 240
-): { name: string; path: string; matrix: string; fill: string }[] {
+    nu: number,
+    nv: number
+) {
     const [across, up] = planeAxes[normal];
     const [a, b, n] = [across, up, normal].map((axis) => AXES.indexOf(axis));
-    const width = span.across[1] - span.across[0];
-    const height = span.up[1] - span.up[0];
-    if (!(width > 0) || !(height > 0)) return [];
-    const step = Math.max(width, height) / samples;
-    const nu = Math.max(1, Math.round(width / step));
-    const nv = Math.max(1, Math.round(height / step));
-    const [du, dv] = [width / nu, height / nv];
+    const du = (span.across[1] - span.across[0]) / nu;
+    const dv = (span.up[1] - span.up[0]) / nv;
     const placed = placedSolids(details).flatMap((item) => {
         const local = invert3(item.world);
         return local ? [{ ...item, local }] : [];
     });
-    // The last object holding a point owns it.
     const owner = new Int32Array(nu * nv).fill(-1);
     const point: Vec3 = [0, 0, 0];
     for (let i = 0; i < nu; i++) {
@@ -295,6 +288,96 @@ export function sectionStructure(
             }
         }
     }
+    return { placed, owner };
+}
+
+/**
+ * The material id at each pixel of a `width` × `height` image of the plane
+ * at `at` along `normal` over `span`, rows from the top, as `rasterize`
+ * lays them out; the domain's background where no object is.
+ */
+export function sectionMaterials(
+    details: ProjectDetails,
+    normal: Axis3,
+    at: number,
+    span: PlaneSpan,
+    width: number,
+    height: number
+): Float64Array {
+    const { placed, owner } = sectionOwners(details, normal, at, span, width, height);
+    const ids = placed.map(({ object }) => Number(object.material));
+    const out = new Float64Array(width * height).fill(Number(details.domain.background));
+    for (let c = 0; c < width; c++) {
+        for (let r = 0; r < height; r++) {
+            const k = owner[c * height + (height - 1 - r)];
+            if (k >= 0) out[r * width + c] = ids[k];
+        }
+    }
+    return out;
+}
+
+/** As [`sectionMaterials`], for a 2D project's x–z plane. */
+export function planeMaterials(
+    details: ProjectDetails,
+    span: PlaneSpan,
+    width: number,
+    height: number
+): Float64Array {
+    const placed = drawOrder(details).flatMap((object) => {
+        const form = outline(object.shape);
+        const world = objectWorld(details, object);
+        if (!form || !world) return [];
+        const [[p, q], [r, t]] = world.m;
+        const det = p * t - q * r;
+        if (det === 0) return [];
+        return [{ form, world, det, material: Number(object.material) }];
+    });
+    const out = new Float64Array(width * height).fill(Number(details.domain.background));
+    const du = (span.across[1] - span.across[0]) / width;
+    const dv = (span.up[1] - span.up[0]) / height;
+    for (let c = 0; c < width; c++) {
+        for (let r = 0; r < height; r++) {
+            const x = span.across[0] + (c + 0.5) * du;
+            const z = span.up[1] - (r + 0.5) * dv;
+            for (let k = placed.length - 1; k >= 0; k--) {
+                const { form, world, det } = placed[k];
+                const [[p, q], [s, t]] = world.m;
+                const [dx, dz] = [x - world.o[0], z - world.o[1]];
+                const local: [number, number] = [(t * dx - q * dz) / det, (-s * dx + p * dz) / det];
+                if (insideOutline(form, local)) {
+                    out[r * width + c] = placed[k].material;
+                    break;
+                }
+            }
+        }
+    }
+    return out;
+}
+
+/** A plane's span: across it from `across[0]` to `across[1]`, up from `up[0]` to `up[1]`. */
+export type PlaneSpan = { across: [number, number]; up: [number, number] };
+
+/**
+ * Where the enabled objects cut the plane at `at` along `normal`, as a
+ * 2D map draws its structure: one outline per object, sampled on a raster
+ * of up to `samples` points along the longer side, in project units with
+ * y = −up. Later objects cover earlier ones, as in the model.
+ */
+export function sectionStructure(
+    details: ProjectDetails,
+    normal: Axis3,
+    at: number,
+    span: PlaneSpan,
+    samples = 240
+): { name: string; path: string; matrix: string; fill: string }[] {
+    const width = span.across[1] - span.across[0];
+    const height = span.up[1] - span.up[0];
+    if (!(width > 0) || !(height > 0)) return [];
+    const step = Math.max(width, height) / samples;
+    const nu = Math.max(1, Math.round(width / step));
+    const nv = Math.max(1, Math.round(height / step));
+    const [du, dv] = [width / nu, height / nv];
+    const { placed, owner } = sectionOwners(details, normal, at, span, nu, nv);
     return placed.flatMap(({ object }, k) => {
         const inside = new Uint8Array(nu * nv);
         let any = false;

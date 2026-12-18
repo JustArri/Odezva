@@ -171,6 +171,37 @@ test('smooth maps blend only within a material and leave conductors clear', () =
     expect([0, 1, 2, 3].map((c) => blanked[4 * c + 3]).join()).toBe('255,255,0,0');
 });
 
+test('per-pixel materials keep a round object round on a coarse grid', () => {
+    // Nodes x = 0, 1, 2: materials 1 (field 0.5), 2 (a conductor, 0) and 1 (0.5).
+    // The geometry puts the conductor only in pixel 3 of six.
+    const values = [0.5, 0.5, 0, 0, 0.5, 0.5];
+    const regions = [1, 1, 2, 2, 1, 1];
+    const draw = (pixelRegions: number[] | null) =>
+        rasterize(
+            values,
+            [0, 1, 2],
+            [0, 1],
+            6,
+            1,
+            [0, 1],
+            'gray',
+            false,
+            true,
+            regions,
+            new Set([2]),
+            pixelRegions
+        );
+    const alpha = (pixels: Uint8ClampedArray) =>
+        [0, 1, 2, 3, 4, 5].map((c) => pixels[4 * c + 3]).join();
+    // The nearest node's material blanks half the width...
+    expect(alpha(draw(null))).toBe('255,255,0,0,0,255');
+    // ...while the geometry's blanks only its pixels, and those beside it take
+    // the field of their own material, not the conductor's zero.
+    const kept = draw([1, 1, 1, 2, 1, 1]);
+    expect(alpha(kept)).toBe('255,255,255,0,255,255');
+    expect(kept[4 * 2]).toBe(kept[0]);
+});
+
 test('equal aspect fits the box', () => {
     const wide = fitAspect(4, 1, 400, 400);
     expect(`${wide.width}x${wide.height}`).toBe('400x100');

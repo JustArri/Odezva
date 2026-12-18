@@ -10,6 +10,7 @@
         values,
         regions = null,
         blank = null,
+        materialsAt = null,
         diverging,
         lengthUnit,
         valueName,
@@ -29,6 +30,9 @@
         regions?: ArrayLike<number> | null;
         /** Materials that hold no field, left clear. */
         blank?: ReadonlySet<number> | null;
+        /** The geometry's material id at each pixel of a `width` × `height` map,
+         * rows from the top, so objects keep their shape on a coarse grid. */
+        materialsAt?: ((width: number, height: number) => ArrayLike<number>) | null;
         /** Signed values, colored about zero with the diverging color map chosen. */
         diverging: boolean;
         lengthUnit: string;
@@ -116,6 +120,16 @@
         fixed ?? (values ? mapRange(values, diverging) : [0, 1])
     );
 
+    // Kept while the size and geometry hold, so a series' frames do not redo it.
+    const pixelMaterials = $derived.by(() => {
+        if (typeof window === 'undefined') return null;
+        const ratio = Math.min(window.devicePixelRatio || 1, 2);
+        const [width, height] = [Math.round(box.width * ratio), Math.round(box.height * ratio)];
+        return regions && materialsAt && width > 0 && height > 0
+            ? materialsAt(width, height)
+            : null;
+    });
+
     $effect(() => {
         if (!canvas) return;
         const ratio = Math.min(window.devicePixelRatio || 1, 2);
@@ -135,7 +149,8 @@
             dark,
             ui.fieldSmooth,
             regions,
-            blank
+            blank,
+            pixelMaterials
         );
         canvas.getContext('2d')?.putImageData(new ImageData(pixels, width, height), 0, 0);
     });

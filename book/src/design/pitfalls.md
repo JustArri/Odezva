@@ -329,6 +329,15 @@ stopped the form from showing and the view's selection from updating.
 Each now names all three dimensions; check for `'three'` wherever a
 component branches on the dimension.
 
+### Square conductors on field maps
+
+Field maps cleared a conductor's pixels by the material of the nearest
+grid point, so on a coarse mesh a sphere showed as a square hole: every
+pixel nearer to a node inside it was cleared. The maps now take each
+pixel's material from the geometry, cut by the map's plane, and the grid
+points' materials only for blending, so a conductor keeps its shape and
+the field reaches up to it.
+
 ## Development
 
 - `scripts/dev.sh` started as a background job (`&`) ignores SIGINT;
