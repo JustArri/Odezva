@@ -31,7 +31,7 @@
     import uPlot from 'uplot';
     import 'uplot/dist/uPlot.min.css';
     import { untrack } from 'svelte';
-    import { formatNumber } from '$lib/units';
+    import { formatValue } from '$lib/units';
 
     let {
         x,
@@ -135,8 +135,7 @@
             labelFont: '11px system-ui, sans-serif',
             labelSize: 18,
             // A log axis leaves its minor ticks unlabeled as `null`.
-            values: (_u, splits) =>
-                splits.map((value) => (value == null ? '' : formatNumber(value)))
+            values: (_u, splits) => splits.map((value) => (value == null ? '' : formatValue(value)))
         };
     }
 
@@ -161,7 +160,7 @@
                 series: [
                     {
                         label: xLabel,
-                        value: (_u, value) => (value == null ? '—' : formatNumber(value))
+                        value: (_u, value) => (value == null ? '—' : formatValue(value))
                     },
                     ...series.map((s, index) => ({
                         label: s.label,
@@ -171,7 +170,7 @@
                         paths: s.markers ? () => null : undefined,
                         points: s.markers ? { show: true, size: 8 } : { show: false },
                         value: (_u: uPlot, value: number | null) =>
-                            value == null ? '—' : formatNumber(value)
+                            value == null ? '—' : formatValue(value)
                     }))
                 ],
                 hooks: { drawClear: [drawBands] }

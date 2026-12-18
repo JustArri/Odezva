@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { formatNumber } from '$lib/units';
+    import { formatValue } from '$lib/units';
     import type { Cut } from '$lib/farField';
 
     /**
@@ -64,7 +64,7 @@
                     if (off(a) < off(cut.angles[best])) best = i;
                 });
                 const value = cut.values[best];
-                return `${label}: ${Number.isFinite(value) ? formatNumber(value) : '−∞'} ${unit} at ${formatNumber(cut.angles[best])}°`;
+                return `${label}: ${Number.isFinite(value) ? formatValue(value) : '−∞'} ${unit} at ${formatValue(cut.angles[best])}°`;
             })
         };
     }
@@ -90,7 +90,7 @@
                 x={center + 3}
                 y={center - (rim * k) / rings + 11}
                 class="fill-(--c-muted) text-[9px]">
-                {formatNumber(bottom + ((top - bottom) * k) / rings)}
+                {formatValue(bottom + ((top - bottom) * k) / rings)}
             </text>
         {/each}
         {#each Array.from({ length: 12 }, (_, k) => k * 30) as angle (angle)}

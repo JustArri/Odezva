@@ -16,7 +16,7 @@
         type FarQuantity
     } from '$lib/farField';
     import { ui } from '$lib/state/ui.svelte';
-    import { formatNumber, frequencyScale, frequencyUnits } from '$lib/units';
+    import { formatNumber, frequencyScale, frequencyUnits, formatValue } from '$lib/units';
     import FarFieldPattern3D from './FarFieldPattern3D.svelte';
     import PolarPlot from './PolarPlot.svelte';
 
@@ -91,12 +91,12 @@
     });
     const colormap = $derived(ui.fieldColormap('sequential'));
 
-    const power = (watts: number) => `${formatNumber(watts)} ${twoD ? 'W/m' : 'W'}`;
+    const power = (watts: number) => `${formatValue(watts)} ${twoD ? 'W/m' : 'W'}`;
     const ratio = (a: number, b: number | null | undefined) =>
-        b && b > 0 ? `${formatNumber((100 * a) / b)} %` : null;
+        b && b > 0 ? `${formatValue((100 * a) / b)} %` : null;
     const peakText = $derived(
-        `${Number.isFinite(peak.value) ? formatNumber(scale === 'db' ? (info.power ? 10 : 20) * Math.log10(peak.value) : peak.value) : '−∞'} ${unit} at θ ${formatNumber(peak.theta)}°` +
-            (twoD ? '' : `, φ ${formatNumber(peak.phi)}°`)
+        `${Number.isFinite(peak.value) ? formatValue(scale === 'db' ? (info.power ? 10 : 20) * Math.log10(peak.value) : peak.value) : '−∞'} ${unit} at θ ${formatValue(peak.theta)}°` +
+            (twoD ? '' : `, φ ${formatValue(peak.phi)}°`)
     );
     const rows = $derived(
         [
@@ -125,7 +125,7 @@
                   }
                 : null,
             width != null
-                ? { label: '3 dB beamwidth of the cut', value: `${formatNumber(width)}°` }
+                ? { label: '3 dB beamwidth of the cut', value: `${formatValue(width)}°` }
                 : null
         ].filter((row): row is { label: string; value: string } => row != null && row.value != null)
     );
@@ -206,12 +206,12 @@
                     {colormap}
                     {dark} />
                 <div class="flex items-center gap-2 text-xs">
-                    <span class="text-muted">{formatNumber(solidBottom)}</span>
+                    <span class="text-muted">{formatValue(solidBottom)}</span>
                     <span
                         class="h-2 flex-1 rounded"
                         style:background={colormapGradient(colormap, dark, 'to right')}>
                     </span>
-                    <span class="text-muted">{formatNumber(solidTop)} {unit}</span>
+                    <span class="text-muted">{formatValue(solidTop)} {unit}</span>
                 </div>
             </div>
         {/if}

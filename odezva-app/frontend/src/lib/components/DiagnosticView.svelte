@@ -11,13 +11,13 @@
     import { complexPart, loadArray, scaled, unitLabel } from '$lib/results';
     import type { ProjectStore } from '$lib/state/project.svelte';
     import {
-        formatNumber,
         frequencyScale,
         frequencyUnits,
         lengthScale,
         lengthUnits,
         timeScale,
-        timeUnits
+        timeUnits,
+        formatValue
     } from '$lib/units';
     import DatasetDownloads from './DatasetDownloads.svelte';
     import Playback from './Playback.svelte';
@@ -151,7 +151,7 @@
                             {value}
                         {:else}
                             {@const shown = display(value.unit)}
-                            {formatNumber(value.value / shown.scale)}
+                            {formatValue(value.value / shown.scale)}
                             <span class="text-faint">{shown.unit}</span>
                         {/if}
                     </dd>
