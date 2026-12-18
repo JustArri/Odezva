@@ -97,9 +97,9 @@ fn copy(
     let sin = ahead * sin;
     for target in plane_indices(&layout, axis, to) {
         let source = target - to * stride + from * stride;
-        let (a, b) = (re.f[base + source], im.f[base + source]);
-        re.f[base + target] = a * cos + b * sin;
-        im.f[base + target] = b * cos - a * sin;
+        let (a, b) = (re.get(base + source), im.get(base + source));
+        re.set(base + target, a * cos + b * sin);
+        im.set(base + target, b * cos - a * sin);
     }
 }
 

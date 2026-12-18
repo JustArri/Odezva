@@ -10,7 +10,7 @@
 //! box, and overwrites the loop's value with its own.
 
 use super::{
-    fields::Fields,
+    fields::{Fields, Values},
     medium::Materials,
     space::{Component, Space},
 };
@@ -258,7 +258,7 @@ impl General {
             let u = component.axis();
             // E_t around E_u: along u at the nodes either side, along t at
             // the cells either side.
-            let others: Vec<(&[f64], [isize; 4])> = (0..3)
+            let others: Vec<(Values, [isize; 4])> = (0..3)
                 .filter(|&t| t != u)
                 .map(|t| {
                     let (su, st) = (strides[u] as isize, strides[t] as isize);
@@ -269,7 +269,7 @@ impl General {
                 })
                 .collect();
             each(&space.pool, &mut self.points[component.index()], |point| {
-                point.next = values[point.index];
+                point.next = values.at(point.index);
                 if electric && point.nonlinear != (0.0, 0.0) {
                     point.transverse = others
                         .iter()
@@ -277,7 +277,7 @@ impl General {
                             offsets
                                 .iter()
                                 .map(|&offset| {
-                                    other[point.index.wrapping_add_signed(offset)].powi(2)
+                                    other.at(point.index.wrapping_add_signed(offset)).powi(2)
                                 })
                                 .sum::<f64>()
                                 / 4.0
@@ -309,15 +309,15 @@ impl General {
                 continue;
             }
             let base = component.index() * size;
-            let values = &fields.f[base..base + size];
+            let values = fields.component(component);
             each(&space.pool, points, |point| {
                 let entry = space.entry(component, point.index);
-                let drive = (values[point.index] - entry.a * point.next) / entry.b;
+                let drive = (values.at(point.index) - entry.a * point.next) / entry.b;
                 point.next = point.step(point.next, dt * drive, dt)?;
                 Ok(())
             })?;
             for point in points.iter() {
-                fields.f[base + point.index] = point.next;
+                fields.set(base + point.index, point.next);
             }
         }
         Ok(())

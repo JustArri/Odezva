@@ -481,8 +481,9 @@ fn a_sphere_scatters_symmetrically_about_its_planes_of_symmetry() {
 }
 
 /// Steps per second on a grid of about a million points: a dielectric
-/// sphere in an open box, 2 ns. `CELLS`, `DURATION` (ns) and `THREADS`
-/// change the cells per wavelength, the time and the CPU's threads.
+/// sphere in an open box, 2 ns. `CELLS`, `DURATION` (ns), `THREADS` and
+/// `PRECISION` change the cells per wavelength, the time, the CPU's
+/// threads and precision.
 fn speed_of(solver: &dyn Solver, id: &str) {
     let mut project = project(("60", "60", "60"), Boundary::Open, Boundary::Open);
     let sphere = material(&mut project, "4", "0");
@@ -500,21 +501,21 @@ fn speed_of(solver: &dyn Solver, id: &str) {
     probe(&mut project, Component::X, ("30", "30", "50"));
     let cells = std::env::var("CELLS").unwrap_or_else(|_| "20".into());
     let duration = std::env::var("DURATION").unwrap_or_else(|_| "2".into());
+    let setup = SolverSetup::new(id)
+        .with("cells_per_wavelength", &cells)
+        .with(
+            "threads",
+            &std::env::var("THREADS").unwrap_or_else(|_| "0".into()),
+        )
+        .with("min_cell_size", "0.01")
+        .with_choice("stop", "duration")
+        .with("duration", &duration);
+    let setup = match std::env::var("PRECISION") {
+        Ok(precision) if id == "fdtd_3d" => setup.with_choice("precision", &precision),
+        _ => setup,
+    };
     let started = std::time::Instant::now();
-    let results = run_on(
-        &mut project,
-        SolverSetup::new(id)
-            .with("cells_per_wavelength", &cells)
-            .with(
-                "threads",
-                &std::env::var("THREADS").unwrap_or_else(|_| "0".into()),
-            )
-            .with("min_cell_size", "0.01")
-            .with_choice("stop", "duration")
-            .with("duration", &duration),
-        solver,
-    )
-    .unwrap();
+    let results = run_on(&mut project, setup, solver).unwrap();
     let elapsed = started.elapsed().as_secs_f64();
     let steps = signal(&results, 0).2.len();
     eprintln!(
@@ -563,13 +564,14 @@ fn flat(results: &Results<Array>) -> Vec<Vec<f64>> {
         .collect()
 }
 
-/// The GPU steps every boundary, materials, conductors and plane waves as
-/// the CPU does, to single precision.
+/// The GPU, and the CPU in single precision, step every boundary,
+/// materials, conductors and plane waves as the CPU does in double, to
+/// single precision.
 #[test]
-fn the_gpu_steps_as_the_cpu_does() {
-    if let Err(why) = super::gpu::probe() {
-        eprintln!("skipped: {why}");
-        return;
+fn the_gpu_and_single_precision_step_as_the_cpu_does() {
+    let gpu = super::gpu::probe();
+    if let Err(why) = &gpu {
+        eprintln!("skipped on the GPU: {why}");
     }
     // The walls take a wave along them with E across the electric ones and
     // H across the magnetic ones.
@@ -662,31 +664,38 @@ fn the_gpu_steps_as_the_cpu_does() {
                 .with_choice("stop", "energy_decay")
                 .with("level_db", "-30")
         };
-        let cpu = run_on(&mut project, setup("fdtd_3d"), &Fdtd3d).unwrap();
-        let gpu = run_on(&mut project, setup("fdtd_3d_gpu"), &Fdtd3dGpu).unwrap();
-        let (cpu, gpu) = (flat(&cpu), flat(&gpu));
-        assert_eq!(cpu.len(), gpu.len());
-        for (index, (a, b)) in cpu.iter().zip(&gpu).enumerate() {
-            assert_eq!(
-                a.len(),
-                b.len(),
-                "{side:?}: output {index} differs in length"
-            );
-            let peak = a.iter().map(|v| v.abs()).fold(0.0, f64::max);
-            let worst = a
-                .iter()
-                .zip(b)
-                .map(|(a, b)| (a - b).abs())
-                .fold(0.0, f64::max);
-            eprintln!(
-                "{side:?}: output {index}, peak {peak:.3e}, off by {:.2e}",
-                worst / peak
-            );
-            assert!(peak > 0.0, "{side:?}: output {index} sees nothing");
-            assert!(
-                worst < 1e-4 * peak,
-                "{side:?}: output {index} is off by {worst} of {peak}"
-            );
+        let cpu = flat(&run_on(&mut project, setup("fdtd_3d"), &Fdtd3d).unwrap());
+        let single = setup("fdtd_3d").with_choice("precision", "single");
+        let mut others = vec![("single", run_on(&mut project, single, &Fdtd3d).unwrap())];
+        if gpu.is_ok() {
+            let gpu = run_on(&mut project, setup("fdtd_3d_gpu"), &Fdtd3dGpu).unwrap();
+            others.push(("GPU", gpu));
+        }
+        for (name, other) in others {
+            let other = flat(&other);
+            assert_eq!(cpu.len(), other.len());
+            for (index, (a, b)) in cpu.iter().zip(&other).enumerate() {
+                assert_eq!(
+                    a.len(),
+                    b.len(),
+                    "{side:?}, {name}: output {index} differs in length"
+                );
+                let peak = a.iter().map(|v| v.abs()).fold(0.0, f64::max);
+                let worst = a
+                    .iter()
+                    .zip(b)
+                    .map(|(a, b)| (a - b).abs())
+                    .fold(0.0, f64::max);
+                eprintln!(
+                    "{side:?}, {name}: output {index}, peak {peak:.3e}, off by {:.2e}",
+                    worst / peak
+                );
+                assert!(peak > 0.0, "{side:?}: output {index} sees nothing");
+                assert!(
+                    worst < 1e-4 * peak,
+                    "{side:?}, {name}: output {index} is off by {worst} of {peak}"
+                );
+            }
         }
     }
 }

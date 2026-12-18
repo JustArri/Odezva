@@ -9,6 +9,10 @@
 //! H ← a·H − b·(∂E_w/∂v − ∂E_v/∂w), with forward differences over cells;
 //! E ← a·E + b·(∂H_w/∂v − ∂H_v/∂w), with backward differences over dual
 //! cells; (u, v, w) the component's axis and the next two, cyclically.
+//!
+//! The fields and ψ are kept in double or single precision, and the
+//! update steps them in it with its coefficients rounded to it; everything
+//! else reads and writes single points in double precision.
 
 use super::{
     general::General,
@@ -17,32 +21,165 @@ use super::{
 };
 use odezva_fdtd::grid::End;
 
+/// The precision the fields are kept and stepped in.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Precision {
+    Double,
+    /// Half the memory and its traffic, rounding as a GPU's update does.
+    Single,
+}
+
+/// A real number the fields are kept in.
+pub(super) trait Real:
+    Copy
+    + Default
+    + PartialEq
+    + Send
+    + Sync
+    + std::fmt::Debug
+    + std::ops::Add<Output = Self>
+    + std::ops::Sub<Output = Self>
+    + std::ops::Mul<Output = Self>
+    + std::ops::AddAssign
+    + 'static
+{
+    fn of(value: f64) -> Self;
+    fn wide(self) -> f64;
+}
+
+impl Real for f64 {
+    #[inline(always)]
+    fn of(value: f64) -> Self {
+        value
+    }
+
+    #[inline(always)]
+    fn wide(self) -> f64 {
+        self
+    }
+}
+
+impl Real for f32 {
+    #[inline(always)]
+    fn of(value: f64) -> Self {
+        value as f32
+    }
+
+    #[inline(always)]
+    fn wide(self) -> f64 {
+        self as f64
+    }
+}
+
+/// The update's coefficients in the fields' precision: per table entry a
+/// and b, and per axis and lattice the inverse lengths and the CPML's b
+/// and c (see [`Space`]).
 #[derive(Debug, Clone)]
-pub(super) struct Fields {
-    pub f: Vec<f64>,
+struct Coefficients<T> {
+    ab: Vec<[T; 2]>,
+    inverse: [[Vec<T>; 2]; 3],
+    pml_b: [[Vec<T>; 2]; 3],
+    pml_c: [[Vec<T>; 2]; 3],
+}
+
+impl<T: Real> Coefficients<T> {
+    fn new(space: &Space) -> Self {
+        let round = |values: &[f64]| values.iter().map(|&value| T::of(value)).collect();
+        Self {
+            ab: space
+                .table
+                .iter()
+                .map(|entry| [T::of(entry.a), T::of(entry.b)])
+                .collect(),
+            inverse: std::array::from_fn(|axis| {
+                std::array::from_fn(|l| round(&space.inverse[axis][l]))
+            }),
+            pml_b: std::array::from_fn(|axis| {
+                std::array::from_fn(|l| round(&space.pml[axis].b[l]))
+            }),
+            pml_c: std::array::from_fn(|axis| {
+                std::array::from_fn(|l| round(&space.pml[axis].c[l]))
+            }),
+        }
+    }
+}
+
+/// The fields and ψ in one precision.
+#[derive(Debug, Clone)]
+struct Arrays<T> {
+    f: Vec<T>,
     /// Per component and axis, `3 · c + axis`; empty where the axis has no
     /// PML or is the component's own.
-    pub psi: Vec<Vec<f64>>,
+    psi: Vec<Vec<T>>,
+    coefficients: Coefficients<T>,
+}
+
+#[derive(Debug, Clone)]
+enum Storage {
+    Double(Arrays<f64>),
+    Single(Arrays<f32>),
+}
+
+/// Runs `$body` with `$arrays` the storage's arrays, whatever their
+/// precision.
+macro_rules! arrays {
+    ($storage:expr, $arrays:ident => $body:expr) => {
+        match $storage {
+            Storage::Double($arrays) => $body,
+            Storage::Single($arrays) => $body,
+        }
+    };
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct Fields {
+    storage: Storage,
+    /// Points per component.
+    size: usize,
+}
+
+/// One component's values, read in double precision.
+#[derive(Clone, Copy)]
+pub(super) enum Values<'a> {
+    Double(&'a [f64]),
+    Single(&'a [f32]),
+}
+
+impl Values<'_> {
+    #[inline]
+    pub fn at(self, index: usize) -> f64 {
+        match self {
+            Values::Double(values) => values[index],
+            Values::Single(values) => values[index] as f64,
+        }
+    }
 }
 
 /// A raw view of an array that tasks write in disjoint z planes.
-#[derive(Clone, Copy)]
-struct Shared(*mut f64);
+struct Shared<T>(*mut T);
+
+impl<T> Clone for Shared<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for Shared<T> {}
 
 // Tasks write disjoint stretches of z planes; see `Fields::update`.
-unsafe impl Send for Shared {}
-unsafe impl Sync for Shared {}
+unsafe impl<T> Send for Shared<T> {}
+unsafe impl<T> Sync for Shared<T> {}
 
-impl Shared {
+impl<T> Shared<T> {
     /// The pointer, through the whole value so that closures capture it
     /// and not the bare pointer.
-    fn get(self) -> *mut f64 {
+    fn get(self) -> *mut T {
         self.0
     }
 }
 
-impl Fields {
-    pub fn new(space: &Space) -> Self {
+impl<T: Real> Arrays<T> {
+    fn new(space: &Space) -> Self {
         let size = space.layout.size();
         let s = space.layout.s;
         let psi = (0..18)
@@ -57,24 +194,72 @@ impl Fields {
                     return Vec::new();
                 }
                 let others: usize = (0..3).filter(|&a| a != axis).map(|a| s[a]).product();
-                vec![0.0; count * others]
+                vec![T::default(); count * others]
             })
             .collect();
         Self {
-            f: vec![0.0; 6 * size],
+            f: vec![T::default(); 6 * size],
             psi,
+            coefficients: Coefficients::new(space),
+        }
+    }
+}
+
+impl Fields {
+    pub fn new(space: &Space, precision: Precision) -> Self {
+        Self {
+            storage: match precision {
+                Precision::Double => Storage::Double(Arrays::new(space)),
+                Precision::Single => Storage::Single(Arrays::new(space)),
+            },
+            size: space.layout.size(),
         }
     }
 
-    /// Component `component`'s array.
-    pub fn component(&self, component: Component) -> &[f64] {
-        let size = self.f.len() / 6;
-        &self.f[component.index() * size..(component.index() + 1) * size]
+    /// The value at `index` in the array of all six components.
+    #[inline]
+    pub fn get(&self, index: usize) -> f64 {
+        arrays!(&self.storage, arrays => arrays.f[index].wide())
     }
 
-    pub fn component_mut(&mut self, component: Component) -> &mut [f64] {
-        let size = self.f.len() / 6;
-        &mut self.f[component.index() * size..(component.index() + 1) * size]
+    #[inline]
+    pub fn set(&mut self, index: usize, value: f64) {
+        arrays!(&mut self.storage, arrays => arrays.set(index, value))
+    }
+
+    /// Adds `value` at `index`, in the fields' precision.
+    #[inline]
+    pub fn add(&mut self, index: usize, value: f64) {
+        arrays!(&mut self.storage, arrays => arrays.add(index, value))
+    }
+
+    /// Component `component`'s values.
+    pub fn component(&self, component: Component) -> Values<'_> {
+        let range = component.index() * self.size..(component.index() + 1) * self.size;
+        match &self.storage {
+            Storage::Double(arrays) => Values::Double(&arrays.f[range]),
+            Storage::Single(arrays) => Values::Single(&arrays.f[range]),
+        }
+    }
+
+    /// Component `component` at point `index` of its array.
+    #[inline]
+    pub fn at(&self, component: Component, index: usize) -> f64 {
+        self.get(component.index() * self.size + index)
+    }
+
+    #[inline]
+    pub fn add_at(&mut self, component: Component, index: usize, value: f64) {
+        self.add(component.index() * self.size + index, value);
+    }
+
+    /// The whole array in double precision, which a GPU's run keeps on
+    /// the CPU.
+    pub fn doubles_mut(&mut self) -> &mut [f64] {
+        match &mut self.storage {
+            Storage::Double(arrays) => &mut arrays.f,
+            Storage::Single(_) => panic!("a GPU's run keeps its fields in double precision"),
+        }
     }
 
     /// Steps H; `then` changes it (the plane waves' corrections) before
@@ -89,11 +274,11 @@ impl Fields {
     ) -> Result<(), String> {
         general.keep(space, self, false);
         space.walls.keep(walls, self);
-        self.update(space, false);
+        arrays!(&mut self.storage, arrays => arrays.update(space, false));
         then(self);
         space.walls.apply(walls, self);
         general.step(space, self, false)?;
-        self.ghosts(space);
+        arrays!(&mut self.storage, arrays => arrays.ghosts(space));
         Ok(())
     }
 
@@ -106,11 +291,30 @@ impl Fields {
         then: impl FnOnce(&mut Self),
     ) -> Result<(), String> {
         general.keep(space, self, true);
-        self.update(space, true);
+        arrays!(&mut self.storage, arrays => arrays.update(space, true));
         then(self);
         general.step(space, self, true)?;
-        self.wrap(space);
+        arrays!(&mut self.storage, arrays => arrays.wrap(space));
         Ok(())
+    }
+
+    /// The energy in the grid, J: ½ ε E² + ½ μ H² over every point's dual
+    /// cell, general points with their values as they are now and the
+    /// energy of nonlinear ones.
+    pub fn energy(&self, space: &Space, general: &General) -> f64 {
+        arrays!(&self.storage, arrays => arrays.energy(space, general))
+    }
+}
+
+impl<T: Real> Arrays<T> {
+    #[inline]
+    fn set(&mut self, index: usize, value: f64) {
+        self.f[index] = T::of(value);
+    }
+
+    #[inline]
+    fn add(&mut self, index: usize, value: f64) {
+        self.f[index] += T::of(value);
     }
 
     /// Steps E or H at every point of their lattices, threads taking
@@ -129,19 +333,20 @@ impl Fields {
         let planes = layout.s[2];
         let tasks = (space.pool.threads() * 2).min(planes).max(1);
         let f = Shared(self.f.as_mut_ptr());
-        let psi: Vec<Shared> = self
+        let psi: Vec<Shared<T>> = self
             .psi
             .iter_mut()
             .map(|v| Shared(v.as_mut_ptr()))
             .collect();
-        let rows: Vec<RowPlan> = (if electric { Component::E } else { Component::H })
+        let coefficients = &self.coefficients;
+        let rows: Vec<RowPlan<T>> = (if electric { Component::E } else { Component::H })
             .into_iter()
             .map(|component| RowPlan::new(space, component, electric, &psi))
             .collect();
         let task = |k: usize| {
             let (z0, z1) = (k * planes / tasks, (k + 1) * planes / tasks);
-            let mut dv = vec![0.0; layout.s[0]];
-            let mut dw = vec![0.0; layout.s[0]];
+            let mut dv = vec![T::default(); layout.s[0]];
+            let mut dw = vec![T::default(); layout.s[0]];
             for pz in z0..z1 {
                 for plan in &rows {
                     if !plan.z.contains(&pz) {
@@ -150,7 +355,7 @@ impl Fields {
                     for py in plan.y.clone() {
                         // SAFETY: only this task writes plane pz, and no
                         // task writes the other field.
-                        unsafe { plan.row(space, f, [py, pz], &mut dv, &mut dw) };
+                        unsafe { plan.row(space, coefficients, f, [py, pz], &mut dv, &mut dw) };
                     }
                 }
             }
@@ -176,9 +381,9 @@ impl Fields {
                 let line = &space.lines[axis];
                 let n = line.len();
                 let base = component.index() * size;
-                let copy = |f: &mut Vec<f64>, from: usize, to: usize, sign: f64| {
+                let copy = |f: &mut Vec<T>, from: usize, to: usize, sign: f64| {
                     for (target, source) in plane_pairs(&layout, axis, to, from) {
-                        f[base + target] = sign * f[base + source];
+                        f[base + target] = T::of(sign) * f[base + source];
                     }
                 };
                 match line.ends {
@@ -215,10 +420,7 @@ impl Fields {
         }
     }
 
-    /// The energy in the grid, J: ½ ε E² + ½ μ H² over every point's dual
-    /// cell, general points with their values as they are now and the
-    /// energy of nonlinear ones.
-    pub fn energy(&self, space: &Space, general: &General) -> f64 {
+    fn energy(&self, space: &Space, general: &General) -> f64 {
         let layout = space.layout;
         let size = layout.size();
         let planes = layout.s[2];
@@ -238,7 +440,7 @@ impl Fields {
                         for px in span(lattice[0], n[0]) {
                             let p = [px, py, pz];
                             let i = layout.at(p);
-                            let value = self.f[base + i];
+                            let value = self.f[base + i].wide();
                             if value == 0.0 {
                                 continue;
                             }
@@ -295,7 +497,7 @@ fn plane_pairs(
 
 /// What stepping a component's rows needs: their spans, the other field's
 /// components and how each derivative reads them, and the CPML's ψ.
-struct RowPlan {
+struct RowPlan<T> {
     electric: bool,
     /// The component's array.
     base: usize,
@@ -303,26 +505,26 @@ struct RowPlan {
     y: std::ops::Range<usize>,
     z: std::ops::Range<usize>,
     /// The derivatives along v and w: the curl is dv − dw.
-    v: Derivative,
-    w: Derivative,
+    v: Derivative<T>,
+    w: Derivative<T>,
 }
 
 /// One derivative of a component's update: of the other field's component
 /// `field` along `axis`.
-struct Derivative {
+struct Derivative<T> {
     axis: usize,
     field: usize,
     stride: usize,
     lattice: usize,
     /// The axis' PML points' ψ, if it has any.
-    psi: Option<Shared>,
+    psi: Option<Shared<T>>,
     count: usize,
     /// Along x, the stretches of the row in the PML.
     pml_x: Vec<std::ops::Range<usize>>,
 }
 
-impl RowPlan {
-    fn new(space: &Space, component: Component, electric: bool, psi: &[Shared]) -> Self {
+impl<T: Real> RowPlan<T> {
+    fn new(space: &Space, component: Component, electric: bool, psi: &[Shared<T>]) -> Self {
         let size = space.layout.size();
         let strides = space.layout.strides();
         let u = component.axis();
@@ -379,51 +581,51 @@ impl RowPlan {
     unsafe fn row(
         &self,
         space: &Space,
-        f: Shared,
+        coefficients: &Coefficients<T>,
+        f: Shared<T>,
         [py, pz]: [usize; 2],
-        dv: &mut [f64],
-        dw: &mut [f64],
+        dv: &mut [T],
+        dw: &mut [T],
     ) {
         let layout = space.layout;
         let (x0, len) = (self.x.start, self.x.len());
         let first = layout.at([x0, py, pz]);
         let (dv, dw) = (&mut dv[..len], &mut dw[..len]);
         unsafe {
-            self.derivative(&self.v, space, f, first, [py, pz], dv);
-            self.derivative(&self.w, space, f, first, [py, pz], dw);
+            self.derivative(&self.v, space, coefficients, f, first, [py, pz], dv);
+            self.derivative(&self.w, space, coefficients, f, first, [py, pz], dw);
             let target = std::slice::from_raw_parts_mut(f.get().add(self.base + first), len);
             let places = &space.places[self.base + first..self.base + first + len];
-            let table = &space.table;
+            let table = &coefficients.ab;
+            let zero = T::default();
             for k in 0..len {
-                let entry = table.get_unchecked(places[k] as usize);
+                let [a, b] = *table.get_unchecked(places[k] as usize);
                 let old = target[k];
                 let curl = dv[k] - dw[k];
                 let new = if self.electric {
-                    entry.a * old + entry.b * curl
+                    a * old + b * curl
                 } else {
-                    entry.a * old - entry.b * curl
+                    a * old - b * curl
                 };
                 // Points with neither coefficient, which the walls hold,
                 // keep their value.
-                target[k] = if entry.b == 0.0 && entry.a == 0.0 {
-                    old
-                } else {
-                    new
-                };
+                target[k] = if b == zero && a == zero { old } else { new };
             }
         }
     }
 
     /// The row's derivative `d` into `out`, its ψ stepped and added.
     #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
     unsafe fn derivative(
         &self,
-        d: &Derivative,
+        d: &Derivative<T>,
         space: &Space,
-        f: Shared,
+        coefficients: &Coefficients<T>,
+        f: Shared<T>,
         first: usize,
         [py, pz]: [usize; 2],
-        out: &mut [f64],
+        out: &mut [T],
     ) {
         let len = out.len();
         let (x0, s) = (self.x.start, space.layout.s);
@@ -433,12 +635,16 @@ impl RowPlan {
             false => (d.field + first + d.stride, d.field + first),
         };
         let pml = &space.pml[d.axis];
+        let (pml_b, pml_c) = (
+            &coefficients.pml_b[d.axis][d.lattice],
+            &coefficients.pml_c[d.axis][d.lattice],
+        );
         let l = d.lattice;
         unsafe {
             let high = std::slice::from_raw_parts(f.get().add(high), len);
             let low = std::slice::from_raw_parts(f.get().add(low), len);
             if d.axis == 0 {
-                let inverse = &space.inverse[0][l][x0..x0 + len];
+                let inverse = &coefficients.inverse[0][l][x0..x0 + len];
                 for k in 0..len {
                     out[k] = (high[k] - low[k]) * inverse[k];
                 }
@@ -448,13 +654,13 @@ impl RowPlan {
                         let slab = pml.slab[l][px] as usize;
                         let at = psi.get().add(psi_index(0, slab, d.count, [px, py, pz], s));
                         let k = px - x0;
-                        *at = pml.b[l][px] * *at + pml.c[l][px] * out[k];
+                        *at = pml_b[px] * *at + pml_c[px] * out[k];
                         out[k] += *at;
                     }
                 }
             } else {
                 let p = if d.axis == 1 { py } else { pz };
-                let inverse = space.inverse[d.axis][l][p];
+                let inverse = coefficients.inverse[d.axis][l][p];
                 for k in 0..len {
                     out[k] = (high[k] - low[k]) * inverse;
                 }
@@ -462,7 +668,7 @@ impl RowPlan {
                 let Some(psi) = d.psi.filter(|_| slab != NONE) else {
                     return;
                 };
-                let (b, c) = (pml.b[l][p], pml.c[l][p]);
+                let (b, c) = (pml_b[p], pml_c[p]);
                 let start = psi_index(d.axis, slab as usize, d.count, [x0, py, pz], s);
                 if d.axis == 2 {
                     let psi = std::slice::from_raw_parts_mut(psi.get().add(start), len);
