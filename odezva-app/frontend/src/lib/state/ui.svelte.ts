@@ -31,6 +31,7 @@ interface Layout {
     fieldDbFloor: number;
     field3d: boolean;
     fieldArrows: ArrowSetting;
+    fieldIso: IsoSetting;
     fieldColormaps: Partial<Record<ColormapKind, ColormapId>>;
     fieldVectorColormap: VectorColormapId;
     complexViews: Record<string, string>;
@@ -50,6 +51,10 @@ export type ArrowSetting = {
     density: number;
     scaled: boolean;
 };
+
+/** Isosurfaces through a volume, at `level` of the color range from its bottom, 0–1; a
+ * signed field has one at each sign, at `level` of its largest magnitude. */
+export type IsoSetting = { show: boolean; level: number };
 
 /** Whether 2D field maps draw the objects over the field, and how opaque their fill is, 0–1. */
 export type StructureSetting = { show: boolean; opacity: number };
@@ -98,6 +103,7 @@ const defaults: Layout = {
     fieldDbFloor: -40,
     field3d: false,
     fieldArrows: { show: false, where: 'volume', density: 20, scaled: true },
+    fieldIso: { show: false, level: 0.5 },
     fieldColormaps: {},
     fieldVectorColormap: DEFAULT_VECTOR_COLORMAP,
     complexViews: {},
@@ -264,6 +270,18 @@ export const ui = {
     },
     set field3d(three: boolean) {
         state.field3d = three;
+        remember();
+    },
+    get fieldIso(): IsoSetting {
+        const setting = state.fieldIso;
+        const level = setting?.level;
+        return {
+            show: setting?.show === true,
+            level: Number.isFinite(level) && level > 0 && level < 1 ? level : 0.5
+        };
+    },
+    set fieldIso(setting: IsoSetting) {
+        state.fieldIso = setting;
         remember();
     },
     get fieldArrows(): ArrowSetting {

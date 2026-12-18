@@ -295,6 +295,15 @@ with a color bar and the value under the mouse below it:
     top, the peak over the period or the series. A short one keeps 40 %
     of the full width, so it still shows. **Fixed length** draws them all
     full.
+- An **Isosurface** (3D view, volume monitors) shows where the value
+  shown reaches a level through the whole volume, at the slider's share
+  of the color range: a signed value has one surface at each sign, a
+  magnitude one. Each takes its level's color, see-through, and the
+  levels mark the color bar. It follows the phase played and the series'
+  frames, and stays open where it meets a conductor. It is built by
+  marching tetrahedra: each cell splits into six along its diagonal, so
+  the surface is exact for a field linear across the cell and needs no
+  case tables.
 - A time monitor plays its frames with the same player as in 1D, on one
   color scale for the whole run, so frames compare. **Smooth** (on by
   default) plays between frames too, blending the two around each moment
