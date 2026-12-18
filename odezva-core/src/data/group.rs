@@ -151,7 +151,7 @@ impl Group {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Groups {
-    items: Collection<GroupId, Group>,
+    pub(crate) items: Collection<GroupId, Group>,
 }
 
 #[cfg(feature = "openapi")]

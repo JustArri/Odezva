@@ -200,7 +200,7 @@ impl Signal {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Signals {
-    items: Collection<SignalId, Signal>,
+    pub(crate) items: Collection<SignalId, Signal>,
 }
 
 #[cfg(feature = "openapi")]

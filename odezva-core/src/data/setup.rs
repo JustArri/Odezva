@@ -580,7 +580,7 @@ impl Setup {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Setups {
-    items: Collection<SetupId, Setup>,
+    pub(crate) items: Collection<SetupId, Setup>,
 }
 
 #[cfg(feature = "openapi")]

@@ -124,8 +124,8 @@ runs.
 - Outputs: field probes, field monitors over a region, S-parameters and
   energy balances, recorded by one shared layer.
 - Simulation setups (time and frequency domain) and solver capabilities.
-- Every collection uses one `Collection<Id, T>` for stable ids, unique
-  names and id order.
+- Every collection uses one `Collection<Id, T>` for stable ids, never
+  reused, unique names and id order.
 - Model: SI values of everything used, the domain's extent, issues and
   warnings with target, field and code, and the material map.
 - Jobs: specs, a local worker pool, the test solver and the 1D FDTD,
@@ -152,9 +152,16 @@ Project
 └── setups                        id → SimulationSetup (one solver each)
 ```
 
-Every collection uses stable ids (`StableIndexVector`), and names are unique
-within a collection. The API addresses entities by id; names exist for
-people, agents and error messages.
+Every collection uses stable ids, and names are unique within a
+collection. The API addresses entities by id; names exist for people,
+agents and error messages.
+
+A deleted entity's id is never given to another: clients, undo histories
+and stored results may still hold it, and would take the new entity for
+the old one. Each collection counts its ids upward, and the project file
+keeps the counters in `next_ids` (a counter left out is 0), so that this
+holds after the project is reopened. A counter behind the file's ids is
+raised to just past them.
 
 ## Expression fields
 

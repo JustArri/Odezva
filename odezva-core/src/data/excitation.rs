@@ -955,7 +955,7 @@ impl Excitation {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Excitations {
-    items: Collection<ExcitationId, Excitation>,
+    pub(crate) items: Collection<ExcitationId, Excitation>,
 }
 
 #[cfg(feature = "openapi")]

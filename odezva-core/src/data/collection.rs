@@ -1,13 +1,13 @@
 //! Collections of named project entities: materials, objects, signals,
 //! excitations, …
 //!
-//! A [`Collection`] gives each entity a stable id, keeps names unique and
-//! lists entities in id order. Each section wraps one and adds its own
+//! A [`Collection`] gives each entity a stable id, never reused after the
+//! entity is deleted, keeps names unique and lists entities in id order. Each section wraps one and adds its own
 //! create and update logic.
 
-use crate::data::{project::ProjectError, siv::StableIndexVector};
+use crate::data::project::ProjectError;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use std::marker::PhantomData;
+use std::{collections::BTreeMap, marker::PhantomData};
 
 /// A typed id of an entity in a [`Collection`].
 pub trait EntityId: Copy + Eq + Ord + std::fmt::Display {
@@ -54,28 +54,55 @@ pub trait Entity {
     fn name(&self) -> &str;
 }
 
+/// The bound on an id, far above any real collection's: counting on from
+/// a loaded counter cannot overflow.
+pub(crate) const MAX_ID: usize = 1 << 32;
+
 #[derive(Debug, Clone)]
 pub struct Collection<I, T> {
-    items: StableIndexVector<T>,
+    items: BTreeMap<usize, T>,
+
+    /// The id the next entity gets. It only grows, so that a deleted
+    /// entity's id never names another: clients, undo histories and stored
+    /// results may still hold it.
+    next: usize,
     _id: PhantomData<fn() -> I>,
 }
 
 impl<I, T> Default for Collection<I, T> {
     fn default() -> Self {
         Self {
-            items: StableIndexVector::new(),
+            items: BTreeMap::new(),
+            next: 0,
             _id: PhantomData,
         }
     }
 }
 
+impl<I, T> Collection<I, T> {
+    pub(crate) fn next_id(&self) -> usize {
+        self.next
+    }
+
+    /// Continues counting from a stored counter. A counter behind the ids
+    /// (a hand edit, or a file from before counters were stored) is
+    /// repaired rather than rejected.
+    pub(crate) fn resume_from(&mut self, next: usize) -> Result<(), String> {
+        if next > MAX_ID {
+            return Err(format!("an id counter is above {MAX_ID}"));
+        }
+        self.next = self.next.max(next);
+        Ok(())
+    }
+}
+
 impl<I: EntityId, T: Entity> Collection<I, T> {
     pub fn get(&self, id: I) -> Option<&T> {
-        self.items.get(id.index())
+        self.items.get(&id.index())
     }
 
     pub fn get_mut(&mut self, id: I) -> Option<&mut T> {
-        self.items.get_mut(id.index())
+        self.items.get_mut(&id.index())
     }
 
     pub fn contains(&self, id: I) -> bool {
@@ -83,17 +110,14 @@ impl<I: EntityId, T: Entity> Collection<I, T> {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.items.ids().is_empty()
+        self.items.is_empty()
     }
 
     /// Every entity, in id order.
     pub fn iter(&self) -> impl Iterator<Item = (I, &T)> {
-        let mut entities: Vec<_> = (&self.items)
-            .into_iter()
+        self.items
+            .iter()
             .map(|(&index, entity)| (I::from_index(index), entity))
-            .collect();
-        entities.sort_unstable_by_key(|(id, _)| *id);
-        entities.into_iter()
     }
 
     pub fn ids(&self) -> Vec<I> {
@@ -113,19 +137,19 @@ impl<I: EntityId, T: Entity> Collection<I, T> {
     }
 
     pub fn push(&mut self, entity: T) -> I {
-        I::from_index(self.items.push(entity))
+        let id = self.next;
+        self.next += 1;
+        self.items.insert(id, entity);
+        I::from_index(id)
     }
 
     pub fn remove(&mut self, id: I) -> Option<T> {
-        self.items.try_remove(id.index())
+        self.items.remove(&id.index())
     }
 
-    /// Removes every entity; new ones get ids from 0 again.
+    /// Removes every entity; new ones still get new ids.
     pub fn take_all(&mut self) -> Vec<T> {
-        std::mem::take(&mut self.items)
-            .into_iter()
-            .map(|(_, entity)| entity)
-            .collect()
+        std::mem::take(&mut self.items).into_values().collect()
     }
 
     /// Checks loaded names: not empty, trimmed and unique.
@@ -204,8 +228,18 @@ impl<I, T: Serialize> Serialize for Collection<I, T> {
 
 impl<'de, I, T: Deserialize<'de>> Deserialize<'de> for Collection<I, T> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let items = BTreeMap::<usize, T>::deserialize(deserializer)?;
+        let next = items.last_key_value().map_or(0, |(&id, _)| id + 1);
+        if next > MAX_ID {
+            return Err(serde::de::Error::custom(format!(
+                "id {} is too large; ids go up to {}",
+                next - 1,
+                MAX_ID - 1
+            )));
+        }
         Ok(Self {
-            items: StableIndexVector::deserialize(deserializer)?,
+            items,
+            next,
             _id: PhantomData,
         })
     }
