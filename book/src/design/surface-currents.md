@@ -146,9 +146,9 @@ component from H_y (TM); the 2D solver holds both polarizations, so both
 show. Values are per unit length along y, as every 2D result is.
 
 Each piece carries the outline's curvature κ, so the sample is carried
-back as in 3D, S being κ t tᵀ along the piece's tangent t. The in-plane
-H is read two cells out rather than half a cell: a conformal wall's
-floor spoils it next to the wall
+back as in 3D, S being κ t tᵀ along the piece's tangent t. Next to a
+conformal wall with E along y the 2D grid's field was off until nodes
+the wall passes near were held at 0
 ([pitfall](pitfalls.md#surface-current-beside-a-2d-conformal-wall)).
 The view draws each piece as a thin prism, a tenth of the structure deep
 along y and a fiftieth wide out of the metal, so that it shows when

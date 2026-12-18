@@ -57,7 +57,15 @@ magnitudes times the step, stays under 4 (it is 4 at the uncut limit).
 - **TE_y**: a cut H edge belongs to the row of its outer E_y node. The
   node's uncut edges take their share of the bound first; what is left
   is split among its cut edges, and each distance d is floored where its
-  coefficient would pass its part.
+  coefficient would pass its part. At the Courant step of 0.95 that floor
+  is about 0.4 of the edge, which moved the wall by up to that much.
+  So where d would be floored and is under half the edge, the node is
+  **held at 0** instead, as if the wall ran through it, and the edges
+  into it from outside become cut edges reaching to the true wall beyond
+  it (or ending at the node when the wall is not within another edge).
+  Longer than an edge, they need no floor; the walls are found again
+  with the held nodes, up to three rounds. On a rod 10.5 cells in radius
+  44 nodes are held and no floor is left.
 
 A first build floored A at the largest open share of the cell's edges
 (Benkler, Chavannes and Kuster) and d at half a cell. Both are stable,
@@ -113,8 +121,11 @@ may not reach an open face or the plane waves' box.
   domain: its scattering width over 2–9 GHz against the series. With H
   along the axis the staircase is 27 % and 11 % off at 15 and 30 cells
   per wavelength and the conformal walls 1 % and 0.7 %; with E along it
-  the staircase's 11 % and 5.5 % become 5 % and 2 %, still first order
-  where the floors move the wall.
+  the staircase's 11 % and 5.5 % become 2.6 % and 0.67 % (5 % and 2 %
+  while the floors moved the wall).
+- **The field beside a wall**: |H| at the nodes around that rod, E along
+  it, against the series: within 5.1 % of the peak in the first cell and
+  3.1 % in the next (13 % and 5.8 % with the floors).
 - **A lossy metal plate** at normal incidence in a periodic cell, both
   systems, σ = 10⁴ and 5.8·10⁷ S/m: its balance row within 1 % of
   1 − |R|² with R from Z_s, the residual below 10⁻³ of what comes in.

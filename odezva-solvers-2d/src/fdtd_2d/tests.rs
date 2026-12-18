@@ -2229,20 +2229,21 @@ fn conducting_cylinders_scatter_the_width_the_series_says() {
         staircase > 5.0 * fine,
         "H along y: the staircase's {staircase}"
     );
-    // E along the axis: the distance to the wall, floored near nodes for
-    // the time step, halves the staircase's error and converges at first
-    // order (5 % and 2 %).
+    // E along the axis: the distance to the wall, with nodes a wall passes
+    // near held at 0, brings the staircase's 5.5 % to 2.6 % and 0.67 %
+    // (5 % and 2 % while those distances were floored).
     let (coarse, fine) = (
         pec_cylinder_error(true, "15", "8"),
         pec_cylinder_error(true, "30", "8"),
     );
     let staircase = pec_cylinder_error(true, "30", "1");
+    eprintln!("E along y: {coarse:.2e} and {fine:.2e}, the staircase {staircase:.2e}");
     assert!(
-        coarse < 0.06 && fine < 0.025,
+        coarse < 0.035 && fine < 0.01,
         "E along y: {coarse} and {fine}"
     );
     assert!(
-        staircase > 2.0 * fine,
+        staircase > 5.0 * fine,
         "E along y: the staircase's {staircase}"
     );
 }
@@ -3280,10 +3281,135 @@ fn a_conducting_rod_carries_the_current_and_charge_the_series_says() {
     for psi in ["90", "0"] {
         let [current, charge] = rod_errors(psi, "30");
         eprintln!("ψ {psi}: J_s off by {current:.2e}, ρ_s by {charge:.2e}");
-        // Measured: 3.5 % with E along the rod, where a conformal wall's
-        // floor spoils the H beside it; 0.4 % and 1.8 % with H along it.
-        let bound = if psi == "90" { 0.04 } else { 0.01 };
+        // Measured: 2.4 % with E along the rod, 0.4 % and 1.8 % with H
+        // along it.
+        let bound = if psi == "90" { 0.03 } else { 0.01 };
         assert!(current < bound, "ψ {psi}: J_s off by {current}");
         assert!(charge < 0.025, "ψ {psi}: ρ_s off by {charge}");
     }
+}
+
+/// |H| of a unit plane wave along +z, E along y, around a conducting
+/// cylinder of `radius` m at `center`, at (x, z) outside it (the series).
+fn conducting_cylinder_h(
+    frequency: f64,
+    radius: f64,
+    center: (f64, f64),
+    (x, z): (f64, f64),
+) -> f64 {
+    const TERMS: usize = 24;
+    let k = 2.0 * PI * frequency / C_0;
+    let (dx, dz) = (x - center.0, z - center.1);
+    let rho = dx.hypot(dz);
+    let angle = dx.atan2(dz);
+    let ya = bessel_y(TERMS + 2, k * radius);
+    let yr = bessel_y(TERMS + 2, k * rho);
+    let j = |n: i32, x: f64| bessel_j(n, x);
+    let dj = |n: i32, x: f64| (j(n - 1, x) - j(n + 1, x)) / 2.0;
+    let dy = |n: usize, y: &[f64]| {
+        let below = if n == 0 { -y[1] } else { y[n - 1] };
+        (below - y[n + 1]) / 2.0
+    };
+    let (mut radial, mut around) = (Complex::ZERO, Complex::ZERO);
+    for n in 0..TERMS {
+        let ni = n as i32;
+        let weight = if n == 0 { 1.0 } else { 2.0 };
+        let c = Complex::cis(-PI / 2.0 * n as f64) * weight;
+        // The scattered wave's share: E_y = 0 on the cylinder.
+        let a = Complex::new(-j(ni, k * radius), 0.0) / Complex::new(j(ni, k * radius), -ya[n]);
+        let value = Complex::new(j(ni, k * rho), 0.0) + a * Complex::new(j(ni, k * rho), -yr[n]);
+        let slope =
+            Complex::new(dj(ni, k * rho), 0.0) + a * Complex::new(dj(ni, k * rho), -dy(n, &yr));
+        radial += c * slope * (k * (n as f64 * angle).cos());
+        around += c * value * (-(n as f64) * (n as f64 * angle).sin() / rho);
+    }
+    let omega = 2.0 * PI * frequency;
+    (radial.abs().powi(2) + around.abs().powi(2)).sqrt() / (omega * 4e-7 * PI)
+}
+
+/// The worst error of |H| at the nodes within one cell of a conducting
+/// rod's wall, and within the next cell, as shares of the peak on the wall,
+/// with E along the rod.
+fn rod_near_field(cells: &str) -> [f64; 2] {
+    let (frequency, radius, center) = (3e9, 10e-3, (50e-3, 50e-3));
+    let mut project = project("100", "100", Boundary::Open, Boundary::Open);
+    project
+        .create_object(ObjectInput::new(
+            "rod",
+            MaterialId(1),
+            Shape::Circle {
+                center: Point::xz("50".into(), "50".into()),
+                radius: "10".into(),
+            },
+        ))
+        .unwrap();
+    plane_wave(&mut project, "0", "90");
+    project
+        .create_output(OutputInput {
+            name: "H".into(),
+            kind: OutputKind::FieldMonitor {
+                field: MonitorField::H,
+                at: Sampling::Frequency {
+                    frequency: "3".into(),
+                },
+                region: Some(Region {
+                    min: Point::xz("37".into(), "37".into()),
+                    max: Point::xz("63".into(), "63".into()),
+                }),
+                precision: Default::default(),
+            },
+        })
+        .unwrap();
+    let results = run(&mut project, cells);
+    let OutputData::FieldSnapshot(snapshot) = &results.outputs[0].data else {
+        panic!("field snapshot expected");
+    };
+    let Grid::Rectilinear {
+        x: Some(xs),
+        z: Some(zs),
+        ..
+    } = &snapshot.grid
+    else {
+        panic!("a rectilinear grid expected");
+    };
+    let (xs, zs) = (real(&xs.data), real(&zs.data));
+    let (hx, hz) = (complex(&snapshot.x.data), complex(&snapshot.z.data));
+    // The local cell: the mesh's spacing at the rod.
+    let cell = xs
+        .windows(2)
+        .filter(|w| (w[0] - center.0).abs() < radius)
+        .map(|w| w[1] - w[0])
+        .fold(0.0, f64::max);
+    let peak = conducting_cylinder_h(
+        frequency,
+        radius,
+        center,
+        (center.0, center.1 - radius - 1e-9),
+    );
+    let mut worst = [0.0f64; 2];
+    for (i, &x) in xs.iter().enumerate() {
+        for (k, &z) in zs.iter().enumerate() {
+            let rho = (x - center.0).hypot(z - center.1);
+            let band = ((rho - radius) / cell).floor();
+            if !(0.0..2.0).contains(&band) {
+                continue;
+            }
+            let at = i * zs.len() + k;
+            let value = (hx[at].abs().powi(2) + hz[at].abs().powi(2)).sqrt();
+            let expected = conducting_cylinder_h(frequency, radius, center, (x, z));
+            let band = band as usize;
+            worst[band] = worst[band].max((value - expected).abs() / peak);
+        }
+    }
+    worst
+}
+
+#[test]
+fn the_field_beside_a_conformal_wall_is_the_series_field() {
+    let [first, second] = rod_near_field("30");
+    eprintln!("|H| beside the rod: off by {first:.2e} within a cell, {second:.2e} in the next");
+    // Measured: 5.1 % and 3.1 % of the peak; 13 % and 5.8 % while the
+    // walls were floored for the time step.
+    assert!(first < 0.06, "off by {first} within a cell");
+    assert!(second < 0.035, "off by {second} in the next cell");
 }
