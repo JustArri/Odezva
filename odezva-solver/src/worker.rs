@@ -311,6 +311,11 @@ pub struct ProcessSolver {
 /// How often a running job's process is checked for a cancel.
 const CANCEL_POLL: Duration = Duration::from_millis(50);
 
+/// How long a process told to cancel may take to stop before it is
+/// killed: a solver busy where it does not look for cancels would
+/// otherwise keep its worker, and a stopping service, waiting.
+const CANCEL_GRACE: Duration = Duration::from_secs(10);
+
 impl ProcessSolver {
     fn start(&self, subcommand: &str, input: &SolverInput) -> Result<Child, SolverError> {
         let mut child = shell(&self.command, subcommand)
@@ -324,8 +329,18 @@ impl ProcessSolver {
             project: input.project,
             setup: input.setup.id,
         };
-        write_line(&mut stdin, &spec)
-            .map_err(|error| failed(format!("cannot send the job: {error}")))?;
+        if let Err(error) = write_line(&mut stdin, &spec) {
+            // It ended before reading the job, which its status tells.
+            drop(stdin);
+            let _ = child.kill();
+            let status = child
+                .wait()
+                .map_or_else(|error| error.to_string(), |status| status.to_string());
+            return Err(failed(format!(
+                "cannot send the job to '{}' ({error}): it ended with {status}",
+                self.command
+            )));
+        }
         child.stdin = Some(stdin);
         Ok(child)
     }
@@ -356,11 +371,17 @@ impl ProcessSolver {
                 }
             }
         });
+        let mut cancelled: Option<std::time::Instant> = None;
         let outcome = loop {
             if context.is_cancelled()
                 && let Some(mut pipe) = stdin.take()
             {
                 let _ = writeln!(pipe, "{CANCEL}");
+                cancelled = Some(std::time::Instant::now());
+            }
+            if cancelled.is_some_and(|since| since.elapsed() > CANCEL_GRACE) {
+                let _ = child.kill();
+                break Err(SolverError::Cancelled);
             }
             let line = match receiver.recv_timeout(CANCEL_POLL) {
                 Ok(line) => line,

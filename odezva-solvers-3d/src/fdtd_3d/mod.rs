@@ -1783,6 +1783,9 @@ impl<'a> Problem<'a> {
         let (time_scale, time_symbol) = (time_unit.si_factor(), time_unit.symbol());
         for n in 0..steps {
             let time = (n + 1) as f64 * dt;
+            if n % 64 == 0 {
+                context.check()?;
+            }
             if let Some(gpu) = &mut gpu {
                 if !gpu.holds(n) {
                     if !gpu.pending() {

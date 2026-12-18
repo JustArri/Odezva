@@ -1,3 +1,4 @@
+use axum::extract::DefaultBodyLimit;
 use clap::{ArgAction, Parser};
 use odezva_core::project_files;
 use odezva_editor::{api, app_state::AppState};
@@ -7,6 +8,9 @@ use tower_http::{compression::CompressionLayer, cors::CorsLayer};
 use tracing::{error, info};
 
 const VERSION: &str = env!("APP_VERSION");
+
+/// The largest request body, bytes.
+const MAX_BODY: usize = 256 << 20;
 
 #[derive(Parser, Debug)]
 #[command(
@@ -58,6 +62,9 @@ async fn main() {
     let state = AppState::new(stop.clone());
 
     let router = api::router()
+        // Projects with imported data, such as a field source's samples or
+        // a large Touchstone block, outgrow axum's 2 MB default.
+        .layer(DefaultBodyLimit::max(MAX_BODY))
         .layer(CompressionLayer::new())
         .layer(CorsLayer::permissive())
         .with_state(state);
