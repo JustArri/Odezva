@@ -12,7 +12,7 @@
 /// and `time` are new unit / old unit of the variables.
 pub fn rescale_source(source: &str, factor: f64, length: f64, time: f64) -> String {
     let trimmed = source.trim();
-    if let Ok(value) = trimmed.parse::<f64>() {
+    if let Some(value) = literal(trimmed) {
         return number(value * factor);
     }
     let substituted = substitute(trimmed, length, time);
@@ -23,6 +23,15 @@ pub fn rescale_source(source: &str, factor: f64, length: f64, time: f64) -> Stri
     } else {
         format!("({inner}) * {}", number(factor))
     }
+}
+
+/// `source` as a plain number. Rust also reads `inf` and `NaN`, which
+/// here are parameters' names.
+fn literal(source: &str) -> Option<f64> {
+    let digits = source.trim_start_matches(['-', '+']);
+    let starts = digits.starts_with(|c: char| c.is_ascii_digit() || c == '.');
+    let value = source.parse::<f64>().ok()?;
+    (starts && value.is_finite()).then_some(value)
 }
 
 /// `value` to 12 significant digits, as briefly as it reads back.
@@ -132,6 +141,13 @@ fn scaled_variable(chars: &[char]) -> Option<(char, f64, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_parameter_named_like_a_float_is_not_a_number() {
+        assert_eq!(rescale_source("inf", 1000.0, 1.0, 1.0), "(inf) * 1000");
+        assert_eq!(rescale_source("NaN", 1000.0, 1.0, 1.0), "(NaN) * 1000");
+        assert_eq!(rescale_source("-2.5e3", 1000.0, 1.0, 1.0), "-2500000");
+    }
 
     #[test]
     fn numbers_are_multiplied_out() {

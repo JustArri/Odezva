@@ -336,3 +336,12 @@ component branches on the dimension.
 - Debug builds are far slower than release ones for anything numeric,
   compression included: `scripts/dev.sh --release` runs optimized
   builds.
+
+## An energy balance that counted the stored energy twice
+
+An extrapolated run completed each port's energy with the fitted modes'
+tail, the energy the port would still take away after the stop, and
+the balance then also took off the energy stored at the stop. That
+energy is where the tail comes from, so it counted twice, and the
+residual came out as minus the stored energy. The balance's totals now
+all stand at the stop; the spectra are still completed.
