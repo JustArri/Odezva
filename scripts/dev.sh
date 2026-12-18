@@ -10,6 +10,11 @@
 # programs optimized: slower to build, much faster to run and to serve
 # results. The GUI's dev server is the same either way.
 #
+# The services are built once, together, and their programs run directly:
+# `cargo run -p` per service would build each again with the features of
+# its own dependencies alone (a different build, minutes in release), and
+# the GUI's API specs come from the same programs rather than a debug build.
+#
 # RUNTIMES sets how many job services run (default 2), on consecutive ports
 # from RUNTIME_BIND's; each after the first keeps its jobs in a folder of its
 # own, ~/.local/share/odezva-dev/runtime-<n>. Other addresses: EDITOR_BIND,
@@ -49,6 +54,15 @@ echo "building the services${profile:+ (release)}…"
 # The runtime hosts the solver programs built beside it, so they share its
 # profile. Not quiet, so that cargo shows what it compiles and its progress.
 cargo build "${profile[@]}" -p odezva-editor -p odezva-runtime -p odezva-solver -p odezva-solvers-1d -p odezva-solvers-2d -p odezva-solvers-3d || exit 1
+bin="${CARGO_TARGET_DIR:-$root/target}/$([[ ${#profile[@]} -gt 0 ]] && echo release || echo debug)"
+editor=("$bin/odezva-editor")
+runtime=("$bin/odezva-runtime")
+
+echo "generating the GUI's API clients…"
+frontend="$root/odezva-app/frontend"
+"${editor[@]}" --openapi "$frontend/openapi-editor.json" &&
+    "${runtime[@]}" --openapi "$frontend/openapi-runtime.json" &&
+    bun run --cwd "$frontend" generate:openapi > /dev/null || exit 1
 
 # Own process groups, so each service gets the forwarded Ctrl+C (background
 # jobs of a script otherwise ignore it) and the terminal's Ctrl+C reaches
@@ -71,25 +85,24 @@ start() {
     pids+=("$!")
 }
 
-start editor cargo run "${profile[@]}" -p odezva-editor -- --bind "$editor_bind"
+start editor "${editor[@]}" --bind "$editor_bind"
 ports=()
 for ((n = 1; n <= runtimes; n++)); do
     port=$((runtime_port + n - 1))
     ports+=("$port")
     if ((runtimes == 1)); then
-        start runtime cargo run "${profile[@]}" -p odezva-runtime -- --bind "$runtime_bind"
+        start runtime "${runtime[@]}" --bind "$runtime_bind"
     elif ((n == 1)); then
         # The first keeps the usual jobs folder.
-        start runtime-1 cargo run "${profile[@]}" -p odezva-runtime -- \
-            --bind "$runtime_host:$port" --name "runtime 1"
+        start runtime-1 "${runtime[@]}" --bind "$runtime_host:$port" --name "runtime 1"
     else
         start "runtime-$n" env XDG_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}/odezva-dev/runtime-$n" \
-            cargo run "${profile[@]}" -p odezva-runtime -- --bind "$runtime_host:$port" --name "runtime $n"
+            "${runtime[@]}" --bind "$runtime_host:$port" --name "runtime $n"
     fi
 done
 runtime_ports="$(IFS=,; echo "${ports[*]}")"
 start gui env VITE_RUNTIME_PORTS="$runtime_ports" \
-    bun run --cwd odezva-app/frontend dev --port "$gui_port"
+    bun run --cwd "$frontend" vite dev --host 0.0.0.0 --port "$gui_port"
 
 stopping=0
 
