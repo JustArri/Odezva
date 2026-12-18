@@ -168,6 +168,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
  - API test crate
 
 ### Fixed
+ - absurd ids no longer crash a service, unit changes are all or nothing, extrapolated energy balances add up, the 2D GPU solver refuses grids it cannot hold, and the 1D FDFD refuses 0 Hz
  - 3D jobs can be cancelled, saves are atomic, large projects are accepted, and a failed solver start or unreadable saved project is reported
  - the new project form's frequency fields line up with the fields above
  - smooth playback of field series stepping back, projects saved with a time monitor's step failing to open, and GPU solvers not finding the GPU on WSL
