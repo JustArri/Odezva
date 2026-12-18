@@ -69,6 +69,8 @@
         defaultNormal,
         lineAxis,
         planeAxes,
+        planeMaterials,
+        sectionMaterials,
         sectionStructure,
         sliceArrays,
         volumeShape,
@@ -347,6 +349,20 @@
         Math.min(Math.max(sliceIndex ?? Math.floor(planeCount / 2), 0), planeCount - 1)
     );
     // Where the plane is, in project units.
+    /** The geometry's material at each pixel of a map, so a coarse grid keeps
+     * objects' shapes; for a 3D field's cutting plane or a 2D project. */
+    const materialsAt = $derived.by(() => {
+        if (!grid) return null;
+        const planeSpan = { across: span(grid['grid.x']), up: span(grid['grid.z']) };
+        if (volume && !volumeLine)
+            return (width: number, height: number) =>
+                sectionMaterials(details, normal, planeAt, planeSpan, width, height);
+        if (details.domain.dimension === 'two')
+            return (width: number, height: number) =>
+                planeMaterials(details, planeSpan, width, height);
+        return null;
+    });
+
     const planeAt = $derived(
         (loadedGrid?.[`grid.${normal}`]?.data[planeIndex] ?? 0) / units.length.scale
     );
@@ -1908,6 +1924,7 @@
             {values}
             regions={grid['grid.materials']?.data ?? null}
             blank={conductors}
+            {materialsAt}
             {diverging}
             lengthUnit={units.length.name}
             valueName={name}

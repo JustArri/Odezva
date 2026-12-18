@@ -21,7 +21,7 @@
     import type { ProjectDetails } from '$lib/generated/editor/models';
     import { colormapGradient } from '$lib/colormaps';
     import { mapRange, rasterize } from '$lib/fieldMap';
-    import { planeAxes } from '$lib/fieldSlice';
+    import { planeAxes, sectionMaterials, type PlaneSpan } from '$lib/fieldSlice';
     import { geometryOf, matrixOf } from '$lib/solidMeshes';
     import { placedSolids } from '$lib/solids';
     import { ui } from '$lib/state/ui.svelte';
@@ -187,6 +187,8 @@
         texture: THREE.CanvasTexture;
         /** What the quad was built for; another needs a new one. */
         key: string;
+        /** The geometry's material at each texel, and the project it is of. */
+        materials?: { of: ProjectDetails; ids: ArrayLike<number> };
     };
     /** The quad of each plane shown, kept while only its values change, as they do when a series plays. */
     const quads = new Map<Axis3, Quad>();
@@ -250,6 +252,14 @@
                 quad = { mesh, context: canvas.getContext('2d')!, texture, key };
                 quads.set(plane.normal, quad);
             }
+            if (plane.regions && quad.materials?.of !== details) {
+                const span: PlaneSpan = {
+                    across: [xs[0], xs[xs.length - 1]],
+                    up: [zs[0], zs[zs.length - 1]]
+                };
+                const ids = sectionMaterials(details, plane.normal, at, span, w, h);
+                quad.materials = { of: details, ids };
+            }
             const pixels = rasterize(
                 plane.values,
                 xs,
@@ -261,7 +271,8 @@
                 dark,
                 ui.fieldSmooth,
                 plane.regions,
-                blank
+                blank,
+                plane.regions ? (quad.materials?.ids ?? null) : null
             );
             quad.context.putImageData(new ImageData(pixels, w, h), 0, 0);
             quad.texture.needsUpdate = true;

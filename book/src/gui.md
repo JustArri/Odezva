@@ -249,9 +249,11 @@ with a color bar and the value under the mouse below it:
   the grid points, which are the mesh's nodes; off, each point's value
   fills the cell around it, which shows the mesh but looks blocky on a
   coarse one. The recorded values are the same either way. Where the
-  result gives each point's material, the blend stays within the material
-  of the nearest point, since the field jumps between materials, and
-  perfect conductors are left clear: no field is inside them.
+  result gives each point's material, each pixel takes the material the
+  project's geometry has there and blends only points of that material,
+  since the field jumps between materials (with none around, it takes the
+  nearest such point within two cells). Perfect conductors are left clear,
+  as no field is inside them, in their own shape even on a coarse mesh.
 - **Structure** draws the project's objects over the field in their
   material colors, outlined; **Fill** sets how opaque their fill is, down
   to outlines alone. Both are remembered in the browser. The objects are

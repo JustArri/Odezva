@@ -248,9 +248,12 @@ export function pixelBrackets(
  * Each pixel takes the nearest grid point, so uneven grids keep their geometry,
  * or with `smooth` the values interpolated linearly between the four around it;
  * one that is not finite makes the pixel take the nearest. With `regions`, each
- * node's material id, a pixel blends only nodes of its nearest node's material,
- * since the field jumps between materials, and one whose material is in `blank`
- * (conductors) stays transparent. */
+ * node's material id, a pixel blends only nodes of its own material, since the
+ * field jumps between materials, and one whose material is in `blank`
+ * (conductors) stays transparent. A pixel's material is its nearest node's, or
+ * with `pixelRegions` (one per pixel, rows from the top) the geometry's there,
+ * so a coarse grid does not square off round objects; a pixel with no node of
+ * its material around it takes the nearest such node within two. */
 export function rasterize(
     values: ArrayLike<number>,
     x: ArrayLike<number>,
@@ -262,7 +265,8 @@ export function rasterize(
     dark: boolean,
     smooth = false,
     regions: ArrayLike<number> | null = null,
-    blank: ReadonlySet<number> | null = null
+    blank: ReadonlySet<number> | null = null,
+    pixelRegions: ArrayLike<number> | null = null
 ): Uint8ClampedArray<ArrayBuffer> {
     const table = colormapTable(colormap, dark);
     const last = TABLE_SIZE - 1;
@@ -272,9 +276,40 @@ export function rasterize(
     const rows = pixelIndices(z, z[nz - 1], z[0], height);
     const across = smooth ? pixelBrackets(x, x[0], x[nx - 1], width) : null;
     const up = smooth ? pixelBrackets(z, z[nz - 1], z[0], height) : null;
-    // A pixel belongs to its nearest node's material and blends only nodes of that one.
+    const brackets =
+        across && up
+            ? { across, up }
+            : regions && pixelRegions
+              ? {
+                    across: pixelBrackets(x, x[0], x[nx - 1], width),
+                    up: pixelBrackets(z, z[nz - 1], z[0], height)
+                }
+              : null;
+    /** The value of the node of `region` nearest to the pixel, among the 4 × 4
+     * around it; undefined when none is. */
+    const nearestOf = (c: number, r: number, region: number): number | undefined => {
+        if (!regions || !brackets) return undefined;
+        const i0 = brackets.across.index[c];
+        const k0 = brackets.up.index[r];
+        const px = x[i0] + brackets.across.weight[c] * ((x[Math.min(i0 + 1, nx - 1)] ?? 0) - x[i0]);
+        const pz = z[k0] + brackets.up.weight[r] * ((z[Math.min(k0 + 1, nz - 1)] ?? 0) - z[k0]);
+        let best: number | undefined;
+        let distance = Infinity;
+        for (let i = Math.max(i0 - 1, 0); i <= Math.min(i0 + 2, nx - 1); i++) {
+            for (let k = Math.max(k0 - 1, 0); k <= Math.min(k0 + 2, nz - 1); k++) {
+                const at = i * nz + k;
+                if (regions[at] !== region) continue;
+                const d = (x[i] - px) ** 2 + (z[k] - pz) ** 2;
+                if (d < distance) [distance, best] = [d, values[at]];
+            }
+        }
+        return best;
+    };
+    // A pixel blends only nodes of its own material.
     const value = (c: number, r: number, region: number | null): number => {
-        const nearest = values[columns[c] * nz + rows[r]];
+        const node = columns[c] * nz + rows[r];
+        const own = region === null || !regions || regions[node] === region;
+        const nearest = own ? values[node] : (nearestOf(c, r, region) ?? values[node]);
         if (!across || !up) return nearest;
         const i = across.index[c];
         const k = up.index[r];
@@ -303,7 +338,12 @@ export function rasterize(
     for (let r = 0; r < height; r++) {
         for (let c = 0; c < width; c++) {
             const at = 4 * (r * width + c);
-            const region = regions ? regions[columns[c] * nz + rows[r]] : null;
+            const drawn = pixelRegions ? pixelRegions[r * width + c] : NaN;
+            const region = regions
+                ? Number.isFinite(drawn)
+                    ? drawn
+                    : regions[columns[c] * nz + rows[r]]
+                : null;
             // Conductors hold no field: left clear for the structure to show.
             if (region !== null && blank?.has(region)) continue;
             const t = (value(c, r, region) - range[0]) / span;
