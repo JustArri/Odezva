@@ -51,16 +51,22 @@ end a check later or sooner than on the CPU.
 
 ## Speed
 
-A dielectric sphere in an open box, 2 ns, on an RTX 3050 against 12 CPU
-threads (`cargo test --release -p odezva-solvers-3d speed -- --ignored
---nocapture`, `CELLS` setting the cells per wavelength):
+A dielectric sphere in an open box, 2 ns, on an RTX 3090 against 32
+threads of a Ryzen 9 7950X3D (`cargo test --release -p odezva-solvers-3d
+speed -- --ignored --nocapture`, `CELLS` setting the cells per
+wavelength):
 
 | Cells per wavelength | Steps | `fdtd_3d` | `fdtd_3d_gpu` | Faster |
 |---|---|---|---|---|
-| 20 (about 0.9M points) | 1477 | 17.0 s | 2.6 s | 6.5× |
-| 30 | 2242 | 58.9 s | 6.2 s | 9.4× |
+| 20 (0.53 M points) | 1477 | 3.0 s | 1.9 s | 1.6× |
+| 30 | 2242 | 11.5 s | 2.5 s | 4.7× |
+| 40 (2.5 M points) | 2953 | 33.4 s | 3.6 s | 9.3× |
 
-Of the GPU's time, 0.7 s and 1.3 s go to meshing and averaging the
-materials on the CPU. The update moves some 100 bytes a point and step
-and runs at about half the card's memory bandwidth; the shape of its
-workgroups changes it by less than 5 %.
+The GPU opens on a thread of its own while the grid is built, which
+hides the second WSL takes to find it, and a solve's runs share it. Of
+the 40-cell run, the GPU steps for about 2 s, some 4 billion points a
+second. The update moves some 85 bytes a point and step: each point's
+place in the table of coefficients takes 16 bits where the table has
+no more than 65 536 entries, 32 otherwise. The shape of its workgroups
+changes it by less than 5 %; on small grids the step's many small
+dispatches cost more than its points.

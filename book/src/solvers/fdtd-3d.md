@@ -296,8 +296,23 @@ The tests compare against analytic answers:
 
 ## Speed
 
-On 12 threads, a dielectric sphere in an open box of about 0.9 million
-points (20 cells per wavelength, 60 mm at 10 GHz) steps at 88 steps a
-second; 2 ns takes 17 s, 2.6 s on a GPU
-([`fdtd_3d_gpu`](fdtd-3d-gpu.md)) (`cargo test --release -p odezva-solvers-3d
-speed -- --ignored --nocapture`).
+A dielectric sphere in an open box (60 mm, up to 10 GHz), 2 ns, on 32
+threads of a Ryzen 9 7950X3D against an RTX 3090
+([`fdtd_3d_gpu`](fdtd-3d-gpu.md)) (`cargo test --release -p
+odezva-solvers-3d speed -- --ignored --nocapture`; `CELLS`, `DURATION`
+and `THREADS` change the cells per wavelength, the time and the
+threads):
+
+| Cells per wavelength | Points | Steps | `fdtd_3d` | `fdtd_3d_gpu` |
+|---|---|---|---|---|
+| 20 | 0.53 M | 1477 | 3.0 s | 1.9 s |
+| 30 | | 2242 | 11.5 s | 2.5 s |
+| 40 | 2.5 M | 2953 | 33.4 s | 3.6 s |
+
+The update steps each row along x in loops of their own, the CPML's ψ
+added only where the row has any, and each z plane's components in turn,
+so that what they read stays in cache; the threads take stretches of
+planes. On one thread it steps a point's six components in some 15 ns;
+from about 8 cores on, large grids are bound by the memory's bandwidth
+instead. Meshing and averaging the materials take 0.2 s of the 40-cell
+run.

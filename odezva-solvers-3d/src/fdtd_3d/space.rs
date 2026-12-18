@@ -15,12 +15,18 @@ use super::{
     medium::{EPS_0, MU_0, Materials},
     walls::Walls,
 };
-use crate::jobs::solver::SolverInput;
+use crate::{
+    data::{
+        shapes::{Outline, Solid},
+        transform::Affine,
+    },
+    jobs::solver::SolverInput,
+};
 use odezva_fdtd::{
     grid::{End, Line},
     pool::Pool,
 };
-use std::{collections::HashMap, ops::Range};
+use std::{collections::HashMap, ops::Range, sync::Mutex};
 
 /// Where a component lies along one axis.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -233,6 +239,26 @@ impl Fill {
             Fill::Mixed { shares, .. } => shares.clone(),
         }
     }
+
+    /// The sides without a list.
+    fn each_side(&self) -> impl Iterator<Item = (usize, f64)> + '_ {
+        let (one, shares) = match self {
+            Fill::Conductor => (None, &[][..]),
+            Fill::One(material) => (Some((*material, 1.0)), &[][..]),
+            Fill::Mixed { shares, .. } => (None, &shares[..]),
+        };
+        one.into_iter().chain(shares.iter().copied())
+    }
+}
+
+/// What a z plane's points take, as [`Space::average`] finds them.
+#[derive(Default)]
+struct Plane {
+    /// Each distinct entry, in the order the points first take it.
+    entries: Vec<Entry>,
+    sites: Vec<(Component, Site)>,
+    lossy: Vec<(Component, LossSite)>,
+    varying: Vec<(Component, usize, Fill, [f64; 3])>,
 }
 
 /// A point's update once its fill is known, or what is still to find.
@@ -487,44 +513,76 @@ impl Space {
             let line = &lines[axis];
             [line.nodes[line.first], line.nodes[line.last]]
         });
-        // Each z plane's components on a task of its own; the table
-        // merges after.
+        let regions = Regions::new(materials);
+        // Each z plane's components on a task of its own, their places
+        // first in the plane's own list of entries, whose entry 0 is the
+        // table's; the table merges the lists after, in order.
         let planes = layout.s[2];
-        type Plane = Vec<(Component, usize, Found, Option<LossSite>)>;
-        let results: Vec<std::sync::Mutex<Plane>> = (0..planes)
-            .map(|_| std::sync::Mutex::new(Vec::new()))
+        let chunks: Vec<Mutex<&mut [u32]>> = self
+            .places
+            .chunks_mut(layout.s[0] * layout.s[1])
+            .map(Mutex::new)
             .collect();
+        let results: Vec<Mutex<Plane>> = (0..planes).map(|_| Mutex::default()).collect();
+        let held = self.table[0];
         let tasks = self.pool.threads() * 4;
         let task = |k: usize| {
             let first = k * planes / tasks;
             let stretch = &results[first..(k + 1) * planes / tasks];
             for (pz, result) in (first..).zip(stretch) {
-                let mut found = Vec::new();
+                let mut plane = Plane {
+                    entries: vec![held],
+                    ..Plane::default()
+                };
+                let mut known = HashMap::from([(key(&held), 0)]);
+                // Neighbors mostly take the same entry.
+                let mut last = (key(&held), 0);
                 for component in Component::ALL {
                     let lattice = component.lattice();
                     let [nx, ny, nz] = std::array::from_fn(|axis| lines[axis].len());
                     if !span(lattice[2], nz).contains(&pz) {
                         continue;
                     }
+                    let mut chunk = chunks[component.index() * planes + pz]
+                        .lock()
+                        .expect("a plane");
                     for py in span(lattice[1], ny) {
                         for px in span(lattice[0], nx) {
                             let p = [px, py, pz];
                             let (fill, position) =
-                                point_fill(component, p, lines, &extent, materials, subpixel);
+                                point_fill(component, p, lines, &extent, &regions, subpixel);
                             let index = layout.at(p);
-                            let lossy = keep_lossy
-                                .then(|| loss_site(component, index, p, &fill, materials))
-                                .flatten();
-                            found.push((
-                                component,
-                                index,
-                                classify(component, index, fill, position, materials, dt),
-                                lossy,
-                            ));
+                            if keep_lossy
+                                && let Some(site) = loss_site(component, index, p, &fill, materials)
+                            {
+                                plane.lossy.push((component, site));
+                            }
+                            let entry =
+                                match classify(component, index, fill, position, materials, dt) {
+                                    Found::Entry(entry) => entry,
+                                    Found::Site(site, entry) => {
+                                        plane.sites.push((component, site));
+                                        entry
+                                    }
+                                    Found::Varying(fill, position) => {
+                                        plane.varying.push((component, index, fill, position));
+                                        continue;
+                                    }
+                                };
+                            let found = key(&entry);
+                            if found != last.0 {
+                                let entries = &mut plane.entries;
+                                let local = *known.entry(found).or_insert_with(|| {
+                                    entries.push(entry);
+                                    (entries.len() - 1) as u32
+                                });
+                                last = (found, local);
+                            }
+                            chunk[px + layout.s[0] * py] = last.1;
                         }
                     }
                 }
-                *result.lock().expect("a plane") = found;
+                *result.lock().expect("a plane") = plane;
             }
         };
         self.pool.run(tasks, &task);
@@ -541,26 +599,36 @@ impl Space {
         // runtime each.
         let mut varying: [Vec<(Component, usize, Fill)>; 3] = Default::default();
         let mut positions: [Vec<[f64; 3]>; 3] = Default::default();
+        let mut remaps = Vec::with_capacity(planes);
         for plane in results {
-            for (component, index, found, lossy) in plane.into_inner().expect("a plane") {
-                if let Some(site) = lossy {
-                    self.lossy[component.index()].push(site);
-                }
-                let at = component.index() * layout.size() + index;
-                match found {
-                    Found::Entry(entry) => self.places[at] = place(&mut self.table, entry),
-                    Found::Site(site, entry) => {
-                        self.places[at] = place(&mut self.table, entry);
-                        self.sites[component.index()].push(site);
-                    }
-                    Found::Varying(fill, position) => {
-                        let axis = component.axis();
-                        varying[axis].push((component, index, fill));
-                        positions[axis].push(position);
-                    }
+            let plane = plane.into_inner().expect("a plane");
+            for (component, site) in plane.lossy {
+                self.lossy[component.index()].push(site);
+            }
+            for (component, site) in plane.sites {
+                self.sites[component.index()].push(site);
+            }
+            for (component, index, fill, position) in plane.varying {
+                let axis = component.axis();
+                varying[axis].push((component, index, fill));
+                positions[axis].push(position);
+            }
+            let remap: Vec<u32> = plane
+                .entries
+                .into_iter()
+                .map(|entry| place(&mut self.table, entry))
+                .collect();
+            remaps.push(remap);
+        }
+        self.pool.run(tasks, &|k| {
+            for c in k * chunks.len() / tasks..(k + 1) * chunks.len() / tasks {
+                let remap = &remaps[c % planes];
+                for place in chunks[c].lock().expect("a plane").iter_mut() {
+                    *place = remap[*place as usize];
                 }
             }
-        }
+        });
+        drop(chunks);
         for axis in 0..3 {
             if varying[axis].is_empty() {
                 continue;
@@ -639,21 +707,6 @@ impl Space {
     }
 
     /// The table entry of `component` at array index `index`.
-    /// The place of `entry` in the table, added if new.
-    pub fn place(&mut self, entry: Entry) -> u32 {
-        match self
-            .table
-            .iter()
-            .rposition(|known| key(known) == key(&entry))
-        {
-            Some(place) => place as u32,
-            None => {
-                self.table.push(entry);
-                (self.table.len() - 1) as u32
-            }
-        }
-    }
-
     pub fn entry(&self, component: Component, index: usize) -> &Entry {
         &self.table[self.places[component.index() * self.layout.size() + index] as usize]
     }
@@ -687,7 +740,7 @@ pub(super) fn plane_indices(layout: &Layout, axis: usize, p: usize) -> Vec<usize
     indices
 }
 
-fn key(entry: &Entry) -> [u64; 4] {
+pub(super) fn key(entry: &Entry) -> [u64; 4] {
     [entry.a, entry.b, entry.value, entry.sigma].map(f64::to_bits)
 }
 
@@ -712,6 +765,55 @@ fn lengths(line: &Line, lattice: Lattice) -> Vec<f64> {
     lengths
 }
 
+/// The materials, and per object where it surely holds every point: the
+/// part of its box inside it for an untransformed box, whose test is then
+/// exactly the box's.
+struct Regions<'a> {
+    materials: &'a Materials,
+    filled: Vec<Option<[f64; 6]>>,
+}
+
+impl<'a> Regions<'a> {
+    fn new(materials: &'a Materials) -> Self {
+        let filled = materials
+            .objects
+            .iter()
+            .map(|(outline, b, _)| match outline {
+                Outline::Solid {
+                    solid: Solid::Box { min, max },
+                    inverse,
+                    ..
+                } if *inverse == Affine::IDENTITY => Some(std::array::from_fn(|k| {
+                    if k < 3 {
+                        b[k].max(min[k])
+                    } else {
+                        b[k].min(max[k - 3])
+                    }
+                })),
+                _ => None,
+            })
+            .collect();
+        Self { materials, filled }
+    }
+
+    /// The material [`Materials::at`] finds at every point whose
+    /// coordinates lie in `ranges` (low and high per axis), if it can tell
+    /// without sampling them.
+    fn filled(&self, ranges: [[f64; 2]; 3]) -> Option<usize> {
+        let objects = &self.materials.objects;
+        for ((_, b, material), filled) in objects.iter().zip(&self.filled).rev() {
+            if (0..3).any(|a| ranges[a][1] < b[a] || ranges[a][0] > b[a + 3]) {
+                continue;
+            }
+            let filled = (*filled)?;
+            return (0..3)
+                .all(|a| ranges[a][0] >= filled[a] && ranges[a][1] <= filled[a + 3])
+                .then_some(*material);
+        }
+        Some(self.materials.background)
+    }
+}
+
 /// What the dual cell of `component` at `p` holds, and the point's
 /// position (inside the extent).
 fn point_fill(
@@ -719,9 +821,10 @@ fn point_fill(
     p: [usize; 3],
     lines: &[Line; 3],
     extent: &[[f64; 2]; 3],
-    materials: &Materials,
+    regions: &Regions,
     subpixel: usize,
 ) -> (Fill, [f64; 3]) {
+    let materials = regions.materials;
     let lattice = component.lattice();
     let axis = component.axis();
     // The dual cell, clamped into the extent: a PML continues the
@@ -758,13 +861,22 @@ fn point_fill(
             line.nodes[p[axis] - 1].clamp(extent[axis][0], extent[axis][1]),
             line.nodes[p[axis]].clamp(extent[axis][0], extent[axis][1]),
         );
-        edge = (0..=EDGE_SAMPLES)
-            .map(|k| {
-                let mut point = position;
-                point[axis] = from + k as f64 / EDGE_SAMPLES as f64 * (to - from);
-                materials.at(point)
-            })
-            .find(|&material| !pec(material));
+        let sample = |k: usize| {
+            let mut point = position;
+            point[axis] = from + k as f64 / EDGE_SAMPLES as f64 * (to - from);
+            point
+        };
+        let mut ranges = position.map(|x| [x, x]);
+        for k in 0..=EDGE_SAMPLES {
+            let x = sample(k)[axis];
+            ranges[axis] = [ranges[axis][0].min(x), ranges[axis][1].max(x)];
+        }
+        edge = match regions.filled(ranges) {
+            Some(material) => (!pec(material)).then_some(material),
+            None => (0..=EDGE_SAMPLES)
+                .map(|k| materials.at(sample(k)))
+                .find(|&material| !pec(material)),
+        };
         if edge.is_none() {
             return (Fill::Conductor, position);
         }
@@ -777,19 +889,22 @@ fn point_fill(
     let bounds = [
         span[0][0], span[1][0], span[2][0], span[0][1], span[1][1], span[2][1],
     ];
-    let mut mixed = false;
-    if materials.touched(bounds) {
-        'probe: for fz in PROBES {
-            for fy in PROBES {
-                for fx in PROBES {
-                    if materials.at(at([fx, fy, fz])) != own {
-                        mixed = true;
-                        break 'probe;
-                    }
-                }
-            }
+    let mixed = materials.touched(bounds) && {
+        let ranges: [[f64; 2]; 3] = std::array::from_fn(|a| {
+            let [x0, x1, x2] = PROBES.map(|f| at([f; 3])[a]);
+            [x0.min(x1).min(x2), x0.max(x1).max(x2)]
+        });
+        match regions.filled(ranges) {
+            Some(material) => material != own,
+            None => PROBES.into_iter().any(|fz| {
+                PROBES.into_iter().any(|fy| {
+                    PROBES
+                        .into_iter()
+                        .any(|fx| materials.at(at([fx, fy, fz])) != own)
+                })
+            }),
         }
-    }
+    };
     if !mixed || subpixel == 1 {
         return (alone(own), position);
     }
@@ -857,14 +972,15 @@ fn loss_site(
             material.magnetic_losses()
         }
     };
-    let mut shares = fill.sides();
-    shares.retain(|&(material, _)| {
+    let lossy = |material: usize| {
         let (conduction, dispersive) = losses(material);
         conduction || dispersive
-    });
-    if shares.is_empty() {
+    };
+    if !fill.each_side().any(|(material, _)| lossy(material)) {
         return None;
     }
+    let mut shares = fill.sides();
+    shares.retain(|&(material, _)| lossy(material));
     let total: f64 = shares.iter().map(|(_, share)| share).sum();
     let (mut conduction, mut dispersive) = (false, false);
     for (material, share) in &mut shares {
@@ -893,11 +1009,11 @@ fn classify(
     dt: f64,
 ) -> Found {
     let (electric, axis) = (component.electric(), component.axis());
-    let sides = fill.sides();
-    if sides
-        .iter()
-        .any(|&(material, _)| materials.general(electric, axis, material))
+    if fill
+        .each_side()
+        .any(|(material, _)| materials.general(electric, axis, material))
     {
+        let sides = fill.sides();
         // The fixed update's coefficients at the lowest value each side
         // takes: the general step recovers its drive from them.
         let lowest = |material: usize| {
@@ -934,9 +1050,9 @@ fn classify(
             entry,
         );
     }
-    if sides
-        .iter()
-        .any(|&(material, _)| materials.space_varying(electric, axis, material))
+    if fill
+        .each_side()
+        .any(|(material, _)| materials.space_varying(electric, axis, material))
     {
         return Found::Varying(fill, position);
     }

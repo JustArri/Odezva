@@ -62,7 +62,7 @@ use odezva_fdtd::{
 };
 use port::{PortIncident, PortSettings, Ports};
 use sampling::{GridMesh, View};
-use source::{Corrections, Frame, Incident, Wave};
+use source::{Corrections, Frame, Incident, Prepared, Wave};
 use space::{Space, SpaceSettings};
 use std::{collections::HashMap, f64::consts::PI};
 
@@ -288,7 +288,15 @@ fn solve(
     device: Device,
 ) -> Result<Results<Array>, SolverError> {
     context.report(Progress::new(Phase::Meshing));
-    let problem = Problem::new(input, true).map_err(SolverError::Failed)?;
+    // The GPU opens while the grid is built.
+    let opening = matches!(device, Device::Gpu).then(|| std::thread::spawn(gpu::open));
+    let problem = Problem::new(input, true);
+    let opened = opening.map(|opening| {
+        opening
+            .join()
+            .unwrap_or_else(|_| Err("opening the GPU failed".into()))
+    });
+    let problem = problem.map_err(SolverError::Failed)?;
     let mut results = Results::default();
     results.warnings.extend(problem.ports.warnings.clone());
     if input.wants(MESH) {
@@ -330,7 +338,7 @@ fn solve(
     };
     let mut columns = HashMap::new();
     for run_plan in &plans {
-        let run = problem.step(input, &plan, &mesh, run_plan, context, device)?;
+        let run = problem.step(input, &plan, &mesh, run_plan, context, opened.as_ref())?;
         results.outputs.extend(run.outputs);
         results.diagnostics.extend(run.diagnostics);
         results.warnings.extend(run.warnings);
@@ -1360,7 +1368,8 @@ impl<'a> Problem<'a> {
         mesh: &GridMesh,
         run_plan: &RunPlan,
         context: &mut RunContext,
-        device: Device,
+        // The GPU to step on, opened or why not; none on the CPU.
+        opened: Option<&Result<gpu::Opened, String>>,
     ) -> Result<recording::Run, SolverError> {
         let failed = SolverError::Failed;
         let space = &self.space;
@@ -1460,6 +1469,10 @@ impl<'a> Problem<'a> {
                 scale: driver.amplitude,
             });
         }
+        let corrections = (
+            Prepared::new(&self.corrections.h, &incident),
+            Prepared::new(&self.corrections.e, &incident),
+        );
 
         let terminal = run_plan.terminal;
         let drives: Vec<_> = drivers
@@ -1643,24 +1656,26 @@ impl<'a> Problem<'a> {
             );
         }
 
-        let mut gpu = match device {
-            Device::Cpu => None,
-            Device::Gpu if bloch.is_some() => {
+        let mut gpu = match opened {
+            None => None,
+            Some(_) if bloch.is_some() => {
                 return Err(failed(
                     "Bloch-periodic runs are not stepped on the GPU yet; run the setup with the \
                      3D FDTD"
                         .into(),
                 ));
             }
-            Device::Gpu if edge_run.is_some() => {
+            Some(_) if edge_run.is_some() => {
                 return Err(failed(
                     "elements, discrete ports and sources are not stepped on the GPU yet; run \
                      the setup with the 3D FDTD"
                         .into(),
                 ));
             }
-            Device::Gpu => {
+            Some(opened) => {
+                let opened = opened.as_ref().map_err(|error| failed(error.clone()))?;
                 let gpu = gpu::Gpu::new(
+                    opened,
                     space,
                     &self.corrections,
                     &incident,
@@ -1775,7 +1790,7 @@ impl<'a> Problem<'a> {
                     .map_err(failed)?;
                 fields
                     .update_h(space, &mut general, &mut wall_state, |fields| {
-                        Corrections::apply(&self.corrections.h, fields, &incident);
+                        corrections.0.apply(fields, &incident);
                         Corrections::apply_bloch(
                             &self.corrections.h,
                             fields,
@@ -1820,7 +1835,7 @@ impl<'a> Problem<'a> {
                 }
                 fields
                     .update_e(space, &mut general, |fields| {
-                        Corrections::apply(&self.corrections.e, fields, &incident);
+                        corrections.1.apply(fields, &incident);
                         Corrections::apply_bloch(
                             &self.corrections.e,
                             fields,

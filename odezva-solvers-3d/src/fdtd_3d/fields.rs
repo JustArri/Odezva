@@ -114,13 +114,18 @@ impl Fields {
     }
 
     /// Steps E or H at every point of their lattices, threads taking
-    /// stretches of z planes. A task writes only its own planes' points of
-    /// the components it steps, and their ψ, and reads the other field,
-    /// which no task writes meanwhile.
+    /// stretches of z planes and each plane's components in turn, so that
+    /// the other field's planes a component reads are still in cache for
+    /// the next. A task writes only its own planes' points of the
+    /// components it steps, and their ψ, and reads the other field, which
+    /// no task writes meanwhile.
+    ///
+    /// Each row along x takes its derivatives in loops of their own, the
+    /// CPML's ψ added after them where the row has any, and then its
+    /// points, so that the loops have no branches and vectorize. The
+    /// arithmetic is that of one point at a time, in the same order.
     fn update(&mut self, space: &Space, electric: bool) {
         let layout = space.layout;
-        let size = layout.size();
-        let strides = layout.strides();
         let planes = layout.s[2];
         let tasks = (space.pool.threads() * 2).min(planes).max(1);
         let f = Shared(self.f.as_mut_ptr());
@@ -129,71 +134,23 @@ impl Fields {
             .iter_mut()
             .map(|v| Shared(v.as_mut_ptr()))
             .collect();
-        let n: [usize; 3] = std::array::from_fn(|axis| space.lines[axis].len());
+        let rows: Vec<RowPlan> = (if electric { Component::E } else { Component::H })
+            .into_iter()
+            .map(|component| RowPlan::new(space, component, electric, &psi))
+            .collect();
         let task = |k: usize| {
             let (z0, z1) = (k * planes / tasks, (k + 1) * planes / tasks);
-            for component in if electric { Component::E } else { Component::H } {
-                let u = component.axis();
-                let (v, w) = ((u + 1) % 3, (u + 2) % 3);
-                let lattice = component.lattice();
-                let base = component.index() * size;
-                // The other field's components along w and v.
-                let fw = Component::along(!electric, w).index() * size;
-                let fv = Component::along(!electric, v).index() * size;
-                let (lv, lw) = (lattice[v].index(), lattice[w].index());
-                let (inv_v, inv_w) = (&space.inverse[v][lv], &space.inverse[w][lw]);
-                let (pml_v, pml_w) = (&space.pml[v], &space.pml[w]);
-                let (psi_v, psi_w) = (
-                    psi[3 * component.index() + v],
-                    psi[3 * component.index() + w],
-                );
-                let (count_v, count_w) = (pml_v.count[lv], pml_w.count[lw]);
-                let z_span = span(lattice[2], n[2]);
-                for pz in z_span.start.max(z0)..z_span.end.min(z1) {
-                    for py in span(lattice[1], n[1]) {
-                        for px in span(lattice[0], n[0]) {
-                            let p = [px, py, pz];
-                            let i = layout.at(p);
-                            let entry = &space.table[space.places[base + i] as usize];
-                            if entry.b == 0.0 && entry.a == 0.0 {
-                                continue;
-                            }
-                            // SAFETY: indices lie inside the arrays, and
-                            // only this task writes plane pz.
-                            unsafe {
-                                let read = |index: usize| *f.get().add(index);
-                                let difference = |field: usize, axis: usize| {
-                                    if electric {
-                                        read(field + i) - read(field + i - strides[axis])
-                                    } else {
-                                        read(field + i + strides[axis]) - read(field + i)
-                                    }
-                                };
-                                let mut dv = difference(fw, v) * inv_v[p[v]];
-                                let slab = pml_v.slab[lv][p[v]];
-                                if slab != NONE {
-                                    let at = psi_index(v, slab as usize, count_v, p, layout.s);
-                                    let psi = psi_v.get().add(at);
-                                    *psi = pml_v.b[lv][p[v]] * *psi + pml_v.c[lv][p[v]] * dv;
-                                    dv += *psi;
-                                }
-                                let mut dw = difference(fv, w) * inv_w[p[w]];
-                                let slab = pml_w.slab[lw][p[w]];
-                                if slab != NONE {
-                                    let at = psi_index(w, slab as usize, count_w, p, layout.s);
-                                    let psi = psi_w.get().add(at);
-                                    *psi = pml_w.b[lw][p[w]] * *psi + pml_w.c[lw][p[w]] * dw;
-                                    dw += *psi;
-                                }
-                                let target = f.get().add(base + i);
-                                let curl = dv - dw;
-                                *target = if electric {
-                                    entry.a * *target + entry.b * curl
-                                } else {
-                                    entry.a * *target - entry.b * curl
-                                };
-                            }
-                        }
+            let mut dv = vec![0.0; layout.s[0]];
+            let mut dw = vec![0.0; layout.s[0]];
+            for pz in z0..z1 {
+                for plan in &rows {
+                    if !plan.z.contains(&pz) {
+                        continue;
+                    }
+                    for py in plan.y.clone() {
+                        // SAFETY: only this task writes plane pz, and no
+                        // task writes the other field.
+                        unsafe { plan.row(space, f, [py, pz], &mut dv, &mut dw) };
                     }
                 }
             }
@@ -334,4 +291,194 @@ fn plane_pairs(
     super::space::plane_indices(layout, axis, to)
         .into_iter()
         .map(move |index| (index, index - to * stride + from * stride))
+}
+
+/// What stepping a component's rows needs: their spans, the other field's
+/// components and how each derivative reads them, and the CPML's ψ.
+struct RowPlan {
+    electric: bool,
+    /// The component's array.
+    base: usize,
+    x: std::ops::Range<usize>,
+    y: std::ops::Range<usize>,
+    z: std::ops::Range<usize>,
+    /// The derivatives along v and w: the curl is dv − dw.
+    v: Derivative,
+    w: Derivative,
+}
+
+/// One derivative of a component's update: of the other field's component
+/// `field` along `axis`.
+struct Derivative {
+    axis: usize,
+    field: usize,
+    stride: usize,
+    lattice: usize,
+    /// The axis' PML points' ψ, if it has any.
+    psi: Option<Shared>,
+    count: usize,
+    /// Along x, the stretches of the row in the PML.
+    pml_x: Vec<std::ops::Range<usize>>,
+}
+
+impl RowPlan {
+    fn new(space: &Space, component: Component, electric: bool, psi: &[Shared]) -> Self {
+        let size = space.layout.size();
+        let strides = space.layout.strides();
+        let u = component.axis();
+        let lattice = component.lattice();
+        let n: [usize; 3] = std::array::from_fn(|axis| space.lines[axis].len());
+        let derivative = |axis: usize, along: usize| {
+            let l = lattice[axis].index();
+            let pml = &space.pml[axis];
+            let slots = &pml.slab[l];
+            let mut pml_x = Vec::new();
+            if axis == 0 {
+                let mut p = 0;
+                while p < slots.len() {
+                    if slots[p] == NONE {
+                        p += 1;
+                        continue;
+                    }
+                    let start = p;
+                    while p < slots.len() && slots[p] != NONE {
+                        p += 1;
+                    }
+                    pml_x.push(start..p);
+                }
+            }
+            Derivative {
+                axis,
+                field: Component::along(!electric, along).index() * size,
+                stride: strides[axis],
+                lattice: l,
+                psi: (pml.count[l] > 0).then(|| psi[3 * component.index() + axis]),
+                count: pml.count[l],
+                pml_x,
+            }
+        };
+        let (v, w) = ((u + 1) % 3, (u + 2) % 3);
+        Self {
+            electric,
+            base: component.index() * size,
+            x: span(lattice[0], n[0]),
+            y: span(lattice[1], n[1]),
+            z: span(lattice[2], n[2]),
+            // ∂E_w/∂v and ∂E_v/∂w, or H's.
+            v: derivative(v, w),
+            w: derivative(w, v),
+        }
+    }
+
+    /// Steps the row at (py, pz), `dv` and `dw` scratch rows.
+    ///
+    /// # Safety
+    ///
+    /// No other thread may write the row or its ψ, nor the other field.
+    #[inline(always)]
+    unsafe fn row(
+        &self,
+        space: &Space,
+        f: Shared,
+        [py, pz]: [usize; 2],
+        dv: &mut [f64],
+        dw: &mut [f64],
+    ) {
+        let layout = space.layout;
+        let (x0, len) = (self.x.start, self.x.len());
+        let first = layout.at([x0, py, pz]);
+        let (dv, dw) = (&mut dv[..len], &mut dw[..len]);
+        unsafe {
+            self.derivative(&self.v, space, f, first, [py, pz], dv);
+            self.derivative(&self.w, space, f, first, [py, pz], dw);
+            let target = std::slice::from_raw_parts_mut(f.get().add(self.base + first), len);
+            let places = &space.places[self.base + first..self.base + first + len];
+            let table = &space.table;
+            for k in 0..len {
+                let entry = table.get_unchecked(places[k] as usize);
+                let old = target[k];
+                let curl = dv[k] - dw[k];
+                let new = if self.electric {
+                    entry.a * old + entry.b * curl
+                } else {
+                    entry.a * old - entry.b * curl
+                };
+                // Points with neither coefficient, which the walls hold,
+                // keep their value.
+                target[k] = if entry.b == 0.0 && entry.a == 0.0 {
+                    old
+                } else {
+                    new
+                };
+            }
+        }
+    }
+
+    /// The row's derivative `d` into `out`, its ψ stepped and added.
+    #[inline(always)]
+    unsafe fn derivative(
+        &self,
+        d: &Derivative,
+        space: &Space,
+        f: Shared,
+        first: usize,
+        [py, pz]: [usize; 2],
+        out: &mut [f64],
+    ) {
+        let len = out.len();
+        let (x0, s) = (self.x.start, space.layout.s);
+        // The higher and lower points of each difference.
+        let (high, low) = match self.electric {
+            true => (d.field + first, d.field + first - d.stride),
+            false => (d.field + first + d.stride, d.field + first),
+        };
+        let pml = &space.pml[d.axis];
+        let l = d.lattice;
+        unsafe {
+            let high = std::slice::from_raw_parts(f.get().add(high), len);
+            let low = std::slice::from_raw_parts(f.get().add(low), len);
+            if d.axis == 0 {
+                let inverse = &space.inverse[0][l][x0..x0 + len];
+                for k in 0..len {
+                    out[k] = (high[k] - low[k]) * inverse[k];
+                }
+                let Some(psi) = d.psi else { return };
+                for stretch in &d.pml_x {
+                    for px in stretch.start.max(x0)..stretch.end.min(x0 + len) {
+                        let slab = pml.slab[l][px] as usize;
+                        let at = psi.get().add(psi_index(0, slab, d.count, [px, py, pz], s));
+                        let k = px - x0;
+                        *at = pml.b[l][px] * *at + pml.c[l][px] * out[k];
+                        out[k] += *at;
+                    }
+                }
+            } else {
+                let p = if d.axis == 1 { py } else { pz };
+                let inverse = space.inverse[d.axis][l][p];
+                for k in 0..len {
+                    out[k] = (high[k] - low[k]) * inverse;
+                }
+                let slab = pml.slab[l][p];
+                let Some(psi) = d.psi.filter(|_| slab != NONE) else {
+                    return;
+                };
+                let (b, c) = (pml.b[l][p], pml.c[l][p]);
+                let start = psi_index(d.axis, slab as usize, d.count, [x0, py, pz], s);
+                if d.axis == 2 {
+                    let psi = std::slice::from_raw_parts_mut(psi.get().add(start), len);
+                    for k in 0..len {
+                        psi[k] = b * psi[k] + c * out[k];
+                        out[k] += psi[k];
+                    }
+                } else {
+                    let psi = psi.get().add(start);
+                    for (k, out) in out.iter_mut().enumerate() {
+                        let at = psi.add(k * d.count);
+                        *at = b * *at + c * *out;
+                        *out += *at;
+                    }
+                }
+            }
+        }
+    }
 }

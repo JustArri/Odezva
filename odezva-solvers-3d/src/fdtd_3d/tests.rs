@@ -481,7 +481,8 @@ fn a_sphere_scatters_symmetrically_about_its_planes_of_symmetry() {
 }
 
 /// Steps per second on a grid of about a million points: a dielectric
-/// sphere in an open box, 2 ns.
+/// sphere in an open box, 2 ns. `CELLS`, `DURATION` (ns) and `THREADS`
+/// change the cells per wavelength, the time and the CPU's threads.
 fn speed_of(solver: &dyn Solver, id: &str) {
     let mut project = project(("60", "60", "60"), Boundary::Open, Boundary::Open);
     let sphere = material(&mut project, "4", "0");
@@ -504,6 +505,10 @@ fn speed_of(solver: &dyn Solver, id: &str) {
         &mut project,
         SolverSetup::new(id)
             .with("cells_per_wavelength", &cells)
+            .with(
+                "threads",
+                &std::env::var("THREADS").unwrap_or_else(|_| "0".into()),
+            )
             .with("min_cell_size", "0.01")
             .with_choice("stop", "duration")
             .with("duration", &duration),

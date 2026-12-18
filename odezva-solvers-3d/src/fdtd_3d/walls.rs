@@ -16,10 +16,13 @@
 use super::{
     fields::Fields,
     medium::{MU_0, Materials},
-    space::{Component, Entry, Lattice, Space, position, span},
+    space::{Component, Entry, Lattice, Space, key, position, span},
 };
 use crate::data::material::lossy_metal;
-use std::collections::HashMap;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Mutex,
+};
 
 /// Samples along an edge, and per axis over a face, for open shares.
 const SAMPLES: usize = 32;
@@ -106,7 +109,7 @@ impl Walls {
         courant: f64,
         max_frequency: f64,
     ) -> Result<Self, String> {
-        let geometry = Geometry { materials };
+        let geometry = Geometry::new(materials);
         // On the staircase a lossy metal's faces still carry its
         // impedance, at their whole area.
         let (mut list, shares) = if conformal {
@@ -116,11 +119,22 @@ impl Walls {
         };
         let dt = space.dt;
         let size = space.layout.size();
+        let sites: HashSet<usize> = space
+            .sites
+            .iter()
+            .enumerate()
+            .flat_map(|(c, sites)| sites.iter().map(move |site| c * size + site.index))
+            .collect();
+        // Each entry's last place in the table.
+        let mut places: HashMap<[u64; 4], u32> = space
+            .table
+            .iter()
+            .enumerate()
+            .map(|(place, entry)| (key(entry), place as u32))
+            .collect();
         for wall in &mut list {
-            if space.sites[wall.component.index()]
-                .iter()
-                .any(|site| site.index == wall.index)
-            {
+            let at = wall.component.index() * size + wall.index;
+            if sites.contains(&at) {
                 return Err(
                     "a conductor's wall cuts a point of a magnetically dispersive or varying \
                      material, whose update the wall's cannot join; keep such materials a cell \
@@ -128,7 +142,6 @@ impl Walls {
                         .into(),
                 );
             }
-            let at = wall.component.index() * size + wall.index;
             let entry = space.table[space.places[at] as usize];
             // a = (1 − s)/(1 + s), b = (dt/μ)/(1 + s).
             let s = (1.0 - entry.a) / (1.0 + entry.a);
@@ -158,13 +171,17 @@ impl Walls {
                 g = base * surface.weight * resistance / 2.0;
             }
             // The main loop leaves a′H; the walls add the rest.
-            let place = space.place(Entry {
+            let entry = Entry {
                 a: (1.0 - s - g) / (1.0 + s + g),
                 b: 0.0,
                 value: entry.value,
                 sigma: entry.sigma,
+            };
+            let table = &mut space.table;
+            space.places[at] = *places.entry(key(&entry)).or_insert_with(|| {
+                table.push(entry);
+                (table.len() - 1) as u32
             });
-            space.places[at] = place;
             wall.b = base / (1.0 + s + g);
         }
         let surfaces = (0..list.len())
@@ -274,6 +291,10 @@ impl Walls {
 /// Where conductors are, sampled.
 struct Geometry<'a> {
     materials: &'a Materials,
+    /// The boxes outside which no point is in a conductor, (x0, y0, z0,
+    /// x1, y1, z1): the conductors', or every object's in a conducting
+    /// background.
+    boxes: Vec<[f64; 6]>,
 }
 
 /// A face of an H component: its axes (u, v, w), u its normal, and its
@@ -298,7 +319,18 @@ impl Face {
     }
 }
 
-impl Geometry<'_> {
+impl<'a> Geometry<'a> {
+    fn new(materials: &'a Materials) -> Self {
+        let pec = |material: usize| materials.values[material][0].pec;
+        let boxes = materials
+            .objects
+            .iter()
+            .filter(|&&(_, _, material)| pec(materials.background) || pec(material))
+            .map(|&(_, bounds, _)| bounds)
+            .collect();
+        Self { materials, boxes }
+    }
+
     /// The conductor at `point`, if one.
     fn conductor(&self, point: [f64; 3]) -> Option<usize> {
         let material = self.materials.at(point);
@@ -431,33 +463,51 @@ impl Geometry<'_> {
         Some((face, edges, bounds))
     }
 
-    /// Each H face outside the PML that a conductor may touch, with its
-    /// four edges; with `reach`, also those within that many of its own
-    /// sizes of one.
-    fn each_face(
+    /// What `found` makes of each H face outside the PML that a conductor
+    /// may touch, with its four edges; with `reach`, also those within
+    /// that many of its own sizes of one. In the faces' order, found on
+    /// the space's threads.
+    fn each_face<T: Send>(
         &self,
         space: &Space,
         reach: f64,
-        mut found: impl FnMut(Component, usize, [usize; 3], &Face, [Edge; 4]),
-    ) {
+        found: impl Fn(Component, usize, &Face, [Edge; 4]) -> Option<T> + Sync,
+    ) -> Vec<T> {
+        if self.boxes.is_empty() {
+            return Vec::new();
+        }
         let n: [usize; 3] = std::array::from_fn(|axis| space.lines[axis].len());
+        let mut all = Vec::new();
         for component in Component::H {
             let lattice = component.lattice();
-            for pz in span(lattice[2], n[2]) {
-                for py in span(lattice[1], n[1]) {
-                    for px in span(lattice[0], n[0]) {
-                        let p = [px, py, pz];
-                        if !self.visits(space, component, p, reach) {
-                            continue;
+            let planes: Vec<usize> = span(lattice[2], n[2]).collect();
+            let results: Vec<Mutex<Vec<T>>> =
+                planes.iter().map(|_| Mutex::new(Vec::new())).collect();
+            let tasks = (space.pool.threads() * 4).min(planes.len());
+            space.pool.run(tasks, &|k| {
+                let stretch = k * planes.len() / tasks..(k + 1) * planes.len() / tasks;
+                for (&pz, result) in planes[stretch.clone()].iter().zip(&results[stretch]) {
+                    let mut kept = Vec::new();
+                    for py in span(lattice[1], n[1]) {
+                        for px in span(lattice[0], n[0]) {
+                            let p = [px, py, pz];
+                            if !self.visits(space, component, p, reach) {
+                                continue;
+                            }
+                            let (face, edges, _) = self
+                                .face_at(space, component, p)
+                                .expect("a face outside the PML");
+                            kept.extend(found(component, space.layout.at(p), &face, edges));
                         }
-                        let (face, edges, _) = self
-                            .face_at(space, component, p)
-                            .expect("a face outside the PML");
-                        found(component, space.layout.at(p), p, &face, edges);
                     }
+                    *result.lock().expect("a plane") = kept;
                 }
+            });
+            for result in results {
+                all.extend(result.into_inner().expect("a plane"));
             }
         }
+        all
     }
 
     /// Whether [`Self::each_face`] visits the face of `component` at p.
@@ -470,7 +520,14 @@ impl Geometry<'_> {
             bounds[a] -= size;
             bounds[a + 3] += size;
         }
-        self.materials.touched(bounds)
+        self.boxes.iter().any(|o| {
+            o[0] <= bounds[3]
+                && o[3] >= bounds[0]
+                && o[1] <= bounds[4]
+                && o[4] >= bounds[1]
+                && o[2] <= bounds[5]
+                && o[5] >= bounds[2]
+        })
     }
 
     /// The H faces conductors cut, conformal, and the open share of each
@@ -496,18 +553,15 @@ impl Geometry<'_> {
             edges: [Edge; 4],
             shares: [f64; 4],
         }
-        let mut cuts = Vec::new();
-        self.each_face(space, REACH, |component, index, _, face, edges| {
+        let mut cuts = self.each_face(space, REACH, |component, index, face, edges| {
             let shares = edges.map(|edge| self.open(edge.from, edge.to));
-            if shares.iter().any(|&share| share < 1.0) {
-                cuts.push(Cut {
-                    component,
-                    index,
-                    face: face.clone(),
-                    edges,
-                    shares,
-                });
-            }
+            shares.iter().any(|&share| share < 1.0).then(|| Cut {
+                component,
+                index,
+                face: face.clone(),
+                edges,
+                shares,
+            })
         });
         // The four faces of an edge: of H along the next axis at p and one
         // back along the one after, and the other way round.
@@ -662,30 +716,27 @@ impl Geometry<'_> {
     /// On the staircase: the H faces next to a lossy metal, whose held
     /// edges are its wall; perfect conductors need nothing.
     fn staircase(&self, space: &Space) -> Vec<Wall> {
-        let mut walls = Vec::new();
-        self.each_face(space, 0.0, |component, i, _, face, edges| {
+        self.each_face(space, 0.0, |component, i, face, edges| {
             let held: Vec<bool> = edges
                 .iter()
                 .map(|edge| space.entry(edge.component, edge.index).b == 0.0)
                 .collect();
             if held.iter().all(|&h| h) || !held.iter().any(|&h| h) {
-                return;
+                return None;
             }
             let conductor = edges
                 .iter()
                 .zip(&held)
                 .filter(|&(_, &h)| h)
                 .find_map(|(edge, _)| self.along(edge.from, edge.to));
-            let Some(surface) = self.surface(conductor, 0.0, 0.0) else {
-                return;
-            };
+            let surface = self.surface(conductor, 0.0, 0.0)?;
             let (hv, hw) = (face.v_span.1 - face.v_span.0, face.w_span.1 - face.w_span.0);
             let side = |k: usize| f64::from(u8::from(held[k]));
             let length = ((side(1) - side(0)) * hw).hypot((side(3) - side(2)) * hv);
             if length == 0.0 {
-                return;
+                return None;
             }
-            walls.push(Wall {
+            Some(Wall {
                 component,
                 index: i,
                 terms: edges
@@ -699,9 +750,8 @@ impl Geometry<'_> {
                     length,
                     ..surface
                 }),
-            });
-        });
-        walls
+            })
+        })
     }
 }
 
