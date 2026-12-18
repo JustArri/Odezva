@@ -3,7 +3,10 @@ use odezva_core::{
     data::project::{Project, ProjectId},
     projects,
 };
-use std::sync::Arc;
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 
@@ -12,6 +15,10 @@ pub struct AppState {
     pub stop: CancellationToken,
     pub notifications: broadcast::Sender<Arc<Notification>>,
     pub projects: Arc<projects::Manager>,
+
+    /// The folder each new project's first save goes into, while it has
+    /// none on disk; projects not listed go to the top.
+    pub first_folders: Arc<Mutex<HashMap<ProjectId, String>>>,
 }
 
 impl AppState {
@@ -21,6 +28,7 @@ impl AppState {
             stop,
             notifications,
             projects: Arc::new(projects::Manager::default()),
+            first_folders: Arc::default(),
         }
     }
 

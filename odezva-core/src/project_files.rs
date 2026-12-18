@@ -93,9 +93,10 @@ pub async fn load(id: ProjectId) -> Result<Project, ProjectFileError> {
     Ok(project)
 }
 
-/// Saves over the project's file wherever its folder is, or at the top for
-/// a first save.
-pub async fn save(id: ProjectId, project: &Project) -> Result<(), ProjectFileError> {
+/// Saves over the project's file wherever its folder is. A first save goes
+/// into `folder` (a normalized path; empty is the top), made again if it
+/// was deleted meanwhile.
+pub async fn save(id: ProjectId, project: &Project, folder: &str) -> Result<(), ProjectFileError> {
     let contents = serde_json::to_string(&project)?;
     let root = projects_dir().await?;
     let found = blocking({
@@ -103,7 +104,14 @@ pub async fn save(id: ProjectId, project: &Project) -> Result<(), ProjectFileErr
         move || find(&root, id)
     })
     .await?;
-    let path = found.unwrap_or_else(|| root.join(format!("{id}.json")));
+    let path = match found {
+        Some(path) => path,
+        None => {
+            let folder = root.join(folder);
+            fs::create_dir_all(&folder).await?;
+            folder.join(format!("{id}.json"))
+        }
+    };
     // Written beside it and renamed over it, so that a failed or cut
     // write leaves the last save whole.
     let temporary = path.with_extension("json.tmp");
@@ -290,6 +298,13 @@ fn find(root: &Path, id: ProjectId) -> io::Result<Option<PathBuf>> {
         Ok(())
     })?;
     Ok(found)
+}
+
+/// Normalizes a folder's path and checks that the folder exists.
+pub async fn check_folder(path: &str) -> Result<String, FolderError> {
+    let root = projects_dir().await?;
+    let folder = normalize(path)?;
+    blocking(move || existing_folder(&root, &folder).map(|_| folder)).await
 }
 
 fn existing_folder(root: &Path, folder: &str) -> Result<PathBuf, FolderError> {
