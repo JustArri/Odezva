@@ -43,6 +43,7 @@
         mergeVertices
     } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
     import { isosurface } from '$lib/isosurface';
+    import { streamlines } from '$lib/streamlines';
     import Icon from '@iconify/svelte';
     import scan from '@iconify-icons/lucide/scan';
     import type { ProjectDetails } from '$lib/generated/editor/models';
@@ -61,6 +62,7 @@
         overlay,
         panel,
         iso = null,
+        streams = null,
         grid,
         planes,
         diverging,
@@ -99,6 +101,12 @@
         panel?: Snippet;
         /** Isosurfaces of `values` over the whole volume, at `level` of the color range;
          * a signed range has one at each sign. */
+        /** Field lines of `at`, the field at each node, at most `count`. */
+        streams?: {
+            at: (node: number) => [number, number, number];
+            skip?: (node: number) => boolean;
+            count: number;
+        } | null;
         iso?: {
             level: number;
             values: ArrayLike<number>;
@@ -197,6 +205,39 @@
         }
         return [low + iso.level * (high - low)];
     });
+
+    const streamGroup = new THREE.Group();
+    scene.add(streamGroup);
+
+    /** The field lines, colored by strength on the sequential colors, the strongest full. */
+    function buildStreams() {
+        dispose(streamGroup);
+        streamGroup.clear();
+        if (!streams) return;
+        const lines = streamlines({ ...grid, ...streams }, { count: streams.count });
+        if (!lines.length) return;
+        const top = Math.max(...lines.map(({ strengths }) => Math.max(...strengths))) || 1;
+        const sequential = ui.fieldColormap('sequential');
+        const positions: number[] = [];
+        const colors: number[] = [];
+        const color = new THREE.Color();
+        for (const { points, strengths } of lines) {
+            for (let i = 0; i + 1 < strengths.length; i++) {
+                for (const at of [i, i + 1]) {
+                    positions.push(points[3 * at], points[3 * at + 1], points[3 * at + 2]);
+                    const [r, g, b] = colormapColor(strengths[at] / top, sequential, dark);
+                    color.setRGB(r / 255, g / 255, b / 255, THREE.SRGBColorSpace);
+                    colors.push(color.r, color.g, color.b);
+                }
+            }
+        }
+        const geometry = new THREE.BufferGeometry();
+        geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+        geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+        streamGroup.add(
+            new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({ vertexColors: true }))
+        );
+    }
 
     function buildIso() {
         dispose(isoGroup);
@@ -773,6 +814,14 @@
     $effect(() => {
         void [planes, range, colormap, dark, ui.fieldSmooth, grid, blank, arrows];
         untrack(buildFields);
+    });
+
+    $effect(() => {
+        void [streams, dark, grid, ui.fieldColormap('sequential')];
+        untrack(() => {
+            buildStreams();
+            render();
+        });
     });
 
     $effect(() => {
