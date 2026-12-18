@@ -235,6 +235,21 @@ export function placedSolids(details: ProjectDetails): Placed[] {
 }
 
 /**
+ * A 2D project's objects as solids from `from` to `to` along y, for drawing them in 3D;
+ * empty for other projects.
+ */
+export function placedOutlines(details: ProjectDetails, from: number, to: number): Placed[] {
+    if (details.domain.dimension !== 'two') return [];
+    return treeOrder(details).flatMap((object) => {
+        if (!object.enabled || !groupEnabled(details, object.parent)) return [];
+        const profile = outline(object.shape);
+        const world = objectWorld3(details, object);
+        if (!profile || !world) return [];
+        return [{ object, solid: { kind: 'extrusion', axis: 'y', from, to, profile }, world }];
+    });
+}
+
+/**
  * The 3D extent as the model computes it: the objects' bounding box and the
  * padding, in project units. `null` without objects or while one has no
  * values.

@@ -224,7 +224,7 @@ JSON. The diagnostics a setup asked for follow under **Solver data**: their
 values in a table, their arrays plotted against their axes (two-dimensional
 ones with a slider).
 
-A surface current or charge monitor (3D projects; its region box reads
+A surface current or charge monitor (2D and 3D projects; its region box reads
 **Every conductor** when unchecked) shows in the 3D view: the
 conductors' triangles colored by their value, with the structure drawn
 as for planes ([design](design/surface-currents.md#in-the-gui)).
@@ -244,6 +244,10 @@ as for planes ([design](design/surface-currents.md#in-the-gui)).
 - The readout gives the value under the pointer, the triangle's position
   and its normal out of the metal.
 - **Data and downloads** has the arrays and **VTK** (`.vtp`).
+- In a 2D project the surface is the outlines, drawn as thin prisms a
+  tenth of the structure's size deep along y, so they show both looking
+  along y and from the side. The objects are drawn as extrusions as
+  deep.
 
 Fields are plotted along z in 1D, with the objects behind them as bands.
 In 2D, monitors show as a **map** over x–z, z up and at equal scales,

@@ -241,6 +241,30 @@ linear. The two conductors then agree within 3 %, 1.5 % at twice the
 resolution. Guarded by
 `a_coaxial_lines_surface_current_and_charge_agree_and_balance`.
 
+### Surface current beside a 2D conformal wall
+
+**Seen in** the 2D FDTD's surface current monitor: on a conducting rod
+with E along it, J_s scattered 8 % about the series from piece to piece,
+and as much at 120 cells per wavelength as at 30. With H along the rod it
+was within 0.4 %.
+
+**Cause:** where the rod's wall cuts an E_y edge a hair (2.8 µm) from its
+outer node, the cut H is floored so the time step stays stable. The node
+is then left short of 0, and the H between it and the next node, half a
+cell out where the tap read, is off. An H monitor shows the same: up to
+15 % of the peak in the first cell off the wall, within 1.6 % from the
+second. The mesher refines the rod alike at either resolution, so
+nothing converged.
+
+**Fix:** the tap reads the in-plane H (H_x, H_z) two cells out and
+carries it back by the curvature, which is exact to first order. E and
+H_y stay half a cell out. J_s is then within 3.5 %; farther out, the
+curvature's second order takes over (2.5 % at three cells, 3 % at
+five). Guarded by
+`a_conducting_rod_carries_the_current_and_charge_the_series_says`. The
+floor itself still costs the 2D solver's near field next to curved
+walls.
+
 ### GPU tests that passed without a GPU
 
 On WSL the GPU solvers found only llvmpipe and refused it, and their

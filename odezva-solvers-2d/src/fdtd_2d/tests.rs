@@ -3062,3 +3062,228 @@ fn monitors_keep_the_normal_field_jump_at_a_dielectric_interface() {
     let off = (ex[on] - ex[side]).abs() / ex[side].abs();
     assert!(off < 0.02, "the interface node is {off} off its side");
 }
+
+fn surface_monitor(project: &mut Project, field: MonitorField, frequency: &str) {
+    project
+        .create_output(OutputInput {
+            name: format!("{field:?} at {frequency}"),
+            kind: OutputKind::FieldMonitor {
+                field,
+                at: Sampling::Frequency {
+                    frequency: frequency.into(),
+                },
+                region: None,
+                precision: Default::default(),
+            },
+        })
+        .unwrap();
+}
+
+/// A surface result's pieces: (middle, normal, length) and the values,
+/// three per piece for a vector, one for a scalar.
+struct SurfaceValues {
+    middles: Vec<[f64; 3]>,
+    normals: Vec<[f64; 3]>,
+    lengths: Vec<f64>,
+    values: Vec<Vec<Complex>>,
+}
+
+fn surface_of(results: &Results<Array>, index: usize) -> SurfaceValues {
+    let (grid, values) = match &results.outputs[index].data {
+        OutputData::FieldSnapshot(snapshot) => (
+            &snapshot.grid,
+            [&snapshot.x, &snapshot.y, &snapshot.z]
+                .map(|array| complex(&array.data).to_vec())
+                .to_vec(),
+        ),
+        OutputData::ScalarSnapshot(snapshot) => (
+            &snapshot.grid,
+            vec![complex(&snapshot.values.data).to_vec()],
+        ),
+        _ => panic!("a snapshot expected"),
+    };
+    let Grid::Surface {
+        vertices,
+        cells,
+        normals,
+        areas,
+        ..
+    } = grid
+    else {
+        panic!("a surface grid expected");
+    };
+    assert_eq!(cells.shape[1], 2, "pieces of a line expected");
+    let vertices = real(&vertices.data);
+    SurfaceValues {
+        middles: vertices
+            .chunks(6)
+            .map(|v| std::array::from_fn(|i| (v[i] + v[3 + i]) / 2.0))
+            .collect(),
+        normals: real(&normals.data)
+            .chunks(3)
+            .map(|n| [n[0], n[1], n[2]])
+            .collect(),
+        lengths: real(&areas.data).to_vec(),
+        values,
+    }
+}
+
+#[test]
+fn a_conducting_sheet_carries_twice_the_incident_current_on_its_lit_side() {
+    // E along y, then along x: J_s = 2 n × H_inc, along E.
+    for (psi, component) in [("90", 1), ("0", 0)] {
+        let mut project = project("10", "100", Boundary::Periodic, Boundary::Open);
+        project
+            .create_object(ObjectInput::new(
+                "sheet",
+                MaterialId(1),
+                Shape::rectangle(("0", "50"), ("10", "60")),
+            ))
+            .unwrap();
+        plane_wave(&mut project, "0", psi);
+        surface_monitor(&mut project, MonitorField::SurfaceCurrent, "5");
+        let results = run(&mut project, "60");
+        let surface = surface_of(&results, 0);
+        let k = 2.0 * PI * 5e9 / C_0;
+        let lit = Complex::cis(-k * 50e-3) * (2.0 / ETA_0);
+        let (mut lit_length, mut dark_length) = (0.0, 0.0);
+        let mut worst: f64 = 0.0;
+        for (i, normal) in surface.normals.iter().enumerate() {
+            let j = [0, 1, 2].map(|c| surface.values[c][i]);
+            // The sides lie on the periodic cell's faces: no surface.
+            assert!(
+                normal[2].abs() > 1.0 - 1e-9,
+                "a side at {:?}",
+                surface.middles[i]
+            );
+            if normal[2] < 0.0 {
+                lit_length += surface.lengths[i];
+                worst = worst.max((j[component] - lit).abs() / lit.abs());
+                let across: f64 = (0..3).filter(|&c| c != component).map(|c| j[c].abs()).sum();
+                worst = worst.max(across / lit.abs());
+            } else {
+                dark_length += surface.lengths[i];
+                let dark = j.iter().map(|v| v.abs()).fold(0.0, f64::max);
+                assert!(dark < 0.01 * lit.abs(), "ψ {psi}: {dark} behind the sheet");
+            }
+        }
+        assert!(
+            (lit_length - 10e-3).abs() < 1e-12,
+            "lit length {lit_length}"
+        );
+        assert!(
+            (dark_length - 10e-3).abs() < 1e-12,
+            "dark length {dark_length}"
+        );
+        eprintln!("ψ {psi}: J_s off by {worst:.2e}");
+        assert!(worst < 0.02, "ψ {psi}: J_s off by {worst}");
+    }
+}
+
+/// On a conducting cylinder of radius a under a unit plane wave, at the
+/// angle φ from the direction of travel: |J_s| with E along the axis (TM),
+/// |J_s| and |ρ_s| with H along it (TE), from the series of Hankel
+/// functions and their Wronskian.
+fn conducting_cylinder(frequency: f64, radius: f64, angle: f64) -> [f64; 3] {
+    const TERMS: usize = 24;
+    let k = 2.0 * PI * frequency / C_0;
+    let x = k * radius;
+    let y = bessel_y(TERMS + 2, x);
+    let j = |n: i32| bessel_j(n, x);
+    let h = |n: usize| Complex::new(j(n as i32), -y[n]);
+    let dh = |n: usize| {
+        let below = if n == 0 { -y[1] } else { y[n - 1] };
+        Complex::new(
+            (j(n as i32 - 1) - j(n as i32 + 1)) / 2.0,
+            -(below - y[n + 1]) / 2.0,
+        )
+    };
+    let (mut tm, mut te, mut charge) = (Complex::ZERO, Complex::ZERO, Complex::ZERO);
+    for n in 0..TERMS {
+        let weight = if n == 0 { 1.0 } else { 2.0 };
+        let phase = Complex::cis(-PI / 2.0 * n as f64) * weight;
+        let nf = n as f64;
+        tm += phase * (nf * angle).cos() / h(n);
+        te += phase * (nf * angle).cos() / dh(n);
+        charge += phase * nf * (nf * angle).sin() / dh(n);
+    }
+    let scale = 2.0 / (ETA_0 * PI * x);
+    let omega = 2.0 * PI * frequency;
+    [
+        scale * tm.abs(),
+        scale * te.abs(),
+        scale * charge.abs() / (omega * radius),
+    ]
+}
+
+/// The worst errors, as shares of the largest value, of |J_s| (and |ρ_s|
+/// with H along the axis) on a conducting rod against the series.
+fn rod_errors(psi: &str, cells: &str) -> [f64; 2] {
+    let (frequency, radius) = (3e9, 10e-3);
+    let mut project = project("100", "100", Boundary::Open, Boundary::Open);
+    project
+        .create_object(ObjectInput::new(
+            "rod",
+            MaterialId(1),
+            Shape::Circle {
+                center: Point::xz("50".into(), "50".into()),
+                radius: "10".into(),
+            },
+        ))
+        .unwrap();
+    plane_wave(&mut project, "0", psi);
+    surface_monitor(&mut project, MonitorField::SurfaceCurrent, "3");
+    surface_monitor(&mut project, MonitorField::SurfaceCharge, "3");
+    let results = run(&mut project, cells);
+    let current = surface_of(&results, 0);
+    let charge = surface_of(&results, 1);
+    let te = psi == "0";
+    let total: f64 = current.lengths.iter().sum();
+    assert!(
+        (total - 2.0 * PI * radius).abs() < 0.01 * 2.0 * PI * radius,
+        "the rod's outline is {total} m long"
+    );
+    let (mut current_off, mut charge_off): (f64, f64) = (0.0, 0.0);
+    let (mut current_top, mut charge_top): (f64, f64) = (0.0, 0.0);
+    for (i, normal) in current.normals.iter().enumerate() {
+        let [x, _, z] = current.middles[i];
+        // Out of the rod.
+        let radial = [(x - 50e-3) / radius, (z - 50e-3) / radius];
+        assert!(radial[0] * normal[0] + radial[1] * normal[2] > 0.99);
+        let angle = normal[0].atan2(normal[2]);
+        let [tm, te_current, te_charge] = conducting_cylinder(frequency, radius, angle);
+        let j = (0..3)
+            .map(|c| current.values[c][i].abs().powi(2))
+            .sum::<f64>()
+            .sqrt();
+        let expected = if te { te_current } else { tm };
+        current_off = current_off.max((j - expected).abs());
+        current_top = current_top.max(expected);
+        if te {
+            charge_off = charge_off.max((charge.values[0][i].abs() - te_charge).abs());
+            charge_top = charge_top.max(te_charge);
+        } else {
+            charge_off = charge_off.max(charge.values[0][i].abs());
+        }
+    }
+    let charge_share = if te {
+        charge_off / charge_top
+    } else {
+        // No charge with E along the axis: against what H along it gives.
+        charge_off * ETA_0 * 2.0 * PI * frequency * radius
+    };
+    [current_off / current_top, charge_share]
+}
+
+#[test]
+fn a_conducting_rod_carries_the_current_and_charge_the_series_says() {
+    for psi in ["90", "0"] {
+        let [current, charge] = rod_errors(psi, "30");
+        eprintln!("ψ {psi}: J_s off by {current:.2e}, ρ_s by {charge:.2e}");
+        // Measured: 3.5 % with E along the rod, where a conformal wall's
+        // floor spoils the H beside it; 0.4 % and 1.8 % with H along it.
+        let bound = if psi == "90" { 0.04 } else { 0.01 };
+        assert!(current < bound, "ψ {psi}: J_s off by {current}");
+        assert!(charge < 0.025, "ψ {psi}: ρ_s off by {charge}");
+    }
+}

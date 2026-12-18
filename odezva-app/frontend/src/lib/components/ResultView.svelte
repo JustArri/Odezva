@@ -70,6 +70,7 @@
     } from '$lib/fieldMap';
     import { generalViews, scatteringViews, series as complexSeries } from '$lib/complexViews';
     import { SeriesFrames } from '$lib/seriesFrames';
+    import { extrudeSegments, perTriangle } from '$lib/surfaceView';
     import {
         defaultNormal,
         lineAxis,
@@ -427,13 +428,30 @@
     const surfaceGrid = $derived.by(() => {
         const g = loadedGrid;
         if (surfaceCells === null || !g?.['grid.vertices'] || !g['grid.cells']) return null;
-        return {
+        const mesh = {
             vertices: scaled(g['grid.vertices'], units.length.scale),
             cells: g['grid.cells'].data,
-            normals: g['grid.normals'].data,
-            materials: g['grid.materials'].data
+            normals: g['grid.normals'].data
         };
+        const materials = g['grid.materials'].data;
+        if (g['grid.cells'].shape[1] !== 2) return { ...mesh, materials, cellOf: null };
+        // 2D: the outlines' segments as thin prisms, a tenth of the larger span deep along
+        // y and a fiftieth wide.
+        const span = [0, 2].map((a) => {
+            let [low, high] = [Infinity, -Infinity];
+            for (let i = a; i < mesh.vertices.length; i += 3) {
+                low = Math.min(low, mesh.vertices[i]);
+                high = Math.max(high, mesh.vertices[i]);
+            }
+            return high - low;
+        });
+        const size = Math.max(...span, 0) || 1;
+        const strips = extrudeSegments(mesh, 0.1 * size, 0.02 * size);
+        return { ...strips, materials: perTriangle(materials, strips.cellOf) };
     });
+    /** Per-cell values for the drawn triangles: a 2D surface's segment values per strip. */
+    const onSurface = <T extends ArrayLike<number>>(values: T): T | Float64Array =>
+        surfaceGrid?.cellOf ? perTriangle(values, surfaceGrid.cellOf) : values;
 
     /** The surface's box, as a grid of its two ends along each axis. */
     const surfaceBox = $derived.by(() => {
@@ -2448,10 +2466,15 @@
             planes={[]}
             surface={{
                 ...surfaceGrid,
-                values: shown.values,
+                values: shown.values && onSurface(shown.values),
                 vectors:
                     source && (arrowOptions || vectorShown) && source.x
-                        ? arrowVectors(source)
+                        ? Object.fromEntries(
+                              Object.entries(arrowVectors(source)).map(([c, v]) => [
+                                  c,
+                                  onSurface(v)
+                              ])
+                          )
                         : null
             }}
             arrows={arrowOptions}

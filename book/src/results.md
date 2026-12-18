@@ -60,9 +60,9 @@ grid
 │                 materials? }   the material id of each point, from solvers that tell
 ├── points { positions }         [points, axes], for solvers without a structured mesh
 └── surface { vertices,          [vertices, 3], m
-              cells,             [cells, 3], vertex indices, real
+              cells,             [cells, 3] ([cells, 2] in 2D), vertex indices, real
               normals,           [cells, 3], unit, out of the conductor
-              areas,             [cells], m²
+              areas,             [cells], m² (m in 2D)
               materials }        [cells], each cell's conductor
 ```
 
@@ -77,7 +77,8 @@ grid
   materials, so a reader should not interpolate across them. A point on a
   perfect conductor's surface belongs to the side outside it.
 - A **surface** holds values per cell, a triangle's value at its
-  centroid: `[cells]` for a scalar snapshot, `[times, cells]` for a
+  centroid (in 2D, a piece of an outline's at its middle, its vertices at
+  y = 0): `[cells]` for a scalar snapshot, `[times, cells]` for a
   series. A script integrates over it with the areas and normals alone:
   Σ J_s,z · area over a stretch of a wire, divided by its length, is the
   wire's current. Surface current and charge monitors give it.

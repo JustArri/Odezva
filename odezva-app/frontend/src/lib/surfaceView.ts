@@ -115,3 +115,58 @@ export function arrowCells(
     }
     return [...best.values()].map(({ cell }) => cell).sort((a, b) => a - b);
 }
+
+/**
+ * A 2D surface, segments of outlines in the x–z plane (`cells` 2 vertex indices each),
+ * drawn as thin prisms: `depth` along y and `width` out along each segment's normal, so
+ * that they show both from along y and from the side. Eight triangles per segment, all
+ * with the segment's normal; `cellOf` names each triangle's segment.
+ */
+export function extrudeSegments(
+    mesh: SurfaceMesh,
+    depth: number,
+    width: number
+): SurfaceMesh & { cellOf: Uint32Array } {
+    const count = Math.floor(mesh.cells.length / 2);
+    const vertices = new Float64Array(24 * count);
+    const cells = new Uint32Array(24 * count);
+    const normals = new Float64Array(24 * count);
+    const cellOf = new Uint32Array(8 * count);
+    // Corners: a and b on the outline, then out along the normal; in front, then behind.
+    const quads = [
+        [0, 1, 3, 2], // in front, y = −depth/2
+        [4, 6, 7, 5], // behind
+        [2, 3, 7, 6], // the outer side
+        [0, 4, 5, 1] // on the outline
+    ];
+    for (let s = 0; s < count; s++) {
+        const ends = [mesh.cells[2 * s], mesh.cells[2 * s + 1]];
+        const [nx, nz] = [mesh.normals[3 * s], mesh.normals[3 * s + 2]];
+        for (let k = 0; k < 8; k++) {
+            const v = ends[k & 1];
+            const out = k & 2 ? width : 0;
+            const at = 24 * s + 3 * k;
+            vertices[at] = mesh.vertices[3 * v] + out * nx;
+            vertices[at + 1] = ((k & 4 ? 1 : -1) * depth) / 2;
+            vertices[at + 2] = mesh.vertices[3 * v + 2] + out * nz;
+        }
+        quads.forEach(([a, b, c, d], q) => {
+            cells.set(
+                [a, b, c, a, c, d].map((k) => 8 * s + k),
+                24 * s + 6 * q
+            );
+        });
+        for (let t = 8 * s; t < 8 * s + 8; t++) {
+            cellOf[t] = s;
+            for (let i = 0; i < 3; i++) normals[3 * t + i] = mesh.normals[3 * s + i];
+        }
+    }
+    return { vertices, cells, normals, cellOf };
+}
+
+/** Per-segment values spread to the triangles `cellOf` maps them to. */
+export function perTriangle(values: ArrayLike<number>, cellOf: Uint32Array): Float64Array {
+    const out = new Float64Array(cellOf.length);
+    for (let t = 0; t < cellOf.length; t++) out[t] = values[cellOf[t]];
+    return out;
+}
