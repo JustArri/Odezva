@@ -1157,8 +1157,7 @@
                     title,
                     heading,
                     (cut) => phaseValues(cut, mapShown, phase),
-                    player,
-                    frameControls
+                    player
                 )}
             {:else}
                 {@render map2d(
@@ -1171,8 +1170,7 @@
                     title,
                     heading,
                     (cut) => mapValues(cut, mapShown, mapPartShown),
-                    player,
-                    frameControls
+                    player
                 )}
             {/if}
             <!-- One player for every part: moving it shows the field at that instant. -->
@@ -1186,10 +1184,9 @@
                     bind:playing={playerPlaying}
                     onmove={() => {
                         if (mapPartShown !== 'phase') mapPart = 'phase';
-                    }} />
-            {/snippet}
-            {#snippet frameControls()}
-                {@render phaseFrameControls(1 / data.frequency, phase)}
+                    }}>
+                    {@render phaseFrameControls(1 / data.frequency, phase, true)}
+                </Playback>
             {/snippet}
         </div>
     {:else if result.data.type === 'field_snapshot'}
@@ -2225,8 +2222,7 @@
     title: string,
     heading: Snippet | null,
     planeValues: ((cut: Record<string, NpyArray>) => ArrayLike<number> | null) | null,
-    player: Snippet | null = null,
-    side: Snippet | null = null
+    player: Snippet | null = null
 )}
     {@const shown = shownScale(values, planeValues, range, unit, diverging)}
     <!-- The player over the view's bottom edge, as on a video: it hides while playing
@@ -2273,11 +2269,6 @@
                 {/if}
             </div>
         </SideCard>
-        {#if side}
-            <SideCard name="playback" title="Playback">
-                {@render side()}
-            </SideCard>
-        {/if}
         {#if downloadsAside}
             <SideCard
                 name="downloads"
@@ -2639,8 +2630,8 @@
     </label>
 {/snippet}
 
-{#snippet phaseFrameControls(period: number, phase: number)}
-    <div class="text-muted flex flex-wrap items-center gap-3 text-xs">
+{#snippet phaseFrameControls(period: number, phase: number, compact = false)}
+    <div class={['flex flex-wrap items-center gap-3 text-xs', !compact && 'text-muted']}>
         <select
             class="control h-7 w-auto py-0 text-xs"
             aria-label="Frames per period"
@@ -2651,10 +2642,14 @@
                 <option value={count}>{count} frames</option>
             {/each}
         </select>
-        <span class="tabular-nums">
+        <span class="tabular-nums" title="The instant within one period">
             t = {formatNumber(((phase / 360) * period) / units.time.scale)}
-            {units.time.name} of a period of {formatNumber(period / units.time.scale)}
-            {units.time.name}
+            {#if compact}
+                / {formatNumber(period / units.time.scale)} {units.time.name}
+            {:else}
+                {units.time.name} of a period of {formatNumber(period / units.time.scale)}
+                {units.time.name}
+            {/if}
         </span>
     </div>
 {/snippet}
