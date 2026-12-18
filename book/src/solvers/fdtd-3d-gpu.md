@@ -15,7 +15,8 @@ where they meet, that may vary in space and time, be dispersive or
 nonlinear; perfect conductors with conformal walls, every boundary with
 a convolutional PML on open faces, plane waves at any angle, waveguide
 ports with port signals, probes, field monitors at frequencies and at
-times, and the energy balance, but for what dispersive materials absorb,
+times, extrapolated stops, and the energy balance, but for what
+dispersive materials absorb,
 whose polarizations stay on the GPU. It needs
 a GPU with Vulkan, Metal or DirectX 12; a run on a machine without one,
 or whose grid needs a buffer larger than the GPU binds, fails and says

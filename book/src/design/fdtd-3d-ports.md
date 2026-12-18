@@ -146,8 +146,10 @@ below).
 - `reference_impedance` and line impedances (voltage paths come with
   phase 5's monitors).
 - Ports in lossy, dispersive, varying or nonlinear media at the face.
-- Extrapolation of the stop. Port signals and the energy balance came
-  right after the ports, as in 2D ([solver](../solvers/fdtd-3d.md#energy-balance)).
+- Extrapolation of the stop, which came later
+  ([solver](../solvers/fdtd-3d.md#stopping)). Port signals and the
+  energy balance came right after the ports, as in 2D
+  ([solver](../solvers/fdtd-3d.md#energy-balance)).
 
 ## Tests
 

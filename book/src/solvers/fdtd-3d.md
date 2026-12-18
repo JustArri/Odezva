@@ -15,7 +15,8 @@ any angle, Bloch-periodic cells for plane waves crossing periodic faces
 at an angle, waveguide ports with S-parameters and port signals, lumped
 elements, diodes, Touchstone blocks, circuits, discrete ports and voltage
 and current sources on paths of edges, probes, field monitors at
-frequencies and at times, and the energy balance. Current densities and
+frequencies and at times, far fields, the energy balance, and the
+energy-decay and duration stops with extrapolation. Current densities and
 field sources are not taken yet; a run that needs them fails and names
 the excitation.
 
@@ -32,6 +33,8 @@ The GUI draws 3D projects in a 3D view and edits them in its forms.
 | `pml_cells` | Boundaries | 4 to 100: cells of CPML outside each open face | 12 |
 | `stop` | Stop | `energy_decay` or `duration` | `energy_decay` |
 | `level_db` | Stop | negative dB: the energy decay that stops a run | −40 |
+| `extrapolate` | Stop | `off` or `on`, when `stop` is `energy_decay`: stop once the spectra, completed from the modes their signals ring with, settle | `off` |
+| `extrapolation_db` | Stop | a number below 0, in dB, with `extrapolate` on: how little the completed spectra may still change between checks | −40 |
 | `time_limit`, `max_time` | Stop | automatic, or the longest simulated time an energy-decay run may take | automatic |
 | `duration` | Stop | a time, for `duration` | 10 ns |
 | `frequency_points` | Results | frequencies of probe spectra over the frequencies of interest | 1001 |
@@ -199,6 +202,24 @@ port across a strip line of impedance η₀ sees both halves to 2·10⁻³ in
 S₁₁, a resistor and a capacitor across the line load a port as the
 transmission line's formula says to 3·10⁻³, and two dipoles couple
 reciprocally, |S₂₁ − S₁₂| below 10⁻³ with a coupling above 0.05.
+
+## Stopping
+
+As the [1D FDTD's](fdtd-1d.md#stopping): the energy decay ends at its
+level, at settled extrapolated spectra ([design](../design/extrapolation.md)),
+or at its time limit; the duration at its time. A run that ends with more
+than −40 dB of its peak energy left, not extrapolated, warns that its
+spectra are of a truncated signal.
+
+Extrapolation completes the S-parameters, port signals' spectra and
+probe spectra from the modes their signals ring with. Field monitors at
+frequencies, far fields and the energy balance need the whole field:
+they keep what they had at the stop and say so. Runs with nonlinear or
+time-varying materials, and Bloch-periodic runs, are not extrapolated
+and say why. On the GPU a batch ends at each check, so the fields and
+their energy are there if the run stops. A cavity of εr 60 in a guide
+(the test) stops after 35 % of the steps of a run to −100 dB, its S
+within 4·10⁻⁵, on the CPU and the GPU alike.
 
 ## Energy balance
 

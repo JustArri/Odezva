@@ -2836,3 +2836,75 @@ fn a_port_inside_a_metal_guide_launches_its_mode_whole() {
         );
     }
 }
+
+/// A guide with a stretch of εr 60 between its ports: a cavity that rings
+/// long after the pulse, run to −100 dB, or stopped once the extrapolated
+/// spectra settle to −60 dB, with the checks' budget lifted.
+fn ringing_guide_run(extrapolate: bool, solver: &str) -> Results<Array> {
+    super::CHECK_SHARE.with(|share| share.set(f64::INFINITY));
+    let mut project = guide(("20", "10", "50"), ("9", "12"));
+    let filling = material(&mut project, "60", "0");
+    project
+        .create_object(ObjectInput::new(
+            "filling",
+            filling,
+            cuboid(("0", "0", "20"), ("20", "10", "30")),
+        ))
+        .unwrap();
+    eigen_port(&mut project, "in", Face::ZMin, &[1]);
+    eigen_port(&mut project, "out", Face::ZMax, &[1]);
+    probe(&mut project, Component::Y, ("10", "5", "25"));
+    s_parameters(&mut project);
+    let setup = SolverSetup::new(solver)
+        .with("cells_per_wavelength", "10")
+        .with("min_cell_size", "0.01")
+        .with("frequency_points", "31")
+        .with_choice("stop", "energy_decay")
+        .with("level_db", "-100");
+    let setup = match extrapolate {
+        true => setup
+            .with_choice("extrapolate", "on")
+            .with("extrapolation_db", "-60"),
+        false => setup,
+    };
+    match solver {
+        "fdtd_3d_gpu" => run_on(&mut project, setup, &Fdtd3dGpu),
+        _ => run_on(&mut project, setup, &Fdtd3d),
+    }
+    .unwrap()
+}
+
+/// The largest difference between two runs' S-parameters.
+fn s_moved(a: &Results<Array>, b: &Results<Array>) -> f64 {
+    let ((_, n, expected), (_, m, found)) = (s_matrix(a), s_matrix(b));
+    assert_eq!((n, m), (2, 2));
+    expected
+        .iter()
+        .zip(&found)
+        .map(|(a, b)| (*a - *b).abs())
+        .fold(0.0, f64::max)
+}
+
+/// The run to −100 dB, some 32 000 steps, runs on the GPU; both solvers'
+/// extrapolated runs are held to it.
+#[test]
+fn extrapolation_stops_a_ringing_guide_early_with_the_same_spectra() {
+    if let Err(why) = super::gpu::probe() {
+        eprintln!("skipped: {why}");
+        return;
+    }
+    let full = ringing_guide_run(false, "fdtd_3d_gpu");
+    let long = signal(&full, 0).2.len();
+    for solver in ["fdtd_3d_gpu", "fdtd_3d"] {
+        let short = ringing_guide_run(true, solver);
+        assert!(short.warnings.is_empty(), "{solver}: {:?}", short.warnings);
+        let brief = signal(&short, 0).2.len();
+        let moved = s_moved(&full, &short);
+        eprintln!("{solver}: stopped after {brief} of {long} samples, S moved by {moved:.2e}");
+        assert!(
+            brief * 2 < long,
+            "{solver}: stopped after {brief} of {long} samples"
+        );
+        assert!(moved < 1e-3, "{solver}: the S-parameters moved by {moved}");
+    }
+}
