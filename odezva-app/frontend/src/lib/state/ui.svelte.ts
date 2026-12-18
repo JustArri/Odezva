@@ -22,6 +22,8 @@ interface Layout {
     sampledColors: boolean;
     structure: StructureSetting;
     fieldSmooth: boolean;
+    fieldDb: boolean;
+    fieldDbFloor: number;
     field3d: boolean;
     fieldColormaps: Partial<Record<ColormapKind, ColormapId>>;
     complexViews: Record<string, string>;
@@ -72,6 +74,8 @@ const defaults: Layout = {
     sampledColors: true,
     structure: { show: true, opacity: 0.25 },
     fieldSmooth: true,
+    fieldDb: false,
+    fieldDbFloor: -40,
     field3d: false,
     fieldColormaps: {},
     complexViews: {},
@@ -208,6 +212,23 @@ export const ui = {
     },
     set fieldSmooth(smooth: boolean) {
         state.fieldSmooth = smooth;
+        remember();
+    },
+    /** Whether field maps of magnitudes show in dB under the top of their range. */
+    get fieldDb(): boolean {
+        return state.fieldDb === true;
+    },
+    set fieldDb(db: boolean) {
+        state.fieldDb = db;
+        remember();
+    },
+    /** The lowest level a dB map tells apart, negative; weaker values take its color. */
+    get fieldDbFloor(): number {
+        const floor = state.fieldDbFloor;
+        return Number.isFinite(floor) && floor < 0 && floor >= -200 ? floor : defaults.fieldDbFloor;
+    },
+    set fieldDbFloor(floor: number) {
+        state.fieldDbFloor = floor;
         remember();
     },
     /** Whether 3D fields show in a 3D view rather than on one flat cut. */

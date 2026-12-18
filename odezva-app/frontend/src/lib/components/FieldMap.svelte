@@ -3,6 +3,7 @@
     import { fitAspect, mapRange, nearest, rasterize, ticks } from '$lib/fieldMap';
     import { ui } from '$lib/state/ui.svelte';
     import { formatNumber } from '$lib/units';
+    import MathName from './MathName.svelte';
 
     let {
         x,
@@ -281,10 +282,12 @@
         {:else if hover}
             {axes[0]} = {formatNumber(x[hover.i])}
             {lengthUnit}, {axes[1]} = {formatNumber(z[hover.k])}
-            {lengthUnit}: {valueName} = {formatNumber(values[hover.i * z.length + hover.k])}
+            {lengthUnit}: <MathName name={valueName} /> = {formatNumber(
+                values[hover.i * z.length + hover.k]
+            )}
             {valueUnit}
         {:else}
-            {valueName} from {formatNumber(range[0])} to {formatNumber(range[1])}
+            <MathName name={valueName} /> from {formatNumber(range[0])} to {formatNumber(range[1])}
             {valueUnit}
         {/if}
     </p>
