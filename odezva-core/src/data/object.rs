@@ -670,7 +670,7 @@ impl Object {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Objects {
-    items: Collection<ObjectId, Object>,
+    pub(crate) items: Collection<ObjectId, Object>,
 }
 
 #[cfg(feature = "openapi")]

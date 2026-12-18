@@ -588,7 +588,7 @@ impl Element {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Elements {
-    items: Collection<ElementId, Element>,
+    pub(crate) items: Collection<ElementId, Element>,
 }
 
 #[cfg(feature = "openapi")]

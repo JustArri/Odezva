@@ -604,7 +604,7 @@ fn angle_si(quantity: Quantity) -> crate::Real {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Materials {
-    items: Collection<MaterialId, Material>,
+    pub(crate) items: Collection<MaterialId, Material>,
 }
 
 #[cfg(feature = "openapi")]

@@ -138,6 +138,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
  - Project model
 
 ### Changed
+ - a deleted entity's id is never given to another, also after reopening the project
  - the roadmap notes the bug-finding pass and its open questions
  - the 3D FDTD sets up and steps faster: about 3x on the CPU and on the GPU for a 2.5M-point grid
  - time monitors take a snapshot every Nth time step, automatic or set, instead of at a step in seconds, and their playback shows the spacing

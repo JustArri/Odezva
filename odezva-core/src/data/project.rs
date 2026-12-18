@@ -226,6 +226,44 @@ pub struct ProjectDefinition {
     pub(crate) excitations: Excitations,
     pub(crate) outputs: Outputs,
     pub(crate) setups: Setups,
+
+    #[serde(default)]
+    pub(crate) next_ids: NextIds,
+}
+
+/// The id each collection gives its next entity. Saved, so that a deleted
+/// entity's id stays unused after the project is reopened.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NextIds {
+    #[serde(skip_serializing_if = "is_zero")]
+    pub materials: usize,
+
+    #[serde(skip_serializing_if = "is_zero")]
+    pub geometry: usize,
+
+    #[serde(skip_serializing_if = "is_zero")]
+    pub groups: usize,
+
+    #[serde(skip_serializing_if = "is_zero")]
+    pub elements: usize,
+
+    #[serde(skip_serializing_if = "is_zero")]
+    pub signals: usize,
+
+    #[serde(skip_serializing_if = "is_zero")]
+    pub excitations: usize,
+
+    #[serde(skip_serializing_if = "is_zero")]
+    pub outputs: usize,
+
+    #[serde(skip_serializing_if = "is_zero")]
+    pub setups: usize,
+}
+
+fn is_zero(count: &usize) -> bool {
+    *count == 0
 }
 
 /// Every geometry node's parent, from the objects and groups.
@@ -237,6 +275,35 @@ fn parents<'a>(objects: &'a Objects, groups: &'a Groups) -> impl Fn(Node) -> Opt
 }
 
 impl ProjectDefinition {
+    /// The collections' counters as they stand.
+    fn counted_next_ids(&self) -> NextIds {
+        NextIds {
+            materials: self.materials.items.next_id(),
+            geometry: self.geometry.items.next_id(),
+            groups: self.groups.items.next_id(),
+            elements: self.elements.items.next_id(),
+            signals: self.signals.items.next_id(),
+            excitations: self.excitations.items.next_id(),
+            outputs: self.outputs.items.next_id(),
+            setups: self.setups.items.next_id(),
+        }
+    }
+
+    /// Continues the collections' counters from the loaded ones.
+    fn resume_next_ids(&mut self) -> Result<(), String> {
+        let next = self.next_ids;
+        self.materials.items.resume_from(next.materials)?;
+        self.geometry.items.resume_from(next.geometry)?;
+        self.groups.items.resume_from(next.groups)?;
+        self.elements.items.resume_from(next.elements)?;
+        self.signals.items.resume_from(next.signals)?;
+        self.excitations.items.resume_from(next.excitations)?;
+        self.outputs.items.resume_from(next.outputs)?;
+        self.setups.items.resume_from(next.setups)?;
+        self.next_ids = self.counted_next_ids();
+        Ok(())
+    }
+
     /// Whether the entity a setup may leave out exists.
     pub(crate) fn contains(&self, entity: Switchable) -> bool {
         match entity {
@@ -434,6 +501,11 @@ impl ProjectDefinition {
 
 impl Serialize for Project {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        debug_assert_eq!(
+            self.definition.next_ids,
+            self.definition.counted_next_ids(),
+            "an edit did not record the id counters"
+        );
         self.definition.serialize(serializer)
     }
 }
@@ -443,6 +515,7 @@ impl<'de> Deserialize<'de> for Project {
         let mut definition = ProjectDefinition::deserialize(deserializer)?;
         definition.drop_unowned_expressions();
         definition.validate().map_err(D::Error::custom)?;
+        definition.resume_next_ids().map_err(D::Error::custom)?;
         let mut project = Self::from_definition(definition);
         project.mark_saved();
         Ok(project)
@@ -491,6 +564,7 @@ impl Project {
             excitations: Excitations::default(),
             outputs: Outputs::default(),
             setups: Setups::default(),
+            next_ids: NextIds::default(),
         }))
     }
 
@@ -501,6 +575,7 @@ impl Project {
             .chain(definition.groups.ids().into_iter().map(Node::Group))
             .collect();
         definition.order.normalize(nodes);
+        definition.next_ids = definition.counted_next_ids();
         Self {
             definition,
             revision: 0,
@@ -572,7 +647,7 @@ impl Project {
     pub fn set_name(&mut self, name: String) -> Result<(), ProjectError> {
         check_name(&name)?;
         self.definition.name = name;
-        self.revision += 1;
+        self.record_edit();
         Ok(())
     }
 
@@ -581,7 +656,7 @@ impl Project {
     pub fn set_units(&mut self, units: Units) {
         if units != self.definition.units {
             self.definition.units = units;
-            self.revision += 1;
+            self.record_edit();
             self.dirty = true;
         }
     }
@@ -649,7 +724,7 @@ impl Project {
         self.definition.units = units;
         self.finish_edit(&changes);
         if changes.is_empty() {
-            self.revision += 1;
+            self.record_edit();
         }
         // The model carries the units.
         self.dirty = true;
@@ -1376,12 +1451,19 @@ impl Project {
         self.model.insert(Model::build(revision, &self.definition))
     }
 
+    /// Counts an edit, and keeps the saved id counters up with the ones
+    /// a creation advanced.
+    fn record_edit(&mut self) {
+        self.revision += 1;
+        self.definition.next_ids = self.definition.counted_next_ids();
+    }
+
     /// Evaluates the Engine after an edit and records it. Any edit that changes
     /// expressions can change the model.
     fn finish_edit(&mut self, changes: &ChangeSet) {
         self.definition.expressions.evaluate_pending();
         if !changes.is_empty() {
-            self.revision += 1;
+            self.record_edit();
         }
         if !changes.invalidated_expressions().is_empty()
             || !changes.deleted_expressions().is_empty()
@@ -1394,7 +1476,7 @@ impl Project {
     /// the model, even when no expression changed (a rename, a new material).
     fn finish_entity_edit(&mut self, _changes: &ChangeSet) {
         self.definition.expressions.evaluate_pending();
-        self.revision += 1;
+        self.record_edit();
         self.dirty = true;
     }
 
@@ -3922,6 +4004,29 @@ mod tests {
         let json = serde_json::to_string(&project).unwrap();
         let loaded: Project = serde_json::from_str(&json).unwrap();
         assert_eq!(loaded.fingerprint(), project.fingerprint());
+    }
+
+    #[test]
+    fn a_deleted_id_is_never_given_again() {
+        let mut project = project();
+        add(&mut project, "0", "10");
+        project
+            .create_output(probe("a", Component::X, "1"))
+            .unwrap();
+        let last = project
+            .create_output(probe("b", Component::X, "2"))
+            .unwrap();
+        project.delete_output(last).unwrap();
+        let next = project
+            .create_output(probe("c", Component::X, "3"))
+            .unwrap();
+        assert!(next > last);
+        project.delete_output(next).unwrap();
+
+        let json = serde_json::to_string(&project).unwrap();
+        let mut loaded: Project = serde_json::from_str(&json).unwrap();
+        let reloaded = loaded.create_output(probe("d", Component::X, "4")).unwrap();
+        assert!(reloaded > next);
     }
 
     #[test]

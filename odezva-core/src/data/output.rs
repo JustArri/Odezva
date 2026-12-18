@@ -526,7 +526,7 @@ impl Output {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Outputs {
-    items: Collection<OutputId, Output>,
+    pub(crate) items: Collection<OutputId, Output>,
 }
 
 #[cfg(feature = "openapi")]
