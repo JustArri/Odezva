@@ -149,8 +149,9 @@ builds embed `frontend/build`; debug builds read it from disk at run time,
 so a rebuilt front end shows on reload. Without a build, every page says
 how to make one, and the Rust build still succeeds.
 
-Development: `scripts/dev.sh` runs the editor, the job service and
-`bun run dev` together, with prefixed output; Ctrl+C stops all three, and
+Development: `scripts/dev.sh` builds the editor, the job services and
+the solvers once, writes the GUI's API clients with those programs, and
+runs them with the GUI's dev server, with prefixed output; Ctrl+C stops all three, and
 when one exits the others stop too (`EDITOR_BIND`, `RUNTIME_BIND` and
 `GUI_PORT` for other addresses).
 Separately: run the services (`cargo run -p odezva-editor`, port 8081;

@@ -336,6 +336,15 @@ component branches on the dimension.
 - Debug builds are far slower than release ones for anything numeric,
   compression included: `scripts/dev.sh --release` runs optimized
   builds.
+- `cargo run -p <one package>` after a build of several packages builds
+  that package again: cargo resolves the dependencies' features per
+  build, and one package alone asks for fewer (`serde_json` without
+  `float_roundtrip`, `tower-http` without `trace`), which is a different
+  build. In release, with full LTO, that took two minutes per service,
+  and the services waited for each other on cargo's build lock, after a
+  debug build that `bun run dev` started for the API specs. `dev.sh` now
+  builds once and runs the programs from `target/` directly, and writes
+  the specs with them.
 
 ## An energy balance that counted the stored energy twice
 
