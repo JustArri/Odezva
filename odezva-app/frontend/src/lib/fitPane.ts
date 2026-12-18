@@ -36,8 +36,12 @@ export function fitToPane(
         fit(Math.floor(scroller.clientHeight - top - padding - below - chrome));
     };
     const observer = new ResizeObserver(measure);
+    // Every box up to the pane: what follows the view, such as a section opened or folded,
+    // resizes one of them without resizing the pane.
     observer.observe(scroller);
-    if (element.parentElement) observer.observe(element.parentElement);
+    for (let box = element.parentElement; box && box !== scroller; box = box.parentElement) {
+        observer.observe(box);
+    }
     measure();
     return () => observer.disconnect();
 }
