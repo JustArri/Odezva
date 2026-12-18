@@ -118,7 +118,17 @@
         canvas.width = width;
         canvas.height = height;
         if (!values) return;
-        const pixels = rasterize(values, x, z, width, height, range, colormap, dark);
+        const pixels = rasterize(
+            values,
+            x,
+            z,
+            width,
+            height,
+            range,
+            colormap,
+            dark,
+            ui.fieldSmooth
+        );
         canvas.getContext('2d')?.putImageData(new ImageData(pixels, width, height), 0, 0);
     });
 
@@ -161,7 +171,7 @@
             style:top="{margin.top}px"
             style:width="{box.width}px"
             style:height="{box.height}px"
-            style:image-rendering="pixelated"
+            style:image-rendering={ui.fieldSmooth ? 'auto' : 'pixelated'}
             aria-label="{valueName} over x and z"
             onpointermove={onMove}
             onpointerleave={() => (hover = null)}>

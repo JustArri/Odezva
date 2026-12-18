@@ -21,6 +21,7 @@ interface Layout {
     phaseFrames: number;
     sampledColors: boolean;
     structure: StructureSetting;
+    fieldSmooth: boolean;
     fieldColormaps: Partial<Record<ColormapKind, ColormapId>>;
     complexViews: Record<string, string>;
     canvasGrids: Record<string, CanvasGrid>;
@@ -69,6 +70,7 @@ const defaults: Layout = {
     phaseFrames: 36,
     sampledColors: true,
     structure: { show: true, opacity: 0.25 },
+    fieldSmooth: true,
     fieldColormaps: {},
     complexViews: {},
     canvasGrids: {},
@@ -196,6 +198,14 @@ export const ui = {
     },
     set structure(setting: StructureSetting) {
         state.structure = setting;
+        remember();
+    },
+    /** Whether 2D field maps blend between grid points rather than fill each point's cell. */
+    get fieldSmooth(): boolean {
+        return state.fieldSmooth !== false;
+    },
+    set fieldSmooth(smooth: boolean) {
+        state.fieldSmooth = smooth;
         remember();
     },
     /** The color map of 2D field maps of a kind; signed values and magnitudes each keep their own. */
