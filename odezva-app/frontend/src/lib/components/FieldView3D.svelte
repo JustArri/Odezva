@@ -47,6 +47,8 @@
     import { ui } from '$lib/state/ui.svelte';
     import { formatNumber } from '$lib/units';
     import MathName from './MathName.svelte';
+    import VectorLegend from './VectorLegend.svelte';
+    import type { VectorColormapId } from '$lib/vectorColormaps';
 
     let {
         grid,
@@ -59,6 +61,7 @@
         valueName,
         valueUnit,
         arrows = null,
+        vectorColors = null,
         height = 480
     }: {
         /** The volume's node coordinates along x, y and z, in display units. */
@@ -76,6 +79,8 @@
         valueUnit: string;
         /** Arrows of the planes' `vectors`, or none. */
         arrows?: ArrowOptions | null;
+        /** Planes colored by the whole vector, their `vectors`, whose length is `values`. */
+        vectorColors?: VectorColormapId | null;
         height?: number;
     } = $props();
 
@@ -151,7 +156,13 @@
     // The field under the pointer, on the first plane it shows through to.
     const raycaster = new THREE.Raycaster();
     let pointer: THREE.Vector2 | null = null;
-    let probe = $state<{ at: number[]; value: number; color: string } | null>(null);
+    let probe = $state<{
+        at: number[];
+        value: number;
+        color: string;
+        /** The vector's components, when the planes show it whole. */
+        components: number[] | null;
+    } | null>(null);
 
     function readProbe() {
         probe = null;
@@ -193,7 +204,19 @@
             // On the plane exactly, not where rounding puts the hit.
             const at = hit.point.toArray();
             at[AXES.indexOf(normal)] = grid[normal][plane.index];
-            probe = { at, value, color: `rgb(${r} ${g} ${b})` };
+            const vectors = vectorColors ? plane.vectors : null;
+            const components = vectors
+                ? AXES.map((axis) => {
+                      const of = vectors[axis];
+                      return of
+                          ? valueAt(of, xs, zs, a, c, ui.fieldSmooth, plane.regions, region)
+                          : 0;
+                  })
+                : null;
+            // Rounding leaves crumbs where a component is zero.
+            const largest = Math.max(...(components ?? []).map(Math.abs));
+            const cleaned = components?.map((v) => (Math.abs(v) < 1e-9 * largest ? 0 : v));
+            probe = { at, value, color: `rgb(${r} ${g} ${b})`, components: cleaned ?? null };
             return;
         }
     }
@@ -375,7 +398,8 @@
                 ui.fieldSmooth,
                 plane.regions,
                 blank,
-                plane.regions ? (quad.materials?.ids ?? null) : null
+                plane.regions ? (quad.materials?.ids ?? null) : null,
+                vectorColors && plane.vectors ? { ...plane.vectors, colors: vectorColors } : null
             );
             quad.context.putImageData(new ImageData(pixels, w, h), 0, 0);
             quad.texture.needsUpdate = true;
@@ -603,6 +627,9 @@
                         style:background={probe.color}>
                     </span>
                     <MathName name={valueName} /> =
+                    {#if probe.components}
+                        ({probe.components.map((v) => formatNumber(v)).join(', ')}), length
+                    {/if}
                     {Number.isFinite(probe.value) ? formatNumber(probe.value) : '—'}
                     {valueUnit}
                     <span class="text-muted">
@@ -622,29 +649,37 @@
                 <Icon icon={scan} class="size-3.5" />
             </button>
         </div>
-        <div class="text-muted flex flex-col justify-between text-[11px] tabular-nums">
-            <span>{formatNumber(scale.range[1])}</span>
-            <div
-                class="relative w-3 flex-1 rounded-sm"
-                role="img"
-                aria-label="Color scale of {scale.name}"
-                style:background={colormapGradient(colormap, dark)}>
-                {#if probe && !arrowScale && Number.isFinite(probe.value) && scale.range[1] > scale.range[0]}
-                    {@const t = (probe.value - scale.range[0]) / (scale.range[1] - scale.range[0])}
-                    <!-- Where the value under the pointer sits on the scale. -->
-                    <span
-                        class="border-fg bg-canvas/40 absolute -inset-x-1 h-1 -translate-y-1/2 rounded-sm border"
-                        style:top="{(1 - Math.min(Math.max(t, 0), 1)) * 100}%">
-                    </span>
-                {/if}
+        {#if vectorColors && !arrowScale}
+            <VectorLegend colors={vectorColors} {dark} size={48} />
+        {:else}
+            <div class="text-muted flex flex-col justify-between text-[11px] tabular-nums">
+                <span>{formatNumber(scale.range[1])}</span>
+                <div
+                    class="relative w-3 flex-1 rounded-sm"
+                    role="img"
+                    aria-label="Color scale of {scale.name}"
+                    style:background={colormapGradient(colormap, dark)}>
+                    {#if probe && !arrowScale && Number.isFinite(probe.value) && scale.range[1] > scale.range[0]}
+                        {@const t =
+                            (probe.value - scale.range[0]) / (scale.range[1] - scale.range[0])}
+                        <!-- Where the value under the pointer sits on the scale. -->
+                        <span
+                            class="border-fg bg-canvas/40 absolute -inset-x-1 h-1 -translate-y-1/2 rounded-sm border"
+                            style:top="{(1 - Math.min(Math.max(t, 0), 1)) * 100}%">
+                        </span>
+                    {/if}
+                </div>
+                <span>{formatNumber(scale.range[0])}</span>
             </div>
-            <span>{formatNumber(scale.range[0])}</span>
-        </div>
+        {/if}
     </div>
     <p class="text-muted text-xs tabular-nums">
-        <MathName name={scale.name} /> from {formatNumber(scale.range[0])} to {formatNumber(
-            scale.range[1]
-        )}
+        <MathName name={scale.name} />
+        {#if vectorColors && !arrowScale}
+            full color at {formatNumber(scale.range[1])}
+        {:else}
+            from {formatNumber(scale.range[0])} to {formatNumber(scale.range[1])}
+        {/if}
         {scale.unit}
     </p>
 </div>

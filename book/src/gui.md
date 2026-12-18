@@ -244,6 +244,21 @@ with a color bar and the value under the mouse below it:
   weak fields beside strong ones. **Max** fixes the top of the color
   range (0 dB on a dB scale) for the result shown; stronger values take
   the top color, and empty goes back to the values' own range.
+- A 3D result's cuts and planes share one scale, its whole volume's
+  range (and 0 dB at the volume's largest value), so a cut where the
+  field is weak looks weak and cuts compare.
+- **E⃗** (after |E⃗|) colors each point by all three components of the
+  real field at the instant shown: **Re**, **Im**, a phase played, or a
+  series' frame. Its **Colors** are its own:
+  - **Direction × strength** (the default) and **Direction only**: the
+    hue gives the direction in x–y, lighter toward +z and darker toward
+    −z; the first also fades weak fields to the background.
+  - **RGB = x, y, z** (signed, gray at zero) and **RGB = |x|, |y|, |z|**
+    (black at zero).
+
+  A disk of the x–y plane, with swatches for ±z, stands for the color
+  scale. The top of the range takes full color, and **Max** sets it. The
+  readout gives the components and the length.
 - **Phase** plays a frequency monitor through one period: each frame
   (36 by default, 10° apart; the count is chosen below the player and
   remembered) shows the field at that instant, Re{c·e^{jφ}} of

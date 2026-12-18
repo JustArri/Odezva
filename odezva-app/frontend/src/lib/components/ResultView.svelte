@@ -31,6 +31,7 @@
     import type { TouchstoneFormat } from '$lib/generated/runtime/models';
     import { fieldSymbols, monitorFields, type Parameter } from '$lib/outputs';
     import { colormapsOf, type ColormapId, type ColormapKind } from '$lib/colormaps';
+    import { isVectorColormap, vectorColormaps } from '$lib/vectorColormaps';
     import type { MonitorField } from '$lib/generated/runtime/models';
     import type { ProjectStore } from '$lib/state/project.svelte';
     import {
@@ -424,7 +425,7 @@
                 normal: axis,
                 index,
                 values: cut && values(cut),
-                vectors: cut && arrows && arrowsShown ? arrowVectors(cut) : null,
+                vectors: cut && ((arrows && arrowsShown) || vectorShown) ? arrowVectors(cut) : null,
                 regions:
                     loadedGrid && volume
                         ? (sliceArrays(loadedGrid, volume, axis, index)['grid.materials']?.data ??
@@ -634,8 +635,11 @@
     const phasorMagnitudeName = $derived(symbol ? `|${hatSymbol}\u20d7|` : 'Magnitude');
     // The magnitude of the vector differs from a component's only with two or more.
     const mapChoices = $derived<MapComponent[]>(
-        components.length > 1 ? [...components, 'magnitude'] : [...components]
+        components.length > 1 ? [...components, 'magnitude', 'vector'] : [...components]
     );
+    // The vector itself: E⃗, colored by all its components.
+    const vectorName = $derived(symbol ? `${symbol}\u20d7` : 'Vector');
+    const phasorVectorName = $derived(symbol ? `${hatSymbol}\u20d7` : 'Vector');
 
     // A 2D snapshot's map: a component or the magnitude, and its part.
     let mapComponent = $state<MapComponent | null>(null);
@@ -650,10 +654,21 @@
             ? mapPart === 're' || mapPart === 'im'
                 ? 'abs'
                 : mapPart
-            : mapPart === 'peak'
-              ? 'abs'
-              : mapPart
+            : mapShown === 'vector'
+              ? mapPart === 'im' || mapPart === 'phase'
+                  ? mapPart
+                  : 're'
+              : mapPart === 'peak'
+                ? 'abs'
+                : mapPart
     );
+    /** Whether a map shows the whole vector, colored by its components. */
+    const vectorShown = $derived(
+        mapShown === 'vector' &&
+            (result.data.type === 'field_snapshot' || result.data.type === 'field_series')
+    );
+    /** Whether a field map's values are signed: a component's, not a length. */
+    const signedMap = $derived(mapShown !== 'magnitude' && mapShown !== 'vector');
     const partNames = {
         re: 'Re',
         im: 'Im',
@@ -693,7 +708,7 @@
         diverging: boolean
     ): ShownScale {
         const top = clampTop ?? range?.[1] ?? null;
-        if (diverging || !ui.fieldDb) {
+        if (diverging || !ui.fieldDb || vectorShown) {
             const clamped: [number, number] | null =
                 clampTop === null ? range : diverging ? [-clampTop, clampTop] : [0, clampTop];
             return { values, planeValues, range: clamped, unit, diverging };
@@ -842,24 +857,34 @@
         ui.phaseFrames = count;
         phaseFrame = Math.round((phase / 360) * count) % count;
     }
+    // A volume's cuts and planes share one scale, the whole volume's, so they compare: a
+    // weak cut does not fill the colors as a strong one does.
     const phaseRange = $derived.by<[number, number] | null>(() => {
         if (!arrays || result.data.type !== 'field_snapshot' || !isMap2d(arrays)) return null;
-        return mapRange(mapValues(arrays, mapShown, 'abs'), mapShown !== 'magnitude');
+        const whole = volume && loadedArrays ? loadedArrays : arrays;
+        return mapRange(mapValues(whole, mapShown, 'abs'), signedMap);
     });
 
-    // In 3D the period's range covers every plane shown.
-    const phaseRange3d = $derived.by<[number, number] | null>(() => {
-        if (!shows3d || result.data.type !== 'field_snapshot') return null;
-        const planes = fieldPlanes((cut) => mapValues(cut, mapShown, 'abs'));
-        const all = planes.flatMap((plane) => (plane.values ? Array.from(plane.values) : []));
-        return all.length ? mapRange(all, mapShown !== 'magnitude') : null;
+    /** A volume's range of what its maps show, over all of it; null for others, whose
+     * maps take their own values' range. */
+    const volumeRange = $derived.by<[number, number] | null>(() => {
+        if (!volume || volumeLine || !loadedArrays || seriesRefs) return null;
+        if (result.data.type === 'field_snapshot' && mapPartShown !== 'phase')
+            return mapRange(
+                mapValues(loadedArrays, mapShown, mapPartShown),
+                signedPart(mapPartShown) && signedMap
+            );
+        const values = loadedArrays.values?.data;
+        if (result.data.type === 'scalar_snapshot' && values)
+            return mapRange(values, signed(values));
+        return null;
     });
 
     // A 2D series' colors span all its frames, so they hold still as it plays.
     const seriesRange = $derived.by<[number, number] | null>(() => {
         const type = result.data.type;
         if (!extent || !seriesRefs || !seriesMap2d) return null;
-        if (type === 'field_series' && mapShown === 'magnitude') return [0, extent.magnitude || 1];
+        if (type === 'field_series' && !signedMap) return [0, extent.magnitude || 1];
         const name = type === 'scalar_series' ? 'values' : mapShown;
         const range = extent.datasets[Object.keys(seriesRefs).indexOf(name)];
         if (!range) return null;
@@ -1084,15 +1109,19 @@
         {@const data = result.data}
         {@const phase = phaseFrames[Math.min(phaseFrame, phaseFrames.length - 1)]}
         {@const name =
-            mapShown === 'magnitude'
-                ? mapPartShown === 'peak' || mapPartShown === 'rms'
-                    ? `${partNames[mapPartShown]} ${magnitudeName}`
-                    : phasorMagnitudeName
-                : mapPartShown === 'phase'
-                  ? componentName(mapShown)
-                  : mapPartShown === 'rms'
-                    ? `RMS ${componentName(mapShown)}`
-                    : `${partNames[mapPartShown]} ${phasorName(mapShown)}`}
+            mapShown === 'vector'
+                ? mapPartShown === 'phase'
+                    ? vectorName
+                    : `${partNames[mapPartShown]} ${phasorVectorName}`
+                : mapShown === 'magnitude'
+                  ? mapPartShown === 'peak' || mapPartShown === 'rms'
+                      ? `${partNames[mapPartShown]} ${magnitudeName}`
+                      : phasorMagnitudeName
+                  : mapPartShown === 'phase'
+                    ? componentName(mapShown)
+                    : mapPartShown === 'rms'
+                      ? `RMS ${componentName(mapShown)}`
+                      : `${partNames[mapPartShown]} ${phasorName(mapShown)}`}
         <div class="grid gap-1">
             {#snippet heading()}
                 <h4 class="eyebrow">
@@ -1106,10 +1135,10 @@
                 {@render map2d(
                     arrays,
                     phaseValues(arrays, mapShown, phase),
-                    mapShown !== 'magnitude',
+                    signedMap,
                     `${name} at φ = ${phase}°`,
                     fieldLabel || '1',
-                    shows3d ? phaseRange3d : phaseRange,
+                    phaseRange,
                     heading,
                     (cut) => phaseValues(cut, mapShown, phase)
                 )}
@@ -1119,10 +1148,10 @@
                 {@render map2d(
                     arrays,
                     mapValues(arrays, mapShown, mapPartShown),
-                    signedPart(mapPartShown),
+                    signedPart(mapPartShown) && signedMap,
                     name,
                     fieldLabel || '1',
-                    null,
+                    volumeRange,
                     heading,
                     (cut) => mapValues(cut, mapShown, mapPartShown)
                 )}
@@ -1211,8 +1240,12 @@
             {@render map2d(
                 arrays,
                 values,
-                mapShown !== 'magnitude',
-                mapShown === 'magnitude' ? magnitudeName : componentName(mapShown),
+                signedMap,
+                mapShown === 'magnitude'
+                    ? magnitudeName
+                    : mapShown === 'vector'
+                      ? vectorName
+                      : componentName(mapShown),
                 fieldLabel || '1',
                 seriesRange,
                 heading,
@@ -1270,7 +1303,7 @@
                 signed(values),
                 quantity,
                 data.values.unit,
-                null,
+                volumeRange,
                 heading,
                 (cut) => cut.values.data
             )}
@@ -2077,7 +2110,10 @@
                 {#if c === 'magnitude'}<MathName
                         name={phasor
                             ? phasorMagnitudeName
-                            : magnitudeName} />{:else}{@render componentLabel(c)}{/if}
+                            : magnitudeName} />{:else if c === 'vector'}<MathName
+                        name={phasor
+                            ? phasorVectorName
+                            : vectorName} />{:else}{@render componentLabel(c)}{/if}
             </button>
         {/each}
     </div>
@@ -2093,10 +2129,16 @@
                             : 'text-muted hover:bg-hover'
                     ]}
                     aria-pressed={mapPartShown === p}
-                    disabled={mapShown === 'magnitude' ? p === 're' || p === 'im' : p === 'peak'}
-                    title={mapShown !== 'magnitude' && p === 'peak'
-                        ? "A component's peak is its |·|"
-                        : partTitles[p]}
+                    disabled={mapShown === 'magnitude'
+                        ? p === 're' || p === 'im'
+                        : mapShown === 'vector'
+                          ? p === 'abs' || p === 'peak' || p === 'rms'
+                          : p === 'peak'}
+                    title={mapShown === 'vector' && (p === 'abs' || p === 'peak' || p === 'rms')
+                        ? 'The vector shows at an instant: its real or imaginary part, or a phase'
+                        : mapShown !== 'magnitude' && p === 'peak'
+                          ? "A component's peak is its |·|"
+                          : partTitles[p]}
                     onclick={() => (mapPart = p)}>
                     {partNames[p]}
                 </button>
@@ -2125,7 +2167,11 @@
             {#if structure.length}
                 {@render structureControls()}
             {/if}
-            {@render colormapPicker(diverging ? 'diverging' : 'sequential')}
+            {#if vectorShown}
+                {@render vectorColormapPicker()}
+            {:else}
+                {@render colormapPicker(diverging ? 'diverging' : 'sequential')}
+            {/if}
         </div>
     </div>
     {#if shows3d && planeValues && grid3d}
@@ -2136,6 +2182,7 @@
                 !!arrowOptions && !arrowOptions.volume
             )}
             arrows={arrowOptions}
+            vectorColors={vectorShown ? ui.fieldVectorColormap : null}
             diverging={shown.diverging}
             range={shown.range}
             {details}
@@ -2158,7 +2205,13 @@
             valueUnit={shown.unit}
             range={shown.range}
             structure={ui.structure.show ? structure : []}
-            structureOpacity={ui.structure.opacity} />
+            structureOpacity={ui.structure.opacity}
+            vectors={vectorShown
+                ? {
+                      ...arrowVectors((seriesRefs ? seriesFrames : grid) ?? {}),
+                      colors: ui.fieldVectorColormap
+                  }
+                : null} />
     {/if}
 {/snippet}
 
@@ -2327,6 +2380,24 @@
     <span><MathName name={phasor ? hatSymbol : symbol} /><sub>{c}</sub></span>
 {/snippet}
 
+{#snippet vectorColormapPicker()}
+    <label class="flex items-center gap-1.5" title={vectorColormaps[ui.fieldVectorColormap].about}>
+        Colors
+        <select
+            class="control h-7 w-auto py-0 text-xs"
+            aria-label="Vector colors"
+            value={ui.fieldVectorColormap}
+            onchange={(event) => {
+                const id = event.currentTarget.value;
+                if (isVectorColormap(id)) ui.fieldVectorColormap = id;
+            }}>
+            {#each Object.entries(vectorColormaps) as [id, map] (id)}
+                <option value={id}>{map.name}</option>
+            {/each}
+        </select>
+    </label>
+{/snippet}
+
 {#snippet colormapPicker(kind: ColormapKind)}
     <label
         class="flex items-center gap-1.5"
@@ -2362,7 +2433,7 @@
         <select
             class="control h-7 w-auto py-0 text-xs"
             aria-label="Color scale"
-            disabled={diverging}
+            disabled={diverging || vectorShown}
             value={ui.fieldDb && !diverging ? 'db' : 'linear'}
             onchange={(event) => (ui.fieldDb = event.currentTarget.value === 'db')}>
             <option value="linear">Linear</option>
