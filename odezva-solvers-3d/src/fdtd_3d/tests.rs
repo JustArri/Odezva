@@ -2927,3 +2927,149 @@ fn extrapolation_stops_a_ringing_guide_early_with_the_same_spectra() {
         assert!(moved < 1e-3, "{solver}: the S-parameters moved by {moved}");
     }
 }
+
+/// A frequency monitor at `frequency` GHz over the box `min`–`max` mm.
+fn region_monitor(
+    project: &mut Project,
+    frequency: &str,
+    min: (&str, &str, &str),
+    max: (&str, &str, &str),
+) {
+    project
+        .create_output(OutputInput {
+            name: format!("E at {frequency} over {min:?}–{max:?}"),
+            kind: OutputKind::FieldMonitor {
+                field: MonitorField::E,
+                at: Sampling::Frequency {
+                    frequency: frequency.into(),
+                },
+                region: Some(Region {
+                    min: point(min.0, min.1, min.2),
+                    max: point(max.0, max.1, max.2),
+                }),
+                precision: Default::default(),
+            },
+        })
+        .unwrap();
+}
+
+/// A frequency monitor's nodes: `(position, material id, [Ex, Ey, Ez])`.
+fn nodes(results: &Results<Array>, index: usize) -> Vec<([f64; 3], f64, [Complex; 3])> {
+    let OutputData::FieldSnapshot(snapshot) = &results.outputs[index].data else {
+        panic!("field snapshot expected");
+    };
+    let Grid::Rectilinear {
+        x: Some(x),
+        y: Some(y),
+        z: Some(z),
+        materials: Some(materials),
+    } = &snapshot.grid
+    else {
+        panic!("a rectilinear grid with materials expected");
+    };
+    let (x, y, z) = (real(&x.data), real(&y.data), real(&z.data));
+    let materials = real(&materials.data);
+    let values = [&snapshot.x, &snapshot.y, &snapshot.z].map(|array| complex(&array.data));
+    let mut out = Vec::new();
+    for (i, &px) in x.iter().enumerate() {
+        for (j, &py) in y.iter().enumerate() {
+            for (k, &pz) in z.iter().enumerate() {
+                let at = (i * y.len() + j) * z.len() + k;
+                out.push(([px, py, pz], materials[at], values.map(|v| v[at])));
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn monitors_keep_the_normal_field_jump_at_a_dielectric_interface() {
+    // Half the periodic cell, x < 1 mm, of εr 4; the wave along z with E
+    // along x, normal to the interface, where εE (D) is continuous.
+    let mut project = project(("2", "2", "100"), Boundary::Periodic, Boundary::Open);
+    let dielectric = material(&mut project, "4", "0");
+    project
+        .create_object(ObjectInput::new(
+            "half",
+            dielectric,
+            cuboid(("0", "0", "40"), ("1", "2", "60")),
+        ))
+        .unwrap();
+    plane_wave(&mut project, "0", "0", "0");
+    region_monitor(&mut project, "5", ("0", "1", "50"), ("2", "1", "50"));
+    let results = run(&mut project, "60");
+    let line = nodes(&results, 0);
+    let id = dielectric.0 as f64;
+    // The nodes on either side of the interface, and the one on it.
+    let below = line.iter().rfind(|(at, ..)| at[0] < 1e-3 - 1e-9).unwrap();
+    let above = line.iter().find(|(at, ..)| at[0] > 1e-3 + 1e-9).unwrap();
+    let on = line
+        .iter()
+        .find(|(at, ..)| (at[0] - 1e-3).abs() < 1e-9)
+        .unwrap();
+    assert_eq!(below.1, id);
+    assert_ne!(above.1, id);
+    let ratio = above.2[0].abs() / below.2[0].abs();
+    assert!((ratio - 4.0).abs() < 0.2, "Ex jumps by {ratio}");
+    // The node on the interface takes its own material's side whole,
+    // not an average of both.
+    let side = if on.1 == id { below } else { above };
+    let off = (on.2[0] - side.2[0]).abs() / side.2[0].abs();
+    assert!(off < 0.02, "the interface node is {off} off its side");
+}
+
+#[test]
+fn monitors_hold_no_field_in_a_perfect_conductor_and_the_surface_field_outside() {
+    // A sphere small against the wavelength at 1 GHz: the static field of
+    // a conducting sphere in a uniform E0 along x is 3 E0 at its poles.
+    let mut project = project(("40", "40", "40"), Boundary::Open, Boundary::Open);
+    project
+        .create_object(ObjectInput::new(
+            "sphere",
+            PEC,
+            Shape::Sphere {
+                center: point("20", "20", "20"),
+                radius: "5".into(),
+            },
+        ))
+        .unwrap();
+    plane_wave(&mut project, "0", "0", "0");
+    region_monitor(&mut project, "1", ("13", "13", "13"), ("27", "27", "27"));
+    let results = run(&mut project, "30");
+    let all = nodes(&results, 0);
+    let pec = PEC.0 as f64;
+    let inside: Vec<_> = all.iter().filter(|(_, m, _)| *m == pec).collect();
+    assert!(inside.len() > 100, "{} nodes in the sphere", inside.len());
+    for (at, _, values) in &inside {
+        assert!(
+            values.iter().all(|v| v.abs() == 0.0),
+            "E at {at:?}: {values:?}"
+        );
+    }
+    for (at, material, _) in &all {
+        let r =
+            ((at[0] - 20e-3).powi(2) + (at[1] - 20e-3).powi(2) + (at[2] - 20e-3).powi(2)).sqrt();
+        if r < 4.5e-3 {
+            assert_eq!(*material, pec, "{at:?} is inside");
+        }
+    }
+    // The poles: on the grid line nearest the x axis through the center,
+    // the nodes nearest the surface, outside it.
+    let nearest = |axis: usize| {
+        all.iter()
+            .map(|(at, ..)| at[axis])
+            .min_by(|a, b| (a - 20e-3).abs().total_cmp(&(b - 20e-3).abs()))
+            .unwrap()
+    };
+    let (y, z) = (nearest(1), nearest(2));
+    for sign in [-1.0, 1.0] {
+        let (_, _, values) = all
+            .iter()
+            .filter(|(at, m, _)| *m != pec && at[1] == y && at[2] == z)
+            .filter(|(at, ..)| sign * (at[0] - 20e-3) > 0.0)
+            .min_by(|a, b| (a.0[0] - 20e-3).abs().total_cmp(&(b.0[0] - 20e-3).abs()))
+            .unwrap();
+        let pole = values[0].abs();
+        assert!((pole - 3.0).abs() < 0.25, "Ex at the {sign} pole: {pole}");
+    }
+}

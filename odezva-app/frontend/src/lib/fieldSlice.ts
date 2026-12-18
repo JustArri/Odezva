@@ -82,7 +82,8 @@ export function sliceArrays(
     const size = shape[0] * shape[1] * shape[2];
     const out: Record<string, NpyArray> = {};
     for (const [name, array] of Object.entries(arrays)) {
-        if (name.startsWith('grid.')) continue;
+        // The nodes' materials cut like values.
+        if (name.startsWith('grid.') && name !== 'grid.materials') continue;
         const frames = framed.includes(name);
         const points = array.data.length / (array.complex ? 2 : 1) / (frames ? array.shape[0] : 1);
         if (points !== size || array.shape.length !== (frames ? 4 : 3)) {

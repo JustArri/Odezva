@@ -131,6 +131,20 @@ real part, and spectra and the energy balance are the complex field's.
   wavelength, the same as the slab at normal incidence on that mesh;
   φ = 0° and 30° give the same result.
 
+## Probes and monitors
+
+Probes and monitor nodes interpolate each component trilinearly from its
+own points of the staggered grid, within the material of the sample:
+each grid point belongs to a material (an E that a conductor cuts to the
+material of its open part), and a sample uses only the points of its own
+where it has some, weighted again to sum to 1. Across an interface the
+normal field jumps (εE is continuous), so an average of both sides would
+be neither; and an E held at 0 inside a conductor would pull the field
+beside the surface down, or a cut edge's open field would leak into the
+nodes inside. A sample on a perfect conductor's surface belongs to the
+side outside it, where its field is; inside one, every field is 0.
+Monitors record each node's material as `grid.materials`.
+
 ## Ports
 
 A waveguide port ([excitations](../project/excitations.md#in-3d)) takes

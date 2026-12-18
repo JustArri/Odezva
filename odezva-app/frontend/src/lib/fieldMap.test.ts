@@ -156,6 +156,21 @@ test('smooth maps blend between grid points', () => {
     expect(new Set(reds(smooth)).size).toBe(4);
 });
 
+test('smooth maps blend only within a material and leave conductors clear', () => {
+    // Node x = 0 of material 3, x = 1 of material 4: no blend across them.
+    const values = [0.2, 0.2, 1, 1];
+    const regions = [3, 3, 4, 4];
+    const draw = (blank: Set<number> | null) =>
+        rasterize(values, [0, 1], [0, 1], 4, 1, [0, 1], 'gray', false, true, regions, blank);
+    const pixels = draw(null);
+    const reds = [0, 1, 2, 3].map((c) => pixels[4 * c]);
+    expect(reds[0]).toBe(reds[1]);
+    expect(reds[2]).toBe(reds[3]);
+    expect(reds[0] < reds[2]).toBe(true);
+    const blanked = draw(new Set([4]));
+    expect([0, 1, 2, 3].map((c) => blanked[4 * c + 3]).join()).toBe('255,255,0,0');
+});
+
 test('equal aspect fits the box', () => {
     const wide = fitAspect(4, 1, 400, 400);
     expect(`${wide.width}x${wide.height}`).toBe('400x100');

@@ -7,6 +7,8 @@
         index: number;
         /** `[across, up]` values on it, as `planeAxes` orders them; null while they load. */
         values: ArrayLike<number> | null;
+        /** Each node's material id, as `values`; null if the solver gave none. */
+        regions: ArrayLike<number> | null;
     };
 </script>
 
@@ -31,6 +33,7 @@
         diverging,
         range: fixed = null,
         details,
+        blank = null,
         lengthUnit,
         valueName,
         valueUnit,
@@ -44,6 +47,8 @@
         range?: [number, number] | null;
         /** The project, whose objects are drawn with the field, in its length unit. */
         details: ProjectDetails;
+        /** Materials that hold no field, left clear on the planes. */
+        blank?: ReadonlySet<number> | null;
         lengthUnit: string;
         valueName: string;
         valueUnit: string;
@@ -224,7 +229,12 @@
                 if (!ui.fieldSmooth) texture.magFilter = THREE.NearestFilter;
                 const mesh = new THREE.Mesh(
                     new THREE.PlaneGeometry(spanA, spanB),
-                    new THREE.MeshBasicMaterial({ map: texture, side: THREE.DoubleSide })
+                    // Conductors' texels are clear: the objects show through.
+                    new THREE.MeshBasicMaterial({
+                        map: texture,
+                        side: THREE.DoubleSide,
+                        alphaTest: 0.5
+                    })
                 );
                 // The quad's x and y along the plane's axes, its normal along the plane's.
                 const basis = (axis: Axis3) =>
@@ -249,7 +259,9 @@
                 range,
                 colormap,
                 dark,
-                ui.fieldSmooth
+                ui.fieldSmooth,
+                plane.regions,
+                blank
             );
             quad.context.putImageData(new ImageData(pixels, w, h), 0, 0);
             quad.texture.needsUpdate = true;
@@ -321,7 +333,7 @@
     });
 
     $effect(() => {
-        void [planes, range, colormap, dark, ui.fieldSmooth, grid];
+        void [planes, range, colormap, dark, ui.fieldSmooth, grid, blank];
         untrack(buildFields);
     });
 </script>

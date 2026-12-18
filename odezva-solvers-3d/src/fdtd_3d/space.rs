@@ -170,6 +170,9 @@ pub(super) struct SpaceSettings {
     pub pml_loss: f64,
 }
 
+/// A point of [`Space::sides`] with no material.
+pub(super) const NO_SIDE: u16 = u16::MAX;
+
 pub(super) struct Space {
     pub lines: [Line; 3],
     pub layout: Layout,
@@ -177,6 +180,11 @@ pub(super) struct Space {
     /// Per component, each point's place in `table`, at `c · size + i`.
     pub places: Vec<u32>,
     pub table: Vec<Entry>,
+    /// Per component, the material each point's value belongs to, at
+    /// `c · size + i`: for an E held in a conductor that conductor, for one
+    /// a conductor cuts the material of its open part, else the material at
+    /// the point; [`NO_SIDE`] where none was found.
+    pub sides: Vec<u16>,
     /// Per axis and lattice, 1 / length at each p: the dual length at
     /// nodes, the cell at cells; 0 at ghosts.
     pub inverse: [[Vec<f64>; 2]; 3],
@@ -345,6 +353,7 @@ impl Space {
             layout,
             dt,
             places: vec![0; 6 * size],
+            sides: vec![NO_SIDE; 6 * size],
             table: vec![Entry {
                 a: 0.0,
                 b: 0.0,
@@ -523,6 +532,11 @@ impl Space {
             .chunks_mut(layout.s[0] * layout.s[1])
             .map(Mutex::new)
             .collect();
+        let side_chunks: Vec<Mutex<&mut [u16]>> = self
+            .sides
+            .chunks_mut(layout.s[0] * layout.s[1])
+            .map(Mutex::new)
+            .collect();
         let results: Vec<Mutex<Plane>> = (0..planes).map(|_| Mutex::default()).collect();
         let held = self.table[0];
         let tasks = self.pool.threads() * 4;
@@ -546,11 +560,16 @@ impl Space {
                     let mut chunk = chunks[component.index() * planes + pz]
                         .lock()
                         .expect("a plane");
+                    let mut side_chunk = side_chunks[component.index() * planes + pz]
+                        .lock()
+                        .expect("a plane");
                     for py in span(lattice[1], ny) {
                         for px in span(lattice[0], nx) {
                             let p = [px, py, pz];
-                            let (fill, position) =
+                            let (fill, position, side) =
                                 point_fill(component, p, lines, &extent, &regions, subpixel);
+                            side_chunk[px + layout.s[0] * py] =
+                                u16::try_from(side).unwrap_or(NO_SIDE);
                             let index = layout.at(p);
                             if keep_lossy
                                 && let Some(site) = loss_site(component, index, p, &fill, materials)
@@ -629,6 +648,7 @@ impl Space {
             }
         });
         drop(chunks);
+        drop(side_chunks);
         for axis in 0..3 {
             if varying[axis].is_empty() {
                 continue;
@@ -823,7 +843,7 @@ fn point_fill(
     extent: &[[f64; 2]; 3],
     regions: &Regions,
     subpixel: usize,
-) -> (Fill, [f64; 3]) {
+) -> (Fill, [f64; 3], usize) {
     let materials = regions.materials;
     let lattice = component.lattice();
     let axis = component.axis();
@@ -878,9 +898,11 @@ fn point_fill(
                 .find(|&material| !pec(material)),
         };
         if edge.is_none() {
-            return (Fill::Conductor, position);
+            return (Fill::Conductor, position, own);
         }
     }
+    // Its value is the open part's where a conductor cuts it.
+    let side = edge.unwrap_or(own);
     let alone = |own: usize| match edge {
         Some(material) => Fill::One(material),
         None if pec(own) => Fill::Conductor,
@@ -906,7 +928,7 @@ fn point_fill(
         }
     };
     if !mixed || subpixel == 1 {
-        return (alone(own), position);
+        return (alone(own), position, side);
     }
     // Subpixel samples over the dual cell; conductors left out. The
     // interface's normal points from the cell's middle towards where its
@@ -937,7 +959,7 @@ fn point_fill(
         }
     }
     if count == 0 {
-        return (alone(own), position);
+        return (alone(own), position, side);
     }
     // In each axis' own units, so cells of any shape weigh alike.
     let scaled: [f64; 3] = std::array::from_fn(|a| normal[a] * (span[a][1] - span[a][0]));
@@ -951,7 +973,7 @@ fn point_fill(
         .into_iter()
         .map(|(material, n)| (material, n as f64 / count as f64))
         .collect();
-    (Fill::Mixed { shares, across }, position)
+    (Fill::Mixed { shares, across }, position, side)
 }
 
 /// The point's lossy materials, by how much of its dual cell each fills,

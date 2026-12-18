@@ -240,7 +240,10 @@ with a color bar and the value under the mouse below it:
 - **Interpolate** (on by default, remembered) blends linearly between
   the grid points, which are the mesh's nodes; off, each point's value
   fills the cell around it, which shows the mesh but looks blocky on a
-  coarse one. The recorded values are the same either way.
+  coarse one. The recorded values are the same either way. Where the
+  result gives each point's material, the blend stays within the material
+  of the nearest point, since the field jumps between materials, and
+  perfect conductors are left clear: no field is inside them.
 - **Structure** draws the project's objects over the field in their
   material colors, outlined; **Fill** sets how opaque their fill is, down
   to outlines alone. Both are remembered in the browser. The objects are

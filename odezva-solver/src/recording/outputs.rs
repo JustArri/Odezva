@@ -1240,7 +1240,7 @@ fn average(field: MonitorField, at: &Phasors, angular: f64) -> f64 {
 /// The shape of a grid's values.
 fn grid_shape(grid: &Grid<Array>) -> Vec<usize> {
     match grid {
-        Grid::Rectilinear { x, y, z } => [x, y, z]
+        Grid::Rectilinear { x, y, z, .. } => [x, y, z]
             .into_iter()
             .flatten()
             .map(|axis| axis.data.len())
@@ -1268,6 +1268,7 @@ mod tests {
                 x: None,
                 y: None,
                 z: Some(Array::real("m", vec![0.0; points])),
+                materials: None,
             },
             frame: monitor_frame(MonitorField::E, points),
             start: 0.0,

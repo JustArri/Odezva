@@ -144,7 +144,15 @@ pub(super) struct Seen {
     /// The update's coefficients: x ← a·x + b·curl.
     pub a: Vec<f64>,
     pub b: Vec<f64>,
+    /// The material each point's value belongs to: for an E held in a
+    /// conductor that conductor, for one a conductor cuts the material of
+    /// its open part, else the material at the point; [`NO_SIDE`] where
+    /// none was found.
+    pub side: Vec<u16>,
 }
+
+/// A point of [`Seen::side`] with no material.
+pub(super) const NO_SIDE: u16 = u16::MAX;
 
 /// A point whose dual cell reaches a material that varies in time, is
 /// dispersive or is nonlinear: it takes the general update.
@@ -425,6 +433,7 @@ impl Space {
                     self.x.clamp(x1),
                     self.z.clamp(z1),
                 ];
+                let mut side = materials.background;
                 let fill = if !materials.touched(bounds) {
                     Fill::One(materials.background)
                 } else {
@@ -452,6 +461,8 @@ impl Space {
                     } else {
                         None
                     };
+                    // Its value is the open part's where a conductor cuts it.
+                    side = edge.unwrap_or(center);
                     if electric && pec(center) && edge.is_none() {
                         Fill::Conductor
                     } else if let Some(material) = edge
@@ -485,7 +496,7 @@ impl Space {
                         }
                     }
                 };
-                fills.push((self.layout.at(px, pz), [px, pz], [xc, zc], fill));
+                fills.push((self.layout.at(px, pz), [px, pz], [xc, zc], fill, side));
             }
         }
 
@@ -493,7 +504,7 @@ impl Space {
         // sampled. Positions are clamped to the extent, so the PML
         // continues them outward.
         let mut positions = Vec::new();
-        for (_, _, [xc, zc], fill) in &fills {
+        for (_, _, [xc, zc], fill, _) in &fills {
             match fill {
                 Fill::One(material) if varying(*material) => positions.push([*xc, *zc]),
                 // A cell with a general material takes no values here.
@@ -558,10 +569,12 @@ impl Space {
             fixed: vec![false; size],
             a: vec![0.0; size],
             b: vec![0.0; size],
+            side: vec![NO_SIDE; size],
         };
         let mut sites = Vec::new();
         let mut lossy = Vec::new();
-        for (index, p, center, fill) in fills {
+        for (index, p, center, fill, side) in fills {
+            seen.side[index] = u16::try_from(side).unwrap_or(NO_SIDE);
             // The lossy materials of the dual cell, by how much of it each
             // fills.
             let mut shares: Vec<(usize, f64)> = Vec::new();

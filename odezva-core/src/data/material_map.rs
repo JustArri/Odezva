@@ -177,6 +177,7 @@ pub fn material_map(
             x: None,
             y: None,
             z: Some(Array::real("m", z)),
+            materials: None,
         },
         materials,
         times,

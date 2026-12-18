@@ -367,6 +367,7 @@ fn the_store_keeps_jobs_and_results() {
         x: None,
         y: None,
         z: Some(z),
+        ..
     } = &movie.grid
     else {
         panic!("a grid along z expected");

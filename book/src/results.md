@@ -56,7 +56,8 @@ Field snapshots and series give every component on one grid, in meters:
 
 ```
 grid
-├── rectilinear { x?, y?, z? }   coordinates along each axis the project has
+├── rectilinear { x?, y?, z?,     coordinates along each axis the project has
+│                 materials? }   the material id of each point, from solvers that tell
 └── points { positions }         [points, axes], for solvers without a structured mesh
 ```
 
@@ -66,6 +67,10 @@ grid
   `[nx, ny, nz]`.
 - A solver whose components sit at different places (FDTD staggers E and
   H) interpolates them to the one grid.
+- `grid.materials`, of the grid's shape, gives the material each point's
+  values belong to (the 2D and 3D FDTD give it): the field jumps between
+  materials, so a reader should not interpolate across them. A point on a
+  perfect conductor's surface belongs to the side outside it.
 - Grids are datasets too: `grid.z` (prefixed like the rest, `e0m0.grid.z`)
   or `grid.positions`.
 
