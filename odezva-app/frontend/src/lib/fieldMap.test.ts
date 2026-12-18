@@ -202,6 +202,20 @@ test('per-pixel materials keep a round object round on a coarse grid', () => {
     expect(kept[4 * 2]).toBe(kept[0]);
 });
 
+test('peak and RMS over a period match sampling the phase', () => {
+    // A vector with Ex = 1 + 0.5j and Ez = 0.3 − 0.8j at one point.
+    const fields = {
+        x: { shape: [1, 1], complex: true, data: new Float64Array([1, 0.5]) },
+        z: { shape: [1, 1], complex: true, data: new Float64Array([0.3, -0.8]) }
+    };
+    const samples = Array.from(phases(3600), (phase) => phaseValues(fields, 'magnitude', phase)[0]);
+    const peak = Math.max(...samples);
+    const rms = Math.sqrt(samples.reduce((sum, v) => sum + v * v, 0) / samples.length);
+    expect(mapValues(fields, 'magnitude', 'peak')[0]).toBeCloseTo(peak, 6);
+    expect(mapValues(fields, 'magnitude', 'rms')[0]).toBeCloseTo(rms, 9);
+    expect(mapValues(fields, 'x', 'rms')[0]).toBeCloseTo(Math.hypot(1, 0.5) / Math.SQRT2, 12);
+});
+
 test('equal aspect fits the box', () => {
     const wide = fitAspect(4, 1, 400, 400);
     expect(`${wide.width}x${wide.height}`).toBe('400x100');

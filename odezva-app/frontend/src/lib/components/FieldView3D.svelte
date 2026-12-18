@@ -26,6 +26,7 @@
     import { placedSolids } from '$lib/solids';
     import { ui } from '$lib/state/ui.svelte';
     import { formatNumber } from '$lib/units';
+    import MathName from './MathName.svelte';
 
     let {
         grid,
@@ -380,7 +381,7 @@
         </div>
     </div>
     <p class="text-muted text-xs tabular-nums">
-        {valueName} from {formatNumber(range[0])} to {formatNumber(range[1])}
+        <MathName name={valueName} /> from {formatNumber(range[0])} to {formatNumber(range[1])}
         {valueUnit}
     </p>
 </div>

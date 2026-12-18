@@ -44,6 +44,7 @@
     } from '$lib/units';
     import DatasetDownloads from './DatasetDownloads.svelte';
     import FarFieldView from './FarFieldView.svelte';
+    import MathName from './MathName.svelte';
     import ResonanceFinder from './ResonanceFinder.svelte';
     import Playback from './Playback.svelte';
     import Plot, { type PlotBackdrop, type PlotBand, type PlotSeries } from './Plot.svelte';
@@ -619,7 +620,14 @@
     // Components are named by their field's letter: Ex, Ey, Ez.
     const symbol = $derived((field && fieldSymbols[field]) || fieldSymbol(fieldLabel));
     const componentName = (c: string) => `${symbol}${c}`;
-    const magnitudeName = $derived(symbol ? `|${symbol}|` : 'Magnitude');
+    // The whole vector is written with an arrow above (E⃗), its components without.
+    const magnitudeName = $derived(symbol ? `|${symbol}\u20d7|` : 'Magnitude');
+    // A snapshot's values are phasors, complex, written with a hat (Ê); the
+    // field at a phase and its peak and RMS are real, plain E.
+    const phasor = $derived(result.data.type === 'field_snapshot');
+    const hatSymbol = $derived(symbol ? `${symbol}\u0302` : '');
+    const phasorName = (c: string) => `${hatSymbol}${c}`;
+    const phasorMagnitudeName = $derived(symbol ? `|${hatSymbol}\u20d7|` : 'Magnitude');
     // The magnitude of the vector differs from a component's only with two or more.
     const mapChoices = $derived<MapComponent[]>(
         components.length > 1 ? [...components, 'magnitude'] : [...components]
@@ -631,11 +639,99 @@
     const mapShown = $derived<MapComponent>(
         mapComponent && mapChoices.includes(mapComponent) ? mapComponent : shown
     );
-    // The magnitude has no real or imaginary part, but has a value at each phase.
+    // The magnitude has no real or imaginary part, but has a value at each
+    // phase; a component's peak is its |·|.
     const mapPartShown = $derived<MapPart | 'phase'>(
-        mapShown === 'magnitude' && mapPart !== 'phase' ? 'abs' : mapPart
+        mapShown === 'magnitude'
+            ? mapPart === 're' || mapPart === 'im'
+                ? 'abs'
+                : mapPart
+            : mapPart === 'peak'
+              ? 'abs'
+              : mapPart
     );
-    const partNames = { re: 'Re', im: 'Im', abs: '|·|', phase: 'Phase' } as const;
+    const partNames = {
+        re: 'Re',
+        im: 'Im',
+        abs: '|·|',
+        peak: 'Peak',
+        rms: 'RMS',
+        phase: 'Phase'
+    } as const;
+    const partTitles: Partial<Record<MapPart | 'phase', string>> = {
+        peak: 'The largest the magnitude gets over one period',
+        rms: 'The root-mean-square value over one period',
+        phase: 'Play the field through one period, Re{c·e^{jφ}}'
+    };
+    /** The top of maps' color range the user fixed, in the values' unit;
+     * null for the values' own. Stronger values saturate. */
+    let clampTop = $state<number | null>(null);
+    $effect(() => {
+        void result;
+        clampTop = null;
+    });
+
+    type ShownScale = {
+        values: ArrayLike<number> | null;
+        planeValues: ((cut: Record<string, NpyArray>) => ArrayLike<number> | null) | null;
+        range: [number, number] | null;
+        unit: string;
+        diverging: boolean;
+    };
+
+    /** A map's values as shown: linear with the range clamped, or for
+     * magnitudes in dB under the top of the range, down to the floor. */
+    function shownScale(
+        values: ArrayLike<number> | null,
+        planeValues: ShownScale['planeValues'],
+        range: [number, number] | null,
+        unit: string,
+        diverging: boolean
+    ): ShownScale {
+        const top = clampTop ?? range?.[1] ?? null;
+        if (diverging || !ui.fieldDb) {
+            const clamped: [number, number] | null =
+                clampTop === null ? range : diverging ? [-clampTop, clampTop] : [0, clampTop];
+            return { values, planeValues, range: clamped, unit, diverging };
+        }
+        // 0 dB is the top of the range: fixed, the series' or period's, or the values' largest.
+        const reference =
+            top ??
+            (shows3d && planeValues
+                ? Math.max(
+                      ...fieldPlanes(planeValues).map((plane) =>
+                          plane.values ? mapRange(plane.values, false)[1] : 0
+                      ),
+                      0
+                  )
+                : values
+                  ? mapRange(values, false)[1]
+                  : 1);
+        const floor = ui.fieldDbFloor;
+        const db = (v: ArrayLike<number>) => {
+            const out = new Float64Array(v.length);
+            for (let i = 0; i < v.length; i++) {
+                const level = 20 * Math.log10(Math.abs(v[i]) / (reference || 1));
+                out[i] = Number.isNaN(v[i]) ? NaN : Math.max(level, floor);
+            }
+            return out;
+        };
+        return {
+            values: values && db(values),
+            planeValues:
+                planeValues &&
+                ((cut) => {
+                    const v = planeValues(cut);
+                    return v && db(v);
+                }),
+            range: [floor, 0],
+            unit: `dB re ${formatNumber(reference)} ${unit}`,
+            diverging: false
+        };
+    }
+
+    /** Whether a part shows signed values, colored about zero. */
+    const signedPart = (part: MapPart | 'phase') => part === 're' || part === 'im';
     const kindsDiverging: ColormapKind[] = ['diverging', 'sequential'];
     const kindsSequential: ColormapKind[] = ['sequential', 'diverging'];
 
@@ -894,10 +990,14 @@
         {@const phase = phaseFrames[Math.min(phaseFrame, phaseFrames.length - 1)]}
         {@const name =
             mapShown === 'magnitude'
-                ? magnitudeName
+                ? mapPartShown === 'peak' || mapPartShown === 'rms'
+                    ? `${partNames[mapPartShown]} ${magnitudeName}`
+                    : phasorMagnitudeName
                 : mapPartShown === 'phase'
                   ? componentName(mapShown)
-                  : `${partNames[mapPartShown]} ${componentName(mapShown)}`}
+                  : mapPartShown === 'rms'
+                    ? `RMS ${componentName(mapShown)}`
+                    : `${partNames[mapPartShown]} ${phasorName(mapShown)}`}
         <div class="grid gap-1">
             {#snippet heading()}
                 <h4 class="eyebrow">
@@ -940,7 +1040,7 @@
                 {@render map2d(
                     arrays,
                     mapValues(arrays, mapShown, mapPartShown),
-                    mapPartShown !== 'abs',
+                    signedPart(mapPartShown),
                     name,
                     fieldLabel || '1',
                     null,
@@ -963,14 +1063,14 @@
             <Plot
                 x={scaled(arrays['grid.z'], units.length.scale)}
                 series={[
-                    { label: `|${componentName(shown)}|`, values: complexPart(field, 'abs') },
+                    { label: `|${phasorName(shown)}|`, values: complexPart(field, 'abs') },
                     {
-                        label: `Re ${componentName(shown)}`,
+                        label: `Re ${phasorName(shown)}`,
                         values: complexPart(field, 're'),
                         dash: true
                     },
                     {
-                        label: `Im ${componentName(shown)}`,
+                        label: `Im ${phasorName(shown)}`,
                         values: complexPart(field, 'im'),
                         dash: true
                     }
@@ -1856,13 +1956,16 @@
                 ]}
                 aria-pressed={mapShown === c}
                 onclick={() => (mapComponent = c)}>
-                {#if c === 'magnitude'}{magnitudeName}{:else}{@render componentLabel(c)}{/if}
+                {#if c === 'magnitude'}<MathName
+                        name={phasor
+                            ? phasorMagnitudeName
+                            : magnitudeName} />{:else}{@render componentLabel(c)}{/if}
             </button>
         {/each}
     </div>
     {#if parts}
         <div class="flex gap-1 text-xs" role="group" aria-label="Part of the complex value">
-            {#each ['re', 'im', 'abs', 'phase'] as const as p (p)}
+            {#each ['re', 'im', 'abs', 'peak', 'rms', 'phase'] as const as p (p)}
                 <button
                     type="button"
                     class={[
@@ -1872,10 +1975,10 @@
                             : 'text-muted hover:bg-hover'
                     ]}
                     aria-pressed={mapPartShown === p}
-                    disabled={mapShown === 'magnitude' && p !== 'abs' && p !== 'phase'}
-                    title={p === 'phase'
-                        ? 'Play the field through one period, Re{c·e^{jφ}}'
-                        : undefined}
+                    disabled={mapShown === 'magnitude' ? p === 're' || p === 'im' : p === 'peak'}
+                    title={mapShown !== 'magnitude' && p === 'peak'
+                        ? "A component's peak is its |·|"
+                        : partTitles[p]}
                     onclick={() => (mapPart = p)}>
                     {partNames[p]}
                 </button>
@@ -1894,11 +1997,13 @@
     heading: Snippet,
     planeValues: ((cut: Record<string, NpyArray>) => ArrayLike<number> | null) | null
 )}
+    {@const shown = shownScale(values, planeValues, range, unit, diverging)}
     <!-- One row of heading and controls leaves the map the most height. -->
     <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
         {@render heading()}
         <div class="text-muted ml-auto flex flex-wrap items-center gap-3 text-xs">
             {@render smoothControl()}
+            {@render scaleControls(diverging, unit)}
             {#if structure.length}
                 {@render structureControls()}
             {/if}
@@ -1908,28 +2013,28 @@
     {#if shows3d && planeValues && grid3d}
         <FieldView3D
             grid={grid3d}
-            planes={fieldPlanes(planeValues)}
-            {diverging}
-            {range}
+            planes={fieldPlanes(shown.planeValues ?? planeValues)}
+            diverging={shown.diverging}
+            range={shown.range}
             {details}
             blank={conductors}
             lengthUnit={units.length.name}
             valueName={name}
-            valueUnit={unit} />
+            valueUnit={shown.unit} />
     {:else}
         <FieldMap
             axes={mapAxes}
             x={scaled(grid['grid.x'], units.length.scale)}
             z={scaled(grid['grid.z'], units.length.scale)}
-            {values}
+            values={shown.values}
             regions={grid['grid.materials']?.data ?? null}
             blank={conductors}
             {materialsAt}
-            {diverging}
+            diverging={shown.diverging}
             lengthUnit={units.length.name}
             valueName={name}
-            valueUnit={unit}
-            {range}
+            valueUnit={shown.unit}
+            range={shown.range}
             structure={ui.structure.show ? structure : []}
             structureOpacity={ui.structure.opacity} />
     {/if}
@@ -2040,7 +2145,7 @@
 
 {#snippet componentLabel(c: string)}
     <!-- prettier-ignore -->
-    <span>{symbol}<sub>{c}</sub></span>
+    <span><MathName name={phasor ? hatSymbol : symbol} /><sub>{c}</sub></span>
 {/snippet}
 
 {#snippet colormapPicker(kind: ColormapKind)}
@@ -2065,6 +2170,62 @@
                 </optgroup>
             {/each}
         </select>
+    </label>
+{/snippet}
+
+{#snippet scaleControls(diverging: boolean, unit: string)}
+    <label
+        class="flex items-center gap-1.5"
+        title={diverging
+            ? 'Signed values show on a linear scale; dB is for magnitudes'
+            : 'Linear, or dB under the top of the range, which shows weak fields beside strong ones'}>
+        Scale
+        <select
+            class="control h-7 w-auto py-0 text-xs"
+            aria-label="Color scale"
+            disabled={diverging}
+            value={ui.fieldDb && !diverging ? 'db' : 'linear'}
+            onchange={(event) => (ui.fieldDb = event.currentTarget.value === 'db')}>
+            <option value="linear">Linear</option>
+            <option value="db">dB</option>
+        </select>
+    </label>
+    {#if ui.fieldDb && !diverging}
+        <label class="flex items-center gap-1.5" title="The lowest level told apart">
+            Floor
+            <input
+                type="number"
+                class="control h-7 w-16 py-0 text-xs"
+                aria-label="dB floor"
+                step="10"
+                max="-1"
+                min="-200"
+                value={ui.fieldDbFloor}
+                onchange={(event) => {
+                    const floor = event.currentTarget.valueAsNumber;
+                    if (floor < 0 && floor >= -200) ui.fieldDbFloor = floor;
+                    event.currentTarget.value = String(ui.fieldDbFloor);
+                }} />
+            dB
+        </label>
+    {/if}
+    <label
+        class="flex items-center gap-1.5"
+        title="Fix the top of the color range (0 dB on a dB scale); stronger values take the top color. Empty: the values' own">
+        Max
+        <input
+            type="number"
+            class="control h-7 w-20 py-0 text-xs"
+            aria-label="Top of the color range"
+            placeholder="auto"
+            min="0"
+            value={clampTop ?? ''}
+            onchange={(event) => {
+                const top = event.currentTarget.valueAsNumber;
+                clampTop = Number.isFinite(top) && top > 0 ? top : null;
+                event.currentTarget.value = clampTop === null ? '' : String(clampTop);
+            }} />
+        {unit}
     </label>
 {/snippet}
 

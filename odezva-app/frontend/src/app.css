@@ -1,5 +1,16 @@
 @import 'tailwindcss';
 
+/* Noto Sans Math from the package's file, without the package CSS's Latin
+   unicode-range, which leaves out the combining arrow (U+20D7). */
+@font-face {
+    font-family: 'Odezva Math';
+    font-style: normal;
+    font-weight: 400;
+    font-display: swap;
+    src: url('../node_modules/@fontsource/noto-sans-math/files/noto-sans-math-latin-400-normal.woff2')
+        format('woff2');
+}
+
 @custom-variant dark (&:where(.dark, .dark *));
 
 /* Colors by role; `.dark` swaps them. Components use the Tailwind names
@@ -156,6 +167,8 @@
     --color-warn-soft: color-mix(in srgb, var(--c-warn) 12%, transparent);
     --font-sans: 'Inter Variable', 'Inter', ui-sans-serif, system-ui, sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, 'SFMono-Regular', Menlo, monospace;
+    /* Quantities' names with hats and arrows, which the sans font lacks; shipped with the app. */
+    --font-math: 'Odezva Math', var(--font-sans);
 }
 
 html,

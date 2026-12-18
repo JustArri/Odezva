@@ -4,8 +4,9 @@ import { colormapTable, TABLE_SIZE, type ColormapId } from '$lib/colormaps';
 /** A field component, or the magnitude of the whole vector. */
 export type MapComponent = 'x' | 'y' | 'z' | 'magnitude';
 
-/** What a map shows of complex values. */
-export type MapPart = 're' | 'im' | 'abs';
+/** What a map shows of complex values: with `peak` and `rms` the largest and
+ * the root-mean-square value over a period. */
+export type MapPart = 're' | 'im' | 'abs' | 'peak' | 'rms';
 
 /**
  * Whether a result is a 2D map: x–z grid arrays, at least two points along
@@ -109,7 +110,10 @@ export function fieldSymbol(unit: string): string {
 
 /**
  * The values a map shows, in the components' `[nx, nz]` order; real arrays
- * have no imaginary part. The magnitude is always shown as |·|.
+ * have no imaginary part. The magnitude is √(Σ|c|²) for `re`, `im` and
+ * `abs`; over a period its peak and RMS. With E = a + jb, |E(t)|² swings
+ * about (A + B)/2 by √(((A − B)/2)² + C²), where A = a·a, B = b·b and
+ * C = a·b; a component's peak is its |·| and its RMS |·|/√2.
  */
 export function mapValues(
     fields: Partial<Record<'x' | 'y' | 'z', NpyArray>>,
@@ -121,20 +125,35 @@ export function mapValues(
     const size = (field: NpyArray) => field.data.length / (field.complex ? 2 : 1);
     if (component === 'magnitude') {
         const present = (['x', 'y', 'z'] as const).flatMap((c) => (fields[c] ? [fields[c]] : []));
-        const out = new Float64Array(present[0] ? size(present[0]) : 0);
+        const n = present[0] ? size(present[0]) : 0;
+        const [a, b, c] = [new Float64Array(n), new Float64Array(n), new Float64Array(n)];
         for (const field of present)
-            for (let i = 0; i < out.length; i++) {
+            for (let i = 0; i < n; i++) {
                 const [re, im] = parts(field, i);
-                out[i] += re * re + im * im;
+                a[i] += re * re;
+                b[i] += im * im;
+                c[i] += re * im;
             }
-        return out.map(Math.sqrt);
+        return a.map((_, i) => {
+            const mean = (a[i] + b[i]) / 2;
+            if (part === 'rms') return Math.sqrt(mean);
+            if (part === 'peak') return Math.sqrt(mean + Math.hypot((a[i] - b[i]) / 2, c[i]));
+            return Math.sqrt(a[i] + b[i]);
+        });
     }
     const field = fields[component];
     if (!field) return new Float64Array();
     const out = new Float64Array(size(field));
     for (let i = 0; i < out.length; i++) {
         const [re, im] = parts(field, i);
-        out[i] = part === 're' ? re : part === 'im' ? im : Math.hypot(re, im);
+        out[i] =
+            part === 're'
+                ? re
+                : part === 'im'
+                  ? im
+                  : part === 'rms'
+                    ? Math.hypot(re, im) / Math.SQRT2
+                    : Math.hypot(re, im);
     }
     return out;
 }

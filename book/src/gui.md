@@ -228,10 +228,22 @@ with a color bar and the value under the mouse below it:
 
 - Buttons name the components by their field (Eₓ, Eᵧ, H_z; S for the
   power flow, J for the current density). With two or more components,
-  one more shows the magnitude of the whole vector, |E|.
+  one more shows the magnitude of the whole vector, |E⃗|. Phasors, complex,
+  are written with a hat (Êₓ, |Ê⃗|), real values such as the field at an
+  instant without; these names use a math font shipped with the GUI.
 - A frequency monitor's phasors show as their real part, imaginary part
   or modulus. Signed values take a blue–red scale about zero, moduli a
   blue one from zero.
+- **Peak** and **RMS** show the magnitude's largest value and its
+  root-mean-square over one period, without picking a phase: with
+  E⃗ = a⃗ + jb⃗, |E⃗(t)|² swings about (a⃗·a⃗ + b⃗·b⃗)/2 by
+  √(((a⃗·a⃗ − b⃗·b⃗)/2)² + (a⃗·b⃗)²). |Ê⃗| itself is √2 times the RMS. A
+  component's RMS is its modulus over √2, and its peak the modulus.
+- **Scale** shows magnitudes linearly or in **dB** under the top of the
+  range, down to a **Floor** (−40 dB by default, remembered), which shows
+  weak fields beside strong ones. **Max** fixes the top of the color
+  range (0 dB on a dB scale) for the result shown; stronger values take
+  the top color, and empty goes back to the values' own range.
 - **Phase** plays a frequency monitor through one period: each frame
   (36 by default, 10° apart; the count is chosen below the player and
   remembered) shows the field at that instant, Re{c·e^{jφ}} of
