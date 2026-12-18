@@ -6968,10 +6968,7 @@ fn the_mesh_diagnostic_estimates_what_time_monitors_take() {
     );
     assert!(bounded.contains("11 snapshots"), "{bounded}");
     let open = text("open");
-    assert!(
-        open.contains("until the run stops or its packed snapshots reach 1.00 GB"),
-        "{open}"
-    );
+    assert!(open.ends_with("; until the run stops"), "{open}");
     let OutputData::FieldSeries(series) = &results.outputs[0].data else {
         panic!("a field series expected");
     };

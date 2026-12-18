@@ -22,9 +22,10 @@ use crate::{
         },
     },
 };
-use std::f64::consts::PI;
+use std::{f64::consts::PI, path::Path};
 
-/// A time monitor keeps snapshots, packed, until they take this many bytes.
+/// A time monitor that keeps its snapshots in memory, packed, keeps them
+/// until they take this many bytes; one that writes them to disk, all.
 pub const MAX_SERIES_BYTES: usize = 1_000_000_000;
 
 /// Snapshots per period of the highest frequency of interest, at least,
@@ -520,12 +521,15 @@ impl TimeOutput {
         }
     }
 
+    /// A time monitor writes its snapshots into `recording` as it takes
+    /// them, if given (and it can), and keeps them in memory otherwise.
     pub fn new(
         kind: &OutputKind<ExpressionValue>,
         tap: Option<&(usize, Grid<Array>)>,
         frequencies: &[f64],
         dt: f64,
         every: usize,
+        recording: Option<&Path>,
     ) -> Self {
         let Some((tap, grid)) = tap else {
             return match kind {
@@ -612,7 +616,13 @@ impl TimeOutput {
                 times: Vec::new(),
                 rows: Default::default(),
                 packed: (0..if field.is_scalar() { 1 } else { 3 })
-                    .map(|_| Packed::new(Dtype::Real, *precision, points))
+                    .map(|_| {
+                        recording
+                            .and_then(|dir| {
+                                Packed::spilled(Dtype::Real, *precision, points, dir).ok()
+                            })
+                            .unwrap_or_else(|| Packed::new(Dtype::Real, *precision, points))
+                    })
                     .collect(),
             },
             OutputKind::SParameters { .. }
@@ -863,7 +873,12 @@ impl TimeOutput {
                         packed.push_real(row);
                         row.clear();
                     }
-                    if packed.iter().map(Packed::bytes).sum::<usize>() >= MAX_SERIES_BYTES {
+                    let held = packed
+                        .iter()
+                        .filter(|packed| !packed.is_spilled())
+                        .map(Packed::bytes)
+                        .sum::<usize>();
+                    if held >= MAX_SERIES_BYTES {
                         full = Some(taken.len());
                     }
                 }

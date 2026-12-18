@@ -684,10 +684,7 @@ impl<'a> Plan<'a> {
                         let count = ((end - start) / period + 1e-9).floor() as usize + 1;
                         format!("{count} snapshots, {}", memory(count as f64 * bytes))
                     }
-                    _ => format!(
-                        "until the run stops or its packed snapshots reach {}",
-                        memory(outputs::MAX_SERIES_BYTES as f64)
-                    ),
+                    _ => "until the run stops".to_owned(),
                 };
                 Some((output.name.clone(), format!("{how}; {span}")))
             })
@@ -738,6 +735,7 @@ impl<'a> Plan<'a> {
                     &self.frequencies,
                     dt,
                     self.every,
+                    self.input.recording,
                 )
             })
             .collect();

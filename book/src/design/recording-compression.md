@@ -1,8 +1,8 @@
 # Compressing recordings
 
-Status: built (2026-12-18), options 1–3 with zstd and our own container;
-see [Built](#built). Writing snapshots to disk as the run goes is still to
-come. The measurements and options below are the proposal it came from.
+Status: built (2026-12-18), options 1–3 with zstd and our own container,
+snapshots written to disk as the run goes; see [Built](#built). The
+measurements and options below are the proposal it came from.
 
 ## The problem
 
@@ -103,9 +103,19 @@ which container. Decided: zstd, and our own container.
 - The index's `ArrayRef` carries the `encoding`; the job service reads
   `.odz` files a frame at a time for frame ranges and extents, and serves
   every array as f64 `.npy` or JSON, so clients see no change.
-- The cap: a time monitor keeps snapshots until they take 1 GB packed
-  (`MAX_SERIES_BYTES`), instead of 10⁸ values; in f32 that is about 25
-  times as many values.
+- Written as the run goes: `run_job_into` (how the job service and
+  `run --data` run) gives the solver `SolverInput::recording`, a directory
+  beside the data directory, `<data>.recording`. Each component of a time
+  monitor appends its chunks to a file of its own there
+  (`Packed::spilled`): a packed file without its footer. Writing the
+  results adds the footer and renames the file into `data`, so nothing
+  is copied; a run that fails or is cancelled drops its files, and the
+  directory goes when the job ends. A write that fails (a full disk)
+  fails the job when its results are written.
+- The cap: only a monitor kept in memory (no recording directory: a
+  library call, or a remote solver sending its arrays inline) stops, once
+  its snapshots take 1 GB packed (`MAX_SERIES_BYTES`), instead of 10⁸
+  values; in f32 that is about 25 times as many values.
 
 Measured on the sphere at 12 cells (17³ points, 258 frames), the whole
 job's data went from 30 MB to 4.7 MB: the time monitor's components from
@@ -113,3 +123,9 @@ job's data went from 30 MB to 4.7 MB: the time monitor's components from
 10–14 kB; served values agree with the f64 run to 5·10⁻⁸ of the peak.
 Small meshes gain less than the 40³ case measured above, since each
 frame's zstd frame has its own overhead and less to find.
+
+Written as it went, the same sphere at 40 cells per wavelength (53³
+points, 252 snapshots, 112 M values: 0.9 GB as f64, past the old cap of
+10⁸ values, which would have stopped it at 223) stored 98 MB, the
+recording directory growing during the run while the solver's memory
+stayed flat.

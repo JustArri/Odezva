@@ -2,7 +2,7 @@ use super::{
     Job, JobSpec, JobState, Phase, SubmitError,
     network::NetworkParameters,
     results::{ArrayData, Complex, Dtype, Grid, OutputData},
-    solver::{JobError, RunContext, run_job},
+    solver::{JobError, RunContext, run_job, run_job_into},
     store::{JobStore, Owner, ResonanceRequest, StoreError},
     test_solver::{TestKind, TestSolver},
     touchstone::{TouchstoneFormat, TouchstoneOptions, TouchstoneVersion},
@@ -279,6 +279,37 @@ fn a_cancelled_job_stops_without_results() {
     let solver = TestSolver::new(TestKind::TimeDomain).with_step_delay(Duration::ZERO);
     let error = run_job(&spec, &solver, &mut context).unwrap_err();
     assert!(error.is_cancelled());
+}
+
+#[test]
+fn a_run_into_the_store_writes_its_recordings_as_it_goes() {
+    let root = std::env::temp_dir().join(format!("odezva-jobs-{}", uuid::Uuid::new_v4()));
+    let store = JobStore::open(&root).unwrap();
+    let spec = JobSpec::new(&project(), TD, None).unwrap();
+    let job = Job::queued(&spec).unwrap();
+    store.create(&job, &spec).unwrap();
+    let solver = TestSolver::new(TestKind::TimeDomain);
+    let dir = store.data_dir(job.id).unwrap();
+    let index = run_job_into(&spec, &solver, &mut RunContext::detached(), &dir).unwrap();
+    store.save_index(job.id, &index).unwrap();
+    let in_memory = run_job(&spec, &solver, &mut RunContext::detached()).unwrap();
+
+    // The snapshots went to `data.recording` and moved into `data`.
+    let OutputData::FieldSeries(movie) = &index.outputs[1].data else {
+        panic!("a field series expected");
+    };
+    assert!(movie.x.encoding.is_some());
+    assert!(!dir.with_file_name("data.recording").exists());
+    let OutputData::FieldSeries(expected) = &in_memory.outputs[1].data else {
+        panic!("a field series expected");
+    };
+    let owner = Owner::Output(index.outputs[1].output);
+    for (stored, expected) in [(&movie.x, &expected.x), (&movie.z, &expected.z)] {
+        let read = store.dataset(job.id, &owner, &stored.dataset).unwrap();
+        assert_eq!(read.shape, expected.shape);
+        assert_eq!(read.data, expected.data.clone().plain());
+    }
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
