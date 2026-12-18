@@ -97,6 +97,7 @@
 - [Time-varying dispersion](design/time-varying-dispersion.md)
 - [Monitor quantities](design/monitor-quantities.md)
 - [3D field views](design/field-views-3d.md)
+- [Surface currents](design/surface-currents.md)
 - [Units rescale](design/units-rescale.md)
 - [Two polarizations in 1D](design/two-polarizations.md)
 - [Anisotropic materials](design/anisotropic-materials.md)
