@@ -32,6 +32,7 @@
 </script>
 
 <script lang="ts">
+    import ViewPanel from './ViewPanel.svelte';
     import { onMount, untrack, type Snippet } from 'svelte';
     import { fitToPane } from '$lib/fitPane';
     import * as THREE from 'three';
@@ -53,6 +54,7 @@
 
     let {
         overlay,
+        panel,
         grid,
         planes,
         diverging,
@@ -87,6 +89,8 @@
         height?: number;
         /** Controls over the view's bottom edge, such as a player. */
         overlay?: Snippet;
+        /** Controls over the view's right side, which a button shows or hides. */
+        panel?: Snippet;
     } = $props();
 
     // The view fills the pane that scrolls it, with its readout and what follows it, such
@@ -632,54 +636,54 @@
     });
 </script>
 
-<div class="grid gap-1" bind:this={root}>
-    <div class="flex gap-3">
-        <div
-            class="group/view bg-inset relative min-w-0 flex-1 overflow-hidden rounded select-none"
-            style:height="{viewHeight}px"
-            bind:clientWidth={width}>
-            <div bind:this={host} class="absolute inset-0" role="presentation"></div>
-            {#if probe}
-                <div
-                    class="bg-panel/80 pointer-events-none absolute top-1.5 left-1.5 rounded px-1.5 py-0.5 text-[11px] tabular-nums">
-                    <span
-                        class="border-line-strong mr-0.5 inline-block size-2.5 rounded-sm border align-[-1px]"
-                        style:background={probe.color}>
-                    </span>
-                    <MathName name={valueName} /> =
-                    {#if probe.components}
-                        ({probe.components.map((v) => formatNumber(v)).join(', ')}), length
-                    {/if}
-                    {Number.isFinite(probe.value) ? formatNumber(probe.value) : '—'}
-                    {valueUnit}
-                    <span class="text-muted">
-                        at ({probe.at.map((v) => formatNumber(v)).join(', ')}) {lengthUnit}
-                    </span>
-                </div>
+<!-- Everything stands over the view, which takes the whole area: the scale and readout at
+the top left, the color bar at the left edge, the controls on the right, a player at the bottom. -->
+<div
+    class="group/view bg-inset relative min-w-0 overflow-hidden rounded select-none"
+    style:height="{viewHeight}px"
+    bind:this={root}
+    bind:clientWidth={width}>
+    <div bind:this={host} class="absolute inset-0" role="presentation"></div>
+    <div
+        class="pointer-events-none absolute top-1.5 left-1.5 grid max-w-[calc(100%-22rem)] justify-items-start gap-1 text-[11px] tabular-nums">
+        <p class="bg-panel/80 text-muted rounded px-1.5 py-0.5">
+            <MathName name={scale.name} />
+            {#if vectorColors && !arrowScale}
+                full color at {formatNumber(scale.range[1])}
+            {:else}
+                from {formatNumber(scale.range[0])} to {formatNumber(scale.range[1])}
             {/if}
-            <span
-                class={[
-                    'text-faint pointer-events-none absolute left-2 text-[10px]',
-                    overlay ? 'top-9' : 'bottom-2'
-                ]}>
-                x red · y green · z blue · {lengthUnit} · drag turns, right-drag pans, wheel zooms
-            </span>
-            <button
-                type="button"
-                class="btn btn-ghost btn-sm bg-panel/80 absolute top-1.5 right-1.5 size-7 px-0"
-                title="Fit the volume in the view"
-                aria-label="Fit the view"
-                onclick={fit}>
-                <Icon icon={scan} class="size-3.5" />
-            </button>
-            {#if overlay}
-                <div class="absolute inset-x-0 bottom-0">{@render overlay()}</div>
-            {/if}
-        </div>
+            {scale.unit}
+        </p>
+        {#if probe}
+            <div class="bg-panel/80 rounded px-1.5 py-0.5">
+                <span
+                    class="border-line-strong mr-0.5 inline-block size-2.5 rounded-sm border align-[-1px]"
+                    style:background={probe.color}>
+                </span>
+                <MathName name={valueName} /> =
+                {#if probe.components}
+                    ({probe.components.map((v) => formatNumber(v)).join(', ')}), length
+                {/if}
+                {Number.isFinite(probe.value) ? formatNumber(probe.value) : '—'}
+                {valueUnit}
+                <span class="text-muted">
+                    at ({probe.at.map((v) => formatNumber(v)).join(', ')}) {lengthUnit}
+                </span>
+            </div>
+        {/if}
+        <span class="text-faint text-[10px]">
+            x red · y green · z blue · {lengthUnit} · drag turns, right-drag pans, wheel zooms
+        </span>
+    </div>
+    <div class="absolute top-24 bottom-24 left-2 flex">
         {#if vectorColors && !arrowScale}
-            <VectorLegend colors={vectorColors} {dark} size={48} />
+            <div class="bg-panel/80 self-start rounded p-1">
+                <VectorLegend colors={vectorColors} {dark} size={48} />
+            </div>
         {:else}
-            <div class="text-muted flex flex-col justify-between text-[11px] tabular-nums">
+            <div
+                class="bg-panel/80 text-muted flex flex-col items-center justify-between gap-1 rounded px-1 py-1 text-[11px] tabular-nums">
                 <span>{formatNumber(scale.range[1])}</span>
                 <div
                     class="relative w-3 flex-1 rounded-sm"
@@ -700,13 +704,21 @@
             </div>
         {/if}
     </div>
-    <p class="text-muted text-xs tabular-nums">
-        <MathName name={scale.name} />
-        {#if vectorColors && !arrowScale}
-            full color at {formatNumber(scale.range[1])}
-        {:else}
-            from {formatNumber(scale.range[0])} to {formatNumber(scale.range[1])}
-        {/if}
-        {scale.unit}
-    </p>
+    <button
+        type="button"
+        class={[
+            'btn btn-ghost btn-sm bg-panel/80 absolute top-1.5 size-7 px-0',
+            panel ? 'right-10' : 'right-1.5'
+        ]}
+        title="Fit the volume in the view"
+        aria-label="Fit the view"
+        onclick={fit}>
+        <Icon icon={scan} class="size-3.5" />
+    </button>
+    {#if panel}
+        <ViewPanel>{@render panel()}</ViewPanel>
+    {/if}
+    {#if overlay}
+        <div class="absolute inset-x-0 bottom-0">{@render overlay()}</div>
+    {/if}
 </div>

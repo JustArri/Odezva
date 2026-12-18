@@ -38,6 +38,8 @@ interface Layout {
     meshViews: Record<string, MeshSetting>;
     /** Side cards folded closed, by name. */
     foldedCards: Record<string, boolean>;
+    /** Whether a field view shows its panel of controls. */
+    viewPanel: boolean;
 }
 
 /** Whether 3D views draw the field's direction as arrows, through the volume or on the
@@ -101,7 +103,8 @@ const defaults: Layout = {
     complexViews: {},
     canvasGrids: {},
     meshViews: {},
-    foldedCards: {}
+    foldedCards: {},
+    viewPanel: true
 };
 
 function stored(): Layout {
@@ -287,6 +290,14 @@ export const ui = {
     },
     setFieldColormap(kind: ColormapKind, id: ColormapId) {
         state.fieldColormaps = { ...state.fieldColormaps, [kind]: id };
+        remember();
+    },
+    /** Whether a field view shows its panel of controls over it, as Blender's sidebar. */
+    get viewPanel(): boolean {
+        return state.viewPanel !== false;
+    },
+    set viewPanel(shown: boolean) {
+        state.viewPanel = shown;
         remember();
     },
     /** Whether the side card `name` is open; cards start open, or closed if `closed`. */

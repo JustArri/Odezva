@@ -2242,100 +2242,93 @@
             {@render player?.()}
         </div>
     {/snippet}
-    <!-- On a wide pane the controls stand in a column beside the view, which takes the
-    rest of the width and the pane's height; on a narrow one they stand above it. -->
-    <div class="@container">
-        <div class="flex flex-col-reverse gap-x-5 gap-y-3 @3xl:flex-row">
-            <div class="min-w-0 flex-1">
-                {#if shows3d && planeValues && grid3d}
-                    <FieldView3D
-                        grid={grid3d}
-                        planes={fieldPlanes(
-                            shown.planeValues ?? planeValues,
-                            !!arrowOptions && !arrowOptions.volume
-                        )}
-                        arrows={arrowOptions}
-                        vectorColors={vectorShown ? ui.fieldVectorColormap : null}
-                        diverging={shown.diverging}
-                        range={shown.range}
-                        {details}
-                        blank={conductors}
-                        lengthUnit={units.length.name}
-                        valueName={name}
-                        valueUnit={shown.unit}
-                        overlay={player ? overlay : undefined} />
+    <!-- The view takes the whole area, with its controls over it. -->
+    {#snippet panel()}
+        <SideCard name="quantity" title="Quantity">
+            <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+                {@render heading()}
+            </div>
+        </SideCard>
+        {#if normals.length}
+            <SideCard name="view" title="View">
+                {@render cuttingPlane()}
+            </SideCard>
+        {/if}
+        <SideCard name="display" title="Display">
+            <div class="text-muted flex flex-wrap items-center gap-3">
+                {@render smoothControl()}
+                {@render scaleControls(diverging, unit)}
+                {#if structure.length}
+                    {@render structureControls()}
+                {/if}
+                {#if vectorShown}
+                    {@render vectorColormapPicker()}
                 {:else}
-                    <FieldMap
-                        axes={mapAxes}
-                        x={scaled(grid['grid.x'], units.length.scale)}
-                        z={scaled(grid['grid.z'], units.length.scale)}
-                        values={shown.values}
-                        regions={grid['grid.materials']?.data ?? null}
-                        blank={conductors}
-                        {materialsAt}
-                        diverging={shown.diverging}
-                        lengthUnit={units.length.name}
-                        valueName={name}
-                        valueUnit={shown.unit}
-                        range={shown.range}
-                        structure={ui.structure.show ? structure : []}
-                        structureOpacity={ui.structure.opacity}
-                        overlay={player ? overlay : undefined}
-                        vectors={vectorShown
-                            ? {
-                                  ...arrowVectors((seriesRefs ? seriesFrames : grid) ?? {}),
-                                  colors: ui.fieldVectorColormap
-                              }
-                            : null} />
+                    {@render colormapPicker(diverging ? 'diverging' : 'sequential')}
                 {/if}
             </div>
-            <aside
-                class="grid content-start gap-2 @3xl:w-72 @3xl:shrink-0"
-                aria-label="View controls">
-                <SideCard name="quantity" title="Quantity">
-                    <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
-                        {@render heading()}
-                    </div>
-                </SideCard>
-                {#if normals.length}
-                    <SideCard name="view" title="View">
-                        {@render cuttingPlane()}
-                    </SideCard>
-                {/if}
-                <SideCard name="display" title="Display">
-                    <div class="text-muted flex flex-wrap items-center gap-3">
-                        {@render smoothControl()}
-                        {@render scaleControls(diverging, unit)}
-                        {#if structure.length}
-                            {@render structureControls()}
-                        {/if}
-                        {#if vectorShown}
-                            {@render vectorColormapPicker()}
-                        {:else}
-                            {@render colormapPicker(diverging ? 'diverging' : 'sequential')}
-                        {/if}
-                    </div>
-                </SideCard>
-                {#if side}
-                    <SideCard name="playback" title="Playback">
-                        {@render side()}
-                    </SideCard>
-                {/if}
-                {#if downloadsAside}
-                    <SideCard
-                        name="downloads"
-                        title="Data and downloads"
-                        closed
-                        note="{refs.length} {refs.length === 1 ? 'array' : 'arrays'}{vtkKind &&
-                        typeof result.output === 'number'
-                            ? ' · VTK'
-                            : ''}">
-                        {@render downloads(true)}
-                    </SideCard>
-                {/if}
-            </aside>
-        </div>
-    </div>
+        </SideCard>
+        {#if side}
+            <SideCard name="playback" title="Playback">
+                {@render side()}
+            </SideCard>
+        {/if}
+        {#if downloadsAside}
+            <SideCard
+                name="downloads"
+                title="Data and downloads"
+                closed
+                note="{refs.length} {refs.length === 1 ? 'array' : 'arrays'}{vtkKind &&
+                typeof result.output === 'number'
+                    ? ' · VTK'
+                    : ''}">
+                {@render downloads(true)}
+            </SideCard>
+        {/if}
+    {/snippet}
+    {#if shows3d && planeValues && grid3d}
+        <FieldView3D
+            grid={grid3d}
+            planes={fieldPlanes(
+                shown.planeValues ?? planeValues,
+                !!arrowOptions && !arrowOptions.volume
+            )}
+            arrows={arrowOptions}
+            vectorColors={vectorShown ? ui.fieldVectorColormap : null}
+            diverging={shown.diverging}
+            range={shown.range}
+            {details}
+            blank={conductors}
+            lengthUnit={units.length.name}
+            valueName={name}
+            valueUnit={shown.unit}
+            overlay={player ? overlay : undefined}
+            {panel} />
+    {:else}
+        <FieldMap
+            axes={mapAxes}
+            x={scaled(grid['grid.x'], units.length.scale)}
+            z={scaled(grid['grid.z'], units.length.scale)}
+            values={shown.values}
+            regions={grid['grid.materials']?.data ?? null}
+            blank={conductors}
+            {materialsAt}
+            diverging={shown.diverging}
+            lengthUnit={units.length.name}
+            valueName={name}
+            valueUnit={shown.unit}
+            range={shown.range}
+            structure={ui.structure.show ? structure : []}
+            structureOpacity={ui.structure.opacity}
+            overlay={player ? overlay : undefined}
+            {panel}
+            vectors={vectorShown
+                ? {
+                      ...arrowVectors((seriesRefs ? seriesFrames : grid) ?? {}),
+                      colors: ui.fieldVectorColormap
+                  }
+                : null} />
+    {/if}
 {/snippet}
 
 {#snippet cuttingPlane()}

@@ -333,10 +333,12 @@ player, on one color scale for all the planes shown. The choice is
 remembered. The planes stand in aligned rows, each with its switch,
 slider and position, under a **Planes** switch for all of them (a dash
 when only some are on). A monitor one node thick has only its own plane,
-which shows alone, named "the monitor's plane", with no slider. On a
-wide pane a map's controls stand in a column on its right, and the view
-takes the rest of the width and fills the pane's height; on a narrow
-pane the controls stand above it. The controls fold into cards, as in
+which shows alone, named "the monitor's plane", with no slider. A
+map's view takes the whole width and the pane's height, and everything
+stands over it, as in Blender's viewport: the range shown and the hints
+at the top left, the color bar at the left edge, the controls on the
+right and the player at the bottom. The button at the top right hides
+or shows the controls, remembered. They fold into cards, as in
 Blender's side panels: **Quantity**, **View**, **Display**,
 **Playback** and **Data and downloads**, the last closed at first; each
 card stays open or folded as last left. The player lies over the view's
