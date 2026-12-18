@@ -1028,6 +1028,8 @@ impl<'a> Problem<'a> {
                 "",
             )
             .number("max_frequency", self.max_frequency, "Hz");
+        let (fewest, worst) = self.resolution();
+        diagnostic = diagnostic.number("fewest_cells_per_wavelength", fewest, "");
         for (axis, name) in ["x", "y", "z"].into_iter().enumerate() {
             let line = &lines[axis];
             let centers: Vec<f64> = (0..line.h.len()).map(|c| line.center(c)).collect();
@@ -1041,9 +1043,94 @@ impl<'a> Problem<'a> {
                     &format!("cell_size_{name}"),
                     Array::real("m", line.h.clone()),
                     &[&format!("cell_{name}")],
+                )
+                .array(
+                    &format!("cells_per_wavelength_{name}"),
+                    Array::real("", worst[axis].clone()),
+                    &[&format!("cell_{name}")],
                 );
         }
         diagnostic
+    }
+
+    /// How well the mesh resolves the shortest wavelength at the highest
+    /// frequency: the fewest cells per wavelength of any cell inside the
+    /// extent, across its longest side in its own material, and along each
+    /// axis the fewest of each slab of cells across it. A perfect conductor
+    /// carries no wave: its cells count vacuum's value and for no minimum.
+    fn resolution(&self) -> (f64, [Vec<f64>; 3]) {
+        let lines = &self.space.lines;
+        let materials = &self.materials;
+        let [cx, cy, cz] = [0, 1, 2].map(|a| lines[a].h.len());
+        let centers = [0, 1, 2].map(|a| {
+            (0..lines[a].h.len())
+                .map(|c| lines[a].center(c))
+                .collect::<Vec<_>>()
+        });
+        let inside = |a: usize, c: usize| (lines[a].first..lines[a].last).contains(&c);
+        let threads = std::thread::available_parallelism()
+            .map_or(1, |n| n.get())
+            .min(cx.max(1));
+        let slabs = cx.div_ceil(threads.max(1)).max(1);
+        // Per thread: the fewest of each x, y and z slab it saw.
+        let parts: Vec<[Vec<f64>; 3]> = std::thread::scope(|scope| {
+            (0..cx)
+                .step_by(slabs)
+                .map(|start| {
+                    let centers = &centers;
+                    scope.spawn(move || {
+                        let mut worst = [
+                            vec![f64::INFINITY; cx],
+                            vec![f64::INFINITY; cy],
+                            vec![f64::INFINITY; cz],
+                        ];
+                        for i in start..(start + slabs).min(cx) {
+                            for j in 0..cy {
+                                for k in 0..cz {
+                                    let at = [centers[0][i], centers[1][j], centers[2][k]];
+                                    let medium = &materials.media[materials.at(at)];
+                                    let wave = !medium.pec && medium.max_index > 0.0;
+                                    if !wave || !(inside(0, i) && inside(1, j) && inside(2, k)) {
+                                        continue;
+                                    }
+                                    let side = lines[0].h[i].max(lines[1].h[j]).max(lines[2].h[k]);
+                                    let value =
+                                        C_0 / (self.max_frequency * medium.max_index) / side;
+                                    for (axis, c) in [i, j, k].into_iter().enumerate() {
+                                        worst[axis][c] = worst[axis][c].min(value);
+                                    }
+                                }
+                            }
+                        }
+                        worst
+                    })
+                })
+                .collect::<Vec<_>>()
+                .into_iter()
+                .map(|handle| handle.join().expect("a resolution thread"))
+                .collect()
+        });
+        let mut worst = [
+            vec![f64::INFINITY; cx],
+            vec![f64::INFINITY; cy],
+            vec![f64::INFINITY; cz],
+        ];
+        for part in parts {
+            for axis in 0..3 {
+                for (w, p) in worst[axis].iter_mut().zip(&part[axis]) {
+                    *w = w.min(*p);
+                }
+            }
+        }
+        let fewest = worst[0].iter().copied().fold(f64::INFINITY, f64::min);
+        // Slabs with no wave in them (all conductor, or in the PML) count
+        // as fine; JSON carries no infinity.
+        for values in &mut worst {
+            for value in values.iter_mut().filter(|v| v.is_infinite()) {
+                *value = f64::MAX;
+            }
+        }
+        (if fewest.is_finite() { fewest } else { 0.0 }, worst)
     }
 
     fn excitation(

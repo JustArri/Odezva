@@ -72,6 +72,16 @@ The mesher is `rectilinear_3d`, whose settings are the Mesh group's;
 The time step is 0.95 of the 3D Courant limit on the smallest cells of
 each axis, for the fastest material.
 
+The mesh answer gives `dt`, `courant`, `nodes`, `cells` and
+`max_frequency`; per axis `lines_<axis>`, `extent_<axis>_start` and
+`_end`, and the arrays `<axis>` (nodes), `cell_<axis>` (cell centers),
+`cell_size_<axis>` and `cells_per_wavelength_<axis>`. Each cell counts
+the shortest wavelength in its own material over its longest side, and
+`cells_per_wavelength_<axis>` gives each slab of cells across that axis
+by its worst cell (the largest finite number where a slab holds no wave:
+only conductor, or PML); `fewest_cells_per_wavelength` is the fewest of
+any cell in the extent, conductors not counted.
+
 ## Materials
 
 Each component takes its material at its own point and, where its dual

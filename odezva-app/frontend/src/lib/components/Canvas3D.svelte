@@ -11,13 +11,17 @@
     import Icon from '@iconify/svelte';
     import scan from '@iconify-icons/lucide/scan';
     import eye from '@iconify-icons/lucide/eye';
+    import gridLinesIcon from '@iconify-icons/lucide/grid-lines';
     import type { Boundary, ExprInfo, Face, PointExprInfo } from '$lib/generated/editor/models';
     import type { ProjectStore } from '$lib/state/project.svelte';
     import { constant } from '$lib/geometry';
     import { axisIndex, extent3d, placedSolids, type Box3, type Vec3 } from '$lib/solids';
     import { geometryOf, matrixOf } from '$lib/solidMeshes';
-    import { lengthUnits } from '$lib/units';
+    import { formatNumber, lengthUnits } from '$lib/units';
     import { select, selectedId } from '$lib/selection';
+    import { meshView3d } from '$lib/meshView';
+    import { loadMesh } from '$lib/state/meshLoader.svelte';
+    import MeshPicker from './MeshPicker.svelte';
 
     let { store }: { store: ProjectStore } = $props();
 
@@ -33,6 +37,23 @@
     let height = $state(500);
     /** Objects drawn see-through, to show what lies inside others. */
     let seeThrough = $state(false);
+
+    // The mesh a setup's mesher makes, drawn on a plane normal to an axis.
+    const meshes = loadMesh(() => store, meshView3d);
+    const mesh = $derived(meshes.mesh);
+    const AXES = ['x', 'y', 'z'] as const;
+    const planeNames = { x: 'yz', y: 'xz', z: 'xy' } as const;
+    let meshNormal = $state<'x' | 'y' | 'z'>('z');
+    let meshIndex = $state<number | null>(null);
+    const meshLines = $derived(mesh ? mesh.lines[axisIndex[meshNormal]] : []);
+    const planeIndex = $derived(
+        Math.min(
+            Math.max(meshIndex ?? Math.floor(meshLines.length / 2), 0),
+            Math.max(meshLines.length - 1, 0)
+        )
+    );
+    /** Three significant digits: enough to compare meshes while tuning. */
+    const short = (value: number) => formatNumber(Number(value.toPrecision(3)));
 
     /** Until the camera is turned, panned or zoomed, it follows the canvas size. */
     let placed = untrack(() => views.has(store.id));
@@ -223,10 +244,95 @@
             content.add(axes);
         }
 
+        if (mesh) addMesh(fg);
         if (section === 'excitations') addExcitation(accent);
         if (section === 'elements') addElement(accent);
         if (section === 'outputs') addOutput(accent);
         render();
+    }
+
+    /**
+     * The mesh: its lines on the chosen plane, the extent inside the PML,
+     * and along each axis, beside the domain's edge, the slabs of cells
+     * too coarse to be fine (amber) or poor (red).
+     */
+    function addMesh(fg: THREE.Color) {
+        if (!mesh) return;
+        const warn = themeColor('--color-warn');
+        const danger = themeColor('--color-danger');
+        const lines = mesh.lines;
+        const n = axisIndex[meshNormal];
+        const [u, v] = [0, 1, 2].filter((i) => i !== n);
+        const at = lines[n][planeIndex];
+        const low = (i: number) => lines[i][0];
+        const high = (i: number) => lines[i][lines[i].length - 1];
+        const point = (a: number, b: number): Vec3 => {
+            const p: Vec3 = [0, 0, 0];
+            p[n] = at;
+            p[u] = a;
+            p[v] = b;
+            return p;
+        };
+        const positions: number[] = [];
+        for (const a of lines[u]) positions.push(...point(a, low(v)), ...point(a, high(v)));
+        for (const b of lines[v]) positions.push(...point(low(u), b), ...point(high(u), b));
+        const grid = new THREE.BufferGeometry();
+        grid.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+        content.add(
+            new THREE.LineSegments(
+                grid,
+                new THREE.LineBasicMaterial({ color: fg, transparent: true, opacity: 0.4 })
+            )
+        );
+        // The plane's PML, around the extent, tinted as in 2D.
+        const inner = mesh.extent;
+        const tint = (color: THREE.Color, opacity: number) =>
+            new THREE.MeshBasicMaterial({
+                color,
+                transparent: true,
+                opacity,
+                depthWrite: false,
+                side: THREE.DoubleSide
+            });
+        const strips: [number, number, number, number][] = [
+            [low(u), inner.min[u], low(v), high(v)],
+            [inner.max[u], high(u), low(v), high(v)],
+            [inner.min[u], inner.max[u], low(v), inner.min[v]],
+            [inner.min[u], inner.max[u], inner.max[v], high(v)]
+        ];
+        for (const [a0, a1, b0, b1] of strips) {
+            if (!(a1 > a0 && b1 > b0)) continue;
+            const strip: Box3 = { min: [0, 0, 0], max: [0, 0, 0] };
+            strip.min[n] = strip.max[n] = at;
+            [strip.min[u], strip.max[u], strip.min[v], strip.max[v]] = [a0, a1, b0, b1];
+            content.add(faceQuad(strip, `${AXES[n]}_min` as Face, tint(warn, 0.1)));
+        }
+        content.add(boxLines({ min: mesh.extent.min, max: mesh.extent.max }, warn));
+        const span = Math.max(...[0, 1, 2].map((i) => inner.max[i] - inner.min[i]));
+        const thick = span * 0.012;
+        for (const axis of [0, 1, 2]) {
+            for (const run of mesh.runs[axis]) {
+                if (run.resolution === 'fine') continue;
+                const size: Vec3 = [thick, thick, thick];
+                // Along the extent's edge, just outside it.
+                const center: Vec3 = [0, 1, 2].map((i) => inner.min[i] - thick) as Vec3;
+                const [start, end] = [
+                    Math.max(run.start, inner.min[axis]),
+                    Math.min(run.end, inner.max[axis])
+                ];
+                if (!(end > start)) continue;
+                size[axis] = end - start;
+                center[axis] = (start + end) / 2;
+                const band = new THREE.Mesh(
+                    new THREE.BoxGeometry(...size),
+                    new THREE.MeshBasicMaterial({
+                        color: run.resolution === 'poor' ? danger : warn
+                    })
+                );
+                band.position.set(...center);
+                content.add(band);
+            }
+        }
     }
 
     /** The selected excitation: a plane wave's travel and E, or a port's place. */
@@ -464,6 +570,7 @@
         // Rebuilds on any change to what is drawn.
         void [solids, extent, selected, section, seeThrough, details.materials, details.domain];
         void [details.excitations, details.outputs, details.elements];
+        void [mesh, meshNormal, planeIndex];
         untrack(build);
     });
 
@@ -544,5 +651,65 @@
             onclick={() => (seeThrough = !seeThrough)}>
             <Icon icon={eye} class="size-3.5" />
         </button>
+        <button
+            type="button"
+            class={[
+                'btn btn-ghost btn-sm bg-panel/80 size-7 px-0',
+                meshes.setting.show && 'text-accent'
+            ]}
+            title={!details.setups.length
+                ? 'Add a setup to see the mesh its mesher makes'
+                : meshes.setting.show
+                  ? 'Hide the mesh'
+                  : 'Show the mesh a setup’s mesher makes of the model, on a plane: amber marks coarse cells along the edges, red poor ones'}
+            aria-label="Mesh"
+            aria-pressed={meshes.setting.show}
+            disabled={!details.setups.length}
+            onclick={meshes.toggle}>
+            <Icon icon={gridLinesIcon} class="size-3.5" />
+        </button>
     </div>
+
+    {#if meshes.setting.show && meshes.setupId != null}
+        <MeshPicker
+            {store}
+            loader={meshes}
+            summary={mesh
+                ? `${mesh.cells.join(' × ')} cells, ${short(mesh.sizes[0])}–${short(mesh.sizes[1])} ${unit} · fewest ${short(mesh.fewest)} per wavelength`
+                : null} />
+        {#if mesh}
+            <div
+                class="text-muted bg-panel/80 absolute top-6 left-1/2 flex -translate-x-1/2 items-center gap-2 rounded-md px-2 py-0.5 text-[11px]"
+                role="group"
+                aria-label="Mesh plane">
+                {#each AXES as axis (axis)}
+                    <button
+                        type="button"
+                        class={[
+                            'rounded px-1.5',
+                            meshNormal === axis ? 'bg-accent-soft text-accent' : 'hover:bg-hover'
+                        ]}
+                        aria-pressed={meshNormal === axis}
+                        onclick={() => {
+                            meshNormal = axis;
+                            meshIndex = null;
+                        }}>
+                        {planeNames[axis]}
+                    </button>
+                {/each}
+                <input
+                    type="range"
+                    class="w-40"
+                    min="0"
+                    max={Math.max(meshLines.length - 1, 0)}
+                    value={planeIndex}
+                    aria-label="Mesh plane position"
+                    oninput={(event) => (meshIndex = event.currentTarget.valueAsNumber)} />
+                <span class="tabular-nums">
+                    {meshNormal} = {short(meshLines[planeIndex] ?? 0)}
+                    {unit} · line {planeIndex + 1} of {meshLines.length}
+                </span>
+            </div>
+        {/if}
+    {/if}
 </div>
