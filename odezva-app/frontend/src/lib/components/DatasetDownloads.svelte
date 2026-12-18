@@ -2,20 +2,23 @@
     import Icon from '@iconify/svelte';
     import download from '@iconify-icons/lucide/download';
     import type { ArrayRef, JobId } from '$lib/generated/runtime/models';
-    import { datasetUrl, downloadArray, type Owner } from '$lib/results';
+    import { datasetUrl, downloadArray, vtkUrl, type Owner } from '$lib/results';
     import { errorMessage } from '$lib/api/fetch';
 
     let {
         job,
         output,
         arrays,
-        fileName
+        fileName,
+        vtk = null
     }: {
         job: JobId;
         output: Owner;
         arrays: { name: string; ref: ArrayRef }[];
         /** The start of each file's name. */
         fileName: string;
+        /** For a map: its whole field as VTK, a series' frames zipped. */
+        vtk?: 'snapshot' | 'series' | null;
     } = $props();
 
     let error = $state<string | null>(null);
@@ -56,5 +59,18 @@
             </li>
         {/each}
     </ul>
+    {#if vtk && typeof output === 'number'}
+        <a
+            class="text-accent inline-flex items-center gap-1 text-xs hover:underline"
+            href={vtkUrl(job, output)}
+            download
+            title={vtk === 'series'
+                ? 'Every frame as VTK rectilinear grids with a .pvd collection, zipped, for ParaView, VisIt or PyVista'
+                : 'The field as a VTK rectilinear grid, real and imaginary parts, for ParaView, VisIt or PyVista'}>
+            <Icon icon={download} class="size-3.5" />{vtk === 'series'
+                ? 'VTK (.zip)'
+                : 'VTK (.vtr)'}
+        </a>
+    {/if}
     {#if error}<p class="text-danger text-xs">{error}</p>{/if}
 </div>

@@ -22,6 +22,11 @@ export function datasetUrl(job: JobId, owner: Owner, dataset: string): string {
     return `${jobServiceUrl(job)}/api/jobs/${job}/${path}/${encodeURIComponent(dataset)}`;
 }
 
+/** An output's map as VTK, for ParaView: a `.vtr`, or a zip of a series' frames. */
+export function vtkUrl(job: JobId, output: OutputId): string {
+    return `${jobServiceUrl(job)}/api/jobs/${job}/results/${output}/vtk`;
+}
+
 // Results never change once written, so arrays are cached for the session,
 // a few at a time (a field series can be tens of megabytes).
 const cache = new Map<string, Promise<NpyArray>>();

@@ -250,7 +250,9 @@ with a color bar and the value under the mouse below it:
   each phasor c, so the real part is φ = 0° and the imaginary part
   φ = −90°. The color scale holds the peak over the period, and the time
   of the frame within it shows below. With the magnitude chosen, it
-  plays the length of the vector at each instant.
+  plays the length of the vector at each instant. A 1D monitor has the
+  same **Phase** button beside its component: the curve at each instant
+  between ±|c|, on a fixed axis.
 - A time monitor plays its frames with the same player as in 1D, on one
   color scale for the whole run, so frames compare. **Smooth** (on by
   default) plays between frames too, blending the two around each moment
