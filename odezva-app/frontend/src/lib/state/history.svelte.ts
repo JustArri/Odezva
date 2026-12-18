@@ -107,6 +107,10 @@ export function resolve(project: string, kind: string, id: number): number {
 
 /** Records that the entity steps know as `id` was recreated as `now`. */
 export function rebind(project: string, kind: string, id: number, now: number) {
+    const ids = projectHistory(project).ids;
     const current = resolve(project, kind, id);
-    if (current !== now) projectHistory(project).ids.set(key(kind, current), now);
+    // The editor reuses freed ids: `now` names this entity from here on,
+    // not one it once stood for.
+    ids.delete(key(kind, now));
+    if (current !== now) ids.set(key(kind, current), now);
 }

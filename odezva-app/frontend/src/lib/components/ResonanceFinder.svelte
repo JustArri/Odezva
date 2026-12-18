@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { untrack } from 'svelte';
     import { errorMessage } from '$lib/api/fetch';
     import type { JobId, OutputId, Resonances } from '$lib/generated/runtime/models';
     import { loadResonances } from '$lib/results';
@@ -42,11 +43,15 @@
     // A new signal starts over from the frequencies of interest.
     $effect(() => {
         void dataset;
-        start = band ? formatNumber(band.start) : '';
-        end = band ? formatNumber(band.end) : '';
+        untrack(() => {
+            start = band ? formatNumber(band.start) : '';
+            end = band ? formatNumber(band.end) : '';
+        });
         column = 0;
         found = null;
         error = null;
+        request++;
+        busy = false;
     });
 
     function hertz(text: string): number | undefined {
@@ -54,21 +59,26 @@
         return text.trim() && Number.isFinite(value) ? value * frequencyScale : undefined;
     }
 
+    let request = 0;
+
     async function find() {
+        const mine = ++request;
         busy = true;
         error = null;
         try {
-            found = await loadResonances(job, output, {
+            const answer = await loadResonances(job, output, {
                 dataset,
                 column,
                 bandStart: hertz(start),
                 bandEnd: hertz(end)
             });
+            if (mine === request) found = answer;
         } catch (caught) {
+            if (mine !== request) return;
             found = null;
             error = errorMessage(caught);
         } finally {
-            busy = false;
+            if (mine === request) busy = false;
         }
     }
 </script>

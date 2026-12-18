@@ -43,19 +43,27 @@
         void store.model?.revision;
         survey = null;
         error = null;
+        // An answer still on its way is for what was before.
+        request++;
+        busy = false;
         picked = null;
     });
 
+    let request = 0;
+
     async function solve() {
+        const mine = ++request;
         busy = true;
         error = null;
         try {
-            survey = await portModesSetup(store.id, setup);
+            const answer = await portModesSetup(store.id, setup);
+            if (mine === request) survey = answer;
         } catch (caught) {
+            if (mine !== request) return;
             survey = null;
             error = errorMessage(caught);
         } finally {
-            busy = false;
+            if (mine === request) busy = false;
         }
     }
 

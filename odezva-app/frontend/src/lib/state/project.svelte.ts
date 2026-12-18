@@ -12,18 +12,14 @@ import { forgetHistory } from './history.svelte';
 
 type Identified = { id: number };
 
-/** Replaces `updated` entries by id (appending new ones) and drops `deleted`. */
-function apply<T extends Identified>(list: T[], updated: T[], deleted: number[]) {
-    for (const entry of updated) {
-        const index = list.findIndex((known) => known.id === entry.id);
-        if (index >= 0) list[index] = entry;
-        else list.push(entry);
-    }
-    for (const id of deleted) {
-        const index = list.findIndex((known) => known.id === id);
-        if (index >= 0) list.splice(index, 1);
-    }
-    list.sort((a, b) => a.id - b.id);
+/**
+ * `list` with `updated` entries replaced by id (new ones added) and
+ * `deleted` dropped: a new array, so that whatever read the list sees
+ * the change.
+ */
+function apply<T extends Identified>(list: T[], updated: T[], deleted: number[]): T[] {
+    const gone = new Set([...deleted, ...updated.map((entry) => entry.id)]);
+    return [...list.filter((known) => !gone.has(known.id)), ...updated].sort((a, b) => a.id - b.id);
 }
 
 /** An issue with where it belongs: the model's or a setup's. */
@@ -64,6 +60,9 @@ export class ProjectStore {
 
     private loading: Promise<void> | null = null;
 
+    /** The newest revision an event brought, which a reload must reach. */
+    private latest = 0;
+
     constructor(readonly id: ProjectId) {}
 
     /** Fetches everything; concurrent calls share one fetch. */
@@ -83,6 +82,8 @@ export class ProjectStore {
             } finally {
                 this.loading = null;
             }
+            // Events that came during the fetch may be newer than it.
+            if (!this.error && (this.details?.revision ?? 0) < this.latest) await this.load();
         })();
         return this.loading;
     }
@@ -91,6 +92,10 @@ export class ProjectStore {
     receive(change: ProjectChange) {
         const details = this.details;
         if (!details) return;
+        this.latest = Math.max(this.latest, change.revision);
+        // Older than the snapshot. One edit may send several events of the
+        // same revision, and saving keeps it.
+        if (change.revision < details.revision) return;
         // A gap in revisions means missed events.
         if (change.revision > details.revision + 1) {
             void this.load();
@@ -113,37 +118,57 @@ export class ProjectStore {
                 details.frequencies_of_interest = change.data.frequencies_of_interest;
                 break;
             case 'Parameters':
-                apply(details.parameters, change.data.changes.updated, change.data.changes.deleted);
+                details.parameters = apply(
+                    details.parameters,
+                    change.data.changes.updated,
+                    change.data.changes.deleted
+                );
                 // Fields of other entities that use the parameters were
                 // re-evaluated too; the event does not carry them.
                 void this.load();
                 break;
             case 'Materials':
-                apply(details.materials, change.data.updated, change.data.deleted);
+                details.materials = apply(
+                    details.materials,
+                    change.data.updated,
+                    change.data.deleted
+                );
                 break;
             case 'Domain':
                 details.domain = change.data.domain;
                 break;
             case 'Geometry':
-                apply(details.geometry, change.data.updated, change.data.deleted);
+                details.geometry = apply(
+                    details.geometry,
+                    change.data.updated,
+                    change.data.deleted
+                );
                 break;
             case 'Groups':
-                apply(details.groups, change.data.updated, change.data.deleted);
+                details.groups = apply(details.groups, change.data.updated, change.data.deleted);
                 break;
             case 'Elements':
-                apply(details.elements, change.data.updated, change.data.deleted);
+                details.elements = apply(
+                    details.elements,
+                    change.data.updated,
+                    change.data.deleted
+                );
                 break;
             case 'Signals':
-                apply(details.signals, change.data.updated, change.data.deleted);
+                details.signals = apply(details.signals, change.data.updated, change.data.deleted);
                 break;
             case 'Excitations':
-                apply(details.excitations, change.data.updated, change.data.deleted);
+                details.excitations = apply(
+                    details.excitations,
+                    change.data.updated,
+                    change.data.deleted
+                );
                 break;
             case 'Outputs':
-                apply(details.outputs, change.data.updated, change.data.deleted);
+                details.outputs = apply(details.outputs, change.data.updated, change.data.deleted);
                 break;
             case 'Setups':
-                apply(details.setups, change.data.updated, change.data.deleted);
+                details.setups = apply(details.setups, change.data.updated, change.data.deleted);
                 break;
             case 'Model':
                 this.model = change.data.model;

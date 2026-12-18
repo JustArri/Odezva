@@ -40,18 +40,26 @@
         void store.model?.revision;
         mesh = null;
         error = null;
+        // An answer still on its way is for what was before.
+        request++;
+        busy = false;
     });
 
+    let request = 0;
+
     async function preview() {
+        const mine = ++request;
         busy = true;
         error = null;
         try {
-            mesh = await meshSetup(store.id, setup);
+            const answer = await meshSetup(store.id, setup);
+            if (mine === request) mesh = answer;
         } catch (caught) {
+            if (mine !== request) return;
             mesh = null;
             error = errorMessage(caught);
         } finally {
-            busy = false;
+            if (mine === request) busy = false;
         }
     }
 

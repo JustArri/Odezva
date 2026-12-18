@@ -177,7 +177,11 @@ export function phases(count: number): Float64Array {
 /** The color range of a map: from zero for |·|, symmetric about zero otherwise. */
 export function mapRange(values: ArrayLike<number>, diverging: boolean): [number, number] {
     let max = 0;
-    for (let i = 0; i < values.length; i++) max = Math.max(max, Math.abs(values[i]));
+    for (let i = 0; i < values.length; i++) {
+        const value = Math.abs(values[i]);
+        // A diverged value would turn the whole range into NaN or ∞.
+        if (Number.isFinite(value)) max = Math.max(max, value);
+    }
     if (max === 0) max = 1;
     return diverging ? [-max, max] : [0, max];
 }
