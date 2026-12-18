@@ -295,6 +295,13 @@ with a color bar and the value under the mouse below it:
     top, the peak over the period or the series. A short one keeps 40 %
     of the full width, so it still shows. **Fixed length** draws them all
     full.
+- **X**, **Y** and **Z** at the 3D view's top right look along an axis,
+  as Fusion 360's view cube does, with the volume fitted: from its +
+  side, again for the − side. The view is then orthographic, so the
+  faces show true to scale, and zooming and panning keep it so; turning
+  the view returns to perspective from where it stood, at the same
+  scale. Looking along z keeps y up on screen. **Fit** returns to the
+  first perspective view.
 - An **Isosurface** (3D view, volume monitors) shows where the value
   shown reaches a level through the whole volume, at the slider's share
   of the color range: a signed value has one surface at each sign, a
