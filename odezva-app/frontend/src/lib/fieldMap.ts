@@ -1,8 +1,10 @@
 import type { NpyArray } from '$lib/api/npy';
 import { colormapTable, TABLE_SIZE, type ColormapId } from '$lib/colormaps';
+import { vectorColor, type VectorColormapId } from '$lib/vectorColormaps';
 
-/** A field component, or the magnitude of the whole vector. */
-export type MapComponent = 'x' | 'y' | 'z' | 'magnitude';
+/** A field component, the magnitude of the whole vector, or the vector itself, colored by
+ * all three components. */
+export type MapComponent = 'x' | 'y' | 'z' | 'magnitude' | 'vector';
 
 /** What a map shows of complex values: with `peak` and `rms` the largest and
  * the root-mean-square value over a period. */
@@ -123,7 +125,9 @@ export function mapValues(
     const parts = (field: NpyArray, i: number): [number, number] =>
         field.complex ? [field.data[2 * i], field.data[2 * i + 1]] : [field.data[i], 0];
     const size = (field: NpyArray) => field.data.length / (field.complex ? 2 : 1);
-    if (component === 'magnitude') {
+    // The whole vector's values are its length: of its real or imaginary part, else as the
+    // magnitude's.
+    if (component === 'magnitude' || component === 'vector') {
         const present = (['x', 'y', 'z'] as const).flatMap((c) => (fields[c] ? [fields[c]] : []));
         const n = present[0] ? size(present[0]) : 0;
         const [a, b, c] = [new Float64Array(n), new Float64Array(n), new Float64Array(n)];
@@ -136,6 +140,8 @@ export function mapValues(
             }
         return a.map((_, i) => {
             const mean = (a[i] + b[i]) / 2;
+            if (component === 'vector' && part === 're') return Math.sqrt(a[i]);
+            if (component === 'vector' && part === 'im') return Math.sqrt(b[i]);
             if (part === 'rms') return Math.sqrt(mean);
             if (part === 'peak') return Math.sqrt(mean + Math.hypot((a[i] - b[i]) / 2, c[i]));
             return Math.sqrt(a[i] + b[i]);
@@ -174,7 +180,7 @@ export function phaseValues(
     const at = (field: NpyArray, i: number) =>
         field.complex ? field.data[2 * i] * cos - field.data[2 * i + 1] * sin : field.data[i] * cos;
     const size = (field: NpyArray) => field.data.length / (field.complex ? 2 : 1);
-    if (component === 'magnitude') {
+    if (component === 'magnitude' || component === 'vector') {
         const present = (['x', 'y', 'z'] as const).flatMap((c) => (fields[c] ? [fields[c]] : []));
         const out = new Float64Array(present[0] ? size(present[0]) : 0);
         for (const field of present)
@@ -315,6 +321,12 @@ function bracket(coords: ArrayLike<number>, value: number): [number, number] {
     return [low, (value - coords[low]) / (coords[low + 1] - coords[low] || 1)];
 }
 
+/** A map colored by a whole vector: its components at each node, as the values, and the
+ * colors; the range's top takes full color. */
+export type VectorColors = Partial<Record<'x' | 'y' | 'z', ArrayLike<number>>> & {
+    colors: VectorColormapId;
+};
+
 /** RGBA pixels of a `[nx, nz]` map, `width` by `height`, x to the right and z up.
  * Each pixel takes the nearest grid point, so uneven grids keep their geometry,
  * or with `smooth` the values interpolated linearly between the four around it;
@@ -337,7 +349,8 @@ export function rasterize(
     smooth = false,
     regions: ArrayLike<number> | null = null,
     blank: ReadonlySet<number> | null = null,
-    pixelRegions: ArrayLike<number> | null = null
+    pixelRegions: ArrayLike<number> | null = null,
+    vector: VectorColors | null = null
 ): Uint8ClampedArray<ArrayBuffer> {
     const table = colormapTable(colormap, dark);
     const last = TABLE_SIZE - 1;
@@ -358,7 +371,12 @@ export function rasterize(
               : null;
     /** The value of the node of `region` nearest to the pixel, among the 4 × 4
      * around it; undefined when none is. */
-    const nearestOf = (c: number, r: number, region: number): number | undefined => {
+    const nearestOf = (
+        values: ArrayLike<number>,
+        c: number,
+        r: number,
+        region: number
+    ): number | undefined => {
         if (!regions || !brackets) return undefined;
         const i0 = brackets.across.index[c];
         const k0 = brackets.up.index[r];
@@ -377,10 +395,15 @@ export function rasterize(
         return best;
     };
     // A pixel blends only nodes of its own material.
-    const value = (c: number, r: number, region: number | null): number => {
+    const value = (
+        values: ArrayLike<number>,
+        c: number,
+        r: number,
+        region: number | null
+    ): number => {
         const node = columns[c] * nz + rows[r];
         const own = region === null || !regions || regions[node] === region;
-        const nearest = own ? values[node] : (nearestOf(c, r, region) ?? values[node]);
+        const nearest = own ? values[node] : (nearestOf(values, c, r, region) ?? values[node]);
         if (!across || !up) return nearest;
         const i = across.index[c];
         const k = up.index[r];
@@ -417,7 +440,20 @@ export function rasterize(
                 : null;
             // Conductors hold no field: left clear for the structure to show.
             if (region !== null && blank?.has(region)) continue;
-            const t = (value(c, r, region) - range[0]) / span;
+            if (vector) {
+                const [vx, vy, vz] = (['x', 'y', 'z'] as const).map((axis) => {
+                    const of = vector[axis];
+                    const v = of ? value(of, c, r, region) : 0;
+                    return Number.isFinite(v) ? v : 0;
+                });
+                const rgb = vectorColor(vx, vy, vz, range[1], vector.colors, dark);
+                out[at] = rgb[0];
+                out[at + 1] = rgb[1];
+                out[at + 2] = rgb[2];
+                out[at + 3] = 255;
+                continue;
+            }
+            const t = (value(values, c, r, region) - range[0]) / span;
             const entry =
                 3 * Math.round(Math.min(Math.max(Number.isFinite(t) ? t : 0, 0), 1) * last);
             out[at] = table[entry];

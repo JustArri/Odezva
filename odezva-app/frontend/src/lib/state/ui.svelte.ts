@@ -1,4 +1,9 @@
 import { DEFAULT_COLORMAPS, isColormap, type ColormapId, type ColormapKind } from '$lib/colormaps';
+import {
+    DEFAULT_VECTOR_COLORMAP,
+    isVectorColormap,
+    type VectorColormapId
+} from '$lib/vectorColormaps';
 
 /**
  * Layout choices shared across the app and remembered between visits: the
@@ -27,6 +32,7 @@ interface Layout {
     field3d: boolean;
     fieldArrows: ArrowSetting;
     fieldColormaps: Partial<Record<ColormapKind, ColormapId>>;
+    fieldVectorColormap: VectorColormapId;
     complexViews: Record<string, string>;
     canvasGrids: Record<string, CanvasGrid>;
     meshViews: Record<string, MeshSetting>;
@@ -89,6 +95,7 @@ const defaults: Layout = {
     field3d: false,
     fieldArrows: { show: false, where: 'volume', density: 20, scaled: true },
     fieldColormaps: {},
+    fieldVectorColormap: DEFAULT_VECTOR_COLORMAP,
     complexViews: {},
     canvasGrids: {},
     meshViews: {}
@@ -274,6 +281,15 @@ export const ui = {
     },
     setFieldColormap(kind: ColormapKind, id: ColormapId) {
         state.fieldColormaps = { ...state.fieldColormaps, [kind]: id };
+        remember();
+    },
+    /** The colors of maps of a whole vector field, which have their own. */
+    get fieldVectorColormap(): VectorColormapId {
+        const id = state.fieldVectorColormap;
+        return isVectorColormap(id) ? id : DEFAULT_VECTOR_COLORMAP;
+    },
+    set fieldVectorColormap(id: VectorColormapId) {
+        state.fieldVectorColormap = id;
         remember();
     },
     /** The view last chosen for a kind of complex chart, such as `spectrum`. */

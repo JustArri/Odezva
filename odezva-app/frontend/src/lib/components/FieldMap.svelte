@@ -1,9 +1,17 @@
 <script lang="ts">
     import { colormapGradient } from '$lib/colormaps';
-    import { fitAspect, mapRange, nearest, rasterize, ticks } from '$lib/fieldMap';
+    import {
+        fitAspect,
+        mapRange,
+        nearest,
+        rasterize,
+        ticks,
+        type VectorColors
+    } from '$lib/fieldMap';
     import { ui } from '$lib/state/ui.svelte';
     import { formatNumber } from '$lib/units';
     import MathName from './MathName.svelte';
+    import VectorLegend from './VectorLegend.svelte';
 
     let {
         x,
@@ -20,7 +28,8 @@
         structureOpacity = 0.25,
         range: fixed = null,
         maxHeight = 720,
-        axes = ['x', 'z']
+        axes = ['x', 'z'],
+        vectors = null
     }: {
         /** Ascending node coordinates, in display units. */
         x: ArrayLike<number>;
@@ -50,6 +59,8 @@
         maxHeight?: number;
         /** The axes `x` and `z` stand for: a 3D field's cutting plane has others. */
         axes?: [string, string];
+        /** Colors from the whole vector, its components as `values`, which are its length. */
+        vectors?: VectorColors | null;
     } = $props();
 
     const xLabel = $derived(`${axes[0]} (${lengthUnit})`);
@@ -151,14 +162,15 @@
             ui.fieldSmooth,
             regions,
             blank,
-            pixelMaterials
+            pixelMaterials,
+            vectors
         );
         canvas.getContext('2d')?.putImageData(new ImageData(pixels, width, height), 0, 0);
     });
 
     const xTicks = $derived(ticks(xMin, xMax, Math.max(2, Math.round(box.width / 90))));
     const zTicks = $derived(ticks(zMin, zMax, Math.max(2, Math.round(box.height / 60))));
-    const barTicks = $derived(values ? ticks(range[0], range[1], 4) : []);
+    const barTicks = $derived(values && !vectors ? ticks(range[0], range[1], 4) : []);
     const px = (value: number) => ((value - xMin) / (xMax - xMin || 1)) * box.width;
     const pz = (value: number) => box.height - ((value - zMin) / (zMax - zMin || 1)) * box.height;
     const pBar = (value: number) =>
@@ -267,14 +279,23 @@
                 </g>
             </g>
         </svg>
-        <div
-            class="border-line-strong absolute border"
-            style:left="{margin.left + box.width + 16}px"
-            style:top="{margin.top}px"
-            style:width="12px"
-            style:height="{box.height}px"
-            style:background={values ? colormapGradient(colormap, dark) : 'none'}>
-        </div>
+        {#if vectors}
+            <div
+                class="absolute"
+                style:left="{margin.left + box.width + 2}px"
+                style:top="{margin.top}px">
+                <VectorLegend colors={vectors.colors} {dark} size={44} />
+            </div>
+        {:else}
+            <div
+                class="border-line-strong absolute border"
+                style:left="{margin.left + box.width + 16}px"
+                style:top="{margin.top}px"
+                style:width="12px"
+                style:height="{box.height}px"
+                style:background={values ? colormapGradient(colormap, dark) : 'none'}>
+            </div>
+        {/if}
     </div>
     <p class="text-muted h-4 text-xs tabular-nums" aria-live="polite">
         {#if !values}
@@ -282,12 +303,20 @@
         {:else if hover}
             {axes[0]} = {formatNumber(x[hover.i])}
             {lengthUnit}, {axes[1]} = {formatNumber(z[hover.k])}
-            {lengthUnit}: <MathName name={valueName} /> = {formatNumber(
-                values[hover.i * z.length + hover.k]
-            )}
+            {lengthUnit}: <MathName name={valueName} /> = {#if vectors}{@const node =
+                    hover.i * z.length + hover.k}({(['x', 'y', 'z'] as const)
+                    .map((c) => formatNumber(vectors[c]?.[node] ?? 0))
+                    .join(', ')}), length {formatNumber(values[node])}{:else}{formatNumber(
+                    values[hover.i * z.length + hover.k]
+                )}{/if}
             {valueUnit}
         {:else}
-            <MathName name={valueName} /> from {formatNumber(range[0])} to {formatNumber(range[1])}
+            <MathName name={valueName} />
+            {#if vectors}
+                full color at {formatNumber(range[1])}
+            {:else}
+                from {formatNumber(range[0])} to {formatNumber(range[1])}
+            {/if}
             {valueUnit}
         {/if}
     </p>
