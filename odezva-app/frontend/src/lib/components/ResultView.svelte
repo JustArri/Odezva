@@ -411,6 +411,23 @@
             : null
     );
 
+    /** The isosurfaces' values over the whole volume, as `values` gives them for a cut, or
+     * none while they are off. */
+    function isoValues(
+        values: (cut: Record<string, NpyArray>) => ArrayLike<number> | null
+    ): { level: number; values: ArrayLike<number>; skip?: (node: number) => boolean } | null {
+        const source = seriesRefs ? rawFrames : loadedArrays;
+        if (!ui.fieldIso.show || planes3dShown.length !== 3 || !source) return null;
+        const whole = values(source);
+        return whole ? { level: ui.fieldIso.level, values: whole, skip: inConductor } : null;
+    }
+
+    /** Whether a volume node lies in a conductor, where isosurfaces stay open. */
+    const inConductor = $derived.by(() => {
+        const materials = loadedGrid?.['grid.materials']?.data;
+        return materials ? (node: number) => conductors.has(materials[node]) : undefined;
+    });
+
     /** Materials that hold no field, whose nodes maps leave clear. */
     const conductors = $derived(
         new Set(
@@ -2303,6 +2320,7 @@
             valueName={name}
             valueUnit={shown.unit}
             overlay={player ? overlay : undefined}
+            iso={isoValues(shown.planeValues ?? planeValues)}
             {panel} />
     {:else}
         <!-- A flat map keeps a margin for its axes; the 3D view runs to the edges. -->
@@ -2487,6 +2505,48 @@
                         <option value="fixed">Fixed length</option>
                     </select>
                 </div>
+                <!-- Where the shown value reaches a level, through the whole volume. -->
+                {#if planes3dShown.length === 3}
+                    {@const iso = ui.fieldIso}
+                    <div
+                        class="border-line flex flex-wrap items-center gap-1.5 rounded-md border px-2 py-0.5"
+                        role="group"
+                        aria-label="Isosurfaces">
+                        <label
+                            class="flex items-center gap-1.5"
+                            title="Surfaces where the value shown reaches a level, through the whole volume; a signed value has one at each sign">
+                            <input
+                                type="checkbox"
+                                class="accent-(--c-accent)"
+                                checked={iso.show}
+                                onchange={(event) =>
+                                    (ui.fieldIso = {
+                                        ...iso,
+                                        show: event.currentTarget.checked
+                                    })} />
+                            Isosurface
+                        </label>
+                        <input
+                            type="range"
+                            class="range min-w-16 flex-1"
+                            style:--fill="{iso.level * 100}%"
+                            min="0.02"
+                            max="0.98"
+                            step="0.01"
+                            value={iso.level}
+                            disabled={!iso.show}
+                            aria-label="Isosurface level"
+                            title="The level, as a share of the color range"
+                            oninput={(event) =>
+                                (ui.fieldIso = {
+                                    ...iso,
+                                    level: event.currentTarget.valueAsNumber
+                                })} />
+                        <span class={['tabular-nums', !iso.show && 'opacity-40']}>
+                            {Math.round(iso.level * 100)} %
+                        </span>
+                    </div>
+                {/if}
             {/if}
         {:else}
             <span class="text-muted">Cutting plane</span>

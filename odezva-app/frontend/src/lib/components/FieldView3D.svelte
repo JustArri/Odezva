@@ -38,7 +38,11 @@
     import * as THREE from 'three';
     import { labeledAxes } from '$lib/axes3d';
     import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-    import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+    import {
+        mergeGeometries,
+        mergeVertices
+    } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+    import { isosurface } from '$lib/isosurface';
     import Icon from '@iconify/svelte';
     import scan from '@iconify-icons/lucide/scan';
     import type { ProjectDetails } from '$lib/generated/editor/models';
@@ -56,6 +60,7 @@
     let {
         overlay,
         panel,
+        iso = null,
         grid,
         planes,
         diverging,
@@ -92,6 +97,13 @@
         overlay?: Snippet;
         /** Controls over the view's right side, which a button shows or hides. */
         panel?: Snippet;
+        /** Isosurfaces of `values` over the whole volume, at `level` of the color range;
+         * a signed range has one at each sign. */
+        iso?: {
+            level: number;
+            values: ArrayLike<number>;
+            skip?: (node: number) => boolean;
+        } | null;
     } = $props();
 
     // The view fills the pane that scrolls it, with its readout and what follows it, such
@@ -172,6 +184,54 @@
     let structure = new THREE.Group();
     const fields = new THREE.Group();
     let arrowMesh: THREE.InstancedMesh | null = null;
+    const isoGroup = new THREE.Group();
+    scene.add(isoGroup);
+
+    /** The isosurfaces' levels, in the values' unit: one at each sign of a signed range. */
+    const isoLevels = $derived.by(() => {
+        if (!iso) return [];
+        const [low, high] = range;
+        if (diverging) {
+            const top = Math.max(Math.abs(low), Math.abs(high));
+            return [iso.level * top, -iso.level * top];
+        }
+        return [low + iso.level * (high - low)];
+    });
+
+    function buildIso() {
+        dispose(isoGroup);
+        isoGroup.clear();
+        if (!iso || !isoLevels.length) return;
+        const [low, high] = range;
+        const size = Math.max(...box.max.map((max, a) => max - box.min[a]));
+        for (const level of isoLevels) {
+            const points = isosurface({ ...grid, values: iso.values, skip: iso.skip }, level);
+            if (!points.length) continue;
+            let geometry = new THREE.BufferGeometry();
+            geometry.setAttribute('position', new THREE.BufferAttribute(points, 3));
+            // Shared corners merged, so the surface shades smoothly.
+            geometry = mergeVertices(geometry, 1e-6 * size);
+            geometry.computeVertexNormals();
+            const [r, g, b] = colormapColor((level - low) / (high - low || 1), colormap, dark);
+            isoGroup.add(
+                new THREE.Mesh(
+                    geometry,
+                    new THREE.MeshLambertMaterial({
+                        color: new THREE.Color().setRGB(
+                            r / 255,
+                            g / 255,
+                            b / 255,
+                            THREE.SRGBColorSpace
+                        ),
+                        transparent: true,
+                        opacity: 0.6,
+                        side: THREE.DoubleSide,
+                        depthWrite: false
+                    })
+                )
+            );
+        }
+    }
     scene.add(structure, fields);
     /** Until the camera is turned, panned or zoomed, it follows the view's size. */
     let placed = false;
@@ -635,6 +695,14 @@
         void [planes, range, colormap, dark, ui.fieldSmooth, grid, blank, arrows];
         untrack(buildFields);
     });
+
+    $effect(() => {
+        void [iso, isoLevels, range, colormap, dark, grid];
+        untrack(() => {
+            buildIso();
+            render();
+        });
+    });
 </script>
 
 <!-- Everything stands over the view, which takes the whole area: the scale and readout at
@@ -687,6 +755,18 @@ the top left, the color bar at the left edge, the controls on the right, a playe
                     role="img"
                     aria-label="Color scale of {scale.name}"
                     style:background={colormapGradient(colormap, dark)}>
+                    {#if !arrowScale && scale.range[1] > scale.range[0]}
+                        <!-- The isosurfaces' levels on the scale. -->
+                        {#each isoLevels as level (level)}
+                            {@const t =
+                                (level - scale.range[0]) / (scale.range[1] - scale.range[0])}
+                            <span
+                                class="bg-fg absolute -inset-x-1.5 h-0.5 -translate-y-1/2"
+                                style:top="{(1 - Math.min(Math.max(t, 0), 1)) * 100}%"
+                                title="Isosurface at {formatValue(level)} {scale.unit}">
+                            </span>
+                        {/each}
+                    {/if}
                     {#if probe && !arrowScale && Number.isFinite(probe.value) && scale.range[1] > scale.range[0]}
                         {@const t =
                             (probe.value - scale.range[0]) / (scale.range[1] - scale.range[0])}
