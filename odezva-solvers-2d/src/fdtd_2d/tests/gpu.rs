@@ -173,6 +173,8 @@ fn a_conductor_with_conformal_walls_scatters_alike_on_the_gpu() {
         probe(&mut project, ProbeField::E, Component::Y, ("15", "50"));
         probe(&mut project, ProbeField::E, Component::X, ("45", "10"));
         time_monitor(&mut project, MonitorField::E, None);
+        time_monitor(&mut project, MonitorField::SurfaceCurrent, None);
+        time_monitor(&mut project, MonitorField::SurfaceCharge, None);
         project
             .create_output(OutputInput {
                 name: "far field".into(),

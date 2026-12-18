@@ -43,7 +43,43 @@ impl Facet {
     }
 }
 
+/// A piece of a plane outline's boundary, in (x, z).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Edge {
+    pub ends: [[Real; 2]; 2],
+    /// A point on the true curve, near the middle.
+    pub at: [Real; 2],
+    /// The curve's unit normal at `at`, either way: the side is the
+    /// caller's to decide.
+    pub normal: [Real; 2],
+    /// How fast the normal turns along the curve, from the first end to the
+    /// second: 1/r on a circle with the normal outward.
+    pub curvature: Real,
+}
+
+impl Edge {
+    pub fn length(&self) -> Real {
+        let [a, b] = self.ends;
+        (b[0] - a[0]).hypot(b[1] - a[1])
+    }
+}
+
 impl Outline {
+    /// A plane outline's boundary as segments about `step` long, where it
+    /// is; empty for a solid or an interval.
+    pub fn edges(&self, step: Real) -> Vec<Edge> {
+        boundary(self, step)
+            .into_iter()
+            .map(|segment| Edge {
+                ends: [segment.a, segment.b],
+                at: segment.mid,
+                normal: segment.normal,
+                curvature: segment.curvature,
+            })
+            .filter(|edge| edge.length() > 0.0)
+            .collect()
+    }
+
     /// A solid's surface as triangles about `step` across, where it is;
     /// empty for a plane outline.
     pub fn facets(&self, step: Real) -> Vec<Facet> {
@@ -641,6 +677,50 @@ mod tests {
                 assert!(facet.shape[1][1].abs() < 1e-6);
             }
         }
+    }
+
+    #[test]
+    fn a_circles_edges_lie_on_it_and_bend_by_its_radius() {
+        let outline = Outline::new(
+            &Shape::Circle {
+                center: Point::xz(1.0, 2.0),
+                radius: 3.0,
+            },
+            Dimension::Two,
+        )
+        .unwrap();
+        let edges = outline.edges(0.1);
+        let length: Real = edges.iter().map(Edge::length).sum();
+        assert!((length - TAU * 3.0).abs() < 0.01 * TAU * 3.0);
+        for edge in &edges {
+            let r = (edge.at[0] - 1.0).hypot(edge.at[1] - 2.0);
+            assert!((r - 3.0).abs() < 1e-9);
+            // Outward, and bending by 1/r that way.
+            let radial = [(edge.at[0] - 1.0) / r, (edge.at[1] - 2.0) / r];
+            let dot = radial[0] * edge.normal[0] + radial[1] * edge.normal[1];
+            assert!((dot - 1.0).abs() < 1e-9);
+            assert!(
+                (edge.curvature - 1.0 / 3.0).abs() < 1e-3,
+                "{}",
+                edge.curvature
+            );
+        }
+    }
+
+    #[test]
+    fn a_rectangles_edges_are_straight() {
+        let outline = Outline::new(
+            &Shape::Box {
+                min: Point::xz(0.0, 0.0),
+                max: Point::xz(2.0, 1.0),
+            },
+            Dimension::Two,
+        )
+        .unwrap();
+        let edges = outline.edges(0.25);
+        let length: Real = edges.iter().map(Edge::length).sum();
+        assert!((length - 6.0).abs() < 1e-12);
+        assert!(edges.iter().all(|edge| edge.curvature == 0.0));
     }
 
     #[test]

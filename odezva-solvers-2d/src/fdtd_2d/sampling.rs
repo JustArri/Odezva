@@ -16,6 +16,7 @@ use super::{
     port::{MEASURE_CELLS, PortIncident, Ports},
     source::{Box2, Incident, Part, Source, Tap},
     space::{Component, Lattice, Space, position, span},
+    surfaces::{cell_at, conductor_edges},
     walls::WallState,
 };
 use crate::{
@@ -32,6 +33,14 @@ use crate::{
         Loss, Lossy, Mesh, Mirror, Needs, Placement, ReferencePlane,
     },
 };
+
+/// How far out a surface tap reads the in-plane H (E along y), in half
+/// steps along the normal. A conformal wall that cuts an E_y edge a hair
+/// from its outer node floors the cut H for stability, which leaves that
+/// node short of 0: the H beside it is up to 15 % off, however fine the
+/// mesh. Read half a step out, a rod's J_s was 8 % off; two steps out,
+/// 3.5 %, and farther the curvature's second order takes over.
+const FAR_STEPS: f64 = 4.0;
 
 /// Taps with fewer points are sampled on one thread.
 const PARALLEL_POINTS: usize = 4096;
@@ -101,10 +110,13 @@ struct Weight {
     incident: Option<Tap>,
 }
 
-/// A sample point: per component, the values it interpolates.
+/// A sample point: per component, the values it interpolates. A point
+/// off a curved surface for a surface monitor also has the matrices that
+/// carry its E and H back onto the surface.
 #[derive(Debug, Clone, Default)]
 struct Point {
     components: [Vec<Weight>; 6],
+    mix: Option<Box<[[[f64; 3]; 3]; 2]>>,
 }
 
 /// The grid as the recording sees it.
@@ -203,6 +215,103 @@ impl<'a> GridMesh<'a> {
             .map(|(ox, oz)| materials.at(x + ox, z + oz))
             .find(|&material| !conductor(material))
             .or(Some(own))
+    }
+
+    /// Samples on every conductor's surface inside `region`: each piece's
+    /// own a half cell out along its normal, from points on that side of
+    /// it only, carried back to the surface by its curvature (see the
+    /// [design](../../../book/src/design/surface-currents.md)).
+    fn surface(
+        &self,
+        region: Option<&Region<f64>>,
+    ) -> Result<(Vec<Point>, ResultGrid<Array>), String> {
+        let materials = self
+            .materials
+            .ok_or("a surface monitor needs the model's materials")?;
+        let space = self.space;
+        let lines = [&space.x, &space.z];
+        let edges = conductor_edges(materials, lines, region);
+        let mut points = Vec::with_capacity(edges.len());
+        let (mut vertices, mut cells, mut normals, mut lengths, mut ids) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for (k, conductor) in edges.iter().enumerate() {
+            let [nx, nz] = conductor.normal;
+            let base = conductor.edge.at;
+            // Half the local step along the normal: E and H_y, and the
+            // in-plane H farther out (see the module's note).
+            let half = (nx.abs() * cell_at(&space.x, base[0])
+                + nz.abs() * cell_at(&space.z, base[1]))
+                / 2.0;
+            let far = FAR_STEPS * half;
+            let mut point = self.point(base[0] + half * nx, base[1] + half * nz);
+            let outer = self.point(base[0] + far * nx, base[1] + far * nz);
+            for component in [Component::Hx, Component::Hz] {
+                point.components[component.index()] = outer.components[component.index()].clone();
+            }
+            // In (x, y, z): the normal, and the tangent the curve bends along.
+            let n = [nx, 0.0, nz];
+            let t = [-nz, 0.0, nx];
+            let kappa = conductor.curvature;
+            let identity = |i: usize, j: usize| f64::from(i == j);
+            point.mix = Some(Box::new([
+                std::array::from_fn(|i| {
+                    std::array::from_fn(|j| identity(i, j) + half * kappa * n[i] * n[j])
+                }),
+                std::array::from_fn(|i| {
+                    std::array::from_fn(|j| identity(i, j) + far * kappa * t[i] * t[j])
+                }),
+            ]));
+            for component in Component::ALL {
+                let (lx, lz) = component.lattice();
+                let seen = space.seen(component);
+                let d = match component {
+                    Component::Hx | Component::Hz => far,
+                    _ => half,
+                };
+                let weights = &mut point.components[component.index()];
+                let keep = |weight: &Weight| {
+                    if component.electric() && seen.fixed[weight.index] {
+                        return false;
+                    }
+                    let (px, pz) = (
+                        weight.index % space.layout.sx,
+                        weight.index / space.layout.sx,
+                    );
+                    let x = position(&space.x, lx, px);
+                    let z = position(&space.z, lz, pz);
+                    (x - base[0]) * nx + (z - base[1]) * nz >= -1e-9 * d
+                };
+                let total: f64 = weights.iter().map(|w| w.weight).sum();
+                let kept: f64 = weights.iter().filter(|w| keep(w)).map(|w| w.weight).sum();
+                if kept > 0.0 && kept < total {
+                    weights.retain(keep);
+                    for weight in weights.iter_mut() {
+                        weight.weight /= kept;
+                    }
+                }
+            }
+            points.push(point);
+            for corner in conductor.edge.ends {
+                vertices.extend([corner[0], 0.0, corner[1]]);
+            }
+            cells.extend([2 * k, 2 * k + 1].map(|i| i as f64));
+            normals.extend(n);
+            lengths.push(conductor.edge.length());
+            ids.push(
+                self.ids
+                    .get(conductor.material)
+                    .map_or(f64::NAN, |id| id.0 as f64),
+            );
+        }
+        let count = edges.len();
+        let grid = ResultGrid::Surface {
+            vertices: Array::new(vec![2 * count, 3], "m", ArrayData::Real(vertices)),
+            cells: Array::new(vec![count, 2], "", ArrayData::Real(cells)),
+            normals: Array::new(vec![count, 3], "", ArrayData::Real(normals)),
+            areas: Array::new(vec![count], "m", ArrayData::Real(lengths)),
+            materials: Array::new(vec![count], "", ArrayData::Real(ids)),
+        };
+        Ok((points, grid))
     }
 
     /// The same mesh with the background's relative ε and μ, which far
@@ -495,9 +604,7 @@ impl Mesh for GridMesh<'_> {
                     },
                 )
             }
-            Placement::Surface(_) => {
-                return Err("the 2D FDTD does not record surfaces yet".into());
-            }
+            Placement::Surface(region) => self.surface(region.as_ref())?,
             Placement::Region(region) => {
                 let range = |line: &super::grid::Line, low: Option<f64>, high: Option<f64>| {
                     let nodes: Vec<usize> = (line.first..=line.last)
@@ -977,16 +1084,22 @@ impl RecordedFields<f64> for View<'_> {
                 .take()
                 .expect("a chunk per task");
             for (j, point) in points[bounds[k]..bounds[k + 1]].iter().enumerate() {
+                let mix = |side: usize, v: [f64; 3]| match &point.mix {
+                    Some(mix) => {
+                        std::array::from_fn(|i| (0..3).map(|k| mix[side][i][k] * v[k]).sum())
+                    }
+                    None => v,
+                };
                 if wants.electric {
                     let e = [Ex, Ey, Ez].map(|c| self.value(point, c));
-                    chunk.e[j] = e.map(|(field, _, _)| field);
-                    chunk.d[j] = e.map(|(_, flux, _)| flux);
+                    chunk.e[j] = mix(0, e.map(|(field, _, _)| field));
+                    chunk.d[j] = mix(0, e.map(|(_, flux, _)| flux));
                     chunk.p[j] = e.map(|(_, _, polarization)| polarization);
                 }
                 if wants.magnetic {
                     let h = [Hx, Hy, Hz].map(|c| self.value(point, c));
-                    chunk.h[j] = h.map(|(field, _, _)| field);
-                    chunk.b[j] = h.map(|(_, flux, _)| flux);
+                    chunk.h[j] = mix(1, h.map(|(field, _, _)| field));
+                    chunk.b[j] = mix(1, h.map(|(_, flux, _)| flux));
                     chunk.m[j] = h.map(|(_, _, polarization)| polarization);
                 }
                 if wants.conductivity {

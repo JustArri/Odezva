@@ -26,6 +26,7 @@ mod port;
 mod sampling;
 mod source;
 mod space;
+mod surfaces;
 #[cfg(test)]
 mod tests;
 mod walls;
@@ -164,6 +165,7 @@ impl Solver for Fdtd2d {
                     FieldProbe,
                     FieldMonitorFrequency,
                     FieldMonitorTimes,
+                    SurfaceMonitor,
                     SParameters,
                     PortSignals,
                     EnergyBalance,

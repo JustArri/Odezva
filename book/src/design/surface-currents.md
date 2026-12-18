@@ -1,8 +1,8 @@
 # Surface currents
 
-Status: phases 1 and 2 built (2026-12-18), with surface charge: the
-results, the 3D FDTD on the CPU and the GPU, the `.vtp` export, the
-monitor form and the GUI's view. 2D (phase 3) is next. Item 10 of
+Status: built (2026-12-18), with surface charge: the results, the 3D
+and 2D FDTD on the CPU and the GPU, the `.vtp` export, the monitor form
+and the GUI's view. Item 10 of
 [3D field views](field-views-3d.md).
 
 A **surface current** monitor records the current on conductors'
@@ -145,6 +145,15 @@ has its y component from H's in-plane components (TE) and its in-plane
 component from H_y (TM); the 2D solver holds both polarizations, so both
 show. Values are per unit length along y, as every 2D result is.
 
+Each piece carries the outline's curvature κ, so the sample is carried
+back as in 3D, S being κ t tᵀ along the piece's tangent t. The in-plane
+H is read two cells out rather than half a cell: a conformal wall's
+floor spoils it next to the wall
+([pitfall](pitfalls.md#surface-current-beside-a-2d-conformal-wall)).
+The view draws each piece as a thin prism, a tenth of the structure deep
+along y and a fiftieth wide out of the metal, so that it shows when
+looking along y and from the side.
+
 ## In the GUI
 
 A surface result opens in the 3D view (2D projects too, the outlines
@@ -214,6 +223,9 @@ triangles and their values as cell data, for ParaView.
 The tessellation is `odezva-core`'s `facets` (each facet's corners, its
 point on the true surface, normal and shape operator); the 3D FDTD's
 `surfaces` picks the conductors' faces, and its sampling the surface tap.
-The tests are in [the 3D FDTD](../solvers/fdtd-3d.md#surface-currents):
+In 2D, `facets` also gives a plane outline's boundary as pieces with
+their curvature, and the 2D FDTD's `surfaces` and sampling do the same.
+The tests are in [the 3D FDTD](../solvers/fdtd-3d.md#surface-currents)
+and [the 2D FDTD](../solvers/fdtd-2d.md#surface-currents):
 the coax's current and charge agree within 0.1 %, its two conductors
 within 3 % at 40 cells per wavelength, the mesh's first-order error.

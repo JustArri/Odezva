@@ -10,8 +10,8 @@ as the 1D FDTD takes them (conductivities, dispersion, loss tangents,
 tables, variation in space and time, diagonal anisotropy, χ⁽²⁾ and χ⁽³⁾),
 conformal perfect conductors and lossy metal, all four boundaries, plane waves
 at any angle in the x–z plane through open faces, Bloch-periodic cells
-for plane waves crossing periodic faces at an angle, probes and field
-monitors, the energy-decay and duration stops with extrapolation,
+for plane waves crossing periodic faces at an angle, probes, field
+monitors and surface current and charge monitors, the energy-decay and duration stops with extrapolation,
 waveguide ports with their S-parameters and port signals, and the energy
 balance with cross sections, and lumped elements, diodes, Touchstone
 blocks, circuits, discrete ports and voltage and current sources on
@@ -330,6 +330,34 @@ bus's group index gives to within 10 % (the bend lengthens the path).
   lattice with the PML, the relative ε (μ) and conductivity at t = 0
   (averaged where materials meet), whether the point is held at 0 in a
   conductor, and whether it is general.
+
+## Surface currents
+
+Surface current and charge monitors ([outputs](../project/outputs.md#field-monitor))
+cut each object's outline into pieces about a local cell long, and keep
+those with a conductor on one side and not the other, as the objects'
+order resolves them, each once
+([design](../design/surface-currents.md#in-2d)). Pieces on the domain's
+own boundary, as a sheet across a periodic cell, are left out.
+
+Each piece samples at its point on the true outline, moved out along its
+normal. E and H_y are read half the local step out, where Yee puts
+them. H_x and H_z are read two steps out, past where a conformal wall's
+floor spoils them ([why](../design/pitfalls.md#surface-current-beside-a-2d-conformal-wall)).
+Each component is bilinear over its own lattice points on the outer
+side. The outline's curvature κ carries the samples back to the surface:
+tangential H by (1 + κ d), normal D by (1 + κ d). The values are per
+meter along y.
+
+The tests:
+
+- a conducting sheet across a periodic cell under a normal plane wave
+  carries 2 n × H_inc on its lit side within 0.05 % in either
+  polarization, and nothing behind;
+- a conducting rod of 10 mm at 3 GHz against the series: J_s within
+  3.5 % of its peak with E along the rod and 0.4 % with H along it, and
+  ρ_s within 1.8 %;
+- the GPU solver gives the CPU's values within 10⁻⁶ on a rod.
 
 ## Checks
 

@@ -70,7 +70,7 @@
     import { geometryOf, matrixOf } from '$lib/solidMeshes';
     import { arrowCells, centroids, cornerCells, cornerValues } from '$lib/surfaceView';
     import { vectorColor } from '$lib/vectorColormaps';
-    import { placedSolids } from '$lib/solids';
+    import { placedOutlines, placedSolids } from '$lib/solids';
     import { ui } from '$lib/state/ui.svelte';
     import { formatValue } from '$lib/units';
     import MathName from './MathName.svelte';
@@ -520,7 +520,11 @@
         structure.add(axes);
         if (!ui.structure.show) return;
         const edges = themeColor('--color-fg');
-        for (const { object, solid, world } of placedSolids(details)) {
+        const placed = [
+            ...placedSolids(details),
+            ...placedOutlines(details, box.min[1], box.max[1])
+        ];
+        for (const { object, solid, world } of placed) {
             const material = details.materials.find((m) => m.id === object.material);
             const { r, g, b } = material?.rgba ?? { r: 160, g: 160, b: 160 };
             const geometry = geometryOf(solid);

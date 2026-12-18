@@ -89,9 +89,12 @@ A field over the domain, or over a region of it.
   counts once: a metal's own faces, or another object's where it bounds a
   metal (a vacuum box cut into a block); none between two touching
   metals; both faces of a sheet thinner than a cell. On a lossy metal J_s
-  is the whole current in its skin per unit width. The 3D FDTD records
-  them ([how](../solvers/fdtd-3d.md#surface-currents)); 1D and 2D
-  setups refuse them, and the GUI offers them in 3D projects only.
+  is the whole current in its skin per unit width. The 3D and 2D FDTD
+  record them ([3D](../solvers/fdtd-3d.md#surface-currents),
+  [2D](../solvers/fdtd-2d.md#surface-currents)); 1D setups refuse them,
+  and the GUI offers them in 2D and 3D projects. In 2D the surface is the
+  outlines, in pieces about a cell long, and the values are per meter
+  along y: J_s along y from H in the plane, J_s in the plane from H_y.
 - The densities are scalars: their results are `ScalarSnapshot` and
   `ScalarSeries`. They are quadratic in the fields, so a combination of
   runs cannot sum them, as it cannot the power flow

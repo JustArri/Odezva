@@ -1,5 +1,13 @@
 import { expect, test } from 'bun:test';
-import { arrowCells, centroids, cornerCells, cornerValues, type SurfaceMesh } from './surfaceView';
+import {
+    arrowCells,
+    centroids,
+    cornerCells,
+    cornerValues,
+    extrudeSegments,
+    perTriangle,
+    type SurfaceMesh
+} from './surfaceView';
 
 /** Two triangles of a square in z = 0, and one standing on its edge x = 1, as a solver gives
  * them: each with its own vertices. */
@@ -46,4 +54,32 @@ test('arrows take one cell per cube and per side', () => {
     expect(arrowCells(centers, mesh.normals, 10)).toEqual([0, 2]);
     // Smaller cubes keep each.
     expect(arrowCells(centers, mesh.normals, 0.5)).toEqual([0, 1, 2]);
+});
+
+test('2D segments become thin prisms, eight triangles each', () => {
+    // One segment from (0, 0) to (1, 0) in x–z, its normal along −z.
+    const prism = extrudeSegments(
+        { vertices: [0, 0, 0, 1, 0, 0], cells: [0, 1], normals: [0, 0, -1] },
+        0.2,
+        0.05
+    );
+    expect(Array.from(prism.cellOf)).toEqual([0, 0, 0, 0, 0, 0, 0, 0]);
+    expect(prism.normals[23]).toBe(-1);
+    const ys = new Set([0, 1, 2, 3, 4, 5, 6, 7].map((k) => prism.vertices[3 * k + 1]));
+    expect([...ys].sort()).toEqual([-0.1, 0.1]);
+    // Out along the normal: z down to −0.05.
+    const zs = [0, 1, 2, 3, 4, 5, 6, 7].map((k) => prism.vertices[3 * k + 2]);
+    expect(Math.min(...zs)).toBeCloseTo(-0.05);
+    const area = (t: number) => {
+        const p = [0, 1, 2].map((k) => prism.cells[3 * t + k]);
+        const v = (i: number, a: number) => prism.vertices[3 * p[i] + a];
+        const u = [0, 1, 2].map((a) => v(1, a) - v(0, a));
+        const w = [0, 1, 2].map((a) => v(2, a) - v(0, a));
+        const c = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]];
+        return Math.hypot(...c) / 2;
+    };
+    // Two faces 1 by 0.05 along y, two 1 by 0.2 across it.
+    const total = [0, 1, 2, 3, 4, 5, 6, 7].reduce((sum, t) => sum + area(t), 0);
+    expect(total).toBeCloseTo(2 * 0.05 + 2 * 0.2);
+    expect(Array.from(perTriangle([7], prism.cellOf.subarray(0, 2)))).toEqual([7, 7]);
 });

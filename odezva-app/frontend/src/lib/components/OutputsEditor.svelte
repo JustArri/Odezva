@@ -460,7 +460,9 @@
                     <p class="text-muted">
                         {#if surfaceFields.has(kind.field)}
                             Records on the surfaces of perfect and lossy metals, or those inside a
-                            region, as triangles about a cell across, at one frequency or at times.
+                            region, as {dimension === 'two'
+                                ? 'pieces of the outlines'
+                                : 'triangles'} about a cell across, at one frequency or at times.
                         {:else}
                             Records a field over the domain, or a region of it, at one frequency or
                             at times.
@@ -476,7 +478,7 @@
                                     run(() =>
                                         patchKind(target, ['field'], event.currentTarget.value)
                                     )}>
-                                {#each Object.entries(monitorFields).filter(([value]) => dimension === 'three' || !surfaceFields.has(value as MonitorField)) as [value, label] (value)}
+                                {#each Object.entries(monitorFields).filter(([value]) => dimension !== 'one' || !surfaceFields.has(value as MonitorField)) as [value, label] (value)}
                                     <option {value}>{label}</option>
                                 {/each}
                             </select>
