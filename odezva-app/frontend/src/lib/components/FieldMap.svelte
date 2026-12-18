@@ -283,6 +283,11 @@
                         <line x1={12} x2={16} y1={pBar(t)} y2={pBar(t)} />
                         <text x={19} y={pBar(t)} dy="0.32em" stroke="none">{formatNumber(t)}</text>
                     {/each}
+                    {#if values && !vectors}
+                        <text x={0} y={box.height + 16} stroke="none" class="fill-muted">
+                            {valueUnit}
+                        </text>
+                    {/if}
                 </g>
             </g>
         </svg>
@@ -317,13 +322,9 @@
                     values[hover.i * z.length + hover.k]
                 )}{/if}
             {valueUnit}
-        {:else}
-            <MathName name={valueName} />
-            {#if vectors}
-                full color at {formatNumber(range[1])}
-            {:else}
-                from {formatNumber(range[0])} to {formatNumber(range[1])}
-            {/if}
+        {:else if vectors}
+            <!-- The bar shows a scalar's range; the vector legend has no numbers. -->
+            <MathName name={valueName} /> full color at {formatNumber(range[1])}
             {valueUnit}
         {/if}
     </p>

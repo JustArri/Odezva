@@ -36,6 +36,7 @@
     import { onMount, untrack, type Snippet } from 'svelte';
     import { fitToPane } from '$lib/fitPane';
     import * as THREE from 'three';
+    import { labeledAxes } from '$lib/axes3d';
     import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
     import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
     import Icon from '@iconify/svelte';
@@ -299,7 +300,7 @@
             ...(box.min.map((min, a) => min + size[a] / 2) as [number, number, number])
         );
         structure.add(outline);
-        const axes = new THREE.AxesHelper(0.2 * Math.max(...size));
+        const axes = labeledAxes(0.2 * Math.max(...size));
         axes.position.set(...box.min);
         structure.add(axes);
         if (!ui.structure.show) return;
@@ -643,18 +644,14 @@ the top left, the color bar at the left edge, the controls on the right, a playe
     style:height="{viewHeight}px"
     bind:this={root}
     bind:clientWidth={width}>
-    <div bind:this={host} class="absolute inset-0" role="presentation"></div>
+    <div
+        bind:this={host}
+        class="absolute inset-0"
+        role="presentation"
+        title="Drag turns, right-drag pans, wheel zooms; lengths in {lengthUnit}">
+    </div>
     <div
         class="pointer-events-none absolute top-1.5 left-1.5 grid max-w-[calc(100%-22rem)] justify-items-start gap-1 text-[11px] tabular-nums">
-        <p class="bg-panel/80 text-muted rounded px-1.5 py-0.5">
-            <MathName name={scale.name} />
-            {#if vectorColors && !arrowScale}
-                full color at {formatNumber(scale.range[1])}
-            {:else}
-                from {formatNumber(scale.range[0])} to {formatNumber(scale.range[1])}
-            {/if}
-            {scale.unit}
-        </p>
         {#if probe}
             <div class="bg-panel/80 rounded px-1.5 py-0.5">
                 <span
@@ -672,14 +669,14 @@ the top left, the color bar at the left edge, the controls on the right, a playe
                 </span>
             </div>
         {/if}
-        <span class="text-faint text-[10px]">
-            x red · y green · z blue · {lengthUnit} · drag turns, right-drag pans, wheel zooms
-        </span>
     </div>
     <div class="absolute top-24 bottom-24 left-2 flex">
         {#if vectorColors && !arrowScale}
-            <div class="bg-panel/80 self-start rounded p-1">
+            <div
+                class="bg-panel/80 text-muted grid justify-items-center gap-1 self-start rounded p-1 text-[11px] tabular-nums">
                 <VectorLegend colors={vectorColors} {dark} size={48} />
+                <span>full at {formatNumber(scale.range[1])}</span>
+                <span class="text-faint">{scale.unit}</span>
             </div>
         {:else}
             <div
@@ -701,6 +698,7 @@ the top left, the color bar at the left edge, the controls on the right, a playe
                     {/if}
                 </div>
                 <span>{formatNumber(scale.range[0])}</span>
+                <span class="text-faint" title="The unit of the color scale">{scale.unit}</span>
             </div>
         {/if}
     </div>

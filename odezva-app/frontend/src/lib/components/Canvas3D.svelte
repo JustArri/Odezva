@@ -7,6 +7,7 @@
     import { page } from '$app/state';
     import { onMount, untrack } from 'svelte';
     import * as THREE from 'three';
+    import { labeledAxes } from '$lib/axes3d';
     import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
     import Icon from '@iconify/svelte';
     import scan from '@iconify-icons/lucide/scan';
@@ -239,7 +240,7 @@
             const span = Math.max(
                 ...[0, 1, 2].map((i) => extent.outer.max[i] - extent.outer.min[i])
             );
-            const axes = new THREE.AxesHelper(span * 0.12);
+            const axes = labeledAxes(span * 0.12);
             axes.position.set(...extent.outer.min);
             content.add(axes);
         }
@@ -630,7 +631,7 @@
                 {/each}
             </span>
         {/if}
-        <span>x red · y green · z blue · {unit} · drag turns, right-drag pans, wheel zooms</span>
+        <span>{unit} · drag turns, right-drag pans, wheel zooms</span>
     </div>
 
     <div class="absolute top-1.5 right-1.5 flex flex-col gap-1">
