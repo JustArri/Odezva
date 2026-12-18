@@ -254,6 +254,15 @@ player and phase animation; a plane monitor opens across its thin axis,
 and a line of points plots along its axis. **Structure** draws the
 objects' section by the plane. Probe and region texts give x, y and z.
 
+**3D** beside **Cut** shows the field in a 3D view instead: a plane normal
+to each axis, each switched on or off and moved through the nodes by its
+own slider, crossing inside the volume's box with the objects drawn
+see-through (**Structure** and **Fill** apply). A drag turns it, a
+right-drag pans and the wheel zooms. Every view of the cut works on the
+planes: components, parts, the phase animation and a time monitor's
+player, on one color scale for all the planes shown. The choice is
+remembered.
+
 A **far field** shows its quantity (realized gain, gain, directivity,
 radar cross section or |E|) in dB or linear, with a range in dB, and a
 summary: the peak and its direction, the powers, the radiation and total

@@ -49,6 +49,7 @@
     import Plot, { type PlotBackdrop, type PlotBand, type PlotSeries } from './Plot.svelte';
     import ComplexChart, { type ComplexCurve } from './ComplexChart.svelte';
     import FieldMap from './FieldMap.svelte';
+    import FieldView3D, { type FieldPlane } from './FieldView3D.svelte';
     import {
         fieldSymbol,
         isMap2d,
@@ -358,6 +359,46 @@
         volume && !volumeLine ? planeAxes[normal] : ['x', 'z']
     );
 
+    // A 3D view draws the field on a plane normal to each axis switched on,
+    // inside the volume with the objects.
+    const shows3d = $derived(ui.field3d && !!volume && !volumeLine);
+    let planes3d = $state<Record<Axis3, { on: boolean; index: number | null }>>({
+        x: { on: true, index: null },
+        y: { on: true, index: null },
+        z: { on: true, index: null }
+    });
+    const AXES3: Axis3[] = ['x', 'y', 'z'];
+    const count3d = (axis: Axis3) => (volume ? volume[AXES3.indexOf(axis)] : 1);
+    const index3d = (axis: Axis3) =>
+        Math.min(
+            Math.max(planes3d[axis].index ?? Math.floor(count3d(axis) / 2), 0),
+            count3d(axis) - 1
+        );
+    const grid3d = $derived.by(() =>
+        loadedGrid && volume
+            ? {
+                  x: scaled(loadedGrid['grid.x'], units.length.scale),
+                  y: scaled(loadedGrid['grid.y'], units.length.scale),
+                  z: scaled(loadedGrid['grid.z'], units.length.scale)
+              }
+            : null
+    );
+
+    /** The planes switched on, each with `values` of the arrays cut by it. */
+    function fieldPlanes(
+        values: (sliced: Record<string, NpyArray>) => ArrayLike<number> | null
+    ): FieldPlane[] {
+        const source = seriesRefs ? rawFrames : loadedArrays;
+        return AXES3.filter((axis) => planes3d[axis].on && volume).map((axis) => {
+            const index = index3d(axis);
+            return {
+                normal: axis,
+                index,
+                values: source && volume ? values(sliceArrays(source, volume, axis, index)) : null
+            };
+        });
+    }
+
     // A series' frames, and the range of its values for a color scale that holds still.
     let series = $state.raw<SeriesFrames | null>(null);
     let extent = $state.raw<Extent | null>(null);
@@ -418,16 +459,17 @@
 
     // The series at the frame shown; the last frames shown stay until the next arrive.
     let lastFrames: { series: SeriesFrames; frames: Record<string, NpyArray> } | null = null;
-    const seriesFrames = $derived.by((): Record<string, NpyArray> | null => {
+    const rawFrames = $derived.by((): Record<string, NpyArray> | null => {
         void framesLoaded;
         if (!series) return null;
         const frames = series.at(frame);
         if (frames) {
             lastFrames = { series, frames };
-            return sliced(frames);
+            return frames;
         }
-        return lastFrames?.series === series ? sliced(lastFrames.frames) : null;
+        return lastFrames?.series === series ? lastFrames.frames : null;
     });
+    const seriesFrames = $derived(sliced(rawFrames));
 
     const fileName = $derived(
         [result.name, terminalLabel(details, result.terminal)]
@@ -584,6 +626,14 @@
         return mapRange(mapValues(arrays, mapShown, 'abs'), mapShown !== 'magnitude');
     });
 
+    // In 3D the period's range covers every plane shown.
+    const phaseRange3d = $derived.by<[number, number] | null>(() => {
+        if (!shows3d || result.data.type !== 'field_snapshot') return null;
+        const planes = fieldPlanes((cut) => mapValues(cut, mapShown, 'abs'));
+        const all = planes.flatMap((plane) => (plane.values ? Array.from(plane.values) : []));
+        return all.length ? mapRange(all, mapShown !== 'magnitude') : null;
+    });
+
     // A 2D series' colors span all its frames, so they hold still as it plays.
     const seriesRange = $derived.by<[number, number] | null>(() => {
         const type = result.data.type;
@@ -728,7 +778,7 @@
             {#snippet heading()}
                 <h4 class="eyebrow">{mapHeading()}</h4>
             {/snippet}
-            {@render map2d(grid, null, true, quantity, '', null, heading)}
+            {@render map2d(grid, null, true, quantity, '', null, heading, null)}
         </div>
     {:else if !arrays || (seriesRefs && !extent)}
         <p class="text-muted">Loading…</p>
@@ -834,8 +884,9 @@
                     mapShown !== 'magnitude',
                     `${name} at φ = ${phase}°`,
                     fieldLabel || '1',
-                    phaseRange,
-                    heading
+                    shows3d ? phaseRange3d : phaseRange,
+                    heading,
+                    (cut) => phaseValues(cut, mapShown, phase)
                 )}
                 <Playback times={phaseFrames} unit="°" axis="φ" bind:index={phaseFrame} />
                 <div class="text-muted flex flex-wrap items-center gap-3 text-xs">
@@ -863,7 +914,8 @@
                     name,
                     fieldLabel || '1',
                     null,
-                    heading
+                    heading,
+                    (cut) => mapValues(cut, mapShown, mapPartShown)
                 )}
             {/if}
         </div>
@@ -915,7 +967,8 @@
                 mapShown === 'magnitude' ? magnitudeName : componentName(mapShown),
                 fieldLabel || '1',
                 seriesRange,
-                heading
+                heading,
+                (cut) => mapValues(cut, mapShown, mapShown === 'magnitude' ? 'abs' : 're')
             )}
             <Playback
                 times={scaled(times, units.time.scale)}
@@ -970,7 +1023,8 @@
                 quantity,
                 data.values.unit,
                 null,
-                heading
+                heading,
+                (cut) => cut.values.data
             )}
         </div>
     {:else if result.data.type === 'scalar_snapshot'}
@@ -1002,7 +1056,8 @@
                 quantity,
                 data.values.unit,
                 seriesRange,
-                heading
+                heading,
+                (cut) => cut.values?.data ?? null
             )}
             <Playback
                 times={scaled(times, units.time.scale)}
@@ -1806,7 +1861,8 @@
     name: string,
     unit: string,
     range: [number, number] | null,
-    heading: Snippet
+    heading: Snippet,
+    planeValues: ((cut: Record<string, NpyArray>) => ArrayLike<number> | null) | null
 )}
     <!-- One row of heading and controls leaves the map the most height. -->
     <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -1819,57 +1875,132 @@
             {@render colormapPicker(diverging ? 'diverging' : 'sequential')}
         </div>
     </div>
-    <FieldMap
-        axes={mapAxes}
-        x={scaled(grid['grid.x'], units.length.scale)}
-        z={scaled(grid['grid.z'], units.length.scale)}
-        {values}
-        {diverging}
-        lengthUnit={units.length.name}
-        valueName={name}
-        valueUnit={unit}
-        {range}
-        structure={ui.structure.show ? structure : []}
-        structureOpacity={ui.structure.opacity} />
+    {#if shows3d && planeValues && grid3d}
+        <FieldView3D
+            grid={grid3d}
+            planes={fieldPlanes(planeValues)}
+            {diverging}
+            {range}
+            {details}
+            lengthUnit={units.length.name}
+            valueName={name}
+            valueUnit={unit} />
+    {:else}
+        <FieldMap
+            axes={mapAxes}
+            x={scaled(grid['grid.x'], units.length.scale)}
+            z={scaled(grid['grid.z'], units.length.scale)}
+            {values}
+            {diverging}
+            lengthUnit={units.length.name}
+            valueName={name}
+            valueUnit={unit}
+            {range}
+            structure={ui.structure.show ? structure : []}
+            structureOpacity={ui.structure.opacity} />
+    {/if}
 {/snippet}
 
 {#snippet cuttingPlane()}
     <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs" aria-label="Cutting plane">
-        <span class="text-muted">Cutting plane</span>
-        <div class="flex gap-1" role="group" aria-label="Normal to">
-            {#each normals as axis (axis)}
-                <button
-                    type="button"
-                    class={[
-                        'rounded-md px-2 py-0.5',
-                        normal === axis ? 'bg-accent-soft text-accent' : 'text-muted hover:bg-hover'
-                    ]}
-                    aria-pressed={normal === axis}
-                    title="The plane normal to {axis}"
-                    onclick={() => {
-                        sliceNormal = axis;
-                        sliceIndex = null;
-                    }}>
-                    {planeAxes[axis].join('')}
-                </button>
-            {/each}
-        </div>
-        {#if planeCount > 1}
-            <input
-                type="range"
-                class="range w-48"
-                style:--fill="{(planeIndex / (planeCount - 1)) * 100}%"
-                min="0"
-                max={planeCount - 1}
-                step="1"
-                value={planeIndex}
-                aria-label="Position along {normal}"
-                oninput={(event) => (sliceIndex = event.currentTarget.valueAsNumber)} />
+        {#if volume && !volumeLine}
+            <div class="flex gap-1" role="group" aria-label="View">
+                {#each [false, true] as three (three)}
+                    <button
+                        type="button"
+                        class={[
+                            'rounded-md px-2 py-0.5',
+                            ui.field3d === three
+                                ? 'bg-accent-soft text-accent'
+                                : 'text-muted hover:bg-hover'
+                        ]}
+                        aria-pressed={ui.field3d === three}
+                        title={three
+                            ? 'The field on planes normal to each axis, inside the volume with the objects'
+                            : 'The field on one cutting plane, flat'}
+                        onclick={() => (ui.field3d = three)}>
+                        {three ? '3D' : 'Cut'}
+                    </button>
+                {/each}
+            </div>
         {/if}
-        <span class="tabular-nums">
-            {normal} = {formatNumber(planeAt)}
-            {units.length.name}
-        </span>
+        {#if shows3d}
+            {#each AXES3 as axis (axis)}
+                {@const count = count3d(axis)}
+                {@const index = index3d(axis)}
+                <label class="flex items-center gap-1.5" title="The plane normal to {axis}">
+                    <input
+                        type="checkbox"
+                        class="accent-(--c-accent)"
+                        checked={planes3d[axis].on}
+                        onchange={(event) =>
+                            (planes3d[axis] = {
+                                ...planes3d[axis],
+                                on: event.currentTarget.checked
+                            })} />
+                    {planeAxes[axis].join('')}
+                </label>
+                {#if count > 1}
+                    <input
+                        type="range"
+                        class="range w-24"
+                        style:--fill="{(index / (count - 1)) * 100}%"
+                        min="0"
+                        max={count - 1}
+                        step="1"
+                        value={index}
+                        disabled={!planes3d[axis].on}
+                        aria-label="Position along {axis}"
+                        oninput={(event) =>
+                            (planes3d[axis] = {
+                                ...planes3d[axis],
+                                index: event.currentTarget.valueAsNumber
+                            })} />
+                {/if}
+                <span class={['tabular-nums', !planes3d[axis].on && 'opacity-40']}>
+                    {axis} = {formatNumber(grid3d ? grid3d[axis][index] : 0)}
+                    {units.length.name}
+                </span>
+            {/each}
+        {:else}
+            <span class="text-muted">Cutting plane</span>
+            <div class="flex gap-1" role="group" aria-label="Normal to">
+                {#each normals as axis (axis)}
+                    <button
+                        type="button"
+                        class={[
+                            'rounded-md px-2 py-0.5',
+                            normal === axis
+                                ? 'bg-accent-soft text-accent'
+                                : 'text-muted hover:bg-hover'
+                        ]}
+                        aria-pressed={normal === axis}
+                        title="The plane normal to {axis}"
+                        onclick={() => {
+                            sliceNormal = axis;
+                            sliceIndex = null;
+                        }}>
+                        {planeAxes[axis].join('')}
+                    </button>
+                {/each}
+            </div>
+            {#if planeCount > 1}
+                <input
+                    type="range"
+                    class="range w-48"
+                    style:--fill="{(planeIndex / (planeCount - 1)) * 100}%"
+                    min="0"
+                    max={planeCount - 1}
+                    step="1"
+                    value={planeIndex}
+                    aria-label="Position along {normal}"
+                    oninput={(event) => (sliceIndex = event.currentTarget.valueAsNumber)} />
+            {/if}
+            <span class="tabular-nums">
+                {normal} = {formatNumber(planeAt)}
+                {units.length.name}
+            </span>
+        {/if}
     </div>
 {/snippet}
 
