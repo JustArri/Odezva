@@ -1,4 +1,5 @@
 <script lang="ts">
+    import type { Snippet } from 'svelte';
     import { fitToPane } from '$lib/fitPane';
     import { colormapGradient } from '$lib/colormaps';
     import {
@@ -15,6 +16,7 @@
     import VectorLegend from './VectorLegend.svelte';
 
     let {
+        overlay,
         x,
         z,
         values,
@@ -62,6 +64,8 @@
         axes?: [string, string];
         /** Colors from the whole vector, its components as `values`, which are its length. */
         vectors?: VectorColors | null;
+        /** Controls over the map's bottom edge, such as a player. */
+        overlay?: Snippet;
     } = $props();
 
     const xLabel = $derived(`${axes[0]} (${lengthUnit})`);
@@ -181,7 +185,7 @@
 
 <div class="grid gap-1 [contain:inline-size]" bind:this={root} bind:clientWidth={containerWidth}>
     <div
-        class="relative"
+        class="group/view relative"
         style:height="{box.height + margin.top + margin.bottom}px"
         style:width="{margin.left + box.width + margin.right + barWidth}px">
         <canvas
@@ -196,6 +200,15 @@
             onpointermove={onMove}
             onpointerleave={() => (hover = null)}>
         </canvas>
+        {#if overlay}
+            <div
+                class="absolute"
+                style:left="{margin.left}px"
+                style:top="{margin.top + box.height}px"
+                style:width="{box.width}px">
+                <div class="absolute inset-x-0 bottom-0">{@render overlay()}</div>
+            </div>
+        {/if}
         <svg
             class="pointer-events-none absolute inset-0 overflow-visible text-[11px]"
             width={margin.left + box.width + margin.right + barWidth}

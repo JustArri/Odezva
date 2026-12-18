@@ -44,6 +44,7 @@
         timeUnits
     } from '$lib/units';
     import DatasetDownloads from './DatasetDownloads.svelte';
+    import SideCard from './SideCard.svelte';
     import FarFieldView from './FarFieldView.svelte';
     import MathName from './MathName.svelte';
     import ResonanceFinder from './ResonanceFinder.svelte';
@@ -653,6 +654,16 @@
     // `phase` is the field at the instant the player shows, Re{c·e^{jφ}}: Re and Im are its
     // instants φ = 0° and −90°; the other parts hold over the whole period.
     let mapPart = $state<MapPart | 'phase'>('phase');
+    /** Whether the player over a map plays, so it hides unless pointed at. */
+    let playerPlaying = $state(false);
+    /** Whether the result shows as a map, whose side column then holds the downloads. */
+    const downloadsAside = $derived(
+        !!arrays &&
+            (((result.data.type === 'field_snapshot' || result.data.type === 'scalar_snapshot') &&
+                isMap2d(arrays)) ||
+                ((result.data.type === 'field_series' || result.data.type === 'scalar_series') &&
+                    !!seriesMap2d))
+    );
     const mapShown = $derived<MapComponent>(
         mapComponent && mapChoices.includes(mapComponent) ? mapComponent : shown
     );
@@ -1155,7 +1166,9 @@
                     fieldLabel || '1',
                     phaseRange,
                     heading,
-                    (cut) => phaseValues(cut, mapShown, phase)
+                    (cut) => phaseValues(cut, mapShown, phase),
+                    player,
+                    frameControls
                 )}
             {:else}
                 {@render map2d(
@@ -1166,19 +1179,27 @@
                     fieldLabel || '1',
                     volumeRange,
                     heading,
-                    (cut) => mapValues(cut, mapShown, mapPartShown)
+                    (cut) => mapValues(cut, mapShown, mapPartShown),
+                    player,
+                    frameControls
                 )}
             {/if}
             <!-- One player for every part: moving it shows the field at that instant. -->
-            <Playback
-                times={phaseFrames}
-                unit="°"
-                axis="φ"
-                bind:index={phaseFrame}
-                onmove={() => {
-                    if (mapPartShown !== 'phase') mapPart = 'phase';
-                }} />
-            {@render phaseFrameControls(1 / data.frequency, phase)}
+            {#snippet player()}
+                <Playback
+                    overlay
+                    times={phaseFrames}
+                    unit="°"
+                    axis="φ"
+                    bind:index={phaseFrame}
+                    bind:playing={playerPlaying}
+                    onmove={() => {
+                        if (mapPartShown !== 'phase') mapPart = 'phase';
+                    }} />
+            {/snippet}
+            {#snippet frameControls()}
+                {@render phaseFrameControls(1 / data.frequency, phase)}
+            {/snippet}
         </div>
     {:else if result.data.type === 'field_snapshot'}
         {@const data = result.data}
@@ -1272,13 +1293,18 @@
                 fieldLabel || '1',
                 seriesRange,
                 heading,
-                (cut) => mapValues(cut, mapShown, mapShown === 'magnitude' ? 'abs' : 're')
+                (cut) => mapValues(cut, mapShown, mapShown === 'magnitude' ? 'abs' : 're'),
+                timePlayer
             )}
-            <Playback
-                times={scaled(times, units.time.scale)}
-                unit={units.time.name}
-                smoothing
-                bind:index={frame} />
+            {#snippet timePlayer()}
+                <Playback
+                    overlay
+                    times={scaled(times, units.time.scale)}
+                    unit={units.time.name}
+                    smoothing
+                    bind:index={frame}
+                    bind:playing={playerPlaying} />
+            {/snippet}
         </div>
     {:else if result.data.type === 'field_series'}
         {@const times = arrays.times}
@@ -1361,13 +1387,18 @@
                 data.values.unit,
                 seriesRange,
                 heading,
-                (cut) => cut.values?.data ?? null
+                (cut) => cut.values?.data ?? null,
+                timePlayer
             )}
-            <Playback
-                times={scaled(times, units.time.scale)}
-                unit={units.time.name}
-                smoothing
-                bind:index={frame} />
+            {#snippet timePlayer()}
+                <Playback
+                    overlay
+                    times={scaled(times, units.time.scale)}
+                    unit={units.time.name}
+                    smoothing
+                    bind:index={frame}
+                    bind:playing={playerPlaying} />
+            {/snippet}
         </div>
     {:else if result.data.type === 'scalar_series'}
         {@const data = result.data}
@@ -2061,8 +2092,20 @@
             frequencyUnit={details.units.frequency} />
     {/if}
 
-    <DatasetDownloads job={job.id} output={result.output} arrays={refs} {fileName} vtk={vtkKind} />
+    {#if !downloadsAside}
+        {@render downloads()}
+    {/if}
 </div>
+
+{#snippet downloads(bare = false)}
+    <DatasetDownloads
+        job={job.id}
+        output={result.output}
+        arrays={refs}
+        {fileName}
+        vtk={vtkKind}
+        {bare} />
+{/snippet}
 
 {#snippet conversionChart(
     modulation: number,
@@ -2183,9 +2226,22 @@
     unit: string,
     range: [number, number] | null,
     heading: Snippet,
-    planeValues: ((cut: Record<string, NpyArray>) => ArrayLike<number> | null) | null
+    planeValues: ((cut: Record<string, NpyArray>) => ArrayLike<number> | null) | null,
+    player: Snippet | null = null,
+    side: Snippet | null = null
 )}
     {@const shown = shownScale(values, planeValues, range, unit, diverging)}
+    <!-- The player over the view's bottom edge, as on a video: it hides while playing
+    unless the pointer is over the view. -->
+    {#snippet overlay()}
+        <div
+            class={[
+                'bg-panel/85 m-2 rounded-md px-2 py-1.5 backdrop-blur-sm transition-opacity',
+                playerPlaying && 'opacity-0 group-hover/view:opacity-100 focus-within:opacity-100'
+            ]}>
+            {@render player?.()}
+        </div>
+    {/snippet}
     <!-- On a wide pane the controls stand in a column beside the view, which takes the
     rest of the width and the pane's height; on a narrow one they stand above it. -->
     <div class="@container">
@@ -2206,7 +2262,8 @@
                         blank={conductors}
                         lengthUnit={units.length.name}
                         valueName={name}
-                        valueUnit={shown.unit} />
+                        valueUnit={shown.unit}
+                        overlay={player ? overlay : undefined} />
                 {:else}
                     <FieldMap
                         axes={mapAxes}
@@ -2223,6 +2280,7 @@
                         range={shown.range}
                         structure={ui.structure.show ? structure : []}
                         structureOpacity={ui.structure.opacity}
+                        overlay={player ? overlay : undefined}
                         vectors={vectorShown
                             ? {
                                   ...arrowVectors((seriesRefs ? seriesFrames : grid) ?? {}),
@@ -2232,26 +2290,49 @@
                 {/if}
             </div>
             <aside
-                class="grid content-start gap-3 @3xl:w-72 @3xl:shrink-0"
+                class="grid content-start gap-2 @3xl:w-72 @3xl:shrink-0"
                 aria-label="View controls">
-                <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
-                    {@render heading()}
-                </div>
+                <SideCard name="quantity" title="Quantity">
+                    <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+                        {@render heading()}
+                    </div>
+                </SideCard>
                 {#if normals.length}
-                    {@render cuttingPlane()}
+                    <SideCard name="view" title="View">
+                        {@render cuttingPlane()}
+                    </SideCard>
                 {/if}
-                <div class="text-muted flex flex-wrap items-center gap-3 text-xs">
-                    {@render smoothControl()}
-                    {@render scaleControls(diverging, unit)}
-                    {#if structure.length}
-                        {@render structureControls()}
-                    {/if}
-                    {#if vectorShown}
-                        {@render vectorColormapPicker()}
-                    {:else}
-                        {@render colormapPicker(diverging ? 'diverging' : 'sequential')}
-                    {/if}
-                </div>
+                <SideCard name="display" title="Display">
+                    <div class="text-muted flex flex-wrap items-center gap-3">
+                        {@render smoothControl()}
+                        {@render scaleControls(diverging, unit)}
+                        {#if structure.length}
+                            {@render structureControls()}
+                        {/if}
+                        {#if vectorShown}
+                            {@render vectorColormapPicker()}
+                        {:else}
+                            {@render colormapPicker(diverging ? 'diverging' : 'sequential')}
+                        {/if}
+                    </div>
+                </SideCard>
+                {#if side}
+                    <SideCard name="playback" title="Playback">
+                        {@render side()}
+                    </SideCard>
+                {/if}
+                {#if downloadsAside}
+                    <SideCard
+                        name="downloads"
+                        title="Data and downloads"
+                        closed
+                        note="{refs.length} {refs.length === 1 ? 'array' : 'arrays'}{vtkKind &&
+                        typeof result.output === 'number'
+                            ? ' · VTK'
+                            : ''}">
+                        {@render downloads(true)}
+                    </SideCard>
+                {/if}
             </aside>
         </div>
     </div>
