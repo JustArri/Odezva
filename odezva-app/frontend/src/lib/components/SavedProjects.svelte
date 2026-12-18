@@ -1,0 +1,373 @@
+<script lang="ts">
+    import { goto } from '$app/navigation';
+    import * as api from '$lib/generated/editor/api';
+    import type { SavedProject } from '$lib/generated/editor/models';
+    import { errorMessage } from '$lib/api/fetch';
+    import { openProjects } from '$lib/state/projects.svelte';
+    import {
+        refreshSaved,
+        savedFolders,
+        savedProjects,
+        savedStatus
+    } from '$lib/state/saved.svelte';
+    import { ask } from '$lib/state/dialog.svelte';
+    import { formatAgo, formatDateTime, now } from '$lib/time.svelte';
+
+    type Sort = 'name' | 'modified' | 'created';
+    type Folder = { path: string; name: string; projects: SavedProject[]; folders: Folder[] };
+
+    const stored = (key: string) =>
+        typeof localStorage === 'undefined' ? null : localStorage.getItem(key);
+
+    let busy = $state<string | null>(null);
+    let error = $state<string | null>(null);
+    let filter = $state('');
+    let sort = $state<Sort>((stored('odezva.saved.sort') as Sort | null) ?? 'name');
+    let collapsed = $state<string[]>(JSON.parse(stored('odezva.saved.collapsed') ?? '[]'));
+    /** The folder being created (`''` new at the top) or renamed, with its path as typed. */
+    let editing = $state<{ from: string | null; path: string } | null>(null);
+    let dragged = $state<string | null>(null);
+    let dropTarget = $state<string | null>(null);
+
+    $effect(() => localStorage.setItem('odezva.saved.sort', sort));
+    $effect(() => localStorage.setItem('odezva.saved.collapsed', JSON.stringify(collapsed)));
+
+    function focus(input: HTMLInputElement) {
+        input.focus();
+        input.select();
+    }
+
+    const isOpen = (id: string) => openProjects().some((project) => project.id === id);
+
+    function compare(a: SavedProject, b: SavedProject): number {
+        const byName = () =>
+            (a.name ?? '￿').localeCompare(b.name ?? '￿', undefined, { sensitivity: 'base' });
+        if (sort === 'name') return byName();
+        // Newest first; projects without a date last.
+        const time = (project: SavedProject) => {
+            const value = sort === 'modified' ? project.modified : project.created;
+            return value ? Date.parse(value) : -Infinity;
+        };
+        return time(b) - time(a) || byName();
+    }
+
+    const tree = $derived.by(() => {
+        const root: Folder = { path: '', name: '', projects: [], folders: [] };
+        const byPath = new Map([['', root]]);
+        const folder = (path: string): Folder => {
+            let found = byPath.get(path);
+            if (!found) {
+                const cut = path.lastIndexOf('/');
+                found = { path, name: path.slice(cut + 1), projects: [], folders: [] };
+                byPath.set(path, found);
+                folder(cut < 0 ? '' : path.slice(0, cut)).folders.push(found);
+            }
+            return found;
+        };
+        for (const path of savedFolders()) folder(path);
+        for (const project of savedProjects()) folder(project.folder).projects.push(project);
+        for (const each of byPath.values()) {
+            each.projects.sort(compare);
+            each.folders.sort((a, b) =>
+                a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })
+            );
+        }
+        return root;
+    });
+
+    const matches = $derived.by(() => {
+        const text = filter.trim().toLowerCase();
+        if (!text) return null;
+        return savedProjects()
+            .filter((project) =>
+                `${project.name ?? ''} ${project.folder}`.toLowerCase().includes(text)
+            )
+            .sort(compare);
+    });
+
+    function count(folder: Folder): number {
+        return folder.projects.length + folder.folders.reduce((sum, each) => sum + count(each), 0);
+    }
+
+    async function act(key: string, action: () => Promise<unknown>) {
+        busy = key;
+        error = null;
+        try {
+            await action();
+            await refreshSaved();
+            return true;
+        } catch (failure) {
+            error = errorMessage(failure);
+            return false;
+        } finally {
+            busy = null;
+        }
+    }
+
+    async function open(id: string) {
+        busy = id;
+        error = null;
+        try {
+            if (!isOpen(id)) await api.openSavedProject(id);
+            await goto(`/projects/${id}`);
+        } catch (failure) {
+            error = errorMessage(failure);
+        } finally {
+            busy = null;
+        }
+    }
+
+    async function remove(id: string, name: string) {
+        const answer = await ask(
+            'Delete saved project?',
+            `“${name}” will be deleted from disk. This cannot be undone.`,
+            [{ label: 'Delete', value: 'delete', tone: 'danger' }]
+        );
+        if (answer === 'delete') await act(id, () => api.deleteSavedProject(id));
+    }
+
+    function move(id: string, folder: string) {
+        void act(id, () => api.moveSavedProject(id, folder));
+    }
+
+    async function finishEditing() {
+        if (!editing) return;
+        const { from, path } = editing;
+        if (!path.trim() || path === from) {
+            editing = null;
+            return;
+        }
+        const done = await act(`folder:${from ?? ''}`, () =>
+            from === null ? api.createFolder({ path }) : api.renameFolder({ from, to: path })
+        );
+        if (done) editing = null;
+    }
+
+    function toggle(path: string) {
+        collapsed = collapsed.includes(path)
+            ? collapsed.filter((each) => each !== path)
+            : [...collapsed, path];
+    }
+
+    function drop(event: DragEvent, folder: string) {
+        event.preventDefault();
+        event.stopPropagation();
+        const id = dragged;
+        dragged = dropTarget = null;
+        const project = savedProjects().find((each) => each.id === id);
+        if (id && project && project.folder !== folder) move(id, folder);
+    }
+
+    const dropZone = (folder: string) => ({
+        ondragover: (event: DragEvent) => {
+            if (!dragged) return;
+            event.preventDefault();
+            event.stopPropagation();
+            dropTarget = folder;
+        },
+        ondragleave: () => {
+            if (dropTarget === folder) dropTarget = null;
+        },
+        ondrop: (event: DragEvent) => drop(event, folder)
+    });
+</script>
+
+{#snippet folderInput()}
+    {#if editing}
+        <form
+            class="flex items-center gap-2 px-4 py-2"
+            onsubmit={(event) => {
+                event.preventDefault();
+                void finishEditing();
+            }}>
+            <input
+                class="control min-w-0 flex-1"
+                bind:value={editing.path}
+                use:focus
+                placeholder="antennas/patches"
+                aria-label="Folder path"
+                onkeydown={(event) => event.key === 'Escape' && (editing = null)} />
+            <button type="submit" class="btn btn-secondary" disabled={busy !== null}>
+                {editing.from === null ? 'Create' : 'Rename'}
+            </button>
+            <button type="button" class="btn btn-ghost" onclick={() => (editing = null)}>
+                Cancel
+            </button>
+        </form>
+    {/if}
+{/snippet}
+
+{#snippet projectRow(saved: SavedProject, showFolder: boolean)}
+    {@const open_ = isOpen(saved.id)}
+    <li
+        class={['flex items-center gap-3 px-4 py-2', dragged === saved.id && 'opacity-50']}
+        draggable={saved.name !== null && saved.name !== undefined}
+        ondragstart={(event) => {
+            dragged = saved.id;
+            event.dataTransfer?.setData('text/plain', saved.id);
+        }}
+        ondragend={() => (dragged = dropTarget = null)}>
+        <div class="min-w-0 flex-1">
+            <div class={['truncate', !saved.name && 'text-danger']}>
+                {saved.name ?? 'Unreadable project file'}
+            </div>
+            {#if saved.error}
+                <div class="text-muted truncate text-xs" title={saved.error}>{saved.error}</div>
+            {/if}
+            <div class="text-faint truncate text-xs">
+                {#if showFolder && saved.folder}{saved.folder} ·
+                {/if}{#if saved.modified}<span title={formatDateTime(saved.modified)}>
+                        saved {formatAgo(saved.modified, now())}
+                    </span>{/if}{#if saved.created}
+                    · created {formatDateTime(saved.created).slice(0, 10)}{/if}
+            </div>
+        </div>
+        <select
+            class="control w-32 text-xs"
+            aria-label="Folder"
+            title="Move to a folder"
+            value={saved.folder}
+            disabled={busy === saved.id}
+            onchange={(event) => move(saved.id, event.currentTarget.value)}>
+            <option value="">Top</option>
+            {#each savedFolders() as path (path)}
+                <option value={path}>{path}</option>
+            {/each}
+        </select>
+        {#if saved.name}
+            <button
+                type="button"
+                class="btn btn-secondary"
+                disabled={busy === saved.id}
+                onclick={() => open(saved.id)}>
+                {open_ ? 'Show' : 'Open'}
+            </button>
+        {/if}
+        <button
+            type="button"
+            class="btn btn-danger"
+            disabled={open_ || busy === saved.id}
+            title={open_ ? 'Close the project to delete it' : undefined}
+            onclick={() => remove(saved.id, saved.name ?? saved.id)}>
+            Delete
+        </button>
+    </li>
+{/snippet}
+
+{#snippet folderBlock(folder: Folder, depth: number)}
+    {@const shut = collapsed.includes(folder.path)}
+    {@const total = count(folder)}
+    <li style:padding-left="{depth * 1}rem">
+        {#if editing?.from === folder.path}
+            {@render folderInput()}
+        {:else}
+            <div
+                role="group"
+                aria-label="Folder {folder.path}"
+                class={[
+                    'flex items-center gap-2 px-4 py-2',
+                    dropTarget === folder.path && 'bg-accent/10'
+                ]}
+                {...dropZone(folder.path)}>
+                <button
+                    type="button"
+                    class="flex min-w-0 flex-1 items-center gap-2 text-left font-medium"
+                    aria-expanded={!shut}
+                    onclick={() => toggle(folder.path)}>
+                    <span class="text-muted w-3 text-xs">{shut ? '▸' : '▾'}</span>
+                    <span class="truncate">{folder.name}</span>
+                    <span class="text-faint text-xs font-normal">{total}</span>
+                </button>
+                <button
+                    type="button"
+                    class="btn btn-ghost text-xs"
+                    onclick={() => (editing = { from: folder.path, path: folder.path })}>
+                    Rename
+                </button>
+                <button
+                    type="button"
+                    class="btn btn-ghost text-xs"
+                    disabled={total > 0 || folder.folders.length > 0}
+                    title={total > 0 || folder.folders.length > 0
+                        ? 'Only an empty folder can be deleted'
+                        : undefined}
+                    onclick={() =>
+                        act(`folder:${folder.path}`, () =>
+                            api.deleteFolder({ path: folder.path })
+                        )}>
+                    Delete
+                </button>
+            </div>
+        {/if}
+        {#if !shut}
+            <ul class="divide-line border-line divide-y border-t">
+                {#each folder.folders as child (child.path)}
+                    {@render folderBlock(child, 1)}
+                {/each}
+                {#each folder.projects as saved (saved.id)}
+                    {@render projectRow(saved, false)}
+                {/each}
+            </ul>
+        {/if}
+    </li>
+{/snippet}
+
+<section>
+    <div class="flex flex-wrap items-center gap-2">
+        <h2 class="eyebrow mr-auto">Saved</h2>
+        <input
+            class="control w-40 text-xs"
+            type="search"
+            placeholder="Filter"
+            aria-label="Filter saved projects"
+            bind:value={filter} />
+        <select class="control text-xs" aria-label="Sort by" bind:value={sort}>
+            <option value="name">By name</option>
+            <option value="modified">Last saved first</option>
+            <option value="created">Newest first</option>
+        </select>
+        <button
+            type="button"
+            class="btn btn-secondary text-xs"
+            onclick={() => (editing = { from: null, path: '' })}>
+            New folder
+        </button>
+    </div>
+    {#if error}
+        <p class="text-danger mt-3 text-xs">{error}</p>
+    {/if}
+    {#if savedStatus().error}
+        <p class="text-danger mt-3">{savedStatus().error}</p>
+    {:else if !savedStatus().loaded}
+        <p class="text-muted mt-3">Loading…</p>
+    {:else if savedProjects().length === 0 && savedFolders().length === 0 && !editing}
+        <p class="text-muted mt-3">Nothing saved yet.</p>
+    {:else if matches}
+        {#if matches.length === 0}
+            <p class="text-muted mt-3">No saved project matches.</p>
+        {:else}
+            <ul class="divide-line border-line bg-raised mt-3 divide-y rounded-lg border">
+                {#each matches as saved (saved.id)}
+                    {@render projectRow(saved, true)}
+                {/each}
+            </ul>
+        {/if}
+    {:else}
+        <ul
+            class={[
+                'divide-line border-line bg-raised mt-3 divide-y rounded-lg border',
+                dropTarget === '' && 'ring-accent ring-1'
+            ]}
+            {...dropZone('')}>
+            {#if editing?.from === null}
+                <li>{@render folderInput()}</li>
+            {/if}
+            {#each tree.folders as folder (folder.path)}
+                {@render folderBlock(folder, 0)}
+            {/each}
+            {#each tree.projects as saved (saved.id)}
+                {@render projectRow(saved, false)}
+            {/each}
+        </ul>
+    {/if}
+</section>

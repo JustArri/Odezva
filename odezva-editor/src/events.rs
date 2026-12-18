@@ -18,10 +18,15 @@ use serde::Serialize;
 use utoipa::ToSchema;
 
 /// One server-sent event of the editor's `/api/events`, serialized as JSON.
+// Built once per change and shared, so variant sizes do not matter.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(tag = "type", content = "data")]
 pub enum Notification {
     ProjectChange(ProjectChange),
+
+    /// Saved projects or folders were added, moved, renamed or deleted.
+    SavedProjects,
 }
 
 /// A change of an open project. Changes carry the new data, so clients need

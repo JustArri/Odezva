@@ -114,6 +114,7 @@ pub fn api_router() -> OpenApiRouter<AppState> {
         .routes(routes!(events))
         .routes(routes!(project_schema))
         .nest("/saved-projects", projects::saved_router())
+        .nest("/project-folders", projects::folders_router())
         .nest(
             "/projects",
             projects::router()
