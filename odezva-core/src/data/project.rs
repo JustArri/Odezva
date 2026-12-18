@@ -206,6 +206,11 @@ pub struct Project {
 #[cfg_attr(feature = "openapi", schema(as = Project))]
 pub struct ProjectDefinition {
     pub(crate) name: String,
+
+    /// When the project was created; missing in files written without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) created: Option<chrono::DateTime<chrono::Utc>>,
+
     pub(crate) units: Units,
     /// In the project's frequency unit.
     pub(crate) frequencies_of_interest: Interval<ExprField>,
@@ -551,6 +556,7 @@ impl Project {
 
         Ok(Self::from_definition(ProjectDefinition {
             name,
+            created: Some(chrono::SubsecRound::trunc_subsecs(chrono::Utc::now(), 0)),
             units,
             frequencies_of_interest: Interval::new(start, end),
             expressions,
@@ -587,6 +593,10 @@ impl Project {
 
     pub fn name(&self) -> &str {
         &self.definition.name
+    }
+
+    pub fn created(&self) -> Option<chrono::DateTime<chrono::Utc>> {
+        self.definition.created
     }
 
     pub fn units(&self) -> Units {
@@ -1503,11 +1513,13 @@ impl Project {
     }
 }
 
-/// The name of a saved project, read without loading the rest of it.
+/// What a saved project's list shows, read without loading the rest of it.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProjectPreview {
     pub name: String,
+    #[serde(default)]
+    pub created: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 fn check_name(name: &str) -> Result<(), ProjectError> {

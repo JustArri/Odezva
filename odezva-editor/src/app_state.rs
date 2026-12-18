@@ -40,4 +40,11 @@ impl AppState {
             .notifications
             .send(Arc::new(Notification::ProjectChange(change)));
     }
+
+    /// Tells clients to list saved projects and folders again.
+    pub fn publish_saved(&self) {
+        let _ = self
+            .notifications
+            .send(Arc::new(Notification::SavedProjects));
+    }
 }

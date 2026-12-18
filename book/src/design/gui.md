@@ -185,6 +185,10 @@ other addresses). `bun run check` and
   the event does not carry them.
 - **Saved projects** can be deleted: `DELETE /api/saved-projects/{id}`
   removes the file, and answers 409 while the project is open.
+- **Saved projects' folders** (`SavedProjects.svelte`): the list is a tree
+  of folders, collapsed ones remembered in local storage with the sort.
+  Projects move by a folder menu on each row or by dragging onto a folder
+  or the list; a folder renames by its path, so a rename can also move it.
 - **Close** asks whether to save first; the API cannot tell whether a
   project has unsaved edits, so the GUI always asks.
 - **Update model** switches the bottom panel to *Issues*. Issues of an

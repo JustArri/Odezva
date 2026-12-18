@@ -3,7 +3,11 @@
 A saved project is one JSON file: the project's definition, the same form a
 [job spec](jobs.md) carries.
 
-- Files live in `~/.local/share/odezva/projects/<project id>.json`.
+- Files live in `~/.local/share/odezva/projects/<project id>.json`, or in
+  a folder below it (see [Folders](#folders)).
+- `created` holds when the project was created, in UTC; files written
+  without it still load. When a file was last saved is the file's own
+  modification time, so saving changes nothing in the definition.
 - Every file has a `version` at its root. Loading reads it, and later
   releases will migrate older files step by step to the current layout. A
   file with an unknown or missing version is refused.
@@ -18,6 +22,29 @@ load.
 
 Other tools may write project files: the format is a public contract, like
 the APIs.
+
+## Folders
+
+Saved projects are organized in folders, which are plain directories of the
+projects directory, nested as deep as wanted. A file is found by its id
+wherever it is, so a tool may move files between folders itself; saving
+writes over a project's file where it is, and a first save puts it at the
+top. Folder names may not start with a dot (such directories are ignored)
+or hold characters some systems refuse in file names.
+
+| Request | Does |
+|---|---|
+| `GET /api/saved-projects` | Every saved project, by name, with its `folder` (`""` at the top, else a path such as `antennas/patches`), `created` and `modified` |
+| `PUT /api/saved-projects/{id}/folder` | Moves a project into a folder that exists; the body is the path as a JSON string |
+| `GET /api/project-folders` | Every folder's path, sorted |
+| `POST /api/project-folders` | Creates a folder, `{"path": …}`, and those on the way |
+| `POST /api/project-folders/rename` | Renames or moves a folder with all it holds, `{"from": …, "to": …}` |
+| `DELETE /api/project-folders?path=…` | Deletes an empty folder; 409 when it holds anything |
+
+Each of these sends a `SavedProjects` event on `/api/events`, so clients list
+again. The GUI's project list shows the folders as a tree that drags
+projects between folders, sorts by name, last save or creation, and filters
+by name and folder.
 
 ## Schema
 

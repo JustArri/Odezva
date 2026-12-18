@@ -2,9 +2,10 @@ use super::{ApiError, ApiResult, ProjectPath, get_project, project_error};
 use crate::{app_state::AppState, events::ProjectChangeKind};
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
 };
+use chrono::{DateTime, Utc};
 use odezva_core::{
     api_error::{ErrorBody, ErrorCode},
     data::{
@@ -21,7 +22,7 @@ use odezva_core::{
         signal::SignalInfo,
         units::{Interval, Units},
     },
-    project_files,
+    project_files::{self, FolderError},
     projects::{InsertError, RemoveError},
 };
 use serde::{Deserialize, Serialize};
@@ -45,6 +46,13 @@ pub fn saved_router() -> OpenApiRouter<AppState> {
         .routes(routes!(list_saved_projects))
         .routes(routes!(open_saved_project))
         .routes(routes!(delete_saved_project))
+        .routes(routes!(move_saved_project))
+}
+
+pub fn folders_router() -> OpenApiRouter<AppState> {
+    OpenApiRouter::new()
+        .routes(routes!(list_folders, create_folder, delete_folder))
+        .routes(routes!(rename_folder))
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -124,6 +132,32 @@ pub struct SavedProject {
     pub name: Option<String>,
     /// Why the file could not be read, when it could not.
     pub error: Option<String>,
+    /// The folder's path, such as `antennas/patches`; empty at the top.
+    pub folder: String,
+    /// When the project was created; `None` for files written without it.
+    pub created: Option<DateTime<Utc>>,
+    /// When the file was last saved.
+    pub modified: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct NewFolder {
+    /// The folder's path, such as `antennas/patches`; missing folders on the
+    /// way are created too.
+    pub path: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct FolderRename {
+    pub from: String,
+    /// The new path; its parent folder must exist.
+    pub to: String,
+}
+
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+pub struct FolderQuery {
+    /// The folder's path.
+    pub path: String,
 }
 
 //--------------------------------------------------------------------------------------------------
@@ -464,21 +498,23 @@ async fn set_frequencies_of_interest(
     ),
 )]
 async fn list_saved_projects() -> ApiResult<Json<Vec<SavedProject>>> {
-    let saved = project_files::list().await.map_err(ApiError::internal)?;
+    let (saved, _) = project_files::list().await.map_err(ApiError::internal)?;
     Ok(Json(
         saved
             .into_iter()
-            .map(|(id, preview)| match preview {
-                Ok(preview) => SavedProject {
-                    id,
-                    name: Some(preview.name),
-                    error: None,
-                },
-                Err(error) => SavedProject {
-                    id,
-                    name: None,
-                    error: Some(error),
-                },
+            .map(|file| {
+                let (name, created, error) = match file.preview {
+                    Ok(preview) => (Some(preview.name), preview.created, None),
+                    Err(error) => (None, None, Some(error)),
+                };
+                SavedProject {
+                    id: file.id,
+                    name,
+                    error,
+                    folder: file.folder,
+                    created,
+                    modified: file.modified,
+                }
             })
             .collect(),
     ))
@@ -529,12 +565,132 @@ async fn delete_saved_project(
         ));
     }
     match project_files::delete(project_id).await {
-        Ok(true) => Ok(StatusCode::NO_CONTENT),
+        Ok(true) => {
+            state.publish_saved();
+            Ok(StatusCode::NO_CONTENT)
+        }
         Ok(false) => Err(ApiError::not_found(format!(
             "no saved project {project_id}"
         ))),
         Err(error) => Err(ApiError::internal(error)),
     }
+}
+
+#[utoipa::path(
+    put,
+    path = "/{project_id}/folder",
+    params(ProjectPath),
+    description = "Moves a saved project into a folder that exists; an empty path is the top. \
+                   An open project keeps saving to where it moved.",
+    request_body(content = String, content_type = "application/json", description = "The folder's path, as a JSON string"),
+    responses(
+        (status = NO_CONTENT, description = "Project moved"),
+        (status = BAD_REQUEST, body = ErrorBody, description = "Invalid folder path"),
+        (status = NOT_FOUND, body = ErrorBody, description = "No such saved project or folder"),
+    ),
+)]
+async fn move_saved_project(
+    State(state): State<AppState>,
+    Path(ProjectPath { project_id }): Path<ProjectPath>,
+    Json(folder): Json<String>,
+) -> ApiResult<StatusCode> {
+    project_files::move_project(project_id, &folder)
+        .await
+        .map_err(folder_error)?;
+    state.publish_saved();
+    Ok(StatusCode::NO_CONTENT)
+}
+
+//--------------------------------------------------------------------------------------------------
+
+#[utoipa::path(
+    get,
+    path = "",
+    description = "Every folder of saved projects, by path; nested folders are listed each.",
+    responses(
+        (status = OK, body = Vec<String>, description = "Folder paths, sorted"),
+        (status = INTERNAL_SERVER_ERROR, body = ErrorBody, description = "Projects directory unreadable"),
+    ),
+)]
+async fn list_folders() -> ApiResult<Json<Vec<String>>> {
+    let (_, folders) = project_files::list().await.map_err(ApiError::internal)?;
+    Ok(Json(folders))
+}
+
+#[utoipa::path(
+    post,
+    path = "",
+    request_body = NewFolder,
+    responses(
+        (status = CREATED, body = String, description = "Folder created; its path as stored"),
+        (status = BAD_REQUEST, body = ErrorBody, description = "Invalid path or the folder exists"),
+    ),
+)]
+async fn create_folder(
+    State(state): State<AppState>,
+    Json(NewFolder { path }): Json<NewFolder>,
+) -> ApiResult<(StatusCode, Json<String>)> {
+    let path = project_files::create_folder(&path)
+        .await
+        .map_err(folder_error)?;
+    state.publish_saved();
+    Ok((StatusCode::CREATED, Json(path)))
+}
+
+#[utoipa::path(
+    post,
+    path = "/rename",
+    description = "Renames a folder or moves it into another, with all it holds.",
+    request_body = FolderRename,
+    responses(
+        (status = OK, body = String, description = "Folder renamed; its new path"),
+        (status = BAD_REQUEST, body = ErrorBody, description = "Invalid path, the target exists, or a move into itself"),
+        (status = NOT_FOUND, body = ErrorBody, description = "No such folder"),
+    ),
+)]
+async fn rename_folder(
+    State(state): State<AppState>,
+    Json(FolderRename { from, to }): Json<FolderRename>,
+) -> ApiResult<Json<String>> {
+    let path = project_files::rename_folder(&from, &to)
+        .await
+        .map_err(folder_error)?;
+    state.publish_saved();
+    Ok(Json(path))
+}
+
+#[utoipa::path(
+    delete,
+    path = "",
+    params(FolderQuery),
+    description = "Deletes an empty folder.",
+    responses(
+        (status = NO_CONTENT, description = "Folder deleted"),
+        (status = NOT_FOUND, body = ErrorBody, description = "No such folder"),
+        (status = CONFLICT, body = ErrorBody, description = "The folder is not empty"),
+    ),
+)]
+async fn delete_folder(
+    State(state): State<AppState>,
+    Query(FolderQuery { path }): Query<FolderQuery>,
+) -> ApiResult<StatusCode> {
+    project_files::delete_folder(&path)
+        .await
+        .map_err(folder_error)?;
+    state.publish_saved();
+    Ok(StatusCode::NO_CONTENT)
+}
+
+fn folder_error(error: FolderError) -> ApiError {
+    let code = match error {
+        FolderError::InvalidPath(_) | FolderError::AlreadyExists(_) | FolderError::IntoItself => {
+            ErrorCode::InvalidRequest
+        }
+        FolderError::NotFound(_) | FolderError::ProjectNotFound(_) => ErrorCode::NotFound,
+        FolderError::NotEmpty(_) => ErrorCode::InUse,
+        FolderError::Io(error) => return ApiError::internal(error),
+    };
+    ApiError::new(code, error.to_string())
 }
 
 /// Opens a project with its model built, so it can be checked and run
