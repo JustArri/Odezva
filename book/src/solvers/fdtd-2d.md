@@ -96,7 +96,10 @@ the mesh refines rather than staircase:
   [conformal](../design/fdtd-2d-conductors.md): an H_y cell the wall cuts
   steps by the open lengths of its edges over its open area, and an H_x
   or H_z edge it cuts takes E_y's difference to the wall over the
-  distance to it, floored where needed to keep the time step. With
+  distance to it. An E_y node the wall passes so near that this distance
+  would have to be floored for the time step is held at 0, and the edges
+  into it reach to the wall beyond it; the remaining distances are
+  floored where needed. With
   `subpixel` at 1 the walls are a staircase.
 - A lossy metal is a perfect conductor whose walls carry its surface
   impedance, fitted as in 1D, on the cut H points; its balance row is
@@ -341,9 +344,7 @@ order resolves them, each once
 own boundary, as a sheet across a periodic cell, are left out.
 
 Each piece samples at its point on the true outline, moved out along its
-normal. E and H_y are read half the local step out, where Yee puts
-them. H_x and H_z are read two steps out, past where a conformal wall's
-floor spoils them ([why](../design/pitfalls.md#surface-current-beside-a-2d-conformal-wall)).
+normal by half the local step, where Yee puts H on a grid-aligned wall.
 Each component is bilinear over its own lattice points on the outer
 side. The outline's curvature κ carries the samples back to the surface:
 tangential H by (1 + κ d), normal D by (1 + κ d). The values are per
@@ -355,7 +356,7 @@ The tests:
   carries 2 n × H_inc on its lit side within 0.05 % in either
   polarization, and nothing behind;
 - a conducting rod of 10 mm at 3 GHz against the series: J_s within
-  3.5 % of its peak with E along the rod and 0.4 % with H along it, and
+  2.4 % of its peak with E along the rod and 0.4 % with H along it, and
   ρ_s within 1.8 %;
 - the GPU solver gives the CPU's values within 10⁻⁶ on a rod.
 

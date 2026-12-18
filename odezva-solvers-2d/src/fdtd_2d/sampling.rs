@@ -34,14 +34,6 @@ use crate::{
     },
 };
 
-/// How far out a surface tap reads the in-plane H (E along y), in half
-/// steps along the normal. A conformal wall that cuts an E_y edge a hair
-/// from its outer node floors the cut H for stability, which leaves that
-/// node short of 0: the H beside it is up to 15 % off, however fine the
-/// mesh. Read half a step out, a rod's J_s was 8 % off; two steps out,
-/// 3.5 %, and farther the curvature's second order takes over.
-const FAR_STEPS: f64 = 4.0;
-
 /// Taps with fewer points are sampled on one thread.
 const PARALLEL_POINTS: usize = 4096;
 
@@ -237,17 +229,10 @@ impl<'a> GridMesh<'a> {
         for (k, conductor) in edges.iter().enumerate() {
             let [nx, nz] = conductor.normal;
             let base = conductor.edge.at;
-            // Half the local step along the normal: E and H_y, and the
-            // in-plane H farther out (see the module's note).
-            let half = (nx.abs() * cell_at(&space.x, base[0])
-                + nz.abs() * cell_at(&space.z, base[1]))
+            // Half the local step along the normal.
+            let d = (nx.abs() * cell_at(&space.x, base[0]) + nz.abs() * cell_at(&space.z, base[1]))
                 / 2.0;
-            let far = FAR_STEPS * half;
-            let mut point = self.point(base[0] + half * nx, base[1] + half * nz);
-            let outer = self.point(base[0] + far * nx, base[1] + far * nz);
-            for component in [Component::Hx, Component::Hz] {
-                point.components[component.index()] = outer.components[component.index()].clone();
-            }
+            let mut point = self.point(base[0] + d * nx, base[1] + d * nz);
             // In (x, y, z): the normal, and the tangent the curve bends along.
             let n = [nx, 0.0, nz];
             let t = [-nz, 0.0, nx];
@@ -255,19 +240,15 @@ impl<'a> GridMesh<'a> {
             let identity = |i: usize, j: usize| f64::from(i == j);
             point.mix = Some(Box::new([
                 std::array::from_fn(|i| {
-                    std::array::from_fn(|j| identity(i, j) + half * kappa * n[i] * n[j])
+                    std::array::from_fn(|j| identity(i, j) + d * kappa * n[i] * n[j])
                 }),
                 std::array::from_fn(|i| {
-                    std::array::from_fn(|j| identity(i, j) + far * kappa * t[i] * t[j])
+                    std::array::from_fn(|j| identity(i, j) + d * kappa * t[i] * t[j])
                 }),
             ]));
             for component in Component::ALL {
                 let (lx, lz) = component.lattice();
                 let seen = space.seen(component);
-                let d = match component {
-                    Component::Hx | Component::Hz => far,
-                    _ => half,
-                };
                 let weights = &mut point.components[component.index()];
                 let keep = |weight: &Weight| {
                     if component.electric() && seen.fixed[weight.index] {

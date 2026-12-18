@@ -20,6 +20,9 @@ use crate::data::material::lossy_metal;
 
 /// Samples along an edge, and per axis over a cell, for open shares.
 const SAMPLES: usize = 32;
+/// How many times nodes beside walls are held, each round's walls
+/// finding the next; the rest are floored.
+const HOLD_ROUNDS: usize = 3;
 /// How close to the stable limit a cut point's row may come.
 const MARGIN: f64 = 0.95;
 /// The lowest frequency a lossy metal's impedance is fitted from, as a
@@ -115,7 +118,15 @@ impl Walls {
         };
         let mut list = Vec::new();
         list.extend(geometry.cells(space));
-        list.extend(geometry.edges(space));
+        let (edges, held) = geometry.edges(space);
+        list.extend(edges);
+        let ey = &mut space.seen[Component::Ey.index()];
+        for (node, conductor) in held {
+            ey.fixed[node] = true;
+            ey.a[node] = 0.0;
+            ey.b[node] = 0.0;
+            ey.side[node] = u16::try_from(conductor).unwrap_or(super::space::NO_SIDE);
+        }
         let dt = space.dt;
         for wall in &mut list {
             let seen = &mut space.seen[wall.component.index()];
@@ -405,13 +416,63 @@ impl Geometry<'_> {
     }
 
     /// The H_x (along z) and H_z (along x) edges between an E_y node in a
-    /// conductor and one outside, inside the extent.
-    fn edges(&self, space: &Space) -> Vec<Wall> {
+    /// conductor and one outside, inside the extent, and the E_y nodes
+    /// held at 0 beside a wall, with their conductors.
+    ///
+    /// Where a wall passes so near an E_y node that the cut edge's distance
+    /// would be floored for the time step, the floor would move the wall by
+    /// up to half a cell. The node is held at 0 instead, as if the wall ran
+    /// through it, and the edges into it from outside reach to the true
+    /// wall beyond it: longer than a cell, they need no floor.
+    fn edges(&self, space: &Space) -> (Vec<Wall>, Vec<(usize, usize)>) {
+        let mut held: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
+        let ey = space.seen(Component::Ey);
+        let general: std::collections::HashSet<usize> = space.sites[Component::Ey.index()]
+            .iter()
+            .map(|site| site.index)
+            .collect();
+        let mut round = 0;
+        loop {
+            let (cut, floors) = self.cut_edges(space, &held);
+            round += 1;
+            let mut more = false;
+            if self.conformal && round <= HOLD_ROUNDS {
+                for (k, &(_, _, node, conductor, distance, length, _)) in cut.iter().enumerate() {
+                    if distance < floors[k]
+                        && distance < 0.5 * length
+                        && !general.contains(&node)
+                        && ey.b.get(node).is_some_and(|&b| b > 0.0)
+                        && !held.contains_key(&node)
+                    {
+                        held.insert(node, conductor);
+                        more = true;
+                    }
+                }
+            }
+            if !more {
+                let walls = self.edge_walls(cut, floors);
+                let mut held: Vec<(usize, usize)> = held.into_iter().collect();
+                held.sort_unstable();
+                return (walls, held);
+            }
+        }
+    }
+
+    /// The cut edges with `held` nodes counted inside their conductors:
+    /// (component, index, outer node, conductor, distance, length, sign of
+    /// the outer node's weight), and each one's floor.
+    #[allow(clippy::type_complexity)]
+    fn cut_edges(
+        &self,
+        space: &Space,
+        held: &std::collections::HashMap<usize, usize>,
+    ) -> (
+        Vec<(Component, usize, usize, usize, f64, f64, f64)>,
+        Vec<f64>,
+    ) {
         let (x, z) = (&space.x, &space.z);
         let (nx, nz) = (x.len(), z.len());
         let sx = space.layout.sx;
-        // (component, index, outer node, conductor, distance, length,
-        // sign of the outer node's weight)
         let mut cut = Vec::new();
         for component in [Component::Hx, Component::Hz] {
             let (lx, lz) = component.lattice();
@@ -429,17 +490,28 @@ impl Geometry<'_> {
                         }
                         _ => ((x.nodes[px - 1], zc), (x.nodes[px], zc), 1, x.h[px - 1]),
                     };
-                    let (in_low, in_high) =
-                        (self.conductor(low.0, low.1), self.conductor(high.0, high.1));
+                    let inside = |at: (f64, f64), index: usize| {
+                        self.conductor(at.0, at.1)
+                            .or_else(|| held.get(&index).copied())
+                    };
+                    let (in_low, in_high) = (inside(low, i), inside(high, i + step));
                     let (outer, inner, conductor, sign, node) = match (in_low, in_high) {
                         (None, Some(found)) => (low, high, found, 1.0, i),
                         (Some(found), None) => (high, low, found, -1.0, i + step),
                         _ => continue,
                     };
-                    let distance = if self.conformal {
+                    let distance = if !self.conformal {
+                        length
+                    } else if self.conductor(inner.0, inner.1).is_some() {
                         self.crossing(outer, inner) * length
                     } else {
-                        length
+                        // A held node: the wall lies beyond it, if within
+                        // another edge, else on it.
+                        let beyond = (2.0 * inner.0 - outer.0, 2.0 * inner.1 - outer.1);
+                        match self.conductor(beyond.0, beyond.1) {
+                            Some(_) => self.crossing(outer, beyond) * 2.0 * length,
+                            None => length,
+                        }
                     };
                     // Hₓ steps by +(∂E_y/∂z), H_z by −(∂E_y/∂x): the wall's
                     // E is 0, so only the outer node is left.
@@ -518,7 +590,8 @@ impl Geometry<'_> {
                 {
                     Some(&m) => shares.push((m, b_e * inverse * b_h)),
                     None => {
-                        let open = ey.b.get(other).is_some_and(|&b| b > 0.0);
+                        let open =
+                            ey.b.get(other).is_some_and(|&b| b > 0.0) && !held.contains_key(&other);
                         uncut += term * if open { 2.0 } else { 1.0 };
                     }
                 }
@@ -536,11 +609,19 @@ impl Geometry<'_> {
                 done[m] = true;
             }
         }
+        (cut, floors)
+    }
+
+    fn edge_walls(
+        &self,
+        cut: Vec<(Component, usize, usize, usize, f64, f64, f64)>,
+        floors: Vec<f64>,
+    ) -> Vec<Wall> {
         cut.into_iter()
             .zip(floors)
             .map(
                 |((component, index, node, conductor, distance, length, weight), floor)| {
-                    let distance = distance.max(floor).min(length);
+                    let distance = distance.max(floor).min(2.0 * length);
                     Wall {
                         component,
                         index,
