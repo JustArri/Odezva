@@ -139,6 +139,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
  - Project model
 
 ### Changed
+ - field maps interpolate between mesh nodes, with a toggle to show the cells
  - the GPU solvers keep two batches in flight and the 3D one fuses its dispatches, stepping faster
  - a deleted entity's id is never given to another, also after reopening the project
  - the roadmap notes the bug-finding pass and its open questions
