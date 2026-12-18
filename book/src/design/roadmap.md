@@ -111,10 +111,11 @@ Left from the [conversion results](conversion.md):
   1 GB packed instead of 800 MB raw ([design](recording-compression.md)).
   Snapshots go to disk as the run goes (2026-12-18), so in a job service a
   recording is bounded by the disk rather than memory.
-- **3D field views**: cutting planes in a 3D view are done (2026-12-18).
-  Still to come: arrows (vector plots) on a plane or in the volume, the
-  field on objects' surfaces (such as surface current on metals), and
-  isosurfaces.
+- **3D field views**: cutting planes in a 3D view, dB scales, peak and
+  RMS, VTK export and arrows (in the volume or on the planes) are done
+  (2026-12-18). Still to come: isosurfaces, streamlines, the field on
+  objects' surfaces (such as surface current on metals); candidates in
+  [3D field views](field-views-3d.md).
 
 ## 5. Project model
 
