@@ -13,6 +13,7 @@ import {
     mapValues,
     nearest,
     pixelBrackets,
+    valueAt,
     rasterize,
     signed,
     ticks
@@ -288,4 +289,17 @@ test('frameAtPosition: between frames it blends the two around it', () => {
 test('frameAtPosition: past the last frame it holds the last', () => {
     expect(Array.from(frameAtPosition(series, 2.7).data)).toEqual([4, 40]);
     expect(timeAtPosition([0, 1, 3], 2.7)).toBe(3);
+});
+
+test('the value at a point blends its own material only', () => {
+    const x = [0, 1];
+    const z = [0, 1];
+    // [x outer, z inner]: nodes (0,0), (0,1), (1,0), (1,1).
+    const values = [0, 2, 4, 6];
+    expect(valueAt(values, x, z, 0.5, 0.5, true)).toBeCloseTo(3);
+    expect(valueAt(values, x, z, 0.4, 0.2, false)).toBe(0);
+    // Node (1,1) is another material: the rest share its weight.
+    const regions = [0, 0, 0, 1];
+    expect(valueAt(values, x, z, 0.5, 0.5, true, regions, 0)).toBeCloseTo(2);
+    expect(valueAt(values, x, z, 0.1, 0.1, true, regions, 1)).toBeCloseTo(6);
 });

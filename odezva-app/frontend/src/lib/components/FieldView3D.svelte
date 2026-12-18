@@ -40,7 +40,7 @@
     import scan from '@iconify-icons/lucide/scan';
     import type { ProjectDetails } from '$lib/generated/editor/models';
     import { colormapColor, colormapGradient } from '$lib/colormaps';
-    import { mapRange, nearest, rasterize } from '$lib/fieldMap';
+    import { mapRange, nearest, rasterize, valueAt } from '$lib/fieldMap';
     import { planeAxes, sectionMaterials, type PlaneSpan } from '$lib/fieldSlice';
     import { geometryOf, matrixOf } from '$lib/solidMeshes';
     import { placedSolids } from '$lib/solids';
@@ -147,6 +147,70 @@
     let placed = false;
 
     const render = () => renderer && camera && renderer.render(scene, camera);
+
+    // The field under the pointer, on the first plane it shows through to.
+    const raycaster = new THREE.Raycaster();
+    let pointer: THREE.Vector2 | null = null;
+    let probe = $state<{ at: number[]; value: number; color: string } | null>(null);
+
+    function readProbe() {
+        probe = null;
+        if (!pointer || !camera) return;
+        scene.updateMatrixWorld();
+        raycaster.setFromCamera(pointer, camera);
+        const owners = new Map([...quads].map(([normal, quad]) => [quad.mesh, normal]));
+        for (const hit of raycaster.intersectObjects([...owners.keys()], false)) {
+            const normal = owners.get(hit.object as THREE.Mesh);
+            const quad = normal && quads.get(normal);
+            const plane = planes.find((p) => p.normal === normal);
+            if (!normal || !quad || !plane?.values || !hit.uv) continue;
+            const { width: w, height: h } = quad.context.canvas;
+            const px = Math.min(w - 1, Math.floor(hit.uv.x * w));
+            const py = Math.min(h - 1, Math.floor((1 - hit.uv.y) * h));
+            // A clear pixel (a conductor) lets the pointer through to what is behind.
+            const [r, g, b, alpha] = quad.context.getImageData(px, py, 1, 1).data;
+            if (alpha < 128) continue;
+            const [across, up] = planeAxes[normal];
+            const xs = grid[across];
+            const zs = grid[up];
+            const a = xs[0] + hit.uv.x * (xs[xs.length - 1] - xs[0]);
+            const c = zs[0] + hit.uv.y * (zs[zs.length - 1] - zs[0]);
+            const region = quad.materials
+                ? quad.materials.ids[py * w + px]
+                : plane.regions
+                  ? plane.regions[nearest(xs, a) * zs.length + nearest(zs, c)]
+                  : null;
+            const value = valueAt(
+                plane.values,
+                xs,
+                zs,
+                a,
+                c,
+                ui.fieldSmooth,
+                plane.regions,
+                region
+            );
+            // On the plane exactly, not where rounding puts the hit.
+            const at = hit.point.toArray();
+            at[AXES.indexOf(normal)] = grid[normal][plane.index];
+            probe = { at, value, color: `rgb(${r} ${g} ${b})` };
+            return;
+        }
+    }
+
+    function movePointer(event: PointerEvent) {
+        const bounds = (event.currentTarget as HTMLElement).getBoundingClientRect();
+        pointer = new THREE.Vector2(
+            ((event.clientX - bounds.left) / bounds.width) * 2 - 1,
+            -((event.clientY - bounds.top) / bounds.height) * 2 + 1
+        );
+        readProbe();
+    }
+
+    function leavePointer() {
+        pointer = null;
+        probe = null;
+    }
 
     function themeColor(name: string): THREE.Color {
         const css = getComputedStyle(host).getPropertyValue(name).trim();
@@ -319,6 +383,7 @@
         for (const normal of AXES) if (!shown.has(normal)) removeQuad(normal);
         buildArrows();
         render();
+        readProbe();
     }
 
     /** An arrow one long along +y, centered: a thin shaft and a cone. */
@@ -485,7 +550,12 @@
         camera.up.set(0, 0, 1);
         controls = new OrbitControls(camera, renderer.domElement);
         controls.addEventListener('start', () => (placed = true));
-        controls.addEventListener('change', render);
+        controls.addEventListener('change', () => {
+            render();
+            readProbe();
+        });
+        renderer.domElement.addEventListener('pointermove', movePointer);
+        renderer.domElement.addEventListener('pointerleave', leavePointer);
         resize();
         return () => {
             controls?.dispose();
@@ -525,6 +595,21 @@
             style:height="{height}px"
             bind:clientWidth={width}>
             <div bind:this={host} class="absolute inset-0" role="presentation"></div>
+            {#if probe}
+                <div
+                    class="bg-panel/80 pointer-events-none absolute top-1.5 left-1.5 rounded px-1.5 py-0.5 text-[11px] tabular-nums">
+                    <span
+                        class="border-line-strong mr-0.5 inline-block size-2.5 rounded-sm border align-[-1px]"
+                        style:background={probe.color}>
+                    </span>
+                    <MathName name={valueName} /> =
+                    {Number.isFinite(probe.value) ? formatNumber(probe.value) : '—'}
+                    {valueUnit}
+                    <span class="text-muted">
+                        at ({probe.at.map((v) => formatNumber(v)).join(', ')}) {lengthUnit}
+                    </span>
+                </div>
+            {/if}
             <span class="text-faint pointer-events-none absolute bottom-2 left-2 text-[10px]">
                 x red · y green · z blue · {lengthUnit} · drag turns, right-drag pans, wheel zooms
             </span>
@@ -540,10 +625,18 @@
         <div class="text-muted flex flex-col justify-between text-[11px] tabular-nums">
             <span>{formatNumber(scale.range[1])}</span>
             <div
-                class="w-3 flex-1 rounded-sm"
+                class="relative w-3 flex-1 rounded-sm"
                 role="img"
                 aria-label="Color scale of {scale.name}"
                 style:background={colormapGradient(colormap, dark)}>
+                {#if probe && !arrowScale && Number.isFinite(probe.value) && scale.range[1] > scale.range[0]}
+                    {@const t = (probe.value - scale.range[0]) / (scale.range[1] - scale.range[0])}
+                    <!-- Where the value under the pointer sits on the scale. -->
+                    <span
+                        class="border-fg bg-canvas/40 absolute -inset-x-1 h-1 -translate-y-1/2 rounded-sm border"
+                        style:top="{(1 - Math.min(Math.max(t, 0), 1)) * 100}%">
+                    </span>
+                {/if}
             </div>
             <span>{formatNumber(scale.range[0])}</span>
         </div>
