@@ -323,7 +323,9 @@ see-through (**Structure** and **Fill** apply). A drag turns it, a
 right-drag pans and the wheel zooms. Every view of the cut works on the
 planes: components, parts, the phase animation and a time monitor's
 player, on one color scale for all the planes shown. The choice is
-remembered.
+remembered. Each plane's switch, slider and position sit together. A
+monitor one node thick has only its own plane, which shows alone, named
+"the monitor's plane", with no slider.
 
 A **far field** shows its quantity (realized gain, gain, directivity,
 radar cross section or |E|) in dB or linear, with a range in dB, and a
