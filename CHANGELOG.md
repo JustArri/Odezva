@@ -168,6 +168,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
  - API test crate
 
 ### Fixed
+ - 3D jobs can be cancelled, saves are atomic, large projects are accepted, and a failed solver start or unreadable saved project is reported
  - the new project form's frequency fields line up with the fields above
  - smooth playback of field series stepping back, projects saved with a time monitor's step failing to open, and GPU solvers not finding the GPU on WSL
  - 3D waveguide ports over a guide's opening inside metal walls, which were refused or launched too little power, and the 3D view drawing a port over its whole face

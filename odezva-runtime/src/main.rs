@@ -1,3 +1,4 @@
+use axum::extract::DefaultBodyLimit;
 use clap::{ArgAction, Parser};
 use odezva_runtime::{
     api::{self, RuntimeState},
@@ -19,6 +20,9 @@ use tower_http::{
 use tracing::{error, info, warn};
 
 const VERSION: &str = env!("APP_VERSION");
+
+/// The largest request body, bytes.
+const MAX_BODY: usize = 256 << 20;
 
 /// The solver programs built with this one, hosted from beside it.
 const DEFAULT_SOLVERS: &[&str] = &[
@@ -174,6 +178,9 @@ async fn main() {
     };
 
     let router = api::router()
+        // Projects with imported data, such as a field source's samples or
+        // a large Touchstone block, outgrow axum's 2 MB default.
+        .layer(DefaultBodyLimit::max(MAX_BODY))
         // Arrays of floats barely compress, and compressing a large one
         // took far longer than sending it.
         .layer(CompressionLayer::new().compress_when(

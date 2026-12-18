@@ -47,11 +47,13 @@ pub async fn list() -> io::Result<Vec<(ProjectId, Result<ProjectPreview, String>
             continue;
         }
 
-        let contents = fs::read_to_string(&path).await?;
-        let preview = if contents.trim().is_empty() {
-            Err("the file is empty".to_owned())
-        } else {
-            serde_json::from_str::<ProjectPreview>(&contents).map_err(|error| error.to_string())
+        // One unreadable file shows as such, not hiding the others.
+        let preview = match fs::read_to_string(&path).await {
+            Err(error) => Err(error.to_string()),
+            Ok(contents) if contents.trim().is_empty() => Err("the file is empty".to_owned()),
+            Ok(contents) => {
+                serde_json::from_str::<ProjectPreview>(&contents).map_err(|error| error.to_string())
+            }
         };
         result.push((id.into(), preview))
     }
@@ -81,8 +83,14 @@ pub async fn load(id: ProjectId) -> Result<Project, ProjectFileError> {
 
 pub async fn save(id: ProjectId, project: &Project) -> Result<(), ProjectFileError> {
     let contents = serde_json::to_string(&project)?;
-    let path = projects_dir().await?.join(format!("{id}.json"));
-    fs::write(path, contents).await?;
+    let dir = projects_dir().await?;
+    let path = dir.join(format!("{id}.json"));
+    // Written beside it and renamed over it, so that a failed or cut
+    // write leaves the last save whole.
+    let temporary = dir.join(format!("{id}.json.tmp"));
+    fs::write(&temporary, contents).await?;
+    fs::File::open(&temporary).await?.sync_all().await?;
+    fs::rename(&temporary, &path).await?;
     Ok(())
 }
 
