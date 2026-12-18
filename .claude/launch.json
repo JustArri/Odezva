@@ -1,7 +1,0 @@
-{
-    "version": "0.0.1",
-    "configurations": [
-        { "name": "editor-test", "runtimeExecutable": "cargo", "runtimeArgs": ["run", "-q", "-p", "odezva-editor", "--", "--bind", "127.0.0.1:8091"], "port": 8091 },
-        { "name": "app-test", "runtimeExecutable": "cargo", "runtimeArgs": ["run", "-q", "-p", "odezva-app", "--", "--bind", "127.0.0.1:8093", "--editor", "http://127.0.0.1:8091", "--runtime", "http://127.0.0.1:8092"], "port": 8093 }
-    ]
-}
