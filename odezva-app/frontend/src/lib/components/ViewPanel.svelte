@@ -1,0 +1,34 @@
+<script lang="ts">
+    import type { Snippet } from 'svelte';
+    import Icon from '@iconify/svelte';
+    import open from '@iconify-icons/lucide/panel-right-open';
+    import close from '@iconify-icons/lucide/panel-right-close';
+    import { ui } from '$lib/state/ui.svelte';
+
+    let {
+        button = 'top-1.5 right-1.5',
+        children
+    }: {
+        /** Where the button stands in the view, as position classes. */
+        button?: string;
+        children: Snippet;
+    } = $props();
+</script>
+
+<!-- A view's controls over its right side, as Blender's sidebar over its viewport; the
+button shows or hides them, remembered. -->
+<button
+    type="button"
+    class={['btn btn-ghost btn-sm bg-panel/80 absolute size-7 px-0', button]}
+    title={ui.viewPanel ? 'Hide the controls' : 'Show the controls'}
+    aria-label={ui.viewPanel ? 'Hide the controls' : 'Show the controls'}
+    aria-expanded={ui.viewPanel}
+    onclick={() => (ui.viewPanel = !ui.viewPanel)}>
+    <Icon icon={ui.viewPanel ? close : open} class="size-3.5" />
+</button>
+{#if ui.viewPanel}
+    <div
+        class="absolute top-10 right-1.5 grid max-h-[calc(100%-7.5rem)] w-72 max-w-[calc(100%-1rem)] content-start gap-2 overflow-y-auto">
+        {@render children()}
+    </div>
+{/if}

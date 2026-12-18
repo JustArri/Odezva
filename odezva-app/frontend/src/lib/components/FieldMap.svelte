@@ -1,4 +1,5 @@
 <script lang="ts">
+    import ViewPanel from './ViewPanel.svelte';
     import type { Snippet } from 'svelte';
     import { fitToPane } from '$lib/fitPane';
     import { colormapGradient } from '$lib/colormaps';
@@ -17,6 +18,7 @@
 
     let {
         overlay,
+        panel,
         x,
         z,
         values,
@@ -66,6 +68,8 @@
         vectors?: VectorColors | null;
         /** Controls over the map's bottom edge, such as a player. */
         overlay?: Snippet;
+        /** Controls over the map's right side, which a button shows or hides. */
+        panel?: Snippet;
     } = $props();
 
     const xLabel = $derived(`${axes[0]} (${lengthUnit})`);
@@ -183,7 +187,13 @@
     }
 </script>
 
-<div class="grid gap-1 [contain:inline-size]" bind:this={root} bind:clientWidth={containerWidth}>
+<div
+    class="relative grid gap-1 [contain:inline-size]"
+    bind:this={root}
+    bind:clientWidth={containerWidth}>
+    {#if panel}
+        <ViewPanel>{@render panel()}</ViewPanel>
+    {/if}
     <div
         class="group/view relative"
         style:height="{box.height + margin.top + margin.bottom}px"
