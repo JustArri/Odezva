@@ -3,6 +3,8 @@
     import Icon from '@iconify/svelte';
     import folderIcon from '@iconify-icons/lucide/folder';
     import folderOpenIcon from '@iconify-icons/lucide/folder-open';
+    import fileIcon from '@iconify-icons/lucide/file';
+    import fileXIcon from '@iconify-icons/lucide/file-x';
     import * as api from '$lib/generated/editor/api';
     import type { SavedProject } from '$lib/generated/editor/models';
     import { errorMessage } from '$lib/api/fetch';
@@ -210,6 +212,13 @@
             event.dataTransfer?.setData('text/plain', saved.id);
         }}
         ondragend={() => (dragged = dropTarget = null)}>
+        <!-- Lined up with the folders' icons, past where their chevrons sit. -->
+        <span class="flex shrink-0 items-center gap-2">
+            <span class="w-3"></span>
+            <Icon
+                icon={saved.name ? fileIcon : fileXIcon}
+                class={['size-4', saved.name ? 'text-muted' : 'text-danger']} />
+        </span>
         <div class="min-w-0 flex-1">
             <div class={['truncate', !saved.name && 'text-danger']}>
                 {saved.name ?? 'Unreadable project file'}
@@ -245,6 +254,9 @@
                 onclick={() => open(saved.id)}>
                 {open_ ? 'Show' : 'Open'}
             </button>
+        {:else}
+            <!-- Holds the button's place, so the columns line up. -->
+            <span class="btn btn-secondary invisible" aria-hidden="true">Open</span>
         {/if}
         <button
             type="button"
@@ -362,21 +374,27 @@
             </ul>
         {/if}
     {:else}
-        <ul
-            class={[
-                'divide-line border-line bg-raised mt-3 divide-y rounded-lg border',
-                dropTarget === '' && 'ring-accent ring-1'
-            ]}
+        <!-- Folders and the projects outside them as two cards, a gap apart. -->
+        <div
+            class={['mt-3 space-y-2 rounded-lg', dropTarget === '' && 'ring-accent ring-1']}
             {...dropZone('')}>
-            {#if editing?.from === null}
-                <li>{@render folderInput()}</li>
+            {#if editing?.from === null || tree.folders.length}
+                <ul class="divide-line border-line bg-raised divide-y rounded-lg border">
+                    {#if editing?.from === null}
+                        <li>{@render folderInput()}</li>
+                    {/if}
+                    {#each tree.folders as folder (folder.path)}
+                        {@render folderBlock(folder)}
+                    {/each}
+                </ul>
             {/if}
-            {#each tree.folders as folder (folder.path)}
-                {@render folderBlock(folder)}
-            {/each}
-            {#each tree.projects as saved (saved.id)}
-                {@render projectRow(saved, false)}
-            {/each}
-        </ul>
+            {#if tree.projects.length}
+                <ul class="divide-line border-line bg-raised divide-y rounded-lg border">
+                    {#each tree.projects as saved (saved.id)}
+                        {@render projectRow(saved, false)}
+                    {/each}
+                </ul>
+            {/if}
+        </div>
     {/if}
 </section>
