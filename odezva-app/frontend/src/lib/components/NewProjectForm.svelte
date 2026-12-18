@@ -69,7 +69,7 @@
                     ? 'along z'
                     : dimension === 'two'
                       ? 'x–z plane, uniform along y'
-                      : 'x, y and z; no 3D view yet'}
+                      : 'x, y and z'}
             </span>
         </div>
     </div>
@@ -99,16 +99,19 @@
             </select>
         </label>
     </div>
-    <div class="grid grid-cols-2 gap-3">
+    <fieldset class="grid grid-cols-3 gap-x-3 gap-y-1">
+        <legend class="label col-span-3 mb-1">
+            Frequencies of interest ({frequencyUnits[frequency]})
+        </legend>
         <label class="flex flex-col gap-1">
-            <span class="label">Frequencies of interest from ({frequencyUnits[frequency]})</span>
+            <span class="label">From</span>
             <input class="{field} font-mono" bind:value={start} required />
         </label>
         <label class="flex flex-col gap-1">
-            <span class="label">to ({frequencyUnits[frequency]})</span>
+            <span class="label">To</span>
             <input class="{field} font-mono" bind:value={end} required />
         </label>
-    </div>
+    </fieldset>
     {#if error}
         <p class="text-danger text-xs">{error}</p>
     {/if}
