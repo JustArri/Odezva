@@ -138,6 +138,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
  - Project model
 
 ### Changed
+ - the GPU solvers keep two batches in flight and the 3D one fuses its dispatches, stepping faster
  - a deleted entity's id is never given to another, also after reopening the project
  - the roadmap notes the bug-finding pass and its open questions
  - the 3D FDTD sets up and steps faster: about 3x on the CPU and on the GPU for a 2.5M-point grid
