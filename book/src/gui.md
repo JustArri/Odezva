@@ -335,12 +335,16 @@ slider and position, under a **Planes** switch for all of them (a dash
 when only some are on). A monitor one node thick has only its own plane,
 which shows alone, named "the monitor's plane", with no slider. On a
 wide pane a map's controls stand in a column on its right, and the view
-takes the rest of the width and fills the pane's height, keeping the
-player below it in sight; on a narrow pane the controls stand above it.
-On the results page the sections shrink to icons, since the results
-have their own list beside them. A result's
-arrays and VTK files fold under **Data and downloads**, closed until
-opened.
+takes the rest of the width and fills the pane's height; on a narrow
+pane the controls stand above it. The controls fold into cards, as in
+Blender's side panels: **Quantity**, **View**, **Display**,
+**Playback** and **Data and downloads**, the last closed at first; each
+card stays open or folded as last left. The player lies over the view's
+bottom edge, as on a video: the slider across, the buttons and the
+instant below it, hidden while playing unless the pointer is over the
+view. On the results page the sections shrink to icons, since the
+results have their own list beside them. Other results keep their
+arrays and VTK files folded under **Data and downloads** below them.
 
 A **far field** shows its quantity (realized gain, gain, directivity,
 radar cross section or |E|) in dB or linear, with a range in dB, and a

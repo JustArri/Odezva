@@ -13,6 +13,8 @@
         axis = 't',
         smoothing = false,
         index = $bindable(0),
+        playing = $bindable(false),
+        overlay = false,
         onmove
     }: {
         /** The sample times (or other axis values), in display units. */
@@ -22,6 +24,10 @@
         /** Whether it offers to play between frames, `index` then fractional. */
         smoothing?: boolean;
         index?: number;
+        /** Whether it plays. */
+        playing?: boolean;
+        /** Laid out over a view, as video players are: the slider across, the rest below. */
+        overlay?: boolean;
         /** Called when the user plays it or moves it. */
         onmove?: () => void;
     } = $props();
@@ -41,8 +47,6 @@
         if (fraction <= 0 || low + 1 >= count) return times[low];
         return times[low] + fraction * (times[low + 1] - times[low]);
     });
-
-    let playing = $state(false);
 
     // Advances by the display's frame times from where it started, so speeds
     // above its refresh rate skip frames instead of slowing down. It reads
@@ -86,7 +90,7 @@
     });
 </script>
 
-<div class="flex items-center gap-3 text-xs">
+<div class={['flex items-center text-xs', overlay ? 'flex-wrap gap-x-2 gap-y-1' : 'gap-3']}>
     <button
         type="button"
         class="btn btn-secondary size-7 shrink-0 px-0"
@@ -124,7 +128,7 @@
     {/if}
     <input
         type="range"
-        class="range min-w-0 flex-1"
+        class={['range min-w-0 flex-1', overlay && 'order-first basis-full']}
         style:--fill="{count > 1 ? (current / (count - 1)) * 100 : 0}%"
         min="0"
         max={Math.max(count - 1, 0)}
@@ -144,7 +148,7 @@
         {unit}
         <span class="text-faint">({whole + 1}/{count})</span>
     </span>
-    {#if spacing > 0}
+    {#if spacing > 0 && !overlay}
         <span
             class="text-faint shrink-0 whitespace-nowrap tabular-nums"
             title="Between consecutive samples">

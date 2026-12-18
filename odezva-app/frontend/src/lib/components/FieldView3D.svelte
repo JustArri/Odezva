@@ -32,7 +32,7 @@
 </script>
 
 <script lang="ts">
-    import { onMount, untrack } from 'svelte';
+    import { onMount, untrack, type Snippet } from 'svelte';
     import { fitToPane } from '$lib/fitPane';
     import * as THREE from 'three';
     import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
@@ -52,6 +52,7 @@
     import type { VectorColormapId } from '$lib/vectorColormaps';
 
     let {
+        overlay,
         grid,
         planes,
         diverging,
@@ -84,6 +85,8 @@
         vectorColors?: VectorColormapId | null;
         /** The view's height until it is fitted to the pane that scrolls it. */
         height?: number;
+        /** Controls over the view's bottom edge, such as a player. */
+        overlay?: Snippet;
     } = $props();
 
     // The view fills the pane that scrolls it, with its readout and what follows it, such
@@ -632,7 +635,7 @@
 <div class="grid gap-1" bind:this={root}>
     <div class="flex gap-3">
         <div
-            class="bg-inset relative min-w-0 flex-1 overflow-hidden rounded select-none"
+            class="group/view bg-inset relative min-w-0 flex-1 overflow-hidden rounded select-none"
             style:height="{viewHeight}px"
             bind:clientWidth={width}>
             <div bind:this={host} class="absolute inset-0" role="presentation"></div>
@@ -654,7 +657,11 @@
                     </span>
                 </div>
             {/if}
-            <span class="text-faint pointer-events-none absolute bottom-2 left-2 text-[10px]">
+            <span
+                class={[
+                    'text-faint pointer-events-none absolute left-2 text-[10px]',
+                    overlay ? 'top-9' : 'bottom-2'
+                ]}>
                 x red · y green · z blue · {lengthUnit} · drag turns, right-drag pans, wheel zooms
             </span>
             <button
@@ -665,6 +672,9 @@
                 onclick={fit}>
                 <Icon icon={scan} class="size-3.5" />
             </button>
+            {#if overlay}
+                <div class="absolute inset-x-0 bottom-0">{@render overlay()}</div>
+            {/if}
         </div>
         {#if vectorColors && !arrowScale}
             <VectorLegend colors={vectorColors} {dark} size={48} />

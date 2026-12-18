@@ -36,6 +36,8 @@ interface Layout {
     complexViews: Record<string, string>;
     canvasGrids: Record<string, CanvasGrid>;
     meshViews: Record<string, MeshSetting>;
+    /** Side cards folded closed, by name. */
+    foldedCards: Record<string, boolean>;
 }
 
 /** Whether 3D views draw the field's direction as arrows, through the volume or on the
@@ -98,7 +100,8 @@ const defaults: Layout = {
     fieldVectorColormap: DEFAULT_VECTOR_COLORMAP,
     complexViews: {},
     canvasGrids: {},
-    meshViews: {}
+    meshViews: {},
+    foldedCards: {}
 };
 
 function stored(): Layout {
@@ -116,6 +119,9 @@ function stored(): Layout {
         }
         if (!layout.meshViews || typeof layout.meshViews !== 'object') {
             layout.meshViews = {};
+        }
+        if (!layout.foldedCards || typeof layout.foldedCards !== 'object') {
+            layout.foldedCards = {};
         }
         return layout;
     } catch {
@@ -281,6 +287,14 @@ export const ui = {
     },
     setFieldColormap(kind: ColormapKind, id: ColormapId) {
         state.fieldColormaps = { ...state.fieldColormaps, [kind]: id };
+        remember();
+    },
+    /** Whether the side card `name` is open; cards start open, or closed if `closed`. */
+    cardOpen(name: string, closed = false): boolean {
+        return !(state.foldedCards[name] ?? closed);
+    },
+    setCardOpen(name: string, open: boolean) {
+        state.foldedCards = { ...state.foldedCards, [name]: !open };
         remember();
     },
     /** The colors of maps of a whole vector field, which have their own. */

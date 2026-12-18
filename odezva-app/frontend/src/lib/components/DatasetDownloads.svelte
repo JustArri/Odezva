@@ -10,7 +10,8 @@
         output,
         arrays,
         fileName,
-        vtk = null
+        vtk = null,
+        bare = false
     }: {
         job: JobId;
         output: Owner;
@@ -19,6 +20,8 @@
         fileName: string;
         /** For a map: its whole field as VTK, a series' frames zipped. */
         vtk?: 'snapshot' | 'series' | null;
+        /** Only the list, where something around it folds it, such as a side card. */
+        bare?: boolean;
     } = $props();
 
     let error = $state<string | null>(null);
@@ -33,21 +36,29 @@
     }
 </script>
 
-<!-- Folded, so the downloads take no room until wanted. -->
-<details class="group">
-    <summary class="eyebrow hover:text-fg w-fit cursor-pointer select-none">
-        Data and downloads
-        <span class="text-faint font-normal normal-case">
-            · {arrays.length}
-            {arrays.length === 1 ? 'array' : 'arrays'}{vtk && typeof output === 'number'
-                ? ' · VTK'
-                : ''}
-        </span>
-    </summary>
-    <div class="mt-1 grid gap-1">
+{#if bare}
+    {@render list()}
+{:else}
+    <!-- Folded, so the downloads take no room until wanted. -->
+    <details class="group">
+        <summary class="eyebrow hover:text-fg w-fit cursor-pointer select-none">
+            Data and downloads
+            <span class="text-faint font-normal normal-case">
+                · {arrays.length}
+                {arrays.length === 1 ? 'array' : 'arrays'}{vtk && typeof output === 'number'
+                    ? ' · VTK'
+                    : ''}
+            </span>
+        </summary>
+        <div class="mt-1">{@render list()}</div>
+    </details>
+{/if}
+
+{#snippet list()}
+    <div class="grid gap-1">
         <ul class="grid gap-0.5 text-xs">
             {#each arrays as { name, ref } (ref.dataset)}
-                <li class="flex items-center gap-2">
+                <li class="flex flex-wrap items-center gap-x-2">
                     <button
                         type="button"
                         class="text-accent inline-flex items-center gap-1 hover:underline"
@@ -84,4 +95,4 @@
         {/if}
         {#if error}<p class="text-danger text-xs">{error}</p>{/if}
     </div>
-</details>
+{/snippet}
