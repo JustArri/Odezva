@@ -74,6 +74,23 @@ const PROGRESS_INTERVAL: usize = 50;
 const MAX_STEPS: usize = 20_000_000;
 /// The time step as a share of the stable one.
 const COURANT: f64 = 0.95;
+
+/// The share of a run's arithmetic its extrapolation checks may take.
+#[cfg(not(test))]
+fn check_share() -> f64 {
+    0.1
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests lift the limit to check small runs.
+    pub(crate) static CHECK_SHARE: std::cell::Cell<f64> = const { std::cell::Cell::new(0.1) };
+}
+
+#[cfg(test)]
+fn check_share() -> f64 {
+    CHECK_SHARE.with(std::cell::Cell::get)
+}
 /// The matched loss in a Bloch-periodic run's PML, as a share of its σ.
 const PML_LOSS: f64 = 0.02;
 
@@ -444,6 +461,33 @@ fn settings() -> Vec<SettingSpec> {
             .when("stop", &["energy_decay"])
             .grouped("Stop")
             .described("Stops once the energy in the domain is this far below its peak."),
+        SettingSpec::choice(
+            "extrapolate",
+            "Extrapolate",
+            &[("off", "Off"), ("on", "When the spectra settle")],
+        )
+        .when("stop", &["energy_decay"])
+        .grouped("Stop")
+        .described(
+            "Stops earlier once the S-parameters and probe spectra, completed from the modes \
+             their signals ring with, settle between two checks. Needs a linear, time-invariant \
+             structure; field monitors, far fields and the energy balance keep what they had at \
+             the stop.",
+        ),
+        SettingSpec::number(
+            "extrapolation_db",
+            "Spectrum change",
+            Quantity::Dimensionless,
+            -40.0,
+        )
+        .unit("dB")
+        .max(0.0, false)
+        .when("extrapolate", &["on"])
+        .grouped("Stop")
+        .described(
+            "How little the completed spectra may still change between two checks, against \
+             their largest value: −40 dB is 1 %.",
+        ),
     ]);
     settings.extend(stop::time_limit_settings());
     settings.extend([
@@ -589,9 +633,12 @@ fn constant(value: &ExpressionValue, what: &str) -> Result<f64, String> {
 #[derive(Debug, Clone, Copy)]
 enum StopCriterion {
     /// When the energy in the domain has decayed by `level_db` (negative)
-    /// from its peak; `time_limit` is the longest the run may take, if set.
+    /// from its peak, or earlier once the extrapolated spectra move less
+    /// than `extrapolate` (an amplitude ratio) between checks.
+    /// `time_limit` is the longest the run may take, if set.
     EnergyDecay {
         level_db: f64,
+        extrapolate: Option<f64>,
         time_limit: Option<f64>,
     },
     /// After a fixed simulated time.
@@ -606,6 +653,8 @@ impl StopCriterion {
             },
             _ => StopCriterion::EnergyDecay {
                 level_db: settings.number("level_db"),
+                extrapolate: (settings.choice("extrapolate") == "on")
+                    .then(|| settings.number("extrapolation_db")),
                 time_limit: stop::time_limit(settings),
             },
         }
@@ -1442,6 +1491,32 @@ impl<'a> Problem<'a> {
             Some(_) => format!("excitation '{}'", drivers[0].name),
             None => "the simultaneous run".to_owned(),
         };
+        let extrapolation = match self.stop {
+            StopCriterion::EnergyDecay {
+                extrapolate: Some(db),
+                ..
+            } => {
+                if bloch.is_some() {
+                    warnings.push(format!(
+                        "{run_name}: not extrapolated, since a Bloch-periodic run's signals are \
+                         complex"
+                    ));
+                    None
+                } else if self.model.nonlinear().is_empty() {
+                    Some(10f64.powf(db / 20.0))
+                } else {
+                    warnings.push(format!(
+                        "{run_name}: not extrapolated, since it has nonlinear materials or \
+                         materials that vary in time"
+                    ));
+                    None
+                }
+            }
+            _ => None,
+        };
+        if extrapolation.is_some() {
+            run = run.extrapolating();
+        }
         let signal_end = drivers
             .iter()
             .map(|driver| driver.waveform.end() + driver.delay)
@@ -1466,6 +1541,7 @@ impl<'a> Problem<'a> {
             StopCriterion::EnergyDecay {
                 level_db,
                 time_limit,
+                ..
             } => (
                 time_limit.unwrap_or(stop::AUTOMATIC_FACTOR * (signal_end + transit)),
                 Some(10f64.powf(level_db / 10.0)),
@@ -1609,9 +1685,15 @@ impl<'a> Problem<'a> {
                       drivers: &mut [Driver],
                       general: &mut General,
                       run: &recording::TimeRun,
-                      start: usize|
+                      start: usize,
+                      next_check: usize|
          -> Result<(), SolverError> {
-            let count = gpu::BATCH.min(steps - start);
+            // A batch ends where the extrapolation checks, so the fields
+            // and their energy are there if the run stops.
+            let mut count = gpu::BATCH.min(steps - start);
+            if extrapolation.is_some() && next_check > start {
+                count = count.min(next_check - start);
+            }
             let mut reads = Vec::with_capacity(count);
             let mut gathered = 0;
             let mut taps = Vec::new();
@@ -1646,7 +1728,7 @@ impl<'a> Problem<'a> {
                 }
             }
             let energy: Vec<bool> = (start..start + count)
-                .map(|m| m % ENERGY_INTERVAL == 0 || m + 1 == steps)
+                .map(|m| m % ENERGY_INTERVAL == 0 || m + 1 == start + count)
                 .collect();
             gpu.submit(start, reads, &drives, &energy).map_err(failed)
         };
@@ -1654,6 +1736,15 @@ impl<'a> Problem<'a> {
         let mut energy_db = f64::NEG_INFINITY;
         let mut last_energy = 0.0;
         let mut decayed = false;
+        // The spectra are first checked 25 periods of the highest frequency
+        // after the drives end, then after a quarter of the time since they
+        // ended, with the checks kept to `check_share` of the run's
+        // arithmetic at some 60 operations per point and step.
+        let check_every = ((25.0 / self.max_frequency) / dt).ceil().max(1.0) as usize;
+        let step_work = 60.0 * space.layout.size() as f64;
+        let drives_end = (signal_end / dt).ceil() as usize;
+        let mut next_check = drives_end + check_every;
+        let mut extrapolated = false;
         let time_unit = input.project.units().time;
         let (time_scale, time_symbol) = (time_unit.si_factor(), time_unit.symbol());
         for n in 0..steps {
@@ -1661,13 +1752,14 @@ impl<'a> Problem<'a> {
             if let Some(gpu) = &mut gpu {
                 if !gpu.holds(n) {
                     if !gpu.pending() {
-                        launch(gpu, &mut drivers, &mut general, &run, n)?;
+                        launch(gpu, &mut drivers, &mut general, &run, n, next_check)?;
                     }
                     gpu.collect().map_err(failed)?;
-                    // The next batch steps while this one is recorded.
+                    // The next batch steps while this one is recorded, but
+                    // not past a check, which may stop the run.
                     let start = gpu.next_start();
-                    if start < steps {
-                        launch(gpu, &mut drivers, &mut general, &run, start)?;
+                    if start < steps && (extrapolation.is_none() || next_check > start) {
+                        launch(gpu, &mut drivers, &mut general, &run, start, next_check)?;
                     }
                 }
                 for wave in &mut incident {
@@ -1832,6 +1924,27 @@ impl<'a> Problem<'a> {
                     break;
                 }
             }
+            if let Some(level) = extrapolation
+                && n + 1 >= next_check
+            {
+                let affordable = (run.check_work() / check_share() / step_work).ceil() as usize;
+                let since = n + 1 - drives_end;
+                if since < affordable {
+                    next_check = drives_end + affordable;
+                } else if run.settled(signal_end, level) {
+                    extrapolated = true;
+                    // The energy where it stopped, for the balance.
+                    last_energy = match &gpu {
+                        Some(gpu) => gpu
+                            .energy(n)
+                            .expect("a batch sums the energy where it ends"),
+                        None => fields.energy(space, &general),
+                    } + edge_run.as_ref().map_or(0.0, |edges| edges.energy(&fields));
+                    break;
+                } else {
+                    next_check = n + 1 + check_every.max(since / 4).max(affordable);
+                }
+            }
             if n % PROGRESS_INTERVAL == 0 {
                 let fraction = match self.stop {
                     StopCriterion::Duration { .. } => Some(time / end_time),
@@ -1855,7 +1968,11 @@ impl<'a> Problem<'a> {
                 });
             }
         }
-        if !decayed {
+        if extrapolated {
+            for warning in run.extrapolate(signal_end) {
+                warnings.push(format!("{run_name}: {warning}"));
+            }
+        } else if !decayed {
             let ended = match decay {
                 Some(_) => stop::Ended::TimeLimit,
                 None => stop::Ended::Duration,

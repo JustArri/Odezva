@@ -141,7 +141,8 @@ Proposed on 2026-12-17, to review:
 
 Built on 2026-12-17, to review. It differs from the plan above in these:
 
-- **No extrapolation** yet: runs stop on energy decay or duration.
+- **No extrapolation** at first; it came on 2026-12-18, as in 2D
+  ([solver](../solvers/fdtd-3d.md#stopping)).
 - **Tests** replace the PEC cavity, which plane waves alone cannot
   excite, with a perfectly conducting sheet and a lossy slab across a
   periodic cell against their analytic fields. The TF/SF box is checked

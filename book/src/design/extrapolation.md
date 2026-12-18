@@ -138,6 +138,9 @@ cells per wavelength run to −100 dB, extrapolation at −60 dB stopped at
 The fit window, 25 ns at the band's rate, is short beside the modes' 66 ns
 decay, so the completed spectra settle late.
 - A time-varying material: no extrapolation, and its warning.
+- In 3D, a guide with a stretch of εr 60 between its ports against a run
+  to −100 dB on the GPU: extrapolation at −60 dB stops both the CPU and
+  the GPU solver after about 35 % of the steps, S within 4·10⁻⁵.
 - A field monitor at a frequency in an extrapolated run gets its
   warning.
 
