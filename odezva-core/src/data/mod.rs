@@ -6,6 +6,7 @@ pub mod domain;
 pub mod element;
 pub mod error;
 pub mod excitation;
+pub mod facets;
 pub mod field;
 pub mod geometry;
 pub mod group;

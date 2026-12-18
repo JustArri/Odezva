@@ -221,6 +221,9 @@ impl Mesh for FdtdMesh<'_> {
                 };
                 (vec![point], vec![z])
             }
+            Placement::Surface(_) => {
+                return Err("1D has no conductors' surfaces to record".into());
+            }
             Placement::Region(region) => {
                 let nodes = monitor_nodes(
                     grid,

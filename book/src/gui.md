@@ -224,6 +224,12 @@ JSON. The diagnostics a setup asked for follow under **Solver data**: their
 values in a table, their arrays plotted against their axes (two-dimensional
 ones with a slider).
 
+A surface current or charge monitor (3D projects; its region box reads
+**Every conductor** when unchecked) gives values on the conductors'
+triangles. The Results section names how many and offers them as arrays
+and as **VTK** (`.vtp`) for ParaView; drawing them on the structure is
+still to come ([design](design/surface-currents.md#in-the-gui)).
+
 Fields are plotted along z in 1D, with the objects behind them as bands.
 In 2D, monitors show as a **map** over x–z, z up and at equal scales,
 with a color bar and the value under the mouse below it:

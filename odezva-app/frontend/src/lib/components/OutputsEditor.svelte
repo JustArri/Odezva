@@ -1,13 +1,14 @@
 <script lang="ts">
     import WorkspaceCanvas from './WorkspaceCanvas.svelte';
     import { formPane, workspaceCanvas } from '$lib/state/workspace';
-    import { monitorFields, precisions, probeFields } from '$lib/outputs';
+    import { monitorFields, precisions, probeFields, surfaceFields } from '$lib/outputs';
     import * as edits from '$lib/edits';
     import { errorMessage } from '$lib/api/fetch';
     import type {
         BandExprInfo,
         Component,
         ConversionExprInfo,
+        MonitorField,
         Orders,
         OutputInfo,
         OutputKindString,
@@ -457,8 +458,13 @@
                     {@render conversionSection(target, kind.conversion ?? null)}
                 {:else if kind.type === 'field_monitor'}
                     <p class="text-muted">
-                        Records a field over the domain, or a region of it, at one frequency or at
-                        times.
+                        {#if surfaceFields.has(kind.field)}
+                            Records on the surfaces of perfect and lossy metals, or those inside a
+                            region, as triangles about a cell across, at one frequency or at times.
+                        {:else}
+                            Records a field over the domain, or a region of it, at one frequency or
+                            at times.
+                        {/if}
                     </p>
                     <div class="grid grid-cols-2 gap-3">
                         <label class="flex flex-col gap-1">
@@ -470,7 +476,7 @@
                                     run(() =>
                                         patchKind(target, ['field'], event.currentTarget.value)
                                     )}>
-                                {#each Object.entries(monitorFields) as [value, label] (value)}
+                                {#each Object.entries(monitorFields).filter(([value]) => dimension === 'three' || !surfaceFields.has(value as MonitorField)) as [value, label] (value)}
                                     <option {value}>{label}</option>
                                 {/each}
                             </select>
@@ -601,7 +607,7 @@
                                         event.currentTarget.checked ? undefined : boxRegion(details)
                                     )
                                 )} />
-                        The whole domain
+                        {surfaceFields.has(kind.field) ? 'Every conductor' : 'The whole domain'}
                     </label>
                     {#if kind.region}
                         {@const region = kind.region}

@@ -1,5 +1,6 @@
 //! VTK XML files of field results, for ParaView, VisIt and PyVista: a
-//! rectilinear grid (`.vtr`) per snapshot or frame, raw binary appended, and
+//! rectilinear grid (`.vtr`) or a surface's polydata (`.vtp`) per snapshot
+//! or frame, raw binary appended, and
 //! for a series a `.pvd` collection of its frames, packed in a zip. See
 //! `book/src/design/field-views-3d.md`.
 
@@ -108,6 +109,143 @@ impl VtkGrid<'_> {
         out.extend_from_slice(&appended);
         out.extend_from_slice(b"\n  </AppendedData>\n</VTKFile>\n");
         out
+    }
+}
+
+/// A surface result's mesh: triangles in 3D, segments in 2D.
+pub struct VtkSurface<'a> {
+    /// x, y, z of each vertex, m.
+    pub vertices: &'a [f64],
+    /// Vertex indices, `corners` per cell.
+    pub cells: &'a [usize],
+    /// 3 for triangles, 2 for segments.
+    pub corners: usize,
+}
+
+impl VtkSurface<'_> {
+    /// The `.vtp` file of `arrays`, one value (of `components`) per cell,
+    /// in the result's order.
+    pub fn write(
+        &self,
+        arrays: &[PointArray],
+        vectors: Option<&str>,
+        time: Option<f64>,
+    ) -> Vec<u8> {
+        let points = self.vertices.len() / 3;
+        let count = self.cells.len() / self.corners.max(1);
+        let mut xml = String::new();
+        let mut appended: Vec<u8> = Vec::new();
+        let mut entry = |xml: &mut String,
+                         kind: &str,
+                         name: &str,
+                         components: usize,
+                         bytes: &[u8]| {
+            let _ = writeln!(
+                xml,
+                r#"      <DataArray type="{kind}" Name="{name}" NumberOfComponents="{components}" format="appended" offset="{}"/>"#,
+                appended.len()
+            );
+            appended.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
+            appended.extend_from_slice(bytes);
+        };
+        let _ = writeln!(xml, r#"<?xml version="1.0"?>"#);
+        let _ = writeln!(
+            xml,
+            r#"<VTKFile type="PolyData" version="1.0" byte_order="LittleEndian" header_type="UInt64">"#
+        );
+        let _ = writeln!(xml, r#"  <PolyData>"#);
+        if let Some(time) = time {
+            let _ = writeln!(xml, r#"    <FieldData>"#);
+            let _ = writeln!(
+                xml,
+                r#"      <DataArray type="Float64" Name="TimeValue" NumberOfTuples="1" format="ascii">{time:e}</DataArray>"#
+            );
+            let _ = writeln!(xml, r#"    </FieldData>"#);
+        }
+        let (polys, lines) = match self.corners {
+            2 => (0, count),
+            _ => (count, 0),
+        };
+        let _ = writeln!(
+            xml,
+            r#"    <Piece NumberOfPoints="{points}" NumberOfVerts="0" NumberOfLines="{lines}" NumberOfStrips="0" NumberOfPolys="{polys}">"#
+        );
+        match vectors {
+            Some(name) => {
+                let _ = writeln!(xml, r#"    <CellData Vectors="{name}">"#);
+            }
+            None => {
+                let _ = writeln!(xml, r#"    <CellData>"#);
+            }
+        }
+        for array in arrays {
+            match &array.values {
+                PointValues::Float(values) => {
+                    let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
+                    entry(&mut xml, "Float64", &array.name, array.components, &bytes);
+                }
+                PointValues::Int(values) => {
+                    let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
+                    entry(&mut xml, "Int32", &array.name, 1, &bytes);
+                }
+            }
+        }
+        let _ = writeln!(xml, r#"    </CellData>"#);
+        let _ = writeln!(xml, r#"    <Points>"#);
+        let bytes: Vec<u8> = self.vertices.iter().flat_map(|v| v.to_le_bytes()).collect();
+        entry(&mut xml, "Float64", "Points", 3, &bytes);
+        let _ = writeln!(xml, r#"    </Points>"#);
+        let tag = if self.corners == 2 { "Lines" } else { "Polys" };
+        let _ = writeln!(xml, r#"    <{tag}>"#);
+        let connectivity: Vec<u8> = self
+            .cells
+            .iter()
+            .flat_map(|&i| (i as i64).to_le_bytes())
+            .collect();
+        entry(&mut xml, "Int64", "connectivity", 1, &connectivity);
+        let offsets: Vec<u8> = (1..=count)
+            .flat_map(|cell| ((cell * self.corners) as i64).to_le_bytes())
+            .collect();
+        entry(&mut xml, "Int64", "offsets", 1, &offsets);
+        let _ = writeln!(xml, r#"    </{tag}>"#);
+        let _ = writeln!(xml, r#"    </Piece>"#);
+        let _ = writeln!(xml, r#"  </PolyData>"#);
+        let _ = write!(xml, r#"  <AppendedData encoding="raw">"#);
+        let mut out = xml.into_bytes();
+        out.push(b'_');
+        out.extend_from_slice(&appended);
+        out.extend_from_slice(b"\n  </AppendedData>\n</VTKFile>\n");
+        out
+    }
+}
+
+/// Where a result's values are, as VTK writes them.
+pub enum VtkMesh<'a> {
+    /// A `.vtr`, values at the points.
+    Grid(VtkGrid<'a>),
+    /// A `.vtp`, values on the cells.
+    Surface(VtkSurface<'a>),
+}
+
+impl VtkMesh<'_> {
+    pub fn write(
+        &self,
+        arrays: &[PointArray],
+        vectors: Option<&str>,
+        time: Option<f64>,
+    ) -> Vec<u8> {
+        match self {
+            VtkMesh::Grid(grid) => grid.write(arrays, vectors, time),
+            VtkMesh::Surface(surface) => surface.write(arrays, vectors, time),
+        }
+    }
+
+    /// The file extension, without its dot.
+    pub fn extension(&self) -> &'static str {
+        match self {
+            VtkMesh::Grid(_) => "vtr",
+            VtkMesh::Surface(_) => "vtp",
+        }
     }
 }
 
@@ -258,6 +396,30 @@ mod tests {
         );
         // 8 bytes of size and 18 values before x.
         assert!(text.contains(r#"Name="x" NumberOfComponents="1" format="appended" offset="152""#));
+    }
+
+    #[test]
+    fn a_surface_file_has_its_triangles_and_cell_values() {
+        let vertices = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0];
+        let cells = [0, 1, 2, 1, 3, 2];
+        let surface = VtkSurface {
+            vertices: &vertices,
+            cells: &cells,
+            corners: 3,
+        };
+        let file = surface.write(
+            &[PointArray {
+                name: "J_s_re".to_owned(),
+                components: 3,
+                values: PointValues::Float(vec![1.0; 6]),
+            }],
+            Some("J_s_re"),
+            None,
+        );
+        let text = String::from_utf8_lossy(&file);
+        assert!(text.contains(r#"<Piece NumberOfPoints="4" NumberOfVerts="0" NumberOfLines="0" NumberOfStrips="0" NumberOfPolys="2">"#), "{text}");
+        assert!(text.contains(r#"<CellData Vectors="J_s_re">"#), "{text}");
+        assert!(text.contains(r#"Name="connectivity""#) && text.contains(r#"Name="offsets""#));
     }
 
     #[test]

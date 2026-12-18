@@ -27,7 +27,7 @@ use crate::{
         resonances::{Resonances, Span, fit_time_signal},
         results::{Array, ArrayData, ArrayRef, Complex, Dtype, Grid, OutputData, Results, SMatrix},
         touchstone::{Touchstone, TouchstoneOptions, TouchstoneVersion},
-        vtk::{self, PointArray, PointValues, VtkGrid},
+        vtk::{self, PointArray, PointValues, VtkGrid, VtkMesh, VtkSurface},
     },
 };
 use chrono::Utc;
@@ -648,10 +648,11 @@ impl JobStore {
     }
 
     /// Output `output`'s field or scalar map as VTK: its file name, its
-    /// content type and its bytes. A snapshot is one `.vtr` with the
+    /// content type and its bytes. A snapshot is one file with the
     /// phasor's real and imaginary parts; a series a zip of a `.pvd` and a
-    /// `.vtr` per frame. Each has the points' materials when the result has
-    /// them, −1 where none.
+    /// file per frame. A grid's files are `.vtr`, with the points'
+    /// materials when the result has them (−1 where none); a surface's are
+    /// `.vtp`, triangles with their values and conductors as cell data.
     pub fn vtk(
         &self,
         id: JobId,
@@ -681,6 +682,8 @@ impl JobStore {
             Some(MonitorField::ElectricEnergyDensity) => "w_e",
             Some(MonitorField::MagneticEnergyDensity) => "w_m",
             Some(MonitorField::PowerLossDensity) => "p_loss",
+            Some(MonitorField::SurfaceCurrent) => "J_s",
+            Some(MonitorField::SurfaceCharge) => "rho_s",
             None => "values",
         };
         let owner = Owner::Output(output);
@@ -697,25 +700,52 @@ impl JobStore {
             OutputData::ScalarSeries(data) => &data.grid,
             _ => return Err(not_map()),
         };
-        let Grid::Rectilinear { x, y, z, materials } = grid else {
-            return Err(StoreError::Invalid(
-                "VTK export takes rectilinear grids, not scattered points".to_owned(),
-            ));
+        let reals = |array: &ArrayRef| -> Result<Vec<f64>, StoreError> {
+            Ok(load(array)?
+                .data
+                .real_values()
+                .ok_or_else(not_map)?
+                .into_owned())
         };
-        let axis = |array: &Option<ArrayRef>| -> Result<Vec<f64>, StoreError> {
-            match array {
-                Some(array) => Ok(load(array)?
-                    .data
-                    .real_values()
-                    .ok_or_else(not_map)?
-                    .into_owned()),
-                None => Ok(vec![0.0]),
+        // A rectilinear grid's axes, or a surface's vertices and cells.
+        let (axes, surface, materials) = match grid {
+            Grid::Rectilinear { x, y, z, materials } => {
+                let axis = |array: &Option<ArrayRef>| match array {
+                    Some(array) => reals(array),
+                    None => Ok(vec![0.0]),
+                };
+                (
+                    Some([axis(x)?, axis(y)?, axis(z)?]),
+                    None,
+                    materials.as_ref(),
+                )
+            }
+            Grid::Surface {
+                vertices,
+                cells,
+                materials,
+                ..
+            } => {
+                let corners = load(cells)?.shape.get(1).copied().unwrap_or(3);
+                let cells: Vec<usize> = reals(cells)?.iter().map(|&i| i as usize).collect();
+                (
+                    None,
+                    Some((reals(vertices)?, cells, corners)),
+                    Some(materials),
+                )
+            }
+            Grid::Points { .. } => {
+                return Err(StoreError::Invalid(
+                    "VTK export takes grids and surfaces, not scattered points".to_owned(),
+                ));
             }
         };
-        let axes = [axis(x)?, axis(y)?, axis(z)?];
-        let points: usize = axes.iter().map(Vec::len).product();
+        let points: usize = match (&axes, &surface) {
+            (Some(axes), _) => axes.iter().map(Vec::len).product(),
+            (None, Some((_, cells, corners))) => cells.len() / corners.max(&1),
+            _ => 0,
+        };
         let materials: Option<Vec<i32>> = materials
-            .as_ref()
             .map(|array| -> Result<Vec<i32>, StoreError> {
                 let values = load(array)?
                     .data
@@ -728,9 +758,18 @@ impl JobStore {
                     .collect())
             })
             .transpose()?;
-        let grid = VtkGrid {
-            axes: [&axes[0], &axes[1], &axes[2]],
+        let grid = match (&axes, &surface) {
+            (Some(axes), _) => VtkMesh::Grid(VtkGrid {
+                axes: [&axes[0], &axes[1], &axes[2]],
+            }),
+            (None, Some((vertices, cells, corners))) => VtkMesh::Surface(VtkSurface {
+                vertices,
+                cells,
+                corners: *corners,
+            }),
+            _ => return Err(not_map()),
         };
+        let extension = grid.extension();
         let with_materials = |mut arrays: Vec<PointArray>| {
             if let Some(materials) = &materials {
                 arrays.push(PointArray {
@@ -794,22 +833,43 @@ impl JobStore {
                     },
                 ]);
                 Ok((
-                    format!("{stem}.vtr"),
+                    format!("{stem}.{extension}"),
                     "application/xml",
                     grid.write(&arrays, Some(&re_name), None),
                 ))
             }
             OutputData::ScalarSnapshot(data) => {
-                let values = real(&data.values)?;
-                let arrays = with_materials(vec![PointArray {
-                    name: symbol.to_owned(),
-                    components: 1,
-                    values: PointValues::Float(values),
-                }]);
+                let values = load(&data.values)?.data;
+                // A phasor, such as surface charge, in its two parts.
+                let arrays = match values.complex_values() {
+                    Some(values) => {
+                        let (re, im): (Vec<f64>, Vec<f64>) =
+                            values.iter().map(|c| (c.re, c.im)).unzip();
+                        vec![
+                            PointArray {
+                                name: format!("{symbol}_re"),
+                                components: 1,
+                                values: PointValues::Float(re),
+                            },
+                            PointArray {
+                                name: format!("{symbol}_im"),
+                                components: 1,
+                                values: PointValues::Float(im),
+                            },
+                        ]
+                    }
+                    None => vec![PointArray {
+                        name: symbol.to_owned(),
+                        components: 1,
+                        values: PointValues::Float(
+                            values.real_values().ok_or_else(not_map)?.into_owned(),
+                        ),
+                    }],
+                };
                 Ok((
-                    format!("{stem}.vtr"),
+                    format!("{stem}.{extension}"),
                     "application/xml",
-                    grid.write(&arrays, None, None),
+                    grid.write(&with_materials(arrays), None, None),
                 ))
             }
             OutputData::FieldSeries(data) => {
@@ -1204,7 +1264,7 @@ fn file_stem(name: &str, fallback: &str) -> String {
 /// A series as a zip of a `.vtr` per frame, `frames` giving each one's
 /// arrays, and a `.pvd` collection of them at `times`, s.
 fn series_zip(
-    grid: &VtkGrid,
+    grid: &VtkMesh,
     stem: &str,
     times: &[f64],
     frames: impl Fn(usize) -> Vec<PointArray>,
@@ -1213,7 +1273,7 @@ fn series_zip(
     let mut files = Vec::with_capacity(times.len() + 1);
     let mut listed = Vec::with_capacity(times.len());
     for (frame, &time) in times.iter().enumerate() {
-        let name = format!("{stem}_{frame:05}.vtr");
+        let name = format!("{stem}_{frame:05}.{}", grid.extension());
         files.push((
             name.clone(),
             grid.write(&frames(frame), vectors, Some(time)),

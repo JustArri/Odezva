@@ -78,6 +78,11 @@ pub enum MonitorField {
     /// loss counts. Over time σE² + σ_m H², the conduction losses only: a
     /// polarization gives back part of what it takes within a period.
     PowerLossDensity,
+    /// J_s = n × H on conductors' surfaces, A/m: n out of the conductor,
+    /// H just outside it. On a surface grid.
+    SurfaceCurrent,
+    /// ρ_s = n · D on conductors' surfaces, C/m². On a surface grid.
+    SurfaceCharge,
 }
 
 impl MonitorField {
@@ -90,6 +95,8 @@ impl MonitorField {
             MonitorField::CurrentDensity => "A/m^2",
             MonitorField::ElectricEnergyDensity | MonitorField::MagneticEnergyDensity => "J/m^3",
             MonitorField::PowerLossDensity => "W/m^3",
+            MonitorField::SurfaceCurrent => "A/m",
+            MonitorField::SurfaceCharge => "C/m^2",
         }
     }
 
@@ -100,13 +107,28 @@ impl MonitorField {
             MonitorField::ElectricEnergyDensity
                 | MonitorField::MagneticEnergyDensity
                 | MonitorField::PowerLossDensity
+                | MonitorField::SurfaceCharge
         )
     }
 
     /// Whether it is quadratic in the fields, so runs cannot be summed into
     /// it.
     pub fn is_quadratic(self) -> bool {
-        self.is_scalar() || self == MonitorField::PowerFlow
+        matches!(
+            self,
+            MonitorField::PowerFlow
+                | MonitorField::ElectricEnergyDensity
+                | MonitorField::MagneticEnergyDensity
+                | MonitorField::PowerLossDensity
+        )
+    }
+
+    /// Whether it lives on conductors' surfaces rather than in the volume.
+    pub fn is_surface(self) -> bool {
+        matches!(
+            self,
+            MonitorField::SurfaceCurrent | MonitorField::SurfaceCharge
+        )
     }
 }
 

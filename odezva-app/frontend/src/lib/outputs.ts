@@ -25,15 +25,24 @@ export const monitorFields: Record<MonitorField, string> = {
     current_density: 'Current density J',
     electric_energy_density: 'Electric energy density',
     magnetic_energy_density: 'Magnetic energy density',
-    power_loss_density: 'Power loss density'
+    power_loss_density: 'Power loss density',
+    surface_current: 'Surface current Jₛ',
+    surface_charge: 'Surface charge ρₛ'
 };
+
+/** Whether a monitor records on conductors' surfaces rather than through the volume. */
+export const surfaceFields: ReadonlySet<MonitorField> = new Set([
+    'surface_current',
+    'surface_charge'
+]);
 
 /** The letter of each vector field monitors record, which names its components: Eᵧ, Sₓ. */
 export const fieldSymbols: Partial<Record<MonitorField, string>> = {
     e: 'E',
     h: 'H',
     power_flow: 'S',
-    current_density: 'J'
+    current_density: 'J',
+    surface_current: 'Jₛ'
 };
 
 export interface Parameter {
@@ -90,9 +99,13 @@ export function outputParameters(
                       (at.every
                           ? `, every ${at.every.expression} time steps`
                           : ', automatic spacing');
+            const surface = surfaceFields.has(kind.field);
             const region = kind.region
-                ? regionText(kind.region.min, kind.region.max, length)
-                : 'the whole domain';
+                ? (surface ? 'conductors in ' : '') +
+                  regionText(kind.region.min, kind.region.max, length)
+                : surface
+                  ? 'every conductor'
+                  : 'the whole domain';
             return [
                 { label: 'Quantity', value: monitorFields[kind.field] },
                 { label: at.type === 'frequency' ? 'Frequency' : 'Times', value: sampling },

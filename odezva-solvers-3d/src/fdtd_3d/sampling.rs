@@ -20,6 +20,7 @@ use super::{
     port::Ports,
     source::{Frame, Incident},
     space::{Component, Lattice, Space, position, span},
+    surfaces::{cell_at, conductor_facets},
     walls::WallState,
 };
 use crate::{
@@ -95,10 +96,12 @@ struct Weight {
     incident: Option<[f64; 3]>,
 }
 
-/// A sample point: per component, the values it interpolates.
+/// A sample point: per component, the values it interpolates, and what
+/// mixes the interpolated E and H after.
 #[derive(Debug, Clone, Default)]
 struct Point {
     components: [Vec<Weight>; 6],
+    mix: Option<Box<[[[f64; 3]; 3]; 2]>>,
 }
 
 /// The grid as the recording sees it.
@@ -431,6 +434,101 @@ impl<'a> GridMesh<'a> {
         point
     }
 
+    /// A surface tap: the conductors' facets inside `region`, each
+    /// sampled at its point moved out along its normal by half the local
+    /// step, d = ½ Σ |nᵢ| Δᵢ, so that a face along grid lines reads the H
+    /// beside it where Yee puts it. Each component takes only its lattice
+    /// points on the facet's outer side that the walls leave open,
+    /// reweighted.
+    ///
+    /// On a curved face the field changes over d: H around a wire of radius
+    /// a falls as a / (a + d). With no current or charge just outside a
+    /// conductor, and H's normal part 0 on it, the tangential H and the
+    /// normal D at the surface are, to first order, (I + d S) H and
+    /// (1 + d tr S) D_n at d, S being the facet's shape operator; exact for
+    /// a wire or a bore.
+    fn surface(
+        &self,
+        region: Option<&Region<f64>>,
+    ) -> Result<(Vec<Point>, ResultGrid<Array>), String> {
+        let materials = self
+            .materials
+            .ok_or("a surface monitor needs the model's materials")?;
+        let space = self.space;
+        let lines = &space.lines;
+        let facets = conductor_facets(materials, lines, region);
+        let size = space.layout.size();
+        let mut points = Vec::with_capacity(facets.len());
+        let (mut vertices, mut cells, mut normals, mut areas, mut ids) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for (k, conductor) in facets.iter().enumerate() {
+            let n = conductor.normal;
+            let base = conductor.facet.at;
+            let d: f64 = (0..3)
+                .map(|axis| n[axis].abs() * cell_at(&lines[axis], base[axis]))
+                .sum::<f64>()
+                / 2.0;
+            let at: [f64; 3] = std::array::from_fn(|i| base[i] + d * n[i]);
+            let mut point = self.point(at);
+            let s = conductor.shape;
+            let trace = s[0][0] + s[1][1] + s[2][2];
+            let identity = |i: usize, j: usize| f64::from(i == j);
+            point.mix = Some(Box::new([
+                std::array::from_fn(|i| {
+                    std::array::from_fn(|j| identity(i, j) + d * trace * n[i] * n[j])
+                }),
+                std::array::from_fn(|i| std::array::from_fn(|j| identity(i, j) + d * s[i][j])),
+            ]));
+            for component in Component::ALL {
+                let lattice = component.lattice();
+                let weights = &mut point.components[component.index()];
+                let keep = |weight: &Weight| {
+                    let place = component.index() * size + weight.index;
+                    if space.places[place] == 0 {
+                        return false;
+                    }
+                    if !component.electric() && space.walls.open(component, weight.index) == 0.0 {
+                        return false;
+                    }
+                    let [px, py, pz] = space.layout.point(weight.index);
+                    let p = [px, py, pz];
+                    let x: [f64; 3] =
+                        std::array::from_fn(|axis| position(&lines[axis], lattice[axis], p[axis]));
+                    (0..3).map(|i| (x[i] - base[i]) * n[i]).sum::<f64>() >= -1e-9 * d
+                };
+                let total: f64 = weights.iter().map(|w| w.weight).sum();
+                let kept: f64 = weights.iter().filter(|w| keep(w)).map(|w| w.weight).sum();
+                if kept > 0.0 && kept < total {
+                    weights.retain(keep);
+                    for weight in weights.iter_mut() {
+                        weight.weight /= kept;
+                    }
+                }
+            }
+            points.push(point);
+            for corner in conductor.facet.corners {
+                vertices.extend(corner);
+            }
+            cells.extend([3 * k, 3 * k + 1, 3 * k + 2].map(|i| i as f64));
+            normals.extend(n);
+            areas.push(conductor.facet.area());
+            ids.push(
+                self.ids
+                    .get(conductor.material)
+                    .map_or(f64::NAN, |id| id.0 as f64),
+            );
+        }
+        let count = facets.len();
+        let grid = ResultGrid::Surface {
+            vertices: Array::new(vec![3 * count, 3], "m", ArrayData::Real(vertices)),
+            cells: Array::new(vec![count, 3], "", ArrayData::Real(cells)),
+            normals: Array::new(vec![count, 3], "", ArrayData::Real(normals)),
+            areas: Array::new(vec![count], "m^2", ArrayData::Real(areas)),
+            materials: Array::new(vec![count], "", ArrayData::Real(ids)),
+        };
+        Ok((points, grid))
+    }
+
     pub fn tap_count(&self) -> usize {
         self.taps.len()
     }
@@ -569,6 +667,7 @@ impl Mesh for GridMesh<'_> {
                     },
                 )
             }
+            Placement::Surface(region) => self.surface(region.as_ref())?,
         };
         self.taps.push(points);
         Ok(grid)
@@ -1034,15 +1133,21 @@ impl RecordedFields<f64> for View<'_> {
                 .take()
                 .expect("a chunk per task");
             for (j, point) in points[bounds[k]..bounds[k + 1]].iter().enumerate() {
+                let mix = |side: usize, v: [f64; 3]| match &point.mix {
+                    Some(mix) => {
+                        std::array::from_fn(|i| (0..3).map(|k| mix[side][i][k] * v[k]).sum())
+                    }
+                    None => v,
+                };
                 if wants.electric {
                     let e = [Ex, Ey, Ez].map(|c| self.value(point, c));
-                    chunk.e[j] = e.map(|(field, _)| field);
-                    chunk.d[j] = e.map(|(_, flux)| flux);
+                    chunk.e[j] = mix(0, e.map(|(field, _)| field));
+                    chunk.d[j] = mix(0, e.map(|(_, flux)| flux));
                 }
                 if wants.magnetic {
                     let h = [Hx, Hy, Hz].map(|c| self.value(point, c));
-                    chunk.h[j] = h.map(|(field, _)| field);
-                    chunk.b[j] = h.map(|(_, flux)| flux);
+                    chunk.h[j] = mix(1, h.map(|(field, _)| field));
+                    chunk.b[j] = mix(1, h.map(|(_, flux)| flux));
                 }
                 if wants.conductivity {
                     chunk.sigma[j] = self.conductivity(point, Ex);

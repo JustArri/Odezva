@@ -145,6 +145,10 @@
     /** A field result's grid arrays, named like their datasets. */
     function gridRefs(grid: GridArrayRef): { name: string; ref: ArrayRef }[] {
         if (grid.type === 'points') return [{ name: 'grid.positions', ref: grid.positions }];
+        if (grid.type === 'surface')
+            return (['vertices', 'cells', 'normals', 'areas', 'materials'] as const).map(
+                (name) => ({ name: `grid.${name}`, ref: grid[name] })
+            );
         return (['x', 'y', 'z', 'materials'] as const).flatMap((axis) => {
             const ref = grid[axis];
             return ref ? [{ name: `grid.${axis}`, ref }] : [];
@@ -787,10 +791,20 @@
         };
     }
 
-    /** Maps on a rectilinear grid export as VTK: one file, or a series' frames. */
+    /** Values on conductors' surfaces, as triangles; how many. */
+    const surfaceCells = $derived.by(() => {
+        const data = result.data;
+        if (!('grid' in data) || data.grid.type !== 'surface') return null;
+        return data.grid.areas.shape[0] ?? 0;
+    });
+
+    /**
+     * Maps on a rectilinear grid or a surface export as VTK: one file, or a
+     * series' frames.
+     */
     const vtkKind = $derived.by<'snapshot' | 'series' | null>(() => {
         const data = result.data;
-        if (!('grid' in data) || data.grid.type !== 'rectilinear') return null;
+        if (!('grid' in data) || data.grid.type === 'points') return null;
         if (data.type === 'field_snapshot' || data.type === 'scalar_snapshot') return 'snapshot';
         if (data.type === 'field_series' || data.type === 'scalar_series') return 'series';
         return null;
@@ -1077,6 +1091,11 @@
     {/if}
     {#if loadError}
         <p class="text-danger">{loadError}</p>
+    {:else if surfaceCells !== null}
+        <p class="text-muted">
+            {surfaceCells} triangles on the conductors' surfaces. They do not show here yet: download
+            the VTK file for ParaView, or the arrays.
+        </p>
     {:else if !arrays && grid && isGrid2d(grid)}
         <div class="grid gap-1">
             {@render map2d(grid, null, true, quantity, '', null, mapHeading(), null, null)}

@@ -20,6 +20,7 @@ mod port;
 mod sampling;
 mod source;
 mod space;
+mod surfaces;
 #[cfg(test)]
 mod tests;
 mod walls;
@@ -177,6 +178,7 @@ impl Solver for Fdtd3d {
                     PortSignals,
                     EnergyBalance,
                     FarField,
+                    SurfaceMonitor,
                 ],
             },
             settings: settings(),

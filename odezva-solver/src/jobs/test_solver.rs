@@ -444,6 +444,7 @@ impl Mesh for TestMesh {
                     .unwrap_or(self.extent);
                 linspace(start, end, POINTS)
             }
+            Placement::Surface(_) => return Err("the test solver records no surfaces".into()),
         };
         self.taps.push(positions.clone());
         Ok(Grid::z(Array::real("m", positions)))
