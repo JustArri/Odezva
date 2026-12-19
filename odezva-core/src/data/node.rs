@@ -202,8 +202,22 @@ pub enum NodeKind<F> {
         #[serde(default, skip_serializing_if = "Components::is_none")]
         components: Components,
     },
+    /// 3D: a closed triangle mesh of `material`, its triangles kept in the
+    /// project's `meshes` under `source`, their hash
+    /// ([`crate::data::mesh`]). `scale` is the project's length units per
+    /// unit of the file; 1 when absent.
+    Mesh {
+        source: String,
+        material: MaterialId,
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        scale: Option<F>,
+    },
 }
 
+/// A mesh's length units per unit of its file.
+pub static SCALE: FieldSpec = FieldSpec::constant("scale", Quantity::Dimensionless)
+    .positive()
+    .per_copy();
 /// Where a sheet lies along its axis.
 pub static AT: FieldSpec = FieldSpec::constant("at", Quantity::Length).per_copy();
 /// A sheet's metal thickness, for its conductance.
@@ -263,6 +277,10 @@ impl<F> FieldSet<F> for NodeKind<F> {
                 fields.push(("radius".to_owned(), &crate::data::object::RADIUS, radius));
                 fields
             }
+            NodeKind::Mesh { scale, .. } => scale
+                .iter()
+                .map(|scale| ("scale".to_owned(), &SCALE, scale))
+                .collect(),
         }
     }
 
@@ -350,6 +368,15 @@ impl<F> FieldSet<F> for NodeKind<F> {
                 leave_out,
                 components,
             },
+            NodeKind::Mesh {
+                source,
+                material,
+                scale,
+            } => NodeKind::Mesh {
+                source,
+                material,
+                scale: scale.map(|value| f(&SCALE, value)),
+            },
         }
     }
 }
@@ -368,7 +395,8 @@ impl NodeKind<ExpressionValue> {
             | NodeKind::Boolean { .. }
             | NodeKind::Sheet { .. }
             | NodeKind::Wire { .. }
-            | NodeKind::Board { .. } => return None,
+            | NodeKind::Board { .. }
+            | NodeKind::Mesh { .. } => return None,
             NodeKind::Array { steps } => steps
                 .iter()
                 .map(|step| {
@@ -432,6 +460,7 @@ impl<F> NodeKind<F> {
             NodeKind::Sheet { .. } => "sheet",
             NodeKind::Wire { .. } => "wire",
             NodeKind::Board { .. } => "board",
+            NodeKind::Mesh { .. } => "mesh",
         }
     }
 
@@ -449,7 +478,9 @@ impl<F> NodeKind<F> {
     pub fn material(&self) -> Option<MaterialId> {
         match self {
             NodeKind::Object { material, .. } | NodeKind::Boolean { material, .. } => *material,
-            NodeKind::Sheet { material, .. } | NodeKind::Wire { material, .. } => Some(*material),
+            NodeKind::Sheet { material, .. }
+            | NodeKind::Wire { material, .. }
+            | NodeKind::Mesh { material, .. } => Some(*material),
             NodeKind::Board { copper, .. } => Some(*copper),
             _ => None,
         }
@@ -481,6 +512,7 @@ impl<F> NodeKind<F> {
                 | NodeKind::Sheet { .. }
                 | NodeKind::Wire { .. }
                 | NodeKind::Board { .. }
+                | NodeKind::Mesh { .. }
         )
     }
 }
@@ -669,6 +701,10 @@ pub struct NodePatch {
     pub leave_out: Option<LeaveOut>,
     /// A board's.
     pub components: Option<Components>,
+    /// A mesh's; `null` clears it.
+    #[serde(default, deserialize_with = "some_or_null")]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>))]
+    pub scale: Option<Option<String>>,
     pub enabled: Option<bool>,
     /// Replaces the whole transform; `{}` is the identity.
     pub transform: Option<Transform<String>>,
@@ -889,13 +925,17 @@ fn check_input_kind(kind: &NodeKind<String>, dimension: Dimension) -> Result<(),
         }
         NodeKind::Sheet { axis, profile, .. } => check_sheet(*axis, profile, dimension)?,
         NodeKind::Wire { path, .. } => check_wire(path, dimension)?,
-        NodeKind::Board { .. } if dimension != Dimension::Three => {
+        NodeKind::Board { .. } | NodeKind::Mesh { .. } if dimension != Dimension::Three => {
             return Err(ProjectError::DimensionMismatch(format!(
-                "boards need a 3D project; {} has none",
+                "{}s need a 3D project; {} has none",
+                kind.name(),
                 dimension.label()
             )));
         }
-        NodeKind::Group | NodeKind::Boolean { .. } | NodeKind::Board { .. } => {}
+        NodeKind::Group
+        | NodeKind::Boolean { .. }
+        | NodeKind::Board { .. }
+        | NodeKind::Mesh { .. } => {}
     }
     check_fields(kind)?;
     Ok(())
@@ -1300,7 +1340,7 @@ impl Nodes {
             (
                 patch.material.is_some(),
                 "material",
-                &["object", "boolean", "sheet", "wire", "board"][..],
+                &["object", "boolean", "sheet", "wire", "board", "mesh"][..],
             ),
             (patch.shape.is_some(), "shape", &["object"]),
             (patch.operation.is_some(), "operation", &["boolean"]),
@@ -1315,6 +1355,7 @@ impl Nodes {
             (patch.thickness.is_some(), "thickness", &["sheet"]),
             (patch.path.is_some(), "path", &["wire"]),
             (patch.radius.is_some(), "radius", &["wire"]),
+            (patch.scale.is_some(), "scale", &["mesh"]),
             (patch.dielectrics.is_some(), "dielectrics", &["board"]),
             (patch.leave_out.is_some(), "leave_out", &["board"]),
             (patch.components.is_some(), "components", &["board"]),
@@ -1344,8 +1385,12 @@ impl Nodes {
         if conductor && patch.material == Some(None) {
             return refuse("empty material: it is a conductor");
         }
+        if matches!(node.kind, NodeKind::Mesh { .. }) && patch.material == Some(None) {
+            return refuse("empty material: it fills one");
+        }
         let copying = (node.kind.copies()
-            || conductor && !matches!(node.kind, NodeKind::Board { .. }))
+            || conductor && !matches!(node.kind, NodeKind::Board { .. })
+            || matches!(node.kind, NodeKind::Mesh { .. }))
         .then(|| {
             let mut source: NodeKind<String> =
                 field_infos(&node.kind, engine).map(&mut |_, info| info.expression);
@@ -1429,6 +1474,16 @@ impl Nodes {
                     }
                     if let Some(new) = patch.radius.clone() {
                         *radius = new;
+                    }
+                }
+                NodeKind::Mesh {
+                    material, scale, ..
+                } => {
+                    if let Some(Some(new)) = patch.material {
+                        *material = new;
+                    }
+                    if let Some(new) = patch.scale.clone() {
+                        *scale = new;
                     }
                 }
                 _ => {}

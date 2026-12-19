@@ -449,6 +449,7 @@ mod tests {
         // Sections left out while empty.
         keys.push("order".into());
         keys.push("boards".into());
+        keys.push("meshes".into());
         let mut properties: Vec<_> = schema["properties"]
             .as_object()
             .unwrap()

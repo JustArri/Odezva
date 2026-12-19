@@ -25,6 +25,7 @@ import { children, descendants, groupContentBounds } from '$lib/tree';
 import { ask } from '$lib/state/dialog.svelte';
 import { formatNumber } from '$lib/units';
 import { newConductor, type ConductorInfo } from '$lib/conductors';
+import type { MeshInfo } from '$lib/meshes';
 
 export function defaultMaterial(details: ProjectDetails): number {
     const own = details.materials.filter((material) => !material.builtin);
@@ -126,7 +127,7 @@ function nextName(name: string, taken: { name: string }[]): string {
 
 export async function confirmDeleteObject(
     project: Target,
-    target: ObjectInfo | ConductorInfo
+    target: ObjectInfo | ConductorInfo | MeshInfo
 ): Promise<boolean> {
     const answer = await ask(`Delete ${target.kind} ‘${target.name}’?`, 'Undo brings it back.', [
         { label: 'Delete', value: 'delete', tone: 'danger' }

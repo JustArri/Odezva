@@ -19,6 +19,7 @@ use crate::{
         field::{ExprField, ExprInfo, FieldError, FieldSpec, Quantity},
         geometry::{Anchor, Point},
         material::{MaterialId, MaterialInfo, MaterialInput, MaterialPatch, Materials},
+        mesh::{self, MeshData, MeshFile, MeshFiles, MeshImport, MeshImported, MeshReimport},
         model::Model,
         node::{
             GeometryEdit, NodeCopies, NodeId, NodeInfo, NodeInput, NodeKind, NodePatch, NodeRef,
@@ -255,6 +256,9 @@ pub struct ProjectDefinition {
     /// The KiCad board files board nodes use, by their hash.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) boards: BoardFiles,
+    /// The triangle meshes mesh nodes use, by their hash.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) meshes: MeshFiles,
 
     #[serde(default)]
     pub(crate) next_ids: NextIds,
@@ -369,7 +373,102 @@ impl ProjectDefinition {
                 "the project has no board file '{source}': import the board instead"
             )));
         }
+        if let NodeKind::Mesh { source, .. } = kind
+            && !self.meshes.contains_key(source)
+        {
+            return Err(ProjectError::InvalidNode(format!(
+                "the project has no mesh '{source}': import the mesh instead"
+            )));
+        }
         Ok(())
+    }
+
+    /// The triangles of mesh node `id`.
+    pub(crate) fn mesh_of(&self, id: NodeId) -> Result<&MeshFile, String> {
+        let node = self
+            .geometry
+            .get(id)
+            .ok_or_else(|| format!("there is no node {id}"))?;
+        let NodeKind::Mesh { source, .. } = node.kind() else {
+            return Err(format!(
+                "'{}' is a {}, not a mesh",
+                self.geometry.path(id),
+                node.kind().name()
+            ));
+        };
+        self.meshes
+            .get(source)
+            .ok_or_else(|| format!("mesh '{}' has lost its triangles", self.geometry.path(id)))
+    }
+
+    /// Keeps an STL file's triangles; refused when it does not read.
+    fn store_mesh(
+        &mut self,
+        name: &str,
+        content: &mesh::MeshContent,
+    ) -> Result<(String, Vec<String>), ProjectError> {
+        let invalid =
+            |error: String| ProjectError::InvalidNode(format!("mesh file '{name}': {error}"));
+        let (triangles, mut notes) =
+            mesh::read_stl(&content.bytes().map_err(invalid)?).map_err(invalid)?;
+        notes.extend(triangles.defects().notes());
+        let key = triangles.hash();
+        self.meshes.insert(
+            key.clone(),
+            MeshFile {
+                name: name.to_owned(),
+                mesh: MeshData(std::sync::Arc::new(triangles)),
+            },
+        );
+        Ok((key, notes))
+    }
+
+    /// Imports an STL file as a new mesh node.
+    fn import_mesh(&mut self, input: MeshImport) -> Result<MeshImported, ProjectError> {
+        let (source, notes) = self.store_mesh(&input.file_name, &input.content)?;
+        let material = match input.material {
+            Some(material) => material,
+            None => self
+                .materials
+                .find_builtin(crate::data::material::BuiltinMaterial::Pec)
+                .ok_or_else(|| ProjectError::InvalidNode("the project has no PEC".into()))?,
+        };
+        let mut node = NodeInput::new(
+            input.name,
+            NodeKind::Mesh {
+                source,
+                material,
+                scale: input.scale,
+            },
+        );
+        node.parent = input.parent;
+        let id = self.create_node(node, None)?;
+        Ok(MeshImported { node: id, notes })
+    }
+
+    /// Replaces mesh node `id`'s triangles, keeping its settings.
+    fn reimport_mesh(
+        &mut self,
+        id: NodeId,
+        input: MeshReimport,
+    ) -> Result<MeshImported, ProjectError> {
+        if !matches!(
+            self.geometry.get(id).map(|node| node.kind()),
+            Some(NodeKind::Mesh { .. })
+        ) {
+            return Err(ProjectError::InvalidNode(format!(
+                "'{}' is not a mesh",
+                self.geometry.path(id)
+            )));
+        }
+        let (source, notes) = self.store_mesh(&input.file_name, &input.content)?;
+        if let NodeKind::Mesh {
+            source: own_source, ..
+        } = self.geometry.get_mut(id).expect("checked").kind_mut()
+        {
+            *own_source = source;
+        }
+        Ok(MeshImported { node: id, notes })
     }
 
     /// The board file of board node `id`, read.
@@ -977,6 +1076,14 @@ impl ProjectDefinition {
                     self.geometry.path(id)
                 ));
             }
+            if let NodeKind::Mesh { source, .. } = node.kind()
+                && !self.meshes.contains_key(source)
+            {
+                return Err(format!(
+                    "mesh '{}' uses missing triangles {source}",
+                    self.geometry.path(id)
+                ));
+            }
         }
 
         let mut owned = HashSet::new();
@@ -1007,27 +1114,31 @@ impl Serialize for Project {
             self.definition.counted_next_ids(),
             "an edit did not record the id counters"
         );
-        // Board files no board node uses are kept while the project is
-        // open, for undo, and not saved.
+        // Board files and meshes no node uses are kept while the project
+        // is open, for undo, and not saved.
         let used: HashSet<&str> = self
             .definition
             .geometry
             .iter()
             .filter_map(|(_, node)| match node.kind() {
-                NodeKind::Board { source, .. } => Some(source.as_str()),
+                NodeKind::Board { source, .. } | NodeKind::Mesh { source, .. } => {
+                    Some(source.as_str())
+                }
                 _ => None,
             })
             .collect();
-        if self
-            .definition
+        let definition = &self.definition;
+        if definition
             .boards
             .keys()
+            .chain(definition.meshes.keys())
             .all(|key| used.contains(key.as_str()))
         {
-            return self.definition.serialize(serializer);
+            return definition.serialize(serializer);
         }
-        let mut saved = self.definition.clone();
+        let mut saved = definition.clone();
         saved.boards.retain(|key, _| used.contains(key.as_str()));
+        saved.meshes.retain(|key, _| used.contains(key.as_str()));
         saved.serialize(serializer)
     }
 }
@@ -1087,6 +1198,7 @@ impl Project {
             outputs: Outputs::default(),
             setups: Setups::default(),
             boards: BoardFiles::default(),
+            meshes: MeshFiles::default(),
             next_ids: NextIds::default(),
         }))
     }
@@ -1549,6 +1661,34 @@ impl Project {
             &board,
             definition.units.si_factor(Quantity::Length),
         ))
+    }
+
+    /// Imports an STL file as a new mesh node.
+    pub fn import_mesh(&mut self, input: MeshImport) -> Result<MeshImported, ProjectError> {
+        self.atomically(|definition| definition.import_mesh(input))
+    }
+
+    /// Replaces a mesh node's triangles, keeping its settings.
+    pub fn reimport_mesh(
+        &mut self,
+        id: NodeId,
+        input: MeshReimport,
+    ) -> Result<MeshImported, ProjectError> {
+        if !self.definition.geometry.contains(id) {
+            return Err(ProjectError::NodeNotFound(id));
+        }
+        self.atomically(|definition| definition.reimport_mesh(id, input))
+    }
+
+    /// A mesh node's triangles as the GUI shows them.
+    pub fn mesh_view(&self, id: NodeId) -> Result<mesh::MeshView, ProjectError> {
+        if !self.definition.geometry.contains(id) {
+            return Err(ProjectError::NodeNotFound(id));
+        }
+        self.definition
+            .mesh_of(id)
+            .map(mesh::view)
+            .map_err(ProjectError::InvalidNode)
     }
 
     /// A board node's board as read from its file.
@@ -4375,6 +4515,7 @@ mod tests {
             booleans: false,
             sheets: false,
             wires: false,
+            meshes: false,
             dispersion: false,
             loss_tangent: false,
             anisotropic_materials: false,
@@ -5820,6 +5961,156 @@ mod tests {
             ))
             .is_err()
         );
+    }
+
+    #[test]
+    fn meshes_import_fill_their_solid_and_cut_booleans() {
+        use crate::data::{
+            mesh::{MeshContent, MeshImport, MeshReimport},
+            model::Body,
+            node::Operation,
+        };
+
+        // A unit cube, outward, as ASCII STL; `skip` facets left out.
+        let cube = |skip: usize| {
+            let p = |x: u8, y: u8, z: u8| [x, y, z];
+            let quads = [
+                [p(0, 0, 0), p(0, 1, 0), p(1, 1, 0), p(1, 0, 0)],
+                [p(0, 0, 1), p(1, 0, 1), p(1, 1, 1), p(0, 1, 1)],
+                [p(0, 0, 0), p(1, 0, 0), p(1, 0, 1), p(0, 0, 1)],
+                [p(0, 1, 0), p(0, 1, 1), p(1, 1, 1), p(1, 1, 0)],
+                [p(0, 0, 0), p(0, 0, 1), p(0, 1, 1), p(0, 1, 0)],
+                [p(1, 0, 0), p(1, 1, 0), p(1, 1, 1), p(1, 0, 1)],
+            ];
+            let mut text = String::from("solid cube\n");
+            for q in quads {
+                for t in [[0, 1, 2], [0, 2, 3]] {
+                    text.push_str("facet normal 0 0 0\nouter loop\n");
+                    for k in t {
+                        let [x, y, z] = q[k];
+                        text.push_str(&format!("vertex {x} {y} {z}\n"));
+                    }
+                    text.push_str("endloop\nendfacet\n");
+                }
+            }
+            let mut lines: Vec<&str> = text.split("facet normal").collect();
+            lines.truncate(lines.len() - skip);
+            lines.join("facet normal") + "endsolid cube\n"
+        };
+        let mut project = Project::new(
+            "mesh".into(),
+            Dimension::Three,
+            Units::default(),
+            Interval::new("1".into(), "3".into()),
+        )
+        .unwrap();
+        let p =
+            |x: &str, y: &str, z: &str| Point::new(Some(x.into()), Some(y.into()), Some(z.into()));
+        let block = |name: &str, max: &str| {
+            NodeInput::object(
+                name,
+                VACUUM,
+                Shape::Box {
+                    min: p("0", "0", "0"),
+                    max: p(max, max, max),
+                    bevels: Vec::new(),
+                },
+            )
+        };
+        project.create_node(block("space", "40")).unwrap();
+        let import = |name: &str, parent: Option<NodeRef>, skip: usize| MeshImport {
+            name: name.into(),
+            file_name: "cube.stl".into(),
+            content: MeshContent::Text(cube(skip)),
+            parent,
+            material: None,
+            scale: Some("10".into()),
+        };
+        let open = project.import_mesh(import("open", None, 1)).unwrap();
+        assert!(
+            open.notes.iter().any(|note| note.contains("holes")),
+            "{:?}",
+            open.notes
+        );
+        let model = project.update_model().clone();
+        assert!(!model.is_valid());
+        assert!(
+            model
+                .issues
+                .iter()
+                .any(|issue| issue.message.contains("bounds no solid")),
+            "{:?}",
+            model.issues
+        );
+        project
+            .reimport_mesh(
+                open.node,
+                MeshReimport {
+                    file_name: "cube.stl".into(),
+                    content: MeshContent::Text(cube(0)),
+                },
+            )
+            .unwrap();
+        project
+            .update_node(
+                open.node,
+                NodePatch {
+                    transform: Some(crate::data::transform::Transform {
+                        translate: Some(p("20", "20", "20")),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+        // A box with a mesh cut from it.
+        let cut = project
+            .create_node(NodeInput::new(
+                "cut",
+                NodeKind::Boolean {
+                    operation: Operation::Subtract,
+                    material: Some(PEC),
+                },
+            ))
+            .unwrap();
+        project
+            .create_node(NodeInput {
+                parent: Some(NodeRef::Id(cut)),
+                ..block("block", "20")
+            })
+            .unwrap();
+        project
+            .import_mesh(import("hole", Some(NodeRef::Id(cut)), 0))
+            .unwrap();
+
+        let model = project.update_model().clone();
+        assert!(model.is_valid(), "{:?}", model.issues);
+        let holds = |name: &str, at: [Real; 3]| {
+            let object = model.geometry.iter().find(|o| o.name == name).unwrap();
+            let outline = object.outline(Dimension::Three).unwrap();
+            outline.contains(&Point::new(
+                Some(at[0] * 1e-3),
+                Some(at[1] * 1e-3),
+                Some(at[2] * 1e-3),
+            ))
+        };
+        let mesh = model.geometry.iter().find(|o| o.name == "open").unwrap();
+        assert!(matches!(mesh.body, Body::Mesh { .. }));
+        assert!(holds("open", [25.0, 25.0, 25.0]));
+        assert!(!holds("open", [5.0, 5.0, 5.0]));
+        assert!(!holds("cut", [5.0, 5.0, 5.0]));
+        assert!(holds("cut", [15.0, 15.0, 15.0]));
+
+        // The open file is not saved; two nodes share the closed one.
+        let saved = serde_json::to_value(&project).unwrap()["meshes"].clone();
+        assert_eq!(saved.as_object().map(|meshes| meshes.len()), Some(1));
+        let reloaded: Project =
+            serde_json::from_value(serde_json::to_value(&project).unwrap()).unwrap();
+        assert_eq!(reloaded.definition.meshes.len(), 1);
+
+        let mut flat = project_2d();
+        assert!(flat.import_mesh(import("cube", None, 0)).is_err());
     }
 
     #[test]

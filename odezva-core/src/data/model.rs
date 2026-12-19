@@ -471,6 +471,14 @@ pub enum Body {
         #[cfg_attr(feature = "openapi", schema(no_recursion))]
         operands: Vec<Body>,
     },
+    /// A mesh node's closed triangle mesh in its file's numbers;
+    /// `transform` takes them to where they are, in meters, the node's
+    /// scale included.
+    Mesh {
+        id: NodeId,
+        mesh: crate::data::mesh::MeshData,
+        transform: Affine,
+    },
 }
 
 impl Body {
@@ -483,6 +491,16 @@ impl Body {
                 transform,
             } => vec![(*id, shape, transform)],
             Body::Boolean { operands, .. } => operands.iter().flat_map(Body::leaves).collect(),
+            Body::Mesh { .. } => Vec::new(),
+        }
+    }
+
+    /// Its meshes' nodes, in order.
+    pub fn meshes(&self) -> Vec<NodeId> {
+        match self {
+            Body::Mesh { id, .. } => vec![*id],
+            Body::Boolean { operands, .. } => operands.iter().flat_map(Body::meshes).collect(),
+            Body::Shape { .. } => Vec::new(),
         }
     }
 
@@ -495,7 +513,7 @@ impl Body {
     /// subtracts or intersects.
     pub fn union_parts(&self) -> Option<Vec<&Body>> {
         match self {
-            Body::Shape { .. } => Some(vec![self]),
+            Body::Shape { .. } | Body::Mesh { .. } => Some(vec![self]),
             Body::Boolean {
                 operation: Operation::Union,
                 operands,
@@ -1173,7 +1191,7 @@ impl Model {
         let mut all_bounded = true;
         let mut boxes: Vec<Bounds> = Vec::new();
         for object in &model_objects {
-            let mut placed = true;
+            let mut placed = !object.body.meshes().iter().any(|id| unplaced.contains(id));
             for (id, shape, _) in object.body.leaves() {
                 let target = IssueTarget::Node { id };
                 let name = nodes.path(id);
@@ -1912,6 +1930,76 @@ impl<S: Fn(Quantity) -> Real> Flattener<'_, S> {
         objects
     }
 
+    /// Mesh node `id` where `map` puts it; none, with an issue, when its
+    /// triangles bound no solid.
+    fn mesh(&mut self, id: NodeId, map: Option<Affine>) -> Option<Body> {
+        let definition = self.definition;
+        let node = definition.geometry.get(id)?;
+        if map.is_none() {
+            self.unplaced.insert(id);
+        }
+        let path = definition.geometry.path(id);
+        let issue = |code, message| ModelIssue {
+            target: IssueTarget::Node { id },
+            field: None,
+            code,
+            message,
+        };
+        let file = match definition.mesh_of(id) {
+            Ok(file) => file,
+            Err(message) => {
+                self.issues
+                    .push(issue(IssueCode::InvalidReference, message));
+                return None;
+            }
+        };
+        let defects = file.mesh.0.defects();
+        if !defects.closed() {
+            self.issues.push(issue(
+                IssueCode::InvalidShape,
+                format!(
+                    "mesh '{path}' bounds no solid: {}; mend the file and re-import it",
+                    defects.notes().join("; ")
+                ),
+            ));
+            return None;
+        }
+        let NodeKind::Mesh { scale, .. } = self.values(id, node.kind()) else {
+            unreachable!("a mesh");
+        };
+        let scale = match scale {
+            None => 1.0,
+            Some(scale) => match scale.constant() {
+                Some(scale) if scale > 0.0 => scale,
+                _ => {
+                    self.issues.push(ModelIssue {
+                        field: Some("scale".into()),
+                        ..issue(
+                            IssueCode::Unevaluable,
+                            format!("mesh '{path}' needs a constant scale above 0"),
+                        )
+                    });
+                    return None;
+                }
+            },
+        };
+        let size = scale
+            * definition
+                .units
+                .si_factor(crate::data::field::Quantity::Length);
+        let scaling = Affine {
+            matrix: std::array::from_fn(|row| {
+                std::array::from_fn(|col| if row == col { size } else { 0.0 })
+            }),
+            offset: [0.0; 3],
+        };
+        Some(Body::Mesh {
+            id,
+            mesh: file.mesh.clone(),
+            transform: map.unwrap_or(Affine::IDENTITY).then_after(&scaling),
+        })
+    }
+
     fn leaf(&mut self, id: NodeId, map: Option<Affine>) -> Option<Body> {
         let definition = self.definition;
         let shape = definition.geometry.get(id)?.shape()?;
@@ -1939,6 +2027,7 @@ impl<S: Fn(Quantity) -> Real> Flattener<'_, S> {
                     continue;
                 }
                 NodeKind::Object { .. } => self.leaf(id, map),
+                NodeKind::Mesh { .. } => self.mesh(id, map),
                 NodeKind::Boolean { operation, .. } => self.boolean(id, *operation, map),
                 NodeKind::Sheet { .. } | NodeKind::Wire { .. } => {
                     self.conductor(id, map);
@@ -2092,6 +2181,7 @@ impl<S: Fn(Quantity) -> Real> Flattener<'_, S> {
                     })
                 }
                 NodeKind::Object { .. } => self.leaf(id, map),
+                NodeKind::Mesh { .. } => self.mesh(id, map),
                 NodeKind::Boolean { operation, .. } => self.boolean(id, *operation, map),
                 _ => {
                     let operands: Vec<Body> = self
@@ -3593,6 +3683,11 @@ fn check_capabilities(
                 None,
                 "booleans".to_owned(),
             );
+        }
+        if !capabilities.meshes {
+            for id in object.body.meshes() {
+                unsupported(IssueTarget::Node { id }, None, "meshes".to_owned());
+            }
         }
         for (id, shape, _) in object.body.leaves() {
             let kind = shape.kind();

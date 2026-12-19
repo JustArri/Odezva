@@ -72,6 +72,9 @@
     } from '$lib/conductors';
     import { boardError, boardView, loadBoards } from '$lib/boards.svelte';
     import { pickBoardFile, type BoardInfo } from '$lib/boards';
+    import { loadMeshes, meshError, meshView } from '$lib/meshes.svelte';
+    import { isMesh, meshSummary, pickMeshFile, type MeshInfo } from '$lib/meshes';
+    import meshIcon from '@iconify-icons/lucide/pyramid';
     import * as api from '$lib/generated/editor/api';
     import { ok } from '$lib/api/fetch';
     import { profileAxes } from '$lib/solids';
@@ -87,6 +90,10 @@
     const conductor = $derived.by(() => {
         const node = details.geometry.find((entry) => entry.id === selectedId());
         return node && isConductor(node) ? node : null;
+    });
+    const meshNode = $derived.by(() => {
+        const node = details.geometry.find((entry) => entry.id === selectedId());
+        return node && isMesh(node) ? node : null;
     });
     const group = $derived(holders.find((entry) => entry.id === selectedGroup()) ?? null);
     const unit = $derived(lengthUnits[details.units.length]);
@@ -135,6 +142,43 @@
             ).data;
             boardNotes = imported.notes;
             await select(store.id, 'geometry', imported.node);
+        });
+
+    $effect(() => loadMeshes(details));
+    /** What the last mesh import or re-import noted. */
+    let meshNotes = $state<string[]>([]);
+
+    const importMesh = () =>
+        attempt(async () => {
+            const file = await pickMeshFile();
+            if (!file) return;
+            const name = file.name.replace(/\.stl$/i, '').replaceAll('/', '_') || 'mesh';
+            const taken = new Set(details.geometry.map((node) => node.name));
+            let fresh = name;
+            for (let k = 2; taken.has(fresh); k++) fresh = `${name} ${k}`;
+            const imported = ok(
+                await api.importMesh(store.id, {
+                    name: fresh,
+                    file_name: file.name,
+                    base64: file.base64,
+                    parent
+                })
+            ).data;
+            meshNotes = imported.notes;
+            await select(store.id, 'geometry', imported.node);
+        });
+
+    const reimportMesh = (mesh: MeshInfo) =>
+        attempt(async () => {
+            const file = await pickMeshFile();
+            if (!file) return;
+            const imported = ok(
+                await api.reimportMesh(store.id, mesh.id, {
+                    file_name: file.name,
+                    base64: file.base64
+                })
+            ).data;
+            meshNotes = imported.notes;
         });
 
     const reimportBoard = (board: BoardInfo) =>
@@ -212,7 +256,7 @@
 
     const patch = (id: number, fields: NodePatch) => edits.nodes.update(store, id, fields);
 
-    const removeObject = (target: ObjectInfo | ConductorInfo) =>
+    const removeObject = (target: ObjectInfo | ConductorInfo | MeshInfo) =>
         attempt(async () => {
             if (await confirmDeleteObject(store, target)) await select(store.id, 'geometry', null);
         });
@@ -290,7 +334,7 @@
         holders.filter((entry) => !isInside(details, entry.id, target.id));
 
     /** Whether a row is a node that holds others. */
-    const holds = (row: Row) => row.kind !== 'object' && row.kind !== 'conductor';
+    const holds = (row: Row) => row.kind !== 'object' && row.kind !== 'leaf';
 
     /** A click on a row: selects it, or with Ctrl or Shift picks it to combine. */
     function choose(event: MouseEvent, row: Row) {
@@ -584,6 +628,19 @@
                             class="bg-panel absolute -right-1.5 -bottom-1 size-2.5 rounded-full" />
                     </span>
                 </button>
+                <button
+                    type="button"
+                    class="btn btn-sm text-accent hover:bg-hover size-7 px-0"
+                    title="Import a triangle mesh (.stl)"
+                    aria-label="Import a triangle mesh"
+                    onclick={importMesh}>
+                    <span class="relative">
+                        <Icon icon={meshIcon} class="size-3.5" />
+                        <Icon
+                            icon={plus}
+                            class="bg-panel absolute -right-1.5 -bottom-1 size-2.5 rounded-full" />
+                    </span>
+                </button>
             {/if}
         </div>
         {#if booleans}
@@ -647,12 +704,15 @@
             }}>
             {#each rows as row (row.item.id)}
                 {@const isPicked = picked.includes(row.item.id)}
-                {#if row.kind === 'conductor'}
+                {#if row.kind === 'leaf'}
                     {@const entry = row.item}
-                    {@const material = materialOf(conductorMaterial(entry))}
+                    {@const material = materialOf(
+                        entry.kind === 'mesh' ? entry.material : conductorMaterial(entry)
+                    )}
+                    {@const chosen = entry.id === (conductor ?? meshNode)?.id}
                     <li
                         role="option"
-                        aria-selected={entry.id === conductor?.id}
+                        aria-selected={chosen}
                         draggable="true"
                         ondragstart={() => (dragged = entry.id)}
                         ondragend={() => ((dragged = null), (drop = null))}
@@ -660,7 +720,7 @@
                         ondrop={dropOn}
                         class={[
                             'relative mx-2 cursor-pointer rounded-md py-1.5 pr-2.5 transition-colors',
-                            entry.id === conductor?.id ? 'selected-row' : 'hover:bg-row',
+                            chosen ? 'selected-row' : 'hover:bg-row',
                             isDragged(row) && 'opacity-40'
                         ]}
                         style:padding-left="{0.625 + row.depth + (row.depth ? 0.5 : 0)}rem"
@@ -671,7 +731,11 @@
                                 class="shrink-0"
                                 title={kindLabels[entry.kind]}
                                 style:color={material ? cssColor(material) : undefined}>
-                                <Icon icon={conductorIcons[entry.kind]} class="size-3" />
+                                <Icon
+                                    icon={entry.kind === 'mesh'
+                                        ? meshIcon
+                                        : conductorIcons[entry.kind]}
+                                    class="size-3" />
                             </span>
                             <span class="truncate" class:text-muted={!entry.enabled}>
                                 {entry.name}
@@ -683,7 +747,9 @@
                         </div>
                         <div class="text-muted truncate pl-5 text-xs tabular-nums">
                             {kindLabels[entry.kind].toLowerCase()} · {material?.name ??
-                                'no material'} · {conductorSummary(details, entry, unit)}
+                                'no material'} · {entry.kind === 'mesh'
+                                ? meshSummary(meshView(details, entry), entry, unit)
+                                : conductorSummary(details, entry, unit)}
                         </div>
                         {@render dropLine(row)}
                     </li>
@@ -1244,6 +1310,83 @@
                         </p>
                     </section>
                 {/if}
+                <TransformFields
+                    transform={target.transform}
+                    {unit}
+                    {flat}
+                    {space}
+                    center={null}
+                    commit={(transform) => patch(target.id, { transform })} />
+            </div>
+        {:else if meshNode}
+            {@const target = meshNode}
+            {@const view = meshView(details, target)}
+            {@const failed = meshError(details, target)}
+            <div class="grid max-w-2xl gap-5 p-5">
+                <div class="flex flex-wrap items-end gap-3">
+                    <div class="flex min-w-48 flex-1 flex-col gap-1">
+                        <span class="label">Name</span>
+                        <TextCell
+                            boxed
+                            label="Mesh name"
+                            value={target.name}
+                            commit={(name) => patch(target.id, { name: name.trim() })} />
+                    </div>
+                    {@render materialPicker(target.id, target.material, false)}
+                    {@render order(target.id)}
+                    {#if holders.length}
+                        {@render groupPicker(target.parent, holders, (id) =>
+                            attempt(() => patch(target.id, { parent: id }))
+                        )}
+                    {/if}
+                    {@render enabledBox(target.id, target.enabled)}
+                    <button
+                        type="button"
+                        class="btn btn-danger"
+                        onclick={() => removeObject(target)}>
+                        Delete
+                    </button>
+                </div>
+                {#if error}
+                    <p class="text-danger text-xs">{error}</p>
+                {/if}
+                <section class="grid gap-3">
+                    <div class="flex flex-wrap items-end gap-3">
+                        <p class="text-sm">{meshSummary(view, target, unit)}</p>
+                        <button
+                            type="button"
+                            class="btn btn-sm text-accent hover:bg-hover"
+                            title="Read a new file, keeping the material, scale and transform"
+                            onclick={() => reimportMesh(target)}>
+                            Re-import…
+                        </button>
+                    </div>
+                    {#if failed}
+                        <p class="text-danger text-xs">{failed}</p>
+                    {/if}
+                    {#if meshNotes.length || (view && view.notes.length)}
+                        <ul class="text-muted list-disc pl-5 text-xs">
+                            {#each [...new Set( [...meshNotes, ...(view?.notes ?? [])] )] as note, k (k)}
+                                <li>{note}</li>
+                            {/each}
+                        </ul>
+                    {/if}
+                    <div class="grid grid-cols-3 gap-3">
+                        <OptionalExpr
+                            label="Scale ({unit} per file unit)"
+                            info={target.scale}
+                            fallback="1"
+                            initial="1"
+                            clearLabel="Scale 1"
+                            commit={(scale) => patch(target.id, { scale: scale ?? null })} />
+                    </div>
+                    <p class="text-muted text-xs">
+                        The solid the triangles of an STL file bound, filled with its material. STL
+                        has no units: the scale takes the file's numbers to {unit}. Its triangles
+                        must close: a mesh with holes fills nothing. The project keeps its
+                        triangles; re-import keeps what is set here.
+                    </p>
+                </section>
                 <TransformFields
                     transform={target.transform}
                     {unit}

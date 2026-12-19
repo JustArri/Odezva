@@ -53,7 +53,8 @@ export const materialOf = (node: NodeInfo): number | null =>
     node.kind === 'object' ||
     node.kind === 'boolean' ||
     node.kind === 'sheet' ||
-    node.kind === 'wire'
+    node.kind === 'wire' ||
+    node.kind === 'mesh'
         ? (node.material ?? null)
         : node.kind === 'board'
           ? node.copper
@@ -69,7 +70,8 @@ export const kindLabels: Record<NodeInfo['kind'], string> = {
     symmetric: 'Symmetric',
     sheet: 'Sheet',
     wire: 'Wire',
-    board: 'Board'
+    board: 'Board',
+    mesh: 'Mesh'
 };
 
 export const operationLabels = {

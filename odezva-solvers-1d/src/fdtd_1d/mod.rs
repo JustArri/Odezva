@@ -113,6 +113,7 @@ impl Solver for Fdtd1d {
                 booleans: false,
                 sheets: false,
                 wires: false,
+                meshes: false,
                 dispersion: true,
                 loss_tangent: true,
                 anisotropic_materials: true,

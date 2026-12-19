@@ -355,6 +355,25 @@ named by where it comes from: the two faces it joins.
   truck or Fornjot) is decided then; until then the node is refused
   with that reason.
 
+## Meshes
+
+*Built* (phase 7, 2026-12-19): `{ source, material, scale? }`, the
+triangles kept in the project's `meshes` by the hash of their numbers,
+as boards keep their files, so ASCII and binary copies of one mesh are
+one entry. STL is read in-house, vertices shared where equal.
+
+- The model gives a mesh as a body of its own, its triangles in the
+  file's numbers and its transform taking them to meters, the scale
+  included; it is an operand of booleans like any solid.
+- A point is inside by the crossings of three rays, along x, y and z,
+  from it: each counts the triangles over its line, which a grid of
+  cells across the other two axes finds. A ray that passes within a
+  hair of an edge moves aside by a hair and tries again; the parity
+  most rays agree on wins. A point on a triangle is inside.
+- A mesh whose edges do not each join two triangles turned opposite
+  ways bounds no solid: it is an issue on the node, and fills nothing.
+- Facets for surface results are its own triangles.
+
 ## KiCad boards
 
 The common case: a circuit with an on-board antenna, laid out in KiCad,
@@ -583,7 +602,7 @@ page has the details.
 5. **Sheets and wires** in the 2D and 3D FDTD, CPU and GPU: *done*.
 6. **KiCad boards**: the stackup, copper, vias, overrides, re-import,
    components as lumped elements: *done*.
-7. **Meshes**: STL import.
+7. **Meshes**: STL import: *done*.
 8. **Bevels of boolean edges**, with a kernel chosen then.
 
 ## Not proposed

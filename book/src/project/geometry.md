@@ -376,6 +376,39 @@ POST /api/projects/{id}/geometry/boards
 - A board is no operand of a boolean. Its copper needs a solver with
   `sheets`.
 
+## Triangle meshes
+
+A solid from another tool comes in as a mesh node, from an STL file
+(ASCII or binary), whose triangles the project keeps:
+
+```
+POST /api/projects/{id}/geometry/meshes
+{ "name": "horn", "file_name": "horn.stl", "base64": "…", "scale": "25.4" }
+```
+
+```json
+{ "kind": "mesh", "name": "horn", "source": "9a40…", "material": 2,
+  "scale": "25.4" }
+```
+
+- ASCII STL may come as `text` instead of `base64`. Vertices are shared
+  where equal; triangles of no area are left out, with a note.
+- STL has no units: `scale` is the project's length units per unit of
+  the file, 1 when absent (25.4 for a file in inches in a project in
+  millimeters). Its transform then places it. 3D projects only.
+- It fills its `material` (PEC unless given) where its triangles bound:
+  each edge must join two triangles, turned opposite ways. A mesh with
+  holes imports, with notes, but fills nothing and is an issue on the
+  node until a closed file replaces it.
+- It may be an operand of a [boolean](#booleans): a box less a mesh, or
+  a mesh cut by a plane's box. The GUI draws a mesh in a boolean
+  see-through, as itself.
+- **Re-import**, `PUT …/geometry/{node}/mesh` with `file_name` and
+  `text` or `base64`, keeps its material, scale and transform.
+  `GET …/geometry/{node}/mesh` gives its triangles in the file's
+  numbers.
+- It needs a solver with `meshes`; the 3D FDTD has them.
+
 ## Copies
 
 A copy node holds nodes as a group does, and copies them: its contents

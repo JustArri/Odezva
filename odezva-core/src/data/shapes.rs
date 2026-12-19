@@ -128,6 +128,8 @@ pub enum Solid {
         profile: Box<Outline>,
         sector: Option<(Real, Real)>,
     },
+    /// A closed triangle mesh.
+    Mesh(crate::data::mesh::MeshData),
 }
 
 /// A box edge's bevel: a fillet of radius `size`, or a chamfer `size`
@@ -433,6 +435,7 @@ impl Solid {
     fn bounds(&self) -> ([Real; 3], [Real; 3]) {
         match self {
             Solid::Box { min, max, .. } => (*min, *max),
+            Solid::Mesh(mesh) => mesh.0.bounds(),
             Solid::Cone {
                 start, end, radii, ..
             } => {
@@ -549,6 +552,7 @@ impl Solid {
     /// included.
     fn contains(&self, p: [Real; 3]) -> bool {
         match self {
+            Solid::Mesh(mesh) => mesh.0.contains(p),
             Solid::Box { min, max, bevels } => {
                 (0..3).all(|i| p[i] >= min[i] && p[i] <= max[i])
                     && (bevels.iter().all(Option::is_none)
@@ -1017,6 +1021,16 @@ impl Body {
                     .map(|operand| operand.outline(dimension))
                     .collect::<Option<_>>()?,
             }),
+            Body::Mesh {
+                mesh, transform, ..
+            } => Some(
+                Outline::Solid {
+                    solid: Solid::Mesh(mesh.clone()),
+                    map: Affine::IDENTITY,
+                    inverse: Affine::IDENTITY,
+                }
+                .transformed(transform),
+            ),
         }
     }
 }

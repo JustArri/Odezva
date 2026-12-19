@@ -76,6 +76,9 @@ pub struct Capabilities {
     /// Wire nodes: conductors thinner than the cells, by their radius.
     #[serde(default)]
     pub wires: bool,
+    /// Mesh nodes: solids bounded by triangle meshes.
+    #[serde(default)]
+    pub meshes: bool,
     /// Shape types; absent means boxes only.
     #[serde(default = "boxes")]
     pub shapes: Vec<ShapeKind>,
