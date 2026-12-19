@@ -28,6 +28,7 @@ const PEC: MaterialId = MaterialId(1);
 
 fn point(x: &str, y: &str, z: &str) -> Point<String> {
     Point {
+        anchor: None,
         x: Some(x.into()),
         y: Some(y.into()),
         z: Some(z.into()),
@@ -89,6 +90,7 @@ fn project_in(
 fn plane_wave(project: &mut Project, theta: &str, phi: &str, psi: &str) {
     project
         .create_excitation(ExcitationInput {
+            placing: Default::default(),
             name: format!("wave {theta} {phi} {psi}"),
             signal: None,
             kind: ExcitationKind::PlaneWave {
@@ -108,6 +110,7 @@ fn plane_wave(project: &mut Project, theta: &str, phi: &str, psi: &str) {
 fn probe(project: &mut Project, component: Component, at: (&str, &str, &str)) {
     project
         .create_output(OutputInput {
+            placing: Default::default(),
             name: format!("E{component:?} at {at:?}"),
             kind: OutputKind::FieldProbe {
                 field: ProbeField::E,
@@ -124,6 +127,7 @@ fn probe(project: &mut Project, component: Component, at: (&str, &str, &str)) {
 fn line_monitor(project: &mut Project, frequency: &str, middle: &str, length: &str) {
     project
         .create_output(OutputInput {
+            placing: Default::default(),
             name: format!("E at {frequency}"),
             kind: OutputKind::FieldMonitor {
                 field: MonitorField::E,
@@ -648,6 +652,7 @@ fn the_gpu_and_single_precision_step_as_the_cpu_does() {
         line_monitor(&mut project, "6", "11", "30");
         project
             .create_output(OutputInput {
+                placing: Default::default(),
                 name: "E over time".into(),
                 kind: OutputKind::FieldMonitor {
                     field: MonitorField::E,
@@ -1196,6 +1201,7 @@ fn pec_rod_error(along: bool, cells: &str, subpixel: &str) -> f64 {
     ] {
         project
             .create_output(OutputInput {
+                placing: Default::default(),
                 name: format!("{field:?} from {min:?}"),
                 kind: OutputKind::FieldMonitor {
                     field,
@@ -1506,6 +1512,7 @@ fn general_materials_step_on_the_gpu_as_on_the_cpu() {
 fn eigen_port(project: &mut Project, name: &str, face: Face, numbers: &[u32]) {
     project
         .create_excitation(ExcitationInput {
+            placing: Default::default(),
             name: name.into(),
             signal: None,
             kind: ExcitationKind::WaveguidePort {
@@ -1530,6 +1537,7 @@ fn eigen_port(project: &mut Project, name: &str, face: Face, numbers: &[u32]) {
 fn s_parameters(project: &mut Project) {
     project
         .create_output(OutputInput {
+            placing: Default::default(),
             name: "S".into(),
             kind: OutputKind::SParameters {
                 ports: None,
@@ -1722,6 +1730,7 @@ fn a_square_guide_turns_its_degenerate_pair_to_the_axes_and_tem_along_its_angle(
     let mut project = guide(("16", "16", "30"), ("10.5", "12.5"));
     project
         .create_excitation(ExcitationInput {
+            placing: Default::default(),
             name: "in".into(),
             signal: None,
             kind: ExcitationKind::WaveguidePort {
@@ -2002,6 +2011,7 @@ fn ports_run_on_the_gpu_as_on_the_cpu() {
 fn energy_balance(project: &mut Project) {
     project
         .create_output(OutputInput {
+            placing: Default::default(),
             name: "balance".into(),
             kind: OutputKind::EnergyBalance {},
         })
@@ -2306,6 +2316,7 @@ fn strip_line() -> Project {
 fn across(project: &mut Project, name: &str, circuit: crate::data::element::Circuit<String>) {
     project
         .create_element(crate::data::element::ElementInput {
+            placing: Default::default(),
             name: name.into(),
             position: point("0", "0", "30"),
             end: Some(point("1", "0", "30")),
@@ -2343,6 +2354,7 @@ fn a_discrete_port_across_a_strip_line_sees_both_halves() {
         let mut project = strip_line();
         project
             .create_excitation(ExcitationInput {
+                placing: Default::default(),
                 name: "feed".into(),
                 signal: None,
                 kind: ExcitationKind::DiscretePort {
@@ -2397,6 +2409,7 @@ fn a_resistor_and_a_capacitor_on_a_strip_line_load_its_port_as_the_line_model_sa
         let mut project = strip_line();
         project
             .create_excitation(ExcitationInput {
+                placing: Default::default(),
                 name: "feed".into(),
                 signal: None,
                 kind: ExcitationKind::DiscretePort {
@@ -2446,6 +2459,7 @@ fn a_resistor_and_a_capacitor_on_a_strip_line_load_its_port_as_the_line_model_sa
 fn dipole(project: &mut Project, name: &str, (x, y): (&str, &str), (z0, z1): (&str, &str)) {
     project
         .create_excitation(ExcitationInput {
+            placing: Default::default(),
             name: name.into(),
             signal: None,
             kind: ExcitationKind::DiscretePort {
@@ -2515,6 +2529,7 @@ fn a_voltage_source_across_a_strip_line_launches_its_voltage_both_ways() {
     let mut project = strip_line();
     project
         .create_excitation(ExcitationInput {
+            placing: Default::default(),
             name: "drive".into(),
             signal: None,
             kind: ExcitationKind::VoltageSource {
@@ -2618,6 +2633,7 @@ fn an_oblique_slab_in_a_bloch_cell_reflects_as_fresnel_says_at_each_frequencys_a
 fn far_field(project: &mut Project, frequency: &str, step: &str) {
     project
         .create_output(OutputInput {
+            placing: Default::default(),
             name: format!("far field {frequency}"),
             kind: OutputKind::FarField {
                 frequency: frequency.into(),
@@ -2829,17 +2845,20 @@ fn walled_guide() -> Project {
         ))
         .unwrap();
     let opening = |name: &str, face: Face| ExcitationInput {
+        placing: Default::default(),
         name: name.into(),
         signal: None,
         kind: ExcitationKind::WaveguidePort {
             face,
             region: Some(crate::data::excitation::PortRegion::Rectangle(Region {
                 min: Point {
+                    anchor: None,
                     x: Some("10".into()),
                     y: Some("10".into()),
                     z: None,
                 },
                 max: Point {
+                    anchor: None,
                     x: Some("30".into()),
                     y: Some("20".into()),
                     z: None,
@@ -2987,6 +3006,7 @@ fn region_monitor(
 ) {
     project
         .create_output(OutputInput {
+            placing: Default::default(),
             name: format!("E at {frequency} over {min:?}–{max:?}"),
             kind: OutputKind::FieldMonitor {
                 field: MonitorField::E,
@@ -3133,6 +3153,7 @@ fn surface_monitor(
 ) {
     project
         .create_output(OutputInput {
+            placing: Default::default(),
             name: format!("{field:?} at {frequency}"),
             kind: OutputKind::FieldMonitor {
                 field,
@@ -3514,6 +3535,7 @@ fn coax_voltage_current(solver: &dyn Solver, id: &str) -> (Vec<f64>, [Vec<Comple
     eigen_port(&mut project, "out", Face::ZMax, &[1]);
     project
         .create_output(OutputInput {
+            placing: Default::default(),
             name: "V".into(),
             kind: OutputKind::Voltage {
                 position: point("15", "12", "15"),
@@ -3525,6 +3547,7 @@ fn coax_voltage_current(solver: &dyn Solver, id: &str) -> (Vec<f64>, [Vec<Comple
         .unwrap();
     project
         .create_output(OutputInput {
+            placing: Default::default(),
             name: "I".into(),
             kind: OutputKind::Current {
                 region: Region {
@@ -3655,6 +3678,7 @@ fn coax_with_lines(
         .create_object(ObjectInput::new("inner", PEC, cylinder("3")))
         .unwrap();
     let xy = |x: &str, y: &str| Point {
+        anchor: None,
         x: Some(x.to_owned()),
         y: Some(y.to_owned()),
         z: None,
@@ -3662,6 +3686,7 @@ fn coax_with_lines(
     for (name, face) in [("in", Face::ZMin), ("out", Face::ZMax)] {
         project
             .create_excitation(ExcitationInput {
+                placing: Default::default(),
                 name: name.into(),
                 signal: None,
                 kind: ExcitationKind::WaveguidePort {

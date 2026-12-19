@@ -234,7 +234,9 @@ Left from the [conversion results](conversion.md):
   agents alike. Phase 1 done (2026-12-19): one id space for groups,
   objects and booleans, paths, batch edits with dry runs, the point
   query, booleans in the 2D and 3D FDTD, and the GUI's tree with booleans
-  drawn in 2D and 3D. Next: phase 2, anchors and loads.
+  drawn in 2D and 3D. Phase 2 done (2026-12-19): anchors on
+  named features, elements, excitations and outputs in nodes, and gaps
+  between flat faces. Next: phase 3, shapes.
 - **Geometry tags**: objects carry tags, and operations take them as
   well as single objects, such as enabling or disabling every object of
   a tag, or a setup leaving out the objects of a tag.
@@ -259,6 +261,14 @@ Left from the [conversion results](conversion.md):
   ratio and polarization bases, side lobes, far fields of combined runs
   and of periodic structures.
 - **Mixed-mode S-parameters**, with multi-conductor ports.
+- **Waveguide ports for tilted lines**, after the geometry tree's
+  phases: waveguide ports stay flat across an axis, as the grid needs,
+  but take a line that crosses them at an angle. The mode is solved on
+  the line's stretched cross-section, with a phase across the port, and
+  fed in as today. That covers feed lines that turn with the
+  geometry; a port on a plane tilted off the axes, staircased with a
+  delay per cell, would cost about as much as the waveguide port
+  itself, and waits until a project needs it.
 - **Behavioral elements**, only if users need them: one element type
   whose current and charge are expressions of its voltage (`$v`), like
   SPICE's B sources. It alone would need voltage-dependent expressions:

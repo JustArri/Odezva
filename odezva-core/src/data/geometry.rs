@@ -10,6 +10,7 @@ use crate::{
     data::{
         domain::Dimension,
         field::{FieldSet, FieldSpec, Quantity},
+        node::NodeRef,
         units::Interval,
     },
 };
@@ -71,10 +72,16 @@ impl Dimension {
 /// A point, with a coordinate for each axis of the project's dimension and
 /// none for the others. `F` is the field type: length sources in requests,
 /// fields in saved projects, values in the model.
+///
+/// With an `anchor`, the point sits on the geometry: its coordinates are
+/// offsets from the anchor in the anchored node's frame, and absent ones
+/// are 0. The model gives every point placed, without anchors.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Point<F> {
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<Anchor>,
     #[serde(default = "none", skip_serializing_if = "Option::is_none")]
     pub x: Option<F>,
     #[serde(default = "none", skip_serializing_if = "Option::is_none")]
@@ -88,14 +95,41 @@ fn none<T>() -> Option<T> {
     None
 }
 
+/// Where on the geometry a point sits: a node's origin, or a feature of
+/// an object's shape named by `at` (a face's center, an edge's middle, a
+/// corner), all moved by the node's transform and those of the nodes
+/// above it.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Anchor {
+    /// The node, by id or path; stored by id.
+    pub node: NodeRef,
+    /// A feature of the object's shape: `x_max`, `x_max·z_max`,
+    /// `side 2`, `center`, …; absent, the node's origin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
+}
+
 pub static X: FieldSpec = FieldSpec::constant("x", Quantity::Length);
 pub static Y: FieldSpec = FieldSpec::constant("y", Quantity::Length);
 pub static Z: FieldSpec = FieldSpec::constant("z", Quantity::Length);
 
 impl<F> Point<F> {
+    /// A point with the given coordinates and no anchor.
+    pub fn new(x: Option<F>, y: Option<F>, z: Option<F>) -> Self {
+        Self {
+            anchor: None,
+            x,
+            y,
+            z,
+        }
+    }
+
     /// A point on the z axis, as 1D projects use.
     pub fn z(z: F) -> Self {
         Self {
+            anchor: None,
             x: None,
             y: None,
             z: Some(z),
@@ -105,6 +139,7 @@ impl<F> Point<F> {
     /// A point in the x–z plane, as 2D projects use.
     pub fn xz(x: F, z: F) -> Self {
         Self {
+            anchor: None,
             x: Some(x),
             y: None,
             z: Some(z),
@@ -119,12 +154,13 @@ impl<F> Point<F> {
         }
     }
 
-    /// Checks that the point gives exactly the axes of `dimension`; the
-    /// error says what is wrong, for `what` ("min").
+    /// Checks that the point gives exactly the axes of `dimension`, or
+    /// some of them when anchored; the error says what is wrong, for `what`
+    /// ("min").
     pub fn check_axes(&self, dimension: Dimension, what: &str) -> Result<(), String> {
         for axis in Axis::ALL {
             match (dimension.has(axis), self.get(axis).is_some()) {
-                (true, false) => {
+                (true, false) if self.anchor.is_none() => {
                     return Err(format!("{what} needs {}", axis.name()));
                 }
                 (false, true) => {
@@ -138,6 +174,17 @@ impl<F> Point<F> {
             }
         }
         Ok(())
+    }
+
+    /// [`Self::check_axes`] for a point that takes no anchor, as a shape's
+    /// or a transform's.
+    pub fn check_plain_axes(&self, dimension: Dimension, what: &str) -> Result<(), String> {
+        if self.anchor.is_some() {
+            return Err(format!(
+                "{what} takes no anchor: anchors place elements, excitations and outputs"
+            ));
+        }
+        self.check_axes(dimension, what)
     }
 
     /// The point's fields, each path prefixed with `prefix` ("min.").
@@ -162,6 +209,7 @@ impl<F> FieldSet<F> for Point<F> {
 
     fn map<G>(self, f: &mut impl FnMut(&'static FieldSpec, F) -> G) -> Point<G> {
         Point {
+            anchor: self.anchor,
             x: self.x.map(|value| f(&X, value)),
             y: self.y.map(|value| f(&Y, value)),
             z: self.z.map(|value| f(&Z, value)),
@@ -173,7 +221,7 @@ impl<F> FieldSet<F> for Point<F> {
 /// of the domain a monitor records. Flat along an axis (`min` equal to
 /// `max`), it is a plane, a line or a point.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Region<F> {
     pub min: Point<F>,
@@ -219,7 +267,7 @@ const EDGE_TOLERANCE: f64 = 1e-9;
 
 /// An axis-aligned box in meters: the domain's extent.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Bounds {
     pub min: Point<Real>,
     pub max: Point<Real>,
@@ -282,6 +330,7 @@ mod tests {
     fn points_give_exactly_the_axes_of_the_dimension() {
         assert!(Point::z("1").check_axes(Dimension::One, "min").is_ok());
         let none: Point<&str> = Point {
+            anchor: None,
             x: None,
             y: None,
             z: None,

@@ -86,6 +86,7 @@ fn project_in(
 fn plane_wave(project: &mut Project, theta: &str, psi: &str) {
     project
         .create_excitation(ExcitationInput {
+            placing: Default::default(),
             name: format!("wave {theta} {psi}"),
             signal: None,
             kind: ExcitationKind::PlaneWave {
@@ -105,6 +106,7 @@ fn plane_wave(project: &mut Project, theta: &str, psi: &str) {
 fn probe(project: &mut Project, field: ProbeField, component: Component, (x, z): (&str, &str)) {
     project
         .create_output(OutputInput {
+            placing: Default::default(),
             name: format!("{field:?}{component:?} at {x}, {z}"),
             kind: OutputKind::FieldProbe {
                 field,
@@ -120,6 +122,7 @@ fn probe(project: &mut Project, field: ProbeField, component: Component, (x, z):
 fn monitor(project: &mut Project, frequency: &str, region: Option<Region<String>>) {
     project
         .create_output(OutputInput {
+            placing: Default::default(),
             name: format!("E at {frequency}"),
             kind: OutputKind::FieldMonitor {
                 field: MonitorField::E,
@@ -1061,6 +1064,7 @@ fn a_lorentz_slab_loses_what_its_polarization_current_says() {
     let mut project = slab_cell(slab, "90");
     project
         .create_output(OutputInput {
+            placing: Default::default(),
             name: "loss at 5".into(),
             kind: OutputKind::FieldMonitor {
                 field: MonitorField::PowerLossDensity,
@@ -1154,6 +1158,7 @@ fn eigen_port(
 ) {
     project
         .create_excitation(ExcitationInput {
+            placing: Default::default(),
             name: name.into(),
             signal: None,
             kind: ExcitationKind::WaveguidePort {
@@ -1183,6 +1188,7 @@ fn eigen_port(
 fn s_parameters(project: &mut Project) {
     project
         .create_output(OutputInput {
+            placing: Default::default(),
             name: "S".into(),
             kind: OutputKind::SParameters {
                 ports: None,
@@ -1414,6 +1420,7 @@ fn port_modes_are_surveyed_without_running_whatever_the_port_lists() {
 fn energy_balance(project: &mut Project) {
     project
         .create_output(OutputInput {
+            placing: Default::default(),
             name: "balance".into(),
             kind: OutputKind::EnergyBalance {},
         })
@@ -1873,6 +1880,7 @@ fn moving_the_reference_planes_matches_a_shorter_guide() {
         for (name, face) in [("in", Face::ZMin), ("out", Face::ZMax)] {
             project
                 .create_excitation(ExcitationInput {
+                    placing: Default::default(),
                     name: name.into(),
                     signal: None,
                     kind: ExcitationKind::WaveguidePort {
@@ -2533,6 +2541,7 @@ fn element_2d(
 ) {
     project
         .create_element(crate::data::element::ElementInput {
+            placing: Default::default(),
             name: name.into(),
             position: Point::xz(position.0.into(), position.1.into()),
             end: end.map(|(x, z)| Point::xz(x.into(), z.into())),
@@ -2618,6 +2627,7 @@ fn a_discrete_port_across_a_plate_line_sees_both_halves() {
         let mut project = project("10", "60", Boundary::Electric, Boundary::Open);
         project
             .create_excitation(ExcitationInput {
+                placing: Default::default(),
                 name: "feed".into(),
                 signal: None,
                 kind: ExcitationKind::DiscretePort {
@@ -2710,6 +2720,7 @@ fn sources_across_a_plate_line_launch_what_the_line_model_says() {
         };
         project
             .create_excitation(ExcitationInput {
+                placing: Default::default(),
                 name: "source".into(),
                 signal: None,
                 kind,
@@ -2917,6 +2928,7 @@ fn a_conducting_cylinder_scatters_as_the_series_says_in_either_polarization() {
         plane_wave(&mut project, "0", psi);
         project
             .create_output(OutputInput {
+                placing: Default::default(),
                 name: "far field".into(),
                 kind: OutputKind::FarField {
                     frequency: "3".into(),
@@ -2961,6 +2973,7 @@ fn a_line_current_radiates_alike_every_way_with_its_gain_its_directivity() {
     let mut project = project("100", "100", Boundary::Open, Boundary::Open);
     project
         .create_excitation(ExcitationInput {
+            placing: Default::default(),
             name: "line".into(),
             signal: None,
             kind: ExcitationKind::CurrentSource {
@@ -2974,6 +2987,7 @@ fn a_line_current_radiates_alike_every_way_with_its_gain_its_directivity() {
         .unwrap();
     project
         .create_output(OutputInput {
+            placing: Default::default(),
             name: "far field".into(),
             kind: OutputKind::FarField {
                 frequency: "3".into(),
@@ -3073,6 +3087,7 @@ fn monitors_keep_the_normal_field_jump_at_a_dielectric_interface() {
 fn surface_monitor(project: &mut Project, field: MonitorField, frequency: &str) {
     project
         .create_output(OutputInput {
+            placing: Default::default(),
             name: format!("{field:?} at {frequency}"),
             kind: OutputKind::FieldMonitor {
                 field,
@@ -3367,6 +3382,7 @@ fn rod_near_field(cells: &str) -> [f64; 2] {
     plane_wave(&mut project, "0", "90");
     project
         .create_output(OutputInput {
+            placing: Default::default(),
             name: "H".into(),
             kind: OutputKind::FieldMonitor {
                 field: MonitorField::H,
@@ -3438,6 +3454,7 @@ fn the_field_beside_a_conformal_wall_is_the_series_field() {
 fn voltage(project: &mut Project, (x, z): (&str, &str), (end_x, end_z): (&str, &str)) {
     project
         .create_output(OutputInput {
+            placing: Default::default(),
             name: format!("V from {x}, {z} to {end_x}, {end_z}"),
             kind: OutputKind::Voltage {
                 position: Point::xz(x.into(), z.into()),
@@ -3452,6 +3469,7 @@ fn voltage(project: &mut Project, (x, z): (&str, &str), (end_x, end_z): (&str, &
 fn current(project: &mut Project, (x, z): (&str, &str), (end_x, end_z): (&str, &str)) {
     project
         .create_output(OutputInput {
+            placing: Default::default(),
             name: format!("I around {x}, {z} to {end_x}, {end_z}"),
             kind: OutputKind::Current {
                 region: Region {
@@ -3572,6 +3590,7 @@ fn a_voltage_path_across_a_discrete_port_reads_its_voltage() {
     let mut project = project("10", "60", Boundary::Electric, Boundary::Open);
     project
         .create_excitation(ExcitationInput {
+            placing: Default::default(),
             name: "feed".into(),
             signal: None,
             kind: ExcitationKind::DiscretePort {
@@ -3588,6 +3607,7 @@ fn a_voltage_path_across_a_discrete_port_reads_its_voltage() {
         .unwrap();
     project
         .create_output(OutputInput {
+            placing: Default::default(),
             name: "signals".into(),
             kind: OutputKind::PortSignals {
                 ports: None,
@@ -3715,12 +3735,14 @@ fn path_port(
 ) {
     use crate::data::excitation::ModeVoltage;
     let along = |value: &str| Point {
+        anchor: None,
         x: Some(value.to_owned()),
         y: None,
         z: None,
     };
     project
         .create_excitation(ExcitationInput {
+            placing: Default::default(),
             name: name.into(),
             signal: None,
             kind: ExcitationKind::WaveguidePort {
@@ -3940,6 +3962,7 @@ fn tdr_reads_both_lines_of_a_narrowing_parallel_plate_line() {
     }
     project
         .create_output(OutputInput {
+            placing: Default::default(),
             name: "signals".into(),
             kind: OutputKind::PortSignals {
                 ports: None,

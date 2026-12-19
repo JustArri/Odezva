@@ -46,6 +46,10 @@ circuit
   may end on the extent's faces, but not run along one; a 3D path may
   also run along them. Two elements at the same
   place are an `overlap`.
+- **On the geometry**: a point may anchor at a node's feature and an
+  element may sit in a node (`parent`), moving with it; `"gap": true`
+  spans it between two flat faces. See
+  [anchors](geometry.md#anchors).
 - Solvers need the `lumped_elements` capability; others report the project
   as `unsupported`.
 

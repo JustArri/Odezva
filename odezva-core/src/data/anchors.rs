@@ -1,0 +1,695 @@
+//! Anchors: points the geometry gives. A shape names its own features (a
+//! face's center, an edge's middle, a corner), so a name stays put when the
+//! shape's fields change; a point anchored to one moves with the node's
+//! transforms (see `book/src/project/geometry.md`, "Anchors").
+
+use crate::{
+    Real,
+    data::{
+        domain::Dimension,
+        field::FieldSet,
+        geometry::{Axis, Point, Region},
+        node::{NodeId, NodeRef, some_or_null},
+        object::{Shape, profile_axes},
+        transform::Affine,
+    },
+};
+use serde::{Deserialize, Serialize};
+
+/// The separator between the faces that meet at an edge or corner:
+/// `x_max·z_max`.
+pub const MEET: char = '·';
+
+/// Where an element, excitation or output sits in the geometry tree.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Placing {
+    /// The node it belongs to, by id or path (stored by id): its points
+    /// are in that node's frame, and it goes where the node goes, out of
+    /// the model with it and deleted with its contents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<NodeRef>,
+    /// Whether it spans the gap between the two flat faces its `position`
+    /// and `end` anchor, from the middle of where they overlap on one to
+    /// the other, rather than between those points.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub gap: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
+}
+
+impl Placing {
+    pub fn parent(&self) -> Option<NodeId> {
+        match self.parent {
+            Some(NodeRef::Id(id)) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// Whether anything ties it to the geometry: a parent or a gap.
+    pub fn is_placed(&self) -> bool {
+        self.parent.is_some() || self.gap
+    }
+}
+
+/// Changes to a [`Placing`]; absent fields are kept.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlacingPatch {
+    /// A node moves it into that node, `null` to the top.
+    #[serde(default, deserialize_with = "some_or_null")]
+    #[cfg_attr(feature = "openapi", schema(nullable))]
+    pub parent: Option<Option<NodeRef>>,
+    pub gap: Option<bool>,
+}
+
+impl PlacingPatch {
+    pub fn is_empty(&self) -> bool {
+        self.parent.is_none() && self.gap.is_none()
+    }
+
+    /// `placing` with the patch applied.
+    pub fn applied(&self, placing: &Placing) -> Placing {
+        Placing {
+            parent: match &self.parent {
+                Some(parent) => parent.clone(),
+                None => placing.parent.clone(),
+            },
+            gap: self.gap.unwrap_or(placing.gap),
+        }
+    }
+}
+
+/// A point or box an element, excitation or output gives, with its field
+/// path and the axes it has once placed.
+pub enum Spot<'a, F> {
+    Point {
+        path: String,
+        point: &'a mut Point<F>,
+        axes: Vec<Axis>,
+    },
+    Region {
+        path: String,
+        region: &'a mut Region<F>,
+        axes: Vec<Axis>,
+    },
+}
+
+impl<F> Spot<'_, F> {
+    pub fn path(&self) -> &str {
+        match self {
+            Spot::Point { path, .. } | Spot::Region { path, .. } => path,
+        }
+    }
+
+    /// Its points: one, or a box's two corners, each with its path.
+    pub fn points(&mut self) -> Vec<(String, &mut Point<F>)> {
+        match self {
+            Spot::Point { path, point, .. } => vec![(path.clone(), &mut **point)],
+            Spot::Region { path, region, .. } => {
+                let Region { min, max } = &mut **region;
+                vec![(format!("{path}.min"), min), (format!("{path}.max"), max)]
+            }
+        }
+    }
+}
+
+/// A named point of a shape, in its own coordinates (meters in the model).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Feature {
+    pub name: String,
+    pub point: [Real; 3],
+    /// The flat face it is the center of, for gaps.
+    pub face: Option<Flat>,
+}
+
+/// A flat face: its corners in order around it, a segment's two ends in
+/// 2D.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Flat {
+    pub corners: Vec<[Real; 3]>,
+}
+
+impl Flat {
+    /// The face moved by `map`.
+    pub fn mapped(&self, map: &Affine) -> Flat {
+        Flat {
+            corners: self.corners.iter().map(|&c| map.apply(c)).collect(),
+        }
+    }
+}
+
+fn xyz(point: &Point<Real>) -> [Real; 3] {
+    [
+        point.x.unwrap_or(0.0),
+        point.y.unwrap_or(0.0),
+        point.z.unwrap_or(0.0),
+    ]
+}
+
+fn index(axis: Axis) -> usize {
+    match axis {
+        Axis::X => 0,
+        Axis::Y => 1,
+        Axis::Z => 2,
+    }
+}
+
+fn middle(a: [Real; 3], b: [Real; 3]) -> [Real; 3] {
+    std::array::from_fn(|i| (a[i] + b[i]) / 2.0)
+}
+
+fn mean(points: &[[Real; 3]]) -> [Real; 3] {
+    let n = points.len().max(1) as Real;
+    std::array::from_fn(|i| points.iter().map(|p| p[i]).sum::<Real>() / n)
+}
+
+/// The middle of the box around `points`.
+fn bounds_middle(points: &[[Real; 3]]) -> [Real; 3] {
+    std::array::from_fn(|i| {
+        let low = points.iter().map(|p| p[i]).fold(Real::INFINITY, Real::min);
+        let high = points
+            .iter()
+            .map(|p| p[i])
+            .fold(Real::NEG_INFINITY, Real::max);
+        (low + high) / 2.0
+    })
+}
+
+fn face_name(axis: Axis, high: bool) -> String {
+    format!("{}_{}", axis.name(), if high { "max" } else { "min" })
+}
+
+/// The features of an axis-aligned box over `axes`: its center, its faces,
+/// and where two or three of them meet.
+fn box_features(min: [Real; 3], max: [Real; 3], axes: &[Axis]) -> Vec<Feature> {
+    let mut features = vec![Feature {
+        name: "center".into(),
+        point: middle(min, max),
+        face: None,
+    }];
+    // Every choice of min, max or neither per axis, but not all neither.
+    let choices = 3usize.pow(axes.len() as u32);
+    let mut found = Vec::new();
+    for choice in 1..choices {
+        let mut point = middle(min, max);
+        let mut names = Vec::new();
+        let mut fixed = Vec::new();
+        let mut rest = choice;
+        for &axis in axes {
+            let pick = rest % 3;
+            rest /= 3;
+            if pick == 0 {
+                continue;
+            }
+            let high = pick == 2;
+            let i = index(axis);
+            point[i] = if high { max[i] } else { min[i] };
+            names.push(face_name(axis, high));
+            fixed.push(axis);
+        }
+        let face = (fixed.len() == 1 && axes.len() > 1).then(|| {
+            let free: Vec<Axis> = axes.iter().copied().filter(|a| *a != fixed[0]).collect();
+            let corner = |picks: &[bool]| {
+                let mut c = point;
+                for (axis, &high) in free.iter().zip(picks) {
+                    let i = index(*axis);
+                    c[i] = if high { max[i] } else { min[i] };
+                }
+                c
+            };
+            Flat {
+                corners: match free.len() {
+                    1 => vec![corner(&[false]), corner(&[true])],
+                    _ => vec![
+                        corner(&[false, false]),
+                        corner(&[true, false]),
+                        corner(&[true, true]),
+                        corner(&[false, true]),
+                    ],
+                },
+            }
+        });
+        found.push((names.len(), names.join(&MEET.to_string()), point, face));
+    }
+    found.sort_by_key(|(count, ..)| *count);
+    features.extend(
+        found
+            .into_iter()
+            .map(|(_, name, point, face)| Feature { name, point, face }),
+    );
+    features
+}
+
+/// The corners of a plane profile in its own two coordinates, if it has
+/// straight sides: a polygon's points, a box's four corners.
+fn profile_corners(profile: &Shape<Real>) -> Option<Vec<[Real; 2]>> {
+    match profile {
+        Shape::Polygon { points } => Some(
+            points
+                .iter()
+                .map(|p| [p.x.unwrap_or(0.0), p.z.unwrap_or(0.0)])
+                .collect(),
+        ),
+        Shape::Box { min, max } => {
+            let (a, b) = (xyz(min), xyz(max));
+            Some(vec![[a[0], a[2]], [b[0], a[2]], [b[0], b[2]], [a[0], b[2]]])
+        }
+        _ => None,
+    }
+}
+
+/// A plane shape's center in its own two coordinates.
+fn profile_center(profile: &Shape<Real>) -> [Real; 2] {
+    match profile {
+        Shape::Circle { center, .. }
+        | Shape::Ellipse { center, .. }
+        | Shape::Ring { center, .. } => [center.x.unwrap_or(0.0), center.z.unwrap_or(0.0)],
+        other => {
+            let corners: Vec<[Real; 3]> = profile_corners(other)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|[u, v]| [u, 0.0, v])
+                .collect();
+            let m = bounds_middle(&corners);
+            [m[0], m[2]]
+        }
+    }
+}
+
+/// The named features of `shape`, in its own coordinates, in the axes of
+/// `dimension`.
+pub fn features(shape: &Shape<Real>, dimension: Dimension) -> Vec<Feature> {
+    let center = |point: [Real; 3]| Feature {
+        name: "center".into(),
+        point,
+        face: None,
+    };
+    match shape {
+        Shape::Box { min, max } => box_features(xyz(min), xyz(max), dimension.axes()),
+        Shape::Polygon { points } => {
+            let corners: Vec<[Real; 3]> = points.iter().map(xyz).collect();
+            let mut features = vec![center(bounds_middle(&corners))];
+            for (k, &corner) in corners.iter().enumerate() {
+                let next = corners[(k + 1) % corners.len()];
+                features.push(Feature {
+                    name: format!("corner {k}"),
+                    point: corner,
+                    face: None,
+                });
+                features.push(Feature {
+                    name: format!("side {k}"),
+                    point: middle(corner, next),
+                    face: Some(Flat {
+                        corners: vec![corner, next],
+                    }),
+                });
+            }
+            features
+        }
+        Shape::Circle { center: c, .. }
+        | Shape::Ellipse { center: c, .. }
+        | Shape::Ring { center: c, .. }
+        | Shape::Sphere { center: c, .. }
+        | Shape::Ellipsoid { center: c, .. } => vec![center(xyz(c))],
+        Shape::Cylinder { start, end, .. } => {
+            let (a, b) = (xyz(start), xyz(end));
+            vec![
+                center(middle(a, b)),
+                Feature {
+                    name: "start".into(),
+                    point: a,
+                    face: None,
+                },
+                Feature {
+                    name: "end".into(),
+                    point: b,
+                    face: None,
+                },
+            ]
+        }
+        Shape::Extrusion {
+            axis,
+            from,
+            to,
+            profile,
+        } => {
+            let [pa, pb] = profile_axes(*axis);
+            let lift = |[u, v]: [Real; 2], w: Real| {
+                let mut p = [0.0; 3];
+                p[index(pa)] = u;
+                p[index(pb)] = v;
+                p[index(*axis)] = w;
+                p
+            };
+            let mid = (from + to) / 2.0;
+            let c = profile_center(profile);
+            let corners = profile_corners(profile);
+            let cap = |w: Real| {
+                corners.as_ref().map(|corners| Flat {
+                    corners: corners.iter().map(|&p| lift(p, w)).collect(),
+                })
+            };
+            let mut features = vec![
+                center(lift(c, mid)),
+                Feature {
+                    name: "start".into(),
+                    point: lift(c, *from),
+                    face: cap(*from),
+                },
+                Feature {
+                    name: "end".into(),
+                    point: lift(c, *to),
+                    face: cap(*to),
+                },
+            ];
+            if let Some(corners) = &corners {
+                let n = corners.len();
+                for k in 0..n {
+                    let (p, q) = (corners[k], corners[(k + 1) % n]);
+                    let side = [(p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0];
+                    let mut add =
+                        |name: String, point, face| features.push(Feature { name, point, face });
+                    add(
+                        format!("side {k}"),
+                        lift(side, mid),
+                        Some(Flat {
+                            corners: vec![
+                                lift(p, *from),
+                                lift(q, *from),
+                                lift(q, *to),
+                                lift(p, *to),
+                            ],
+                        }),
+                    );
+                    add(format!("corner {k}"), lift(p, mid), None);
+                    for (end, w) in [("start", *from), ("end", *to)] {
+                        add(format!("{end}{MEET}side {k}"), lift(side, w), None);
+                        add(format!("{end}{MEET}corner {k}"), lift(p, w), None);
+                    }
+                }
+            }
+            features
+        }
+    }
+}
+
+/// The feature of `shape` named `name`; the faces of an edge or corner may
+/// come in any order.
+pub fn feature(shape: &Shape<Real>, dimension: Dimension, name: &str) -> Option<Feature> {
+    let wanted = normalized(name);
+    features(shape, dimension)
+        .into_iter()
+        .find(|feature| normalized(&feature.name) == wanted)
+}
+
+fn normalized(name: &str) -> Vec<String> {
+    let mut parts: Vec<String> = name
+        .split(MEET)
+        .map(|part| part.trim().to_owned())
+        .collect();
+    parts.sort();
+    parts
+}
+
+/// Whether `name` could name a feature of a shape of this kind, whatever
+/// its values; the error lists the names it has.
+pub fn check_name<F: Clone>(
+    shape: &Shape<F>,
+    dimension: Dimension,
+    name: &str,
+) -> Result<(), String> {
+    let zeros = shape.clone().map(&mut |_, _| 0.0);
+    if feature(&zeros, dimension, name).is_some() {
+        return Ok(());
+    }
+    let names: Vec<String> = features(&zeros, dimension)
+        .into_iter()
+        .map(|feature| feature.name)
+        .take(12)
+        .collect();
+    Err(format!(
+        "a {} has no '{name}'; it has {}{}",
+        shape.kind().name(),
+        names.join(", "),
+        if names.len() == 12 { ", …" } else { "" }
+    ))
+}
+
+/// Whether `matrix` keeps every axis on an axis, as turns by multiples of
+/// 90°, mirrors and scales do; `axes` are the axes that count.
+pub fn keeps_axes(matrix: &[[Real; 3]; 3], axes: &[Axis]) -> bool {
+    let scale = matrix
+        .iter()
+        .flatten()
+        .fold(0.0, |high: Real, value| high.max(value.abs()));
+    let small = |value: Real| value.abs() <= 1e-9 * scale;
+    axes.iter().all(|&row| {
+        axes.iter()
+            .filter(|&&col| !small(matrix[index(row)][index(col)]))
+            .count()
+            == 1
+    })
+}
+
+/// Whether `matrix` keeps `axis` to itself among `axes`: nothing along it
+/// turns into another axis, nor the other way, so a face across it stays
+/// across it.
+pub fn keeps_axis(matrix: &[[Real; 3]; 3], axis: Axis, axes: &[Axis]) -> bool {
+    let scale = matrix
+        .iter()
+        .flatten()
+        .fold(0.0, |high: Real, value| high.max(value.abs()));
+    let small = |value: Real| value.abs() <= 1e-9 * scale;
+    let n = index(axis);
+    axes.iter().filter(|&&other| other != axis).all(|&other| {
+        let t = index(other);
+        small(matrix[n][t]) && small(matrix[t][n])
+    })
+}
+
+fn sub(a: [Real; 3], b: [Real; 3]) -> [Real; 3] {
+    std::array::from_fn(|i| a[i] - b[i])
+}
+
+fn dot(a: [Real; 3], b: [Real; 3]) -> Real {
+    (0..3).map(|i| a[i] * b[i]).sum()
+}
+
+fn cross(a: [Real; 3], b: [Real; 3]) -> [Real; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+fn unit(a: [Real; 3]) -> Option<[Real; 3]> {
+    let length = dot(a, a).sqrt();
+    (length > 0.0 && length.is_finite()).then(|| a.map(|v| v / length))
+}
+
+/// A face's plane: a point on it, its tangents and its normal.
+struct Plane {
+    origin: [Real; 3],
+    tangents: Vec<[Real; 3]>,
+    normal: [Real; 3],
+}
+
+fn plane(face: &Flat) -> Option<Plane> {
+    let origin = *face.corners.first()?;
+    let u = unit(sub(*face.corners.get(1)?, origin))?;
+    if face.corners.len() == 2 {
+        // A side in the x–z plane: its normal lies in the plane too.
+        return Some(Plane {
+            origin,
+            tangents: vec![u],
+            normal: unit([u[2], 0.0, -u[0]])?,
+        });
+    }
+    let normal = face.corners[2..]
+        .iter()
+        .find_map(|&c| unit(cross(u, sub(c, origin))))?;
+    Some(Plane {
+        origin,
+        tangents: vec![u, cross(normal, u)],
+        normal,
+    })
+}
+
+/// An edge's two ends, in SI coordinates.
+pub type Ends = ([Real; 3], [Real; 3]);
+
+/// The ends of an edge across the gap between two flat faces that face
+/// each other: the middle of where they overlap, on each face.
+pub fn gap(first: &Flat, second: &Flat) -> Result<Ends, String> {
+    let (Some(a), Some(b)) = (plane(first), plane(second)) else {
+        return Err("a face has no area".into());
+    };
+    if dot(a.normal, b.normal).abs() < 1.0 - 1e-9 {
+        return Err("the faces are not parallel".into());
+    }
+    let distance = dot(sub(b.origin, a.origin), a.normal);
+    let size = first
+        .corners
+        .iter()
+        .chain(&second.corners)
+        .flatten()
+        .fold(0.0, |high: Real, v| high.max(v.abs()));
+    if distance.abs() <= 1e-9 * size.max(Real::MIN_POSITIVE) {
+        return Err("the faces lie in one plane: there is no gap between them".into());
+    }
+    let mut middle = a.origin;
+    for &t in &a.tangents {
+        let range = |face: &Flat| {
+            face.corners
+                .iter()
+                .map(|&c| dot(sub(c, a.origin), t))
+                .fold((Real::INFINITY, Real::NEG_INFINITY), |(low, high), v| {
+                    (low.min(v), high.max(v))
+                })
+        };
+        let ((a0, a1), (b0, b1)) = (range(first), range(second));
+        let (low, high) = (a0.max(b0), a1.min(b1));
+        if low > high {
+            return Err("the faces do not face each other: they do not overlap".into());
+        }
+        middle = std::array::from_fn(|i| middle[i] + t[i] * (low + high) / 2.0);
+    }
+    let end = std::array::from_fn(|i| middle[i] + a.normal[i] * distance);
+    Ok((middle, end))
+}
+
+/// The point at `offset` from `feature` in the frame of `map`.
+pub fn place(map: &Affine, origin: [Real; 3], offset: [Real; 3]) -> [Real; 3] {
+    map.apply(std::array::from_fn(|i| origin[i] + offset[i]))
+}
+
+/// The centroid of a face, for messages and tests.
+pub fn face_center(face: &Flat) -> [Real; 3] {
+    mean(&face.corners)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn p(x: Real, y: Option<Real>, z: Real) -> Point<Real> {
+        Point::new(Some(x), y, Some(z))
+    }
+
+    #[test]
+    fn a_box_names_its_faces_edges_and_corners_in_any_order() {
+        let shape = Shape::Box {
+            min: Point::new(Some(0.0), Some(0.0), Some(0.0)),
+            max: Point::new(Some(2.0), Some(4.0), Some(6.0)),
+        };
+        let at = |name| feature(&shape, Dimension::Three, name).map(|f| f.point);
+        assert_eq!(at("center"), Some([1.0, 2.0, 3.0]));
+        assert_eq!(at("x_max"), Some([2.0, 2.0, 3.0]));
+        assert_eq!(at("x_max·z_min"), Some([2.0, 2.0, 0.0]));
+        assert_eq!(at("z_min·x_max"), Some([2.0, 2.0, 0.0]));
+        assert_eq!(at("x_min·y_max·z_max"), Some([0.0, 4.0, 6.0]));
+        assert_eq!(at("x_max·x_min"), None);
+        let face = feature(&shape, Dimension::Three, "y_min")
+            .unwrap()
+            .face
+            .unwrap();
+        assert_eq!(face.corners.len(), 4);
+        assert_eq!(face_center(&face), [1.0, 0.0, 3.0]);
+        assert_eq!(features(&shape, Dimension::Three).len(), 1 + 6 + 12 + 8);
+
+        let rectangle = Shape::Box {
+            min: p(0.0, None, 0.0),
+            max: p(2.0, None, 6.0),
+        };
+        let names: Vec<_> = features(&rectangle, Dimension::Two)
+            .into_iter()
+            .map(|f| f.name)
+            .collect();
+        assert_eq!(names.len(), 1 + 4 + 4);
+        assert!(!names.iter().any(|name| name.contains('y')));
+        assert!(check_name(&rectangle, Dimension::Two, "y_max").is_err());
+    }
+
+    #[test]
+    fn polygons_and_extrusions_name_sides_and_corners_by_index() {
+        let triangle = Shape::Polygon {
+            points: vec![p(0.0, None, 0.0), p(4.0, None, 0.0), p(0.0, None, 2.0)],
+        };
+        let at = |shape: &Shape<Real>, name| feature(shape, Dimension::Two, name).unwrap().point;
+        assert_eq!(at(&triangle, "corner 1"), [4.0, 0.0, 0.0]);
+        assert_eq!(at(&triangle, "side 1"), [2.0, 0.0, 1.0]);
+        assert!(check_name(&triangle, Dimension::Two, "side 3").is_err());
+
+        let prism = Shape::Extrusion {
+            axis: Axis::Y,
+            from: 1.0,
+            to: 3.0,
+            profile: Box::new(triangle),
+        };
+        let at3 = |name| feature(&prism, Dimension::Three, name).unwrap().point;
+        assert_eq!(at3("start"), [2.0, 1.0, 1.0]);
+        assert_eq!(at3("side 0"), [2.0, 2.0, 0.0]);
+        assert_eq!(at3("end·corner 1"), [4.0, 3.0, 0.0]);
+    }
+
+    #[test]
+    fn a_gap_runs_between_the_middle_of_where_two_faces_overlap() {
+        // Two plates, one above the other, overlapping from x = 2 to 4.
+        let lower = Flat {
+            corners: vec![[0.0, 0.0, 1.0], [4.0, 0.0, 1.0]],
+        };
+        let upper = Flat {
+            corners: vec![[6.0, 0.0, 3.0], [2.0, 0.0, 3.0]],
+        };
+        assert_eq!(gap(&lower, &upper), Ok(([3.0, 0.0, 1.0], [3.0, 0.0, 3.0])));
+        assert_eq!(gap(&upper, &lower), Ok(([3.0, 0.0, 3.0], [3.0, 0.0, 1.0])));
+
+        let apart = Flat {
+            corners: vec![[5.0, 0.0, 3.0], [6.0, 0.0, 3.0]],
+        };
+        assert!(gap(&lower, &apart).unwrap_err().contains("overlap"));
+        let across = Flat {
+            corners: vec![[5.0, 0.0, 0.0], [5.0, 0.0, 3.0]],
+        };
+        assert!(gap(&lower, &across).unwrap_err().contains("parallel"));
+
+        // Rectangles in 3D.
+        let floor = Flat {
+            corners: vec![
+                [0.0, 0.0, 0.0],
+                [2.0, 0.0, 0.0],
+                [2.0, 2.0, 0.0],
+                [0.0, 2.0, 0.0],
+            ],
+        };
+        let roof = Flat {
+            corners: vec![
+                [1.0, 1.0, 5.0],
+                [3.0, 1.0, 5.0],
+                [3.0, 3.0, 5.0],
+                [1.0, 3.0, 5.0],
+            ],
+        };
+        assert_eq!(gap(&floor, &roof), Ok(([1.5, 1.5, 0.0], [1.5, 1.5, 5.0])));
+    }
+
+    #[test]
+    fn only_turns_by_right_angles_keep_axes() {
+        let quarter = [[0.0, 0.0, -1.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]];
+        let mirror = [[-2.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let (s, c) = (0.5, 0.75f64.sqrt());
+        let tilted = [[c, 0.0, -s], [0.0, 1.0, 0.0], [s, 0.0, c]];
+        let xz = [Axis::X, Axis::Z];
+        assert!(keeps_axes(&quarter, &xz));
+        assert!(keeps_axes(&mirror, &Axis::ALL));
+        assert!(!keeps_axes(&tilted, &xz));
+        assert!(keeps_axes(&tilted, &[Axis::Y]));
+        assert!(keeps_axis(&tilted, Axis::Y, &Axis::ALL));
+        assert!(!keeps_axis(&tilted, Axis::X, &Axis::ALL));
+        assert!(keeps_axis(&quarter, Axis::Y, &Axis::ALL));
+    }
+}

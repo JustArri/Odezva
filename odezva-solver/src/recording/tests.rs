@@ -45,6 +45,7 @@ fn project() -> Project {
         .unwrap();
     project
         .create_excitation(ExcitationInput {
+            placing: Default::default(),
             name: "p1".into(),
             signal: None,
             kind: ExcitationKind::port(Face::ZMin),
@@ -98,6 +99,7 @@ fn project() -> Project {
     for (name, kind) in outputs {
         project
             .create_output(OutputInput {
+                placing: Default::default(),
                 name: name.into(),
                 kind,
             })

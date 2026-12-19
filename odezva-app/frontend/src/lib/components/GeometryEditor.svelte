@@ -30,6 +30,7 @@
     import { interval, objectSpans, zRange } from '$lib/geometry';
     import type { ProjectStore } from '$lib/state/project.svelte';
     import { select, selectGroup, selectedGroup, selectedId } from '$lib/selection';
+    import { loadsIn } from '$lib/anchors';
     import { cssColor } from '$lib/materials';
     import { shapeSummary } from '$lib/shapes';
     import {
@@ -69,6 +70,7 @@
 
     let collapsed = $state(new Set<number>());
     const rows = $derived(treeRows(details, collapsed));
+    const loadLabels = { elements: 'element', excitations: 'excitation', outputs: 'output' };
     let error = $state<string | null>(null);
 
     /** Where new entries go: into the selected group or boolean, or beside the selected object. */
@@ -545,6 +547,20 @@
                         </div>
                         {@render dropLine(row)}
                     </li>
+                {/if}
+                {#if row.kind === 'object' || !collapsed.has(row.item.id)}
+                    {#each loadsIn(details, row.item.id) as load (`${load.section}-${load.id}`)}
+                        <li
+                            role="option"
+                            aria-selected="false"
+                            class="hover:bg-row text-muted mx-2 flex cursor-pointer items-center gap-2 rounded-md py-1 pr-2.5 text-xs"
+                            style:padding-left="{1.5 + row.depth + 1}rem"
+                            onclick={() => select(store.id, load.section, load.id)}
+                            onkeydown={() => {}}>
+                            <span class="truncate">{load.name}</span>
+                            <span class="ml-auto">{loadLabels[load.section]}</span>
+                        </li>
+                    {/each}
                 {/if}
             {:else}
                 <li class="text-muted px-3 py-2">No objects: the domain has no size yet.</li>

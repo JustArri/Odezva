@@ -37,6 +37,11 @@ each makes four runs, and every result is kept per terminal,
 S-matrix comes from exciting terminal *j* alone), and it matches what CST
 does by default.
 
+Any point of an excitation may [anchor](geometry.md#anchors) at a
+node's feature, and an excitation may sit in a node (`parent`), so a
+port moves with its line. A discrete port or a source may span the
+`gap` between two flat faces.
+
 ## Plane wave
 
 A uniform plane wave entering the domain.

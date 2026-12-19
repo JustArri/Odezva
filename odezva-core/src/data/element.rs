@@ -9,6 +9,7 @@
 
 use crate::{
     data::{
+        anchors::{Placing, PlacingPatch},
         collection::{Collection, Entity, entity_id},
         domain::Dimension,
         field::{
@@ -504,6 +505,8 @@ pub struct ElementInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end: Option<Point<String>>,
     pub circuit: Circuit<String>,
+    #[serde(flatten)]
+    pub placing: Placing,
 }
 
 /// Changes to an element; absent fields are kept.
@@ -516,6 +519,8 @@ pub struct ElementPatch {
     #[serde(default, deserialize_with = "some_or_null")]
     pub end: Option<Option<Point<String>>>,
     pub circuit: Option<Circuit<String>>,
+    #[serde(flatten)]
+    pub placing: PlacingPatch,
 }
 
 /// An element as clients see it.
@@ -528,6 +533,8 @@ pub struct ElementInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end: Option<Point<ExprInfo>>,
     pub circuit: Circuit<ExprInfo>,
+    #[serde(flatten)]
+    pub placing: Placing,
 }
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -538,6 +545,8 @@ pub struct Element {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     end: Option<Point<ExprField>>,
     circuit: Circuit<ExprField>,
+    #[serde(flatten)]
+    placing: Placing,
 }
 
 impl Entity for Element {
@@ -565,10 +574,14 @@ impl Element {
         &self.circuit
     }
 
+    pub fn placing(&self) -> &Placing {
+        &self.placing
+    }
+
     fn parts(&self) -> Parts<ExprField> {
         Parts {
-            position: self.position,
-            end: self.end,
+            position: self.position.clone(),
+            end: self.end.clone(),
             circuit: self.circuit.clone(),
         }
     }
@@ -580,6 +593,7 @@ impl Element {
             position: field_infos(&self.position, engine),
             end: self.end.as_ref().map(|end| field_infos(end, engine)),
             circuit: field_infos(&self.circuit, engine),
+            placing: self.placing.clone(),
         }
     }
 }
@@ -644,6 +658,7 @@ impl Elements {
             position: parts.position,
             end: parts.end,
             circuit: parts.circuit,
+            placing: input.placing,
         });
         Ok((id, changes))
     }
@@ -691,6 +706,7 @@ impl Elements {
         if let Some(name) = name {
             element.name = name;
         }
+        element.placing = patch.placing.applied(&element.placing);
         let mut changes = ChangeSet::default();
         if let Some(position) = patch.position {
             changes.merge(replace_fields(&mut element.position, position, engine)?);

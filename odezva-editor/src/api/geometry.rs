@@ -15,11 +15,14 @@ use odezva_core::{
     Real,
     api_error::ErrorBody,
     data::{
+        element::ElementId,
+        excitation::ExcitationId,
         geometry::Point,
         model::ModelIssue,
         node::{GeometryEdit, NodeId, NodeInfo, NodeInput, NodePatch, NodeTree},
+        output::OutputId,
+        placing::AnchorPoint,
         project::{PointContent, Project, ProjectId},
-        setup::Switchable,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -32,6 +35,7 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(geometry_tree))
         .routes(routes!(edit_geometry))
         .routes(routes!(content_at))
+        .routes(routes!(anchor_points))
         .routes(routes!(node, update_node, delete_node))
 }
 
@@ -59,16 +63,77 @@ pub(super) fn publish_geometry(
     );
 }
 
-/// The nodes an edit removed: those of `before` no longer there.
-fn gone(project: &Project, before: Vec<NodeId>) -> Vec<NodeId> {
-    before
-        .into_iter()
-        .filter(|&id| project.node(id).is_none())
-        .collect()
+/// What a geometry edit may delete: nodes, and the elements, excitations
+/// and outputs in them.
+struct Before {
+    nodes: Vec<NodeId>,
+    elements: Vec<ElementId>,
+    excitations: Vec<ExcitationId>,
+    outputs: Vec<OutputId>,
 }
 
-fn ids(project: &Project) -> Vec<NodeId> {
-    project.geometry().into_iter().map(|node| node.id).collect()
+fn before(project: &Project) -> Before {
+    Before {
+        nodes: project.geometry().into_iter().map(|node| node.id).collect(),
+        elements: project.elements().into_iter().map(|e| e.id).collect(),
+        excitations: project.excitations().into_iter().map(|e| e.id).collect(),
+        outputs: project.outputs().into_iter().map(|o| o.id).collect(),
+    }
+}
+
+/// Publishes the geometry and what an edit deleted since `before`.
+fn publish_after(state: &AppState, project_id: ProjectId, project: &Project, before: Before) {
+    let nodes = before
+        .nodes
+        .into_iter()
+        .filter(|&id| project.node(id).is_none())
+        .collect();
+    publish_geometry(state, project_id, project, nodes);
+    let elements: Vec<_> = before
+        .elements
+        .into_iter()
+        .filter(|&id| project.element(id).is_none())
+        .collect();
+    if !elements.is_empty() {
+        state.publish(
+            project_id,
+            project,
+            ProjectChangeKind::Elements {
+                updated: Vec::new(),
+                deleted: elements,
+            },
+        );
+    }
+    let excitations: Vec<_> = before
+        .excitations
+        .into_iter()
+        .filter(|&id| project.excitation(id).is_none())
+        .collect();
+    if !excitations.is_empty() {
+        state.publish(
+            project_id,
+            project,
+            ProjectChangeKind::Excitations {
+                updated: Vec::new(),
+                deleted: excitations,
+            },
+        );
+    }
+    let outputs: Vec<_> = before
+        .outputs
+        .into_iter()
+        .filter(|&id| project.output(id).is_none())
+        .collect();
+    if !outputs.is_empty() {
+        state.publish(
+            project_id,
+            project,
+            ProjectChangeKind::Outputs {
+                updated: Vec::new(),
+                deleted: outputs,
+            },
+        );
+    }
 }
 
 //--------------------------------------------------------------------------------------------------
@@ -160,11 +225,10 @@ async fn replace_geometry(
 ) -> ApiResult<Json<Vec<NodeInfo>>> {
     let project = get_project(&state, project_id).await?;
     let mut project = project.write().await;
-    let before = ids(&project);
-    let touched = leaving_out(&project, |entity| matches!(entity, Switchable::Node(_)));
+    let before = before(&project);
+    let touched = leaving_out(&project, |_| true);
     project.replace_geometry(inputs).map_err(project_error)?;
-    let deleted = gone(&project, before);
-    publish_geometry(&state, project_id, &project, deleted);
+    publish_after(&state, project_id, &project, before);
     publish_touched(&state, project_id, &project, touched);
     Ok(Json(project.geometry()))
 }
@@ -231,17 +295,18 @@ async fn edit_geometry(
         }));
     }
     let mut project = project.write().await;
-    let before = ids(&project);
-    let touched = leaving_out(&project, |entity| matches!(entity, Switchable::Node(_)));
+    let snapshot = before(&project);
+    let count = snapshot.nodes.len();
+    let touched = leaving_out(&project, |_| true);
     let nodes = project.edit_geometry(edits).map_err(project_error)?;
-    let deleted = gone(&project, before);
-    // Setups forget deleted nodes they left out.
-    let touched = if deleted.is_empty() {
-        Vec::new()
-    } else {
+    // Setups forget deleted nodes, and what was in them, they left out.
+    let deleted = snapshot.nodes.iter().any(|&id| project.node(id).is_none());
+    let touched = if deleted || project.geometry().len() < count {
         touched
+    } else {
+        Vec::new()
     };
-    publish_geometry(&state, project_id, &project, deleted);
+    publish_after(&state, project_id, &project, snapshot);
     publish_touched(&state, project_id, &project, touched);
     Ok(Json(GeometryEditsResult {
         nodes,
@@ -278,7 +343,12 @@ async fn content_at(
     Query(PointQuery { x, y, z }): Query<PointQuery>,
 ) -> ApiResult<Json<PointContent>> {
     let project = get_project(&state, project_id).await?;
-    let content = project.read().await.content_at(Point { x, y, z });
+    let content = project.read().await.content_at(Point {
+        anchor: None,
+        x,
+        y,
+        z,
+    });
     Ok(Json(content))
 }
 
@@ -367,13 +437,42 @@ async fn delete_node(
 ) -> ApiResult<StatusCode> {
     let project = get_project(&state, project_id).await?;
     let mut project = project.write().await;
-    let before = ids(&project);
-    let touched = leaving_out(&project, |entity| matches!(entity, Switchable::Node(_)));
+    let before = before(&project);
+    let touched = leaving_out(&project, |_| true);
     project
         .delete_node(node_id, with_contents)
         .map_err(project_error)?;
-    let deleted = gone(&project, before);
-    publish_geometry(&state, project_id, &project, deleted);
+    publish_after(&state, project_id, &project, before);
     publish_touched(&state, project_id, &project, touched);
     Ok(StatusCode::NO_CONTENT)
+}
+
+//--------------------------------------------------------------------------------------------------
+
+#[utoipa::path(
+    get,
+    path = "/{project_id}/geometry/{node_id}/anchors",
+    params(NodePath),
+    description = "The points a node offers as anchors, where they are now: its origin, then its shape's \
+        features (face centers, edge middles, corners, `center`) by the names `at` takes. \
+        Flat faces can bound a gap. Empty while a transform has no constant value.",
+    responses(
+        (status = OK, body = Vec<AnchorPoint>, description = "The origin first, then the features"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open or node not found"),
+    ),
+)]
+async fn anchor_points(
+    State(state): State<AppState>,
+    Path(NodePath {
+        project_id,
+        node_id,
+    }): Path<NodePath>,
+) -> ApiResult<Json<Vec<AnchorPoint>>> {
+    let project = get_project(&state, project_id).await?;
+    let points = project
+        .read()
+        .await
+        .anchor_points(node_id)
+        .map_err(project_error)?;
+    Ok(Json(points))
 }

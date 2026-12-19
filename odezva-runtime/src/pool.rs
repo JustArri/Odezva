@@ -606,6 +606,7 @@ mod tests {
             .unwrap();
         project
             .create_excitation(ExcitationInput {
+                placing: Default::default(),
                 name: "p1".into(),
                 signal: None,
                 kind: ExcitationKind::port(Face::ZMin),
@@ -613,6 +614,7 @@ mod tests {
             .unwrap();
         project
             .create_output(OutputInput {
+                placing: Default::default(),
                 name: "probe".into(),
                 kind: OutputKind::FieldProbe {
                     field: ProbeField::E,

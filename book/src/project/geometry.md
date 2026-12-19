@@ -184,6 +184,67 @@ component. We store transforms on the nodes instead, so a project stays a
 plain document that scripts read and write without replaying a history;
 the composed maps in the model are what a history replay would give.
 
+## Anchors
+
+Elements, excitations and outputs may sit on the geometry, so that a
+feed moves with its antenna and a load stays in its gap when the sizes
+change. Two fields do it, and the model resolves both at update, so the
+solvers see plain points.
+
+**An anchor** on any point (a position, an end, a region's corner):
+
+```json
+{ "anchor": { "node": "cell/arm", "at": "x_max" }, "z": "0.5" }
+```
+
+- `node` is a node's id or path, stored as its id. `at` names a feature
+  of an object's shape; without it the point is at the node's origin,
+  for groups and booleans too.
+- The coordinates are offsets from the feature in the node's own frame,
+  before its transforms and those of the groups above it; absent ones
+  are 0. The point moves, turns and scales with the node.
+- Shapes and transforms take no anchors.
+
+The features, in the shape's own coordinates:
+
+| Shape | Features |
+|---|---|
+| Box (interval, rectangle, cuboid) | `center`; face centers `x_min` … `z_max`; edge middles and corners as their faces joined by `·`: `x_max·z_max`, `x_min·y_min·z_min` |
+| Polygon | `center` (of its bounds), `corner k`, `side k` from corner k to k + 1 |
+| Circle, ellipse, ring, sphere, ellipsoid | `center` |
+| Cylinder | `center`, `start`, `end` (its axis' ends) |
+| Extrusion | `center`; its cap centers `start` and `end`; for a polygon or box profile also `side k`, `corner k` (at mid height), `start·side k`, `end·corner k`, … |
+
+The order of the parts of a name does not matter: `z_max·x_min` is
+`x_min·z_max`. `GET …/geometry/{node_id}/anchors` lists a node's origin
+and features where they are now, and which are flat faces.
+
+**A parent** puts a whole element, excitation or output in a node:
+`"parent": "cell"`. Its points are then in the node's frame, so it
+moves and turns with it; it is left out when the node is disabled or a
+setup leaves it out, and it is deleted with the node's contents. An
+anchored point uses its anchor's frame instead.
+
+**A gap**, `"gap": true`, spans an element, a discrete port, a source or a voltage
+output across the gap between two faces. Both ends anchor at flat faces
+(box faces, polygon sides, extrusion sides and caps) and give no
+offsets; the ends then sit in the middle of where the faces overlap,
+one on each face, so the load follows as the geometry changes. The
+faces must be parallel, apart and overlapping, in 2D or 3D.
+
+**Turns.** A point may sit in a node turned by any angle. What must lie
+along the axes, a port's rectangle, a monitor's or a current's region,
+or a 2D edge, must stay there: turns by multiples of 90° and mirrors
+keep it (a region's corners swap as needed), other angles raise an
+`unplaceable` issue at update. A point whose node or anchor cannot be
+resolved, such as a transform without a constant value, raises the
+same issue.
+
+**Deleting.** Deleting a node with loads in it needs `with_contents`,
+and is refused while a load outside it anchors to it. Replacing the
+whole geometry is refused while any load has a parent or an anchor, as
+the new nodes get new ids.
+
 ## Routes
 
 | Route | |
@@ -195,6 +256,7 @@ the composed maps in the model are what a history replay would give.
 | `GET`, `PATCH`, `DELETE …/geometry/{node_id}` | One node; `DELETE ?with_contents=true` takes what it holds along |
 | `POST …/geometry/edits` | A batch of edits, all or none, or a dry run |
 | `GET …/geometry/at?x=…&y=…&z=…` | What fills a point |
+| `GET …/geometry/{node_id}/anchors` | A node's origin and shape features where they are now |
 
 `PATCH` changes the given fields; a node keeps its kind. `"parent": null`
 moves a node to the top, `"material": null` clears a material.

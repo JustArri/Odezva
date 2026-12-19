@@ -398,6 +398,15 @@ they come per cell:
 - Anchors are resolved at model update, so the model and the solvers
   keep plain points.
 
+*Built* (phase 2, 2026-12-19), simpler than the above: a point's
+`anchor` names a node and a feature (`{ "node": "cell/arm", "at":
+"x_max" }`), its coordinates offsets in the node's frame; `parent` puts
+an element, excitation or output in a node; `"gap": true` spans an
+edge between two flat faces. Pads and `down_to` wait for the KiCad
+boards. Shapes that must lie along the axes accept turns by multiples
+of 90° only, as an issue at update. The [geometry](../project/geometry.md#anchors)
+page has the details.
+
 ## For agents
 
 - `GET /geometry/tree` returns the whole tree, nested, with every node's
@@ -412,7 +421,8 @@ they come per cell:
   as the solvers would see it: the simplest check that a model is what
   was meant.
 - `GET /geometry/{node}/topology` lists named faces and edges with
-  where they lie.
+  where they lie. *Built* as `GET /geometry/{node}/anchors`: the origin and every
+  feature, where they are now, and which are flat faces.
 
 ## In the GUI
 
@@ -454,7 +464,8 @@ they come per cell:
    boolean, the batch edits and paths, the flattened model with operation
    trees in the 2D and 3D FDTD, the GUI's tree.
 2. **Anchors and loads**: anchors on named faces, pads and gaps;
-   elements, ports and outputs in groups.
+   elements, ports and outputs in groups. *Done*, but pads, which come
+   with the boards.
 3. **Shapes**: arcs, holes and paths in profiles, cones, tori, revolves,
    tapers; bevels of named edges and profile corners.
 4. **Symmetry and arrays**: `mirror`, `polar`, `symmetric` and the

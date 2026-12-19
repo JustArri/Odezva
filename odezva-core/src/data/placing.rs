@@ -1,0 +1,778 @@
+//! Checks where elements, excitations and outputs sit in the geometry:
+//! their parents and the anchors of their points. Paths in requests are
+//! stored as ids.
+
+use crate::{
+    Real,
+    data::{
+        anchors::{
+            Ends, Feature, Flat, Placing, Spot, check_name, feature, gap, keeps_axes, keeps_axis,
+            place,
+        },
+        domain::Dimension,
+        excitation::ExcitationKind,
+        field::{FieldSet, Quantity, field_values},
+        geometry::{Anchor, Axis, Point},
+        model::{IssueCode, IssueTarget, ModelElement, ModelIssue},
+        node::{NodeId, NodeRef},
+        object::Shape,
+        output::OutputKind,
+        project::{ProjectDefinition, ProjectError},
+        setup::Switchable,
+        shapes::constant_shape,
+        transform::{Affine, constant_transform},
+    },
+    expressions::engine::ExpressionValue,
+};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// An element, excitation or output, with where it sits.
+pub(crate) struct Load {
+    pub entity: Switchable,
+    /// `element 'feed'`.
+    pub label: String,
+    pub parent: Option<NodeId>,
+    /// The nodes its points anchor to.
+    pub anchors: BTreeSet<NodeId>,
+}
+
+fn anchored<F>(spots: Vec<Spot<'_, F>>) -> BTreeSet<NodeId> {
+    spots
+        .into_iter()
+        .flat_map(|mut spot| {
+            spot.points()
+                .into_iter()
+                .filter_map(|(_, point)| match &point.anchor {
+                    Some(Anchor {
+                        node: NodeRef::Id(id),
+                        ..
+                    }) => Some(*id),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// What a gap check needs of one end: whether it gives coordinates, and
+/// its anchor.
+pub(crate) type End = (bool, Option<Anchor>);
+
+pub(crate) fn end_of<F>(point: &Point<F>) -> End {
+    (
+        point.x.is_some() || point.y.is_some() || point.z.is_some(),
+        point.anchor.clone(),
+    )
+}
+
+fn invalid(message: String) -> ProjectError {
+    ProjectError::InvalidAnchor(message)
+}
+
+impl ProjectDefinition {
+    /// Every element, excitation and output, with its parent and anchors.
+    pub(crate) fn loads(&self) -> Vec<Load> {
+        let dimension = self.domain.dimension();
+        let mut loads = Vec::new();
+        for (id, element) in self.elements.iter() {
+            let mut position = element.position().clone();
+            let mut end = element.end().cloned();
+            let mut spots = vec![Spot::Point {
+                path: "position".into(),
+                point: &mut position,
+                axes: Vec::new(),
+            }];
+            if let Some(end) = &mut end {
+                spots.push(Spot::Point {
+                    path: "end".into(),
+                    point: end,
+                    axes: Vec::new(),
+                });
+            }
+            loads.push(Load {
+                entity: Switchable::Element(id),
+                label: format!("element '{}'", element.name()),
+                parent: element.placing().parent(),
+                anchors: anchored(spots),
+            });
+        }
+        for (id, excitation) in self.excitations.iter() {
+            let mut kind = excitation.kind().clone();
+            loads.push(Load {
+                entity: Switchable::Excitation(id),
+                label: format!("excitation '{}'", excitation.name()),
+                parent: excitation.placing().parent(),
+                anchors: anchored(kind.spots(dimension)),
+            });
+        }
+        for (id, output) in self.outputs.iter() {
+            let mut kind = output.kind().clone();
+            loads.push(Load {
+                entity: Switchable::Output(id),
+                label: format!("output '{}'", output.name()),
+                parent: output.placing().parent(),
+                anchors: anchored(kind.spots(dimension)),
+            });
+        }
+        loads
+    }
+
+    /// Checks an anchor of the point at `path` and stores its node by id.
+    fn check_anchor(&self, anchor: &mut Anchor, path: &str) -> Result<(), ProjectError> {
+        let id = self.geometry.resolve(&anchor.node).map_err(|_| {
+            invalid(format!(
+                "{path}.anchor: there is no geometry node {}",
+                anchor.node
+            ))
+        })?;
+        anchor.node = NodeRef::Id(id);
+        if let Some(at) = &anchor.at {
+            let node = self.geometry.get(id).expect("resolved");
+            let Some(shape) = node.shape() else {
+                return Err(invalid(format!(
+                    "{path}.anchor: {} '{}' names no features; anchor it without `at`, at its \
+                     origin",
+                    node.kind().name(),
+                    self.geometry.path(id)
+                )));
+            };
+            check_name(shape, self.domain.dimension(), at)
+                .map_err(|error| invalid(format!("{path}.anchor: {error}")))?;
+        }
+        Ok(())
+    }
+
+    /// Checks the anchors of `spots` and stores their nodes by id.
+    pub(crate) fn check_spots<F>(&self, spots: Vec<Spot<'_, F>>) -> Result<(), ProjectError> {
+        for mut spot in spots {
+            for (path, point) in spot.points() {
+                if let Some(anchor) = &mut point.anchor {
+                    self.check_anchor(anchor, &path)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Checks a parent and a gap, given the two ends of what may span it,
+    /// and stores the parent by id.
+    pub(crate) fn check_placing(
+        &self,
+        placing: &mut Placing,
+        ends: Option<[Option<End>; 2]>,
+    ) -> Result<(), ProjectError> {
+        if let Some(parent) = &placing.parent {
+            let id = self.geometry.resolve(parent)?;
+            placing.parent = Some(NodeRef::Id(id));
+        }
+        if !placing.gap {
+            return Ok(());
+        }
+        let dimension = self.domain.dimension();
+        if dimension == Dimension::One {
+            return Err(invalid(
+                "1D elements, ports and sources sit at a point: there is no gap to span".into(),
+            ));
+        }
+        let Some([Some(position), Some(end)]) = ends else {
+            return Err(invalid(
+                "a gap is spanned by elements, discrete ports, sources and voltages with a \
+                 position and an end"
+                    .into(),
+            ));
+        };
+        for (path, (offset, anchor)) in [("position", position), ("end", end)] {
+            let Some(Anchor { node, at: Some(at) }) = anchor else {
+                return Err(invalid(format!(
+                    "{path}: a gap's ends anchor flat faces, with `at`"
+                )));
+            };
+            if offset {
+                return Err(invalid(format!(
+                    "{path}: a gap's ends take no coordinates; they lie where the faces overlap"
+                )));
+            }
+            let id = self.geometry.resolve(&node)?;
+            let shape = self
+                .geometry
+                .get(id)
+                .and_then(|node| node.shape())
+                .expect("checked with the anchor");
+            let zeros = shape.clone().map(&mut |_, _| 0.0);
+            if feature(&zeros, dimension, &at).is_none_or(|feature| feature.face.is_none()) {
+                return Err(invalid(format!(
+                    "{path}: '{at}' of '{}' is not a flat face; a gap spans the flat faces of \
+                     boxes, polygons and extrusions",
+                    self.geometry.path(id)
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// What `delete_node` of `ids` would leave hanging: loads inside them,
+    /// which go only `with_contents`, and anchors from loads that stay.
+    /// Returns the loads to delete.
+    pub(crate) fn loads_in(
+        &self,
+        ids: &BTreeSet<NodeId>,
+        with_contents: bool,
+        what: &str,
+    ) -> Result<Vec<Switchable>, ProjectError> {
+        let loads = self.loads();
+        let inside: Vec<&Load> = loads
+            .iter()
+            .filter(|load| load.parent.is_some_and(|parent| ids.contains(&parent)))
+            .collect();
+        if !inside.is_empty() && !with_contents {
+            return Err(ProjectError::InUse {
+                entity: what.to_owned(),
+                users: inside.iter().map(|load| load.label.clone()).collect(),
+            });
+        }
+        let anchoring: Vec<String> = loads
+            .iter()
+            .filter(|load| !inside.iter().any(|gone| gone.entity == load.entity))
+            .filter(|load| !load.anchors.is_disjoint(ids))
+            .map(|load| load.label.clone())
+            .collect();
+        if !anchoring.is_empty() {
+            return Err(ProjectError::InUse {
+                entity: what.to_owned(),
+                users: anchoring,
+            });
+        }
+        Ok(inside.iter().map(|load| load.entity).collect())
+    }
+
+    /// Checks loaded loads: their parents and anchors name nodes that exist,
+    /// by id, and their features and gaps are possible.
+    pub(crate) fn validate_places(&self) -> Result<(), String> {
+        let dimension = self.domain.dimension();
+        let check = |label: String,
+                     placing: &Placing,
+                     spots: Vec<Spot<'_, _>>,
+                     ends: Option<[Option<End>; 2]>| {
+            let mut placing = placing.clone();
+            let fail = |error: ProjectError| format!("{label}: {error}");
+            if matches!(placing.parent, Some(NodeRef::Path(_))) {
+                return Err(format!("{label}: a stored parent is an id"));
+            }
+            self.check_spots(spots).map_err(fail)?;
+            self.check_placing(&mut placing, ends).map_err(fail)
+        };
+        for (_, element) in self.elements.iter() {
+            let mut position = element.position().clone();
+            let mut end = element.end().cloned();
+            let ends = [Some(end_of(element.position())), element.end().map(end_of)];
+            let mut spots = vec![Spot::Point {
+                path: "position".into(),
+                point: &mut position,
+                axes: Vec::new(),
+            }];
+            if let Some(end) = &mut end {
+                spots.push(Spot::Point {
+                    path: "end".into(),
+                    point: end,
+                    axes: Vec::new(),
+                });
+            }
+            check(
+                format!("element '{}'", element.name()),
+                element.placing(),
+                spots,
+                Some(ends),
+            )?;
+        }
+        for (_, excitation) in self.excitations.iter() {
+            let mut kind = excitation.kind().clone();
+            let mut ends_kind = excitation.kind().clone();
+            let ends = ends_kind
+                .ends_mut()
+                .map(|(position, end)| [Some(end_of(position)), end.map(|end| end_of(end))]);
+            check(
+                format!("excitation '{}'", excitation.name()),
+                excitation.placing(),
+                kind.spots(dimension),
+                ends,
+            )?;
+        }
+        for (_, output) in self.outputs.iter() {
+            let mut kind = output.kind().clone();
+            let mut ends_kind = output.kind().clone();
+            let ends = ends_kind
+                .ends_mut()
+                .map(|(position, end)| [Some(end_of(position)), end.map(|end| end_of(end))]);
+            check(
+                format!("output '{}'", output.name()),
+                output.placing(),
+                kind.spots(dimension),
+                ends,
+            )?;
+        }
+        Ok(())
+    }
+}
+
+/// Places the points of elements, excitations and outputs for the model:
+/// every anchor and parent resolved into plain coordinates in meters.
+pub(crate) struct Placer {
+    dimension: Dimension,
+    /// Every node's map from its own frame to the world; `None` while a
+    /// transform has no constant value.
+    maps: BTreeMap<NodeId, Option<Affine>>,
+    /// Every object's shape in meters, when constant.
+    shapes: BTreeMap<NodeId, Option<Shape<Real>>>,
+    paths: BTreeMap<NodeId, String>,
+}
+
+fn value(value: Real) -> ExpressionValue {
+    ExpressionValue::Value { value }
+}
+
+impl Placer {
+    pub(crate) fn new(definition: &ProjectDefinition, si: &impl Fn(Quantity) -> Real) -> Self {
+        let nodes = &definition.geometry;
+        let mut maps = BTreeMap::new();
+        let mut shapes = BTreeMap::new();
+        let mut paths = BTreeMap::new();
+        for id in nodes.ids() {
+            // From the top down: the ancestors' maps, then its own.
+            let mut map = Some(Affine::IDENTITY);
+            for node in nodes.ancestors(Some(id)).into_iter().rev() {
+                let transform = nodes.get(node).expect("listed").transform();
+                let values = field_values(transform, &definition.expressions, si);
+                let own = constant_transform(&values).map(|t| Affine::of(&t));
+                map = map.zip(own).map(|(outer, own)| outer.then_after(&own));
+            }
+            maps.insert(id, map);
+            let node = nodes.get(id).expect("listed");
+            shapes.insert(
+                id,
+                node.shape().and_then(|shape| {
+                    constant_shape(&field_values(shape, &definition.expressions, si))
+                }),
+            );
+            paths.insert(id, nodes.path(id));
+        }
+        Placer {
+            dimension: definition.domain.dimension(),
+            maps,
+            shapes,
+            paths,
+        }
+    }
+
+    fn id(&self, node: &NodeRef) -> Result<NodeId, String> {
+        match node {
+            NodeRef::Id(id) if self.maps.contains_key(id) => Ok(*id),
+            NodeRef::Path(path) => self
+                .paths
+                .iter()
+                .find(|(_, other)| *other == path)
+                .map(|(id, _)| *id)
+                .ok_or_else(|| format!("there is no geometry node '{path}'")),
+            other => Err(format!("there is no geometry node {other}")),
+        }
+    }
+
+    fn map(&self, id: NodeId) -> Result<Affine, String> {
+        self.maps[&id].ok_or_else(|| {
+            format!(
+                "'{}' has a transform without a constant value, so it is nowhere yet",
+                self.paths[&id]
+            )
+        })
+    }
+
+    fn feature(&self, id: NodeId, at: &str) -> Result<Feature, String> {
+        let shape = self
+            .shapes
+            .get(&id)
+            .and_then(Option::as_ref)
+            .ok_or_else(|| {
+                format!(
+                    "the shape of '{}' has no constant value, or it is no object",
+                    self.paths[&id]
+                )
+            })?;
+        feature(shape, self.dimension, at)
+            .ok_or_else(|| format!("'{}' has no '{at}'", self.paths[&id]))
+    }
+
+    /// A point's frame: the map of the node it is in and its origin there.
+    fn frame(
+        &self,
+        point: &Point<ExpressionValue>,
+        placing: &Placing,
+    ) -> Result<Option<(Affine, [Real; 3])>, String> {
+        if let Some(anchor) = &point.anchor {
+            let id = self.id(&anchor.node)?;
+            let origin = match &anchor.at {
+                Some(at) => self.feature(id, at)?.point,
+                None => [0.0; 3],
+            };
+            return Ok(Some((self.map(id)?, origin)));
+        }
+        match placing.parent() {
+            Some(parent) => Ok(Some((self.map(parent)?, [0.0; 3]))),
+            None => Ok(None),
+        }
+    }
+
+    /// The point placed: anchors and parents resolved, with `axes` only.
+    /// Left as it is while a coordinate has no constant value, which its
+    /// field's issue reports.
+    fn place_point(
+        &self,
+        point: &mut Point<ExpressionValue>,
+        placing: &Placing,
+        axes: &[Axis],
+        whole: &[Axis],
+    ) -> Result<(), String> {
+        let Some((map, origin)) = self.frame(point, placing)? else {
+            return Ok(());
+        };
+        // A point on a port's face must stay on a face across the same axis.
+        if let Some(&normal) = whole.iter().find(|axis| !axes.contains(axis))
+            && !keeps_axis(&map.matrix, normal, whole)
+        {
+            return Err(format!(
+                "a transform turns it off its face, across {}; only turns by multiples of 90° \
+                 keep it there",
+                normal.name()
+            ));
+        }
+        let mut offset = [0.0; 3];
+        for (i, axis) in Axis::ALL.into_iter().enumerate() {
+            if let Some(field) = point.get(axis) {
+                match field.constant() {
+                    Some(v) => offset[i] = v,
+                    None => return Ok(()),
+                }
+            }
+        }
+        let world = place(&map, origin, offset);
+        *point = Point::new(None, None, None);
+        for (i, axis) in Axis::ALL.into_iter().enumerate() {
+            if axes.contains(&axis) {
+                match axis {
+                    Axis::X => point.x = Some(value(world[i])),
+                    Axis::Y => point.y = Some(value(world[i])),
+                    Axis::Z => point.z = Some(value(world[i])),
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Places `spots`, reporting what cannot be placed.
+    pub(crate) fn place(
+        &self,
+        target: IssueTarget,
+        label: &str,
+        placing: &Placing,
+        spots: Vec<Spot<'_, ExpressionValue>>,
+        issues: &mut Vec<ModelIssue>,
+    ) {
+        let whole = self.dimension.axes().to_vec();
+        let mut issue = |path: &str, message: String| {
+            issues.push(ModelIssue {
+                target,
+                field: Some(path.to_owned()),
+                code: IssueCode::Unplaceable,
+                message: format!("{label}: {path}: {message}"),
+            });
+        };
+        for spot in spots {
+            match spot {
+                Spot::Point { path, point, axes } => {
+                    if let Err(message) = self.place_point(point, placing, &axes, &whole) {
+                        issue(&path, message);
+                    }
+                }
+                Spot::Region { path, region, axes } => {
+                    let mut turned = false;
+                    let mut framed = false;
+                    for corner in [&region.min, &region.max] {
+                        match self.frame(corner, placing) {
+                            Ok(Some((map, _))) => {
+                                framed = true;
+                                turned |= !keeps_axes(&map.matrix, &whole);
+                            }
+                            Ok(None) => {}
+                            Err(message) => {
+                                issue(&path, message);
+                                turned = true;
+                            }
+                        }
+                    }
+                    if turned {
+                        issue(
+                            &path,
+                            "a transform turns this box off the axes, as the grid needs it; only \
+                             turns by multiples of 90° keep a box a box"
+                                .into(),
+                        );
+                        continue;
+                    }
+                    let mut failed = false;
+                    for corner in [&mut region.min, &mut region.max] {
+                        if let Err(message) = self.place_point(corner, placing, &axes, &whole) {
+                            issue(&path, message);
+                            failed = true;
+                        }
+                    }
+                    // A turn or mirror may swap the corners along an axis.
+                    if framed && !failed {
+                        for axis in Axis::ALL {
+                            let low = region.min.get(axis).and_then(ExpressionValue::constant);
+                            let high = region.max.get(axis).and_then(ExpressionValue::constant);
+                            if let (Some(low), Some(high)) = (low, high)
+                                && low > high
+                            {
+                                let (min, max) = (&mut region.min, &mut region.max);
+                                match axis {
+                                    Axis::X => std::mem::swap(&mut min.x, &mut max.x),
+                                    Axis::Y => std::mem::swap(&mut min.y, &mut max.y),
+                                    Axis::Z => std::mem::swap(&mut min.z, &mut max.z),
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Where a gap's ends lie, when it spans one: from the middle of the
+    /// overlap on the first face to the second.
+    pub(crate) fn gap(
+        &self,
+        placing: &Placing,
+        ends: Option<(&Point<ExpressionValue>, Option<&Point<ExpressionValue>>)>,
+    ) -> Option<Result<Ends, String>> {
+        if !placing.gap {
+            return None;
+        }
+        let (position, Some(end)) = ends? else {
+            return Some(Err("a gap needs a position and an end".into()));
+        };
+        let face = |point: &Point<ExpressionValue>| -> Result<Flat, String> {
+            let anchor = point
+                .anchor
+                .as_ref()
+                .ok_or("a gap's ends anchor flat faces")?;
+            let id = self.id(&anchor.node)?;
+            let at = anchor
+                .at
+                .as_deref()
+                .ok_or("a gap's ends anchor flat faces")?;
+            let feature = self.feature(id, at)?;
+            let face = feature
+                .face
+                .ok_or_else(|| format!("'{at}' of '{}' is not a flat face", self.paths[&id]))?;
+            Ok(face.mapped(&self.map(id)?))
+        };
+        Some(face(position).and_then(|first| {
+            let second = face(end)?;
+            gap(&first, &second)
+        }))
+    }
+
+    /// Writes a gap's ends into the points, in the axes of the dimension.
+    pub(crate) fn set_ends(
+        &self,
+        (from, to): Ends,
+        position: &mut Point<ExpressionValue>,
+        end: &mut Point<ExpressionValue>,
+    ) {
+        for (point, world) in [(position, from), (end, to)] {
+            *point = Point::new(None, None, None);
+            for (i, axis) in Axis::ALL.into_iter().enumerate() {
+                if self.dimension.has(axis) {
+                    match axis {
+                        Axis::X => point.x = Some(value(world[i])),
+                        Axis::Y => point.y = Some(value(world[i])),
+                        Axis::Z => point.z = Some(value(world[i])),
+                    }
+                }
+            }
+        }
+    }
+
+    /// The nodes out of the model: disabled, inside a disabled one, or
+    /// left out by `left_out` (with what is inside them).
+    pub(crate) fn gone(definition: &ProjectDefinition, left_out: &[NodeId]) -> BTreeSet<NodeId> {
+        let nodes = &definition.geometry;
+        nodes
+            .ids()
+            .into_iter()
+            .filter(|&id| {
+                nodes.ancestors(Some(id)).iter().any(|&above| {
+                    left_out.contains(&above)
+                        || nodes.get(above).is_some_and(|node| !node.enabled())
+                })
+            })
+            .collect()
+    }
+}
+
+/// What the model places: its points and the ends a gap may set.
+pub(crate) trait Placeable {
+    fn spots(&mut self, dimension: Dimension) -> Vec<Spot<'_, ExpressionValue>>;
+
+    fn ends(
+        &mut self,
+    ) -> Option<(
+        &mut Point<ExpressionValue>,
+        Option<&mut Point<ExpressionValue>>,
+    )>;
+}
+
+impl Placeable for ExcitationKind<ExpressionValue> {
+    fn spots(&mut self, dimension: Dimension) -> Vec<Spot<'_, ExpressionValue>> {
+        ExcitationKind::spots(self, dimension)
+    }
+
+    fn ends(
+        &mut self,
+    ) -> Option<(
+        &mut Point<ExpressionValue>,
+        Option<&mut Point<ExpressionValue>>,
+    )> {
+        self.ends_mut()
+    }
+}
+
+impl Placeable for OutputKind<ExpressionValue> {
+    fn spots(&mut self, dimension: Dimension) -> Vec<Spot<'_, ExpressionValue>> {
+        OutputKind::spots(self, dimension)
+    }
+
+    fn ends(
+        &mut self,
+    ) -> Option<(
+        &mut Point<ExpressionValue>,
+        Option<&mut Point<ExpressionValue>>,
+    )> {
+        self.ends_mut()
+    }
+}
+
+impl Placeable for ModelElement {
+    fn spots(&mut self, dimension: Dimension) -> Vec<Spot<'_, ExpressionValue>> {
+        let axes = dimension.axes().to_vec();
+        let mut spots = vec![Spot::Point {
+            path: "position".into(),
+            point: &mut self.position,
+            axes: axes.clone(),
+        }];
+        if let Some(end) = &mut self.end {
+            spots.push(Spot::Point {
+                path: "end".into(),
+                point: end,
+                axes,
+            });
+        }
+        spots
+    }
+
+    fn ends(
+        &mut self,
+    ) -> Option<(
+        &mut Point<ExpressionValue>,
+        Option<&mut Point<ExpressionValue>>,
+    )> {
+        Some((&mut self.position, self.end.as_mut()))
+    }
+}
+
+impl Placer {
+    /// Places what `item` gives: a gap's ends where its faces meet, every
+    /// other point by its anchor or parent.
+    pub(crate) fn place_all(
+        &self,
+        target: IssueTarget,
+        label: &str,
+        placing: &Placing,
+        item: &mut impl Placeable,
+        issues: &mut Vec<ModelIssue>,
+    ) {
+        let gap = self.gap(
+            placing,
+            item.ends()
+                .map(|(position, end)| (&*position, end.map(|end| &*end))),
+        );
+        self.place(target, label, placing, item.spots(self.dimension), issues);
+        match gap {
+            Some(Ok(ends)) => {
+                if let Some((position, Some(end))) = item.ends() {
+                    self.set_ends(ends, position, end);
+                }
+            }
+            Some(Err(message)) => issues.push(ModelIssue {
+                target,
+                field: Some("gap".into()),
+                code: IssueCode::Unplaceable,
+                message: format!("{label}: the gap: {message}"),
+            }),
+            None => {}
+        }
+    }
+}
+
+/// A point a node offers as an anchor, where it is now.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AnchorPoint {
+    /// The feature's name, as `at` takes it; absent for the node's origin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
+    /// Where it is, in the project's length unit, after every transform.
+    pub point: Point<Real>,
+    /// Whether it is the center of a flat face, which a gap can span to.
+    pub flat: bool,
+}
+
+impl ProjectDefinition {
+    /// The node's origin and its shape's features, where they are now;
+    /// `None` where a transform or the shape has no constant value.
+    pub fn anchor_points(&self, id: NodeId) -> Result<Vec<AnchorPoint>, ProjectError> {
+        let node = self
+            .geometry
+            .get(id)
+            .ok_or(ProjectError::NodeNotFound(id))?;
+        let units = self.units;
+        let si = |quantity| units.si_factor(quantity);
+        let placer = Placer::new(self, &si);
+        let Ok(map) = placer.map(id) else {
+            return Ok(Vec::new());
+        };
+        let length = si(Quantity::Length);
+        let dimension = self.domain.dimension();
+        let point = |world: [Real; 3]| {
+            let value = |axis: Axis, i: usize| dimension.has(axis).then(|| world[i] / length);
+            Point::new(value(Axis::X, 0), value(Axis::Y, 1), value(Axis::Z, 2))
+        };
+        let mut points = vec![AnchorPoint {
+            at: None,
+            point: point(map.apply([0.0; 3])),
+            flat: false,
+        }];
+        if node.shape().is_some()
+            && let Some(Some(shape)) = placer.shapes.get(&id)
+        {
+            points.extend(
+                crate::data::anchors::features(shape, dimension)
+                    .into_iter()
+                    .map(|feature| AnchorPoint {
+                        at: Some(feature.name),
+                        point: point(map.apply(feature.point)),
+                        flat: feature.face.is_some(),
+                    }),
+            );
+        }
+        Ok(points)
+    }
+}

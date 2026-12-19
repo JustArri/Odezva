@@ -661,7 +661,11 @@
                             position={kind.position}
                             end={kind.end}
                             commitPosition={(value) => patchKind(target, ['position'], value)}
-                            commitEnd={(value) => patchKind(target, ['end'], value ?? undefined)} />
+                            commitEnd={(value) => patchKind(target, ['end'], value ?? undefined)}
+                            parent={target.parent}
+                            gap={target.gap}
+                            commitPlacing={(placing) =>
+                                edits.excitations.update(store, target.id, placing)} />
                         <div class="grid grid-cols-2 gap-3">
                             <OptionalExpr
                                 label="Impedance"
@@ -914,7 +918,11 @@
                         position={kind.position}
                         end={kind.end}
                         commitPosition={(value) => patchKind(target, ['position'], value)}
-                        commitEnd={(value) => patchKind(target, ['end'], value ?? undefined)} />
+                        commitEnd={(value) => patchKind(target, ['end'], value ?? undefined)}
+                        parent={target.parent}
+                        gap={target.gap}
+                        commitPlacing={(placing) =>
+                            edits.excitations.update(store, target.id, placing)} />
                     <div class="grid grid-cols-2 gap-3">
                         <ExprInput
                             label="Polarization angle"

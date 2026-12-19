@@ -25,8 +25,9 @@ use crate::{
         node::{NodeId, NodeKind, Operation},
         object::Shape,
         output::{Component, MAX_ORDER, Orders, OutputId, OutputKind, Outputs, Sampling},
+        placing::Placer,
         project::{FREQUENCY_END, FREQUENCY_START, ProjectDefinition},
-        setup::{Disabled, Drive, SetupId, SolverSetup},
+        setup::{Disabled, Drive, SetupId, SolverSetup, Switchable},
         shapes::{Outline, ShapeError, constant_shape},
         signal::{SignalId, SignalKind, Signals},
         touchstone_block::BlockFit,
@@ -477,6 +478,10 @@ pub enum IssueCode {
     /// A warning: a boolean with nothing to combine, or nothing left to
     /// subtract from, which fills nothing.
     EmptyBoolean,
+    /// A point that cannot be placed: its anchor names a feature the shape
+    /// does not have, a transform turns a box or a port's face off the
+    /// axes, or a gap's faces do not face each other.
+    Unplaceable,
     /// A warning: a constant color channel outside 0 to 1, drawn clamped.
     ColorOutOfRange,
     /// A warning: a signal whose band does not cover the frequencies of
@@ -789,6 +794,21 @@ impl Model {
         let band = check_frequencies_of_interest(&frequencies_of_interest, &mut issues);
 
         let dimension = domain.dimension();
+        // What sits in a node out of the model goes with it.
+        let placer = Placer::new(definition, &si);
+        let gone = Placer::gone(definition, &left_out.geometry);
+        let mut excluded = left_out.clone();
+        for load in definition.loads() {
+            if load.parent.is_none_or(|parent| !gone.contains(&parent)) {
+                continue;
+            }
+            match load.entity {
+                Switchable::Element(id) => excluded.elements.push(id),
+                Switchable::Excitation(id) => excluded.excitations.push(id),
+                Switchable::Output(id) => excluded.outputs.push(id),
+                Switchable::Node(_) => {}
+            }
+        }
         let mut geometry_warnings = Vec::new();
         let mut flattener = Flattener {
             definition,
@@ -979,11 +999,12 @@ impl Model {
                     Axis::Z => (pad(Face::ZMin), pad(Face::ZMax)),
                 };
                 let mut min = Point::<Real> {
+                    anchor: None,
                     x: None,
                     y: None,
                     z: None,
                 };
-                let mut max = min;
+                let mut max = min.clone();
                 for &axis in dimension.axes() {
                     let (low, high) = boxes
                         .iter()
@@ -1003,15 +1024,21 @@ impl Model {
 
         let boundaries = domain.boundaries();
         let model_excitations = build_excitations(
-            excitations,
-            &left_out.excitations,
+            (excitations, &placer),
+            &excluded.excitations,
             dimension,
             boundaries,
             engine,
             si,
             &mut issues,
         );
-        let model_elements = build_elements(elements, &left_out.elements, engine, si, &mut issues);
+        let model_elements = build_elements(
+            (elements, &placer),
+            &excluded.elements,
+            engine,
+            si,
+            &mut issues,
+        );
         if dimension != Dimension::One {
             check_edges(dimension, &model_elements, &model_excitations, &mut issues);
         }
@@ -1019,18 +1046,18 @@ impl Model {
             dimension,
             &model_elements,
             &model_excitations,
-            extent,
+            extent.clone(),
             &mut issues,
         );
-        check_current_densities(&model_excitations, extent, &mut issues);
+        check_current_densities(&model_excitations, extent.clone(), &mut issues);
         if dimension != Dimension::One {
-            check_port_regions(&model_excitations, extent, &mut issues);
+            check_port_regions(&model_excitations, extent.clone(), &mut issues);
         }
         let model_outputs = build_outputs(
-            outputs,
-            left_out,
+            (outputs, &placer),
+            &excluded,
             (excitations, &model_excitations),
-            (dimension, extent),
+            (dimension, extent.clone()),
             engine,
             si,
             &mut issues,
@@ -1064,12 +1091,12 @@ impl Model {
                 });
             };
             for (index, &id) in values.excitations().unwrap_or_default().iter().enumerate() {
-                if left_out.excitations.contains(&id) {
+                if excluded.excitations.contains(&id) {
                     conflict(format!("excitations[{index}]"), id);
                 }
             }
             for (index, drive) in values.drives().iter().enumerate() {
-                if left_out.excitations.contains(&drive.excitation) {
+                if excluded.excitations.contains(&drive.excitation) {
                     conflict(
                         format!("simultaneous.drives[{index}].excitation"),
                         drive.excitation,
@@ -1097,7 +1124,7 @@ impl Model {
                     let mut ids = Vec::new();
                     for drive in &simultaneous.drives {
                         if !ids.contains(&drive.excitation)
-                            && !left_out.excitations.contains(&drive.excitation)
+                            && !excluded.excitations.contains(&drive.excitation)
                         {
                             ids.push(drive.excitation);
                         }
@@ -1107,7 +1134,7 @@ impl Model {
                 (None, Some(list)) => list
                     .iter()
                     .copied()
-                    .filter(|id| !left_out.excitations.contains(id))
+                    .filter(|id| !excluded.excitations.contains(id))
                     .collect(),
                 (None, None) => model_excitations
                     .iter()
@@ -1377,49 +1404,71 @@ impl<S: Fn(Quantity) -> Real> Flattener<'_, S> {
 
 /// `disabled` with every geometry node inside a listed one listed too,
 /// each list in id order, and ids that do not exist dropped.
-fn resolve_disabled(definition: &ProjectDefinition, disabled: &Disabled) -> Disabled {
+pub(crate) fn resolve_disabled(definition: &ProjectDefinition, disabled: &Disabled) -> Disabled {
     let nodes = &definition.geometry;
     fn sorted<T: Ord>(mut ids: Vec<T>) -> Vec<T> {
         ids.sort();
         ids.dedup();
         ids
     }
+    let geometry: Vec<NodeId> = sorted(
+        nodes
+            .ids()
+            .into_iter()
+            .filter(|&id| {
+                nodes
+                    .ancestors(Some(id))
+                    .iter()
+                    .any(|id| disabled.geometry.contains(id))
+            })
+            .collect(),
+    );
+    // What sits in a left-out node goes with it.
+    let inside: Vec<Switchable> = definition
+        .loads()
+        .into_iter()
+        .filter(|load| load.parent.is_some_and(|parent| geometry.contains(&parent)))
+        .map(|load| load.entity)
+        .collect();
+    fn with<T: Copy>(
+        listed: &[T],
+        inside: &[Switchable],
+        pick: fn(&Switchable) -> Option<T>,
+    ) -> Vec<T> {
+        listed
+            .iter()
+            .copied()
+            .chain(inside.iter().filter_map(pick))
+            .collect()
+    }
     Disabled {
-        geometry: sorted(
-            nodes
-                .ids()
-                .into_iter()
-                .filter(|&id| {
-                    nodes
-                        .ancestors(Some(id))
-                        .iter()
-                        .any(|id| disabled.geometry.contains(id))
-                })
-                .collect(),
-        ),
+        geometry,
         elements: sorted(
-            disabled
-                .elements
-                .iter()
-                .copied()
-                .filter(|&id| definition.elements.get(id).is_some())
-                .collect(),
+            with(&disabled.elements, &inside, |load| match load {
+                Switchable::Element(id) => Some(*id),
+                _ => None,
+            })
+            .into_iter()
+            .filter(|&id| definition.elements.get(id).is_some())
+            .collect(),
         ),
         excitations: sorted(
-            disabled
-                .excitations
-                .iter()
-                .copied()
-                .filter(|&id| definition.excitations.get(id).is_some())
-                .collect(),
+            with(&disabled.excitations, &inside, |load| match load {
+                Switchable::Excitation(id) => Some(*id),
+                _ => None,
+            })
+            .into_iter()
+            .filter(|&id| definition.excitations.get(id).is_some())
+            .collect(),
         ),
         outputs: sorted(
-            disabled
-                .outputs
-                .iter()
-                .copied()
-                .filter(|&id| definition.outputs.get(id).is_some())
-                .collect(),
+            with(&disabled.outputs, &inside, |load| match load {
+                Switchable::Output(id) => Some(*id),
+                _ => None,
+            })
+            .into_iter()
+            .filter(|&id| definition.outputs.get(id).is_some())
+            .collect(),
         ),
     }
 }
@@ -1564,7 +1613,7 @@ fn check_frequencies_of_interest(
 }
 
 fn build_excitations(
-    excitations: &Excitations,
+    (excitations, placer): (&Excitations, &Placer),
     left_out: &[ExcitationId],
     dimension: Dimension,
     boundaries: Faces<Boundary>,
@@ -1581,7 +1630,14 @@ fn build_excitations(
             continue;
         }
         let target = IssueTarget::Excitation { id };
-        let kind = field_values(excitation.kind(), engine, si);
+        let mut kind = field_values(excitation.kind(), engine, si);
+        placer.place_all(
+            target,
+            &format!("excitation '{}'", excitation.name()),
+            excitation.placing(),
+            &mut kind,
+            issues,
+        );
         check_fields(target, "", &kind, issues);
         let mut issue = |field: &str, code, message: String| {
             issues.push(ModelIssue {
@@ -2264,7 +2320,7 @@ fn check_value(
 }
 
 fn build_outputs(
-    outputs: &Outputs,
+    (outputs, placer): (&Outputs, &Placer),
     left_out: &Disabled,
     (defined, excitations): (&Excitations, &[ModelExcitation]),
     (dimension, extent): (Dimension, Option<Bounds>),
@@ -2280,6 +2336,13 @@ fn build_outputs(
         }
         let target = IssueTarget::Output { id };
         let mut kind = field_values(output.kind(), engine, si);
+        placer.place_all(
+            target,
+            &format!("output '{}'", output.name()),
+            output.placing(),
+            &mut kind,
+            issues,
+        );
         check_fields(target, "", &kind, issues);
         let mut issue = |field: Option<&str>, code, message: String| {
             issues.push(ModelIssue {
@@ -2296,7 +2359,7 @@ fn build_outputs(
         } = &kind
             && let Some(bounds) = constant_bounds(&region.min, &region.max)
         {
-            check_region(&bounds, extent, &mut issue);
+            check_region(&bounds, extent.clone(), &mut issue);
         }
 
         let (band, conversion) = kind.spectral();
@@ -2341,7 +2404,7 @@ fn build_outputs(
                         "1D fields are transverse: their z component is always zero".into(),
                     );
                 }
-                if let (Some(point), Some(extent)) = (constant_point(position), extent)
+                if let (Some(point), Some(extent)) = (constant_point(position), extent.clone())
                     && !extent.contains(&point)
                 {
                     issue(
@@ -2389,7 +2452,7 @@ fn build_outputs(
             OutputKind::Voltage { position, end, .. } => {
                 let ends = [("position", &*position), ("end", &*end)];
                 for (name, point) in ends {
-                    if let (Some(point), Some(extent)) = (constant_point(point), extent)
+                    if let (Some(point), Some(extent)) = (constant_point(point), extent.clone())
                         && !extent.contains(&point)
                     {
                         issue(
@@ -2416,7 +2479,7 @@ fn build_outputs(
             }
             OutputKind::Current { region, .. } => {
                 if let Some(bounds) = constant_bounds(&region.min, &region.max) {
-                    check_region(&bounds, extent, &mut issue);
+                    check_region(&bounds, extent.clone(), &mut issue);
                     let flat: Vec<Axis> = Axis::ALL
                         .into_iter()
                         .filter(|&axis| bounds.along(axis).is_some_and(|r| r.end == r.start))
@@ -2557,7 +2620,7 @@ fn check_current_densities(
             );
             continue;
         }
-        check_region(&bounds, extent, &mut issue);
+        check_region(&bounds, extent.clone(), &mut issue);
     }
 }
 
@@ -2838,7 +2901,7 @@ fn check_capabilities(
 /// The model's elements, each checked: its fields, a position strictly
 /// inside the extent, and no other element at the same place.
 fn build_elements(
-    elements: &Elements,
+    (elements, placer): (&Elements, &Placer),
     left_out: &[ElementId],
     engine: &Engine,
     si: impl Fn(Quantity) -> Real + Copy,
@@ -2866,7 +2929,7 @@ fn build_elements(
             },
             _ => None,
         };
-        let built = ModelElement {
+        let mut built = ModelElement {
             id,
             name: element.name().to_owned(),
             position: field_values(element.position(), engine, si),
@@ -2874,6 +2937,13 @@ fn build_elements(
             circuit,
             block_fit,
         };
+        placer.place_all(
+            target,
+            &format!("element '{}'", element.name()),
+            element.placing(),
+            &mut built,
+            issues,
+        );
         check_fields(target, "position.", &built.position, issues);
         if let Some(end) = &built.end {
             check_fields(target, "end.", end, issues);
@@ -2939,6 +3009,7 @@ fn check_sheets(
             }
             Some(end) => {
                 let middle = Point {
+                    anchor: None,
                     x: point.x.zip(end.x).map(|(a, b)| (a + b) / 2.0),
                     y: point.y.zip(end.y).map(|(a, b)| (a + b) / 2.0),
                     z: point.z.zip(end.z).map(|(a, b)| (a + b) / 2.0),
@@ -2946,8 +3017,8 @@ fn check_sheets(
                 extent.contains(&point) && extent.contains(end) && extent.contains_strictly(&middle)
             }
         };
-        if let Some(extent) = extent
-            && !inside(&extent)
+        if let Some(extent) = &extent
+            && !inside(extent)
         {
             issues.push(ModelIssue {
                 target,
@@ -3200,6 +3271,7 @@ fn constant_point(point: &Point<ExpressionValue>) -> Option<Point<Real>> {
         None => Some(None),
     };
     Some(Point {
+        anchor: None,
         x: value(&point.x)?,
         y: value(&point.y)?,
         z: value(&point.z)?,

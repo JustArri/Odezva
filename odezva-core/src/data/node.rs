@@ -248,6 +248,10 @@ impl NodeInput {
     pub fn with_transform(self, transform: Transform<String>) -> Self {
         Self { transform, ..self }
     }
+
+    pub fn with_children(self, children: Vec<NodeInput>) -> Self {
+        Self { children, ..self }
+    }
 }
 
 /// Changes to a node; absent fields are kept, and a node keeps its kind.

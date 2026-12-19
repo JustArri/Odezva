@@ -85,10 +85,10 @@ impl<F> Transform<F> {
     /// ("transform").
     pub fn check_axes(&self, dimension: Dimension, what: &str) -> Result<(), String> {
         if let Some(translate) = &self.translate {
-            translate.check_axes(dimension, &format!("{what}.translate"))?;
+            translate.check_plain_axes(dimension, &format!("{what}.translate"))?;
         }
         if let Some(origin) = &self.origin {
-            origin.check_axes(dimension, &format!("{what}.origin"))?;
+            origin.check_plain_axes(dimension, &format!("{what}.origin"))?;
         }
         if let Some(scale) = &self.scale {
             for (axis, value) in [
