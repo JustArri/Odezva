@@ -122,6 +122,7 @@ impl Outline {
         if let Outline::Boolean { .. } = self {
             let leaves = self.leaves();
             let point = |at: [Real; 3]| Point {
+                anchor: None,
                 x: Some(at[0]),
                 y: Some(at[1]),
                 z: Some(at[2]),
@@ -667,6 +668,7 @@ mod tests {
 
     fn p(x: Real, y: Real, z: Real) -> Point<Real> {
         Point {
+            anchor: None,
             x: Some(x),
             y: Some(y),
             z: Some(z),

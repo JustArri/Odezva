@@ -8,11 +8,12 @@
 use crate::{
     Real,
     data::{
+        anchors::Spot,
         domain::{Dimension, Domain, DomainInfo, DomainPatch},
         element::{ElementId, ElementInfo, ElementInput, ElementPatch, Elements},
         excitation::{ExcitationId, ExcitationInfo, ExcitationInput, ExcitationPatch, Excitations},
         field::{ExprField, ExprInfo, FieldError, FieldSpec, Quantity},
-        geometry::Point,
+        geometry::{Anchor, Point},
         material::{MaterialId, MaterialInfo, MaterialInput, MaterialPatch, Materials},
         model::Model,
         node::{
@@ -22,6 +23,7 @@ use crate::{
         object::{ObjectInput, ObjectPatch},
         order::Order,
         output::{OutputId, OutputInfo, OutputInput, OutputKind, OutputPatch, Outputs},
+        placing::{AnchorPoint, End, end_of},
         setup::{SetupId, SetupInfo, SetupInput, SetupPatch, Setups, SolverSetup, Switchable},
         signal::{SignalId, SignalInfo, SignalInput, SignalPatch, Signals},
         units::{Interval, Units},
@@ -82,6 +84,10 @@ pub enum ProjectError {
 
     #[error("{0}")]
     InvalidNode(String),
+
+    /// A point's anchor, a parent or a gap that cannot be.
+    #[error("{0}")]
+    InvalidAnchor(String),
 
     #[error("signal {0} not found")]
     SignalNotFound(SignalId),
@@ -421,8 +427,55 @@ impl ProjectDefinition {
                 users: self.geometry.children(id),
             });
         }
-        for child in children {
-            self.delete_node(child, true)?;
+        let subtree: std::collections::BTreeSet<NodeId> = self
+            .geometry
+            .ids()
+            .into_iter()
+            .filter(|&node| self.geometry.ancestors(Some(node)).contains(&id))
+            .collect();
+        let what = format!("'{}'", self.geometry.path(id));
+        let mut loads = self.loads_in(&subtree, with_contents, &what)?;
+        // Outputs first, as they may list the excitations going too.
+        loads.sort_by_key(|load| !matches!(load, Switchable::Output(_)));
+        for load in loads {
+            self.delete_load(load)?;
+        }
+        self.delete_subtree(id)
+    }
+
+    /// Deletes an element, excitation or output that sits in a deleted
+    /// node; an excitation only while no other output lists it.
+    fn delete_load(&mut self, load: Switchable) -> Result<(), ProjectError> {
+        match load {
+            Switchable::Element(id) => {
+                self.elements.delete(id, &mut self.expressions)?;
+            }
+            Switchable::Output(id) => {
+                self.outputs.delete(id, &mut self.expressions)?;
+            }
+            Switchable::Excitation(id) => {
+                let users = self.outputs.using_excitation(id);
+                if !users.is_empty() {
+                    let name = self.excitations.get(id).map(|e| e.name().to_owned());
+                    return Err(ProjectError::InUse {
+                        entity: format!("excitation '{}'", name.unwrap_or_default()),
+                        users: users
+                            .into_iter()
+                            .map(|name| format!("output '{name}'"))
+                            .collect(),
+                    });
+                }
+                self.excitations.delete(id, &mut self.expressions)?;
+            }
+            Switchable::Node(_) => unreachable!("loads are not nodes"),
+        }
+        self.setups.forget(load);
+        Ok(())
+    }
+
+    fn delete_subtree(&mut self, id: NodeId) -> Result<(), ProjectError> {
+        for child in self.children(Some(id)) {
+            self.delete_subtree(child)?;
         }
         self.geometry.delete(id, &mut self.expressions)?;
         self.order.remove(id);
@@ -519,6 +572,7 @@ impl ProjectDefinition {
         self.signals.validate()?;
         self.excitations.validate(self.domain.dimension())?;
         self.outputs.validate(self.domain.dimension())?;
+        self.validate_places()?;
         self.setups.validate()?;
         for (_, setup) in self.setups.iter() {
             if let Some(missing) = setup
@@ -1145,12 +1199,19 @@ impl Project {
         Ok((ids, model))
     }
 
+    /// The node's origin and its shape's features, where they are now, in
+    /// the project's length unit.
+    pub fn anchor_points(&self, id: NodeId) -> Result<Vec<AnchorPoint>, ProjectError> {
+        self.definition.anchor_points(id)
+    }
+
     /// What fills `point`, in the project's length unit, as the solvers
     /// would see it: the front object or boolean there, or the background.
     pub fn content_at(&self, point: Point<Real>) -> PointContent {
         let definition = &self.definition;
         let length = definition.units.si_factor(Quantity::Length);
         let point = Point {
+            anchor: None,
             x: point.x.map(|x| x * length),
             y: point.y.map(|y| y * length),
             z: point.z.map(|z| z * length),
@@ -1198,8 +1259,14 @@ impl Project {
             .info(id, &self.definition.expressions)
     }
 
-    pub fn create_element(&mut self, input: ElementInput) -> Result<ElementId, ProjectError> {
+    pub fn create_element(&mut self, mut input: ElementInput) -> Result<ElementId, ProjectError> {
         let definition = &mut self.definition;
+        definition.check_spots(element_spots(&mut input.position, input.end.as_mut()))?;
+        let ends = [
+            Some(end_of(&input.position)),
+            input.end.as_ref().map(end_of),
+        ];
+        definition.check_placing(&mut input.placing, Some(ends))?;
         let (id, changes) = definition.elements.create(
             input,
             definition.domain.dimension(),
@@ -1213,9 +1280,56 @@ impl Project {
     pub fn update_element(
         &mut self,
         id: ElementId,
-        patch: ElementPatch,
+        mut patch: ElementPatch,
     ) -> Result<(), ProjectError> {
         let definition = &mut self.definition;
+        let stored = definition
+            .elements
+            .get(id)
+            .ok_or(ProjectError::ElementNotFound(id))?;
+        let position = match &patch.position {
+            Some(position) => end_of(position),
+            None => end_of(stored.position()),
+        };
+        let end = match &patch.end {
+            Some(end) => end.as_ref().map(end_of),
+            None => stored.end().map(end_of),
+        };
+        let mut placing = patch.placing.applied(stored.placing());
+        let mut position_point = patch.position.take();
+        let mut end_point = patch.end.take();
+        if let Some(position) = &mut position_point {
+            definition.check_spots(element_spots(position, None))?;
+        }
+        if let Some(Some(end)) = &mut end_point {
+            definition.check_spots(vec![Spot::Point {
+                path: "end".into(),
+                point: end,
+                axes: Vec::new(),
+            }])?;
+        }
+        let resolve = |point: &Option<Point<String>>, (offset, _): (bool, Option<Anchor>)| {
+            (
+                offset,
+                point.as_ref().and_then(|point| point.anchor.clone()),
+            )
+        };
+        let ends = [
+            Some(match &position_point {
+                Some(_) => resolve(&position_point, position),
+                None => end_of(stored.position()),
+            }),
+            match &end_point {
+                Some(point) => end.map(|end| resolve(point, end)),
+                None => end,
+            },
+        ];
+        definition.check_placing(&mut placing, Some(ends))?;
+        patch.position = position_point;
+        patch.end = end_point;
+        if patch.placing.parent.is_some() {
+            patch.placing.parent = Some(placing.parent);
+        }
         let changes = definition.elements.update(
             id,
             patch,
@@ -1241,6 +1355,18 @@ impl Project {
     /// Nothing changes if any node is rejected.
     pub fn replace_geometry(&mut self, inputs: Vec<NodeInput>) -> Result<(), ProjectError> {
         self.atomically(|definition| {
+            let placed: Vec<String> = definition
+                .loads()
+                .into_iter()
+                .filter(|load| load.parent.is_some() || !load.anchors.is_empty())
+                .map(|load| load.label)
+                .collect();
+            if !placed.is_empty() {
+                return Err(ProjectError::InUse {
+                    entity: "the geometry".into(),
+                    users: placed,
+                });
+            }
             let changes = definition.geometry.clear(&mut definition.expressions);
             drop(changes);
             definition.order = Order::default();
@@ -1336,11 +1462,16 @@ impl Project {
             Some(signal) => self.check_signal(signal)?,
             None => self.definition.signals.builtin(),
         };
+        let mut input = input;
         let definition = &mut self.definition;
+        definition.check_spots(input.kind.spots(definition.domain.dimension()))?;
+        let ends = kind_ends(input.kind.clone().ends_mut());
+        definition.check_placing(&mut input.placing, ends)?;
         let (id, changes) = definition.excitations.create(
             &input.name,
             signal,
             input.kind,
+            input.placing,
             definition.domain.dimension(),
             &mut definition.expressions,
         )?;
@@ -1352,12 +1483,31 @@ impl Project {
     pub fn update_excitation(
         &mut self,
         id: ExcitationId,
-        patch: ExcitationPatch,
+        mut patch: ExcitationPatch,
     ) -> Result<(), ProjectError> {
         if let Some(signal) = patch.signal {
             self.check_signal(signal)?;
         }
         let definition = &mut self.definition;
+        let stored = definition
+            .excitations
+            .get(id)
+            .ok_or(ProjectError::ExcitationNotFound(id))?;
+        let dimension = definition.domain.dimension();
+        let mut placing = patch.placing.applied(stored.placing());
+        let ends = match &mut patch.kind {
+            Some(kind) => {
+                let ends = kind_ends(kind.clone().ends_mut());
+                definition.check_spots(kind.spots(dimension))?;
+                ends
+            }
+            None => kind_ends(stored.kind().clone().ends_mut()),
+        };
+        let ends = ends.map(|ends| ends.map(|end| end.map(|end| resolved(definition, end))));
+        definition.check_placing(&mut placing, ends)?;
+        if patch.placing.parent.is_some() {
+            patch.placing.parent = Some(placing.parent);
+        }
         let changes = definition.excitations.update(
             id,
             patch,
@@ -1412,9 +1562,12 @@ impl Project {
             .info(id, &self.definition.expressions)
     }
 
-    pub fn create_output(&mut self, input: OutputInput) -> Result<OutputId, ProjectError> {
+    pub fn create_output(&mut self, mut input: OutputInput) -> Result<OutputId, ProjectError> {
         self.check_excitations(&input.kind)?;
         let definition = &mut self.definition;
+        definition.check_spots(input.kind.spots(definition.domain.dimension()))?;
+        let ends = kind_ends(input.kind.clone().ends_mut());
+        definition.check_placing(&mut input.placing, ends)?;
         let (id, changes) = definition.outputs.create(
             input,
             definition.domain.dimension(),
@@ -1425,11 +1578,34 @@ impl Project {
     }
 
     /// Applies a patch, all of it or nothing.
-    pub fn update_output(&mut self, id: OutputId, patch: OutputPatch) -> Result<(), ProjectError> {
+    pub fn update_output(
+        &mut self,
+        id: OutputId,
+        mut patch: OutputPatch,
+    ) -> Result<(), ProjectError> {
         if let Some(kind) = &patch.kind {
             self.check_excitations(kind)?;
         }
         let definition = &mut self.definition;
+        let stored = definition
+            .outputs
+            .get(id)
+            .ok_or(ProjectError::OutputNotFound(id))?;
+        let dimension = definition.domain.dimension();
+        let mut placing = patch.placing.applied(stored.placing());
+        let ends = match &mut patch.kind {
+            Some(kind) => {
+                let ends = kind_ends(kind.clone().ends_mut());
+                definition.check_spots(kind.spots(dimension))?;
+                ends
+            }
+            None => kind_ends(stored.kind().clone().ends_mut()),
+        };
+        let ends = ends.map(|ends| ends.map(|end| end.map(|end| resolved(definition, end))));
+        definition.check_placing(&mut placing, ends)?;
+        if patch.placing.parent.is_some() {
+            patch.placing.parent = Some(placing.parent);
+        }
         let changes = definition.outputs.update(
             id,
             patch,
@@ -1593,6 +1769,42 @@ fn check_name(name: &str) -> Result<(), ProjectError> {
         return Err(ProjectError::EmptyName);
     }
     Ok(())
+}
+
+/// An element's points as spots.
+fn element_spots<'a, F>(
+    position: &'a mut Point<F>,
+    end: Option<&'a mut Point<F>>,
+) -> Vec<Spot<'a, F>> {
+    let mut spots = vec![Spot::Point {
+        path: "position".into(),
+        point: position,
+        axes: Vec::new(),
+    }];
+    if let Some(end) = end {
+        spots.push(Spot::Point {
+            path: "end".into(),
+            point: end,
+            axes: Vec::new(),
+        });
+    }
+    spots
+}
+
+/// A kind's two ends, for gap checks.
+fn kind_ends<F>(ends: Option<(&mut Point<F>, Option<&mut Point<F>>)>) -> Option<[Option<End>; 2]> {
+    ends.map(|(position, end)| [Some(end_of(position)), end.map(|end| end_of(end))])
+}
+
+/// An end with its anchor's node stored by id, when it names one.
+fn resolved(definition: &ProjectDefinition, (offset, anchor): End) -> End {
+    let anchor = anchor.map(|mut anchor| {
+        if let Ok(id) = definition.geometry.resolve(&anchor.node) {
+            anchor.node = NodeRef::Id(id);
+        }
+        anchor
+    });
+    (offset, anchor)
 }
 
 #[cfg(test)]
@@ -1913,6 +2125,7 @@ mod tests {
                     shape: Some(Shape::Box {
                         min: Point::z("0".into()),
                         max: Point {
+                            anchor: None,
                             x: None,
                             y: None,
                             z: None,
@@ -1952,7 +2165,13 @@ mod tests {
         assert!(model.is_valid(), "{:?}", model.issues);
         assert_eq!(model.geometry.len(), 1);
         assert_eq!(
-            model.domain.extent.unwrap().along(Axis::Z).map(|z| z.end),
+            model
+                .domain
+                .extent
+                .clone()
+                .unwrap()
+                .along(Axis::Z)
+                .map(|z| z.end),
             Some(1e-3)
         );
 
@@ -2856,7 +3075,7 @@ mod tests {
             .unwrap();
         let model = project.update_model();
         assert!(model.is_valid(), "{:?}", model.issues);
-        let extent = model.domain.extent.unwrap().along(Axis::Z).unwrap();
+        let extent = model.domain.extent.clone().unwrap().along(Axis::Z).unwrap();
         assert_eq!((extent.start, extent.end), (0.5e-3, 6e-3));
 
         // A rejected patch changes nothing.
@@ -2954,6 +3173,7 @@ mod tests {
 
     fn port(name: &str, face: Face) -> ExcitationInput {
         ExcitationInput {
+            placing: Default::default(),
             name: name.into(),
             signal: None,
             kind: ExcitationKind::port(face),
@@ -3089,6 +3309,7 @@ mod tests {
             .unwrap();
         project
             .create_excitation(ExcitationInput {
+                placing: Default::default(),
                 name: "wave".into(),
                 signal: None,
                 kind: ExcitationKind::plane_wave_z(true, "0", "1 + $t"),
@@ -3207,6 +3428,7 @@ mod tests {
         let mut project = project();
         add(&mut project, "0", "1");
         let port = |name: &str, angles: &[&str]| ExcitationInput {
+            placing: Default::default(),
             name: name.into(),
             signal: None,
             kind: ExcitationKind::port_with_angles(Face::ZMin, angles),
@@ -3244,6 +3466,7 @@ mod tests {
         let mut wave = ExcitationKind::plane_wave_z(false, "30", "1");
         project
             .create_excitation(ExcitationInput {
+                placing: Default::default(),
                 name: "back".into(),
                 signal: None,
                 kind: wave.clone(),
@@ -3257,6 +3480,7 @@ mod tests {
         direction.theta = "45".into();
         let oblique = project
             .create_excitation(ExcitationInput {
+                placing: Default::default(),
                 name: "oblique".into(),
                 signal: None,
                 kind: wave,
@@ -3317,6 +3541,7 @@ mod tests {
         };
         let id = project
             .create_output(OutputInput {
+                placing: Default::default(),
                 name: "converted".into(),
                 kind: converted(Some(("0", "5")), "2", -1, 3),
             })
@@ -3389,6 +3614,7 @@ mod tests {
 
     fn element(name: &str, z: &str, circuit: Circuit<String>) -> ElementInput {
         ElementInput {
+            placing: Default::default(),
             name: name.into(),
             position: Point::z(z.into()),
             end: None,
@@ -3405,6 +3631,7 @@ mod tests {
             .create_element(element("screen", "5", Circuit::resistor("376.73")))
             .unwrap();
         let port = |z: &str| ExcitationInput {
+            placing: Default::default(),
             name: format!("feed {z}"),
             signal: None,
             kind: ExcitationKind::discrete_port_z(z),
@@ -3426,6 +3653,7 @@ mod tests {
         }
         let crooked = project
             .create_excitation(ExcitationInput {
+                placing: Default::default(),
                 name: "crooked".into(),
                 signal: None,
                 kind,
@@ -3462,6 +3690,7 @@ mod tests {
         }
         let error = project
             .create_excitation(ExcitationInput {
+                placing: Default::default(),
                 name: "sideways".into(),
                 signal: None,
                 kind,
@@ -3498,6 +3727,7 @@ mod tests {
         let mut excite = |name: &str, kind| {
             project
                 .create_excitation(ExcitationInput {
+                    placing: Default::default(),
                     name: name.into(),
                     signal: None,
                     kind,
@@ -3511,6 +3741,7 @@ mod tests {
         // need not excite them.
         project
             .create_output(OutputInput {
+                placing: Default::default(),
                 name: "S".into(),
                 kind: OutputKind::SParameters {
                     ports: None,
@@ -3647,6 +3878,7 @@ mod tests {
         let mut create = |name: &str, kind| {
             project
                 .create_excitation(ExcitationInput {
+                    placing: Default::default(),
                     name: name.into(),
                     signal: None,
                     kind,
@@ -3702,6 +3934,7 @@ mod tests {
         let mut create = |name: &str, kind| {
             project
                 .create_excitation(ExcitationInput {
+                    placing: Default::default(),
                     name: name.into(),
                     signal: None,
                     kind,
@@ -3739,6 +3972,7 @@ mod tests {
         // The density may vary in space, not in time.
         let error = project
             .create_excitation(ExcitationInput {
+                placing: Default::default(),
                 name: "pulsing".into(),
                 signal: None,
                 kind: ExcitationKind::current_density_z("2", "4", "sin($t)"),
@@ -3784,6 +4018,7 @@ mod tests {
         let mut create = |name: &str, kind| {
             project
                 .create_excitation(ExcitationInput {
+                    placing: Default::default(),
                     name: name.into(),
                     signal: None,
                     kind,
@@ -4007,8 +4242,10 @@ mod tests {
         );
         assert_eq!(
             refused(project.create_element(ElementInput {
+                placing: Default::default(),
                 name: "flat".into(),
                 position: Point {
+                    anchor: None,
                     x: Some("1".into()),
                     y: None,
                     z: Some("3".into()),
@@ -4063,6 +4300,7 @@ mod tests {
 
     fn probe(name: &str, component: Component, position: &str) -> OutputInput {
         OutputInput {
+            placing: Default::default(),
             name: name.into(),
             kind: OutputKind::FieldProbe {
                 field: ProbeField::E,
@@ -4124,6 +4362,7 @@ mod tests {
         let p1 = project.create_excitation(port("p1", Face::ZMin)).unwrap();
         let wave = project
             .create_excitation(ExcitationInput {
+                placing: Default::default(),
                 name: "wave".into(),
                 signal: None,
                 kind: ExcitationKind::plane_wave_z(true, "0", "1"),
@@ -4135,6 +4374,7 @@ mod tests {
             .unwrap();
         let s = project
             .create_output(OutputInput {
+                placing: Default::default(),
                 name: "s".into(),
                 kind: OutputKind::SParameters {
                     ports: None,
@@ -4144,6 +4384,7 @@ mod tests {
             .unwrap();
         project
             .create_output(OutputInput {
+                placing: Default::default(),
                 name: "movie".into(),
                 kind: OutputKind::FieldMonitor {
                     field: MonitorField::E,
@@ -4163,6 +4404,7 @@ mod tests {
         ));
         assert!(matches!(
             project.create_output(OutputInput {
+                placing: Default::default(),
                 name: "bad".into(),
                 kind: OutputKind::SParameters {
                     ports: Some(vec![ExcitationId(9)]),
@@ -4228,6 +4470,7 @@ mod tests {
         let mut project = project();
         add(&mut project, "0", "10");
         let movie = |name: &str, start: &str, end: Option<&str>| OutputInput {
+            placing: Default::default(),
             name: name.into(),
             kind: OutputKind::FieldMonitor {
                 field: MonitorField::E,
@@ -4276,6 +4519,7 @@ mod tests {
         let mut project = project();
         add(&mut project, "0", "10");
         let monitor = |name: &str, region: Region<String>| OutputInput {
+            placing: Default::default(),
             name: name.into(),
             kind: OutputKind::FieldMonitor {
                 field: MonitorField::E,
@@ -4486,6 +4730,7 @@ mod tests {
         .unwrap();
         let vacuum = project.materials()[0].id;
         let point = |x: &str, y: &str, z: &str| Point {
+            anchor: None,
             x: Some(x.to_owned()),
             y: Some(y.to_owned()),
             z: Some(z.to_owned()),
@@ -4528,6 +4773,7 @@ mod tests {
     fn voltage_paths_and_current_loops_are_checked() {
         use crate::data::{geometry::Region, output::OutputInput};
         let point = |x: &str, y: &str, z: &str| Point {
+            anchor: None,
             x: Some(x.to_owned()),
             y: Some(y.to_owned()),
             z: Some(z.to_owned()),
@@ -4549,6 +4795,7 @@ mod tests {
         add(&mut project, "0", "1");
         let flat = project
             .create_output(OutputInput {
+                placing: Default::default(),
                 name: "V".into(),
                 kind: voltage(Point::z("0".into()), Point::z("1".into())),
             })
@@ -4579,6 +4826,7 @@ mod tests {
         let mut add_output = |name: &str, kind| {
             project
                 .create_output(OutputInput {
+                    placing: Default::default(),
                     name: name.into(),
                     kind,
                 })
@@ -4640,6 +4888,7 @@ mod tests {
                 vacuum,
                 Shape::Sphere {
                     center: Point {
+                        anchor: None,
                         x: Some("0".into()),
                         y: Some("0".into()),
                         z: Some("0".into()),
@@ -4649,6 +4898,7 @@ mod tests {
             ))
             .unwrap();
         let corner = |x: &str, y: &str| Point {
+            anchor: None,
             x: Some(x.to_owned()),
             y: Some(y.to_owned()),
             z: None,
@@ -4656,6 +4906,7 @@ mod tests {
         // The rectangle's corners, (x, y) each.
         type Corners<'a> = Option<((&'a str, &'a str), (&'a str, &'a str))>;
         let port = |name: &str, region: Corners, numbers: &[u32]| ExcitationInput {
+            placing: Default::default(),
             name: name.into(),
             signal: None,
             kind: ExcitationKind::WaveguidePort {
@@ -4987,7 +5238,7 @@ mod tests {
             .unwrap();
         let model = project.update_model();
         assert!(model.is_valid(), "{:?}", model.issues);
-        let extent = model.domain.extent.unwrap();
+        let extent = model.domain.extent.clone().unwrap();
         let along = |axis| extent.along(axis).map(|range| (range.start, range.end));
         let (x, z) = (along(Axis::X).unwrap(), along(Axis::Z).unwrap());
         assert!((x.0 + 1e-3).abs() < 1e-12 && (x.1 - 4e-3).abs() < 1e-12);
@@ -5330,6 +5581,7 @@ mod tests {
         };
         let oblique = project
             .create_excitation(ExcitationInput {
+                placing: Default::default(),
                 name: "oblique".into(),
                 signal: None,
                 kind: wave("30", "180"),
@@ -5423,6 +5675,7 @@ mod tests {
             .unwrap();
         let wave = project
             .create_excitation(ExcitationInput {
+                placing: Default::default(),
                 name: "wave".into(),
                 signal: None,
                 kind: ExcitationKind::plane_wave_z(true, "0", "1"),
@@ -5498,6 +5751,7 @@ mod tests {
         let mut element = |name: &str, end: Option<(&str, &str)>| {
             project
                 .create_element(ElementInput {
+                    placing: Default::default(),
                     name: name.into(),
                     position: Point::xz("0.5".into(), "0.5".into()),
                     end: end.map(|(x, z)| Point::xz(x.into(), z.into())),
@@ -5528,6 +5782,7 @@ mod tests {
         assert!(
             project
                 .create_element(ElementInput {
+                    placing: Default::default(),
                     name: "flat".into(),
                     position: Point::z("0.5".into()),
                     end: Some(Point::z("0.7".into())),
@@ -5540,6 +5795,7 @@ mod tests {
     #[test]
     fn far_fields_need_two_dimensions_and_a_step_of_at_most_a_right_angle() {
         let far_field = |step: &str| OutputInput {
+            placing: Default::default(),
             name: format!("far field {step}"),
             kind: OutputKind::FarField {
                 frequency: "1".into(),
@@ -5595,6 +5851,7 @@ mod tests {
         .unwrap();
         let vacuum = project.materials()[0].id;
         let at = |x: &str, y: &str, z: &str| Point {
+            anchor: None,
             x: Some(x.to_owned()),
             y: Some(y.to_owned()),
             z: Some(z.to_owned()),
@@ -5618,6 +5875,7 @@ mod tests {
         let mut element = |name: &str, end: Option<(&str, &str, &str)>| {
             project
                 .create_element(ElementInput {
+                    placing: Default::default(),
                     name: name.into(),
                     position: at("0", "5", "5"),
                     end: end.map(|(x, y, z)| at(x, y, z)),
@@ -5654,6 +5912,7 @@ mod tests {
 
     fn s_parameters(name: &str, ports: Option<Vec<ExcitationId>>) -> OutputInput {
         OutputInput {
+            placing: Default::default(),
             name: name.into(),
             kind: OutputKind::SParameters {
                 ports,
@@ -5740,7 +5999,7 @@ mod tests {
             unreachable!()
         };
         assert_eq!(ports.as_deref(), Some(&[p1][..]));
-        let top = |model: &Model| model.domain.extent.unwrap().max.z.unwrap();
+        let top = |model: &Model| model.domain.extent.clone().unwrap().max.z.unwrap();
         assert!(
             top(&left) < top(&model) - 0.019,
             "{} {}",
@@ -5971,5 +6230,382 @@ mod tests {
             error.to_string().contains("disabled.excitations lists 7"),
             "{error}"
         );
+    }
+
+    fn anchor(node: &str, at: Option<&str>) -> Option<Anchor> {
+        Some(Anchor {
+            node: node.into(),
+            at: at.map(Into::into),
+        })
+    }
+
+    fn xz(x: &str, z: &str) -> Point<String> {
+        Point::xz(x.into(), z.into())
+    }
+
+    fn at_anchor(node: &str, at: &str) -> Point<String> {
+        Point {
+            anchor: anchor(node, Some(at)),
+            ..Point::new(None, None, None)
+        }
+    }
+
+    fn load(name: &str, position: Point<String>, end: Option<Point<String>>) -> ElementInput {
+        ElementInput {
+            name: name.into(),
+            position,
+            end,
+            circuit: Circuit::resistor("50"),
+            placing: Default::default(),
+        }
+    }
+
+    fn values(point: &Point<ExpressionValue>) -> [Option<Real>; 3] {
+        [&point.x, &point.y, &point.z].map(|v| v.as_ref().and_then(ExpressionValue::constant))
+    }
+
+    fn near(a: [Option<Real>; 3], b: [Option<Real>; 3]) -> bool {
+        a.iter().zip(&b).all(|(a, b)| match (a, b) {
+            (Some(a), Some(b)) => (a - b).abs() < 1e-12,
+            (None, None) => true,
+            _ => false,
+        })
+    }
+
+    /// A 2D project in meters with a vacuum space and a group `cell`
+    /// turned by `turn` degrees and moved by (10, 0), holding a PEC `arm`
+    /// from (0, 0) to (4, 2).
+    fn anchored_project(turn: &str) -> Project {
+        let mut project = Project::new(
+            "anchored".into(),
+            Dimension::Two,
+            Units {
+                length: LengthUnit::Meter,
+                ..Units::default()
+            },
+            Interval::new("1".into(), "2".into()),
+        )
+        .unwrap();
+        project
+            .create_object(ObjectInput::new(
+                "space",
+                VACUUM,
+                Shape::rectangle(("-50", "-50"), ("50", "50")),
+            ))
+            .unwrap();
+        project
+            .create_node(
+                NodeInput::group("cell")
+                    .with_transform(Transform {
+                        translate: Some(xz("10", "0")),
+                        rotate: Some(turn.into()),
+                        ..Transform::default()
+                    })
+                    .with_children(vec![NodeInput::object(
+                        "arm",
+                        PEC,
+                        Shape::rectangle(("0", "0"), ("4", "2")),
+                    )]),
+            )
+            .unwrap();
+        project
+    }
+
+    #[test]
+    fn anchored_and_parented_points_move_with_the_geometry() {
+        let mut project = anchored_project("90");
+        // 0.5 above the middle of the arm's x_max side, in its frame.
+        let anchored = project
+            .create_element(load(
+                "anchored",
+                Point {
+                    anchor: anchor("cell/arm", Some("x_max")),
+                    ..Point::new(None, None, Some("0.5".into()))
+                },
+                None,
+            ))
+            .unwrap();
+        // A load in the cell, its points in the cell's frame.
+        let mut inside = load("inside", xz("1", "0"), Some(xz("1", "1")));
+        inside.placing.parent = Some("cell".into());
+        let inside = project.create_element(inside).unwrap();
+        let mut monitor = OutputInput {
+            name: "cell field".into(),
+            kind: OutputKind::FieldMonitor {
+                field: MonitorField::E,
+                at: Sampling::Frequency {
+                    frequency: "1.5".into(),
+                },
+                region: Some(Region {
+                    min: xz("0", "0"),
+                    max: xz("2", "1"),
+                }),
+                precision: Default::default(),
+            },
+            placing: Default::default(),
+        };
+        monitor.placing.parent = Some("cell".into());
+        let monitor = project.create_output(monitor).unwrap();
+        // Paths are stored as ids.
+        let cell = project.resolve_node(&"cell".into()).unwrap();
+        let arm = project.resolve_node(&"cell/arm".into()).unwrap();
+        assert_eq!(
+            project.element(inside).unwrap().placing.parent,
+            Some(NodeRef::Id(cell))
+        );
+        assert_eq!(
+            project.element(anchored).unwrap().position.anchor,
+            anchor_id(arm, Some("x_max"))
+        );
+
+        // The arm's anchors, where they are: its x_max side's middle (4, 1)
+        // turned to (−1, 4) and moved.
+        let points = project.anchor_points(arm).unwrap();
+        assert_eq!(points[0].at, None);
+        let x_max = points
+            .iter()
+            .find(|point| point.at.as_deref() == Some("x_max"))
+            .unwrap();
+        assert!(x_max.flat);
+        assert!((x_max.point.x.unwrap() - 9.0).abs() < 1e-12);
+        assert!((x_max.point.z.unwrap() - 4.0).abs() < 1e-12);
+
+        let model = project.update_model().clone();
+        assert!(model.is_valid(), "{:?}", model.issues);
+        let element = |id| model.elements.iter().find(|e| e.id == id).unwrap();
+        // (4, 1) + (0, 0.5) turned by 90° to (−1.5, 4), moved by (10, 0).
+        assert!(near(
+            values(&element(anchored).position),
+            [Some(8.5), None, Some(4.0)]
+        ));
+        assert_eq!(element(anchored).position.anchor, None);
+        assert!(near(
+            values(&element(inside).position),
+            [Some(10.0), None, Some(1.0)]
+        ));
+        assert!(near(
+            values(element(inside).end.as_ref().unwrap()),
+            [Some(9.0), None, Some(1.0)]
+        ));
+        let OutputKind::FieldMonitor {
+            region: Some(region),
+            ..
+        } = &model.outputs.iter().find(|o| o.id == monitor).unwrap().kind
+        else {
+            unreachable!()
+        };
+        // The turn swaps the box's corners along x.
+        assert!(near(values(&region.min), [Some(9.0), None, Some(0.0)]));
+        assert!(near(values(&region.max), [Some(10.0), None, Some(2.0)]));
+
+        // Turned off the axes, the box cannot be one; points still can.
+        let mut project = anchored_project("30");
+        let mut monitor_again = OutputInput {
+            name: "cell field".into(),
+            kind: OutputKind::FieldMonitor {
+                field: MonitorField::E,
+                at: Sampling::Frequency {
+                    frequency: "1.5".into(),
+                },
+                region: Some(Region {
+                    min: xz("0", "0"),
+                    max: xz("2", "1"),
+                }),
+                precision: Default::default(),
+            },
+            placing: Default::default(),
+        };
+        monitor_again.placing.parent = Some("cell".into());
+        let monitor = project.create_output(monitor_again).unwrap();
+        project
+            .create_element(load("anchored", at_anchor("cell/arm", "x_min·z_min"), None))
+            .unwrap();
+        let issues: Vec<_> = project
+            .update_model()
+            .issues
+            .iter()
+            .filter(|issue| issue.code == IssueCode::Unplaceable)
+            .map(|issue| (issue.target, issue.field.clone()))
+            .collect();
+        assert_eq!(
+            issues,
+            [(IssueTarget::Output { id: monitor }, Some("region".into()))]
+        );
+    }
+
+    fn anchor_id(id: NodeId, at: Option<&str>) -> Option<Anchor> {
+        Some(Anchor {
+            node: NodeRef::Id(id),
+            at: at.map(Into::into),
+        })
+    }
+
+    #[test]
+    fn a_gap_spans_where_two_faces_overlap() {
+        let mut project = anchored_project("0");
+        for (name, (x0, z0), (x1, z1)) in [
+            ("lower", ("0", "10"), ("6", "11")),
+            ("upper", ("3", "14"), ("9", "15")),
+        ] {
+            project
+                .create_object(ObjectInput::new(
+                    name,
+                    PEC,
+                    Shape::rectangle((x0, z0), (x1, z1)),
+                ))
+                .unwrap();
+        }
+        let mut input = load(
+            "across",
+            at_anchor("lower", "z_max"),
+            Some(at_anchor("upper", "z_min")),
+        );
+        input.placing.gap = true;
+        let across = project.create_element(input.clone()).unwrap();
+        let model = project.update_model().clone();
+        assert!(model.is_valid(), "{:?}", model.issues);
+        let element = model.elements.iter().find(|e| e.id == across).unwrap();
+        assert!(near(
+            values(&element.position),
+            [Some(4.5), None, Some(11.0)]
+        ));
+        assert!(near(
+            values(element.end.as_ref().unwrap()),
+            [Some(4.5), None, Some(14.0)]
+        ));
+
+        // A gap's ends name flat faces and take no offsets.
+        let refused =
+            |input: ElementInput, project: &mut Project| match project.create_element(input) {
+                Err(ProjectError::InvalidAnchor(message)) => message,
+                other => panic!("{other:?}"),
+            };
+        let mut offset = input.clone();
+        offset.name = "offset".into();
+        offset.position.x = Some("1".into());
+        assert!(refused(offset, &mut project).contains("no coordinates"));
+        let mut corner = input.clone();
+        corner.name = "corner".into();
+        corner.position = at_anchor("lower", "x_max·z_max");
+        assert!(refused(corner, &mut project).contains("not a flat face"));
+        let mut lone = input;
+        lone.name = "lone".into();
+        lone.end = None;
+        assert!(refused(lone, &mut project).contains("position and an end"));
+    }
+
+    #[test]
+    fn anchors_name_nodes_and_features_that_exist() {
+        let mut project = anchored_project("0");
+        let refused = |point: Point<String>, project: &mut Project| match project
+            .create_element(load("refused", point, None))
+        {
+            Err(ProjectError::InvalidAnchor(message)) => message,
+            other => panic!("{other:?}"),
+        };
+        assert!(refused(at_anchor("cell/leg", "x_max"), &mut project).contains("no geometry node"));
+        assert!(refused(at_anchor("cell/arm", "y_max"), &mut project).contains("no 'y_max'"));
+        assert!(refused(at_anchor("cell", "x_max"), &mut project).contains("names no features"));
+        // A group anchors at its origin.
+        let at_cell = Point {
+            anchor: anchor("cell", None),
+            ..xz("1", "1")
+        };
+        project
+            .create_element(load("at cell", at_cell, None))
+            .unwrap();
+        // Shapes and transforms take no anchors.
+        let mut shape = Shape::rectangle(("0", "0"), ("1", "1"));
+        let Shape::Box { min, .. } = &mut shape else {
+            unreachable!()
+        };
+        min.anchor = anchor("cell", None);
+        assert!(
+            project
+                .create_object(ObjectInput::new("anchored shape", PEC, shape))
+                .unwrap_err()
+                .to_string()
+                .contains("takes no anchor")
+        );
+    }
+
+    #[test]
+    fn loads_go_with_their_nodes_and_anchors_hold_them() {
+        let mut project = anchored_project("0");
+        project.create_node(NodeInput::group("holder")).unwrap();
+        let mut held = load("held", xz("1", "1"), None);
+        held.placing.parent = Some("holder".into());
+        let held = project.create_element(held).unwrap();
+        let anchored = project
+            .create_element(load("anchored", at_anchor("cell/arm", "center"), None))
+            .unwrap();
+        let holder = project.resolve_node(&"holder".into()).unwrap();
+        let cell = project.resolve_node(&"cell".into()).unwrap();
+
+        // Saved and read back, the places hold.
+        let json = serde_json::to_value(&project.definition).unwrap();
+        let read: ProjectDefinition = serde_json::from_value(json).unwrap();
+        read.validate().unwrap();
+        assert_eq!(
+            read.elements.get(held).unwrap().placing().parent(),
+            Some(holder)
+        );
+
+        // A disabled node, or one a setup leaves out, takes its loads along.
+        project
+            .update_node(
+                holder,
+                NodePatch {
+                    enabled: Some(false),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let ids: Vec<_> = project
+            .update_model()
+            .elements
+            .iter()
+            .map(|e| e.id)
+            .collect();
+        assert_eq!(ids, [anchored]);
+        project
+            .update_node(
+                holder,
+                NodePatch {
+                    enabled: Some(true),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let resolved = crate::data::model::resolve_disabled(
+            &project.definition,
+            &Disabled {
+                geometry: vec![holder],
+                ..Disabled::default()
+            },
+        );
+        assert_eq!(resolved.elements, [held]);
+
+        // Deleting a node: its loads only with its contents, and never one
+        // anything else anchors to.
+        let in_use = |result: Result<(), ProjectError>| match result {
+            Err(ProjectError::InUse { users, .. }) => users,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            in_use(project.delete_node(holder, false)),
+            ["element 'held'"]
+        );
+        assert_eq!(
+            in_use(project.delete_node(cell, true)),
+            ["element 'anchored'"]
+        );
+        assert_eq!(
+            in_use(project.replace_geometry(Vec::new())),
+            ["element 'held'", "element 'anchored'"]
+        );
+        project.delete_node(holder, true).unwrap();
+        assert!(project.element(held).is_none());
+        assert!(project.element(anchored).is_some());
     }
 }

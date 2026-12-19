@@ -113,6 +113,7 @@ fn arrays(value: &serde_json::Value, into: &mut Vec<Vec<f64>>) {
 fn time_monitor(project: &mut Project, field: MonitorField, end: Option<&str>) {
     project
         .create_output(OutputInput {
+            placing: Default::default(),
             name: format!("{field:?} over time"),
             kind: OutputKind::FieldMonitor {
                 field,
@@ -179,6 +180,7 @@ fn a_conductor_with_conformal_walls_scatters_alike_on_the_gpu() {
         super::current(&mut project, ("20", "20"), ("40", "40"));
         project
             .create_output(OutputInput {
+                placing: Default::default(),
                 name: "far field".into(),
                 kind: OutputKind::FarField {
                     frequency: "5".into(),

@@ -18,6 +18,11 @@ kind
 └── far_field     { frequency, region?, step? }
 ```
 
+A probe's point, a voltage's ends and a region's corners may
+[anchor](geometry.md#anchors) at a node's feature, and an output may
+sit in a node (`parent`), moving with it. A voltage may span the `gap`
+between two flat faces.
+
 ## Field probe
 
 One field component at one point, over the whole run.

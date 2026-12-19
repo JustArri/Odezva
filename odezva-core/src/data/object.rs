@@ -370,8 +370,8 @@ impl<F> Shape<F> {
         }
         match self {
             Shape::Box { min, max, .. } => min
-                .check_axes(dimension, "min")
-                .and_then(|()| max.check_axes(dimension, "max"))
+                .check_plain_axes(dimension, "min")
+                .and_then(|()| max.check_plain_axes(dimension, "max"))
                 .map_err(mismatch),
             Shape::Polygon { points, .. } => {
                 if points.len() < 3 {
@@ -384,13 +384,13 @@ impl<F> Shape<F> {
                     .iter()
                     .enumerate()
                     .try_for_each(|(index, point)| {
-                        point.check_axes(dimension, &format!("points[{index}]"))
+                        point.check_plain_axes(dimension, &format!("points[{index}]"))
                     })
                     .map_err(mismatch)
             }
-            Shape::Circle { center, .. } | Shape::Ellipse { center, .. } => {
-                center.check_axes(dimension, "center").map_err(mismatch)
-            }
+            Shape::Circle { center, .. } | Shape::Ellipse { center, .. } => center
+                .check_plain_axes(dimension, "center")
+                .map_err(mismatch),
             Shape::Ring {
                 center,
                 start_angle,
@@ -402,14 +402,16 @@ impl<F> Shape<F> {
                         "a ring sector needs both start_angle and end_angle".into(),
                     ));
                 }
-                center.check_axes(dimension, "center").map_err(mismatch)
+                center
+                    .check_plain_axes(dimension, "center")
+                    .map_err(mismatch)
             }
-            Shape::Sphere { center, .. } | Shape::Ellipsoid { center, .. } => {
-                center.check_axes(dimension, "center").map_err(mismatch)
-            }
+            Shape::Sphere { center, .. } | Shape::Ellipsoid { center, .. } => center
+                .check_plain_axes(dimension, "center")
+                .map_err(mismatch),
             Shape::Cylinder { start, end, .. } => start
-                .check_axes(dimension, "start")
-                .and_then(|()| end.check_axes(dimension, "end"))
+                .check_plain_axes(dimension, "start")
+                .and_then(|()| end.check_plain_axes(dimension, "end"))
                 .map_err(mismatch),
             Shape::Extrusion { axis, profile, .. } => {
                 if profile.kind().is_solid() {
@@ -428,6 +430,9 @@ impl<F> Shape<F> {
     fn check_profile_axes(&self, axis: Axis) -> Result<(), ProjectError> {
         let plane = profile_axes(axis);
         let point = |point: &Point<F>, what: &str| {
+            if point.anchor.is_some() {
+                return Err(format!("profile.{what} takes no anchor"));
+            }
             for each in Axis::ALL {
                 match (plane.contains(&each), point.get(each).is_some()) {
                     (true, false) => {

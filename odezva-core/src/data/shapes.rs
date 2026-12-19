@@ -165,6 +165,7 @@ impl Solid {
                 // outline reads it.
                 let [a, b] = profile_axes(*axis);
                 let plane = |point: Point<Real>| Point {
+                    anchor: None,
                     x: point.get(a).copied(),
                     y: None,
                     z: point.get(b).copied(),
@@ -475,6 +476,7 @@ fn join(
     high: fn(Real, Real) -> Real,
 ) -> Bounds {
     let each = |p: &Point<Real>, q: &Point<Real>, f: fn(Real, Real) -> Real| Point {
+        anchor: None,
         x: p.x.zip(q.x).map(|(p, q)| f(p, q)).or(p.x),
         y: p.y.zip(q.y).map(|(p, q)| f(p, q)).or(p.y),
         z: p.z.zip(q.z).map(|(p, q)| f(p, q)).or(p.z),
@@ -709,6 +711,7 @@ impl Outline {
                     }
                 }
                 let point = |p: [Real; 3]| Point {
+                    anchor: None,
                     x: Some(p[0]),
                     y: Some(p[1]),
                     z: Some(p[2]),
@@ -818,6 +821,7 @@ impl Outline {
         (0..8).any(|corner: usize| {
             let by = |axis: usize| if corner >> axis & 1 == 1 { hair } else { -hair };
             let moved = Point {
+                anchor: None,
                 x: point.x.map(|x| x + by(0)),
                 y: point.y.map(|y| y + by(1)),
                 z: point.z.map(|z| z + by(2)),
@@ -1124,6 +1128,7 @@ mod tests {
 
     fn xyz(x: Real, y: Real, z: Real) -> Point<Real> {
         Point {
+            anchor: None,
             x: Some(x),
             y: Some(y),
             z: Some(z),
@@ -1174,6 +1179,7 @@ mod tests {
                 to: 5.0,
                 profile: Box::new(Shape::Circle {
                     center: Point {
+                        anchor: None,
                         x: Some(2.0),
                         y: Some(3.0),
                         z: None,

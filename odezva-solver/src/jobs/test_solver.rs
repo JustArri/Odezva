@@ -251,6 +251,7 @@ impl Solver for TestSolver {
         let extent = model
             .domain
             .extent
+            .clone()
             .and_then(|extent| extent.along(Axis::Z))
             .map_or((0.0, 1.0), |extent| (extent.start, extent.end));
         let excitations = input.setup.setup.excitations().unwrap_or_default();

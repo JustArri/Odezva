@@ -7,6 +7,7 @@
 
 use crate::{
     data::{
+        anchors::{Placing, PlacingPatch, Spot},
         collection::{Collection, Entity, entity_id},
         domain::Dimension,
         excitation::ExcitationId,
@@ -513,6 +514,40 @@ impl<F> FieldSet<F> for OutputKind<F> {
 }
 
 impl<F> OutputKind<F> {
+    /// Every point and box it gives, with the axes each has once placed.
+    pub fn spots(&mut self, dimension: Dimension) -> Vec<Spot<'_, F>> {
+        let all = dimension.axes().to_vec();
+        let point = |path: &str, point| Spot::Point {
+            path: path.into(),
+            point,
+            axes: all.clone(),
+        };
+        let region = |region| Spot::Region {
+            path: "region".into(),
+            region,
+            axes: all.clone(),
+        };
+        match self {
+            OutputKind::FieldProbe { position, .. } => vec![point("position", position)],
+            OutputKind::Voltage { position, end, .. } => {
+                vec![point("position", position), point("end", end)]
+            }
+            OutputKind::Current { region: r, .. } => vec![region(r)],
+            OutputKind::FieldMonitor { region: r, .. } | OutputKind::FarField { region: r, .. } => {
+                r.as_mut().map(region).into_iter().collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// A voltage's two ends, which may span a gap.
+    pub fn ends_mut(&mut self) -> Option<(&mut Point<F>, Option<&mut Point<F>>)> {
+        match self {
+            OutputKind::Voltage { position, end, .. } => Some((position, Some(end))),
+            _ => None,
+        }
+    }
+
     /// Its band and conversion, if it has them.
     pub fn spectral(&self) -> (Option<&Band<F>>, Option<&Conversion<F>>) {
         match self {
@@ -584,6 +619,8 @@ impl<F> OutputKind<F> {
 pub struct OutputInput {
     pub name: String,
     pub kind: OutputKind<String>,
+    #[serde(flatten)]
+    pub placing: Placing,
 }
 
 /// Changes to an output; absent fields are kept.
@@ -592,6 +629,8 @@ pub struct OutputInput {
 pub struct OutputPatch {
     pub name: Option<String>,
     pub kind: Option<OutputKind<String>>,
+    #[serde(flatten)]
+    pub placing: PlacingPatch,
 }
 
 /// An output as clients see it, with its fields in project units.
@@ -601,6 +640,8 @@ pub struct OutputInfo {
     pub id: OutputId,
     pub name: String,
     pub kind: OutputKind<ExprInfo>,
+    #[serde(flatten)]
+    pub placing: Placing,
 }
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -608,6 +649,8 @@ pub struct OutputInfo {
 pub struct Output {
     name: String,
     kind: OutputKind<ExprField>,
+    #[serde(flatten)]
+    placing: Placing,
 }
 
 impl Entity for Output {
@@ -627,11 +670,16 @@ impl Output {
         &self.kind
     }
 
+    pub fn placing(&self) -> &Placing {
+        &self.placing
+    }
+
     fn info(&self, id: OutputId, engine: &Engine) -> OutputInfo {
         OutputInfo {
             id,
             name: self.name.clone(),
             kind: field_infos(&self.kind, engine),
+            placing: self.placing.clone(),
         }
     }
 }
@@ -683,7 +731,11 @@ impl Outputs {
         let name = self.items.check_name(&input.name, None)?;
         input.kind.check_axes(dimension)?;
         let (kind, changes) = create_fields(input.kind, engine)?;
-        let id = self.items.push(Output { name, kind });
+        let id = self.items.push(Output {
+            name,
+            kind,
+            placing: input.placing,
+        });
         Ok((id, changes))
     }
 
@@ -711,6 +763,7 @@ impl Outputs {
         if let Some(name) = name {
             output.name = name;
         }
+        output.placing = patch.placing.applied(&output.placing);
         Ok(match patch.kind {
             Some(kind) => replace_fields(&mut output.kind, kind, engine)?,
             None => ChangeSet::default(),

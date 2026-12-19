@@ -86,15 +86,27 @@ export function boxRegion(details: ProjectDetails): RegionString {
     };
 }
 
-/** A point's expressions as a source, in the axes of `dimension`. */
-export const pointSource = (point: PointExprInfo, dimension: Dimension): PointString =>
-    Object.fromEntries(axesOf(dimension).map((axis) => [axis, point[axis]?.expression ?? '0']));
+/**
+ * A point's expressions as a source, in the axes of `dimension`; an
+ * anchored point keeps its anchor and leaves its absent offsets out.
+ */
+export function pointSource(point: PointExprInfo, dimension: Dimension): PointString {
+    const axes = axesOf(dimension).filter((axis) => !point.anchor || point[axis]);
+    const source: PointString = Object.fromEntries(
+        axes.map((axis) => [axis, point[axis]?.expression ?? '0'])
+    );
+    if (point.anchor) source.anchor = point.anchor;
+    return source;
+}
 
 /** A point for lists: `z = 3` in 1D, `(1, 2, 3)` in 2D and 3D. */
 export function pointText(point: PointExprInfo, dimension: Dimension): string {
     const axes = axesOf(dimension);
-    const text = (axis: Axis) => point[axis]?.expression ?? '?';
-    return axes.length === 1 ? `${axes[0]} = ${text(axes[0])}` : `(${axes.map(text).join(', ')})`;
+    const missing = point.anchor ? '0' : '?';
+    const text = (axis: Axis) => point[axis]?.expression ?? missing;
+    const plain =
+        axes.length === 1 ? `${axes[0]} = ${text(axes[0])}` : `(${axes.map(text).join(', ')})`;
+    return point.anchor ? `${point.anchor.at ?? 'origin'} + ${plain}` : plain;
 }
 
 /** A region `half` either side of the objects' middle along each axis. */

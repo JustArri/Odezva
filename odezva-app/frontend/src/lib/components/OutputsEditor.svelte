@@ -23,7 +23,9 @@
     import { axesOf, boxRegion, middlePoint, pointText, regionText } from '$lib/points';
     import { formatNumber, frequencyUnits, lengthUnits, timeUnits } from '$lib/units';
     import EntityList from './EntityList.svelte';
+    import AnchorField from './AnchorField.svelte';
     import ExprInput from './ExprInput.svelte';
+    import ParentField from './ParentField.svelte';
     import TextCell from './TextCell.svelte';
 
     let { store }: { store: ProjectStore } = $props();
@@ -209,6 +211,9 @@
             });
             await select(store.id, 'outputs', created);
         });
+
+    /** The kinds with points, which can sit in a node. */
+    const placeable = new Set(['field_probe', 'voltage', 'current', 'field_monitor', 'far_field']);
 
     const patchKind = (target: OutputInfo, path: string[], value: unknown) =>
         edits.outputs.update(store, target.id, {
@@ -432,6 +437,11 @@
                 {#if error}
                     <p class="text-danger text-xs">{error}</p>
                 {/if}
+                {#if placeable.has(kind.type)}
+                    <ParentField
+                        parent={target.parent}
+                        commit={(placing) => edits.outputs.update(store, target.id, placing)} />
+                {/if}
 
                 {#if kind.type === 'field_probe'}
                     <p class="text-muted">
@@ -468,12 +478,16 @@
                             </select>
                         </label>
                     </div>
+                    <AnchorField
+                        point={kind.position}
+                        parent={target.parent}
+                        commit={(value) => patchKind(target, ['position'], value)} />
                     <div class="grid gap-3 {columns}">
                         {#each axes as axis (axis)}
                             <ExprInput
                                 label="Position {axis}"
                                 unit={units.length}
-                                info={kind.position[axis]!}
+                                info={kind.position[axis]}
                                 commit={(value) => patchKind(target, ['position', axis], value)} />
                         {/each}
                     </div>
@@ -488,16 +502,46 @@
                         the potential of the first over the second.
                     </p>
                     {#each [['position', 'From'], ['end', 'To']] as const as [side, label] (side)}
-                        <div class="grid gap-3 {columns}">
-                            {#each axes as axis (axis)}
-                                <ExprInput
-                                    label="{label} {axis}"
-                                    unit={units.length}
-                                    info={kind[side][axis]!}
-                                    commit={(value) => patchKind(target, [side, axis], value)} />
-                            {/each}
-                        </div>
+                        <AnchorField
+                            point={kind[side]}
+                            parent={target.parent}
+                            label="{label} anchor"
+                            commit={(value) => patchKind(target, [side], value)} />
+                        {#if !target.gap}
+                            <div class="grid gap-3 {columns}">
+                                {#each axes as axis (axis)}
+                                    <ExprInput
+                                        label="{label} {axis}"
+                                        unit={units.length}
+                                        info={kind[side][axis]}
+                                        commit={(value) =>
+                                            patchKind(target, [side, axis], value)} />
+                                {/each}
+                            </div>
+                        {/if}
                     {/each}
+                    {#if target.gap || (kind.position.anchor?.at && kind.end.anchor?.at)}
+                        <label class="flex items-center gap-2">
+                            <input
+                                type="checkbox"
+                                checked={!!target.gap}
+                                onchange={(event) => {
+                                    const on = event.currentTarget.checked;
+                                    run(async () => {
+                                        if (on) {
+                                            await patchKind(target, ['position'], {
+                                                anchor: kind.position.anchor
+                                            });
+                                            await patchKind(target, ['end'], {
+                                                anchor: kind.end.anchor
+                                            });
+                                        }
+                                        await edits.outputs.update(store, target.id, { gap: on });
+                                    });
+                                }} />
+                            <span>Across the gap between the two faces</span>
+                        </label>
+                    {/if}
                     {@render bandSection(target, kind.band ?? null)}
                     {@render conversionSection(target, kind.conversion ?? null)}
                 {:else if kind.type === 'current'}
@@ -515,7 +559,7 @@
                                 <ExprInput
                                     label="{side === 'min' ? 'From' : 'To'} {axis}"
                                     unit={units.length}
-                                    info={region[side][axis]!}
+                                    info={region[side][axis]}
                                     commit={(value) =>
                                         patchKind(target, ['region', side, axis], value)} />
                             {/each}
@@ -686,7 +730,7 @@
                                     <ExprInput
                                         label="{side === 'min' ? 'From' : 'To'} {axis}"
                                         unit={units.length}
-                                        info={region[side][axis]!}
+                                        info={region[side][axis]}
                                         commit={(value) =>
                                             patchKind(target, ['region', side, axis], value)} />
                                 {/each}
@@ -768,7 +812,7 @@
                                     <ExprInput
                                         label="{side === 'min' ? 'From' : 'To'} {axis}"
                                         unit={units.length}
-                                        info={region[side][axis]!}
+                                        info={region[side][axis]}
                                         commit={(value) =>
                                             patchKind(target, ['region', side, axis], value)} />
                                 {/each}

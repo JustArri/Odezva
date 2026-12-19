@@ -97,6 +97,7 @@ pub fn edge_grid(midpoints: &[[f64; 3]]) -> Grid<Array> {
 pub fn path_ends(model: &Model) -> Vec<Point<f64>> {
     let constant = |value: &ExpressionValue| value.constant().unwrap_or_default();
     let point = |point: &Point<ExpressionValue>| Point {
+        anchor: None,
         x: point.x.as_ref().map(constant),
         y: point.y.as_ref().map(constant),
         z: point.z.as_ref().map(constant),
@@ -619,6 +620,7 @@ impl<'a> Plan<'a> {
     ) -> Result<Self, String> {
         let constant = |value: &ExpressionValue| value.constant().unwrap_or_default();
         let point = |point: &Point<ExpressionValue>| Point {
+            anchor: None,
             x: point.x.as_ref().map(constant),
             y: point.y.as_ref().map(constant),
             z: point.z.as_ref().map(constant),

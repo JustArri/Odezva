@@ -726,7 +726,11 @@ impl<'a> Problem<'a> {
         let model = input.model;
         let settings = input.settings;
         let stop = StopCriterion::from_settings(settings);
-        let extent = model.domain.extent.ok_or("the domain has no extent")?;
+        let extent = model
+            .domain
+            .extent
+            .clone()
+            .ok_or("the domain has no extent")?;
         let along = |axis: Axis| {
             extent
                 .along(axis)

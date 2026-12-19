@@ -119,6 +119,7 @@ fn wave_kind(
 fn plane_wave(project: &mut Project, direction: Direction, polarization: Polarization) {
     project
         .create_excitation(ExcitationInput {
+            placing: Default::default(),
             name: "wave".into(),
             signal: None,
             kind: wave_kind(direction, polarization, "1"),
@@ -129,6 +130,7 @@ fn plane_wave(project: &mut Project, direction: Direction, polarization: Polariz
 fn probe(project: &mut Project, field: ProbeField, component: Component, position: &str) {
     project
         .create_output(OutputInput {
+            placing: Default::default(),
             name: format!("{field:?}{component:?} at {position}"),
             kind: OutputKind::FieldProbe {
                 field,
@@ -153,6 +155,7 @@ fn monitor_in(
 ) {
     project
         .create_output(OutputInput {
+            placing: Default::default(),
             name: format!("{field:?} at {frequency} in {region:?}"),
             kind: OutputKind::FieldMonitor {
                 field,
@@ -655,6 +658,7 @@ fn densities_over_time_are_half_e_d_and_the_conduction_loss() {
     ] {
         project
             .create_output(OutputInput {
+                placing: Default::default(),
                 name: format!("{field:?}"),
                 kind: OutputKind::FieldMonitor {
                     field,
@@ -714,6 +718,7 @@ fn a_port_launches_one_watt_per_square_meter() {
     let mut project = project("100");
     project
         .create_excitation(ExcitationInput {
+            placing: Default::default(),
             name: "port".into(),
             signal: None,
             kind: ExcitationKind::port(Face::ZMax),
@@ -760,6 +765,7 @@ fn expression_signals_are_evaluated_in_project_time_units() {
         .unwrap();
     project
         .create_excitation(ExcitationInput {
+            placing: Default::default(),
             name: "wave".into(),
             signal: Some(burst),
             kind: wave_kind(Direction::PlusZ, Polarization::X, "2"),
@@ -1351,6 +1357,7 @@ fn polarized_port(
 ) {
     project
         .create_excitation(ExcitationInput {
+            placing: Default::default(),
             name: name.into(),
             signal: None,
             kind: {
@@ -1371,6 +1378,7 @@ fn polarized_port(
 fn s_parameters(project: &mut Project) {
     project
         .create_output(OutputInput {
+            placing: Default::default(),
             name: "S".into(),
             kind: OutputKind::SParameters {
                 ports: None,
@@ -1602,6 +1610,7 @@ fn a_dual_mode_port_matches_two_single_mode_ports() {
             if dual {
                 project
                     .create_excitation(ExcitationInput {
+                        placing: Default::default(),
                         name: name.into(),
                         signal: None,
                         kind: ExcitationKind::port_with_angles(face, &["0", "90"]),
@@ -1657,6 +1666,7 @@ fn a_tilted_plane_wave_splits_between_x_and_y() {
     let mut project = project("100");
     project
         .create_excitation(ExcitationInput {
+            placing: Default::default(),
             name: "tilted".into(),
             signal: None,
             kind: ExcitationKind::plane_wave_z(true, "30", "1"),
@@ -1915,6 +1925,7 @@ fn a_time_monitor_without_an_end_records_until_the_run_stops() {
     ] {
         project
             .create_output(OutputInput {
+                placing: Default::default(),
                 name: name.into(),
                 kind: OutputKind::FieldMonitor {
                     field: MonitorField::E,
@@ -1964,6 +1975,7 @@ fn a_time_monitor_without_an_end_records_until_the_run_stops() {
 fn energy_balance(project: &mut Project) {
     project
         .create_output(OutputInput {
+            placing: Default::default(),
             name: "balance".into(),
             kind: OutputKind::EnergyBalance {},
         })
@@ -2263,6 +2275,7 @@ fn a_modulated_sheet_radiates_the_first_order_sidebands_to_a_probe() {
     plane_wave(&mut project, Direction::PlusZ, Polarization::X);
     project
         .create_output(OutputInput {
+            placing: Default::default(),
             name: "behind".into(),
             kind: OutputKind::FieldProbe {
                 field: ProbeField::E,
@@ -2307,6 +2320,7 @@ fn a_tone_sweep_separates_orders_a_wide_signal_would_overlap() {
     plane_wave(&mut project, Direction::PlusZ, Polarization::X);
     project
         .create_output(OutputInput {
+            placing: Default::default(),
             name: "behind".into(),
             kind: OutputKind::FieldProbe {
                 field: ProbeField::E,
@@ -2347,6 +2361,7 @@ fn a_modulated_sheet_between_ports_has_the_conversion_matrix() {
     port(&mut project, "p2", Face::ZMax, None);
     project
         .create_output(OutputInput {
+            placing: Default::default(),
             name: "S".into(),
             kind: OutputKind::SParameters {
                 ports: None,
@@ -2417,6 +2432,7 @@ fn varying_terms_that_keep_their_values_run_as_constant_ones() {
         plane_wave(&mut project, Direction::PlusZ, Polarization::X);
         project
             .create_output(OutputInput {
+                placing: Default::default(),
                 name: "behind".into(),
                 kind: OutputKind::FieldProbe {
                     field: ProbeField::E,
@@ -2466,6 +2482,7 @@ fn a_plasma_switched_on_around_a_wave_raises_its_frequency() {
     plane_wave(&mut project, Direction::PlusZ, Polarization::X);
     project
         .create_output(OutputInput {
+            placing: Default::default(),
             name: "behind".into(),
             kind: OutputKind::FieldProbe {
                 field: ProbeField::E,
@@ -2560,6 +2577,7 @@ fn a_switched_slab_halves_the_frequency_of_what_it_lets_through() {
     plane_wave(&mut project, Direction::PlusZ, Polarization::X);
     project
         .create_output(OutputInput {
+            placing: Default::default(),
             name: "behind".into(),
             kind: OutputKind::FieldProbe {
                 field: ProbeField::E,
@@ -2604,6 +2622,7 @@ fn a_switched_slab_halves_the_frequency_of_what_it_lets_through() {
 fn element(project: &mut Project, name: &str, z: &str, circuit: Circuit<String>) {
     project
         .create_element(ElementInput {
+            placing: Default::default(),
             name: name.into(),
             position: Point::z(z.into()),
             end: None,
@@ -2771,6 +2790,7 @@ fn a_touchstone_block_acts_as_the_circuit_it_was_measured_from() {
         s_parameters(&mut project);
         project
             .create_output(OutputInput {
+                placing: Default::default(),
                 name: "balance".into(),
                 kind: OutputKind::EnergyBalance {},
             })
@@ -2831,6 +2851,7 @@ fn a_salisbury_screen_absorbs_its_frequency() {
     port(&mut project, "p1", Face::ZMin, None);
     project
         .create_output(OutputInput {
+            placing: Default::default(),
             name: "S".into(),
             kind: OutputKind::SParameters {
                 ports: None,
@@ -2930,6 +2951,7 @@ fn a_modulated_capacitance_matches_the_modulated_sheet() {
     port(&mut project, "p2", Face::ZMax, None);
     project
         .create_output(OutputInput {
+            placing: Default::default(),
             name: "S".into(),
             kind: OutputKind::SParameters {
                 ports: None,
@@ -3079,6 +3101,7 @@ fn discrete_port(project: &mut Project, name: &str, z: &str, impedance: Option<f
     }
     project
         .create_excitation(ExcitationInput {
+            placing: Default::default(),
             name: name.into(),
             signal: None,
             kind,
@@ -3422,6 +3445,7 @@ fn transmitted(circuit: Circuit<String>, amplitude: &str, z: &str) -> (f64, Vec<
     element(&mut project, "sheet", "50", circuit);
     project
         .create_excitation(ExcitationInput {
+            placing: Default::default(),
             name: "wave".into(),
             signal: None,
             kind: wave_kind(Direction::PlusZ, Polarization::X, amplitude),
@@ -3611,6 +3635,7 @@ fn a_diode_sheet_closes_its_energy_books() {
     );
     project
         .create_excitation(ExcitationInput {
+            placing: Default::default(),
             name: "wave".into(),
             signal: None,
             kind: wave_kind(Direction::PlusZ, Polarization::X, "4000"),
@@ -3647,6 +3672,7 @@ fn a_diode_sheet_closes_its_energy_books() {
     );
     pumped
         .create_excitation(ExcitationInput {
+            placing: Default::default(),
             name: "wave".into(),
             signal: None,
             kind: wave_kind(Direction::PlusZ, Polarization::X, "4000"),
@@ -3777,6 +3803,7 @@ fn a_biased_diode_closes_its_books_and_needs_constant_parameters() {
     );
     project
         .create_excitation(ExcitationInput {
+            placing: Default::default(),
             name: "wave".into(),
             signal: None,
             kind: wave_kind(Direction::PlusZ, Polarization::X, "2000"),
@@ -3823,6 +3850,7 @@ fn project_with_switching_diode() -> Project {
 fn source(project: &mut Project, name: &str, kind: ExcitationKind<String>) -> ExcitationId {
     project
         .create_excitation(ExcitationInput {
+            placing: Default::default(),
             name: name.into(),
             signal: None,
             kind,
@@ -4148,6 +4176,7 @@ fn a_circular_wave_has_its_minor_axis_a_quarter_period_late_at_its_reference() {
     }
     project
         .create_excitation(ExcitationInput {
+            placing: Default::default(),
             name: "wave".into(),
             signal: None,
             kind,
@@ -4196,6 +4225,7 @@ fn behind_a_slab(kind: NormalMaterial<String>, psi: &str) -> (Vec<Complex>, Vec<
     );
     project
         .create_excitation(ExcitationInput {
+            placing: Default::default(),
             name: "wave".into(),
             signal: None,
             kind: ExcitationKind::plane_wave_z(true, psi, "1"),
@@ -4310,6 +4340,7 @@ fn an_anisotropic_slab_at_45_degrees_balances_its_two_axes() {
     );
     project
         .create_excitation(ExcitationInput {
+            placing: Default::default(),
             name: "wave".into(),
             signal: None,
             kind: ExcitationKind::plane_wave_z(true, "45", "1"),
@@ -5147,6 +5178,7 @@ fn a_resistive_sheet_between_reference_planes_has_its_resistance_as_z() {
 fn port_signals(project: &mut Project, band: Option<(&str, &str)>) {
     project
         .create_output(OutputInput {
+            placing: Default::default(),
             name: "port signals".into(),
             kind: OutputKind::PortSignals {
                 ports: None,
@@ -5301,6 +5333,7 @@ fn port_signals_against_a_reference_impedance_give_the_port_voltage() {
     port_signals(&mut project, Some(("1", "10")));
     project
         .create_output(OutputInput {
+            placing: Default::default(),
             name: "at p1".into(),
             kind: OutputKind::FieldProbe {
                 field: ProbeField::E,
@@ -5854,6 +5887,7 @@ fn behind_a_nonlinear_slab(
         .unwrap();
     project
         .create_excitation(ExcitationInput {
+            placing: Default::default(),
             name: "wave".into(),
             signal: Some(burst),
             kind: wave_kind(Direction::PlusZ, Polarization::X, "1"),
@@ -6221,6 +6255,7 @@ fn field_data_is_checked() {
     };
     let error = project
         .create_excitation(ExcitationInput {
+            placing: Default::default(),
             name: "short".into(),
             signal: None,
             kind: field_source_z("50", true, data),
@@ -6413,6 +6448,7 @@ fn a_biased_detector_rests_at_its_operating_point_and_closes_its_books() {
     element(&mut project, "detector", "50", detector);
     project
         .create_excitation(ExcitationInput {
+            placing: Default::default(),
             name: "wave".into(),
             signal: None,
             kind: wave_kind(Direction::PlusZ, Polarization::X, "2000"),
@@ -6857,6 +6893,7 @@ fn time_monitors_sample_on_the_time_steps_and_take_power_at_one_time() {
     ] {
         project
             .create_output(OutputInput {
+                placing: Default::default(),
                 name: format!("{field:?} {every:?}"),
                 kind: OutputKind::FieldMonitor {
                     field,
@@ -6933,6 +6970,7 @@ fn the_mesh_diagnostic_estimates_what_time_monitors_take() {
     for (name, end) in [("bounded", Some("1")), ("open", None)] {
         project
             .create_output(OutputInput {
+                placing: Default::default(),
                 name: name.into(),
                 kind: OutputKind::FieldMonitor {
                     field: MonitorField::E,

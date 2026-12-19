@@ -7,14 +7,17 @@
     import { projectContext } from '$lib/state/context';
 
     let {
-        info,
+        info: given,
         unit = '',
         label,
         exclude,
         commit
     }: {
-        /** The field as the server last reported it. */
-        info: ExprInfo;
+        /**
+         * The field as the server last reported it; absent, as an anchored
+         * point's missing offset is, 0.
+         */
+        info: ExprInfo | undefined;
         /** The unit its value is in, shown after it. */
         unit?: string;
         /** Shown above the field; without it the field fits a table cell. */
@@ -25,6 +28,8 @@
         commit: (expression: string) => Promise<unknown>;
     } = $props();
 
+    const ZERO: ExprInfo = { expression: '0', value: { kind: 'value', value: 0 } };
+    const info = $derived(given ?? ZERO);
     const project = projectContext();
     const listId = `expr-${Math.random().toString(36).slice(2)}`;
 

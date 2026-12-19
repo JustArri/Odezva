@@ -221,6 +221,7 @@ impl Materials {
     /// background.
     pub fn at(&self, [x, y, z]: [f64; 3]) -> usize {
         let point = Point {
+            anchor: None,
             x: Some(x),
             y: Some(y),
             z: Some(z),

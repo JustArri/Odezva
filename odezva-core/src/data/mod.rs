@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+pub mod anchors;
 pub mod capability;
 pub mod collection;
 pub mod domain;
@@ -18,6 +19,7 @@ pub mod node;
 pub mod object;
 pub mod order;
 pub mod output;
+pub mod placing;
 pub mod project;
 pub mod rescale;
 pub mod setting;

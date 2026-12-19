@@ -4,6 +4,7 @@
 </script>
 
 <script lang="ts">
+    import { withPlacedLoads } from '$lib/anchors';
     import { page } from '$app/state';
     import { untrack } from 'svelte';
     import Icon from '@iconify/svelte';
@@ -90,7 +91,8 @@
 
     let { store }: { store: ProjectStore } = $props();
 
-    const details = $derived(store.details!);
+    // Loads where the geometry puts them.
+    const details = $derived(withPlacedLoads(store.details!));
     const unit = $derived(lengthUnits[details.units.length]);
     const section = $derived(page.params.section);
     const inGeometry = $derived(section === 'geometry');

@@ -861,6 +861,7 @@ impl<'a> Problem<'a> {
         let extent = model
             .domain
             .extent
+            .clone()
             .and_then(|extent| extent.along(Axis::Z))
             .ok_or("the domain has no extent")?;
 

@@ -14,6 +14,7 @@
 
 use crate::{
     data::{
+        anchors::{Placing, PlacingPatch, Spot},
         collection::{Collection, Entity, entity_id},
         domain::{Dimension, Face},
         element::{PITCH, check_end},
@@ -699,6 +700,91 @@ impl<F> ExcitationKind<F> {
         )
     }
 
+    /// Every point and box it gives, with the axes each has once placed:
+    /// a port's rectangle and lines only the face's tangent axes.
+    pub fn spots(&mut self, dimension: Dimension) -> Vec<Spot<'_, F>> {
+        let all = dimension.axes().to_vec();
+        let mut spots = Vec::new();
+        let point = |path: String, point, axes: &Vec<Axis>| Spot::Point {
+            path,
+            point,
+            axes: axes.clone(),
+        };
+        match self {
+            ExcitationKind::PlaneWave { .. } => {}
+            ExcitationKind::WaveguidePort {
+                face,
+                region,
+                modes,
+                ..
+            } => {
+                let face = *face;
+                let tangents: Vec<Axis> = face
+                    .tangents()
+                    .into_iter()
+                    .filter(|&axis| dimension.has(axis))
+                    .collect();
+                if let Some(PortRegion::Rectangle(region)) = region {
+                    spots.push(Spot::Region {
+                        path: "region".into(),
+                        region,
+                        axes: tangents.clone(),
+                    });
+                }
+                for (index, mode) in modes.iter_mut().enumerate() {
+                    let (Mode::Tem {
+                        voltage, current, ..
+                    }
+                    | Mode::Eigenmode {
+                        voltage, current, ..
+                    }) = mode;
+                    if let Some(ModeVoltage { position, end }) = voltage {
+                        spots.push(point(
+                            format!("modes[{index}].voltage.position"),
+                            position,
+                            &tangents,
+                        ));
+                        spots.push(point(format!("modes[{index}].voltage.end"), end, &tangents));
+                    }
+                    if let Some(current) = current {
+                        spots.push(Spot::Region {
+                            path: format!("modes[{index}].current"),
+                            region: current,
+                            axes: tangents.clone(),
+                        });
+                    }
+                }
+            }
+            ExcitationKind::DiscretePort { position, end, .. }
+            | ExcitationKind::VoltageSource { position, end, .. }
+            | ExcitationKind::CurrentSource { position, end, .. } => {
+                spots.push(point("position".into(), position, &all));
+                if let Some(end) = end {
+                    spots.push(point("end".into(), end, &all));
+                }
+            }
+            ExcitationKind::CurrentDensity { region, .. } => spots.push(Spot::Region {
+                path: "region".into(),
+                region,
+                axes: all,
+            }),
+            ExcitationKind::FieldSource { position, .. } => {
+                spots.push(point("position".into(), position, &all));
+            }
+        }
+        spots
+    }
+
+    /// A discrete port's or a source's two ends, which may span a gap.
+    pub fn ends_mut(&mut self) -> Option<(&mut Point<F>, Option<&mut Point<F>>)> {
+        match self {
+            ExcitationKind::DiscretePort { position, end, .. }
+            | ExcitationKind::VoltageSource { position, end, .. }
+            | ExcitationKind::CurrentSource { position, end, .. } => Some((position, end.as_mut())),
+            _ => None,
+        }
+    }
+
     /// Where a discrete port or a source is, inside the domain.
     pub fn position(&self) -> Option<&Point<F>> {
         match self {
@@ -771,7 +857,9 @@ impl<F> ExcitationKind<F> {
                 let tangents = face.tangents();
                 for (corner, point) in [("min", &region.min), ("max", &region.max)] {
                     for axis in Axis::ALL {
-                        if point.get(axis).is_some() != tangents.contains(&axis) {
+                        let given = point.get(axis).is_some();
+                        let wanted = tangents.contains(&axis);
+                        if given != wanted && (given || point.anchor.is_none()) {
                             return Err(ProjectError::DimensionMismatch(format!(
                                 "the region of a port on {} gives {} and {} of its corners, \
                                  not {}: region.{corner}",
@@ -907,7 +995,9 @@ impl<F> ExcitationKind<F> {
             }
             for (what, point) in points {
                 for axis in Axis::ALL {
-                    if point.get(axis).is_some() != tangents.contains(&axis) {
+                    let given = point.get(axis).is_some();
+                    let wanted = tangents.contains(&axis);
+                    if given != wanted && (given || point.anchor.is_none()) {
                         let names: Vec<&str> = tangents.iter().map(|axis| axis.name()).collect();
                         return mismatch(format!(
                             "a path or loop on {} gives {} of its points, not {}:                              modes[{index}].{what}",
@@ -1067,6 +1157,8 @@ pub struct ExcitationInput {
     #[serde(default)]
     pub signal: Option<SignalId>,
     pub kind: ExcitationKind<String>,
+    #[serde(flatten)]
+    pub placing: Placing,
 }
 
 /// Changes to an excitation; absent fields are kept.
@@ -1076,6 +1168,8 @@ pub struct ExcitationPatch {
     pub name: Option<String>,
     pub signal: Option<SignalId>,
     pub kind: Option<ExcitationKind<String>>,
+    #[serde(flatten)]
+    pub placing: PlacingPatch,
 }
 
 /// An excitation as clients see it.
@@ -1086,6 +1180,8 @@ pub struct ExcitationInfo {
     pub name: String,
     pub signal: SignalId,
     pub kind: ExcitationKind<ExprInfo>,
+    #[serde(flatten)]
+    pub placing: Placing,
 }
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -1094,6 +1190,8 @@ pub struct Excitation {
     name: String,
     signal: SignalId,
     kind: ExcitationKind<ExprField>,
+    #[serde(flatten)]
+    placing: Placing,
 }
 
 impl Entity for Excitation {
@@ -1117,12 +1215,17 @@ impl Excitation {
         &self.kind
     }
 
+    pub fn placing(&self) -> &Placing {
+        &self.placing
+    }
+
     fn info(&self, id: ExcitationId, engine: &Engine) -> ExcitationInfo {
         ExcitationInfo {
             id,
             name: self.name.clone(),
             signal: self.signal,
             kind: field_infos(&self.kind, engine),
+            placing: self.placing.clone(),
         }
     }
 }
@@ -1171,13 +1274,19 @@ impl Excitations {
         name: &str,
         signal: SignalId,
         kind: ExcitationKind<String>,
+        placing: Placing,
         dimension: Dimension,
         engine: &mut Engine,
     ) -> Result<(ExcitationId, ChangeSet), ProjectError> {
         let name = self.items.check_name(name, None)?;
         kind.check_shape(dimension)?;
         let (kind, changes) = create_fields(kind, engine)?;
-        let id = self.items.push(Excitation { name, signal, kind });
+        let id = self.items.push(Excitation {
+            name,
+            signal,
+            kind,
+            placing,
+        });
         Ok((id, changes))
     }
 
@@ -1208,6 +1317,7 @@ impl Excitations {
         if let Some(signal) = patch.signal {
             excitation.signal = signal;
         }
+        excitation.placing = patch.placing.applied(&excitation.placing);
         Ok(match patch.kind {
             Some(kind) => replace_fields(&mut excitation.kind, kind, engine)?,
             None => ChangeSet::default(),
@@ -1257,6 +1367,7 @@ mod tests {
 
     fn point(axes: &[(Axis, &str)]) -> Point<String> {
         let mut point = Point {
+            anchor: None,
             x: None,
             y: None,
             z: None,

@@ -398,7 +398,10 @@
                         position={target.position}
                         end={target.end}
                         commitPosition={(position) => patch(target.id, { position })}
-                        commitEnd={(end) => patch(target.id, { end })} />
+                        commitEnd={(end) => patch(target.id, { end })}
+                        parent={target.parent}
+                        gap={target.gap}
+                        commitPlacing={(placing) => patch(target.id, placing)} />
                     {#if dimension === 'one'}
                         <p class="text-muted text-xs">
                             Constant, and strictly inside the domain. In 1D an element is a sheet

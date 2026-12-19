@@ -58,6 +58,7 @@ pub(super) fn conductor_facets(
         let (outline, b, _) = &objects[object];
         (0..3).all(|i| at[i] >= b[i] && at[i] <= b[i + 3])
             && outline.contains(&Point {
+                anchor: None,
                 x: Some(at[0]),
                 y: Some(at[1]),
                 z: Some(at[2]),
