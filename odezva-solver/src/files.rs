@@ -43,6 +43,7 @@ pub fn write_results(dir: &Path, results: Results<Array>) -> io::Result<Results<
         outputs.push(OutputResult {
             output: result.output,
             name: result.name,
+            copy: result.copy,
             terminal: result.terminal,
             data,
         });

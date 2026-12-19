@@ -737,6 +737,7 @@ mod tests {
             source: source.id,
             drives: vec![Drive {
                 excitation: ExcitationId(0),
+                copy: None,
                 mode: 0,
                 amplitude: Some("2".into()),
                 delay: Some(delay.into()),

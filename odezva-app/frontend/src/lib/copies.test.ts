@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { copyMaps } from '$lib/copies';
+import { copyMaps, copyNumberName } from '$lib/copies';
 import type { CopyInfo } from '$lib/nodes';
 import type { ProjectDetails } from '$lib/generated/editor/models';
 import { bodyCopies, drawnBodies, leafWorld3 } from '$lib/tree';
@@ -90,4 +90,25 @@ test('graded copies draw with their own fields', () => {
         return apply3(leafWorld3(details, leaf)!, [shape.max.x.value.value, 0, 0])[0];
     };
     expect(leaves.map(right)).toEqual([1, 12, 23]);
+});
+
+test('excitation copies are named as the model numbers them', () => {
+    const node = (id: number, parent: number | null, count: number, excitations?: 'copy') => ({
+        ...common,
+        id,
+        name: `n${id}`,
+        parent,
+        kind: 'array',
+        excitations,
+        steps: [{ count: value(count), step: { x: value(10) } }]
+    });
+    const details = {
+        geometry: [node(1, null, 2, 'copy'), node(2, 1, 3), node(3, 2, 3, 'copy')]
+    } as unknown as ProjectDetails;
+    // Outer 2 × inner 3, the middle node copying no excitations.
+    expect(copyNumberName(details, 'feed', 3, 0, true)).toBe('feed[0][0]');
+    expect(copyNumberName(details, 'feed', 3, 4, true)).toBe('feed[1][1]');
+    expect(copyNumberName(details, 'feed', 3, 6, true)).toBe('feed, copy 6');
+    expect(copyNumberName(details, 'probe', 3, 4, false)).toBe('probe[0][1][1]');
+    expect(copyNumberName(details, 'feed', null, 0, true)).toBe('feed');
 });

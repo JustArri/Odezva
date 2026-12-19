@@ -243,8 +243,9 @@ Left from the [conversion results](conversion.md):
   box edges with blended corners. Phase 4a done (2026-12-19): array,
   mirror, polar and symmetric nodes that copy their contents and
   elements, and the model's list of them. Phase 4b done (2026-12-19):
-  `$i`, `$j`, `$k` and `$n` grade copies and their loads. Next: phase 4c,
-  ports and outputs that copy.
+  `$i`, `$j`, `$k` and `$n` grade copies and their loads. Phase 4c done
+  (2026-12-19): excitations (on request) and outputs copy, with
+  terminals, drives and results by copy.
 - **Geometry tags**: objects carry tags, and operations take them as
   well as single objects, such as enabling or disabling every object of
   a tag, or a setup leaving out the objects of a tag.

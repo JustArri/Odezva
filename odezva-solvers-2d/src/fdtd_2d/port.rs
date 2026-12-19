@@ -840,7 +840,7 @@ impl Ports {
                 let number = number as usize;
                 let slot = usize::from(system == System::TmY);
                 highest[slot] = highest[slot].max(number);
-                let terminal = Terminal::new(excitation.id, mode);
+                let terminal = excitation.terminal(mode);
                 let path = match listed_mode.line().0 {
                     Some(voltage) => {
                         if system == System::TeY {
@@ -1102,7 +1102,7 @@ impl Ports {
         );
         for mode in &self.modes {
             let line = &self.lines[mode.line];
-            let key = format!("{}.{}", mode.terminal.excitation.0, mode.terminal.mode);
+            let key = format!("{}.{}", mode.terminal.source(), mode.terminal.mode);
             let k0 = |f: f64| 2.0 * std::f64::consts::PI * f / super::medium::C_0;
             let positions = format!("{key}.position");
             // For a mode carrying 1 W per meter of y.
@@ -1229,7 +1229,7 @@ pub(super) fn survey(
             .max()
             .unwrap_or(0);
         let count = highest.max(1) + SURVEY_EXTRA;
-        let key = excitation.id.0.to_string();
+        let key = excitation.source().to_string();
         result = result.text(&format!("{key}.name"), excitation.name.clone());
         // Each listed mode's voltage and line impedance, from its path.
         for (index, mode) in listed.iter().enumerate() {

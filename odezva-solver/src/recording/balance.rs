@@ -13,7 +13,7 @@ use super::{
     waves::{FrequencyWaves, TimeWaves},
 };
 use crate::{
-    data::{excitation::ExcitationId, material::MaterialId},
+    data::{excitation::ExcitationCopy, material::MaterialId},
     jobs::results::{
         Array, ArrayData, BalanceElement, BalanceMaterial, Complex, EnergyBalance, EnergyTotals,
         OutputData,
@@ -495,7 +495,7 @@ impl TimeBalance {
                 FluxOwner::Port(id) => {
                     let listed: f64 = plan
                         .port_exits()
-                        .filter(|(_, terminal, _)| terminal.excitation == id)
+                        .filter(|(_, terminal, _)| terminal.source() == id)
                         .map(|(index, _, _)| energies[index])
                         .sum();
                     totals.ports += leaving - listed;
@@ -657,7 +657,7 @@ fn balance(
     let (mut ports, mut faces) = (Vec::new(), Vec::new());
     let mut radiated = vec![0.0; count];
     let mut reflected = vec![0.0; count];
-    let mut listed: Vec<(ExcitationId, Vec<f64>)> = Vec::new();
+    let mut listed: Vec<(ExcitationCopy, Vec<f64>)> = Vec::new();
     let mut add_face = |face, powers: &[f64], faces: &mut Vec<f64>| match face_names
         .iter()
         .position(|known| *known == face)
@@ -690,13 +690,13 @@ fn balance(
         match exit.kind {
             ExitKind::Port { terminal, .. } => {
                 port_terminals.push(terminal);
-                match listed.iter_mut().find(|(id, _)| *id == terminal.excitation) {
+                match listed.iter_mut().find(|(id, _)| *id == terminal.source()) {
                     Some((_, sum)) => {
                         for (sum, power) in sum.iter_mut().zip(&powers) {
                             *sum += power;
                         }
                     }
-                    None => listed.push((terminal.excitation, powers.clone())),
+                    None => listed.push((terminal.source(), powers.clone())),
                 }
                 ports.extend(powers);
             }
@@ -801,13 +801,13 @@ fn balance(
 }
 
 /// The ports whose modes drive the run.
-fn driven(plan: &Plan, excited: &[usize]) -> Vec<ExcitationId> {
+fn driven(plan: &Plan, excited: &[usize]) -> Vec<ExcitationCopy> {
     let mut ids = Vec::new();
     for &exit in excited {
         if let ExitKind::Port { terminal, .. } = plan.exits[exit].kind
-            && !ids.contains(&terminal.excitation)
+            && !ids.contains(&terminal.source())
         {
-            ids.push(terminal.excitation);
+            ids.push(terminal.source());
         }
     }
     ids
@@ -817,7 +817,7 @@ fn driven(plan: &Plan, excited: &[usize]) -> Vec<ExcitationId> {
 /// its stretch of the faces and what crosses the line inside its launch,
 /// `leaving` of each flux line; `None` where a driving port has no launch
 /// line.
-fn launched(plan: &Plan, driven: &[ExcitationId], leaving: impl Fn(usize) -> f64) -> Option<f64> {
+fn launched(plan: &Plan, driven: &[ExcitationCopy], leaving: impl Fn(usize) -> f64) -> Option<f64> {
     let mut sum = 0.0;
     for &id in driven {
         let mut found = false;

@@ -210,3 +210,47 @@ export const groupLabels: Record<PointGroup, string> = {
     C8v: 'C₈ᵥ',
     Cs: 'Cₛ'
 };
+
+/**
+ * The copy nodes that copy what sits in `parent`, the outermost first:
+ * for an `excitation`, those that copy excitations.
+ */
+export function copiersOf(
+    details: ProjectDetails | null | undefined,
+    parent: number | string | null | undefined,
+    excitation: boolean
+): CopyInfo[] {
+    if (!details || typeof parent !== 'number') return [];
+    return ancestors(details, parent)
+        .filter(isCopying)
+        .filter((node) => !excitation || node.excitations === 'copy')
+        .reverse();
+}
+
+/**
+ * The name of copy `copy` of what sits in `parent`, as the model gives it:
+ * `feed[2]`, or `feed[1][2,0]` inside two copy nodes, numbered over the
+ * copy nodes that copy it (those that copy excitations, for an
+ * `excitation`), the outermost first and its last index fastest. Not
+ * copied, its name; `feed, copy 3` while the copies have no place.
+ */
+export function copyNumberName(
+    details: ProjectDetails | null | undefined,
+    name: string,
+    parent: number | string | null | undefined,
+    copy: number,
+    excitation: boolean
+): string {
+    const fallback = copy ? `${name}, copy ${copy}` : name;
+    const around = copiersOf(details, parent, excitation);
+    if (!details || !around.length) return fallback;
+    const indices = around.map((node) => copyMaps(node)?.map((entry) => entry.index) ?? null);
+    if (indices.some((list) => !list?.length)) return fallback;
+    let rest = copy;
+    const parts: string[] = [];
+    for (const list of [...indices].reverse() as number[][][]) {
+        parts.unshift(copyName('', list[rest % list.length]));
+        rest = Math.floor(rest / list.length);
+    }
+    return rest ? fallback : name + parts.join('');
+}

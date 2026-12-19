@@ -356,8 +356,28 @@ Each copy is named by its place: `load[3]` in a polar node, `load[2,1]`
 in a two-direction array, `load[1][5]` for a symmetric cell in a row,
 the outer node's index first. The model gives each the indices in
 `copy`, and the values of `$i`, `$j`, `$k` and `$n` it was evaluated for
-in `indices`; its values may use them, as a graded load does. Excitations and outputs do not copy yet: they stay in the first
-copy, with a warning.
+in `indices`; its values may use them, as a graded load does.
+
+**Outputs** in a copy node copy with it in the same way, `probe[2]`:
+probes, voltages, currents, and monitors and far-field boxes with a
+region; each copy has results of its own, with its number in `copy`
+([results](../results.md)). Outputs placed nowhere, such as S-parameters,
+stay one.
+
+**Excitations** copy only when the node says so, `"excitations":
+"copy"`, since a feed usually breaks the symmetry on purpose; otherwise
+they stay in the first copy. Copied, each copy of a port, source or
+current density is an excitation of its own in the model (a plane wave,
+placed nowhere, stays one), named
+`feed[2]`, with `copy`, its number, numbered over the nodes that copy
+excitations, the outermost first and an array's last index fastest. Its
+terminals carry the number too, `{ "excitation": 0, "copy": 5, "mode":
+0 }`, so an S-matrix has a row and a column per copy: an array of 64
+ports is one port in the project. A mirror across a waveguide port's
+face takes it to the opposite face; a turn that moves the face's axis,
+or a box off the axes, is `unplaceable`. Polarization angles stay as
+they are, as under a parent's transform. Drives grade by copy
+([setups](setups.md#solving-excitations-together)).
 
 In the GUI, select nodes and pick *Copy as* to put them in a new copy
 node; the views draw every copy.

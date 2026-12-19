@@ -156,6 +156,14 @@
             {/each}
         </div>
     {/if}
+    <label class="flex items-center gap-2">
+        <input
+            type="checkbox"
+            checked={node.excitations === 'copy'}
+            onchange={(event) =>
+                commit({ excitations: event.currentTarget.checked ? 'copy' : 'first' })} />
+        <span>Copy excitations</span>
+    </label>
     <p class="text-muted text-xs">
         {copies == null
             ? 'The copies have no place until every field has a value and counts are whole.'
@@ -178,8 +186,10 @@
         Copies of an object fill one union of its material. Fields inside may use the copy's index to
         make copies differ: {node.kind === 'array'
             ? '$i, $j and $k, its place along each step'
-            : '$n, its number'}, as in 1 + 0.2 * {node.kind === 'array' ? '$i' : '$n'}. Elements in
-        it copy with it, named by their copy as load[2]; excitations and outputs stay in the first
-        copy for now.
+            : '$n, its number'}, as in 1 + 0.2 * {node.kind === 'array' ? '$i' : '$n'}. Elements and
+        outputs in it copy with it, named by their copy as load[2]. Excitations copy only with Copy
+        excitations, each copy a terminal of its own, since a feed usually breaks the symmetry on
+        purpose; otherwise they stay in the first copy. A simultaneous drive of a copied port drives
+        every copy, its amplitude, delay and phase graded by the same indices.
     </p>
 </div>

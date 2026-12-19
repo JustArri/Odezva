@@ -134,9 +134,12 @@ surface, and `C(t − $i τ)` delays each load's modulation by its place.
 - An inner node hides an outer one of its kind: in an array of arrays,
   `$i` is the inner array's. A mirror inside an array leaves `$i` the
   array's.
-- They may be used in geometry fields (shapes, transforms, points) and in
-  lumped elements' values, directly or through parameters. A copy node's
-  own fields may not use them, as its copies are made from them.
+- They may be used in geometry fields (shapes, transforms, points), in
+  lumped elements' values and in simultaneous drives' amplitudes, delays
+  and phases, there with the indices of the copy of the excitation driven
+  ([setups](setups.md#solving-excitations-together)), directly or
+  through parameters. A copy node's own fields may not use them, as its
+  copies are made from them.
 - A field shows the value of copy 0, as **varying** with the indices it
   uses; the model has each copy's own value. Outside any copy node that
   sets it, an index is 0, with a warning.

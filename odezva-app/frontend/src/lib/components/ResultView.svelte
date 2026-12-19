@@ -1,6 +1,7 @@
 <script lang="ts">
     import type { Snippet } from 'svelte';
     import { terminalLabel } from '$lib/excitations';
+    import { copyNumberName } from '$lib/copies';
     import type { NpyArray } from '$lib/api/npy';
     import type {
         ArrayRef,
@@ -105,6 +106,13 @@
     } = $props();
 
     const details = $derived(store.details!);
+
+    /** A port copy's name, as the model gives it. */
+    function portCopyName(port: { excitation: number; copy?: number }): string {
+        const excitation = details.excitations.find((entry) => entry.id === port.excitation);
+        if (!excitation) return `excitation ${port.excitation}`;
+        return copyNumberName(details, excitation.name, excitation.parent, port.copy ?? 0, true);
+    }
     const units = $derived({
         length: {
             scale: lengthScale[details.units.length],
@@ -2145,7 +2153,7 @@
                         values: shown(row(arrays!.ports, i, count))
                     })),
                     ...(data.other_mode_ports ?? []).map((port, i) => ({
-                        label: `to ${details.excitations.find((entry) => entry.id === port)?.name ?? `excitation ${port}`}, other modes`,
+                        label: `to ${portCopyName(port)}, other modes`,
                         values: shown(row(arrays!.other_modes, i, count))
                     })),
                     ...data.face_names.map((face, i) => ({
@@ -2304,6 +2312,7 @@
     <DatasetDownloads
         job={job.id}
         output={result.output}
+        copy={result.copy ?? 0}
         arrays={refs}
         {fileName}
         vtk={vtkKind}

@@ -5,8 +5,10 @@ Status: noted on 2026-12-16, for 2D and 3D. The array node is built
 and a step vector per direction, in 1D, 2D and 3D
 ([geometry](../project/geometry.md#copies)), and with it the index
 variables `$i`, `$j`, `$k` (and `$n` for the other copy nodes) in
-geometry and elements' values (phase 4b). Ports that copy (phase 4c),
-graded materials and the solver side below are to come.
+geometry and elements' values (phase 4b), and ports, sources and outputs
+that copy, each copy a terminal of its own, with drives graded by the
+indices (phase 4c). Graded materials and the solver side below are to
+come.
 
 Antenna arrays, metasurfaces, reflectarrays, photonic crystals and
 gratings are many copies of one structure, often with a small change from

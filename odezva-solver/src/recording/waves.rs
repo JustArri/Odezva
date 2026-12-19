@@ -870,7 +870,7 @@ impl TimeWaves {
     pub fn far_powers(&self, plan: &Plan, frequency: f64) -> FarPowers {
         let plane = |driven: &Driven| {
             plan.input.model.excitations.iter().any(|excitation| {
-                excitation.id == driven.drive.terminal.excitation
+                excitation.has(driven.drive.terminal)
                     && matches!(excitation.kind, ExcitationKind::PlaneWave { .. })
             })
         };

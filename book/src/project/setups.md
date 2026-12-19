@@ -67,6 +67,7 @@ phase shift:
 | Field | Meaning |
 |---|---|
 | `drives[].excitation`, `mode` | The terminal; `mode` is 0 when absent |
+| `drives[].copy` | For an excitation in copy nodes that copy it, one copy by its number; absent, every copy |
 | `drives[].amplitude` | Dimensionless, 1 when absent; negative flips the drive |
 | `drives[].delay` | A time in the project's unit, 0 when absent; the drive is 0 before it |
 | `drives[].phase` | An angle in degrees, 0 when absent: a further delay of φ/(360° f) at the phase frequency f, as CST's phase shift; a negative phase takes its turn up to 360° (−90° as 270°) |
@@ -74,8 +75,14 @@ phase shift:
 | `reference_signal` | The signal spectra are divided by; the first drive's excitation's signal when absent |
 
 - It cannot be given with `excitations` (`conflict`). It needs a drive
-  (`invalid_reference`), modes the excitation has (`out_of_range`), and each
-  terminal once (`conflict`).
+  (`invalid_reference`), modes and copies the excitation has
+  (`out_of_range`), and each terminal once (`conflict`).
+- A drive of a copied excitation ([copies](geometry.md#copies)) drives
+  each copy, its amplitude, delay and phase evaluated with that copy's
+  `$i`, `$j`, `$k` and `$n`: `{ "excitation": 0, "phase": "-90 * $i" }`
+  steers a row by a quarter period per element. The model's setup gives
+  one drive per copy, each with its `copy`. Indices of an excitation in
+  no copy node that copies it are 0, with a warning.
 - Results come once, with `terminal: null`. An S-matrix needs a run per
   port, so a joint run gives [active
   S-parameters and F-parameters](outputs.md#active-s-parameters-and-f-parameters)

@@ -25,7 +25,7 @@ use crate::{
         capability::DiagnosticSpec,
         domain::{Dimension, Face},
         element::ElementId,
-        excitation::{ExcitationId, ExcitationKind, Terminal},
+        excitation::{ExcitationCopy, ExcitationId, ExcitationKind, Terminal},
         geometry::{Point, Region},
         material::MaterialId,
         model::Model,
@@ -288,11 +288,11 @@ pub enum FluxOwner {
     Face(Face),
     /// A port's stretch of the faces: what leaves it in modes it does not
     /// list.
-    Port(ExcitationId),
+    Port(ExcitationCopy),
     /// A line across a port inside its launch, counted inward: with what
     /// leaves through the port, the power its launch puts in when it drives
     /// the run.
-    Launch(ExcitationId),
+    Launch(ExcitationCopy),
 }
 
 /// A scalar where a material takes energy from the field: one component of
@@ -963,12 +963,15 @@ impl<'a> Plan<'a> {
     }
 
     /// The S-matrices from the columns of every run, as outputs of the
-    /// whole job.
+    /// whole job: none from a simultaneous run, which excites no port alone.
     pub fn finish(
         &self,
         columns: &HashMap<Terminal, Column>,
     ) -> Result<Vec<OutputResult<Array>>, String> {
         let mut results = Vec::new();
+        if self.input.setup.setup.simultaneous().is_some() {
+            return Ok(results);
+        }
         let mut conversion = 0;
         for output in &self.input.model.outputs {
             if let OutputKind::SParameters {
@@ -983,6 +986,7 @@ impl<'a> Plan<'a> {
                 results.push(OutputResult {
                     output: output.id,
                     name: output.name.clone(),
+                    copy: output.copy,
                     terminal: None,
                     data: waves::s_matrix(self, ports, columns, index)?,
                 });
@@ -1301,6 +1305,7 @@ impl TimeRun<'_> {
                 outputs.push(OutputResult {
                     output: output.id,
                     name: output.name.clone(),
+                    copy: output.copy,
                     terminal: self.terminal,
                     data,
                 });
@@ -1319,6 +1324,7 @@ impl TimeRun<'_> {
                     Ok(data) => outputs.push(OutputResult {
                         output: output.id,
                         name: output.name.clone(),
+                        copy: output.copy,
                         terminal: None,
                         data,
                     }),
@@ -1428,6 +1434,7 @@ impl FrequencyRun<'_> {
                 outputs.push(OutputResult {
                     output: output.id,
                     name: output.name.clone(),
+                    copy: output.copy,
                     terminal: Some(self.terminal),
                     data,
                 });

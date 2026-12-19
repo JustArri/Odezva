@@ -1168,7 +1168,7 @@ impl Ports {
             let count = highest + EXTRA_MODES;
             let mut modes = PortModes::new(&plane, space.dt, count, settings);
             for (mode, (pick, label)) in picks.into_iter().enumerate() {
-                let terminal = Terminal::new(excitation.id, mode);
+                let terminal = excitation.terminal(mode);
                 let (voltage, current) = listed[mode].line();
                 let what = format!("{label}'s path or loop");
                 let (integrals, warnings) = plane.integrals(space, voltage, current, &what)?;
@@ -1817,7 +1817,7 @@ pub(super) fn survey(
             .unwrap_or(1);
         let count = highest + SURVEY_EXTRA;
         let modes = PortModes::new(&plane, dt, count, settings);
-        let key = excitation.id.0.to_string();
+        let key = excitation.source().to_string();
         // Each listed mode's voltage, current and line impedance, from its
         // path or loop.
         for (index, mode) in listed.iter().enumerate() {
