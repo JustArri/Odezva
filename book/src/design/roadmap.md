@@ -229,8 +229,9 @@ Left from the [conversion results](conversion.md):
 - **Geometry tree**: proposed (2026-12-19, [design](geometry-tree.md)):
   one tree of nodes with booleans, more shapes, bevels of named edges,
   sheets for thin copper, KiCad boards imported with their stackup and
-  nets, and anchors that put ports and elements on the geometry; a tree
-  rather than a timeline, for people and agents alike.
+  nets, anchors that put ports and loads on the geometry, symmetry
+  nodes and thin wires; a tree rather than a timeline, for people and
+  agents alike.
 - **Geometry tags**: objects carry tags, and operations take them as
   well as single objects, such as enabling or disabling every object of
   a tag, or a setup leaving out the objects of a tag.
@@ -264,7 +265,8 @@ Left from the [conversion results](conversion.md):
   transistor models and model libraries.
 - **SAR**, thermal coupling, equivalent circuits from S-parameters, eye
   diagrams.
-- **Symmetries**, beyond CST's mirror planes: detected from the
+- **Symmetries**, beyond CST's mirror planes: stated by the
+  [geometry tree](geometry-tree.md#symmetry)'s symmetry nodes or detected from the
   structure, run by superposition of even and odd parts so that any
   excitation runs reduced, quarter and half turns, glide and screw
   symmetry, space–time symmetry of traveling-wave modulations, and
