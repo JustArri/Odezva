@@ -18,7 +18,16 @@ boards need:
 - **KiCad boards**, imported with their stackup, nets and pads, and kept
   linked to their file;
 - **anchors**: ports, elements and outputs placed on the geometry, moving
-  with it.
+  with it;
+- **symmetry** stated by the tree: mirror, n-fold and point-group nodes
+  whose copies are exact, which solvers may use to run a reduced domain;
+- **reactive loads** that repeat with their cell and grade across an
+  array;
+- **thin wires** for wire antennas thinner than a cell.
+
+What it serves: antennas, waveguides and metasurfaces, often of high
+symmetry and loaded with lumped reactances; and printed boards with
+on-board antennas. These steer the design without bounding it.
 
 ## What others do
 
@@ -42,6 +51,15 @@ boards need:
   point at picked faces and edges; editing an early feature can move or
   break what later ones point at, and reading one feature means
   replaying those before it.
+- **Symmetry** is a setting in most tools: CST's symmetry planes,
+  Tidy3D's `symmetry` per axis, Meep's mirror and rotation symmetries.
+  The user asserts it; a structure, source or load that breaks it gives
+  wrong fields without a word. Only mirror planes through the domain's
+  center, and in Meep 2- and 4-fold rotations, are offered.
+- **Thin wires** are an FDTD classic (Holland and Simpson's model): a
+  wire thinner than a cell changes the updates of the edges along it
+  through its in-cell inductance, ln(Δ/a). openEMS and most commercial
+  FDTDs have one; Meep does not.
 - **PCB to EM**: gerber2ems (with a KiCad wrapper) and kicad2ems feed
   openEMS from Gerbers or the board; Gerbers lose the stackup and the
   nets. COMSOL imports ODB++ and IPC-2581 with a choice of layers and
@@ -74,7 +92,11 @@ Node { id, name, parent?, index?, enabled?, transform? } and one of:
 ├── solid   { shape, material, bevels? }           a shape filled with a material
 ├── boolean { operation, material, operands }      union, subtract or intersect
 ├── sheet   { axis, at, profile, material }        a conductor of no thickness
+├── wire    { path, radius, material }             a conductor thinner than a cell
 ├── array   { counts, steps }                      repeats its children ([arrays](arrays.md))
+├── mirror  { plane }                              its children and their mirror image
+├── polar   { axis, origin, count }                n copies turned about an axis
+├── symmetric { group, axis, origin }              a point group's copies of one part
 ├── mesh    { source, material, scale? }           a triangle mesh (STL), closed
 ├── board   { source, ... }                        a KiCad board, its contents generated
 └── bevel   { of, edges, fillet | chamfer }        edges a boolean makes (phase 7)
@@ -130,6 +152,70 @@ loses the conductor.
   inside it, as conformal walls do.
 - In 2D a sheet is a segment: a thin strip across the plane.
 - A solver lists `sheets` in its capabilities.
+
+### Wires
+
+```json
+{ "kind": "wire", "name": "dipole", "radius": "0.5", "material": 1,
+  "path": [ { "x": "0", "y": "0", "z": "-30" }, { "x": "0", "y": "0", "z": "30" } ] }
+```
+
+- A conductor of a `radius` below the cell, along a path. The FDTD
+  applies a thin-wire model on the E edges along it: they are held, and
+  the H around them takes the wire's in-cell inductance, so a dipole's
+  resonance does not shift with the cell size.
+- The path runs along mesh edges, along x, then y, then z between its
+  points, as elements' paths do; the mesher puts lines through its
+  points. Slanted wires come later.
+- An element may sit in a wire: its anchor is a point on the path
+  (`{ "anchor": "dipole", "at": 0.5 }`, the middle), and the wire leaves
+  that edge to it. That is a loaded or fed wire antenna.
+- A wire as thick as a cell is warned about: a solid cylinder is right
+  there.
+- A solver lists `wires` in its capabilities.
+
+### Symmetry
+
+A metasurface cell with C₄ᵥ symmetry is one eighth of a cell, mirrored
+and turned. Modeled that way, the symmetry is in the data: every copy is
+exact, an edit to the part edits all of them, and a solver can trust it.
+
+```json
+{ "kind": "symmetric", "name": "cell", "group": "C4v", "axis": "z",
+  "origin": { "x": "0", "y": "0", "z": "0" },
+  "children": [ { "kind": "solid", "name": "arm", ... } ] }
+```
+
+A lumped load with `"parent": "cell"` sits in the node too, and copies
+with the arm.
+
+- **`mirror`**: its children, and their image across a plane through
+  `origin` normal to an axis (or any plane, by normal).
+- **`polar`**: `count` copies turned by 360°/n about an axis: Cₙ.
+- **`symmetric`**: the copies of a point group about an axis: `C2` …
+  `C8`, `C2v` … `C8v` (with mirror planes, the first through the
+  structure's first tangent axis), `Cs` (one mirror plane). In 3D also
+  `D2h`, `D4h` and `Oh` about a center, for resonator and cubic
+  cells.
+- Copies of a solid make one union of its material, so parts that touch
+  across a mirror plane join without a seam. Copies are named
+  `arm[3]` in issues and anchors.
+- **Elements, ports and outputs** inside a symmetry node copy with it: a
+  loaded C₄ cell has four loads from one. A port copies only if the
+  node says so (`ports: "copy"`), since a feed usually breaks the
+  symmetry on purpose.
+- **Glide and screw** symmetry are a mirror or a turn with a shift:
+  `mirror { plane, shift }` and `polar { ..., pitch }` inside an array.
+- **As a pattern**: a child that uses the copy's index (`$k`) in an
+  expression makes the node a plain pattern, as an array with `$i` is;
+  the model then claims no symmetry for it.
+- **For the solvers** the model gives, beside the expanded copies, each
+  symmetry node that holds: its group, axis and origin, and the domain
+  it covers. A solver that reduces by symmetry (the roadmap's
+  [symmetries](roadmap.md)) checks the rest itself: that the boundaries,
+  the excitation and everything outside the node agree, and runs even
+  and odd parts when the excitation does not. A setting no longer
+  asserts what the geometry might contradict.
 
 ## Shapes
 
@@ -278,7 +364,25 @@ today, so a feed does not move with its antenna and a port cannot say
 - `down_to` drops a point along the normal to a copper layer, for the
   usual feed from a pad to the ground plane below.
 - Elements and outputs may also sit in groups (`parent`), their points
-  in the group's frame, so arrays repeat them ([arrays](arrays.md)).
+  in the group's frame, so arrays and symmetry nodes repeat them
+  ([arrays](arrays.md)).
+- **A gap** between two named faces places a lumped element across
+  it: `{ "gap": ["arm.end", "ring.inner"] }` runs from the nearer point
+  of the first to the second, so a load stays in its gap when the cell's
+  sizes change.
+
+### Loads in cells
+
+Reactive loads are what tune a metasurface or an antenna element, and
+they come per cell:
+
+- A lumped L, C, RLC or varactor in a repeated group repeats with it,
+  named by its copy (`load[2,3]`).
+- Its value may use the copy's index: `C = 0.2 pF + $i · 0.05 pF` grades
+  a phase-gradient surface; `C(t − $i τ)` codes it in space and time,
+  as the [time-varying](time-varying-dispersion.md) elements allow.
+- Under a symmetry node, loads copy as the geometry does; a load whose
+  value uses `$k` makes the node a pattern, as any child does.
 - Anchors are resolved at model update, so the model and the solvers
   keep plain points.
 
@@ -316,7 +420,9 @@ today, so a feed does not move with its antenna and a port cannot say
   with its material: a tree of operations over leaf shapes, each with its
   composed transform. `contains` walks it, culling by bounding boxes.
 - **Sheets** are a list of their own: plane, outline (or indexed outline
-  set), material.
+  set), material. **Wires** likewise: their edges and radius.
+- **Symmetry nodes** expand into their copies, and the model lists each
+  symmetry that holds, for solvers that reduce by it.
 - Facets for surface results come from the leaves, kept where they lie
   on the result's boundary.
 - The mesher takes lines from leaf features as today, and every sheet's
@@ -327,14 +433,19 @@ today, so a feed does not move with its antenna and a port cannot say
 1. **Nodes and booleans**: one id space, the node kinds group, solid and
    boolean, the batch edits and paths, the flattened model with operation
    trees in the 2D and 3D FDTD, the GUI's tree.
-2. **Shapes**: arcs, holes and paths in profiles, cones, tori, revolves,
+2. **Anchors and loads**: anchors on named faces, pads and gaps;
+   elements, ports and outputs in groups.
+3. **Shapes**: arcs, holes and paths in profiles, cones, tori, revolves,
    tapers; bevels of named edges and profile corners.
-3. **Sheets** in the 2D and 3D FDTD, CPU and GPU.
-4. **Anchors**, and elements and outputs in groups.
-5. **KiCad boards**: the stackup, copper, vias, overrides, re-import,
+4. **Symmetry and arrays**: `mirror`, `polar`, `symmetric` and the
+   [array](arrays.md) node, loads that copy and grade with `$i`, the
+   model's list of symmetries. Reducing runs by them is the solvers'
+   step after.
+5. **Sheets and wires** in the 2D and 3D FDTD, CPU and GPU.
+6. **KiCad boards**: the stackup, copper, vias, overrides, re-import,
    components as lumped elements.
-6. **Meshes**: STL import.
-7. **Bevels of boolean edges**, with a kernel chosen then.
+7. **Meshes**: STL import.
+8. **Bevels of boolean edges**, with a kernel chosen then.
 
 ## Not proposed
 
@@ -343,6 +454,8 @@ today, so a feed does not move with its antenna and a port cannot say
   history.
 - **Edges by index**: they break when anything before them changes.
 - **Gerbers** for boards: they lose the stackup and the nets.
+- **Symmetry as a setting** the user asserts: a tree that states it
+  cannot be contradicted by the geometry, and the solver checks the rest.
 - **Merging copper polygons** for the solvers: an indexed set tests
   points as fast, and keeps each track's identity for overrides.
 
@@ -352,4 +465,6 @@ today, so a feed does not move with its antenna and a port cannot say
   the file.
 - Whether a boolean's result may take several materials (each operand
   its own, intersections the later's), or one as proposed.
-- The kernel for phase 7, when it comes.
+- The kernel for phase 8, when it comes.
+- The point groups offered first: Cₙ and Cₙᵥ about an axis cover
+  metasurface cells and most antennas; the 3D groups may wait.
