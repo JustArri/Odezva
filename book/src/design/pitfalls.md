@@ -538,3 +538,25 @@ puts it at about 0.90, 0.92 and 0.93, and keeps a fixed cell's resonance
 rising as the wire thins, as the theory has it. The solver uses the
 faces. Short cells at the wire's ends, tried to keep its length, moved
 nothing worth their cost and were dropped.
+
+## A KiCad board that lost a parenthesis
+
+KiCad 9 writes some files with a list whose opening parenthesis is
+missing, as `(zone … (curved_edges no)filter_ratio 0.9)` in its own
+demos: the atom right after a `)` was meant to open a list. The reader
+opens one there, which the next `)` closes, rather than refusing the
+file. Two more traps in the format: y points down, so the board turns
+it up; and a pad's angle in the file is its own on the board, the
+footprint's turn included, while its offset is in the footprint's
+frame.
+
+## A board's port refused by its own dielectric
+
+A port from a pad to the ground under it crosses the board's dielectric,
+and a dielectric with a loss tangent is dispersive: its points take the
+3D FDTD's general update, which an element's edge cannot join, so the
+run of any such board failed. The edges of ports, elements and wires
+now take the dielectric's ε and σ at the band as a fixed update and
+leave its dispersion out, one edge each against the device's own
+update, and the run warns of it. A material that varies in time or is
+nonlinear still stops the run there.

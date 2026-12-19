@@ -20,6 +20,7 @@
 
 use crate::{
     data::{
+        board::{Components, LeaveOut},
         collection::{Collection, Entity, entity_id},
         copies::{
             Binding, Copying, LatticeStep, PointGroup, check_copy_axis, check_partial_point,
@@ -43,6 +44,7 @@ use crate::{
     },
 };
 use serde::{Deserialize, Deserializer, Serialize};
+use std::collections::BTreeMap;
 
 entity_id!(NodeId);
 
@@ -186,6 +188,20 @@ pub enum NodeKind<F> {
         path: Vec<Point<F>>,
         radius: F,
     },
+    /// 3D: a KiCad board, its file kept in the project's `boards` under
+    /// `source`, its hash ([`crate::data::board`]). Its copper is sheets
+    /// of `copper`, its dielectric layers the outline extruded through
+    /// them, each of its material in `dielectrics` by layer name.
+    Board {
+        source: String,
+        copper: MaterialId,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        dielectrics: BTreeMap<String, MaterialId>,
+        #[serde(default, skip_serializing_if = "LeaveOut::is_empty")]
+        leave_out: LeaveOut,
+        #[serde(default, skip_serializing_if = "Components::is_none")]
+        components: Components,
+    },
 }
 
 /// Where a sheet lies along its axis.
@@ -201,7 +217,7 @@ impl<F> FieldSet<F> for NodeKind<F> {
     fn fields(&self) -> Vec<(String, &'static FieldSpec, &F)> {
         let origin = origin_fields;
         match self {
-            NodeKind::Group | NodeKind::Boolean { .. } => Vec::new(),
+            NodeKind::Group | NodeKind::Boolean { .. } | NodeKind::Board { .. } => Vec::new(),
             NodeKind::Object { shape, .. } => shape.fields(),
             NodeKind::Array { steps } => steps
                 .iter()
@@ -321,6 +337,19 @@ impl<F> FieldSet<F> for NodeKind<F> {
                     radius: f(&crate::data::object::RADIUS, radius),
                 }
             }
+            NodeKind::Board {
+                source,
+                copper,
+                dielectrics,
+                leave_out,
+                components,
+            } => NodeKind::Board {
+                source,
+                copper,
+                dielectrics,
+                leave_out,
+                components,
+            },
         }
     }
 }
@@ -338,7 +367,8 @@ impl NodeKind<ExpressionValue> {
             | NodeKind::Object { .. }
             | NodeKind::Boolean { .. }
             | NodeKind::Sheet { .. }
-            | NodeKind::Wire { .. } => return None,
+            | NodeKind::Wire { .. }
+            | NodeKind::Board { .. } => return None,
             NodeKind::Array { steps } => steps
                 .iter()
                 .map(|step| {
@@ -401,6 +431,7 @@ impl<F> NodeKind<F> {
             NodeKind::Symmetric { .. } => "symmetric",
             NodeKind::Sheet { .. } => "sheet",
             NodeKind::Wire { .. } => "wire",
+            NodeKind::Board { .. } => "board",
         }
     }
 
@@ -419,15 +450,37 @@ impl<F> NodeKind<F> {
         match self {
             NodeKind::Object { material, .. } | NodeKind::Boolean { material, .. } => *material,
             NodeKind::Sheet { material, .. } | NodeKind::Wire { material, .. } => Some(*material),
+            NodeKind::Board { copper, .. } => Some(*copper),
             _ => None,
         }
+    }
+
+    /// Every material it uses: a board's dielectrics' too.
+    pub fn materials(&self) -> Vec<MaterialId> {
+        let mut all: Vec<MaterialId> = self.material().into_iter().collect();
+        if let NodeKind::Board { dielectrics, .. } = self {
+            all.extend(dielectrics.values().copied());
+        }
+        all
+    }
+
+    /// Whether its material must be a conductor: a sheet's, a wire's, a
+    /// board's copper.
+    pub fn conductor(&self) -> bool {
+        matches!(
+            self,
+            NodeKind::Sheet { .. } | NodeKind::Wire { .. } | NodeKind::Board { .. }
+        )
     }
 
     /// Whether other nodes may be put in it.
     pub fn holds_nodes(&self) -> bool {
         !matches!(
             self,
-            NodeKind::Object { .. } | NodeKind::Sheet { .. } | NodeKind::Wire { .. }
+            NodeKind::Object { .. }
+                | NodeKind::Sheet { .. }
+                | NodeKind::Wire { .. }
+                | NodeKind::Board { .. }
         )
     }
 }
@@ -610,6 +663,12 @@ pub struct NodePatch {
     pub path: Option<Vec<Point<String>>>,
     /// A wire's.
     pub radius: Option<String>,
+    /// A board's: its dielectric layers' materials; replaces them all.
+    pub dielectrics: Option<BTreeMap<String, MaterialId>>,
+    /// A board's; replaces it whole.
+    pub leave_out: Option<LeaveOut>,
+    /// A board's.
+    pub components: Option<Components>,
     pub enabled: Option<bool>,
     /// Replaces the whole transform; `{}` is the identity.
     pub transform: Option<Transform<String>>,
@@ -722,6 +781,12 @@ impl Node {
         &self.name
     }
 
+    /// Its kind, to change: only fields without expressions, as a
+    /// board's.
+    pub(crate) fn kind_mut(&mut self) -> &mut NodeKind<ExprField> {
+        &mut self.kind
+    }
+
     pub fn kind(&self) -> &NodeKind<ExprField> {
         &self.kind
     }
@@ -824,7 +889,13 @@ fn check_input_kind(kind: &NodeKind<String>, dimension: Dimension) -> Result<(),
         }
         NodeKind::Sheet { axis, profile, .. } => check_sheet(*axis, profile, dimension)?,
         NodeKind::Wire { path, .. } => check_wire(path, dimension)?,
-        NodeKind::Group | NodeKind::Boolean { .. } => {}
+        NodeKind::Board { .. } if dimension != Dimension::Three => {
+            return Err(ProjectError::DimensionMismatch(format!(
+                "boards need a 3D project; {} has none",
+                dimension.label()
+            )));
+        }
+        NodeKind::Group | NodeKind::Boolean { .. } | NodeKind::Board { .. } => {}
     }
     check_fields(kind)?;
     Ok(())
@@ -923,6 +994,10 @@ pub struct Nodes {
 crate::data::collection::collection_schema!(Nodes, Node);
 
 impl Nodes {
+    pub(crate) fn get_mut(&mut self, id: NodeId) -> Option<&mut Node> {
+        self.items.get_mut(id)
+    }
+
     pub fn get(&self, id: NodeId) -> Option<&Node> {
         self.items.get(id)
     }
@@ -1160,7 +1235,7 @@ impl Nodes {
     /// The nodes filled with `material`, as `object 'path'`, in id order.
     pub fn using_material(&self, material: MaterialId) -> Vec<String> {
         self.iter()
-            .filter(|(_, node)| node.material() == Some(material))
+            .filter(|(_, node)| node.kind.materials().contains(&material))
             .map(|(id, node)| format!("{} '{}'", node.kind.name(), self.path(id)))
             .collect()
     }
@@ -1225,7 +1300,7 @@ impl Nodes {
             (
                 patch.material.is_some(),
                 "material",
-                &["object", "boolean", "sheet", "wire"][..],
+                &["object", "boolean", "sheet", "wire", "board"][..],
             ),
             (patch.shape.is_some(), "shape", &["object"]),
             (patch.operation.is_some(), "operation", &["boolean"]),
@@ -1240,6 +1315,9 @@ impl Nodes {
             (patch.thickness.is_some(), "thickness", &["sheet"]),
             (patch.path.is_some(), "path", &["wire"]),
             (patch.radius.is_some(), "radius", &["wire"]),
+            (patch.dielectrics.is_some(), "dielectrics", &["board"]),
+            (patch.leave_out.is_some(), "leave_out", &["board"]),
+            (patch.components.is_some(), "components", &["board"]),
             (
                 patch.origin.is_some(),
                 "origin",
@@ -1262,11 +1340,13 @@ impl Nodes {
             check_fields(shape)?;
         }
         // A copy node's fields, as sources with the patch applied.
-        let conductor = matches!(node.kind, NodeKind::Sheet { .. } | NodeKind::Wire { .. });
+        let conductor = node.kind.conductor();
         if conductor && patch.material == Some(None) {
             return refuse("empty material: it is a conductor");
         }
-        let copying = (node.kind.copies() || conductor).then(|| {
+        let copying = (node.kind.copies()
+            || conductor && !matches!(node.kind, NodeKind::Board { .. }))
+        .then(|| {
             let mut source: NodeKind<String> =
                 field_infos(&node.kind, engine).map(&mut |_, info| info.expression);
             match &mut source {
@@ -1397,6 +1477,26 @@ impl Nodes {
                 }
                 if let Some(new) = patch.operation {
                     *operation = new;
+                }
+            }
+            NodeKind::Board {
+                copper,
+                dielectrics,
+                leave_out,
+                components,
+                ..
+            } => {
+                if let Some(Some(new)) = patch.material {
+                    *copper = new;
+                }
+                if let Some(new) = patch.dielectrics {
+                    *dielectrics = new;
+                }
+                if let Some(new) = patch.leave_out {
+                    *leave_out = new;
+                }
+                if let Some(new) = patch.components {
+                    *components = new;
                 }
             }
             _ => {}

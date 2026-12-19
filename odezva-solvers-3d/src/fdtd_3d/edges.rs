@@ -36,6 +36,8 @@ pub(super) struct Edge {
 pub(super) struct Edges {
     pub elements: Elements,
     pub list: Vec<Edge>,
+    /// What attaching left out, for the run's warnings.
+    pub notes: Vec<String>,
 }
 
 /// How far a position may lie from a mesh line, relative to the cell.
@@ -46,6 +48,7 @@ impl Edges {
         Ok(Self {
             elements: Elements::new(input, model)?,
             list: Vec::new(),
+            notes: Vec::new(),
         })
     }
 
@@ -67,11 +70,16 @@ impl Edges {
     /// device edge can take the device: not held, not cut by a conductor's
     /// wall, not taking the general update, and no edge shared with another
     /// path.
-    pub fn attach(&mut self, space: &mut Space) -> Result<(), String> {
+    pub fn attach(
+        &mut self,
+        space: &mut Space,
+        materials: &super::Materials,
+    ) -> Result<(), String> {
         let size = space.layout.size();
         let mut used: Vec<(Component, usize)> = Vec::new();
         let mut wires = Vec::new();
         let mut list = Vec::new();
+        let mut dispersed: Vec<String> = Vec::new();
         for element in &self.elements.list {
             let what = element.what();
             let end = element.end.ok_or_else(|| {
@@ -117,15 +125,35 @@ impl Edges {
             for (k, &(axis, p, sign)) in path.iter().enumerate() {
                 let component = Component::along(true, axis);
                 let index = space.layout.at(p);
-                if space.sites[component.index()]
+                let found = space.sites[component.index()]
                     .iter()
-                    .any(|site| site.index == index)
-                {
-                    return Err(format!(
-                        "{what} meets a time-varying, dispersive or nonlinear material, which \
-                         3D FDTD elements cannot share an edge with; put a constant material \
-                         around it"
-                    ));
+                    .position(|site| site.index == index);
+                if let Some(k) = found {
+                    // A dispersive material, as a dielectric with a loss
+                    // tangent, gives the edge its value at the band and no
+                    // dispersion: one edge of it, against the device's or
+                    // the wire's own update.
+                    let site = &space.sites[component.index()][k];
+                    if !site
+                        .sides
+                        .iter()
+                        .all(|&(material, _)| materials.dispersive_only(axis, material))
+                    {
+                        return Err(format!(
+                            "{what} meets a time-varying or nonlinear material, which 3D FDTD \
+                             elements cannot share an edge with; put a constant material \
+                             around it"
+                        ));
+                    }
+                    let (value, sigma) = site.sides.iter().fold((0.0, 0.0), |(e, s), &(m, w)| {
+                        let values = materials.values[m][axis];
+                        (e + w * values.eps, s + w * values.sigma)
+                    });
+                    space.sites[component.index()].swap_remove(k);
+                    space.set_entry(component, index, value, sigma);
+                    if !dispersed.contains(&what) {
+                        dispersed.push(what.clone());
+                    }
                 }
                 if used.contains(&(component, index)) {
                     return Err(format!("{what} shares an edge with another element"));
@@ -174,6 +202,15 @@ impl Edges {
             space.places[place] = 0;
         }
         self.list = list;
+        self.notes = dispersed
+            .into_iter()
+            .map(|what| {
+                format!(
+                    "{what} lies in a dispersive material, whose dispersion its edges leave \
+                     out: they take its permittivity and conductivity at the band"
+                )
+            })
+            .collect();
         Ok(())
     }
 

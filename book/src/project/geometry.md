@@ -321,6 +321,61 @@ Resolving them would cost cells for nothing.
 - The GUI adds them from the tree's toolbar, edits a sheet's box profile
   and a wire's points, and draws them in both views.
 
+## KiCad boards
+
+A board laid out in KiCad comes in as one node, from its `.kicad_pcb`
+file (KiCad 6 or later), which the project keeps, so it runs the same
+anywhere:
+
+```
+POST /api/projects/{id}/geometry/boards
+{ "name": "rf", "file_name": "rf.kicad_pcb", "content": "(kicad_pcb …)",
+  "components": "lumped" }
+```
+
+```json
+{ "kind": "board", "name": "rf", "source": "6f1c…", "copper": 2,
+  "dielectrics": { "dielectric 1": 7 },
+  "leave_out": { "layers": ["In2.Cu"], "nets": ["USB_D+", "USB_D-"] },
+  "components": "lumped" }
+```
+
+- The board sits as KiCad draws it seen from above: x as KiCad's, y
+  KiCad's turned up (KiCad's points down), in millimeters, and z from 0
+  at its bottom copper up through the stackup. Its transform moves it.
+  3D projects only.
+- Its **dielectric layers** are the outline (`Edge.Cuts`, arcs kept)
+  extruded through each, less cutouts and holes without plating. Each
+  takes the material `dielectrics` names; an import makes them from the
+  stackup's εr and loss tangent (taken at 1 GHz, as KiCad gives no
+  frequency) and reuses a project material of the same name. A board
+  without a stackup is FR4 (εr 4.5) as thick as KiCad says.
+- Its **copper** (tracks and arcs, filled zones, pads, vias' pads and
+  drawn copper) is [sheets](#sheets-and-wires) of `copper`, PEC unless
+  given, each at its layer's height with the stackup's copper thickness.
+  Plated holes are copper rods between their layers.
+- `leave_out` takes layers (copper or dielectric) and nets out of the
+  model. The GUI shows the stackup and the nets with a box each.
+- **Pads anchor** points: `{ "anchor": { "node": "rf", "at": "J1.1" } }`
+  is the center of pad 1 of J1 on its topmost copper, and `J1.1@B.Cu`
+  the same point on another copper layer, so a port from a pad to the
+  ground plane below runs from `J1.1` to `J1.1@B.Cu`.
+- With `"components": "lumped"`, each two-pad resistor, inductor or
+  capacitor becomes an element between its pads' centers, in the board
+  node, named by its reference. Its kind and value come from its
+  simulation fields (`Sim.Device`, `Sim.Params`), else its value
+  (`10pF`, `2.2nH`, `4k7`) and reference (R, L, C). A 0 Ω resistor
+  becomes 1 mΩ; parts marked do-not-place are left out.
+- **Re-import**, `PUT …/geometry/{node}/board` with `file_name` and
+  `content`, reads the new file and keeps the node's settings: layers
+  still there keep their materials, and the components are made again.
+  Both answer with notes on what the file had and the board left out.
+- `GET …/geometry/{node}/board` gives the board as the GUI draws it:
+  layers with their heights, nets, footprints with their pads' anchor
+  names, and the copper and outline as loops.
+- A board is no operand of a boolean. Its copper needs a solver with
+  `sheets`.
+
 ## Copies
 
 A copy node holds nodes as a group does, and copies them: its contents
@@ -455,6 +510,7 @@ The features, in the shape's own coordinates:
 | Torus | `center` |
 | Revolve | `center` (of its bounds), `origin` |
 | Wire node | `start`, `end`, `middle` (half its length along its runs), `points[k]` |
+| Board node | each pad as `J1.1` (reference and number), at its topmost copper; `J1.1@In1.Cu` on another copper layer |
 | Extrusion | `center`; its cap centers `start` and `end`; for a polygon or box profile also `side k`, `corner k` (at mid height), `start·side k`, `end·corner k`, …, moved in with the taper |
 
 The order of the parts of a name does not matter: `z_max·x_min` is

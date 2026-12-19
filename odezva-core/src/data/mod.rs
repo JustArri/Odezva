@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 pub mod anchors;
+pub mod board;
 pub mod capability;
 pub mod collection;
 pub mod contours;
@@ -12,6 +13,7 @@ pub mod excitation;
 pub mod facets;
 pub mod field;
 pub mod geometry;
+pub mod kicad;
 pub mod material;
 pub mod material_map;
 pub mod material_response;

@@ -1825,6 +1825,93 @@ impl<S: Fn(Quantity) -> Real> Flattener<'_, S> {
         }
     }
 
+    /// Board `id` where `map` puts it: its dielectrics and plated holes
+    /// as objects, returned, and its copper as sheets.
+    fn board(&mut self, id: NodeId, map: Option<Affine>) -> Vec<ModelObject> {
+        let definition = self.definition;
+        let nodes = &definition.geometry;
+        let node = nodes.get(id).expect("listed");
+        let NodeKind::Board {
+            copper,
+            dielectrics,
+            leave_out,
+            ..
+        } = node.kind()
+        else {
+            unreachable!("a board");
+        };
+        let Some(map) = map else {
+            self.unplaced.insert(id);
+            return Vec::new();
+        };
+        let path = nodes.path(id);
+        let board = match definition.board_of(id) {
+            Ok(board) => board,
+            Err(message) => {
+                self.issues.push(ModelIssue {
+                    target: IssueTarget::Node { id },
+                    field: None,
+                    code: IssueCode::InvalidReference,
+                    message,
+                });
+                return Vec::new();
+            }
+        };
+        let pieces = crate::data::board::pieces(&board, leave_out);
+        let value = |value: Real| ExpressionValue::Value { value };
+        let shape = |shape: Shape<Real>| Box::new(shape.map(&mut |_, v| value(v)));
+        let mut objects = Vec::new();
+        for (layer, extrusion) in pieces.dielectrics {
+            let Some(&material) = dielectrics.get(&layer) else {
+                self.issues.push(ModelIssue {
+                    target: IssueTarget::Node { id },
+                    field: Some("dielectrics".into()),
+                    code: IssueCode::MissingMaterial,
+                    message: format!(
+                        "board '{path}' gives layer '{layer}' no material: give it one, or \
+                         re-import the board"
+                    ),
+                });
+                continue;
+            };
+            objects.push(ModelObject {
+                id,
+                name: format!("{path}/{layer}"),
+                material,
+                body: Body::Shape {
+                    id,
+                    shape: shape(extrusion),
+                    transform: map,
+                },
+            });
+        }
+        for (name, rod) in pieces.barrels {
+            objects.push(ModelObject {
+                id,
+                name: format!("{path}/{name}"),
+                material: *copper,
+                body: Body::Shape {
+                    id,
+                    shape: shape(rod),
+                    transform: map,
+                },
+            });
+        }
+        for sheet in pieces.sheets {
+            self.sheets.push(ModelSheet {
+                id,
+                name: format!("{path}/{}", sheet.name),
+                material: *copper,
+                axis: Axis::Z,
+                at: value(sheet.at),
+                profile: shape(sheet.profile),
+                thickness: sheet.thickness.map(value),
+                transform: map,
+            });
+        }
+        objects
+    }
+
     fn leaf(&mut self, id: NodeId, map: Option<Affine>) -> Option<Body> {
         let definition = self.definition;
         let shape = definition.geometry.get(id)?.shape()?;
@@ -1855,6 +1942,10 @@ impl<S: Fn(Quantity) -> Real> Flattener<'_, S> {
                 NodeKind::Boolean { operation, .. } => self.boolean(id, *operation, map),
                 NodeKind::Sheet { .. } | NodeKind::Wire { .. } => {
                     self.conductor(id, map);
+                    continue;
+                }
+                NodeKind::Board { .. } => {
+                    objects.extend(self.board(id, map));
                     continue;
                 }
                 _ => {
@@ -1965,7 +2056,7 @@ impl<S: Fn(Quantity) -> Real> Flattener<'_, S> {
         let mut bodies = Vec::new();
         for (id, map) in self.children(Some(parent), outer) {
             let node = nodes.get(id).expect("listed");
-            if matches!(node.kind(), NodeKind::Sheet { .. } | NodeKind::Wire { .. }) {
+            if node.kind().conductor() {
                 self.issues.push(ModelIssue {
                     target: IssueTarget::Node { id },
                     field: None,

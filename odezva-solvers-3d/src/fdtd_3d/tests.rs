@@ -4024,3 +4024,58 @@ fn a_subtracted_hole_is_the_bars_around_it() {
         .fold(0.0f64, |peak, value| peak.max(value.abs()));
     assert!(peak > 0.01, "peak {peak}");
 }
+
+#[test]
+fn a_port_in_a_dielectric_with_a_loss_tangent_takes_its_band_values() {
+    // A board's port sits in its FR4: the port's edge keeps ε and σ at the
+    // band and drops the dispersion, and the run says so.
+    use crate::data::material::LossTangent;
+    let mut project = project(("40", "40", "60"), Boundary::Open, Boundary::Open);
+    let fr4 = named(
+        &mut project,
+        "FR4",
+        NormalMaterial {
+            loss_tangent: Some(LossTangent {
+                tan_delta: "0.02".into(),
+                frequency: "5".into(),
+            }),
+            ..normal("4.3")
+        },
+    );
+    project
+        .create_object(ObjectInput::new(
+            "substrate",
+            fr4,
+            cuboid(("10", "10", "25"), ("30", "30", "35")),
+        ))
+        .unwrap();
+    dipole(&mut project, "feed", ("20", "20"), ("28", "32"));
+    s_parameters(&mut project);
+    let results = run_setup(
+        &mut project,
+        SolverSetup::new("fdtd_3d")
+            .with("cells_per_wavelength", "15")
+            .with("frequency_points", "10")
+            .with_choice("stop", "energy_decay")
+            .with("level_db", "-40"),
+    )
+    .unwrap();
+    assert!(
+        results
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("dispersive material")),
+        "{:?}",
+        results.warnings
+    );
+    let (frequencies, n, s) = s_matrix(&results);
+    assert_eq!(n, 1);
+    for (k, s11) in s.iter().enumerate() {
+        assert!(
+            s11.abs() <= 1.0 + 1e-3,
+            "|S11| = {} at {} GHz",
+            s11.abs(),
+            frequencies[k] / 1e9
+        );
+    }
+}

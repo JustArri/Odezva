@@ -832,6 +832,24 @@ impl Space {
     }
 
     /// The table entry of `component` at array index `index`.
+    /// Gives a point the fixed update of `value` (ε or μ, absolute) and
+    /// `sigma`.
+    pub fn set_entry(&mut self, component: Component, index: usize, value: f64, sigma: f64) {
+        let entry = coefficients(value, sigma, self.dt);
+        let found = self
+            .table
+            .iter()
+            .position(|other| key(other) == key(&entry));
+        let place = match found {
+            Some(place) => place,
+            None => {
+                self.table.push(entry);
+                self.table.len() - 1
+            }
+        };
+        self.places[component.index() * self.layout.size() + index] = place as u32;
+    }
+
     pub fn entry(&self, component: Component, index: usize) -> &Entry {
         &self.table[self.places[component.index() * self.layout.size() + index] as usize]
     }

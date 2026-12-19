@@ -55,7 +55,9 @@ export const materialOf = (node: NodeInfo): number | null =>
     node.kind === 'sheet' ||
     node.kind === 'wire'
         ? (node.material ?? null)
-        : null;
+        : node.kind === 'board'
+          ? node.copper
+          : null;
 
 export const kindLabels: Record<NodeInfo['kind'], string> = {
     group: 'Group',
@@ -66,7 +68,8 @@ export const kindLabels: Record<NodeInfo['kind'], string> = {
     polar: 'Polar copies',
     symmetric: 'Symmetric',
     sheet: 'Sheet',
-    wire: 'Wire'
+    wire: 'Wire',
+    board: 'Board'
 };
 
 export const operationLabels = {
