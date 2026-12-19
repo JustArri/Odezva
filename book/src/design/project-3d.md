@@ -40,7 +40,7 @@ Shape (3D)
 - **Later:** cones and frustums (tapers, horns), tori, bodies of
   revolution, booleans as nodes of the geometry tree, and imported
   meshes (STL, STEP). They join `shapes` in the capabilities like the
-  others.
+  others. Proposed in the [geometry tree](geometry-tree.md).
 
 **CST** offers brick, sphere, cylinder, cone, torus, extrusions and
 rotations of profiles, and booleans in its history. **Meep** has block,

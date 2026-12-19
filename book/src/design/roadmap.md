@@ -226,6 +226,11 @@ Left from the [conversion results](conversion.md):
   folders, which are directories of the projects directory, and the list
   shows when each was created and last saved, sorted by either
   ([project files](../files.md#folders)).
+- **Geometry tree**: proposed (2026-12-19, [design](geometry-tree.md)):
+  one tree of nodes with booleans, more shapes, bevels of named edges,
+  sheets for thin copper, KiCad boards imported with their stackup and
+  nets, and anchors that put ports and elements on the geometry; a tree
+  rather than a timeline, for people and agents alike.
 - **Geometry tags**: objects carry tags, and operations take them as
   well as single objects, such as enabling or disabling every object of
   a tag, or a setup leaving out the objects of a tag.
