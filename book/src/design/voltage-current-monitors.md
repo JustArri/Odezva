@@ -3,7 +3,7 @@
 Status: phases 1 and 2 built (2026-12-19): the outputs, the 2D and 3D
 FDTD on the CPU and the GPU, the outputs form, and the drawing in the 2D
 canvas and the 3D view. Phase 3, line impedance for waveguide ports, is
-a design of its own. Item 4 of the [roadmap](roadmap.md#4-fields); the 2D
+[designed](port-line-impedance.md). Item 4 of the [roadmap](roadmap.md#4-fields); the 2D
 FDTD's last missing output.
 
 A **voltage monitor** records V = ∫E·dl along a path, a **current
@@ -180,8 +180,9 @@ the line's current.
    view; the plots are the probes'.
 3. **Line impedance from a path** for 2D and 3D waveguide ports, which
    `reference_impedance` and TDR refuse today
-   ([ports](fdtd-2d-ports.md#impedance)): the port takes a voltage path
-   across its face and refers S to V / I. Its own design, later.
+   ([ports](fdtd-2d-ports.md#impedance)): each mode takes a voltage path,
+   a current loop or both on its face, and S is referred to its line
+   impedance or a given one ([design](port-line-impedance.md)).
 
 ## Not proposed
 

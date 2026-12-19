@@ -143,8 +143,8 @@ below).
 
 ## Not in phase 3
 
-- `reference_impedance` and line impedances (voltage paths come with
-  phase 5's monitors).
+- `reference_impedance` and line impedances, designed since
+  ([line impedance](port-line-impedance.md)).
 - Ports in lossy, dispersive, varying or nonlinear media at the face.
 - Extrapolation of the stop, which came later
   ([solver](../solvers/fdtd-3d.md#stopping)). Port signals and the
