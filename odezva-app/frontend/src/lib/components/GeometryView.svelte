@@ -22,6 +22,7 @@
         niceStep,
         shiftedShapes,
         interval,
+        copySpans,
         objectSpans,
         ticks,
         type Endpoint
@@ -183,11 +184,21 @@
         }));
     });
 
+    /** The other copies of objects in copy nodes, drawn faint; they move with their object. */
+    const copies = $derived(
+        copySpans(details).map((span) => {
+            const object = objectOf(details, span.id)!;
+            const material = details.materials.find((entry) => entry.id === object.material);
+            return { ...span, name: object.name, material };
+        })
+    );
+
     const extent = $derived.by(() => {
-        if (!spans.length) return null;
+        const all = [...spans, ...copies];
+        if (!all.length) return null;
         const box = {
-            start: Math.min(...spans.map((span) => span.start)),
-            end: Math.max(...spans.map((span) => span.end))
+            start: Math.min(...all.map((span) => span.start)),
+            end: Math.max(...all.map((span) => span.end))
         };
         const before = details.domain.padding.z_min.value;
         const after = details.domain.padding.z_max.value;
@@ -902,6 +913,29 @@
                             fill="url(#padding-hatch)"
                             pointer-events="none" />
                     {/if}
+                {/each}
+
+                {#each copies as copy, index (index)}
+                    {@const left = x(copy.start)}
+                    <rect
+                        role="button"
+                        tabindex="-1"
+                        aria-label="Copy of {copy.name}"
+                        x={left}
+                        y={band.top + 4}
+                        width={Math.max(1, x(copy.end) - left)}
+                        height={band.bottom - band.top - 8}
+                        rx="2"
+                        fill={showMap ? 'transparent' : cssColor(copy.material, 0.5)}
+                        class={[
+                            'cursor-pointer outline-none [stroke-dasharray:3_2]',
+                            copy.id === selected ? 'stroke-accent' : 'stroke-line-strong'
+                        ]}
+                        stroke-width={copy.id === selected ? 2 : 1}
+                        onclick={() => select(store.id, 'geometry', copy.id)}
+                        onkeydown={() => {}}>
+                        <title>{`A copy of ${copy.name} · ${copy.material?.name ?? '?'}`}</title>
+                    </rect>
                 {/each}
 
                 {#each objects as object (object.id)}

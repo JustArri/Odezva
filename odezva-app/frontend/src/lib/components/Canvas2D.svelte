@@ -74,7 +74,9 @@
         type TransformValues,
         type XZ
     } from '$lib/transform';
+    import { planeMap } from '$lib/copies';
     import {
+        bodyCopies,
         drawnBodies,
         groupContentBounds,
         isInside,
@@ -287,6 +289,12 @@
         return outer && values && compose(outer, affineOf(values));
     }
 
+    /** Where a body's object is drawn: where it is, then where its copy is. */
+    function leafWorld(leaf: Extract<Body, { kind: 'object' }>): Affine | null {
+        const world = objectWorld(leaf.object);
+        return world && (leaf.copy ? compose(planeMap(leaf.copy), world) : world);
+    }
+
     /**
      * A boolean drawn as masks: each node of its body one, white where it
      * is; a union paints its parts, a subtraction paints its body and
@@ -301,7 +309,7 @@
         const id = `${prefix}-${counter.n++}`;
         if (body.kind === 'object') {
             const form = outline(body.object.shape);
-            const world = objectWorld(body.object);
+            const world = leafWorld(body);
             if (!form || !world) return null;
             return { kind: 'path', id, path: outlinePath(form), matrix: svgMatrix(world) };
         }
@@ -314,7 +322,7 @@
     function bodyHolds(body: Body, at: XZ): boolean {
         if (body.kind === 'object') {
             const form = outline(body.object.shape);
-            const world = objectWorld(body.object);
+            const world = leafWorld(body);
             return !!form && !!world && outlineContains(placeOutline(form, world), at);
         }
         const inside = body.operands.map((operand) => bodyHolds(operand, at));
@@ -323,12 +331,10 @@
         return inside[0] && !inside.slice(1).some(Boolean);
     }
 
-    function leavesOf(body: Body): ObjectInfo[] {
-        return body.kind === 'object' ? [body.object] : body.operands.flatMap(leavesOf);
-    }
-
     type DrawnObject = {
         kind: 'object';
+        /** Unique among what is drawn: copies of an object share its id. */
+        key: string;
         id: number;
         name: string;
         object: ObjectInfo;
@@ -340,6 +346,7 @@
     };
     type DrawnBoolean = {
         kind: 'boolean';
+        key: string;
         id: number;
         name: string;
         node: BooleanInfo;
@@ -353,26 +360,30 @@
     };
 
     const objects = $derived(
-        drawnBodies(details).map(({ node, body }): DrawnObject | DrawnBoolean => {
+        drawnBodies(details).flatMap(({ node, body }): (DrawnObject | DrawnBoolean)[] => {
             const fill = details.materials.find((m) => m.id === node.material);
             if (node.kind === 'object') {
-                const form = outline(node.shape);
-                const world = objectWorld(node);
-                return {
-                    kind: 'object',
-                    id: node.id,
-                    name: node.name,
-                    object: node,
-                    path: form && world ? outlinePath(form) : null,
-                    edges: form && world ? outlineEdges(form) : null,
-                    matrix: world ? svgMatrix(world) : '',
-                    fill
-                };
+                // An object, or its copies each on its own.
+                return bodyCopies(body).map((leaf, k) => {
+                    const form = outline(node.shape);
+                    const world = leafWorld(leaf);
+                    return {
+                        kind: 'object',
+                        key: `object-${node.id}-${k}`,
+                        id: node.id,
+                        name: node.name,
+                        object: node,
+                        path: form && world ? outlinePath(form) : null,
+                        edges: form && world ? outlineEdges(form) : null,
+                        matrix: world ? svgMatrix(world) : '',
+                        fill
+                    };
+                });
             }
             const mask = maskOf(body, `boolean-${node.id}`, { n: 0 });
-            const leaves = leavesOf(body).flatMap((object) => {
-                const form = outline(object.shape);
-                const world = objectWorld(object);
+            const leaves = bodyCopies(body).flatMap((leaf) => {
+                const form = outline(leaf.object.shape);
+                const world = leafWorld(leaf);
                 return form && world ? [{ form, world }] : [];
             });
             const boxes = leaves.map(({ form, world }) => outlineBounds(placeOutline(form, world)));
@@ -391,20 +402,23 @@
                           2 * pad
                   }
                 : null;
-            return {
-                kind: 'boolean',
-                id: node.id,
-                name: node.name,
-                node,
-                body,
-                mask,
-                region,
-                outlines: leaves.map(({ form, world }) => ({
-                    path: outlineEdges(form) ?? outlinePath(form),
-                    matrix: svgMatrix(world)
-                })),
-                fill
-            };
+            return [
+                {
+                    kind: 'boolean',
+                    key: `boolean-${node.id}`,
+                    id: node.id,
+                    name: node.name,
+                    node,
+                    body,
+                    mask,
+                    region,
+                    outlines: leaves.map(({ form, world }) => ({
+                        path: outlineEdges(form) ?? outlinePath(form),
+                        matrix: svgMatrix(world)
+                    })),
+                    fill
+                }
+            ];
         })
     );
 
@@ -1291,7 +1305,7 @@
 
         <!-- Later objects win, so they are drawn on top. -->
         <g transform={viewTransform}>
-            {#each objects as drawn (drawn.id)}
+            {#each objects as drawn (drawn.key)}
                 {#if drawn.kind === 'object' && drawn.path}
                     {@const object = drawn.object}
                     <path

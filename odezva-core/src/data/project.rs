@@ -5128,6 +5128,143 @@ mod tests {
     }
 
     #[test]
+    fn copy_nodes_copy_objects_as_one_union_and_elements_by_name() {
+        use crate::data::{
+            anchors::Placing,
+            copies::{LatticeStep, PointGroup},
+            node::NodeKind,
+        };
+
+        let mut project = project_2d();
+        let xz = |x: &str, z: &str| Point::xz(x.to_owned(), z.to_owned());
+        // An arm right of (5, 5), and its C4v copies about y there.
+        let cell = project
+            .create_node(
+                NodeInput::new(
+                    "cell",
+                    NodeKind::Symmetric {
+                        group: PointGroup::C4v,
+                        axis: None,
+                        origin: Some(xz("5", "5")),
+                    },
+                )
+                .with_children(vec![NodeInput::object(
+                    "arm",
+                    PEC,
+                    Shape::rectangle(("6", "4.8"), ("8", "5.6")),
+                )]),
+            )
+            .unwrap();
+        let arm = project.resolve_node(&"cell/arm".into()).unwrap();
+        project
+            .create_element(ElementInput {
+                placing: Placing {
+                    parent: Some(cell.into()),
+                    gap: false,
+                },
+                name: "load".into(),
+                position: xz("7", "5.2"),
+                end: None,
+                circuit: Circuit::resistor("50"),
+            })
+            .unwrap();
+        let model = project.update_model().clone();
+        assert!(model.is_valid(), "{:?}", model.issues);
+        assert_eq!(model.geometry.len(), 1);
+        assert_eq!(model.geometry[0].body.leaves().len(), 8);
+        assert_eq!(model.copies.len(), 1);
+        assert_eq!(model.copies[0].group, Some(PointGroup::C4v));
+        assert_eq!(model.copies[0].copies.len(), 8);
+        let at = |project: &Project, x: Real, z: Real| project.content_at(Point::xz(x, z)).node;
+        // Turned a quarter, from +x towards +z, and mirrored across z = 5.
+        assert_eq!(at(&project, 7.0, 5.4), Some(arm));
+        assert_eq!(at(&project, 4.6, 7.0), Some(arm));
+        assert_eq!(at(&project, 7.0, 4.6), Some(arm));
+        assert_eq!(at(&project, 7.0, 6.0), None);
+        let loads: Vec<_> = model.elements.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(loads.len(), 8);
+        assert_eq!(loads[0], "load[0]");
+        assert_eq!(loads[7], "load[7]");
+        let second = &model.elements[1].position;
+        assert_eq!(
+            (
+                second.x.as_ref().unwrap().constant(),
+                second.z.as_ref().unwrap().constant()
+            ),
+            (Some(4.8e-3), Some(7e-3))
+        );
+
+        // Arrays step on a lattice; nested in one, the cell's loads take
+        // both places in their names.
+        let row = project
+            .create_node(NodeInput::new(
+                "row",
+                NodeKind::Array {
+                    steps: vec![LatticeStep {
+                        count: "3".into(),
+                        step: Point::new(Some("10".into()), None, None),
+                    }],
+                },
+            ))
+            .unwrap();
+        project
+            .update_node(
+                cell,
+                NodePatch {
+                    parent: Some(Some(row.into())),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let model = project.update_model().clone();
+        assert!(model.is_valid(), "{:?}", model.issues);
+        assert_eq!(model.geometry[0].body.leaves().len(), 24);
+        assert_eq!(model.elements.len(), 24);
+        assert_eq!(model.elements[9].name, "load[1][1]");
+        assert_eq!(model.elements[9].copy, vec![1, 1]);
+        assert_eq!(at(&project, 27.0, 5.4), Some(arm));
+
+        // Counts must be whole; fields of other kinds are refused.
+        project
+            .update_node(
+                row,
+                NodePatch {
+                    steps: Some(vec![LatticeStep {
+                        count: "2.5".into(),
+                        step: Point::new(Some("10".into()), None, None),
+                    }]),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            issue_codes(&mut project),
+            [(IssueTarget::Node { id: row }, IssueCode::OutOfRange)]
+        );
+        assert!(matches!(
+            project.update_node(
+                row,
+                NodePatch {
+                    count: Some("2".into()),
+                    ..Default::default()
+                }
+            ),
+            Err(ProjectError::InvalidNode(_))
+        ));
+        assert!(matches!(
+            project.create_node(NodeInput::new(
+                "about z",
+                NodeKind::Polar {
+                    axis: Some(Axis::Z),
+                    origin: None,
+                    count: "3".into(),
+                }
+            )),
+            Err(ProjectError::DimensionMismatch(_))
+        ));
+    }
+
+    #[test]
     fn geometry_edits_apply_all_or_none_and_name_nodes_by_path() {
         use crate::data::node::{GeometryEdit, Operation};
 

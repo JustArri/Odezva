@@ -12,6 +12,7 @@ import type {
     DomainPatch,
     ElementInput,
     ElementPatch,
+    LatticeStepString,
     PointString,
     CircuitString,
     ExcitationInput,
@@ -136,6 +137,35 @@ function nodeFields(info: NodeInfo): NodeInput {
                 kind: 'boolean',
                 material: info.material ?? null,
                 operation: info.operation
+            };
+        case 'array':
+            return {
+                ...common,
+                kind: 'array',
+                steps: toSource(info.steps) as LatticeStepString[]
+            };
+        case 'mirror':
+            return {
+                ...common,
+                kind: 'mirror',
+                axis: info.axis,
+                ...(info.origin ? { origin: toSource(info.origin) as PointString } : {})
+            };
+        case 'polar':
+            return {
+                ...common,
+                kind: 'polar',
+                ...(info.axis ? { axis: info.axis } : {}),
+                ...(info.origin ? { origin: toSource(info.origin) as PointString } : {}),
+                count: info.count.expression
+            };
+        case 'symmetric':
+            return {
+                ...common,
+                kind: 'symmetric',
+                group: info.group,
+                ...(info.axis ? { axis: info.axis } : {}),
+                ...(info.origin ? { origin: toSource(info.origin) as PointString } : {})
             };
     }
 }

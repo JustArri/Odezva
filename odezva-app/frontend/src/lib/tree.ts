@@ -1,16 +1,19 @@
 import type { NodeInfo, Operation, ProjectDetails } from '$lib/generated/editor/models';
 import {
     type BooleanInfo,
+    type CopyInfo,
     type HolderInfo,
     type ObjectInfo,
     holdersOf,
     isObject
 } from '$lib/nodes';
-import { ancestors, compose, groupWorld, inverse, objectWorld } from '$lib/transform';
+import { ancestors, compose, groupWorld, inverse, objectWorld, type Affine } from '$lib/transform';
+import { compose3, objectWorld3, type Affine3 } from '$lib/solids';
+import { holderWorld3, isCopying, planeMap, worldCopies } from '$lib/copies';
 import { outline, outlineBounds, placed, type Bounds } from '$lib/shapes';
 
 export type Row =
-    | { kind: 'group' | 'boolean'; item: HolderInfo; depth: number; size: number }
+    | { kind: HolderInfo['kind']; item: HolderInfo; depth: number; size: number }
     | { kind: 'object'; item: ObjectInfo; depth: number };
 
 /** Whether `node` is `within` or inside it. */
@@ -80,7 +83,8 @@ export function treeOrder(details: ProjectDetails): ObjectInfo[] {
  * one counts as the union of what it holds.
  */
 export type Body =
-    | { kind: 'object'; object: ObjectInfo }
+    /** `copy`, when it is a copy, maps where the object is to where the copy is. */
+    | { kind: 'object'; object: ObjectInfo; copy?: Affine3 }
     | { kind: 'boolean'; node: HolderInfo; operation: Operation; operands: Body[] };
 
 /** A body the model fills, under the object or boolean that fills it. */
@@ -92,27 +96,57 @@ export type Drawn = { node: ObjectInfo | BooleanInfo; body: Body };
  * the tree. A boolean with nothing to combine is left out.
  */
 export function drawnBodies(details: ProjectDetails): Drawn[] {
-    const result: Drawn[] = [];
     const limit = details.geometry.length;
+    /** A copy node's copies where it is; just the one while they have no place. */
+    const copiesOf = (node: CopyInfo) =>
+        worldCopies(node, holderWorld3(details, node.id))?.map((copy) => copy.map) ?? [null];
     const operands = (parent: number, depth: number): Body[] =>
         depth > limit
             ? []
             : children(details, parent).flatMap((child): Body[] => {
                   if (!child.enabled) return [];
                   if (isObject(child)) return [{ kind: 'object', object: child }];
-                  const inner = operands(child.id, depth + 1);
+                  const inner = isCopying(child)
+                      ? copiesOf(child).flatMap((map) =>
+                            operands(child.id, depth + 1).map((body) => copied(body, map))
+                        )
+                      : operands(child.id, depth + 1);
                   if (!inner.length) return [];
                   const operation = child.kind === 'boolean' ? child.operation : 'union';
                   return [{ kind: 'boolean', node: child, operation, operands: inner }];
               });
-    const visit = (parent: number | null, depth: number) => {
-        if (depth > limit) return;
+    const visit = (parent: number | null, depth: number): Drawn[] => {
+        const result: Drawn[] = [];
+        if (depth > limit) return result;
         for (const child of children(details, parent)) {
             if (!child.enabled) continue;
             if (isObject(child))
                 result.push({ node: child, body: { kind: 'object', object: child } });
-            else if (child.kind === 'group') visit(child.id, depth + 1);
-            else {
+            else if (child.kind === 'group') result.push(...visit(child.id, depth + 1));
+            else if (isCopying(child)) {
+                // Each body inside as one union of its copies, as the model has it.
+                const copies = copiesOf(child).map((map) =>
+                    visit(child.id, depth + 1).map((drawn) => ({
+                        ...drawn,
+                        body: copied(drawn.body, map)
+                    }))
+                );
+                if (copies.length === 1) {
+                    result.push(...copies[0]);
+                    continue;
+                }
+                for (const [k, first] of copies[0].entries()) {
+                    result.push({
+                        node: first.node,
+                        body: {
+                            kind: 'boolean',
+                            node: child,
+                            operation: 'union',
+                            operands: copies.map((copy) => copy[k].body)
+                        }
+                    });
+                }
+            } else {
                 const inner = operands(child.id, depth + 1);
                 if (!inner.length || (child.operation === 'subtract' && !isFirst(child, inner)))
                     continue;
@@ -127,6 +161,7 @@ export function drawnBodies(details: ProjectDetails): Drawn[] {
                 });
             }
         }
+        return result;
     };
     // A subtract's body is its first child: disabled, it fills nothing.
     const isFirst = (node: BooleanInfo, inner: Body[]) => {
@@ -135,8 +170,38 @@ export function drawnBodies(details: ProjectDetails): Drawn[] {
         const id = inner[0].kind === 'object' ? inner[0].object.id : inner[0].node.id;
         return id === first.id;
     };
-    visit(null, 0);
-    return result;
+    return visit(null, 0);
+}
+
+/** `body` moved by `map`, after any copy it already is; as it is for `null`. */
+function copied(body: Body, map: Affine3 | null): Body {
+    if (!map) return body;
+    if (body.kind === 'object')
+        return { ...body, copy: body.copy ? compose3(map, body.copy) : map };
+    return { ...body, operands: body.operands.map((operand) => copied(operand, map)) };
+}
+
+/** Where a body's object is drawn: its world map, then its copy's. */
+export function leafWorld3(
+    details: ProjectDetails,
+    leaf: Extract<Body, { kind: 'object' }>
+): Affine3 | null {
+    const world = objectWorld3(details, leaf.object);
+    return world && (leaf.copy ? compose3(leaf.copy, world) : world);
+}
+
+/** [`leafWorld3`] in the x–z plane, for 2D projects. */
+export function leafWorld(
+    details: ProjectDetails,
+    leaf: Extract<Body, { kind: 'object' }>
+): Affine | null {
+    const world = objectWorld(details, leaf.object);
+    return world && (leaf.copy ? compose(planeMap(leaf.copy), world) : world);
+}
+
+/** A body's objects with their copies. */
+export function bodyCopies(body: Body): Extract<Body, { kind: 'object' }>[] {
+    return body.kind === 'object' ? [body] : body.operands.flatMap(bodyCopies);
 }
 
 /** A body's objects. */
@@ -168,7 +233,7 @@ function meet(boxes: Bounds[]): Bounds | null {
 export function bodyBounds(details: ProjectDetails, body: Body): Bounds | null {
     if (body.kind === 'object') {
         const form = outline(body.object.shape);
-        const world = objectWorld(details, body.object);
+        const world = leafWorld(details, body);
         return form && world ? outlineBounds(placed(form, world)) : null;
     }
     const inner = body.operands.map((operand) => bodyBounds(details, operand));

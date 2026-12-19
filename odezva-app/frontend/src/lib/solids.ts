@@ -15,7 +15,7 @@ import { ancestors } from '$lib/transform';
 import { edgeBevels, type EdgeBevel } from '$lib/bevels';
 
 const TAU = 2 * Math.PI;
-import { drawnBodies, type Body } from '$lib/tree';
+import { drawnBodies, leafWorld3, type Body } from '$lib/tree';
 
 export type Vec3 = [number, number, number];
 
@@ -415,7 +415,7 @@ export function placedBodies(
         const tree = (inner: Body): SolidTree | null => {
             if (inner.kind === 'object') {
                 const shape = solids(inner.object);
-                const world = objectWorld3(details, inner.object);
+                const world = leafWorld3(details, inner);
                 if (!shape || !world) return null;
                 const placed = {
                     object: inner.object,
@@ -437,6 +437,18 @@ export function placedBodies(
         const built = tree(body);
         return built ? [{ node, material, tree: built }] : [];
     });
+}
+
+/**
+ * A tree's solids when it is one or a union of them, as copy nodes make:
+ * drawn apart, they look as their union does. `null` when it subtracts or
+ * intersects.
+ */
+export function unionSolids(tree: SolidTree): Placed[] | null {
+    if (tree.kind === 'solid') return [tree.placed];
+    if (tree.operation !== 'union') return null;
+    const parts = tree.operands.map(unionSolids);
+    return parts.some((part) => !part) ? null : (parts as Placed[][]).flat();
 }
 
 /** A tree's solids. */

@@ -17,7 +17,14 @@
     import type { Boundary, ExprInfo, Face, PointExprInfo } from '$lib/generated/editor/models';
     import type { ProjectStore } from '$lib/state/project.svelte';
     import { constant } from '$lib/geometry';
-    import { axisIndex, extent3d, placedBodies, type Box3, type Vec3 } from '$lib/solids';
+    import {
+        axisIndex,
+        extent3d,
+        placedBodies,
+        unionSolids,
+        type Box3,
+        type Vec3
+    } from '$lib/solids';
     import { geometryOf, matrixOf, treeGeometry } from '$lib/solidMeshes';
     import { formatNumber, lengthUnits } from '$lib/units';
     import { select, selectGroup, selectedGroup, selectedId } from '$lib/selection';
@@ -187,49 +194,54 @@
             const { r, g, b, a } = material?.rgba ?? { r: 160, g: 160, b: 160, a: 255 };
             const isSelected = inGeometry && node.id === selectedNode;
             const opacity = (seeThrough ? 0.3 : 1) * (a / 255);
-            // A boolean's surface comes out where it is; an object's, in its own frame.
-            let geometry: THREE.BufferGeometry;
+            // A boolean's surface comes out where it is; an object's, and
+            // each of a union of copies, in its own frame.
+            const pieces: [THREE.BufferGeometry, THREE.Matrix4][] = [];
             try {
-                geometry =
-                    tree.kind === 'solid' ? geometryOf(tree.placed.solid) : treeGeometry(tree);
+                const parts = unionSolids(tree);
+                if (parts)
+                    for (const part of parts)
+                        pieces.push([geometryOf(part.solid), matrixOf(part.world)]);
+                else pieces.push([treeGeometry(tree), new THREE.Matrix4()]);
             } catch {
                 continue;
             }
-            const world = tree.kind === 'solid' ? matrixOf(tree.placed.world) : new THREE.Matrix4();
-            const mesh = new THREE.Mesh(
-                geometry,
-                new THREE.MeshStandardMaterial({
-                    color: new THREE.Color(`rgb(${r}, ${g}, ${b})`),
-                    emissive: isSelected ? accent : new THREE.Color(0),
-                    emissiveIntensity: isSelected ? 0.35 : 0,
-                    transparent: opacity < 1,
-                    opacity,
-                    depthWrite: opacity >= 1,
-                    side: THREE.DoubleSide,
-                    roughness: 0.75,
-                    metalness: 0.05,
-                    polygonOffset: true,
-                    polygonOffsetFactor: 1,
-                    polygonOffsetUnits: 1
-                })
-            );
-            const edges = new THREE.LineSegments(
-                new THREE.EdgesGeometry(geometry, 25),
-                new THREE.LineBasicMaterial({
-                    color: isSelected ? accent : fg,
-                    transparent: !isSelected,
-                    opacity: isSelected ? 1 : 0.25
-                })
-            );
-            for (const drawn of [mesh, edges]) {
-                drawn.matrixAutoUpdate = false;
-                drawn.matrix.copy(world);
-                if (isSelected) drawn.renderOrder = 2;
-                content.add(drawn);
+            for (const [geometry, world] of pieces) {
+                const mesh = new THREE.Mesh(
+                    geometry,
+                    new THREE.MeshStandardMaterial({
+                        color: new THREE.Color(`rgb(${r}, ${g}, ${b})`),
+                        emissive: isSelected ? accent : new THREE.Color(0),
+                        emissiveIntensity: isSelected ? 0.35 : 0,
+                        transparent: opacity < 1,
+                        opacity,
+                        depthWrite: opacity >= 1,
+                        side: THREE.DoubleSide,
+                        roughness: 0.75,
+                        metalness: 0.05,
+                        polygonOffset: true,
+                        polygonOffsetFactor: 1,
+                        polygonOffsetUnits: 1
+                    })
+                );
+                const edges = new THREE.LineSegments(
+                    new THREE.EdgesGeometry(geometry, 25),
+                    new THREE.LineBasicMaterial({
+                        color: isSelected ? accent : fg,
+                        transparent: !isSelected,
+                        opacity: isSelected ? 1 : 0.25
+                    })
+                );
+                for (const drawn of [mesh, edges]) {
+                    drawn.matrixAutoUpdate = false;
+                    drawn.matrix.copy(world);
+                    if (isSelected) drawn.renderOrder = 2;
+                    content.add(drawn);
+                }
+                mesh.userData.id = node.id;
+                mesh.userData.kind = node.kind;
+                pickable.push(mesh);
             }
-            mesh.userData.id = node.id;
-            mesh.userData.kind = node.kind;
-            pickable.push(mesh);
         }
 
         if (extent) {

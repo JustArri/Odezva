@@ -6,8 +6,10 @@ export type ObjectInfo = Extract<NodeInfo, { kind: 'object' }>;
 export type GroupInfo = Extract<NodeInfo, { kind: 'group' }>;
 /** Its children combined, filled with its material. */
 export type BooleanInfo = Extract<NodeInfo, { kind: 'boolean' }>;
+/** A node that copies what it holds: an array, a mirror, a polar or a symmetric node. */
+export type CopyInfo = Extract<NodeInfo, { kind: 'array' | 'mirror' | 'polar' | 'symmetric' }>;
 /** A node that holds others. */
-export type HolderInfo = GroupInfo | BooleanInfo;
+export type HolderInfo = GroupInfo | BooleanInfo | CopyInfo;
 
 export const isObject = (node: NodeInfo): node is ObjectInfo => node.kind === 'object';
 export const isHolder = (node: NodeInfo): node is HolderInfo => node.kind !== 'object';
@@ -47,12 +49,16 @@ export const isOperand = (details: ProjectDetails, node: { parent?: number | nul
 
 /** The material a node is filled with, if it is one that fills. */
 export const materialOf = (node: NodeInfo): number | null =>
-    node.kind === 'group' ? null : (node.material ?? null);
+    node.kind === 'object' || node.kind === 'boolean' ? (node.material ?? null) : null;
 
 export const kindLabels: Record<NodeInfo['kind'], string> = {
     group: 'Group',
     object: 'Object',
-    boolean: 'Boolean'
+    boolean: 'Boolean',
+    array: 'Array',
+    mirror: 'Mirror',
+    polar: 'Polar copies',
+    symmetric: 'Symmetric'
 };
 
 export const operationLabels = {

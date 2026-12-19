@@ -240,7 +240,10 @@ Left from the [conversion results](conversion.md):
   through points, holes and corner fillets and chamfers, the `path`
   shape, and tapered extrusions, in 2D and 3D. Phase 3b done
   (2026-12-19): cones, tori, revolves, and fillets and chamfers on any
-  box edges with blended corners.
+  box edges with blended corners. Phase 4a done (2026-12-19): array,
+  mirror, polar and symmetric nodes that copy their contents and
+  elements, and the model's list of them. Next: phase 4b, `$i` index
+  variables and ports that copy.
 - **Geometry tags**: objects carry tags, and operations take them as
   well as single objects, such as enabling or disabling every object of
   a tag, or a setup leaving out the objects of a tag.

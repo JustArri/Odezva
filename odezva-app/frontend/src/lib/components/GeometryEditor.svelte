@@ -8,6 +8,10 @@
     import unite from '@iconify-icons/lucide/squares-unite';
     import subtract from '@iconify-icons/lucide/squares-subtract';
     import intersect from '@iconify-icons/lucide/squares-intersect';
+    import gridIcon from '@iconify-icons/lucide/grid-3x3';
+    import mirrorIcon from '@iconify-icons/lucide/flip-horizontal-2';
+    import polarIcon from '@iconify-icons/lucide/rotate-cw';
+    import symmetricIcon from '@iconify-icons/lucide/snowflake';
     import * as edits from '$lib/edits';
     import { errorMessage } from '$lib/api/fetch';
     import type { NodePatch, Operation } from '$lib/generated/editor/models';
@@ -16,12 +20,16 @@
         appendObject,
         combine,
         confirmDeleteGroup,
-        confirmDeleteObject
+        confirmDeleteObject,
+        wrapInCopies,
+        type CopyKind
     } from '$lib/objects';
+    import CopyFields from './CopyFields.svelte';
     import {
         booleanAround,
         holdersOf,
         isOperand,
+        kindLabels,
         objectOf,
         operationLabels,
         type HolderInfo,
@@ -67,6 +75,16 @@
     const materialOf = (id: number | null | undefined) =>
         details.materials.find((material) => material.id === id);
     const operationIcons = { union: unite, subtract, intersect };
+    const copyIcons = {
+        array: gridIcon,
+        mirror: mirrorIcon,
+        polar: polarIcon,
+        symmetric: symmetricIcon
+    } as const;
+    // 1D projects copy along z only: arrays and mirrors.
+    const copyKinds = $derived<CopyKind[]>(
+        booleans ? ['array', 'mirror', 'polar', 'symmetric'] : ['array', 'mirror']
+    );
 
     let collapsed = $state(new Set<number>());
     const rows = $derived(treeRows(details, collapsed));
@@ -103,6 +121,13 @@
     const combineInto = (operation: Operation) =>
         attempt(async () => {
             const id = await combine(store, details, combining, operation);
+            picked = [];
+            if (id != null) await selectGroup(store.id, id);
+        });
+
+    const copyInto = (kind: CopyKind) =>
+        attempt(async () => {
+            const id = await wrapInCopies(store, details, combining, kind);
             picked = [];
             if (id != null) await selectGroup(store.id, id);
         });
@@ -431,6 +456,24 @@
                 {/if}
             </div>
         {/if}
+        {#if combining.length}
+            <div
+                class="border-line text-muted flex h-8 shrink-0 items-center gap-1 border-b px-3 text-xs">
+                <span class="mr-auto">Copy as</span>
+                {#each copyKinds as kind (kind)}
+                    <button
+                        type="button"
+                        class="btn btn-ghost btn-sm text-accent size-7 px-0"
+                        title="{kindLabels[kind]}: put {combining.length === 1
+                            ? 'the selected node'
+                            : 'the selected nodes'} in a new {kind} node, which copies it"
+                        aria-label={kindLabels[kind]}
+                        onclick={() => copyInto(kind)}>
+                        <Icon icon={copyIcons[kind]} class="size-4" />
+                    </button>
+                {/each}
+            </div>
+        {/if}
         <ul
             class="flex min-h-0 flex-1 flex-col gap-px overflow-auto py-2 outline-none"
             role="listbox"
@@ -492,6 +535,10 @@
                                 <Icon
                                     icon={operationIcons[entry.operation]}
                                     class={['size-3.5', !fill && 'text-muted']} />
+                            </span>
+                        {:else if entry.kind !== 'group'}
+                            <span class="shrink-0" title={kindLabels[entry.kind]}>
+                                <Icon icon={copyIcons[entry.kind]} class="text-accent size-3.5" />
                             </span>
                         {:else}
                             <Icon icon={shapes} class="text-muted size-3.5 shrink-0" />
@@ -655,7 +702,7 @@
         {:else if group}
             {@const target = group}
             {@const inside = groupContentBounds(details, target.id)}
-            {@const noun = target.kind === 'boolean' ? 'Boolean' : 'Group'}
+            {@const noun = kindLabels[target.kind]}
             <div class="grid max-w-2xl gap-5 p-5">
                 <div class="flex flex-wrap items-end gap-3">
                     <div class="flex min-w-48 flex-1 flex-col gap-1">
@@ -707,7 +754,13 @@
                     {space}
                     center={space ? null : inside && middle(inside)}
                     commit={(transform) => patch(target.id, { transform })} />
-                {#if target.kind === 'boolean'}
+                {#if target.kind !== 'group' && target.kind !== 'boolean'}
+                    <CopyFields
+                        node={target}
+                        {unit}
+                        dimension={details.domain.dimension}
+                        commit={(fields) => patch(target.id, fields)} />
+                {:else if target.kind === 'boolean'}
                     <p class="text-muted text-xs">
                         A boolean fills what its children make with its material: their union, their
                         overlap, or the first with the others cut out of it. Its children are its

@@ -2,15 +2,20 @@
 
 The geometry is a tree of nodes (`geometry` in projects): **objects**,
 each a shape filled with a material; **groups**, which hold nodes; and
-**booleans**, which fill what their children make with a material. All
-three share one kind of id, carry a transform, and say their kind in
-`kind`. Their design is the [geometry tree](../design/geometry-tree.md).
+**booleans**, which fill what their children make with a material; and
+**copy nodes** (arrays, mirrors, polar and symmetric nodes), which hold
+nodes and copy them. All share one kind of id, carry a transform, and
+say their kind in `kind`. Their design is the [geometry tree](../design/geometry-tree.md).
 
 ```
 Node { kind, name, enabled?, transform?, parent?, index? } and one of
 ├── group   { }
 ├── object  { shape, material? }
-└── boolean { operation, material? }     union | subtract | intersect
+├── boolean { operation, material? }     union | subtract | intersect
+├── array     { steps: [{ count, step }] }       on a lattice
+├── mirror    { axis, origin? }                  and the image across a plane
+├── polar     { axis?, origin?, count }          turned count times about an axis
+└── symmetric { group, axis?, origin? }          a point group's copies of one part
 
 shape
 ├── box      { min, max, bevels? }               1D: a segment of z; 2D: a rectangle
@@ -275,6 +280,66 @@ is and none of the others.
 component. We store transforms on the nodes instead, so a project stays a
 plain document that scripts read and write without replaying a history;
 the composed maps in the model are what a history replay would give.
+
+## Copies
+
+A copy node holds nodes as a group does, and copies them: its contents
+are the first copy, and the node makes the rest. An edit to the
+contents edits every copy.
+
+```json
+{ "kind": "symmetric", "name": "cell", "group": "C4v", "axis": "z",
+  "origin": { "x": "0", "y": "0", "z": "0" },
+  "children": [ { "kind": "object", "name": "arm", "material": 2,
+                  "shape": { "type": "box", "min": { … }, "max": { … } } } ] }
+```
+
+- An **array** steps its contents on a lattice: one to three directions
+  (as many as the project has axes), each a `count` and a `step`. Copy
+  (i, j, k) moves by i steps of the first, j of the second and k of the
+  third. Steps are vectors and need not lie along the axes, so
+  triangular and oblique lattices come out as well:
+  `"steps": [{ "count": "8", "step": { "x": "10" } }, { "count": "4",
+  "step": { "x": "5", "y": "8.66" } }]`.
+- A **mirror** gives its contents and their image across the plane
+  through `origin` normal to `axis`.
+- A **polar** node turns its contents `count` times by 360°/count about
+  `axis` through `origin`, as a rotation turns: Cₙ.
+- A **symmetric** node makes a point group of its contents about `axis`
+  through `origin`: `C2` … `C8` turn as polar nodes do; `C2v` … `C8v`
+  also mirror across n planes holding the axis, the first holding the
+  axis' first other axis (x about z or y, y about x); `Cs` is that one
+  mirror plane alone. Its contents are one part of the whole, such as
+  an eighth of a C₄ᵥ metasurface cell.
+- Axes and origins: polar and symmetric nodes turn about y (`axis` left
+  out, or `"y"`) in 2D, in the x–z plane, and take any axis in 3D. A
+  mirror is across x or z in 2D, any axis in 3D. 1D projects take
+  arrays and mirrors, along and across z. An `origin` or a `step` may
+  leave out axes, which are 0; `origin` absent is the coordinate origin.
+- Counts are constant, whole and at least 1 (`out_of_range` otherwise),
+  and a node makes at most 10 000 copies.
+- A copy node's transform moves all its copies, as a group's does; the
+  copies are made in its frame.
+- Copy nodes nest: an array of symmetric cells copies every part of
+  every cell.
+
+In the model, each object or boolean in a copy node is **one union of
+its copies**, so copies that touch, as a part does its mirror image at
+a plane, join without a seam. Every solver takes such unions, even one
+without booleans: they are its shapes side by side. The model's
+`copies` lists each copy node with its copies as maps of space, the
+identity first, for solvers that reduce a run by a symmetry or a
+lattice.
+
+**Elements** whose `parent` is a copy node, or in one, copy with it.
+Each copy is named by its place: `load[3]` in a polar node, `load[2,1]`
+in a two-direction array, `load[1][5]` for a symmetric cell in a row,
+the outer node's index first. The model gives each the indices in
+`copy`. Excitations and outputs do not copy yet: they stay in the first
+copy, with a warning.
+
+In the GUI, select nodes and pick *Copy as* to put them in a new copy
+node; the views draw every copy.
 
 ## Anchors
 

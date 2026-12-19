@@ -404,6 +404,18 @@ today, so a feed does not move with its antenna and a port cannot say
   of the first to the second, so a load stays in its gap when the cell's
   sizes change.
 
+*Built* (phase 4a, 2026-12-19): `array`, `mirror`, `polar` and
+`symmetric` nodes, with Cₙ, Cₙᵥ (n = 2 … 8) and Cs about an axis,
+chosen first; D₂ₕ, D₄ₕ and Oₕ wait. Arrays take a count and a step
+vector per direction, chosen over a pitch per axis, so triangular and
+oblique lattices need nothing more. The model lists every copy node as
+`copies`, each copy a map of space, rather than a group, axis and
+domain alone; a solver checks the rest itself, as above. Elements copy
+with their node; excitations and outputs stay in the first copy with a
+warning, as copying ports needs ports, setups and results to tell
+copies apart, which comes with the `$i` index variables (phase 4b).
+Glide and screw symmetry and `ports: "copy"` wait for those too.
+
 ### Loads in cells
 
 Reactive loads are what tune a metasurface or an antenna element, and
@@ -490,10 +502,11 @@ page has the details.
 3. **Shapes**: (a) arcs, holes and paths in profiles, profile corner
    bevels, tapers: *done*; (b) cones, tori, revolves, bevels of box
    edges with blended corners.
-4. **Symmetry and arrays**: `mirror`, `polar`, `symmetric` and the
-   [array](arrays.md) node, loads that copy and grade with `$i`, the
-   model's list of symmetries. Reducing runs by them is the solvers'
-   step after.
+4. **Symmetry and arrays**: (a) `mirror`, `polar`, `symmetric` and the
+   [array](arrays.md) node, elements that copy, the model's list of
+   copy nodes: *done*; (b) `$i`, `$j`, `$k` in expressions, so copies
+   and their loads grade, and ports and outputs that copy. Reducing runs
+   by them is the solvers' step after.
 5. **Sheets and wires** in the 2D and 3D FDTD, CPU and GPU.
 6. **KiCad boards**: the stackup, copper, vias, overrides, re-import,
    components as lumped elements.
@@ -519,5 +532,4 @@ page has the details.
 - Whether a boolean's result may take several materials (each operand
   its own, intersections the later's), or one as proposed.
 - The kernel for phase 8, when it comes.
-- The point groups offered first: Cₙ and Cₙᵥ about an axis cover
-  metasurface cells and most antennas; the 3D groups may wait.
+

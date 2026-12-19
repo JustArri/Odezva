@@ -14,15 +14,22 @@
 //!   their intersection. Nodes inside a boolean are its operands and take
 //!   no material of their own; a group among them counts as the union of
 //!   its contents.
+//! - An **array**, **mirror**, **polar** or **symmetric** node holds nodes
+//!   as a group does, and copies them ([`super::copies`]): its contents
+//!   are copy 0, the others its maps of them.
 
 use crate::{
     data::{
         collection::{Collection, Entity, entity_id},
+        copies::{
+            Copying, LatticeStep, PointGroup, check_copy_axis, check_partial_point, constant_point,
+        },
         domain::Dimension,
         field::{
-            ExprField, ExprInfo, FieldSpec, check_fields, create_fields, delete_fields, field_ids,
-            field_infos, field_specs, replace_fields,
+            ExprField, ExprInfo, FieldSet, FieldSpec, check_fields, create_fields, delete_fields,
+            field_ids, field_infos, field_specs, replace_fields,
         },
+        geometry::{Axis, Point},
         material::MaterialId,
         object::Shape,
         project::ProjectError,
@@ -30,7 +37,7 @@ use crate::{
     },
     expressions::{
         ExpressionId,
-        engine::{ChangeSet, Engine},
+        engine::{ChangeSet, Engine, ExpressionValue},
     },
 };
 use serde::{Deserialize, Deserializer, Serialize};
@@ -42,6 +49,18 @@ pub const PATH_SEPARATOR: char = '/';
 
 fn enabled() -> bool {
     true
+}
+
+/// `None`, without the `Default` bound `#[serde(default)]` puts on `F`.
+fn none<T>() -> Option<T> {
+    None
+}
+
+fn origin_fields<F>(origin: &Option<Point<F>>) -> Vec<(String, &'static FieldSpec, &F)> {
+    origin
+        .as_ref()
+        .map(|origin| origin.prefixed_fields("origin."))
+        .unwrap_or_default()
 }
 
 /// For patches: absent keeps the value, `null` clears it.
@@ -97,6 +116,157 @@ pub enum NodeKind<F> {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         material: Option<MaterialId>,
     },
+    /// Its contents on a lattice: one to three directions, each a count
+    /// and a step; copy (i, j, k) moves by i, j and k steps.
+    Array { steps: Vec<LatticeStep<F>> },
+    /// Its contents and their image across the plane through `origin`
+    /// normal to `axis`.
+    Mirror {
+        axis: Axis,
+        /// Absent axes, or all, are 0.
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        origin: Option<Point<F>>,
+    },
+    /// `count` copies turned by 360°/count about `axis` (y when absent)
+    /// through `origin`.
+    Polar {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        axis: Option<Axis>,
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        origin: Option<Point<F>>,
+        count: F,
+    },
+    /// The copies of a point group about `axis` (y when absent) through
+    /// `origin`: its contents are one part, the group makes the whole.
+    Symmetric {
+        group: PointGroup,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        axis: Option<Axis>,
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        origin: Option<Point<F>>,
+    },
+}
+
+impl<F> FieldSet<F> for NodeKind<F> {
+    type With<G> = NodeKind<G>;
+
+    fn fields(&self) -> Vec<(String, &'static FieldSpec, &F)> {
+        let origin = origin_fields;
+        match self {
+            NodeKind::Group | NodeKind::Boolean { .. } => Vec::new(),
+            NodeKind::Object { shape, .. } => shape.fields(),
+            NodeKind::Array { steps } => steps
+                .iter()
+                .enumerate()
+                .flat_map(|(k, step)| {
+                    step.fields()
+                        .into_iter()
+                        .map(move |(path, spec, value)| (format!("steps[{k}].{path}"), spec, value))
+                })
+                .collect(),
+            NodeKind::Mirror { origin: o, .. } | NodeKind::Symmetric { origin: o, .. } => origin(o),
+            NodeKind::Polar {
+                origin: o, count, ..
+            } => {
+                let mut fields = origin(o);
+                fields.push(("count".to_owned(), &crate::data::copies::COUNT, count));
+                fields
+            }
+        }
+    }
+
+    fn map<G>(self, f: &mut impl FnMut(&'static FieldSpec, F) -> G) -> NodeKind<G> {
+        match self {
+            NodeKind::Group => NodeKind::Group,
+            NodeKind::Object { material, shape } => NodeKind::Object {
+                material,
+                shape: shape.map(f),
+            },
+            NodeKind::Boolean {
+                operation,
+                material,
+            } => NodeKind::Boolean {
+                operation,
+                material,
+            },
+            NodeKind::Array { steps } => NodeKind::Array {
+                steps: steps.into_iter().map(|step| step.map(f)).collect(),
+            },
+            NodeKind::Mirror { axis, origin } => NodeKind::Mirror {
+                axis,
+                origin: origin.map(|origin| origin.map(f)),
+            },
+            NodeKind::Polar {
+                axis,
+                origin,
+                count,
+            } => {
+                let origin = origin.map(|origin| origin.map(f));
+                NodeKind::Polar {
+                    axis,
+                    origin,
+                    count: f(&crate::data::copies::COUNT, count),
+                }
+            }
+            NodeKind::Symmetric {
+                group,
+                axis,
+                origin,
+            } => NodeKind::Symmetric {
+                group,
+                axis,
+                origin: origin.map(|origin| origin.map(f)),
+            },
+        }
+    }
+}
+
+impl NodeKind<ExpressionValue> {
+    /// What a copy node does, in SI units; `None` for other kinds, and
+    /// `Some(None)` while a field has no constant value.
+    pub fn copying(&self) -> Option<Option<Copying>> {
+        let point = |origin: &Option<Point<ExpressionValue>>| match origin {
+            None => Some(None),
+            Some(origin) => constant_point(origin).map(Some),
+        };
+        Some(match self {
+            NodeKind::Group | NodeKind::Object { .. } | NodeKind::Boolean { .. } => return None,
+            NodeKind::Array { steps } => steps
+                .iter()
+                .map(|step| {
+                    Some(LatticeStep {
+                        count: step.count.constant()?,
+                        step: constant_point(&step.step)?,
+                    })
+                })
+                .collect::<Option<Vec<_>>>()
+                .map(Copying::Array),
+            NodeKind::Mirror { axis, origin } => point(origin).map(|origin| Copying::Mirror {
+                axis: *axis,
+                origin,
+            }),
+            NodeKind::Polar {
+                axis,
+                origin,
+                count,
+            } => point(origin)
+                .zip(count.constant())
+                .map(|(origin, count)| Copying::Polar {
+                    axis: axis.unwrap_or(Axis::Y),
+                    origin,
+                    count,
+                }),
+            NodeKind::Symmetric {
+                group,
+                axis,
+                origin,
+            } => point(origin).map(|origin| Copying::Symmetric {
+                group: *group,
+                axis: axis.unwrap_or(Axis::Y),
+                origin,
+            }),
+        })
+    }
 }
 
 impl<F> NodeKind<F> {
@@ -105,13 +275,28 @@ impl<F> NodeKind<F> {
             NodeKind::Group => "group",
             NodeKind::Object { .. } => "object",
             NodeKind::Boolean { .. } => "boolean",
+            NodeKind::Array { .. } => "array",
+            NodeKind::Mirror { .. } => "mirror",
+            NodeKind::Polar { .. } => "polar",
+            NodeKind::Symmetric { .. } => "symmetric",
         }
+    }
+
+    /// Whether it copies its contents.
+    pub fn copies(&self) -> bool {
+        matches!(
+            self,
+            NodeKind::Array { .. }
+                | NodeKind::Mirror { .. }
+                | NodeKind::Polar { .. }
+                | NodeKind::Symmetric { .. }
+        )
     }
 
     pub fn material(&self) -> Option<MaterialId> {
         match self {
-            NodeKind::Group => None,
             NodeKind::Object { material, .. } | NodeKind::Boolean { material, .. } => *material,
+            _ => None,
         }
     }
 
@@ -268,6 +453,18 @@ pub struct NodePatch {
     pub shape: Option<Shape<String>>,
     /// A boolean's.
     pub operation: Option<Operation>,
+    /// An array's; replaces them all.
+    pub steps: Option<Vec<LatticeStep<String>>>,
+    /// A mirror's, polar's or symmetric node's.
+    pub axis: Option<Axis>,
+    /// A mirror's, polar's or symmetric node's; `null` is the origin.
+    #[serde(default, deserialize_with = "some_or_null")]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<Point<String>>))]
+    pub origin: Option<Option<Point<String>>>,
+    /// A polar node's.
+    pub count: Option<String>,
+    /// A symmetric node's.
+    pub group: Option<PointGroup>,
     pub enabled: Option<bool>,
     /// Replaces the whole transform; `{}` is the identity.
     pub transform: Option<Transform<String>>,
@@ -382,27 +579,12 @@ impl Node {
     }
 
     fn kind_info(&self, engine: &Engine) -> NodeKind<ExprInfo> {
-        match &self.kind {
-            NodeKind::Group => NodeKind::Group,
-            NodeKind::Object { material, shape } => NodeKind::Object {
-                material: *material,
-                shape: field_infos(shape, engine),
-            },
-            NodeKind::Boolean {
-                operation,
-                material,
-            } => NodeKind::Boolean {
-                operation: *operation,
-                material: *material,
-            },
-        }
+        field_infos(&self.kind, engine)
     }
 
     fn delete_fields(&self, engine: &mut Engine) -> ChangeSet {
         let mut changes = delete_fields(&self.transform, engine);
-        if let Some(shape) = self.shape() {
-            changes.merge(delete_fields(shape, engine));
-        }
+        changes.merge(delete_fields(&self.kind, engine));
         changes
     }
 }
@@ -419,12 +601,41 @@ pub(crate) fn check_input_transform(
     Ok(())
 }
 
-/// Checks a request's node kind: its shape's axes and fields.
+/// Checks a request's node kind: its shape's or copies' axes and fields.
 fn check_input_kind(kind: &NodeKind<String>, dimension: Dimension) -> Result<(), ProjectError> {
-    if let NodeKind::Object { shape, .. } = kind {
-        shape.check_axes(dimension)?;
-        check_fields(shape)?;
+    let invalid = ProjectError::InvalidNode;
+    let mismatch = ProjectError::DimensionMismatch;
+    let check_origin = |origin: &Option<Point<String>>| match origin {
+        Some(origin) => check_partial_point(origin, dimension, "origin").map_err(mismatch),
+        None => Ok(()),
+    };
+    match kind {
+        NodeKind::Object { shape, .. } => shape.check_axes(dimension)?,
+        NodeKind::Array { steps } => {
+            if steps.is_empty() || steps.len() > dimension.axes().len() {
+                return Err(invalid(format!(
+                    "an array takes one to {} steps in a {} project",
+                    dimension.axes().len(),
+                    dimension.label()
+                )));
+            }
+            for (k, step) in steps.iter().enumerate() {
+                check_partial_point(&step.step, dimension, &format!("steps[{k}].step"))
+                    .map_err(mismatch)?;
+            }
+        }
+        NodeKind::Mirror { axis, origin } => {
+            check_copy_axis("mirror", *axis, false, dimension).map_err(mismatch)?;
+            check_origin(origin)?;
+        }
+        NodeKind::Polar { axis, origin, .. } | NodeKind::Symmetric { axis, origin, .. } => {
+            check_copy_axis(kind.name(), axis.unwrap_or(Axis::Y), true, dimension)
+                .map_err(mismatch)?;
+            check_origin(origin)?;
+        }
+        NodeKind::Group | NodeKind::Boolean { .. } => {}
     }
+    check_fields(kind)?;
     Ok(())
 }
 
@@ -629,23 +840,7 @@ impl Nodes {
         let name = self.check_name(&input.name, parent, None)?;
         check_input_kind(&input.kind, dimension)?;
         check_input_transform(&input.transform, dimension)?;
-        let (kind, mut changes) = match input.kind {
-            NodeKind::Group => (NodeKind::Group, ChangeSet::default()),
-            NodeKind::Object { material, shape } => {
-                let (shape, changes) = create_fields(shape, engine)?;
-                (NodeKind::Object { material, shape }, changes)
-            }
-            NodeKind::Boolean {
-                operation,
-                material,
-            } => (
-                NodeKind::Boolean {
-                    operation,
-                    material,
-                },
-                ChangeSet::default(),
-            ),
-        };
+        let (kind, mut changes) = create_fields(input.kind, engine)?;
         let (transform, transform_changes) = create_fields(input.transform, engine)?;
         changes.merge(transform_changes);
         let id = self.items.push(Node {
@@ -681,19 +876,91 @@ impl Nodes {
                 "a {kind} has no {field}"
             )))
         };
-        match &node.kind {
-            NodeKind::Group if patch.material.is_some() => return refuse("material"),
-            NodeKind::Group | NodeKind::Boolean { .. } if patch.shape.is_some() => {
-                return refuse("shape");
+        let is = |kinds: &[&str]| kinds.contains(&kind);
+        for (given, field, kinds) in [
+            (
+                patch.material.is_some(),
+                "material",
+                &["object", "boolean"][..],
+            ),
+            (patch.shape.is_some(), "shape", &["object"]),
+            (patch.operation.is_some(), "operation", &["boolean"]),
+            (patch.steps.is_some(), "steps", &["array"]),
+            (
+                patch.axis.is_some(),
+                "axis",
+                &["mirror", "polar", "symmetric"],
+            ),
+            (
+                patch.origin.is_some(),
+                "origin",
+                &["mirror", "polar", "symmetric"],
+            ),
+            (patch.count.is_some(), "count", &["polar"]),
+            (patch.group.is_some(), "group", &["symmetric"]),
+        ] {
+            if given && !is(kinds) {
+                return refuse(field);
             }
-            NodeKind::Group | NodeKind::Object { .. } if patch.operation.is_some() => {
-                return refuse("operation");
-            }
-            _ => {}
         }
         if let Some(shape) = &patch.shape {
             shape.check_axes(dimension)?;
             check_fields(shape)?;
+        }
+        // A copy node's fields, as sources with the patch applied.
+        let copying = node.kind.copies().then(|| {
+            let mut source: NodeKind<String> =
+                field_infos(&node.kind, engine).map(&mut |_, info| info.expression);
+            match &mut source {
+                NodeKind::Array { steps } => {
+                    if let Some(new) = patch.steps.clone() {
+                        *steps = new;
+                    }
+                }
+                NodeKind::Mirror { axis, origin } => {
+                    if let Some(new) = patch.axis {
+                        *axis = new;
+                    }
+                    if let Some(new) = patch.origin.clone() {
+                        *origin = new;
+                    }
+                }
+                NodeKind::Polar {
+                    axis,
+                    origin,
+                    count,
+                } => {
+                    if let Some(new) = patch.axis {
+                        *axis = Some(new);
+                    }
+                    if let Some(new) = patch.origin.clone() {
+                        *origin = new;
+                    }
+                    if let Some(new) = patch.count.clone() {
+                        *count = new;
+                    }
+                }
+                NodeKind::Symmetric {
+                    group,
+                    axis,
+                    origin,
+                } => {
+                    if let Some(new) = patch.axis {
+                        *axis = Some(new);
+                    }
+                    if let Some(new) = patch.origin.clone() {
+                        *origin = new;
+                    }
+                    if let Some(new) = patch.group {
+                        *group = new;
+                    }
+                }
+                _ => {}
+            }
+            source
+        });
+        if let Some(source) = &copying {
+            check_input_kind(source, dimension)?;
         }
         if let Some(transform) = &patch.transform {
             check_input_transform(transform, dimension)?;
@@ -710,8 +977,10 @@ impl Nodes {
             node.parent = parent;
         }
         let mut changes = ChangeSet::default();
+        if let Some(source) = copying {
+            changes.merge(replace_fields(&mut node.kind, source, engine)?);
+        }
         match &mut node.kind {
-            NodeKind::Group => {}
             NodeKind::Object { material, shape } => {
                 if let Some(new) = patch.material {
                     *material = new;
@@ -731,6 +1000,7 @@ impl Nodes {
                     *operation = new;
                 }
             }
+            _ => {}
         }
         if let Some(transform) = patch.transform {
             changes.merge(replace_fields(&mut node.transform, transform, engine)?);

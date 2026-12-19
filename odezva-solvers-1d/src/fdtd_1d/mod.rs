@@ -949,12 +949,18 @@ impl<'a> Problem<'a> {
         regions[materials.index(model.domain.background)?].push((extent.start, extent.end));
         let mut objects = Vec::new();
         for object in &model.geometry {
-            let Some(Outline::Interval { start, end }) = object.outline(Dimension::One) else {
-                return Err(format!("object '{}' has no constant interval", object.name));
-            };
             let material = materials.index(object.material)?;
-            regions[material].push((start, end));
-            objects.push((start, end, material));
+            let parts = object
+                .body
+                .union_parts()
+                .ok_or_else(|| format!("object '{}' is a boolean", object.name))?;
+            for part in parts {
+                let Some(Outline::Interval { start, end }) = part.outline(Dimension::One) else {
+                    return Err(format!("object '{}' has no constant interval", object.name));
+                };
+                regions[material].push((start, end));
+                objects.push((start, end, material));
+            }
         }
         let duration = match stop {
             StopCriterion::Duration { time } => time,

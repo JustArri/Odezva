@@ -1,15 +1,26 @@
 import type {
     NodeInfo,
+    NodeInput,
     Operation,
     ProjectDetails,
     ShapeString
 } from '$lib/generated/editor/models';
 import { nodes, type Target } from '$lib/edits';
-import { isOperand, nodeOf, operationLabels, type HolderInfo, type ObjectInfo } from '$lib/nodes';
+import {
+    isObject,
+    isOperand,
+    materialOf,
+    nodeOf,
+    operationLabels,
+    type HolderInfo,
+    type ObjectInfo
+} from '$lib/nodes';
 import { grouped } from '$lib/state/history.svelte';
 import { interval, objectSpans, zRange } from '$lib/geometry';
 import { freshName } from '$lib/materials';
-import { shapeIn } from '$lib/shapes';
+import { outline, outlineBounds, placed, shapeIn } from '$lib/shapes';
+import { objectWorld3, placedBounds, solid, solidBounds, type Box3, type Vec3 } from '$lib/solids';
+import { objectWorld } from '$lib/transform';
 import { children, descendants, groupContentBounds } from '$lib/tree';
 import { ask } from '$lib/state/dialog.svelte';
 import { formatNumber } from '$lib/units';
@@ -158,9 +169,7 @@ export async function combine(
     const first = top[0];
     const parent = first.parent ?? null;
     const material =
-        top
-            .map((node) => (node.kind === 'group' ? null : (node.material ?? null)))
-            .find((value) => value != null) ??
+        top.map(materialOf).find((value) => value != null) ??
         (isOperand(details, first) ? null : defaultMaterial(details));
     const label = operationLabels[operation].toLowerCase();
     return grouped(project.id, `${label} ${top.length} nodes`, async () => {
@@ -175,7 +184,7 @@ export async function combine(
         for (const node of top) {
             await nodes.update(project, node.id, {
                 parent: id,
-                ...(node.kind !== 'group' && node.material != null ? { material: null } : {})
+                ...(materialOf(node) != null ? { material: null } : {})
             });
         }
         return id;
@@ -190,4 +199,88 @@ function isWithin(details: ProjectDetails, node: NodeInfo, holder: number): bool
         next = nodeOf(details, next.parent);
     }
     return false;
+}
+
+/** The kinds of copy node, as the editor creates them. */
+export type CopyKind = 'array' | 'mirror' | 'polar' | 'symmetric';
+
+/** The box the objects in `ids` (or inside them) take, where they are; `null` without one. */
+function nodesBox(details: ProjectDetails, ids: number[]): Box3 | null {
+    const objects = details.geometry.filter(
+        (node): node is ObjectInfo =>
+            isObject(node) && ids.some((id) => node.id === id || isWithin(details, node, id))
+    );
+    const boxes = objects.flatMap((object): Box3[] => {
+        if (details.domain.dimension === 'three') {
+            const form = solid(object.shape);
+            const world = objectWorld3(details, object);
+            return form && world ? [placedBounds(solidBounds(form), world)] : [];
+        }
+        const form = outline(object.shape);
+        const world = objectWorld(details, object);
+        if (!form || !world) return [];
+        const flat = outlineBounds(placed(form, world));
+        return [{ min: [flat.x[0], 0, flat.z[0]], max: [flat.x[1], 0, flat.z[1]] }];
+    });
+    if (!boxes.length) return null;
+    return {
+        min: [0, 1, 2].map((i) => Math.min(...boxes.map((b) => b.min[i]))) as Vec3,
+        max: [0, 1, 2].map((i) => Math.max(...boxes.map((b) => b.max[i]))) as Vec3
+    };
+}
+
+/**
+ * Puts the selected nodes in a new copy node at the first one's place:
+ * an array stepping along x by half again their width, a mirror across
+ * the plane at their right side, four turns or C₄ᵥ about y (z in 3D)
+ * through the origin.
+ */
+export async function wrapInCopies(
+    project: Target,
+    details: ProjectDetails,
+    ids: number[],
+    kind: CopyKind
+): Promise<number | null> {
+    const picked = ids.map((id) => nodeOf(details, id)).filter((node): node is NodeInfo => !!node);
+    const top = picked.filter(
+        (node) => !picked.some((other) => other !== node && isWithin(details, node, other.id))
+    );
+    if (!top.length) return null;
+    const first = top[0];
+    const parent = first.parent ?? null;
+    const one = details.domain.dimension === 'one';
+    const space = details.domain.dimension === 'three';
+    const box = nodesBox(
+        details,
+        top.map((node) => node.id)
+    );
+    // 1D projects lie along z, the others' x leads.
+    const along = one ? 2 : 0;
+    const width = box ? box.max[along] - box.min[along] : 0;
+    const fmt = (value: number) => formatNumber(value || 10);
+    const name = freshName(kind, children(details, parent));
+    const axis = one ? 'z' : 'x';
+    const common = { name, parent, index: first.index };
+    const input: NodeInput =
+        kind === 'array'
+            ? {
+                  ...common,
+                  kind,
+                  steps: [{ count: '3', step: { [axis]: fmt(1.5 * width) } }]
+              }
+            : kind === 'mirror'
+              ? {
+                    ...common,
+                    kind,
+                    axis,
+                    origin: { [axis]: formatNumber(box ? box.max[along] : 0) }
+                }
+              : kind === 'polar'
+                ? { ...common, kind, count: '4', ...(space ? { axis: 'z' as const } : {}) }
+                : { ...common, kind, group: 'C4v', ...(space ? { axis: 'z' as const } : {}) };
+    return grouped(project.id, `put ${top.length} nodes in a ${kind}`, async () => {
+        const id = await nodes.create(project, input);
+        for (const node of top) await nodes.update(project, node.id, { parent: id });
+        return id;
+    });
 }

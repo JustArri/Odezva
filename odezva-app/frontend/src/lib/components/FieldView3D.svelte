@@ -70,7 +70,7 @@
     import { geometryOf, matrixOf, treeGeometry } from '$lib/solidMeshes';
     import { arrowCells, centroids, cornerCells, cornerValues } from '$lib/surfaceView';
     import { vectorColor } from '$lib/vectorColormaps';
-    import { placedBodies } from '$lib/solids';
+    import { placedBodies, unionSolids } from '$lib/solids';
     import { outline as shapeOutline } from '$lib/shapes';
     import { ui } from '$lib/state/ui.svelte';
     import { formatValue } from '$lib/units';
@@ -540,34 +540,37 @@
         for (const { material: fill, tree } of bodies) {
             const material = details.materials.find((m) => m.id === fill);
             const { r, g, b } = material?.rgba ?? { r: 160, g: 160, b: 160 };
-            let geometry: THREE.BufferGeometry;
+            const pieces: [THREE.BufferGeometry, THREE.Matrix4][] = [];
             try {
-                geometry =
-                    tree.kind === 'solid' ? geometryOf(tree.placed.solid) : treeGeometry(tree);
+                const parts = unionSolids(tree);
+                if (parts)
+                    for (const part of parts)
+                        pieces.push([geometryOf(part.solid), matrixOf(part.world)]);
+                else pieces.push([treeGeometry(tree), new THREE.Matrix4()]);
             } catch {
                 continue;
             }
-            const matrix =
-                tree.kind === 'solid' ? matrixOf(tree.placed.world) : new THREE.Matrix4();
-            const mesh = new THREE.Mesh(
-                geometry,
-                new THREE.MeshStandardMaterial({
-                    color: new THREE.Color(`rgb(${r}, ${g}, ${b})`),
-                    transparent: true,
-                    opacity: Math.max(ui.structure.opacity * 0.6, 0.02),
-                    depthWrite: false,
-                    side: THREE.DoubleSide,
-                    roughness: 0.75
-                })
-            );
-            mesh.applyMatrix4(matrix);
-            structure.add(mesh);
-            const lines = new THREE.LineSegments(
-                new THREE.EdgesGeometry(geometry, 30),
-                new THREE.LineBasicMaterial({ color: edges, transparent: true, opacity: 0.45 })
-            );
-            lines.applyMatrix4(matrix);
-            structure.add(lines);
+            for (const [geometry, matrix] of pieces) {
+                const mesh = new THREE.Mesh(
+                    geometry,
+                    new THREE.MeshStandardMaterial({
+                        color: new THREE.Color(`rgb(${r}, ${g}, ${b})`),
+                        transparent: true,
+                        opacity: Math.max(ui.structure.opacity * 0.6, 0.02),
+                        depthWrite: false,
+                        side: THREE.DoubleSide,
+                        roughness: 0.75
+                    })
+                );
+                mesh.applyMatrix4(matrix);
+                structure.add(mesh);
+                const lines = new THREE.LineSegments(
+                    new THREE.EdgesGeometry(geometry, 30),
+                    new THREE.LineBasicMaterial({ color: edges, transparent: true, opacity: 0.45 })
+                );
+                lines.applyMatrix4(matrix);
+                structure.add(lines);
+            }
         }
     }
 
