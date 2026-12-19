@@ -1880,6 +1880,44 @@ fn coaxial_line(subpixel: &str) -> (f64, f64, f64, f64) {
 }
 
 #[test]
+fn a_coaxial_line_meshes_with_cut_cells_against_its_outer_walls() {
+    // The default mesh puts cells the dielectric cuts beside the metal
+    // walls at x and y's high ends, where an edge has faces on one side
+    // only.
+    let mut project = guide(("24", "24", "30"), ("2", "6"));
+    project
+        .create_object(ObjectInput::new(
+            "outer",
+            PEC,
+            cuboid(("0", "0", "0"), ("24", "24", "30")),
+        ))
+        .unwrap();
+    let cylinder = |radius: &str| Shape::Cylinder {
+        start: point("12", "12", "0"),
+        end: point("12", "12", "30"),
+        radius: radius.into(),
+        inner_radius: None,
+    };
+    project
+        .create_object(ObjectInput::new("dielectric", VACUUM, cylinder("10")))
+        .unwrap();
+    project
+        .create_object(ObjectInput::new("inner", PEC, cylinder("3")))
+        .unwrap();
+    eigen_port(&mut project, "in", Face::ZMin, &[1]);
+    eigen_port(&mut project, "out", Face::ZMax, &[1]);
+    let setup = project
+        .create_setup(SetupInput {
+            name: "td".into(),
+            setup: SolverSetup::new("fdtd_3d"),
+        })
+        .unwrap();
+    let spec = JobSpec::new(&project, setup, None).unwrap();
+    let mesh = crate::jobs::solver::mesh_job(&spec, &Fdtd3d.info(), &super::Rectilinear3d).unwrap();
+    assert!(mesh.arrays.contains_key("x"));
+}
+
+#[test]
 fn a_staircased_coaxial_line_carries_its_tem_mode_unchanged() {
     // Every held edge joins nodes in a conductor: without that the inner
     // conductor's surface nodes held no charge, and the line no TEM mode.
