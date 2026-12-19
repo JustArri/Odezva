@@ -12,7 +12,8 @@ Excitation { name, signal, kind }
 kind
 ├── plane_wave     { direction: { theta, phi }, polarization: { angle }, amplitude,
 │                    ellipticity?, reference_frequency? }
-├── waveguide_port { face, modes: [mode], region?, reference_impedance?, reference_plane? }
+├── waveguide_port { face, modes: [mode], region?, reference_impedance?, reference_plane?,
+│                    direction? }
 ├── discrete_port  { position, modes: [mode], impedance? }
 ├── voltage_source { position, polarization: { angle }, pitch, voltage }
 ├── current_source { position, polarization: { angle }, pitch, current }
@@ -126,6 +127,7 @@ defines S-parameters. It was called `port` before discrete ports came;
 | `region` | optional; 2D `{ "start", "end" }`, 3D `{ "min", "max" }` in the length unit | The stretch of the face it takes, along x on z faces and along z on x faces in 2D; in 3D the rectangle of the face along its two tangent axes; absent, all of it |
 | `reference_impedance` | optional, resistance unit (Ω by default), positive | The impedance S-parameters are referred to, for every mode; in 2D and 3D every mode needs a voltage path or current loop |
 | `reference_plane` | optional, length unit | Where S-parameters are referred to: the distance out from the face, negative into the domain ([design](../design/reference-planes.md)) |
+| `direction` | optional, 3D, `{ "x", "y", "z" }`, any length, either sign | The way the line runs through the face when it crosses at a slant, up to 60° off the normal; absent, along the normal ([design](../design/tilted-ports.md)) |
 
 ```json
 { "name": "port 1", "signal": 0,
@@ -211,6 +213,36 @@ defines S-parameters. It was called `port` before discrete ports came;
   its angle, from the first tangent axis towards the second.
 - Each mode carries **1 W** at the signal's peak, and its S-parameters
   are referred to that, unless it has a voltage path or current loop.
+
+### Lines at a slant
+
+A line that crosses its face at a slant, a coaxial feed entering at an
+angle or a guide cut obliquely, takes a `direction` along it:
+
+```json
+{ "type": "waveguide_port", "face": "z_min",
+  "direction": { "x": "0.5", "y": "0", "z": "0.866" },
+  "modes": [ { "type": "eigenmode", "number": 1 } ] }
+```
+
+- The port solves its modes on the plane **across the line**, not the
+  face, and launches and measures them along it. A port along the
+  normal is a straight port.
+- It may lean any way up to **60°** off the face's normal; more, or a
+  zero vector, is refused (`out_of_range`), as is a direction in 1D or
+  2D (`dimension_mismatch`).
+- The `reference_plane` lies across the line, through the middle of the
+  port's rectangle, and moves along the line.
+- Its modes take **no voltage path or current loop**: they are referred
+  to 1 W.
+- The line runs on through the PML beyond the face, so it drifts
+  sideways there: the port's rectangle needs room for it through most
+  of the PML's depth, and the solver says how much more it needs.
+- A straight port on a slanted line is refused, as the structure
+  changes between its face and its measuring plane.
+- The staircased walls of a slanted line set its width only to a part
+  of a cell, so expect a few percent of reflection, more near a guide's
+  cutoff; subpixel smoothing helps a coaxial line.
 
 ### Line impedance
 

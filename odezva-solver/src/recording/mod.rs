@@ -190,6 +190,12 @@ pub struct Exit {
     /// Per frequency of the plan, what the interpolated overlaps on E and
     /// on H are multiplied by; empty for 1.
     pub scales: Vec<(f64, f64)>,
+    /// For a port mode whose phase runs across its face, its mode
+    /// frequency, Hz: its basis overlaps come four per field, the incoming
+    /// wave's real and imaginary parts, then the outgoing one's, and its
+    /// wave each step lacks the part [`Fields::quadrature_waves`] gives,
+    /// read a quarter period late there.
+    pub phased: Option<f64>,
     /// Hz: below it the port's mode does not propagate and its
     /// S-parameters are 0; 0 for none.
     pub cutoff: f64,
@@ -459,6 +465,10 @@ pub trait Fields<T> {
     /// so that the incoming power wave is (electric + magnetic) / 2 and the
     /// outgoing one (electric − magnetic) / 2.
     fn basis_waves(&self, _electric: &mut [T], _magnetic: &mut [T]) {}
+
+    /// At each exit, in exit order: a phased one's outgoing wave a quarter
+    /// period ahead ([`Exit::phased`]); 0 at the others.
+    fn quadrature_waves(&self, _values: &mut [T]) {}
 
     /// At each term of far-field surface `surface` (numbered as planned,
     /// from 0): the scattered field's tangential E (at E's time) and H (at

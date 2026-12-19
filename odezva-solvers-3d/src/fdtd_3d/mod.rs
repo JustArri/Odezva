@@ -23,6 +23,7 @@ mod space;
 mod surfaces;
 #[cfg(test)]
 mod tests;
+mod tilt;
 mod walls;
 
 use crate::{
@@ -1584,7 +1585,7 @@ impl<'a> Problem<'a> {
                 Launch::Port(index) => {
                     let port = PortIncident::new(space, &self.ports, &self.ports.modes[index], 1.0);
                     // The signal is the wave's value at the face.
-                    driver.lead = port.aux.lead(0.0, port.speed);
+                    driver.lead = port.aux.lead(port.start, port.speed);
                     slots.push(Slot::Port(launched.len()));
                     launched.push(port);
                     continue;

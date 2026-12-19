@@ -20,7 +20,7 @@ use crate::{
         },
     },
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 pub const PORT_SIGNALS: &str = "port_signals";
 pub const EXCITATION: &str = "excitation";
@@ -286,13 +286,20 @@ pub(super) struct TimeWaves {
     bases: Vec<Basis>,
     /// The overlaps of the last step, every basis's in turn.
     overlaps: (Vec<f64>, Vec<f64>),
+    /// Per phased exit ([`Exit::phased`]): its index, the quarter period
+    /// in steps, and its quadrature waves of the last steps, the latest
+    /// last.
+    quadratures: Vec<(usize, f64, VecDeque<f64>)>,
+    /// The quadrature waves of this step, per exit.
+    quadrature: Vec<f64>,
 }
 
 /// An exit measured at basis frequencies: the transforms of its overlaps
-/// at each.
+/// at each, `parts` per frequency.
 struct Basis {
     exit: usize,
     nodes: Vec<f64>,
+    parts: usize,
     electric: Vec<Dft>,
     magnetic: Vec<Dft>,
 }
@@ -462,13 +469,15 @@ impl TimeWaves {
                 .enumerate()
                 .filter(|(_, exit)| !exit.basis.is_empty())
                 .map(|(exit, found)| {
+                    let parts = if found.phased.is_some() { 4 } else { 1 };
                     let transforms = |delay: f64| {
                         let dft = Dft::new(&plan.frequencies, delay, dt).every(plan.every);
-                        vec![dft; found.basis.len()]
+                        vec![dft; found.basis.len() * parts]
                     };
                     Basis {
                         exit,
                         nodes: found.basis.clone(),
+                        parts,
                         electric: transforms(0.0),
                         // H is half a step behind E.
                         magnetic: transforms(-dt / 2.0),
@@ -476,9 +485,25 @@ impl TimeWaves {
                 })
                 .collect(),
             overlaps: {
-                let count = plan.exits.iter().map(|exit| exit.basis.len()).sum();
+                let count = plan
+                    .exits
+                    .iter()
+                    .map(|exit| exit.basis.len() * if exit.phased.is_some() { 4 } else { 1 })
+                    .sum();
                 (vec![0.0; count], vec![0.0; count])
             },
+            quadratures: plan
+                .exits
+                .iter()
+                .enumerate()
+                .filter_map(|(exit, found)| {
+                    let frequency = found.phased?;
+                    let quarter = 1.0 / (4.0 * frequency * dt);
+                    let kept = quarter.floor() as usize + 2;
+                    Some((exit, quarter, VecDeque::from(vec![0.0; kept])))
+                })
+                .collect(),
+            quadrature: vec![0.0; plan.exits.len()],
         }
     }
 
@@ -499,16 +524,34 @@ impl TimeWaves {
             .collect();
         let mut incoming = Vec::with_capacity(plan.frequencies.len());
         let mut outgoing = Vec::with_capacity(plan.frequencies.len());
+        let parts = basis.parts;
         for (k, &f) in plan.frequencies.iter().enumerate() {
-            let (mut e, mut m) = (Complex::ZERO, Complex::ZERO);
+            let mut e = vec![Complex::ZERO; parts];
+            let mut m = vec![Complex::ZERO; parts];
             for (node, w) in lagrange(&basis.nodes, f).into_iter().enumerate() {
-                e += electric[node][k] * w;
-                m += magnetic[node][k] * w;
+                for part in 0..parts {
+                    e[part] += electric[node * parts + part][k] * w;
+                    m[part] += magnetic[node * parts + part][k] * w;
+                }
             }
-            if let Some(&(se, sm)) = plan.exits[exit].scales.get(k) {
-                (e, m) = (e * se, m * sm);
-            }
-            let (a, b) = ((e + m) * 0.5, (e - m) * 0.5);
+            let (se, sm) = plan.exits[exit]
+                .scales
+                .get(k)
+                .copied()
+                .unwrap_or((1.0, 1.0));
+            let (a, b) = if parts == 4 {
+                // The parts are real overlaps of complex weights: a's real
+                // and imaginary, then b's.
+                let j = Complex::new(0.0, 1.0);
+                let e_a = (e[0] + j * e[1]) * se;
+                let e_b = (e[2] + j * e[3]) * se;
+                let m_a = (m[0] + j * m[1]) * sm;
+                let m_b = (m[2] + j * m[3]) * sm;
+                ((e_a + m_a) * 0.5, (e_b + m_b) * 0.5)
+            } else {
+                let (e, m) = (e[0] * se, m[0] * sm);
+                ((e + m) * 0.5, (e - m) * 0.5)
+            };
             incoming.push(a);
             outgoing.push(b);
         }
@@ -532,7 +575,13 @@ impl TimeWaves {
                 .iter()
                 .map(|driven| driven.delivered.as_ref().map(|_| [Vec::new(), Vec::new()]))
                 .collect(),
-            bases: vec![Vec::new(); self.bases.iter().map(|basis| 2 * basis.nodes.len()).sum()],
+            bases: vec![
+                Vec::new();
+                self.bases
+                    .iter()
+                    .map(|basis| 2 * basis.electric.len())
+                    .sum()
+            ],
         });
     }
 
@@ -566,8 +615,8 @@ impl TimeWaves {
         let mut overlaps = histories.bases.iter();
         for basis in &self.bases {
             for (count, start) in [
-                (basis.nodes.len(), 0.0),
-                (basis.nodes.len(), -self.dt / 2.0),
+                (basis.electric.len(), 0.0),
+                (basis.electric.len(), -self.dt / 2.0),
             ] {
                 for values in overlaps.by_ref().take(count) {
                     signals.push(Recorded {
@@ -656,6 +705,20 @@ impl TimeWaves {
         if !self.outgoing.is_empty() {
             fields.waves(&mut self.outgoing);
         }
+        if !self.quadratures.is_empty() {
+            // b(t) = x(t) − y(t − T/4) for b = X + jY at the mode
+            // frequency.
+            fields.quadrature_waves(&mut self.quadrature);
+            for (exit, quarter, kept) in &mut self.quadratures {
+                kept.pop_front();
+                kept.push_back(self.quadrature[*exit]);
+                let last = kept.len() - 1;
+                let whole = quarter.floor() as usize;
+                let part = *quarter - whole as f64;
+                let late = (1.0 - part) * kept[last - whole] + part * kept[last - whole - 1];
+                self.outgoing[*exit] -= late;
+            }
+        }
         if !self.bases.is_empty() {
             let (electric, magnetic) = &mut self.overlaps;
             fields.basis_waves(electric, magnetic);
@@ -670,7 +733,7 @@ impl TimeWaves {
                     e.add(electric[at + node]);
                     m.add(magnetic[at + node]);
                 }
-                at += basis.nodes.len();
+                at += basis.electric.len();
             }
         }
         if let Some(histories) = &mut self.histories {
@@ -680,7 +743,7 @@ impl TimeWaves {
             let (electric, magnetic) = &self.overlaps;
             let (mut at, mut kept) = (0, histories.bases.iter_mut());
             for basis in &self.bases {
-                let count = basis.nodes.len();
+                let count = basis.electric.len();
                 for &value in electric[at..at + count]
                     .iter()
                     .chain(&magnetic[at..at + count])

@@ -805,6 +805,7 @@ impl Ports {
                 modes: listed,
                 reference_impedance,
                 reference_plane,
+                ..
             } = &excitation.kind
             else {
                 continue;

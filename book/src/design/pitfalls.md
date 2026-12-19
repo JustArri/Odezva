@@ -583,3 +583,37 @@ facet's normal to point out; a box's facets on its lower faces do not
 promise that, so half a beveled box went missing. A facet now stays
 where the two points differ, whichever way it faces, as the boolean's
 own facets were already chosen.
+
+## A cross-section that held its walls at ε = 1
+
+A tilted port's cross-section held its conductors' edges with ε 1.0,
+not ε₀, so the plane's largest ω²εμ came out 10¹¹ times too large, and
+every mode fell within the tolerance that groups degenerate modes into
+one: the solver averaged them all. Held edges take ε₀.
+
+## A coaxial line with no TEM mode
+
+The tilted cross-section first held E edges and nodes each by where
+they fell. An edge held beside a free node leaves that node's charge
+out of Gauss's law, and the coaxial line lost its TEM mode. An edge is
+held only where both its nodes are in a conductor, as on the main grid.
+
+## A line that drifted out through the PML
+
+A tilted port's |S11| grew with the PML's depth, to 0.6 at 48 cells. The
+PML extended the face's materials straight out along the normal, so the
+slanted line ended in a step at the face. Extending them along the line
+fixed that, but the line then drifts sideways as it goes, out of the
+port's rectangle, where the PML cuts it; the solver now refuses a port
+whose line leaves its rectangle within three quarters of the PML.
+
+## Opposite ports with opposite signs
+
+Two tilted ports on opposite faces lay their cross-sections with axes
+a = n̂ × d̂ and b = d̂ × a, and the face normals point opposite ways, so
+the solver's eigenvector came out with opposite signs, and S21's phase
+off by π. Tilted modes are signed by their field: a clear mean along a
+face tangent, else pointing out from the power's centroid, else the
+peak. The first thresholds were so small that staircase noise decided
+them.
+

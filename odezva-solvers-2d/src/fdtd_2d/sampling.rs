@@ -745,6 +745,7 @@ impl Mesh for GridMesh<'_> {
                 basis: mode.basis_frequencies(),
                 scales: mode.scales.clone(),
                 cutoff: mode.cutoff,
+                phased: None,
                 line: mode.line_impedance.clone(),
             })
             .chain(self.discrete.iter().map(|&(terminal, _, resistance)| Exit {
@@ -758,6 +759,7 @@ impl Mesh for GridMesh<'_> {
                 basis: Vec::new(),
                 scales: Vec::new(),
                 cutoff: 0.0,
+                phased: None,
                 line: None,
             }))
             .collect()

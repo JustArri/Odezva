@@ -791,6 +791,7 @@ impl Mesh for GridMesh<'_> {
                 basis: mode.basis_frequencies(),
                 scales: mode.scales.clone(),
                 cutoff: mode.cutoff,
+                phased: mode.tilted.then_some(mode.launch.frequency),
                 line: mode.line_impedance.clone(),
             })
             .chain(self.discrete.iter().map(|&(terminal, _, resistance)| Exit {
@@ -804,6 +805,7 @@ impl Mesh for GridMesh<'_> {
                 basis: Vec::new(),
                 scales: Vec::new(),
                 cutoff: 0.0,
+                phased: None,
                 line: None,
             }))
             .collect()
@@ -1295,10 +1297,16 @@ impl RecordedFields<f64> for View<'_> {
         Some(self.edges?.delivered(sheet, self.fields))
     }
 
+    fn quadrature_waves(&self, values: &mut [f64]) {
+        for (value, mode) in values.iter_mut().zip(&self.mesh.ports.modes) {
+            *value = mode.quadrature(self.fields);
+        }
+    }
+
     fn basis_waves(&self, electric: &mut [f64], magnetic: &mut [f64]) {
         let mut at = 0;
         for mode in &self.mesh.ports.modes {
-            let count = mode.basis.len();
+            let count = mode.basis.len() * mode.parts();
             mode.basis_overlaps(
                 self.fields,
                 &mut electric[at..at + count],

@@ -1622,6 +1622,7 @@ fn eigen_port(project: &mut Project, name: &str, face: Face, numbers: &[u32]) {
             name: name.into(),
             signal: None,
             kind: ExcitationKind::WaveguidePort {
+                direction: None,
                 face,
                 region: None,
                 modes: numbers
@@ -1840,6 +1841,7 @@ fn a_square_guide_turns_its_degenerate_pair_to_the_axes_and_tem_along_its_angle(
             name: "in".into(),
             signal: None,
             kind: ExcitationKind::WaveguidePort {
+                direction: None,
                 face: Face::ZMin,
                 region: None,
                 modes: vec![Mode::Tem {
@@ -1996,6 +1998,230 @@ fn coaxial_line(subpixel: &str) -> (f64, f64, f64, f64) {
          {phase:.2e}, energy off by {residual:.2e}"
     );
     (reflected, balance, phase, residual)
+}
+
+/// A port on `face` with eigenmode 1, its line along `direction`.
+fn line_port(project: &mut Project, name: &str, face: Face, direction: Option<[f64; 3]>) {
+    use crate::data::excitation::LineDirection;
+
+    project
+        .create_excitation(ExcitationInput {
+            placing: Default::default(),
+            name: name.into(),
+            signal: None,
+            kind: ExcitationKind::WaveguidePort {
+                direction: direction.map(|[x, y, z]| LineDirection {
+                    x: x.to_string(),
+                    y: y.to_string(),
+                    z: z.to_string(),
+                }),
+                face,
+                region: None,
+                modes: vec![Mode::Eigenmode {
+                    voltage: None,
+                    current: None,
+                    system: None,
+                    number: 1,
+                }],
+                reference_impedance: None,
+                reference_plane: None,
+            },
+        })
+        .unwrap();
+}
+
+/// A solid of `shape` clipped to the box from the origin to `size` mm.
+fn clipped(
+    project: &mut Project,
+    name: &str,
+    material: MaterialId,
+    shape: crate::data::node::NodeInput,
+    size: (&str, &str, &str),
+) {
+    use crate::data::node::{NodeInput, Operation};
+
+    project
+        .create_node(NodeInput::boolean(
+            name,
+            Operation::Intersect,
+            material,
+            vec![
+                shape,
+                NodeInput::operand("domain", cuboid(("0", "0", "0"), size)),
+            ],
+        ))
+        .unwrap();
+}
+
+/// |S11|, ||S21| − 1| and S21's phase against e^{−jβL} at worst over a
+/// two-port run, for β(f) and L in m.
+fn line_errors(results: &Results<Array>, beta: impl Fn(f64) -> f64, length: f64) -> [f64; 3] {
+    let (frequencies, n, s) = s_matrix(results);
+    assert_eq!(n, 2);
+    let mut worst = [0.0f64; 3];
+    for (k, &f) in frequencies.iter().enumerate() {
+        let at = |i: usize, j: usize| s[(k * n + i) * n + j];
+        worst[0] = worst[0].max(at(0, 0).abs());
+        worst[1] = worst[1].max((at(1, 0).abs() - 1.0).abs());
+        worst[2] = worst[2].max((at(1, 0) * Complex::cis(beta(f) * length)).arg().abs());
+    }
+    eprintln!(
+        "|S11| ≤ {:.2e}, ||S21| − 1| ≤ {:.2e}, phase ≤ {:.2e}",
+        worst[0], worst[1], worst[2]
+    );
+    worst
+}
+
+/// The coaxial line of [`coaxial_line`] leaning 30° from z towards x,
+/// 30 mm deep, between ports along it or, with `straight`, normal ones.
+fn tilted_coaxial_line(straight: bool) -> Result<Results<Array>, JobError> {
+    // The line drifts along x as it goes on into the PML: it takes room.
+    let size = ("72", "24", "30");
+    let mut project = guide(size, ("2", "6"));
+    project
+        .create_object(ObjectInput::new(
+            "outer",
+            PEC,
+            cuboid(("0", "0", "0"), size),
+        ))
+        .unwrap();
+    let t = 30f64.to_radians().tan();
+    let cylinder = |radius: &str| {
+        crate::data::node::NodeInput::operand(
+            "line",
+            Shape::Cylinder {
+                start: point(&(27.0 - 10.0 * t).to_string(), "12", "-10"),
+                end: point(&(27.0 + 40.0 * t).to_string(), "12", "40"),
+                radius: radius.into(),
+                inner_radius: None,
+            },
+        )
+    };
+    clipped(&mut project, "dielectric", VACUUM, cylinder("10"), size);
+    clipped(&mut project, "inner", PEC, cylinder("3"), size);
+    let direction = (!straight).then(|| [30f64.to_radians().sin(), 0.0, 30f64.to_radians().cos()]);
+    line_port(&mut project, "in", Face::ZMin, direction);
+    line_port(&mut project, "out", Face::ZMax, direction);
+    s_parameters(&mut project);
+    run_setup(
+        &mut project,
+        SolverSetup::new("fdtd_3d")
+            .with("cells_per_wavelength", "40")
+            .with("pml_cells", "24")
+            .with("subpixel", "4")
+            .with("min_cell_size", "0.01")
+            .with("frequency_points", "31")
+            .with_choice("stop", "energy_decay")
+            .with("level_db", "-50"),
+    )
+}
+
+#[test]
+fn a_coaxial_line_at_30_degrees_passes_between_ports_along_it() {
+    // The TEM mode's β is ω/c; the planes across the line through the
+    // faces' middles lie 30 cos 30° mm apart.
+    let results = tilted_coaxial_line(false).unwrap();
+    let beta = |f: f64| 2.0 * PI * f / C_0;
+    let [reflected, magnitude, phase] =
+        line_errors(&results, beta, 30e-3 * 30f64.to_radians().cos());
+    // A staircase slows the slanted line a little, more as f rises.
+    assert!(reflected < 0.07, "|S11| up to {reflected}");
+    assert!(magnitude < 0.05, "|S21| off by up to {magnitude}");
+    assert!(phase < 0.07, "S21's phase off by up to {phase}");
+    // Ports normal to the faces see the line move across their measuring
+    // plane, and refuse it.
+    let error = tilted_coaxial_line(true)
+        .err()
+        .map(|error| format!("{error:?}"));
+    assert!(
+        error
+            .as_deref()
+            .is_some_and(|error| error.contains("structure changes")),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn a_rectangular_guide_at_30_degrees_passes_te10_between_ports_along_it() {
+    // 20 × 10 mm at 9–12 GHz, as the straight guide, leaning 30° from z
+    // towards x, 40 mm deep.
+    use crate::data::{geometry::Axis, transform::Transform};
+
+    let angle = 30f64;
+    let size = ("78", "10", "40");
+    let mut project = guide(size, ("9", "12"));
+    project
+        .create_object(ObjectInput::new(
+            "outer",
+            PEC,
+            cuboid(("0", "0", "0"), size),
+        ))
+        .unwrap();
+    let center = 27.0 + 20.0 * angle.to_radians().tan();
+    let x = |offset: f64| (center + offset).to_string();
+    let guide = crate::data::node::NodeInput::operand(
+        "line",
+        cuboid((&x(-10.0), "0", "-20"), (&x(10.0), "10", "60")),
+    )
+    .with_transform(Transform {
+        rotate: Some((-angle).to_string()),
+        axis: Some(Axis::Y),
+        origin: Some(point(&x(0.0), "5", "20")),
+        ..Default::default()
+    });
+    clipped(&mut project, "guide", VACUUM, guide, size);
+    let direction = [angle.to_radians().sin(), 0.0, angle.to_radians().cos()];
+    line_port(&mut project, "in", Face::ZMin, Some(direction));
+    line_port(&mut project, "out", Face::ZMax, Some(direction));
+    s_parameters(&mut project);
+    let results = port_run_with(&mut project, "40", "1");
+    let beta = |f: f64| {
+        let k = 2.0 * PI * f / C_0;
+        (k * k - (PI / 20e-3).powi(2)).sqrt()
+    };
+    let [reflected, magnitude, phase] =
+        line_errors(&results, beta, 40e-3 * angle.to_radians().cos());
+    // The staircased walls set the guide's width to a fraction of a cell,
+    // which tells most near cutoff.
+    assert!(reflected < 0.12, "|S11| up to {reflected}");
+    assert!(magnitude < 0.05, "|S21| off by up to {magnitude}");
+    assert!(phase < 0.15, "S21's phase off by up to {phase}");
+}
+
+#[test]
+fn a_port_along_its_normal_is_a_straight_port() {
+    let run = |direction: Option<[f64; 3]>| {
+        let mut project = guide(("20", "10", "40"), ("9", "12"));
+        line_port(&mut project, "in", Face::ZMin, direction);
+        line_port(&mut project, "out", Face::ZMax, direction);
+        s_parameters(&mut project);
+        port_run(&mut project, "12")
+    };
+    let (straight, along) = (run(None), run(Some([0.0, 0.0, -2.0])));
+    assert_eq!(s_matrix(&straight).2, s_matrix(&along).2);
+}
+
+#[test]
+fn a_port_leaning_past_60_degrees_is_refused() {
+    let mut project = guide(("20", "10", "40"), ("9", "12"));
+    line_port(&mut project, "in", Face::ZMin, Some([1.0, 0.0, 0.5]));
+    line_port(&mut project, "out", Face::ZMax, None);
+    s_parameters(&mut project);
+    let setup = project
+        .create_setup(SetupInput {
+            name: "td".into(),
+            setup: SolverSetup::new("fdtd_3d"),
+        })
+        .unwrap();
+    let error = JobSpec::new(&project, setup, None)
+        .map(|_| ())
+        .err()
+        .map(|error| format!("{error:?}"))
+        .unwrap_or_default();
+    assert!(
+        error.contains("60°") || error.contains("direction"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -3029,6 +3255,7 @@ fn walled_guide() -> Project {
         name: name.into(),
         signal: None,
         kind: ExcitationKind::WaveguidePort {
+            direction: None,
             face,
             region: Some(crate::data::excitation::PortRegion::Rectangle(Region {
                 min: Point {
@@ -3870,6 +4097,7 @@ fn coax_with_lines(
                 name: name.into(),
                 signal: None,
                 kind: ExcitationKind::WaveguidePort {
+                    direction: None,
                     face,
                     region: None,
                     modes: vec![Mode::Eigenmode {

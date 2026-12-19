@@ -17,11 +17,12 @@ use super::{
     modes::{Closure, Operator, PlaneMode, Section},
     source::crossings,
     space::{Component, Lattice, Space, position, span},
+    tilt::{CrossFields, Tilt, cross},
 };
 use crate::{
     data::{
         domain::Face,
-        excitation::{ExcitationKind, Mode, ModeVoltage, PortRegion, Terminal},
+        excitation::{ExcitationKind, LineDirection, Mode, ModeVoltage, PortRegion, Terminal},
         geometry::{Axis, Point, Region},
         model::Model,
     },
@@ -84,6 +85,13 @@ pub(super) struct PortPlane {
     /// which the grid's E gives the mode solver's.
     share: [Vec<f64>; 2],
     operator: Operator,
+    /// The face's own nodes and cells along its tangents over the port: the
+    /// section's, unless the port is tilted.
+    face_nodes: [usize; 2],
+    face_cells: [usize; 2],
+    /// For a line crossing the face at a slant: its frame, and the section
+    /// is its cross-section's.
+    tilt: Option<Tilt>,
 }
 
 /// A mode's shape at one frequency: u with Σ W u² = 1, and K u.
@@ -138,6 +146,9 @@ pub(super) struct PortMode {
     pub line_impedance: Option<LineImpedance>,
     /// The reference impedance its port gives, Ω.
     pub reference: Option<f64>,
+    /// Whether its port's line is tilted: its waves' phase runs across the
+    /// face.
+    pub tilted: bool,
     measure: Measure,
 }
 
@@ -190,16 +201,16 @@ impl Integrals {
 }
 
 /// Where a mode is measured and with what weights.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 struct Measure {
-    /// Per unknown: its E's index in the fields' array.
+    /// The tangential E it reads on the plane and H on the cell planes
+    /// either side: their indices in the fields' array.
     e: Vec<usize>,
-    /// Per unknown: the tangential H across it on the cell planes either
-    /// side.
-    h: Vec<[usize; 2]>,
-    /// Per basis profile, then the launch's last: the weights on E and on
-    /// each plane of H.
-    weights: Vec<(Vec<f64>, Vec<f64>)>,
+    h: Vec<usize>,
+    /// Per basis profile, then the launch's last: per part, the weights on
+    /// E and on H. A straight port's one part; a tilted port's real and
+    /// imaginary parts of a, then of b, and of b alone at the launch.
+    weights: Vec<Vec<(Vec<f64>, Vec<f64>)>>,
 }
 
 /// Everything the ports of a model need.
@@ -285,8 +296,8 @@ impl PortPlane {
         (0..2).all(|t| {
             let axis = self.axes[t + 1];
             let count = match lattice[axis] {
-                Lattice::Node => self.section.nodes[t],
-                Lattice::Cell => self.section.cells[t],
+                Lattice::Node => self.face_nodes[t],
+                Lattice::Cell => self.face_cells[t],
             };
             let i = p[axis] - 1;
             self.first[t] <= i && i < self.first[t] + count
@@ -299,6 +310,7 @@ impl PortPlane {
         face: Face,
         region: Option<[(f64, f64); 2]>,
         reference_plane: f64,
+        direction: Option<[f64; 3]>,
     ) -> Result<Self, String> {
         let n = face.axis() as usize;
         let axes = [n, (n + 1) % 3, (n + 2) % 3];
@@ -445,9 +457,35 @@ impl PortPlane {
             section: Section::empty(nodes, cells, closure),
             share: Default::default(),
             operator: Operator::default(),
+            face_nodes: nodes,
+            face_cells: cells,
+            tilt: None,
         };
+        if let Some(direction) = direction {
+            let rect = [0, 1].map(|t| {
+                let axis = axes[1 + t];
+                let line = &space.lines[axis];
+                (
+                    axis,
+                    line.nodes[first[t]],
+                    line.nodes[first[t] + nodes[t] - 1],
+                )
+            });
+            let at = space.lines[n].nodes[plane];
+            port.tilt = Tilt::new(space, name, axes, side, rect, at, direction)?;
+            if let Some(tilt) = &port.tilt {
+                port.delta = tilt.spacing;
+            }
+        }
         port.check_face(space)?;
-        (port.section, port.share) = port.build(space);
+        if let Some(tilt) = &port.tilt {
+            port.section = tilt.section(space);
+            port.share = [0, 1].map(|c| vec![1.0; port.section.eps[c].len()]);
+            // Its plane's border lies off the port, where the line is not.
+            port.own = [[false; 2]; 2];
+        } else {
+            (port.section, port.share) = port.build(space);
+        }
         port.operator = Operator::new(&port.section);
         if port.operator.len() == 0 {
             return Err(format!("port '{name}' lies wholly in conductors"));
@@ -466,6 +504,12 @@ impl PortPlane {
         current: Option<&Region<ExpressionValue>>,
         what: &str,
     ) -> Result<(Integrals, Vec<String>), String> {
+        if self.tilt.is_some() && (voltage.is_some() || current.is_some()) {
+            return Err(format!(
+                "port '{}': a tilted port's modes take no voltage path or current loop yet",
+                self.name
+            ));
+        }
         let section = &self.section;
         let unknown: HashMap<(usize, usize, usize), usize> = self
             .operator
@@ -774,13 +818,12 @@ impl PortPlane {
         } else {
             (self.plane, normal.last + 1)
         };
-        let section = &self.section;
         for component in Component::ALL {
             let lattice = component.lattice();
             let along = |t: usize| {
                 let count = match lattice[self.axes[1 + t]] {
-                    Lattice::Node => section.nodes[t],
-                    Lattice::Cell => section.cells[t],
+                    Lattice::Node => self.face_nodes[t],
+                    Lattice::Cell => self.face_cells[t],
                 };
                 0..count
             };
@@ -829,7 +872,10 @@ impl PortPlane {
                         (b == 0.0 && space.walls.at(component, index).is_none())
                             || (component.electric() && space.walls.closed(component, index))
                     };
-                    for pn in (lo..=hi).filter(|pn| normal_span.contains(pn)) {
+                    // A tilted line's structure moves across the face as it
+                    // goes in.
+                    let straight = self.tilt.is_none();
+                    for pn in (lo..=hi).filter(|pn| straight && normal_span.contains(pn)) {
                         let entry = space.entry(component, index(pn));
                         let (x, y) = (entry.value, at.value);
                         let free = !held(index(pn), entry.b);
@@ -855,7 +901,80 @@ impl PortPlane {
 
     /// The plane's `count` modes at `frequency`, largest κ² first.
     fn solve(&self, frequency: f64, dt: f64, count: usize) -> Vec<PlaneMode> {
-        self.operator.modes(grid_omega2(frequency, dt), count)
+        let mut modes = self.operator.modes(grid_omega2(frequency, dt), count);
+        if let Some(tilt) = &self.tilt {
+            for mode in &mut modes {
+                if self.tilted_sign(tilt, &mode.u) < 0.0 {
+                    for value in &mut mode.u {
+                        *value = -*value;
+                    }
+                }
+            }
+        }
+        modes
+    }
+
+    /// A tilted plane's axes turn with the port's side, and its grid is
+    /// the port's own, so its modes' signs follow what the field does
+    /// rather than where its peak falls: the larger of its means along
+    /// the face's tangents positive; for a field with neither, as a
+    /// coaxial line's, pointing out from where its power gathers; else its
+    /// largest value along a face tangent positive.
+    fn tilted_sign(&self, tilt: &Tilt, u: &[f64]) -> f64 {
+        let unknowns = &self.operator.unknowns;
+        let area = &self.operator.area;
+        let place = |k: usize| {
+            let unknown = &unknowns[k];
+            let (i, j) = (unknown.a as f64, unknown.b as f64);
+            if unknown.component == 0 {
+                tilt.point(i + 0.5, j)
+            } else {
+                tilt.point(i, j + 0.5)
+            }
+        };
+        // E along the face's tangents and across the line, weighted.
+        let along = |k: usize| {
+            let axis = tilt.axis(unknowns[k].component);
+            [axis[self.axes[1]], axis[self.axes[2]]].map(|w| w * u[k])
+        };
+        let size: f64 = (0..u.len()).map(|k| area[k] * u[k].abs()).sum();
+        let means = (0..u.len()).fold([0.0; 2], |sum, k| {
+            let e = along(k);
+            [sum[0] + area[k] * e[0], sum[1] + area[k] * e[1]]
+        });
+        let mean = if means[0].abs() >= means[1].abs() {
+            means[0]
+        } else {
+            means[1]
+        };
+        // A staircase leaves a mean of a few % on a field without one.
+        if mean.abs() > 0.2 * size {
+            return mean;
+        }
+        let power: f64 = (0..u.len()).map(|k| area[k] * u[k] * u[k]).sum();
+        let centroid = (0..u.len()).fold([0.0; 2], |sum, k| {
+            let (s, w) = (place(k), area[k] * u[k] * u[k] / power);
+            [sum[0] + w * s[0], sum[1] + w * s[1]]
+        });
+        let outward: f64 = (0..u.len())
+            .map(|k| {
+                let t = unknowns[k].component;
+                area[k] * u[k] * (place(k)[t] - centroid[t])
+            })
+            .sum();
+        let reach = (0..u.len())
+            .map(|k| {
+                let (s, w) = (place(k), area[k] * u[k] * u[k] / power);
+                w * ((s[0] - centroid[0]).powi(2) + (s[1] - centroid[1]).powi(2))
+            })
+            .sum::<f64>()
+            .sqrt();
+        if outward.abs() > 0.2 * size * reach {
+            return outward;
+        }
+        (0..u.len())
+            .flat_map(along)
+            .fold(0.0, |a: f64, b: f64| if b.abs() > a.abs() { b } else { a })
     }
 
     /// The largest ω̃²εμ of the plane at ω̃².
@@ -1032,7 +1151,12 @@ impl PortPlane {
             kappa2: mode.kappa2,
             beta,
             kappa: mode.kappa2.sqrt(),
-            cosine: (beta * self.delta / 2.0).cos(),
+            // A tilted port reads its mode at H's own places.
+            cosine: if self.tilt.is_some() {
+                1.0
+            } else {
+                (beta * self.delta / 2.0).cos()
+            },
             omega: omega2.sqrt(),
             u: mode.u.clone(),
             ku,
@@ -1083,6 +1207,53 @@ impl PortPlane {
         share
     }
 
+    /// For a tilted port: the line, where `profile` carries its field,
+    /// must stay on the port through the PML's first three quarters, past
+    /// which what a cut there reflects comes back too weak to matter.
+    fn check_room(&self, space: &Space, profile: &Profile) -> Result<(), String> {
+        let Some(tilt) = &self.tilt else {
+            return Ok(());
+        };
+        let line = &space.lines[self.axes[0]];
+        let (face, outer) = if self.side > 0.0 {
+            (line.nodes[line.first], line.nodes[0])
+        } else {
+            (line.nodes[line.last], line.nodes[line.len() - 1])
+        };
+        let depth = 0.75 * (outer - face).abs();
+        let peak = profile.u.iter().fold(0.0f64, |a, u| a.max(u.abs()));
+        let points = self
+            .operator
+            .unknowns
+            .iter()
+            .zip(&profile.u)
+            .filter(|(_, u)| u.abs() > 1e-2 * peak)
+            .map(|(unknown, _)| {
+                let (i, j) = (unknown.a as f64, unknown.b as f64);
+                if unknown.component == 0 {
+                    tilt.point(i + 0.5, j)
+                } else {
+                    tilt.point(i, j + 0.5)
+                }
+            });
+        tilt.check_room(&self.name, face, depth, points)
+    }
+
+    /// A tilted port's mode fields across its line, of unit power.
+    fn cross_fields(&self, tilt: &Tilt, profile: &Profile) -> CrossFields {
+        let norm = (profile.omega * profile.kappa / profile.q).sqrt();
+        let mut e = [
+            vec![0.0; self.section.eps[0].len()],
+            vec![0.0; self.section.eps[1].len()],
+        ];
+        let mut k = e.clone();
+        for (i, unknown) in self.operator.unknowns.iter().enumerate() {
+            e[unknown.component][unknown.point] = norm * profile.u[i];
+            k[unknown.component][unknown.point] = norm * profile.ku[i];
+        }
+        tilt.cross(&self.section, e, k, profile.omega, profile.kappa)
+    }
+
     /// Whether a point is on the total side of the TF/SF plane.
     pub fn total(&self, component: Component, p: [usize; 3]) -> bool {
         let lattice = component.lattice()[self.axes[0]];
@@ -1131,6 +1302,7 @@ impl Ports {
                 modes: listed,
                 reference_impedance,
                 reference_plane,
+                direction,
             } = &excitation.kind
             else {
                 continue;
@@ -1139,7 +1311,14 @@ impl Ports {
                 .as_ref()
                 .map(|value| constant(value, "a reference impedance"))
                 .transpose()?;
-            let plane = plane_of(space, &excitation.name, *face, region, reference_plane)?;
+            let plane = plane_of(
+                space,
+                &excitation.name,
+                *face,
+                region,
+                reference_plane,
+                direction,
+            )?;
             let index = ports.planes.len();
             let picks: Vec<(Pick, String)> = listed
                 .iter()
@@ -1184,6 +1363,7 @@ impl Ports {
                     &mut ports.warnings,
                 )?;
                 built.place(&plane, space);
+                plane.check_room(space, &built.launch)?;
                 ports.modes.push(built);
             }
             // Guided modes that carry power in the band but are not listed.
@@ -1247,6 +1427,7 @@ fn plane_of(
     face: Face,
     region: &Option<PortRegion<ExpressionValue>>,
     reference_plane: &Option<ExpressionValue>,
+    direction: &Option<LineDirection<ExpressionValue>>,
 ) -> Result<PortPlane, String> {
     let region = match region {
         Some(PortRegion::Rectangle(rectangle)) => {
@@ -1273,7 +1454,17 @@ fn plane_of(
         Some(value) => constant(value, "a reference plane")?,
         None => 0.0,
     };
-    PortPlane::new(space, name, face, region, plane_distance)
+    let direction = direction
+        .as_ref()
+        .map(|direction| -> Result<[f64; 3], String> {
+            Ok([
+                constant(&direction.x, "a port's direction")?,
+                constant(&direction.y, "a port's direction")?,
+                constant(&direction.z, "a port's direction")?,
+            ])
+        })
+        .transpose()?;
+    PortPlane::new(space, name, face, region, plane_distance, direction)
 }
 
 /// A port's modes at the frequencies its terminals need, solved once.
@@ -1442,7 +1633,12 @@ impl PortModes {
         samples.sort_by(|a, b| a.0.total_cmp(&b.0));
         samples.dedup_by(|a, b| (a.0 - b.0).abs() <= 1e-6 * b.0.abs());
         let q_samples: Vec<(f64, f64)> = basis.iter().map(|p| (p.frequency, p.q)).collect();
-        let way = plane.reference_plane + plane.depth;
+        // A tilted port measures in the middle of its plane, and its
+        // reference plane lies across the line.
+        let way = match &plane.tilt {
+            Some(tilt) => plane.reference_plane + plane.depth * tilt.cosine,
+            None => plane.reference_plane + plane.depth,
+        };
         let mut phases = Vec::with_capacity(settings.frequencies.len());
         let mut scales = Vec::with_capacity(settings.frequencies.len());
         for &f in settings.frequencies {
@@ -1464,7 +1660,12 @@ impl PortModes {
                     )
                 });
             phases.push((f, factors.map_or(0.0, |(beta, _)| beta * way)));
-            scales.push(factors.map_or((0.0, 0.0), |(_, scales)| scales));
+            // A tilted port's weights are of unit power already.
+            scales.push(match factors {
+                Some(_) if plane.tilt.is_some() => (1.0, 1.0),
+                Some((_, scales)) => scales,
+                None => (0.0, 0.0),
+            });
         }
         let eta = launch.omega * launch.kappa / launch.q;
         // Z at the basis frequencies, between them as κ² and q are.
@@ -1494,7 +1695,6 @@ impl PortModes {
                 follows: reference.is_none(),
             }
         });
-        let measure = Measure::new(plane, &basis, &launch);
         Ok(PortMode {
             terminal,
             plane: index,
@@ -1507,7 +1707,8 @@ impl PortModes {
             eta,
             line_impedance,
             reference,
-            measure,
+            tilted: plane.tilt.is_some(),
+            measure: Measure::default(),
         })
     }
 }
@@ -1522,7 +1723,13 @@ impl Profile {
 }
 
 impl Measure {
-    fn new(plane: &PortPlane, basis: &[Profile], launch: &Profile) -> Self {
+    /// A straight port's weights: per unknown on E, and on H twice, once
+    /// per cell plane.
+    fn straight(
+        plane: &PortPlane,
+        basis: &[Profile],
+        launch: &Profile,
+    ) -> Vec<Vec<(Vec<f64>, Vec<f64>)>> {
         let unknowns = &plane.operator.unknowns;
         let area = &plane.operator.area;
         let side = plane.side;
@@ -1541,22 +1748,134 @@ impl Measure {
                 .iter()
                 .zip(area)
                 .zip(&profile.u)
-                .map(|((unknown, w), u)| 0.5 * sign(unknown.component) * w * u)
+                .flat_map(|((unknown, w), u)| [0.5 * sign(unknown.component) * w * u; 2])
                 .collect();
             (electric, magnetic)
         };
-        let mut weights: Vec<(Vec<f64>, Vec<f64>)> = basis.iter().map(shape).collect();
+        let mut weights: Vec<Vec<(Vec<f64>, Vec<f64>)>> =
+            basis.iter().map(|profile| vec![shape(profile)]).collect();
         // The launch's unit-power weights: N cos/(ω̃κ) on E, N on H.
         let norm = (launch.omega * launch.kappa / (launch.cosine * launch.q)).sqrt();
         let (electric, magnetic) = shape(launch);
         let factor = norm * launch.cosine / (launch.omega * launch.kappa);
-        weights.push((
+        weights.push(vec![(
             electric.into_iter().map(|w| w * factor).collect(),
             magnetic.into_iter().map(|w| w * norm).collect(),
-        ));
+        )]);
+        weights
+    }
+
+    /// A tilted port's: on the face's tangential E and H over its
+    /// rectangle, the mode's fields there with the phase of their way
+    /// along the line, against which the reciprocity overlaps give a and b.
+    fn tilted(
+        plane: &PortPlane,
+        tilt: &Tilt,
+        space: &Space,
+        basis: &[Profile],
+        launch: &Profile,
+    ) -> Self {
+        let size = space.layout.size();
+        let axes = plane.axes;
+        let mut normal = [0.0; 3];
+        normal[axes[0]] = plane.side;
+        // Per E and per H: (index, axis, place, area).
+        type Point = (usize, usize, [f64; 3], f64);
+        let mut points: [Vec<Point>; 2] = Default::default();
+        for (list, electric) in points.iter_mut().zip([true, false]) {
+            let normals = if electric {
+                vec![plane.node_p()]
+            } else {
+                vec![plane.plane, plane.plane + 1]
+            };
+            for t in 0..2 {
+                let axis = axes[1 + t];
+                let component = Component::along(electric, axis);
+                let lattice = component.lattice();
+                let range = |s: usize| {
+                    let count = match lattice[axes[1 + s]] {
+                        Lattice::Node => plane.face_nodes[s],
+                        Lattice::Cell => plane.face_cells[s],
+                    };
+                    plane.first[s]..plane.first[s] + count
+                };
+                for i in range(0) {
+                    for j in range(1) {
+                        for &pn in &normals {
+                            let mut p = [0; 3];
+                            p[axes[1]] = i + 1;
+                            p[axes[2]] = j + 1;
+                            p[axes[0]] = pn;
+                            let x: [f64; 3] = std::array::from_fn(|k| {
+                                position(&space.lines[k], lattice[k], p[k])
+                            });
+                            if !tilt.covers(x) {
+                                continue;
+                            }
+                            let area: f64 = [1, 2]
+                                .map(|k| {
+                                    let line = &space.lines[axes[k]];
+                                    match lattice[axes[k]] {
+                                        Lattice::Node => line.dual[p[axes[k]] - 1],
+                                        Lattice::Cell => line.h[p[axes[k]] - 1],
+                                    }
+                                })
+                                .iter()
+                                .product();
+                            let share = if electric { 1.0 } else { 0.5 };
+                            let index = component.index() * size + space.layout.at(p);
+                            list.push((index, axis, x, share * area));
+                        }
+                    }
+                }
+            }
+        }
+        // a = ½ ∫ [E × (h − j h_d) + (e − j e_d) × H]·n̂ e^{jβτ} and
+        // b = ½ ∫ [E × (h + j h_d) − (e + j e_d) × H]·n̂ e^{−jβτ}, for the
+        // mode's e, h across the line and e_d, h_d along it a quarter
+        // period ahead, of unit power.
+        let weights_of = |profile: &Profile, both: bool| {
+            let fields = plane.cross_fields(tilt, profile);
+            let mut parts = vec![(Vec::new(), Vec::new()); if both { 4 } else { 2 }];
+            for (electric, list) in [true, false].into_iter().zip(&points) {
+                for &(_, axis, x, area) in list {
+                    let field = tilt.field(&fields, x);
+                    let (c, s) = {
+                        let phase = profile.beta * field.tau;
+                        (phase.cos(), phase.sin())
+                    };
+                    let (p, q, sign) = if electric {
+                        (cross(field.h, normal), cross(field.hq, normal), 1.0)
+                    } else {
+                        (cross(normal, field.e), cross(normal, field.eq), -1.0)
+                    };
+                    let (p, q) = (p[axis] * area, q[axis] * area);
+                    let a = (c * p + s * q, s * p - c * q);
+                    let b = (sign * (c * p + s * q), sign * (c * q - s * p));
+                    let values: Vec<f64> = if both {
+                        vec![a.0, a.1, b.0, b.1]
+                    } else {
+                        vec![b.0, b.1]
+                    };
+                    for (part, value) in parts.iter_mut().zip(values) {
+                        if electric {
+                            part.0.push(value);
+                        } else {
+                            part.1.push(value);
+                        }
+                    }
+                }
+            }
+            parts
+        };
+        let mut weights: Vec<_> = basis
+            .iter()
+            .map(|profile| weights_of(profile, true))
+            .collect();
+        weights.push(weights_of(launch, false));
         Self {
-            e: Vec::new(),
-            h: Vec::new(),
+            e: points[0].iter().map(|point| point.0).collect(),
+            h: points[1].iter().map(|point| point.0).collect(),
             weights,
         }
     }
@@ -1566,27 +1885,31 @@ impl PortMode {
     /// Places the measurement on the grid: E's indices on the plane and
     /// H's on the cell planes either side.
     pub fn place(&mut self, plane: &PortPlane, space: &Space) {
+        if let Some(tilt) = &plane.tilt {
+            self.measure = Measure::tilted(plane, tilt, space, &self.basis, &self.launch);
+            return;
+        }
         let size = space.layout.size();
         let node_p = plane.node_p();
         self.measure.e.clear();
         self.measure.h.clear();
+        self.measure.weights = Measure::straight(plane, &self.basis, &self.launch);
         for unknown in &plane.operator.unknowns {
             let c = unknown.component;
             let e = plane.tangential(true, c);
             let h = plane.tangential(false, 1 - c);
             let at = |pn: usize| space.layout.at(plane.grid_p(unknown.a, unknown.b, pn));
             self.measure.e.push(e.index() * size + at(node_p));
-            self.measure.h.push([
-                h.index() * size + at(plane.plane),
-                h.index() * size + at(plane.plane + 1),
-            ]);
+            self.measure.h.push(h.index() * size + at(plane.plane));
+            self.measure.h.push(h.index() * size + at(plane.plane + 1));
         }
     }
 
     /// The overlaps with the fields: (Σ on E, Σ on H) with the weights of
-    /// basis profile `k`, or the launch's for `k` past the basis.
-    fn overlaps(&self, fields: &Fields, k: usize) -> (f64, f64) {
-        let (electric, magnetic) = &self.measure.weights[k.min(self.basis.len())];
+    /// part `part` of basis profile `k`, or the launch's for `k` past the
+    /// basis.
+    fn overlaps(&self, fields: &Fields, k: usize, part: usize) -> (f64, f64) {
+        let (electric, magnetic) = &self.measure.weights[k.min(self.basis.len())][part];
 
         let e: f64 = self
             .measure
@@ -1600,7 +1923,7 @@ impl PortMode {
             .h
             .iter()
             .zip(magnetic)
-            .map(|(&[a, b], w)| w * (fields.get(a) + fields.get(b)))
+            .map(|(&i, w)| w * fields.get(i))
             .sum();
         (e, h)
     }
@@ -1611,22 +1934,47 @@ impl PortMode {
             .e
             .iter()
             .copied()
-            .chain(self.measure.h.iter().flatten().copied())
+            .chain(self.measure.h.iter().copied())
     }
 
-    /// The outgoing wave now, with the profile at the mode frequency, √W.
+    /// The outgoing wave now, with the profile at the mode frequency, √W;
+    /// a tilted port's in step with the wave in the plane's middle.
     pub fn outgoing(&self, fields: &Fields) -> f64 {
-        let (e, h) = self.overlaps(fields, usize::MAX);
-        0.5 * (e - h)
+        let (e, h) = self.overlaps(fields, usize::MAX, 0);
+        if self.tilted {
+            0.5 * (e + h)
+        } else {
+            0.5 * (e - h)
+        }
     }
 
-    /// The overlaps at each basis frequency, into `electric` and
-    /// `magnetic`.
+    /// A tilted port's outgoing wave a quarter period ahead of the
+    /// plane's middle, √W: read a quarter period late, it completes
+    /// [`Self::outgoing`]. 0 for a straight port.
+    pub fn quadrature(&self, fields: &Fields) -> f64 {
+        if !self.tilted {
+            return 0.0;
+        }
+        let (e, h) = self.overlaps(fields, usize::MAX, 1);
+        0.5 * (e + h)
+    }
+
+    /// Overlaps per basis frequency: one on E and one on H, or a tilted
+    /// port's four.
+    pub fn parts(&self) -> usize {
+        if self.tilted { 4 } else { 1 }
+    }
+
+    /// The overlaps at each basis frequency, part by part, into `electric`
+    /// and `magnetic`.
     pub fn basis_overlaps(&self, fields: &Fields, electric: &mut [f64], magnetic: &mut [f64]) {
+        let parts = self.parts();
         for k in 0..self.basis.len() {
-            let (e, h) = self.overlaps(fields, k);
-            electric[k] = e;
-            magnetic[k] = h;
+            for part in 0..parts {
+                let (e, h) = self.overlaps(fields, k, part);
+                electric[k * parts + part] = e;
+                magnetic[k * parts + part] = h;
+            }
         }
     }
 
@@ -1651,6 +1999,8 @@ pub(super) struct PortIncident {
     pub scale: f64,
     /// The auxiliary grid's phase velocity, m/s.
     pub speed: f64,
+    /// Where along the 1D wave the face's middle is, m.
+    pub start: f64,
 }
 
 impl PortIncident {
@@ -1671,6 +2021,16 @@ impl PortIncident {
         }
         let (mu, eps) = (MU_0, 1.0 / (MU_0 * speed * speed));
         let eta = (mu / eps).sqrt();
+        if let Some(tilt) = &plane.tilt {
+            return Self::tilted(
+                space,
+                plane.clone(),
+                tilt,
+                profile,
+                (delta, speed, eta),
+                scale,
+            );
+        }
         let aux = Aux::new(
             0.0,
             (MEASURE_CELLS + 1) as f64 * plane.delta,
@@ -1702,6 +2062,7 @@ impl PortIncident {
             corrections: [Vec::new(), Vec::new()],
             scale,
             speed,
+            start: 0.0,
         };
         let plane = &incident.plane;
         let normal = plane.axes[0];
@@ -1733,6 +2094,87 @@ impl PortIncident {
         }
         incident.corrections = corrections;
         incident
+    }
+
+    /// A tilted port's launch: each crossing's mode field with its way
+    /// along the line, and the part a quarter period ahead read a quarter
+    /// wavelength further along.
+    fn tilted(
+        space: &Space,
+        plane: PortPlane,
+        tilt: &Tilt,
+        profile: &Profile,
+        (delta, speed, eta): (f64, f64, f64),
+        scale: f64,
+    ) -> Self {
+        let fields = plane.cross_fields(tilt, profile);
+        let quarter = PI / (2.0 * profile.beta);
+        let normal = plane.axes[0];
+        let launch = plane.launch as isize;
+        let (hs, es) = crossings(
+            space,
+            |p| (p[normal] as isize - 1 - launch).abs() <= 1,
+            |component, p| plane.total(component, p),
+        );
+        let mut corrections = [Vec::new(), Vec::new()];
+        for (list, crossings) in corrections.iter_mut().zip([hs, es]) {
+            for crossing in crossings {
+                let component = crossing.source;
+                let lattice = component.lattice();
+                let x: [f64; 3] =
+                    std::array::from_fn(|k| position(&space.lines[k], lattice[k], crossing.q[k]));
+                if !tilt.covers(x) {
+                    continue;
+                }
+                let field = tilt.field(&fields, x);
+                let axis = component.axis();
+                let electric = component.electric();
+                let (value, ahead) = if electric {
+                    (field.e[axis], field.eq[axis])
+                } else {
+                    (eta * field.h[axis], eta * field.hq[axis])
+                };
+                if value != 0.0 {
+                    list.push((
+                        crossing.target,
+                        crossing.factor * value,
+                        field.tau,
+                        electric,
+                    ));
+                }
+                if ahead != 0.0 {
+                    list.push((
+                        crossing.target,
+                        -crossing.factor * ahead,
+                        field.tau + quarter,
+                        electric,
+                    ));
+                }
+            }
+        }
+        let start = -plane.depth * tilt.cosine;
+        let (low, high) = corrections
+            .iter()
+            .flatten()
+            .map(|correction| correction.2)
+            .fold((start, start), |(low, high), d| (low.min(d), high.max(d)));
+        let aux = Aux::new(
+            low,
+            high,
+            delta,
+            (MU_0, 1.0 / (MU_0 * speed * speed)),
+            space.dt,
+        );
+        Self {
+            aux,
+            plane,
+            e: Default::default(),
+            h: Default::default(),
+            corrections,
+            scale,
+            speed,
+            start,
+        }
     }
 
     /// The incident profile of `component` at point p: E's, or H's times
@@ -1801,12 +2243,20 @@ pub(super) fn survey(
             region,
             modes: listed,
             reference_plane,
+            direction,
             ..
         } = &excitation.kind
         else {
             continue;
         };
-        let plane = plane_of(space, &excitation.name, *face, region, reference_plane)?;
+        let plane = plane_of(
+            space,
+            &excitation.name,
+            *face,
+            region,
+            reference_plane,
+            direction,
+        )?;
         let highest = listed
             .iter()
             .map(|mode| match mode {
@@ -1855,11 +2305,10 @@ pub(super) fn survey(
             }
             result = result.number(&format!("{key}.{index}.line_impedance"), z, "Ω");
         }
-        let section = &plane.section;
-        let [nu, nv] = section.nodes;
+        let [nu, nv] = plane.face_nodes;
         let nodes = |t: usize| -> Vec<f64> {
             let axis = plane.axes[1 + t];
-            (0..section.nodes[t])
+            (0..plane.face_nodes[t])
                 .map(|k| position(&space.lines[axis], Lattice::Node, plane.first[t] + k + 1))
                 .collect()
         };
@@ -1880,6 +2329,33 @@ pub(super) fn survey(
             n_eff.push(profile.as_ref().map_or(0.0, |profile| profile.beta / k0));
             let samples = modes.samples(&plane, &mode.u, mode.kappa2, settings);
             cutoffs.push(cutoff_of(&samples, frequency, dt));
+            if let Some(tilt) = &plane.tilt {
+                // A tilted port's: E across the line where it meets the
+                // measuring plane's nodes.
+                let mut field = [vec![0.0; nu * nv], vec![0.0; nu * nv]];
+                if let Some(profile) = &profile {
+                    let fields = plane.cross_fields(tilt, profile);
+                    let (u, v) = (nodes(0), nodes(1));
+                    for (i, &x_u) in u.iter().enumerate() {
+                        for (j, &x_v) in v.iter().enumerate() {
+                            let mut x = [0.0; 3];
+                            x[plane.axes[0]] = position(
+                                &space.lines[plane.axes[0]],
+                                Lattice::Node,
+                                plane.node_p(),
+                            );
+                            x[plane.axes[1]] = x_u;
+                            x[plane.axes[2]] = x_v;
+                            let e = tilt.field(&fields, x).e;
+                            field[0][i * nv + j] = e[plane.axes[1]];
+                            field[1][i * nv + j] = e[plane.axes[2]];
+                        }
+                    }
+                }
+                e_u.extend(&field[0]);
+                e_v.extend(&field[1]);
+                continue;
+            }
             // Each component on the nodes: the mean of its edges either side.
             let mut field = [vec![0.0; nu * nv], vec![0.0; nu * nv]];
             let mut weight = [vec![0.0; nu * nv], vec![0.0; nu * nv]];
