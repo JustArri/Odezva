@@ -278,7 +278,9 @@ Left from the [conversion results](conversion.md):
 - **MCP service**: proposed (2026-12-20, [design](mcp-service.md)):
   `odezva-mcp`, a client beside the GUI whose tools are generated from
   the services' OpenAPI documents, so that a new endpoint is a tool with
-  no MCP work, and a test catches one that can't be.
+  no MCP work, and a test catches one that can't be. Phase 1 done
+  (2026-12-20): the tools over stdio, errors as tool errors, and the
+  coverage test ([usage](../mcp.md)).
 - **Mesh cache**: a mesh stored per geometry and mesher settings, so a
   run reuses it instead of meshing again; settings that do not change
   the mesh, such as the stop, keep it.
