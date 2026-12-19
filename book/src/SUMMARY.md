@@ -99,6 +99,7 @@
 - [3D field views](design/field-views-3d.md)
 - [Surface currents](design/surface-currents.md)
 - [Voltage and current monitors](design/voltage-current-monitors.md)
+- [Line impedance for waveguide ports](design/port-line-impedance.md)
 - [Units rescale](design/units-rescale.md)
 - [Two polarizations in 1D](design/two-polarizations.md)
 - [Anisotropic materials](design/anisotropic-materials.md)

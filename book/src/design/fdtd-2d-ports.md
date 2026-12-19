@@ -188,8 +188,9 @@ as in 1D.
 
 A **line impedance** (`reference_impedance`, renormalizing, the TDR)
 needs a voltage, which needs a path: CST asks for an integration line
-for that. Paths come with phase 5's voltage monitors; until then
-`reference_impedance` on a 2D port and TDR on one are `unsupported`.
+for that. Until each mode can take one
+([design](port-line-impedance.md)), `reference_impedance` on a 2D port
+and TDR on one are `unsupported`.
 
 ## Checks and warnings
 
