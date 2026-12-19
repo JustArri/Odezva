@@ -1,7 +1,8 @@
 import type { NpyArray } from '$lib/api/npy';
 import type { ProjectDetails } from '$lib/generated/editor/models';
 import { cssColor } from '$lib/materials';
-import { outline, type Outline } from '$lib/shapes';
+import { outline, outlineLoops, type Outline } from '$lib/shapes';
+import { loopsContain, loopsDistance } from '$lib/contours';
 import {
     placedBodies,
     treeSolids,
@@ -136,6 +137,8 @@ export function invert3(map: Affine3): Affine3 | null {
 /** Whether a plane outline holds the point (x, z). */
 function insideOutline(shape: Outline, [x, z]: [number, number]): boolean {
     switch (shape.kind) {
+        case 'loops':
+            return loopsContain(shape.loops, [x, z]);
         case 'polygon': {
             let inside = false;
             const points = shape.points;
@@ -198,7 +201,13 @@ export function insideSolid(shape: Solid, p: Vec3): boolean {
             const [low, high] = [Math.min(shape.from, shape.to), Math.max(shape.from, shape.to)];
             if (p[a] < low || p[a] > high) return false;
             const [u, v] = { x: [1, 2], y: [0, 2], z: [0, 1] }[shape.axis];
-            return insideOutline(shape.profile, [p[u], p[v]]);
+            const q: [number, number] = [p[u], p[v]];
+            const inward = (p[a] - shape.from) * shape.taper;
+            if (!inward) return insideOutline(shape.profile, q);
+            // Tapered: as deep inside the profile as the sides have moved.
+            const inside = insideOutline(shape.profile, q);
+            const depth = loopsDistance(outlineLoops(shape.profile), q);
+            return inward > 0 ? inside && depth >= inward : inside || depth <= -inward;
         }
     }
 }

@@ -5,7 +5,8 @@ import type {
     PointExprInfo,
     ProjectDetails,
     ShapeExprInfo,
-    TransformExprInfo
+    TransformExprInfo,
+    VertexExprInfo
 } from '$lib/generated/editor/models';
 import type { BooleanInfo, ObjectInfo } from '$lib/nodes';
 import { constant } from '$lib/geometry';
@@ -118,17 +119,37 @@ export type Solid =
     | { kind: 'box'; min: Vec3; max: Vec3 }
     | { kind: 'ellipsoid'; center: Vec3; radii: Vec3 }
     | { kind: 'cylinder'; start: Vec3; end: Vec3; radius: number; inner: number }
-    | { kind: 'extrusion'; axis: Axis; from: number; to: number; profile: Outline };
+    | {
+          kind: 'extrusion';
+          axis: Axis;
+          from: number;
+          to: number;
+          profile: Outline;
+          /** How far the sides move in per unit along the axis: tan of the taper. */
+          taper: number;
+      };
 
 /** The profile's points moved to x and z, so the plane outline reads it. */
 function flatProfile(profile: ShapeExprInfo, axis: Axis): ShapeExprInfo {
     const [a, b] = profileAxes[axis];
     const plane = (p: PointExprInfo): PointExprInfo => ({ x: p[a], z: p[b] });
+    const vertex = (v: VertexExprInfo): VertexExprInfo => ({
+        ...v,
+        ...plane(v as PointExprInfo),
+        y: undefined,
+        through: v.through ? plane(v.through) : v.through
+    });
     switch (profile.type) {
         case 'box':
             return { ...profile, min: plane(profile.min), max: plane(profile.max) };
         case 'polygon':
-            return { ...profile, points: profile.points.map(plane) };
+            return {
+                ...profile,
+                points: profile.points.map(vertex),
+                holes: profile.holes?.map((hole) => hole.map(vertex))
+            };
+        case 'path':
+            return { ...profile, points: profile.points.map(vertex) };
         case 'circle':
         case 'ellipse':
         case 'ring':
@@ -163,8 +184,10 @@ export function solid(shape: ShapeExprInfo): Solid | null {
         case 'extrusion': {
             const [from, to] = [value(shape.from, 0), value(shape.to, 0)];
             const profile = outline(flatProfile(shape.profile, shape.axis));
-            if (from == null || to == null || !profile) return null;
-            return { kind: 'extrusion', axis: shape.axis, from, to, profile };
+            const degrees = value(shape.taper, 0);
+            if (from == null || to == null || !profile || degrees == null) return null;
+            const taper = Math.tan((degrees * Math.PI) / 180);
+            return { kind: 'extrusion', axis: shape.axis, from, to, profile, taper };
         }
         default:
             return null;
@@ -203,8 +226,10 @@ export function solidBounds(shape: Solid): Box3 {
             const max: Vec3 = [0, 0, 0];
             min[axisIndex[shape.axis]] = shape.from;
             max[axisIndex[shape.axis]] = shape.to;
-            [min[a], max[a]] = flat.x;
-            [min[b], max[b]] = flat.z;
+            // A side leaning out reaches past the profile at the far end.
+            const grow = Math.max(0, -(shape.to - shape.from) * shape.taper);
+            [min[a], max[a]] = [flat.x[0] - grow, flat.x[1] + grow];
+            [min[b], max[b]] = [flat.z[0] - grow, flat.z[1] + grow];
             return { min, max };
         }
     }

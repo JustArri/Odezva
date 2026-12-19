@@ -15,7 +15,7 @@
     import { ui } from '$lib/state/ui.svelte';
     import { errorMessage } from '$lib/api/fetch';
     import { constant, objectSpans } from '$lib/geometry';
-    import { outline, outlinePath } from '$lib/shapes';
+    import { outline, outlineEdges, outlinePath } from '$lib/shapes';
     import { bodyLeaves, drawnBodies } from '$lib/tree';
     import { objectOf } from '$lib/nodes';
     import { objectWorld, svgMatrix } from '$lib/transform';
@@ -645,6 +645,7 @@
                             {
                                 name: object.name,
                                 path: outlinePath(form),
+                                edges: outlineEdges(form),
                                 matrix: svgMatrix(world),
                                 fill: cssColor(material)
                             }

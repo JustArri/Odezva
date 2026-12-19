@@ -7,8 +7,10 @@ import type {
     NodeRef,
     PointExprInfo,
     ProjectDetails,
-    ShapeExprInfo
+    ShapeExprInfo,
+    VertexExprInfo
 } from '$lib/generated/editor/models';
+import { arcThrough, insetLoops, oriented } from '$lib/contours';
 import { constant } from '$lib/geometry';
 import { nodeOf } from '$lib/nodes';
 import { axesOf } from '$lib/points';
@@ -95,10 +97,42 @@ function boxFeatures(min: Vec3, max: Vec3, axes: Axis[]): Feature[] {
     return features.concat(found.map(([, feature]) => feature));
 }
 
+/** A polygon loop's corners and sides, named after `prefix`; an arc's middle lies on it. */
+function loopFeatures(vertices: VertexExprInfo[], prefix: string): Feature[] | null {
+    const points = vertices.map((v) => vec(v as PointExprInfo));
+    if (points.some((p) => !p)) return null;
+    const corners = points as Vec3[];
+    const list: Feature[] = [];
+    corners.forEach((corner, k) => {
+        const nextIndex = (k + 1) % corners.length;
+        const next = corners[nextIndex];
+        list.push({ name: `${prefix}corner ${k}`, point: corner, face: null });
+        const through = vertices[nextIndex].through ? vec(vertices[nextIndex].through) : null;
+        const arc = through
+            ? arcThrough([corner[0], corner[2]], [through[0], through[2]], [next[0], next[2]])
+            : null;
+        if (arc && arc.kind === 'arc') {
+            const t = arc.start + arc.sweep / 2;
+            const on: Vec3 = [
+                arc.center[0] + arc.radius * Math.cos(t),
+                0,
+                arc.center[1] + arc.radius * Math.sin(t)
+            ];
+            list.push({ name: `${prefix}side ${k}`, point: on, face: null });
+        } else
+            list.push({
+                name: `${prefix}side ${k}`,
+                point: middle(corner, next),
+                face: [corner, next]
+            });
+    });
+    return list;
+}
+
 /** A plane profile's straight corners in its own (x, z), if it has them. */
 function profileCorners(profile: ShapeExprInfo): [number, number][] | null {
     if (profile.type === 'polygon') {
-        const points = profile.points.map(vec);
+        const points = profile.points.map((v) => vec(v as PointExprInfo));
         if (points.some((p) => !p)) return null;
         return points.map((p) => [p![0], p![2]]);
     }
@@ -138,16 +172,24 @@ export function features(shape: ShapeExprInfo, dimension: Dimension): Feature[] 
             return min && max ? boxFeatures(min, max, axesOf(dimension)) : null;
         }
         case 'polygon': {
-            const corners = shape.points.map(vec);
-            if (corners.some((p) => !p)) return null;
-            const points = corners as Vec3[];
-            const list: Feature[] = [center(boundsMiddle(points))];
-            points.forEach((corner, k) => {
-                const next = points[(k + 1) % points.length];
-                list.push({ name: `corner ${k}`, point: corner, face: null });
-                list.push({ name: `side ${k}`, point: middle(corner, next), face: [corner, next] });
-            });
-            return list;
+            const outer = loopFeatures(shape.points, '');
+            const holes = (shape.holes ?? []).map((hole, h) =>
+                loopFeatures(hole, `hole ${h}${MEET}`)
+            );
+            if (!outer || holes.some((hole) => !hole)) return null;
+            const points = shape.points.map((v) => vec(v as PointExprInfo)) as Vec3[];
+            return [center(boundsMiddle(points)), ...outer, ...(holes.flat() as Feature[])];
+        }
+        case 'path': {
+            const line = shape.points.map((v) => vec(v as PointExprInfo));
+            if (line.some((p) => !p) || !line.length) return null;
+            const points = line as Vec3[];
+            return [
+                center(boundsMiddle(points)),
+                { name: 'start', point: points[0], face: null },
+                { name: 'end', point: points[points.length - 1], face: null },
+                ...points.map((point, k) => ({ name: `corner ${k}`, point, face: null }))
+            ];
         }
         case 'circle':
         case 'ellipse':
@@ -179,28 +221,56 @@ export function features(shape: ShapeExprInfo, dimension: Dimension): Feature[] 
                 return p;
             };
             const mid = (from + to) / 2;
-            const corners = profileCorners(shape.profile);
-            const cap = (w: number) => corners?.map((p) => lift(p, w)) ?? null;
+            const base = profileCorners(shape.profile);
+            const degrees = shape.taper ? num(shape.taper) : 0;
+            if (degrees == null) return null;
+            const slope = Math.tan((degrees * Math.PI) / 180);
+            // The corners where the sides have moved in, at height w.
+            const at = (w: number) =>
+                base ? insetLoops([oriented(base)], (w - from) * slope)[0] : null;
+            const corners = base ? oriented(base) : null;
+            const cap = (w: number) => at(w)?.map((p) => lift(p, w)) ?? null;
             const list: Feature[] = [
                 center(lift(c, mid)),
                 { name: 'start', point: lift(c, from), face: cap(from) },
                 { name: 'end', point: lift(c, to), face: cap(to) }
             ];
-            corners?.forEach((p, k) => {
-                const q = corners[(k + 1) % corners.length];
-                const side: [number, number] = [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2];
+            // Named in the profile's own order, which `oriented` may reverse.
+            const flipped = base && corners && base[0] !== corners[0];
+            base?.forEach((_, k) => {
+                const n = base.length;
+                const index = (i: number) => (flipped ? (n - 1 - i + n) % n : i);
+                const p = (w: number) => at(w)![index(k)];
+                const q = (w: number) => at(w)![index((k + 1) % n)];
+                const side = (w: number): [number, number] => [
+                    (p(w)[0] + q(w)[0]) / 2,
+                    (p(w)[1] + q(w)[1]) / 2
+                ];
                 list.push({
                     name: `side ${k}`,
-                    point: lift(side, mid),
-                    face: [lift(p, from), lift(q, from), lift(q, to), lift(p, to)]
+                    point: lift(side(mid), mid),
+                    face: [
+                        lift(p(from), from),
+                        lift(q(from), from),
+                        lift(q(to), to),
+                        lift(p(to), to)
+                    ]
                 });
-                list.push({ name: `corner ${k}`, point: lift(p, mid), face: null });
+                list.push({ name: `corner ${k}`, point: lift(p(mid), mid), face: null });
                 for (const [end, w] of [
                     ['start', from],
                     ['end', to]
                 ] as const) {
-                    list.push({ name: `${end}${MEET}side ${k}`, point: lift(side, w), face: null });
-                    list.push({ name: `${end}${MEET}corner ${k}`, point: lift(p, w), face: null });
+                    list.push({
+                        name: `${end}${MEET}side ${k}`,
+                        point: lift(side(w), w),
+                        face: null
+                    });
+                    list.push({
+                        name: `${end}${MEET}corner ${k}`,
+                        point: lift(p(w), w),
+                        face: null
+                    });
                 }
             });
             return list;

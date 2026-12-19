@@ -70,7 +70,7 @@ memory.
 |---|---|
 | `dimensions` | Project dimensions it handles (`one`, `two`; later `three`) |
 | `boundaries` | Boundary conditions it implements |
-| `shapes` | Shape types it fills (`box`, `polygon`, `circle`, `ellipse`, `ring`); boxes only when absent |
+| `shapes` | Shape types it fills (`box`, `polygon`, `path`, `circle`, `ellipse`, `ring`); boxes only when absent |
 | `booleans` | Booleans of shapes ([geometry](../project/geometry.md#booleans)); none when absent |
 | `time_varying_materials` | Material properties that use `$t` |
 | `space_varying_materials` | Material properties that use `$x`, `$y` or `$z` |

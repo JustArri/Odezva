@@ -254,6 +254,14 @@ Today's shapes stay. Added:
 - **Taper** on an extrusion leans its sides by an angle, as Tidy3D's
   sidewall angle: etched traces and horn flares.
 
+*Built* (phase 3a): arcs, holes, paths and taper as above. Bevels of
+profile corners sit on the point itself (`fillet`, `chamfer` beside
+`through`) rather than in a `corners` map, so they move with the point
+when points are inserted or removed. Taper is by distance: a point is
+inside when it lies as deep in the profile as the sides have moved at
+its height, which keeps flat sides flat for any profile, arcs and paths
+included; convex corners that move out become round.
+
 ## Edges and bevels
 
 Bevels come in two levels. The first needs no CAD kernel; the second
@@ -280,7 +288,7 @@ its fields change:
   also be picked by filter: `{ "along": "z" }`, `{ "on": "z_max" }`, all
   of a shape's edges with `"all"`.
 - **Profile corners** round or cut in 2D, before extruding:
-  `"corners": { "2": { "fillet": "1" } }` on a polygon. That covers the
+  `{ "x": "4", "z": "0", "fillet": "1" }` on a polygon point. That covers the
   usual EM cases: mitered bends, chamfered patch corners, rounded
   rectangular guides, smooth tapers.
 - Containment stays analytic: a beveled straight edge between two flat
@@ -466,8 +474,9 @@ page has the details.
 2. **Anchors and loads**: anchors on named faces, pads and gaps;
    elements, ports and outputs in groups. *Done*, but pads, which come
    with the boards.
-3. **Shapes**: arcs, holes and paths in profiles, cones, tori, revolves,
-   tapers; bevels of named edges and profile corners.
+3. **Shapes**: (a) arcs, holes and paths in profiles, profile corner
+   bevels, tapers: *done*; (b) cones, tori, revolves, bevels of box
+   edges with blended corners.
 4. **Symmetry and arrays**: `mirror`, `polar`, `symmetric` and the
    [array](arrays.md) node, loads that copy and grade with `$i`, the
    model's list of symmetries. Reducing runs by them is the solvers'

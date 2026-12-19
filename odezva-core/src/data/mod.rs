@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 pub mod anchors;
 pub mod capability;
 pub mod collection;
+pub mod contours;
 pub mod domain;
 pub mod element;
 pub mod error;

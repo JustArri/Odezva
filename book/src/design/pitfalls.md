@@ -416,6 +416,17 @@ pixel's material from the geometry, cut by the map's plane, and the grid
 points' materials only for blending, so a conductor keeps its shape and
 the field reaches up to it.
 
+### Traces drawn with their seams
+
+A path is drawn as the union of its parts, a band along each stretch and
+a disk at each bend and round end, filled by the nonzero rule. Stroking
+that path outlined every part, seams and whole circles inside the trace
+included, and the even-odd rule, which the canvases used for rings,
+punched holes where parts overlap. The canvases now fill by the nonzero
+rule (ring and polygon holes turn the other way, so they stay out) and
+stroke only the edges of the union: those whose outer side is outside
+every part.
+
 ## Development
 
 - `scripts/dev.sh` started as a background job (`&`) ignores SIGINT;
@@ -432,6 +443,11 @@ the field reaches up to it.
   debug build that `bun run dev` started for the API specs. `dev.sh` now
   builds once and runs the programs from `target/` directly, and writes
   the specs with them.
+- Bun's test runner cannot load `three-bvh-csg` (a CommonJS build that
+  `require`s three's ES module): a module the tests import must not
+  import `solidMeshes.ts`, even through another module. Shared plane
+  geometry lives in `shapes.ts` and `contours.ts`, which import no
+  three.js.
 
 ## An energy balance that counted the stored energy twice
 

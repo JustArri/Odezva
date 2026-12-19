@@ -14,7 +14,8 @@ Node { kind, name, enabled?, transform?, parent?, index? } and one of
 
 shape
 ├── box      { min, max }                        1D: a segment of z; 2D: a rectangle
-├── polygon  { points: [Point] }                 2D, at least 3 points
+├── polygon  { points: [Vertex], holes? }        2D, at least 3 points each
+├── path     { points: [Vertex], width, ends? }  2D: a trace, at least 2 points
 ├── circle   { center, radius }                  2D
 ├── ellipse  { center, radii: { x, z } }         2D
 └── ring     { center, inner_radius, outer_radius,
@@ -25,6 +26,9 @@ shape
 { "kind": "object", "name": "slab", "material": 2,
   "shape": { "type": "box", "min": { "z": "30" }, "max": { "z": "30 + d" } } }
 ```
+
+Vertex: a point, `{ x, z }`, which may also carry
+`through` (a point), `fillet` or `chamfer` (lengths).
 
 ```json
 { "kind": "object", "name": "bend", "material": 3,
@@ -54,6 +58,30 @@ shape
   takes the points pasted as lines of `x, z` (or tab-separated columns from
   a spreadsheet, or a JSON array of `[x, z]` pairs), and *Copy points*
   gives them back the same way.
+- **Arcs.** A point with `through` makes the edge from the previous point
+  an arc through that point, as KiCad stores arcs: start, middle, end.
+  The three must not lie on a line (`invalid_shape`). On the first point
+  of a path, `through` is refused, as no edge comes into it.
+- **Bevels.** A polygon point's `fillet` rounds its corner with an arc of
+  that radius; `chamfer` cuts it, the cut starting that far from the
+  corner along both edges. Not both on one point. Both edges at the
+  corner must be straight, and the bevels must fit along them: the
+  issue names the edge that is too short.
+- **Holes** are polygons, with arcs and bevels too, that the outline
+  leaves out: `"holes": [[{ "x": "4", "z": "4" }, …]]`. Each lies inside
+  the outline, apart from the others (`invalid_shape` otherwise).
+- A **path** is a trace: every point within `width / 2` of the line
+  through its points. Its stretches may be arcs (`through`); bends are
+  round, and `ends` is `"round"` (the default) or `"flat"`, cut square to
+  the line. Bevels are refused on paths. In 2D, a path's line may cross
+  itself.
+
+```json
+{ "kind": "object", "name": "track", "material": 4,
+  "shape": { "type": "path", "width": "0.3", "ends": "flat",
+             "points": [{ "x": "0", "z": "0" }, { "x": "5", "z": "0" },
+                        { "x": "8", "z": "3", "through": { "x": "7.1", "z": "0.9" } }] } }
+```
 - `enabled` is true when absent. A **disabled** object stays in the project
   but not in the model: it does not count for the extent, and solvers never
   see it. Use it to try a variant without deleting anything; to keep
@@ -91,6 +119,14 @@ an `unsupported` issue for its setups.
 
 3D projects also take spheres, ellipsoids, cylinders and extrusions
 ([3D projects](../design/project-3d.md)); imported geometry is to come.
+An extrusion's profile may be any plane shape above, paths included.
+Its `taper`, an angle in degrees, leans the sides in by that angle from
+`from` towards `to` (out when negative), as etched sidewalls or a horn's
+flare: a point at height h along the axis is inside when it lies at
+least (h − from)·tan(taper) inside the profile, so straight sides stay
+flat and corners become rounded where they move out. It must lie
+between −90° and 90°, and an ellipse profile that is not a circle takes
+none.
 
 ## Transforms
 
@@ -210,10 +246,11 @@ The features, in the shape's own coordinates:
 | Shape | Features |
 |---|---|
 | Box (interval, rectangle, cuboid) | `center`; face centers `x_min` … `z_max`; edge middles and corners as their faces joined by `·`: `x_max·z_max`, `x_min·y_min·z_min` |
-| Polygon | `center` (of its bounds), `corner k`, `side k` from corner k to k + 1 |
+| Polygon | `center` (of its bounds), `corner k`, `side k` from corner k to k + 1 (on an arc, its middle; only straight sides are flat faces); a hole's as `hole h·corner k`, `hole h·side k` |
+| Path | `center` (of its bounds), `start`, `end`, `corner k` (its points) |
 | Circle, ellipse, ring, sphere, ellipsoid | `center` |
 | Cylinder | `center`, `start`, `end` (its axis' ends) |
-| Extrusion | `center`; its cap centers `start` and `end`; for a polygon or box profile also `side k`, `corner k` (at mid height), `start·side k`, `end·corner k`, … |
+| Extrusion | `center`; its cap centers `start` and `end`; for a polygon or box profile also `side k`, `corner k` (at mid height), `start·side k`, `end·corner k`, …, moved in with the taper |
 
 The order of the parts of a name does not matter: `z_max·x_min` is
 `x_min·z_max`. `GET …/geometry/{node_id}/anchors` lists a node's origin

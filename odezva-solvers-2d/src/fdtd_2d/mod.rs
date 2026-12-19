@@ -44,7 +44,6 @@ use crate::{
         model::{Model, ModelExcitation},
         object::ShapeKind,
         setting::{SettingSpec, Settings},
-        shapes::Outline,
         signal::SignalId,
     },
     expressions::engine::ExpressionValue,
@@ -142,6 +141,7 @@ impl Solver for Fdtd2d {
                 shapes: vec![
                     ShapeKind::Box,
                     ShapeKind::Polygon,
+                    ShapeKind::Path,
                     ShapeKind::Circle,
                     ShapeKind::Ellipse,
                     ShapeKind::Ring,
@@ -827,8 +827,9 @@ impl<'a> Problem<'a> {
                 breakpoints.push(bounds[axis + 2]);
                 // A boolean's shapes' own edges and corners, too.
                 for leaf in outline.leaves() {
-                    if let Outline::Polygon(points) = leaf {
-                        breakpoints.extend(points.iter().map(|point| point[axis]));
+                    let corners = leaf.corners();
+                    if !corners.is_empty() {
+                        breakpoints.extend(corners.iter().map(|point| point[axis]));
                     } else if leaf != outline {
                         let b = leaf.bounds();
                         let along = |p: &crate::data::geometry::Point<f64>| {

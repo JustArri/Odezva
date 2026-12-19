@@ -64,7 +64,14 @@
         valueName: string;
         valueUnit: string;
         /** Objects drawn over the field: SVG paths in display units with y = −z, as the canvas draws them. */
-        structure?: { name: string; path: string; matrix: string; fill: string }[];
+        /** `edges`, when given, are stroked in place of `path`'s outline. */
+        structure?: {
+            name: string;
+            path: string;
+            edges?: string | null;
+            matrix: string;
+            fill: string;
+        }[];
         /** How opaque the objects' fill is, 0–1; their outlines always show. */
         structureOpacity?: number;
         /** The color scale's range; from the values when absent, so frames of a series can share one. */
@@ -338,11 +345,20 @@
                                         d={object.path}
                                         fill={object.fill}
                                         fill-opacity={structureOpacity}
-                                        fill-rule="evenodd"
+                                        fill-rule="nonzero"
                                         class="stroke-fg"
                                         stroke-opacity="0.7"
-                                        stroke-width="1"
+                                        stroke-width={object.edges ? 0 : 1}
                                         vector-effect="non-scaling-stroke" />
+                                    {#if object.edges}
+                                        <path
+                                            d={object.edges}
+                                            fill="none"
+                                            class="stroke-fg"
+                                            stroke-opacity="0.7"
+                                            stroke-width="1"
+                                            vector-effect="non-scaling-stroke" />
+                                    {/if}
                                 </g>
                             {/each}
                         </g>

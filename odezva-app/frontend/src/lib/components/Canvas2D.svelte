@@ -41,6 +41,7 @@
         outline,
         outlineBounds,
         outlineContains,
+        outlineEdges,
         outlinePath,
         placed as placeOutline,
         worldOutline,
@@ -332,6 +333,8 @@
         name: string;
         object: ObjectInfo;
         path: string | null;
+        /** A trace's boundary, stroked in place of `path`'s outline. */
+        edges: string | null;
         matrix: string;
         fill: (typeof details.materials)[number] | undefined;
     };
@@ -361,6 +364,7 @@
                     name: node.name,
                     object: node,
                     path: form && world ? outlinePath(form) : null,
+                    edges: form && world ? outlineEdges(form) : null,
                     matrix: world ? svgMatrix(world) : '',
                     fill
                 };
@@ -396,7 +400,7 @@
                 mask,
                 region,
                 outlines: leaves.map(({ form, world }) => ({
-                    path: outlinePath(form),
+                    path: outlineEdges(form) ?? outlinePath(form),
                     matrix: svgMatrix(world)
                 })),
                 fill
@@ -1171,7 +1175,7 @@
 {#snippet maskDefs(mask: Mask, region: { x: number; y: number; width: number; height: number })}
     <mask id={mask.id} maskUnits="userSpaceOnUse" {...region}>
         {#if mask.kind === 'path'}
-            <path d={mask.path} transform={mask.matrix} fill="white" fill-rule="evenodd" />
+            <path d={mask.path} transform={mask.matrix} fill="white" fill-rule="nonzero" />
         {:else if mask.kind === 'union'}
             {#each mask.parts as part (part.id)}
                 {@render paint(part, region, 'white')}
@@ -1296,7 +1300,7 @@
                         aria-label="Object {drawn.name}"
                         d={drawn.path}
                         transform={drawn.matrix}
-                        fill-rule="evenodd"
+                        fill-rule="nonzero"
                         fill={cssColor(drawn.fill, 0.8)}
                         vector-effect="non-scaling-stroke"
                         class={[
@@ -1306,7 +1310,7 @@
                                 ? 'stroke-accent'
                                 : 'stroke-line-strong'
                         ]}
-                        stroke-width={object.id === selectedObject?.id ? 2 : 1}
+                        stroke-width={drawn.edges ? 0 : object.id === selectedObject?.id ? 2 : 1}
                         onpointerdown={(event) => {
                             if (inGeometry) pressObject(event, object);
                             else if (event.button === 0) {
@@ -1318,6 +1322,18 @@
                             {`${drawn.name} · ${drawn.fill?.name ?? '?'}`}
                         </title>
                     </path>
+                    {#if drawn.edges}
+                        <path
+                            d={drawn.edges}
+                            transform={drawn.matrix}
+                            fill="none"
+                            vector-effect="non-scaling-stroke"
+                            pointer-events="none"
+                            class={object.id === selectedObject?.id
+                                ? 'stroke-accent'
+                                : 'stroke-line-strong'}
+                            stroke-width={object.id === selectedObject?.id ? 2 : 1} />
+                    {/if}
                 {:else if drawn.kind === 'boolean' && drawn.mask && drawn.region}
                     {@const selected = drawn.id === selectedGroupInfo?.id}
                     <defs>{@render maskDefs(drawn.mask, drawn.region)}</defs>

@@ -6,14 +6,17 @@
 //! order wins (see [`super::order`]). A disabled object stays in the
 //! project but not in the model.
 
-use crate::data::{
-    domain::Dimension,
-    field::{FieldSet, FieldSpec, Quantity},
-    geometry::{Axis, Point},
-    material::MaterialId,
-    node::{NodeId, NodeInput, NodePatch, NodeRef},
-    project::ProjectError,
-    transform::Transform,
+use crate::{
+    Real,
+    data::{
+        domain::Dimension,
+        field::{FieldSet, FieldSpec, Quantity},
+        geometry::{Axis, Point},
+        material::MaterialId,
+        node::{NodeId, NodeInput, NodePatch, NodeRef},
+        project::ProjectError,
+        transform::Transform,
+    },
 };
 use serde::{Deserialize, Serialize};
 
@@ -33,9 +36,23 @@ pub enum Shape<F> {
         max: Point<F>,
     },
     /// The polygon through `points` in order, at least three, the last
-    /// joined to the first.
+    /// joined to the first. An edge may be an arc and a corner may be
+    /// rounded or cut ([`Vertex`]). `holes` are polygons it leaves out,
+    /// inside it and apart.
     Polygon {
-        points: Vec<Point<F>>,
+        points: Vec<Vertex<F>>,
+        #[serde(default = "Vec::new", skip_serializing_if = "Vec::is_empty")]
+        holes: Vec<Vec<Vertex<F>>>,
+    },
+    /// A trace: the points joined in order, at least two, by a line of
+    /// `width`, its bends round and its two ends `round` or `flat`. Its
+    /// edges may be arcs ([`Vertex::through`]); its corners take no
+    /// bevels.
+    Path {
+        points: Vec<Vertex<F>>,
+        width: F,
+        #[serde(default, skip_serializing_if = "PathEnds::is_round")]
+        ends: PathEnds,
     },
     Circle {
         center: Point<F>,
@@ -80,13 +97,200 @@ pub enum Shape<F> {
     /// profile's points give the plane's two other axes, in x, y, z order:
     /// y and z along x, x and z along y (as in 2D), x and y along z. Its
     /// angles turn the first towards the second.
+    ///
+    /// `taper`, an angle below 90° either way, leans the sides: from
+    /// `from` to `to` each side moves inward (outward when negative) by
+    /// the height times its tangent, so the profile shrinks as an etched
+    /// trace does. Corners pointing out stay sharp as it shrinks, those
+    /// pointing in round; growing, the reverse.
     Extrusion {
         axis: Axis,
         from: F,
         to: F,
         #[cfg_attr(feature = "openapi", schema(no_recursion))]
         profile: Box<Shape<F>>,
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        taper: Option<F>,
     },
+}
+
+/// A polygon's or a path's point. `through` makes the edge from the
+/// previous point to this one an arc passing through it (from the last
+/// point, for the first), as KiCad stores arcs. `fillet` rounds the
+/// polygon's corner here with an arc of that radius, `chamfer` cuts it
+/// that far along both edges; both need straight edges on either side.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Vertex<F> {
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub x: Option<F>,
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub y: Option<F>,
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub z: Option<F>,
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub through: Option<Point<F>>,
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub fillet: Option<F>,
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub chamfer: Option<F>,
+}
+
+impl<F> From<Point<F>> for Vertex<F> {
+    fn from(point: Point<F>) -> Self {
+        Vertex {
+            x: point.x,
+            y: point.y,
+            z: point.z,
+            through: None,
+            fillet: None,
+            chamfer: None,
+        }
+    }
+}
+
+impl<F> Vertex<F> {
+    /// The vertex with these bevels.
+    pub fn with_bevels(self, fillet: Option<F>, chamfer: Option<F>) -> Self {
+        Vertex {
+            fillet,
+            chamfer,
+            ..self
+        }
+    }
+
+    /// The point itself, borrowed.
+    pub fn at(&self) -> Point<&F> {
+        Point {
+            anchor: None,
+            x: self.x.as_ref(),
+            y: self.y.as_ref(),
+            z: self.z.as_ref(),
+        }
+    }
+
+    fn prefixed_fields(&self, prefix: &str) -> Vec<(String, &'static FieldSpec, &F)> {
+        let mut fields: Vec<_> = self
+            .at()
+            .prefixed_fields(prefix)
+            .into_iter()
+            .map(|(path, spec, value)| (path, spec, *value))
+            .collect();
+        if let Some(through) = &self.through {
+            fields.extend(through.prefixed_fields(&format!("{prefix}through.")));
+        }
+        for (spec, value) in [(&FILLET, &self.fillet), (&CHAMFER, &self.chamfer)] {
+            if let Some(value) = value {
+                fields.push((format!("{prefix}{}", spec.name), spec, value));
+            }
+        }
+        fields
+    }
+
+    fn map<G>(self, f: &mut impl FnMut(&'static FieldSpec, F) -> G) -> Vertex<G> {
+        let point = Point {
+            anchor: None,
+            x: self.x,
+            y: self.y,
+            z: self.z,
+        }
+        .map(f);
+        Vertex {
+            x: point.x,
+            y: point.y,
+            z: point.z,
+            through: self.through.map(|through| through.map(f)),
+            fillet: self.fillet.map(|value| f(&FILLET, value)),
+            chamfer: self.chamfer.map(|value| f(&CHAMFER, value)),
+        }
+    }
+
+    /// Checks the point and its arc's point with `check`, and that it does
+    /// not both round and cut its corner, nor bevel a path's.
+    fn check(
+        &self,
+        what: &str,
+        path: bool,
+        check: &impl Fn(&Point<&F>, &str) -> Result<(), String>,
+    ) -> Result<(), ProjectError> {
+        let shape = ProjectError::InvalidShape;
+        if self.fillet.is_some() && self.chamfer.is_some() {
+            return Err(shape(format!(
+                "{what} takes a fillet or a chamfer, not both"
+            )));
+        }
+        if path && (self.fillet.is_some() || self.chamfer.is_some()) {
+            return Err(shape(format!(
+                "{what}: a path's bends are round and take no fillet or chamfer"
+            )));
+        }
+        check(&self.at(), what).map_err(ProjectError::DimensionMismatch)?;
+        if let Some(through) = &self.through {
+            let through = Point {
+                anchor: through.anchor.clone(),
+                x: through.x.as_ref(),
+                y: through.y.as_ref(),
+                z: through.z.as_ref(),
+            };
+            check(&through, &format!("{what}.through")).map_err(ProjectError::DimensionMismatch)?;
+        }
+        Ok(())
+    }
+}
+
+/// How a path ends: round caps of its half width, or cut square at its
+/// first and last points.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PathEnds {
+    #[default]
+    Round,
+    Flat,
+}
+
+impl PathEnds {
+    fn is_round(&self) -> bool {
+        *self == PathEnds::Round
+    }
+}
+
+/// Checks a polygon's or a path's points with `check`: at least `least`.
+fn check_vertices<F>(
+    points: &[Vertex<F>],
+    holes: &[Vec<Vertex<F>>],
+    path: bool,
+    check: &impl Fn(&Point<&F>, &str) -> Result<(), String>,
+) -> Result<(), ProjectError> {
+    let least = if path { 2 } else { 3 };
+    let what = if path { "a path" } else { "a polygon" };
+    if points.len() < least {
+        return Err(ProjectError::InvalidShape(format!(
+            "{what} needs at least {least} points, not {}",
+            points.len()
+        )));
+    }
+    for (index, point) in points.iter().enumerate() {
+        point.check(&format!("points[{index}]"), path, check)?;
+    }
+    if path && points[0].through.is_some() {
+        return Err(ProjectError::InvalidShape(
+            "points[0].through: no edge comes into a path's first point".into(),
+        ));
+    }
+    for (h, hole) in holes.iter().enumerate() {
+        if hole.len() < 3 {
+            return Err(ProjectError::InvalidShape(format!(
+                "holes[{h}] needs at least 3 points, not {}",
+                hole.len()
+            )));
+        }
+        for (index, point) in hole.iter().enumerate() {
+            point.check(&format!("holes[{h}][{index}]"), false, check)?;
+        }
+    }
+    Ok(())
 }
 
 /// An ellipse's semi-axes along x and z, before its transform.
@@ -125,6 +329,10 @@ pub static OUTER_RADIUS: FieldSpec =
     FieldSpec::constant("outer_radius", Quantity::Length).positive();
 pub static START_ANGLE: FieldSpec = FieldSpec::constant("start_angle", Quantity::Angle);
 pub static END_ANGLE: FieldSpec = FieldSpec::constant("end_angle", Quantity::Angle);
+pub static FILLET: FieldSpec = FieldSpec::constant("fillet", Quantity::Length).positive();
+pub static CHAMFER: FieldSpec = FieldSpec::constant("chamfer", Quantity::Length).positive();
+pub static WIDTH: FieldSpec = FieldSpec::constant("width", Quantity::Length).positive();
+pub static TAPER: FieldSpec = FieldSpec::constant("taper", Quantity::Angle);
 
 /// The type names of shapes, as requests spell them and solvers list them.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -133,6 +341,7 @@ pub static END_ANGLE: FieldSpec = FieldSpec::constant("end_angle", Quantity::Ang
 pub enum ShapeKind {
     Box,
     Polygon,
+    Path,
     Circle,
     Ellipse,
     Ring,
@@ -147,6 +356,7 @@ impl ShapeKind {
         match self {
             ShapeKind::Box => "box",
             ShapeKind::Polygon => "polygon",
+            ShapeKind::Path => "path",
             ShapeKind::Circle => "circle",
             ShapeKind::Ellipse => "ellipse",
             ShapeKind::Ring => "ring",
@@ -187,10 +397,21 @@ impl<F> FieldSet<F> for Shape<F> {
                 fields.extend(min.prefixed_fields("min."));
                 fields.extend(max.prefixed_fields("max."));
             }
-            Shape::Polygon { points } => {
+            Shape::Polygon { points, holes } => {
                 for (index, point) in points.iter().enumerate() {
                     fields.extend(point.prefixed_fields(&format!("points[{index}].")));
                 }
+                for (h, hole) in holes.iter().enumerate() {
+                    for (index, point) in hole.iter().enumerate() {
+                        fields.extend(point.prefixed_fields(&format!("holes[{h}][{index}].")));
+                    }
+                }
+            }
+            Shape::Path { points, width, .. } => {
+                for (index, point) in points.iter().enumerate() {
+                    fields.extend(point.prefixed_fields(&format!("points[{index}].")));
+                }
+                fields.push(("width".to_owned(), &WIDTH, width));
             }
             Shape::Circle { center, radius } => {
                 fields.extend(center.prefixed_fields("center."));
@@ -236,10 +457,15 @@ impl<F> FieldSet<F> for Shape<F> {
                 optional(&mut fields, &INNER_RADIUS, inner_radius);
             }
             Shape::Extrusion {
-                from, to, profile, ..
+                from,
+                to,
+                profile,
+                taper,
+                ..
             } => {
                 fields.push(("from".to_owned(), &FROM, from));
                 fields.push(("to".to_owned(), &TO, to));
+                optional(&mut fields, &TAPER, taper);
                 fields.extend(
                     profile
                         .fields()
@@ -257,8 +483,21 @@ impl<F> FieldSet<F> for Shape<F> {
                 min: min.map(f),
                 max: max.map(f),
             },
-            Shape::Polygon { points } => Shape::Polygon {
+            Shape::Polygon { points, holes } => Shape::Polygon {
                 points: points.into_iter().map(|point| point.map(f)).collect(),
+                holes: holes
+                    .into_iter()
+                    .map(|hole| hole.into_iter().map(|point| point.map(f)).collect())
+                    .collect(),
+            },
+            Shape::Path {
+                points,
+                width,
+                ends,
+            } => Shape::Path {
+                points: points.into_iter().map(|point| point.map(f)).collect(),
+                width: f(&WIDTH, width),
+                ends,
             },
             Shape::Circle { center, radius } => Shape::Circle {
                 center: center.map(f),
@@ -312,21 +551,32 @@ impl<F> FieldSet<F> for Shape<F> {
                 from,
                 to,
                 profile,
+                taper,
             } => Shape::Extrusion {
                 axis,
                 from: f(&FROM, from),
                 to: f(&TO, to),
                 profile: Box::new(profile.map(f)),
+                taper: taper.map(|value| f(&TAPER, value)),
             },
         }
     }
 }
 
 impl<F> Shape<F> {
+    /// The polygon through `points`, without arcs, bevels or holes.
+    pub fn polygon(points: impl IntoIterator<Item = Point<F>>) -> Self {
+        Shape::Polygon {
+            points: points.into_iter().map(Vertex::from).collect(),
+            holes: Vec::new(),
+        }
+    }
+
     pub fn kind(&self) -> ShapeKind {
         match self {
             Shape::Box { .. } => ShapeKind::Box,
             Shape::Polygon { .. } => ShapeKind::Polygon,
+            Shape::Path { .. } => ShapeKind::Path,
             Shape::Circle { .. } => ShapeKind::Circle,
             Shape::Ellipse { .. } => ShapeKind::Ellipse,
             Shape::Ring { .. } => ShapeKind::Ring,
@@ -373,21 +623,14 @@ impl<F> Shape<F> {
                 .check_plain_axes(dimension, "min")
                 .and_then(|()| max.check_plain_axes(dimension, "max"))
                 .map_err(mismatch),
-            Shape::Polygon { points, .. } => {
-                if points.len() < 3 {
-                    return Err(ProjectError::InvalidShape(format!(
-                        "a polygon needs at least 3 points, not {}",
-                        points.len()
-                    )));
-                }
-                points
-                    .iter()
-                    .enumerate()
-                    .try_for_each(|(index, point)| {
-                        point.check_plain_axes(dimension, &format!("points[{index}]"))
-                    })
-                    .map_err(mismatch)
+            Shape::Polygon { points, holes } => {
+                check_vertices(points, holes, false, &|point, what| {
+                    point.check_plain_axes(dimension, what)
+                })
             }
+            Shape::Path { points, .. } => check_vertices(points, &[], true, &|point, what| {
+                point.check_plain_axes(dimension, what)
+            }),
             Shape::Circle { center, .. } | Shape::Ellipse { center, .. } => center
                 .check_plain_axes(dimension, "center")
                 .map_err(mismatch),
@@ -429,7 +672,7 @@ impl<F> Shape<F> {
     /// points give the plane's two axes only.
     fn check_profile_axes(&self, axis: Axis) -> Result<(), ProjectError> {
         let plane = profile_axes(axis);
-        let point = |point: &Point<F>, what: &str| {
+        let point = |point: &Point<&F>, what: &str| {
             if point.anchor.is_some() {
                 return Err(format!("profile.{what} takes no anchor"));
             }
@@ -450,21 +693,31 @@ impl<F> Shape<F> {
             }
             Ok(())
         };
-        let result = match self {
-            Shape::Box { min, max } => point(min, "min").and_then(|()| point(max, "max")),
-            Shape::Polygon { points } => {
-                if points.len() < 3 {
-                    return Err(ProjectError::InvalidShape(format!(
-                        "a polygon needs at least 3 points, not {}",
-                        points.len()
-                    )));
-                }
-                points
-                    .iter()
-                    .enumerate()
-                    .try_for_each(|(index, p)| point(p, &format!("points[{index}]")))
+        fn borrowed<F>(p: &Point<F>) -> Point<&F> {
+            Point {
+                anchor: p.anchor.clone(),
+                x: p.x.as_ref(),
+                y: p.y.as_ref(),
+                z: p.z.as_ref(),
             }
-            Shape::Circle { center, .. } | Shape::Ellipse { center, .. } => point(center, "center"),
+        }
+        let result = match self {
+            Shape::Box { min, max } => {
+                point(&borrowed(min), "min").and_then(|()| point(&borrowed(max), "max"))
+            }
+            Shape::Polygon { points, holes } => {
+                return check_vertices(points, holes, false, &|p: &Point<&F>, what: &str| {
+                    point(p, what)
+                });
+            }
+            Shape::Path { points, .. } => {
+                return check_vertices(points, &[], true, &|p: &Point<&F>, what: &str| {
+                    point(p, what)
+                });
+            }
+            Shape::Circle { center, .. } | Shape::Ellipse { center, .. } => {
+                point(&borrowed(center), "center")
+            }
             Shape::Ring {
                 center,
                 start_angle,
@@ -476,7 +729,7 @@ impl<F> Shape<F> {
                         "a ring sector needs both start_angle and end_angle".into(),
                     ));
                 }
-                point(center, "center")
+                point(&borrowed(center), "center")
             }
             Shape::Sphere { .. }
             | Shape::Ellipsoid { .. }
@@ -495,6 +748,16 @@ pub fn profile_axes(axis: Axis) -> [Axis; 2] {
         Axis::X => [Axis::Y, Axis::Z],
         Axis::Y => [Axis::X, Axis::Z],
         Axis::Z => [Axis::X, Axis::Y],
+    }
+}
+
+impl Shape<Real> {
+    /// A 2D rectangle of values from (`x0`, `z0`) to (`x1`, `z1`).
+    pub fn rectangle_values((x0, z0): (Real, Real), (x1, z1): (Real, Real)) -> Self {
+        Shape::Box {
+            min: Point::xz(x0, z0),
+            max: Point::xz(x1, z1),
+        }
     }
 }
 

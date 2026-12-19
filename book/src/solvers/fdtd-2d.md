@@ -60,7 +60,8 @@ cells with fewer than 20 cells per wavelength in amber, fewer than 10 in
 red.
 
 1. **Breakpoints** along each axis at every object's bounding box, every
-   polygon corner, and every element's, discrete port's and source's
+   polygon corner (arcs, bevels and paths give their ends and turning
+   points), and every element's, discrete port's and source's
    position and end, merged when closer than `min_cell_size`.
 2. Each material asks for cells no longer than its shortest wavelength
    over `cells_per_wavelength` across its bounding box, at the highest

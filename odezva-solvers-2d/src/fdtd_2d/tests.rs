@@ -2345,9 +2345,7 @@ fn tilted_walls_stay_stable_over_a_long_run() {
                 .create_object(ObjectInput::new(
                     name,
                     material,
-                    Shape::Polygon {
-                        points: corners(center),
-                    },
+                    Shape::polygon(corners(center)),
                 ))
                 .unwrap();
         }

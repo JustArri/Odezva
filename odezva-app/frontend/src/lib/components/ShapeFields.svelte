@@ -2,7 +2,14 @@
     import Icon from '@iconify/svelte';
     import plus from '@iconify-icons/lucide/plus';
     import trash from '@iconify-icons/lucide/trash-2';
-    import type { ExprInfo, ShapeExprInfo, ShapeString } from '$lib/generated/editor/models';
+    import ellipsis from '@iconify-icons/lucide/ellipsis';
+    import type {
+        ExprInfo,
+        ShapeExprInfo,
+        ShapeString,
+        VertexExprInfo,
+        VertexString
+    } from '$lib/generated/editor/models';
     import {
         outline,
         outlineBounds,
@@ -49,22 +56,102 @@
         return commit(shapeIn(type, bounds.x as [number, number], bounds.z as [number, number]));
     }
 
-    function addPoint() {
-        if (source.type !== 'polygon') return;
-        // Halfway along the closing edge, which the new point splits.
-        const points = shape.type === 'polygon' ? shape.points : [];
-        const [first, last] = [points[0], points[points.length - 1]];
-        const mid = (a: ExprInfo | undefined, b: ExprInfo | undefined) => {
-            const [u, v] = [a?.value, b?.value];
-            return u?.kind === 'value' && v?.kind === 'value'
-                ? String(Number(((u.value + v.value) / 2).toPrecision(6)))
-                : '0';
-        };
-        return commit({
-            ...source,
-            points: [...source.points, { x: mid(first.x, last.x), z: mid(first.z, last.z) }]
-        });
+    const num = (info: ExprInfo | undefined) =>
+        info?.value.kind === 'value' ? info.value.value : null;
+    const fmt = (v: number) => String(Number(v.toPrecision(6)));
+
+    /** A point list of the source: `points`, or `holes.h`. */
+    function listAt(copy: ShapeString, path: string): VertexString[] | null {
+        if (copy.type !== 'polygon' && copy.type !== 'path') return null;
+        if (path === 'points') return copy.points;
+        return copy.type === 'polygon' ? (copy.holes?.[Number(path.split('.')[1])] ?? null) : null;
     }
+
+    /** Commits the source with the point list at `path` changed by `change`. */
+    function editList(path: string, change: (points: VertexString[]) => VertexString[]) {
+        const copy = JSON.parse(JSON.stringify(source)) as ShapeString;
+        const points = listAt(copy, path);
+        if (!points) return;
+        points.splice(0, points.length, ...change(points));
+        return commit(copy);
+    }
+
+    /** Values of a point list, `null` where one is missing. */
+    const valuesOf = (infos: VertexExprInfo[]) =>
+        infos.map((v) => {
+            const [x, z] = [num(v.x), num(v.z)];
+            return x == null || z == null ? null : ([x, z] as [number, number]);
+        });
+
+    function addPoint(path: string, infos: VertexExprInfo[], closed: boolean) {
+        const values = valuesOf(infos);
+        const [last, before, first] = [
+            values[values.length - 1],
+            values[values.length - 2],
+            values[0]
+        ];
+        // A polygon's new point splits its closing edge; a path goes on as far again.
+        let at: [number, number] = [0, 0];
+        if (closed && first && last) at = [(first[0] + last[0]) / 2, (first[1] + last[1]) / 2];
+        else if (!closed && last && before) at = [2 * last[0] - before[0], 2 * last[1] - before[1]];
+        return editList(path, (points) => [...points, { x: fmt(at[0]), z: fmt(at[1]) }]);
+    }
+
+    function removePoint(path: string, index: number) {
+        return editList(path, (points) => points.filter((_, i) => i !== index));
+    }
+
+    /**
+     * Makes the edge into point `index` an arc, through a point a quarter of
+     * its length off its middle, or straight again.
+     */
+    function toggleArc(path: string, infos: VertexExprInfo[], index: number) {
+        const values = valuesOf(infos);
+        const [a, b] = [values[(index + values.length - 1) % values.length], values[index]];
+        return editList(path, (points) =>
+            points.map((point, i) => {
+                if (i !== index) return point;
+                if (point.through) return { ...point, through: undefined };
+                if (!a || !b) return point;
+                const [dx, dz] = [b[0] - a[0], b[1] - a[1]];
+                const through = {
+                    x: fmt((a[0] + b[0]) / 2 + dz / 4),
+                    z: fmt((a[1] + b[1]) / 2 - dx / 4)
+                };
+                return { ...point, through };
+            })
+        );
+    }
+
+    function addHole() {
+        if (source.type !== 'polygon' || shape.type !== 'polygon') return;
+        const values = valuesOf(shape.points).filter((p) => p != null);
+        if (!values.length) return;
+        const xs = values.map((p) => p[0]);
+        const zs = values.map((p) => p[1]);
+        const [cx, cz] = [
+            (Math.min(...xs) + Math.max(...xs)) / 2,
+            (Math.min(...zs) + Math.max(...zs)) / 2
+        ];
+        const h =
+            Math.min(Math.max(...xs) - Math.min(...xs), Math.max(...zs) - Math.min(...zs)) / 8;
+        const square: VertexString[] = [
+            [cx - h, cz - h],
+            [cx + h, cz - h],
+            [cx + h, cz + h],
+            [cx - h, cz + h]
+        ].map(([x, z]) => ({ x: fmt(x), z: fmt(z) }));
+        return commit({ ...source, holes: [...(source.holes ?? []), square] });
+    }
+
+    function removeHole(index: number) {
+        if (source.type !== 'polygon') return;
+        const holes = (source.holes ?? []).filter((_, i) => i !== index);
+        return commit({ ...source, holes: holes.length ? holes : undefined });
+    }
+
+    /** The point whose arc and bevel fields are open, as `path.index`. */
+    let open = $state<string | null>(null);
 
     /** The points as text, while they are edited that way. */
     let text = $state<string | null>(null);
@@ -72,9 +159,14 @@
     let copied = $state(false);
 
     async function applyText() {
-        if (source.type !== 'polygon' || text == null) return;
+        if ((source.type !== 'polygon' && source.type !== 'path') || text == null) return;
         try {
-            await commit({ ...source, points: parsePoints(text) });
+            const old = source.points;
+            // A point keeps its arc and bevel where it keeps its place.
+            const points = parsePoints(text).map((p, i) => {
+                return { ...old[i], ...p };
+            });
+            await commit({ ...source, points });
             text = null;
             textError = null;
         } catch (failure) {
@@ -83,17 +175,96 @@
     }
 
     async function copyPoints() {
-        if (source.type !== 'polygon') return;
+        if (source.type !== 'polygon' && source.type !== 'path') return;
         await navigator.clipboard.writeText(formatPoints(source.points));
         copied = true;
         setTimeout(() => (copied = false), 1500);
     }
-
-    function removePoint(index: number) {
-        if (source.type !== 'polygon') return;
-        return commit({ ...source, points: source.points.filter((_, i) => i !== index) });
-    }
 </script>
+
+{#snippet pointList(infos: VertexExprInfo[], path: string, closed: boolean)}
+    <div class="text-muted grid grid-cols-[2rem_1fr_1fr_2rem_2rem] gap-2 text-xs">
+        <span>#</span>
+        <span>x ({unit})</span>
+        <span>z ({unit})</span>
+        <span></span>
+        <span></span>
+    </div>
+    {#each infos as point, index (index)}
+        {@const key = `${path}.${index}`}
+        {@const at = `${path === 'points' ? 'points' : path.replace(/\.(\d+)$/, '[$1]')}[${index}]`}
+        <div class="grid grid-cols-[2rem_1fr_1fr_2rem_2rem] items-center gap-2">
+            <span class="text-muted text-xs tabular-nums">{index}</span>
+            <ExprInput {unit} info={point.x!} commit={set(`${at}.x`)} />
+            <ExprInput {unit} info={point.z!} commit={set(`${at}.z`)} />
+            <button
+                type="button"
+                class={[
+                    'btn btn-ghost',
+                    point.through || point.fillet || point.chamfer ? '' : 'text-muted'
+                ]}
+                title="Arc and corner of point {index}"
+                aria-label="Arc and corner of point {index}"
+                aria-expanded={open === key}
+                onclick={() => (open = open === key ? null : key)}>
+                <Icon icon={ellipsis} />
+            </button>
+            <button
+                type="button"
+                class="btn btn-ghost text-muted"
+                title="Remove point {index}"
+                aria-label="Remove point {index}"
+                disabled={infos.length <= (closed ? 3 : 2)}
+                onclick={() => removePoint(path, index)}>
+                <Icon icon={trash} />
+            </button>
+        </div>
+        {#if open === key}
+            <div class="ml-8 grid grid-cols-2 gap-2 border-l pl-3">
+                {#if closed || index > 0}
+                    <label class="col-span-2 flex items-center gap-2 text-xs">
+                        <input
+                            type="checkbox"
+                            checked={!!point.through}
+                            onchange={() => toggleArc(path, infos, index)} />
+                        Arc from point {closed
+                            ? (index + infos.length - 1) % infos.length
+                            : index - 1}
+                    </label>
+                {/if}
+                {#if point.through}
+                    <ExprInput
+                        label="Through x"
+                        {unit}
+                        info={point.through.x}
+                        commit={set(`${at}.through.x`)} />
+                    <ExprInput
+                        label="Through z"
+                        {unit}
+                        info={point.through.z}
+                        commit={set(`${at}.through.z`)} />
+                {/if}
+                {#if closed}
+                    <ExprInput
+                        label="Fillet radius"
+                        {unit}
+                        info={or(point.fillet)}
+                        commit={set(`${at}.fillet`)} />
+                    <ExprInput
+                        label="Chamfer"
+                        {unit}
+                        info={or(point.chamfer)}
+                        commit={set(`${at}.chamfer`)} />
+                {/if}
+            </div>
+        {/if}
+    {/each}
+    <div class="mt-1">
+        <button type="button" class="btn btn-ghost" onclick={() => addPoint(path, infos, closed)}>
+            <Icon icon={plus} /> Add point
+        </button>
+    </div>
+{/snippet}
 
 <div class="grid gap-3">
     {#if space || isSolid(shape.type)}
@@ -126,7 +297,26 @@
             <ExprInput label="z min" {unit} info={shape.min.z!} commit={set('min.z')} />
             <ExprInput label="z max" {unit} info={shape.max.z!} commit={set('max.z')} />
         </div>
-    {:else if shape.type === 'polygon'}
+    {:else if shape.type === 'polygon' || shape.type === 'path'}
+        {#if shape.type === 'path'}
+            <div class="grid grid-cols-2 gap-3">
+                <ExprInput label="Width" {unit} info={shape.width} commit={set('width')} />
+                <label class="flex flex-col gap-1">
+                    <span class="label">Ends</span>
+                    <select
+                        class="control"
+                        value={shape.ends ?? 'round'}
+                        onchange={(event) => {
+                            if (source.type !== 'path') return;
+                            const ends = event.currentTarget.value as 'round' | 'flat';
+                            return commit({ ...source, ends: ends === 'round' ? undefined : ends });
+                        }}>
+                        <option value="round">Round</option>
+                        <option value="flat">Flat</option>
+                    </select>
+                </label>
+            </div>
+        {/if}
         {#if text != null}
             <div class="grid gap-2">
                 <label class="flex flex-col gap-1">
@@ -169,38 +359,15 @@
             </div>
         {:else}
             <div class="grid gap-1">
-                <div class="text-muted grid grid-cols-[2rem_1fr_1fr_2rem] gap-2 text-xs">
-                    <span>#</span>
-                    <span>x ({unit})</span>
-                    <span>z ({unit})</span>
-                    <span></span>
-                </div>
-                {#each shape.points as point, index (index)}
-                    <div class="grid grid-cols-[2rem_1fr_1fr_2rem] items-center gap-2">
-                        <span class="text-muted text-xs tabular-nums">{index}</span>
-                        <ExprInput {unit} info={point.x!} commit={set(`points[${index}].x`)} />
-                        <ExprInput {unit} info={point.z!} commit={set(`points[${index}].z`)} />
-                        <button
-                            type="button"
-                            class="btn btn-ghost text-muted"
-                            title="Remove point {index}"
-                            aria-label="Remove point {index}"
-                            disabled={shape.points.length <= 3}
-                            onclick={() => removePoint(index)}>
-                            <Icon icon={trash} />
-                        </button>
-                    </div>
-                {/each}
-                <div class="mt-1 flex gap-1">
-                    <button type="button" class="btn btn-ghost" onclick={addPoint}>
-                        <Icon icon={plus} /> Add point
-                    </button>
+                {@render pointList(shape.points, 'points', shape.type === 'polygon')}
+                <div class="mt-1 flex flex-wrap gap-1">
                     <button
                         type="button"
                         class="btn btn-ghost"
                         title="Edit or paste all points as text"
                         onclick={() => {
-                            if (source.type === 'polygon') text = formatPoints(source.points);
+                            if (source.type === 'polygon' || source.type === 'path')
+                                text = formatPoints(source.points);
                         }}>
                         Edit as text
                     </button>
@@ -211,8 +378,31 @@
                         onclick={copyPoints}>
                         {copied ? 'Copied' : 'Copy points'}
                     </button>
+                    {#if shape.type === 'polygon'}
+                        <button type="button" class="btn btn-ghost" onclick={addHole}>
+                            <Icon icon={plus} /> Add hole
+                        </button>
+                    {/if}
                 </div>
             </div>
+            {#if shape.type === 'polygon'}
+                {#each shape.holes ?? [] as hole, h (h)}
+                    <div class="grid gap-1">
+                        <div class="flex items-center justify-between">
+                            <span class="label">Hole {h}</span>
+                            <button
+                                type="button"
+                                class="btn btn-ghost text-muted"
+                                title="Remove hole {h}"
+                                aria-label="Remove hole {h}"
+                                onclick={() => removeHole(h)}>
+                                <Icon icon={trash} />
+                            </button>
+                        </div>
+                        {@render pointList(hole, `holes.${h}`, true)}
+                    </div>
+                {/each}
+            {/if}
         {/if}
     {:else if shape.type === 'circle' || shape.type === 'ellipse' || shape.type === 'ring'}
         <div class="grid grid-cols-2 gap-3">
@@ -301,6 +491,7 @@
             </div>
             <ExprInput label="From" {unit} info={shape.from} commit={set('from')} />
             <ExprInput label="To" {unit} info={shape.to} commit={set('to')} />
+            <ExprInput label="Taper" unit="°" info={or(shape.taper)} commit={set('taper')} />
         </div>
     {/if}
 
@@ -309,11 +500,19 @@
             Leave both angles empty for a whole ring; the arc runs counterclockwise from the start
             angle to the end angle. An inner radius of 0 makes a disk or a pie slice.
         {:else if shape.type === 'polygon'}
-            Points in order around the polygon; the last joins the first. Edges must not cross.
+            Points in order around the polygon; the last joins the first. Edges must not cross, and
+            holes lie inside apart from each other. Under
+            <Icon icon={ellipsis} class="inline" />, an arc point makes the edge into a point an arc
+            through it, and a fillet or chamfer rounds or cuts the corner between two straight
+            edges.
+        {:else if shape.type === 'path'}
+            A trace of the width along its points; an arc point makes the stretch into a point an
+            arc through it. Bends are round.
         {:else if shape.type === 'cylinder'}
             Leave the inner radius empty for a solid cylinder.
         {:else if shape.type === 'extrusion'}
-            Its profile is set through the API for now.
+            Its profile is set through the API for now. A taper leans the sides in by its angle from
+            the start towards the end; a negative one leans them out.
         {/if}
         {#if !space && !isSolid(shape.type)}
             Angles in degrees from +x towards +z, counterclockwise in the view.

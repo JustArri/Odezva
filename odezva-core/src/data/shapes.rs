@@ -5,12 +5,13 @@
 use crate::{
     Real,
     data::{
+        contours::{self, Piece},
         domain::Dimension,
         field::FieldSet,
         geometry::{Axis, Bounds, Point},
         model::{Body, ModelObject},
         node::Operation,
-        object::{Shape, profile_axes},
+        object::{PathEnds, Shape, Vertex, profile_axes},
         transform::Affine,
     },
     expressions::engine::ExpressionValue,
@@ -40,6 +41,23 @@ pub enum Outline {
         inner: Real,
         outer: Real,
         sector: Option<(Real, Real)>,
+    },
+    /// Loops of straight and circular pieces in the shape's own (x, z),
+    /// at `center + axes·q`: what is inside an odd number of them. A
+    /// polygon with arcs, bevels or holes.
+    Contour {
+        center: [Real; 2],
+        axes: [[Real; 2]; 2],
+        loops: Vec<Vec<Piece>>,
+    },
+    /// The points within `half` of the line of `pieces`, in the shape's
+    /// own (x, z), at `center + axes·q`, its ends as `ends` says: a path.
+    Trace {
+        center: [Real; 2],
+        axes: [[Real; 2]; 2],
+        pieces: Vec<Piece>,
+        half: Real,
+        ends: PathEnds,
     },
     /// A 3D shape: `solid` as written, moved by `map`. `inverse` takes a
     /// point back into the solid's own coordinates.
@@ -75,11 +93,14 @@ pub enum Solid {
     },
     /// `profile` is a plane outline whose (x, z) are the profile's two
     /// axes ([`profile_axes`]).
+    /// `taper` is how far the sides move in per unit along the axis, from
+    /// `from`: the tangent of the taper angle.
     Extrusion {
         axis: Axis,
         from: Real,
         to: Real,
         profile: Box<Outline>,
+        taper: Real,
     },
 }
 
@@ -153,6 +174,7 @@ impl Solid {
                 from,
                 to,
                 profile,
+                taper,
             } => {
                 if from >= to {
                     return Err(ShapeError::Empty {
@@ -170,14 +192,38 @@ impl Solid {
                     y: None,
                     z: point.get(b).copied(),
                 };
+                let vertex = |v: Vertex<Real>| {
+                    let at = Point {
+                        anchor: None,
+                        x: v.x,
+                        y: v.y,
+                        z: v.z,
+                    };
+                    Vertex {
+                        through: v.through.map(plane),
+                        ..Vertex::from(plane(at))
+                    }
+                    .with_bevels(v.fillet, v.chamfer)
+                };
+                let vertices = |points: Vec<Vertex<Real>>| points.into_iter().map(vertex).collect();
                 let flat = (**profile).clone().map(&mut |_, value| value);
                 let flat = match flat {
                     Shape::Box { min, max } => Shape::Box {
                         min: plane(min),
                         max: plane(max),
                     },
-                    Shape::Polygon { points } => Shape::Polygon {
-                        points: points.into_iter().map(plane).collect(),
+                    Shape::Polygon { points, holes } => Shape::Polygon {
+                        points: vertices(points),
+                        holes: holes.into_iter().map(vertices).collect(),
+                    },
+                    Shape::Path {
+                        points,
+                        width,
+                        ends,
+                    } => Shape::Path {
+                        points: vertices(points),
+                        width,
+                        ends,
                     },
                     Shape::Circle { center, radius } => Shape::Circle {
                         center: plane(center),
@@ -207,11 +253,32 @@ impl Solid {
                         ));
                     }
                 };
+                let profile = Outline::new(&flat, Dimension::Two)?;
+                let taper = match taper {
+                    None => 0.0,
+                    Some(angle) => {
+                        if angle.abs() >= std::f64::consts::FRAC_PI_2 - 1e-9 {
+                            return invalid(format!(
+                                "the taper of {}° is not below 90° either way",
+                                angle.to_degrees()
+                            ));
+                        }
+                        if *angle != 0.0 && profile.depth([0.0, 0.0]).is_none() {
+                            return invalid(
+                                "a taper needs a polygon, a path, a box, a circle or a ring \
+                                 as the profile"
+                                    .into(),
+                            );
+                        }
+                        angle.tan()
+                    }
+                };
                 Ok(Solid::Extrusion {
                     axis: *axis,
                     from: *from,
                     to: *to,
-                    profile: Box::new(Outline::new(&flat, Dimension::Two)?),
+                    profile: Box::new(profile),
+                    taper,
                 })
             }
             other => invalid(format!("{} shapes are not solids", other.kind().name())),
@@ -247,17 +314,20 @@ impl Solid {
                 from,
                 to,
                 profile,
+                taper,
             } => {
                 let flat = profile.bounds();
+                // A side leaning out reaches past the profile at the far end.
+                let grow = (-(to - from) * taper).max(0.0);
                 let [a, b] = profile_axes(*axis);
                 let mut min = [0.0; 3];
                 let mut max = [0.0; 3];
                 min[index(*axis)] = *from;
                 max[index(*axis)] = *to;
-                min[index(a)] = flat.min.x.unwrap_or(0.0);
-                max[index(a)] = flat.max.x.unwrap_or(0.0);
-                min[index(b)] = flat.min.z.unwrap_or(0.0);
-                max[index(b)] = flat.max.z.unwrap_or(0.0);
+                min[index(a)] = flat.min.x.unwrap_or(0.0) - grow;
+                max[index(a)] = flat.max.x.unwrap_or(0.0) + grow;
+                min[index(b)] = flat.min.z.unwrap_or(0.0) - grow;
+                max[index(b)] = flat.max.z.unwrap_or(0.0) + grow;
                 (min, max)
             }
         }
@@ -297,13 +367,14 @@ impl Solid {
                 from,
                 to,
                 profile,
+                taper,
             } => {
                 let w = p[index(*axis)];
                 if w < *from || w > *to {
                     return false;
                 }
                 let [a, b] = profile_axes(*axis);
-                profile.contains(&Point::xz(p[index(a)], p[index(b)]))
+                profile.contains_at([p[index(a)], p[index(b)]], (w - from) * taper)
             }
         }
     }
@@ -428,6 +499,42 @@ fn crossing_edges(points: &[[Real; 2]]) -> Option<(usize, usize)> {
     None
 }
 
+fn place(center: &[Real; 2], axes: &[[Real; 2]; 2], q: [Real; 2]) -> [Real; 2] {
+    let m = times(axes, q);
+    [center[0] + m[0], center[1] + m[1]]
+}
+
+/// The box around pieces at `center + axes·q`, grown by `half` of their
+/// own units either side, as a trace's width is.
+fn pieces_bounds<'a>(
+    center: &[Real; 2],
+    axes: &[[Real; 2]; 2],
+    pieces: impl Iterator<Item = &'a Piece>,
+    half: Real,
+) -> ([Real; 2], [Real; 2]) {
+    let mut low = [Real::INFINITY; 2];
+    let mut high = [Real::NEG_INFINITY; 2];
+    let reach = half_extent(axes).map(|r| r * half);
+    for piece in pieces {
+        for (i, row) in axes.iter().enumerate() {
+            for q in piece.extremes(*row) {
+                let p = place(center, axes, q);
+                low[i] = low[i].min(p[i] - reach[i]);
+                high[i] = high[i].max(p[i] + reach[i]);
+            }
+        }
+    }
+    (low, high)
+}
+
+/// The largest coordinate of the pieces' ends, for tolerances.
+fn pieces_size<'a>(pieces: impl Iterator<Item = &'a Piece>) -> Real {
+    pieces
+        .flat_map(|piece| [piece.start(), piece.end()])
+        .flat_map(|p| p.map(Real::abs))
+        .fold(Real::MIN_POSITIVE, Real::max)
+}
+
 /// The angle of (dx, dz) from +x towards +z, in [0, τ).
 fn angle_of(dx: Real, dz: Real) -> Real {
     dz.atan2(dx).rem_euclid(TAU)
@@ -499,6 +606,135 @@ impl Outline {
         }
     }
 
+    /// How far inside a plane outline (x, z) lies, as a profile is taken:
+    /// the distance to its boundary, negative outside. `None` for outlines
+    /// that do not give it: ellipses that are not circles, intervals,
+    /// solids and booleans.
+    pub fn depth(&self, q: [Real; 2]) -> Option<Real> {
+        let inside = self.contains(&Point::xz(q[0], q[1]));
+        let distance = match self {
+            Outline::Polygon(points) => (0..points.len())
+                .map(|i| {
+                    Piece::Line {
+                        a: points[i],
+                        b: points[(i + 1) % points.len()],
+                    }
+                    .distance(q)
+                })
+                .fold(Real::INFINITY, Real::min),
+            Outline::Contour {
+                center,
+                axes,
+                loops,
+            } => contours::distance(
+                &loops.iter().flatten().copied().collect::<Vec<_>>(),
+                local(axes, *center, q)?,
+            ),
+            Outline::Trace {
+                center,
+                axes,
+                pieces,
+                half,
+                ..
+            } => return Some(half - contours::distance(pieces, local(axes, *center, q)?)),
+            Outline::Ellipse { center, axes } => {
+                let r = axes[0][0];
+                if axes[0][1] != 0.0 || axes[1][0] != 0.0 || axes[1][1] != r {
+                    return None;
+                }
+                (r - (q[0] - center[0]).hypot(q[1] - center[1])).abs()
+            }
+            Outline::Ring {
+                center,
+                axes,
+                inner,
+                outer,
+                sector,
+            } => {
+                if *axes != IDENTITY {
+                    return None;
+                }
+                let (start, sweep) = sector.unwrap_or((0.0, TAU));
+                let arc = |radius: Real| Piece::Arc {
+                    center: *center,
+                    radius,
+                    start,
+                    sweep,
+                };
+                let mut pieces = vec![arc(*outer)];
+                if *inner > 0.0 {
+                    pieces.push(arc(*inner));
+                }
+                if sector.is_some() {
+                    let at = |r: Real, t: Real| [center[0] + r * t.cos(), center[1] + r * t.sin()];
+                    for t in [start, start + sweep] {
+                        pieces.push(Piece::Line {
+                            a: at(*inner, t),
+                            b: at(*outer, t),
+                        });
+                    }
+                }
+                contours::distance(&pieces, q)
+            }
+            Outline::Interval { .. } | Outline::Solid { .. } | Outline::Boolean { .. } => {
+                return None;
+            }
+        };
+        Some(if inside { distance } else { -distance })
+    }
+
+    /// Whether a profile holds (x, z) with its sides moved `inward` in
+    /// (out when negative), as a taper moves them.
+    pub fn contains_at(&self, q: [Real; 2], inward: Real) -> bool {
+        if inward == 0.0 {
+            return self.contains(&Point::xz(q[0], q[1]));
+        }
+        let bounds = self.bounds();
+        let size = [bounds.min.x, bounds.min.z, bounds.max.x, bounds.max.z]
+            .into_iter()
+            .flatten()
+            .map(Real::abs)
+            .fold(Real::MIN_POSITIVE, Real::max);
+        self.depth(q)
+            .is_some_and(|depth| depth >= inward - 1e-12 * size)
+    }
+
+    /// A plane outline's corners and the ends of its pieces, where they
+    /// are, for mesh lines; a trace's, its line's ends and bends either
+    /// side of it. Empty for curves without corners.
+    pub fn corners(&self) -> Vec<[Real; 2]> {
+        match self {
+            Outline::Polygon(points) => points.clone(),
+            Outline::Contour {
+                center,
+                axes,
+                loops,
+            } => loops
+                .iter()
+                .flatten()
+                .map(|piece| place(center, axes, piece.start()))
+                .collect(),
+            Outline::Trace {
+                center,
+                axes,
+                pieces,
+                half,
+                ..
+            } => {
+                let half = *half;
+                pieces
+                    .iter()
+                    .flat_map(|piece| [piece.start(), piece.end()])
+                    .flat_map(|p| {
+                        [[half, 0.0], [-half, 0.0], [0.0, half], [0.0, -half]]
+                            .map(|[u, v]| place(center, axes, [p[0] + u, p[1] + v]))
+                    })
+                    .collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
     /// The outline of a shape whose fields are constant, in `dimension`;
     /// an error when it is empty or not a simple figure.
     pub fn new(shape: &Shape<Real>, dimension: Dimension) -> Result<Self, ShapeError> {
@@ -539,8 +775,20 @@ impl Outline {
                     [x0, z1],
                 ]))
             }
-            Shape::Polygon { points } => {
-                let points: Vec<_> = points.iter().map(xz).collect();
+            Shape::Polygon { points, holes } => {
+                let plain = holes.is_empty()
+                    && points
+                        .iter()
+                        .all(|v| v.through.is_none() && v.fillet.is_none() && v.chamfer.is_none());
+                if !plain {
+                    return Ok(Outline::Contour {
+                        center: [0.0, 0.0],
+                        axes: IDENTITY,
+                        loops: contours::polygon_loops(points, holes)
+                            .map_err(ShapeError::Invalid)?,
+                    });
+                }
+                let points: Vec<_> = points.iter().map(|v| xz(&v.at().cloned())).collect();
                 let twice_area = twice_area(&points);
                 let scale = points
                     .iter()
@@ -559,6 +807,17 @@ impl Outline {
                 }
                 Ok(Outline::Polygon(points))
             }
+            Shape::Path {
+                points,
+                width,
+                ends,
+            } => Ok(Outline::Trace {
+                center: [0.0, 0.0],
+                axes: IDENTITY,
+                pieces: contours::path_line(points).map_err(ShapeError::Invalid)?,
+                half: width / 2.0,
+                ends: *ends,
+            }),
             Shape::Circle { center, radius } => Ok(Outline::Ellipse {
                 center: xz(center),
                 axes: [[*radius, 0.0], [0.0, *radius]],
@@ -667,6 +926,28 @@ impl Outline {
                 outer,
                 sector,
             },
+            Outline::Contour {
+                center,
+                axes,
+                loops,
+            } => Outline::Contour {
+                center: point(center),
+                axes: product(&matrix, &axes),
+                loops,
+            },
+            Outline::Trace {
+                center,
+                axes,
+                pieces,
+                half,
+                ends,
+            } => Outline::Trace {
+                center: point(center),
+                axes: product(&matrix, &axes),
+                pieces,
+                half,
+                ends,
+            },
         }
     }
 
@@ -727,6 +1008,18 @@ impl Outline {
                     max: Point::z(*end),
                 };
             }
+            Outline::Contour {
+                center,
+                axes,
+                loops,
+            } => pieces_bounds(center, axes, loops.iter().flatten(), 0.0),
+            Outline::Trace {
+                center,
+                axes,
+                pieces,
+                half,
+                ..
+            } => pieces_bounds(center, axes, pieces.iter(), *half),
             Outline::Polygon(points) => points.iter().fold(
                 ([Real::INFINITY; 2], [Real::NEG_INFINITY; 2]),
                 |(low, high), p| {
@@ -867,6 +1160,21 @@ impl Outline {
             Outline::Ellipse { center, axes } => {
                 local(axes, *center, [x, z]).is_some_and(|[u, v]| u * u + v * v <= 1.0 + 1e-12)
             }
+            Outline::Contour {
+                center,
+                axes,
+                loops,
+            } => local(axes, *center, [x, z]).is_some_and(|q| {
+                contours::loops_contain(loops, q, 1e-12 * pieces_size(loops.iter().flatten()))
+            }),
+            Outline::Trace {
+                center,
+                axes,
+                pieces,
+                half,
+                ends,
+            } => local(axes, *center, [x, z])
+                .is_some_and(|q| contours::trace_contains(pieces, *half, *ends, q)),
             Outline::Ring {
                 center,
                 axes,
@@ -953,39 +1261,31 @@ mod tests {
 
     #[test]
     fn polygons_contain_their_inside_and_edges_and_refuse_crossings() {
-        let l_shape = outline(Shape::Polygon {
-            points: vec![
-                p(0.0, 0.0),
-                p(2.0, 0.0),
-                p(2.0, 1.0),
-                p(1.0, 1.0),
-                p(1.0, 2.0),
-                p(0.0, 2.0),
-            ],
-        });
+        let l_shape = outline(Shape::polygon(vec![
+            p(0.0, 0.0),
+            p(2.0, 0.0),
+            p(2.0, 1.0),
+            p(1.0, 1.0),
+            p(1.0, 2.0),
+            p(0.0, 2.0),
+        ]));
         assert!(l_shape.contains(&p(0.5, 1.5)));
         assert!(!l_shape.contains(&p(1.5, 1.5)));
         assert!(l_shape.contains(&p(2.0, 0.5)));
 
-        let bow_tie = Shape::Polygon {
-            points: vec![p(0.0, 0.0), p(1.0, 1.0), p(1.0, 0.0), p(0.0, 1.0)],
-        };
+        let bow_tie = Shape::polygon(vec![p(0.0, 0.0), p(1.0, 1.0), p(1.0, 0.0), p(0.0, 1.0)]);
         assert!(matches!(
             Outline::new(&bow_tie, Dimension::Two),
             Err(ShapeError::Invalid(message)) if message.contains("cross")
         ));
-        let flat = Shape::Polygon {
-            points: vec![p(0.0, 0.0), p(1.0, 0.0), p(2.0, 0.0)],
-        };
+        let flat = Shape::polygon(vec![p(0.0, 0.0), p(1.0, 0.0), p(2.0, 0.0)]);
         assert!(Outline::new(&flat, Dimension::Two).is_err());
     }
 
     #[test]
     fn a_polygon_turns_about_its_pivot() {
         let triangle = turned(
-            Shape::Polygon {
-                points: vec![p(0.0, 0.0), p(3.0, 0.0), p(0.0, 3.0)],
-            },
+            Shape::polygon(vec![p(0.0, 0.0), p(3.0, 0.0), p(0.0, 3.0)]),
             TAU / 2.0,
             p(1.0, 1.0),
         );
@@ -1186,6 +1486,7 @@ mod tests {
                     },
                     radius: 1.0,
                 }),
+                taper: None,
             },
             Dimension::Three,
         )

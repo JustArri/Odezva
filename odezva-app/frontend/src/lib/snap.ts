@@ -28,6 +28,10 @@ export function features(shape: Outline): Features {
         const edges = closed(shape.points);
         return { points: [...shape.points, ...edges.map(([a, b]) => mid(a, b))], edges };
     }
+    if (shape.kind === 'loops') {
+        const edges = shape.loops.flatMap(closed);
+        return { points: shape.loops.flat(), edges };
+    }
     const { center, axes } = shape;
     const at = (radius: number, angle: number): XZ => {
         const [c, s] = [radius * Math.cos(angle), radius * Math.sin(angle)];
@@ -169,6 +173,7 @@ export function directions(shape: Outline): number[] {
     const angle = ([x, z]: XZ) => ((Math.atan2(z, x) % Math.PI) + Math.PI) % Math.PI;
     if (shape.kind === 'polygon')
         return closed(shape.points).map(([a, b]) => angle([b[0] - a[0], b[1] - a[1]]));
+    if (shape.kind === 'loops') return [];
     const { axes } = shape;
     const along = (t: number): XZ => [
         axes[0][0] * Math.cos(t) + axes[0][1] * Math.sin(t),
