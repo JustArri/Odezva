@@ -100,8 +100,12 @@ and blue z, each lettered at its tip.
   fewest cells per wavelength.
 - In the excitations section the selected plane wave shows as an arrow
   along its travel with a red one along its E, a waveguide port as its
-  face; in the outputs section a probe shows as a dot and a monitor as its
-  region's box.
+  face; in the outputs section a probe shows as a dot, a monitor as its
+  region's box, a voltage as its path, a dot at its start and an arrow at
+  its end, and a current as its loop with an arrow the way it runs. Paths
+  and loops lie where the solver takes them once the mesh is shown: a
+  path's ends on the nearest mesh lines, a loop's sides and plane on the
+  nearest cell centers.
 - Shapes and transforms are edited in the form: x, y and z, and the axis a
   rotation turns about.
 
@@ -123,7 +127,10 @@ scales), the selected entry's form on the right. Geometry, materials,
 domain, elements, excitations and outputs all show it. The canvas draws
 the domain with its padding, the objects' bounding box (dashed), the
 objects in their material colors in the list's order (the last in front),
-each face's boundary, ports on their faces and plane waves as arrows.
+each face's boundary, ports on their faces and plane waves as arrows. In
+the outputs section it draws the selected output as the 3D view does: a
+probe's point, a monitor's region, a voltage's path or a current's loop,
+snapped to the mesh while it is shown.
 
 - **The list's order is the drawing order**: the last entry is in front
   and wins where objects overlap. Drag rows to reorder them: the dragged

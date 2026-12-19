@@ -1,8 +1,9 @@
 # Voltage and current monitors
 
-Status: phase 1 built (2026-12-19): the outputs, the 2D and 3D FDTD on
-the CPU and the GPU, and the outputs form; the drawing in the canvas and
-3D view is left. Item 4 of the [roadmap](roadmap.md#4-fields); the 2D
+Status: phases 1 and 2 built (2026-12-19): the outputs, the 2D and 3D
+FDTD on the CPU and the GPU, the outputs form, and the drawing in the 2D
+canvas and the 3D view. Phase 3, line impedance for waveguide ports, is
+a design of its own. Item 4 of the [roadmap](roadmap.md#4-fields); the 2D
 FDTD's last missing output.
 
 A **voltage monitor** records V = ∫E·dl along a path, a **current
@@ -131,10 +132,13 @@ port's path gives the port's voltage.
 - The outputs form has **Voltage** and **Current** (built in phase 1),
   with positions on every axis of the project, as every output form
   already had.
-- The 2D canvas and the 3D view draw a voltage path as its edge path
-  with an arrow from `position` to `end`, and a current loop as its
-  rectangle with an arrow round it; both from the mesh once it exists,
-  so the snapping shows.
+- The 2D canvas and the 3D view draw the selected voltage path as its
+  edge path, a dot at `position` and an arrow at `end`, and the selected
+  current loop as its rectangle with an arrow along its first side, the
+  way it runs (built in phase 2). While the mesh is shown they snap as
+  the solver does, ends to the extent's nearest nodes, sides and the flat
+  axis' plane to its nearest cell centers; without it they lie where the
+  form puts them.
 - Results plot as probes do: the time signal, the spectrum, magnitude
   and phase, dB.
 

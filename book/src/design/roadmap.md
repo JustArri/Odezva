@@ -105,7 +105,7 @@ Left from the [conversion results](conversion.md):
   show already.
 - **Voltage and current monitors** (E along a path, H around a loop), in
   2D and 3D: built (2026-12-19, [design](voltage-current-monitors.md))
-  in both FDTDs and the outputs form; drawing them in the views is left.
+  in both FDTDs, the outputs form, the 2D canvas and the 3D view.
 - **Compressed recordings**: done (2026-12-18): field monitors packed per
   frame (f32 by default, a *precision* per monitor), byte-shuffled and
   compressed with zstd as they record, served as f64; time monitors keep
