@@ -66,6 +66,10 @@ pub struct Capabilities {
     #[serde(default)]
     pub simultaneous: bool,
     pub boundaries: Vec<Boundary>,
+    /// Booleans of the geometry tree: unions, subtractions and
+    /// intersections of shapes.
+    #[serde(default)]
+    pub booleans: bool,
     /// Shape types; absent means boxes only.
     #[serde(default = "boxes")]
     pub shapes: Vec<ShapeKind>,

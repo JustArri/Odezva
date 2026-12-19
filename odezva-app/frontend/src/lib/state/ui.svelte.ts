@@ -19,7 +19,6 @@ interface Layout {
     bottomTab: BottomTab;
     bottomOpen: boolean;
     bottomHeight: number;
-    geometryOpen: boolean;
     geometryRanges: Record<string, ViewRange>;
     playbackFps: number;
     playbackSmooth: boolean;
@@ -99,7 +98,6 @@ const defaults: Layout = {
     bottomTab: 'jobs',
     bottomOpen: true,
     bottomHeight: 176,
-    geometryOpen: true,
     geometryRanges: {},
     playbackFps: 15,
     playbackSmooth: true,
@@ -182,13 +180,6 @@ export const ui = {
     },
     set bottomHeight(height: number) {
         state.bottomHeight = Math.max(BOTTOM_MIN, Math.round(height));
-        remember();
-    },
-    get geometryOpen() {
-        return state.geometryOpen;
-    },
-    set geometryOpen(open: boolean) {
-        state.geometryOpen = open;
         remember();
     },
     geometryRange(projectId: string): ViewRange | null {

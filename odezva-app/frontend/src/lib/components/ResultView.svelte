@@ -15,7 +15,9 @@
     import { ui } from '$lib/state/ui.svelte';
     import { errorMessage } from '$lib/api/fetch';
     import { constant, objectSpans } from '$lib/geometry';
-    import { drawOrder, outline, outlinePath } from '$lib/shapes';
+    import { outline, outlinePath } from '$lib/shapes';
+    import { bodyLeaves, drawnBodies } from '$lib/tree';
+    import { objectOf } from '$lib/nodes';
     import { objectWorld, svgMatrix } from '$lib/transform';
     import { cssColor } from '$lib/materials';
     import {
@@ -616,7 +618,7 @@
     // Objects behind field plots, in display length units.
     const geometry = $derived<PlotBand[]>(
         objectSpans(details).map((span) => {
-            const object = details.geometry.find((o) => o.id === span.id);
+            const object = objectOf(details, span.id);
             const material = details.materials.find((m) => m.id === object?.material);
             return { start: span.start, end: span.end, color: cssColor(material, 0.14) };
         })
@@ -631,20 +633,24 @@
                   up: span(grid['grid.z'])
               })
             : details.domain.dimension === 'two'
-              ? drawOrder(details).flatMap((object) => {
-                    const form = outline(object.shape);
-                    const world = objectWorld(details, object);
-                    if (!form || !world) return [];
-                    const material = details.materials.find((m) => m.id === object.material);
-                    return [
-                        {
-                            name: object.name,
-                            path: outlinePath(form),
-                            matrix: svgMatrix(world),
-                            fill: cssColor(material)
-                        }
-                    ];
-                })
+              ? drawnBodies(details).flatMap(({ node, body }) =>
+                    bodyLeaves(body).flatMap((object) => {
+                        const form = outline(object.shape);
+                        const world = objectWorld(details, object);
+                        if (!form || !world) return [];
+                        // A boolean's operands in its material: their outlines show
+                        // what it is made of.
+                        const material = details.materials.find((m) => m.id === node.material);
+                        return [
+                            {
+                                name: object.name,
+                                path: outlinePath(form),
+                                matrix: svgMatrix(world),
+                                fill: cssColor(material)
+                            }
+                        ];
+                    })
+                )
               : []
     );
 

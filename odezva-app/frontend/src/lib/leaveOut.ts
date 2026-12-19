@@ -2,11 +2,10 @@ import type { Disabled, ProjectDetails, SolverSetupString } from '$lib/generated
 import { isInside } from '$lib/tree';
 
 /** The lists of a setup's `disabled`, as the API names them. */
-export type LeftOutKind = 'groups' | 'objects' | 'elements' | 'excitations' | 'outputs';
+export type LeftOutKind = 'geometry' | 'elements' | 'excitations' | 'outputs';
 
 const KINDS: [LeftOutKind, string, string][] = [
-    ['groups', 'group', 'groups'],
-    ['objects', 'object', 'objects'],
+    ['geometry', 'geometry node', 'geometry nodes'],
     ['elements', 'element', 'elements'],
     ['excitations', 'excitation', 'excitations'],
     ['outputs', 'output', 'outputs']
@@ -35,13 +34,13 @@ export function withLeftOut(
     return Object.keys(next).length ? next : undefined;
 }
 
-/** Whether a group or object is left out with a group the setup lists. */
+/** Whether a node is left out with a group or boolean the setup lists. */
 export function leftOutByGroup(
     details: ProjectDetails,
     disabled: Disabled | undefined,
     parent: number | null | undefined
 ): boolean {
-    return (disabled?.groups ?? []).some((group) => isInside(details, parent, group));
+    return (disabled?.geometry ?? []).some((holder) => isInside(details, parent, holder));
 }
 
 /** "2 objects, 1 output": what a setup leaves out, as listed. */
@@ -76,17 +75,16 @@ export function leavingOutExcitation(
     return next;
 }
 
-/** Names of the setups that leave out `id` of `kind`, directly or with a group. */
+/** Names of the setups that leave out node `id`, directly or with what holds it. */
 export function setupsLeavingOut(
     details: ProjectDetails,
-    kind: 'groups' | 'objects',
     id: number,
     parent: number | null | undefined
 ): string[] {
     return details.setups
         .filter(
             (entry) =>
-                isLeftOut(entry.setup.disabled, kind, id) ||
+                isLeftOut(entry.setup.disabled, 'geometry', id) ||
                 leftOutByGroup(details, entry.setup.disabled, parent)
         )
         .map((entry) => entry.name);

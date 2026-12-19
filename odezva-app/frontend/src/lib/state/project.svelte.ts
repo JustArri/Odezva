@@ -144,9 +144,6 @@ export class ProjectStore {
                     change.data.deleted
                 );
                 break;
-            case 'Groups':
-                details.groups = apply(details.groups, change.data.updated, change.data.deleted);
-                break;
             case 'Elements':
                 details.elements = apply(
                     details.elements,

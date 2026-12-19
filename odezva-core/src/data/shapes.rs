@@ -8,7 +8,8 @@ use crate::{
         domain::Dimension,
         field::FieldSet,
         geometry::{Axis, Bounds, Point},
-        model::ModelObject,
+        model::{Body, ModelObject},
+        node::Operation,
         object::{Shape, profile_axes},
         transform::Affine,
     },
@@ -46,6 +47,11 @@ pub enum Outline {
         solid: Solid,
         map: Affine,
         inverse: Affine,
+    },
+    /// Its operands combined, in order, plane or solid alike: never empty.
+    Boolean {
+        operation: Operation,
+        operands: Vec<Outline>,
     },
 }
 
@@ -428,18 +434,69 @@ fn angle_of(dx: Real, dz: Real) -> Real {
 
 impl ModelObject {
     /// The object's outline where it is, transformed; `None` while a field
-    /// is not constant or the shape is not valid.
+    /// is not constant or a shape is not valid.
     pub fn outline(&self, dimension: Dimension) -> Option<Outline> {
-        let shape = constant_shape(&self.shape)?;
-        Some(
-            Outline::new(&shape, dimension)
-                .ok()?
-                .transformed(&self.transform),
-        )
+        self.body.outline(dimension)
+    }
+}
+
+impl Body {
+    /// The body's outline where it is; `None` while a field is not
+    /// constant or a shape is not valid.
+    pub fn outline(&self, dimension: Dimension) -> Option<Outline> {
+        match self {
+            Body::Shape {
+                shape, transform, ..
+            } => {
+                let shape = constant_shape(shape)?;
+                Some(Outline::new(&shape, dimension).ok()?.transformed(transform))
+            }
+            Body::Boolean {
+                operation,
+                operands,
+            } => Some(Outline::Boolean {
+                operation: *operation,
+                operands: operands
+                    .iter()
+                    .map(|operand| operand.outline(dimension))
+                    .collect::<Option<_>>()?,
+            }),
+        }
+    }
+}
+
+/// Two boxes' corners combined per axis: `low` of the mins, `high` of the
+/// maxes. An intersection that misses is left inverted, which contains no
+/// point.
+fn join(
+    a: &Bounds,
+    b: &Bounds,
+    low: fn(Real, Real) -> Real,
+    high: fn(Real, Real) -> Real,
+) -> Bounds {
+    let each = |p: &Point<Real>, q: &Point<Real>, f: fn(Real, Real) -> Real| Point {
+        x: p.x.zip(q.x).map(|(p, q)| f(p, q)).or(p.x),
+        y: p.y.zip(q.y).map(|(p, q)| f(p, q)).or(p.y),
+        z: p.z.zip(q.z).map(|(p, q)| f(p, q)).or(p.z),
+    };
+    Bounds {
+        min: each(&a.min, &b.min, low),
+        max: each(&a.max, &b.max, high),
     }
 }
 
 impl Outline {
+    /// The outline and, for a boolean, every outline in it, depth first:
+    /// what mesh lines and facets come from.
+    pub fn leaves(&self) -> Vec<&Outline> {
+        match self {
+            Outline::Boolean { operands, .. } => {
+                operands.iter().flat_map(Outline::leaves).collect()
+            }
+            _ => vec![self],
+        }
+    }
+
     /// The outline of a shape whose fields are constant, in `dimension`;
     /// an error when it is empty or not a simple figure.
     pub fn new(shape: &Shape<Real>, dimension: Dimension) -> Result<Self, ShapeError> {
@@ -550,6 +607,19 @@ impl Outline {
         if map.is_identity() {
             return self;
         }
+        if let Outline::Boolean {
+            operation,
+            operands,
+        } = self
+        {
+            return Outline::Boolean {
+                operation,
+                operands: operands
+                    .into_iter()
+                    .map(|operand| operand.transformed(map))
+                    .collect(),
+            };
+        }
         if let Outline::Solid {
             solid, map: inner, ..
         } = self
@@ -577,7 +647,7 @@ impl Outline {
                 }
             }
             Outline::Polygon(points) => Outline::Polygon(points.into_iter().map(point).collect()),
-            Outline::Solid { .. } => unreachable!("moved above"),
+            Outline::Solid { .. } | Outline::Boolean { .. } => unreachable!("moved above"),
             Outline::Ellipse { center, axes } => Outline::Ellipse {
                 center: point(center),
                 axes: product(&matrix, &axes),
@@ -598,9 +668,26 @@ impl Outline {
         }
     }
 
-    /// The smallest axis-aligned box around the outline.
+    /// The smallest axis-aligned box around the outline; a boolean's may
+    /// be larger, around what its operands allow.
     pub fn bounds(&self) -> Bounds {
         let ([x0, z0], [x1, z1]) = match self {
+            Outline::Boolean {
+                operation,
+                operands,
+            } => {
+                let mut boxes = operands.iter().map(Outline::bounds);
+                let first = boxes.next().expect("a boolean has operands");
+                return match operation {
+                    Operation::Subtract => first,
+                    Operation::Union => {
+                        boxes.fold(first, |a, b| join(&a, &b, Real::min, Real::max))
+                    }
+                    Operation::Intersect => {
+                        boxes.fold(first, |a, b| join(&a, &b, Real::max, Real::min))
+                    }
+                };
+            }
             Outline::Solid { solid, map, .. } => {
                 // The corners of the solid's own box, moved: exact unless
                 // the map turns it.
@@ -698,10 +785,56 @@ impl Outline {
         }
     }
 
-    /// Whether `point` lies in the outline, its edge included.
+    /// Whether a boolean holds a point, as the closure of its inside: the
+    /// raw combination holds a hair away from it, diagonally, the hair a
+    /// billionth of its size. A body so keeps the faces it shares with
+    /// what is cut from it, and faces of no thickness, as where two
+    /// operands merely touch, are dropped.
+    fn boolean_contains(
+        &self,
+        operation: Operation,
+        operands: &[Outline],
+        point: &Point<Real>,
+    ) -> bool {
+        let raw = |point: &Point<Real>| match operation {
+            Operation::Union => operands.iter().any(|operand| operand.contains(point)),
+            Operation::Intersect => operands.iter().all(|operand| operand.contains(point)),
+            Operation::Subtract => {
+                operands[0].contains(point)
+                    && !operands[1..].iter().any(|operand| operand.contains(point))
+            }
+        };
+        let bounds = self.bounds();
+        let span = |min: Option<Real>, max: Option<Real>| match (min, max) {
+            (Some(min), Some(max)) => (max - min).abs(),
+            _ => 0.0,
+        };
+        let size = span(bounds.min.x, bounds.max.x)
+            .max(span(bounds.min.y, bounds.max.y))
+            .max(span(bounds.min.z, bounds.max.z));
+        let hair = 1e-9 * size.max(Real::MIN_POSITIVE);
+        // The corners of a hair's box round it: on a face, at least one
+        // lies off it on each side.
+        (0..8).any(|corner: usize| {
+            let by = |axis: usize| if corner >> axis & 1 == 1 { hair } else { -hair };
+            let moved = Point {
+                x: point.x.map(|x| x + by(0)),
+                y: point.y.map(|y| y + by(1)),
+                z: point.z.map(|z| z + by(2)),
+            };
+            raw(&moved)
+        })
+    }
+
+    /// Whether `point` lies in the outline, its edge included; for a
+    /// subtraction, the operands taken away keep their edges.
     pub fn contains(&self, point: &Point<Real>) -> bool {
         let [x, z] = xz(point);
         match self {
+            Outline::Boolean {
+                operation,
+                operands,
+            } => self.boolean_contains(*operation, operands, point),
             Outline::Solid { solid, inverse, .. } => solid.contains(inverse.apply(xyz(point))),
             Outline::Interval { start, end } => (start..=end).contains(&&z),
             Outline::Polygon(points) => {

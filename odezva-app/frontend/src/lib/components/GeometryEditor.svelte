@@ -5,20 +5,28 @@
     import shapes from '@iconify-icons/lucide/shapes';
     import arrowUp from '@iconify-icons/lucide/arrow-up';
     import arrowDown from '@iconify-icons/lucide/arrow-down';
+    import unite from '@iconify-icons/lucide/squares-unite';
+    import subtract from '@iconify-icons/lucide/squares-subtract';
+    import intersect from '@iconify-icons/lucide/squares-intersect';
     import * as edits from '$lib/edits';
     import { errorMessage } from '$lib/api/fetch';
-    import type {
-        GroupInfo,
-        GroupPatch,
-        ObjectInfo,
-        ObjectPatch
-    } from '$lib/generated/editor/models';
+    import type { NodePatch, Operation } from '$lib/generated/editor/models';
     import {
         appendGroup,
         appendObject,
+        combine,
         confirmDeleteGroup,
         confirmDeleteObject
     } from '$lib/objects';
+    import {
+        booleanAround,
+        holdersOf,
+        isOperand,
+        objectOf,
+        operationLabels,
+        type HolderInfo,
+        type ObjectInfo
+    } from '$lib/nodes';
     import { interval, objectSpans, zRange } from '$lib/geometry';
     import type { ProjectStore } from '$lib/state/project.svelte';
     import { select, selectGroup, selectedGroup, selectedId } from '$lib/selection';
@@ -47,20 +55,33 @@
 
     const canvas = workspaceCanvas();
     const details = $derived(store.details!);
-    const groups = $derived(details.groups ?? []);
-    const object = $derived(details.geometry.find((entry) => entry.id === selectedId()) ?? null);
-    const group = $derived(groups.find((entry) => entry.id === selectedGroup()) ?? null);
+    const holders = $derived(holdersOf(details));
+    const object = $derived(objectOf(details, selectedId()) ?? null);
+    const group = $derived(holders.find((entry) => entry.id === selectedGroup()) ?? null);
     const unit = $derived(lengthUnits[details.units.length]);
     const flat = $derived(details.domain.dimension === 'two');
     const space = $derived(details.domain.dimension === 'three');
-    const materialOf = (id: number) => details.materials.find((material) => material.id === id);
+    // 1D models have no booleans.
+    const booleans = $derived(flat || space);
+    const materialOf = (id: number | null | undefined) =>
+        details.materials.find((material) => material.id === id);
+    const operationIcons = { union: unite, subtract, intersect };
 
     let collapsed = $state(new Set<number>());
     const rows = $derived(treeRows(details, collapsed));
     let error = $state<string | null>(null);
 
-    /** Where new entries go: into the selected group, or beside the selected object. */
+    /** Where new entries go: into the selected group or boolean, or beside the selected object. */
     const parent = $derived(group ? group.id : (object?.parent ?? null));
+
+    /** Nodes picked with Ctrl or Shift, to combine; the selected one first. */
+    let picked = $state<number[]>([]);
+    const selectedNodeId = $derived(object?.id ?? group?.id ?? null);
+    const combining = $derived(
+        selectedNodeId == null
+            ? picked
+            : [selectedNodeId, ...picked.filter((id) => id !== selectedNodeId)]
+    );
 
     async function attempt(work: () => Promise<unknown>) {
         error = null;
@@ -77,15 +98,20 @@
         );
     const addGroup = () =>
         attempt(async () => selectGroup(store.id, await appendGroup(store, details, parent)));
+    const combineInto = (operation: Operation) =>
+        attempt(async () => {
+            const id = await combine(store, details, combining, operation);
+            picked = [];
+            if (id != null) await selectGroup(store.id, id);
+        });
 
-    const patch = (id: number, fields: ObjectPatch) => edits.objects.update(store, id, fields);
-    const patchGroup = (id: number, fields: GroupPatch) => edits.groups.update(store, id, fields);
+    const patch = (id: number, fields: NodePatch) => edits.nodes.update(store, id, fields);
 
     const removeObject = (target: ObjectInfo) =>
         attempt(async () => {
             if (await confirmDeleteObject(store, target)) await select(store.id, 'geometry', null);
         });
-    const removeGroup = (target: GroupInfo) =>
+    const removeGroup = (target: HolderInfo) =>
         attempt(async () => {
             if (await confirmDeleteGroup(store, target)) await select(store.id, 'geometry', null);
         });
@@ -104,58 +130,55 @@
         return `${formatNumber(span.start)} … ${formatNumber(span.end)} ${unit}`;
     }
 
-    /** Groups a group may move into: not itself or one inside it. */
-    const parentsFor = (target: GroupInfo) =>
-        groups.filter((entry) => !isInside(details, entry.id, target.id));
+    /** Groups and booleans a node may move into: not itself or one inside it. */
+    const parentsFor = (target: { id: number }) =>
+        holders.filter((entry) => !isInside(details, entry.id, target.id));
+
+    /** A click on a row: selects it, or with Ctrl or Shift picks it to combine. */
+    function choose(event: MouseEvent, row: Row) {
+        if (booleans && (event.ctrlKey || event.metaKey || event.shiftKey)) {
+            const id = row.item.id;
+            picked = picked.includes(id) ? picked.filter((entry) => entry !== id) : [...picked, id];
+            return;
+        }
+        picked = [];
+        if (row.kind === 'object') select(store.id, 'geometry', row.item.id);
+        else selectGroup(store.id, row.item.id);
+    }
 
     // ---- Order: the last in the list is in front, where objects overlap.
 
-    type Node = { kind: 'group' | 'object'; id: number };
-    const nodeOf = (row: Row): Node => ({ kind: row.kind, id: row.item.id });
-    const same = (a: Node, b: Node) => a.kind === b.kind && a.id === b.id;
-
     /** Moves a node into `parent` at `index` among the others there; none puts it last. */
-    function move(node: Node, parentId: number | null, index: number | null) {
+    function move(id: number, parentId: number | null, index: number | null) {
         // Always an index: without one the editor moves only a node that changes parent.
         const fields = { parent: parentId, index: index ?? children(details, parentId).length };
-        return attempt(() =>
-            node.kind === 'object' ? patch(node.id, fields) : patchGroup(node.id, fields)
-        );
+        return attempt(() => patch(id, fields));
     }
 
     /** One step up or down among its siblings. */
-    function step(node: Node, by: -1 | 1) {
-        const info =
-            node.kind === 'object'
-                ? details.geometry.find((entry) => entry.id === node.id)
-                : groups.find((entry) => entry.id === node.id);
+    function step(id: number, by: -1 | 1) {
+        const info = details.geometry.find((entry) => entry.id === id);
         if (!info) return;
         const siblings = children(details, info.parent ?? null);
         const index = info.index + by;
         if (index < 0 || index >= siblings.length) return;
-        return move(node, info.parent ?? null, index);
+        return move(id, info.parent ?? null, index);
     }
 
-    const selectedNode = $derived<Node | null>(
-        object ? { kind: 'object', id: object.id } : group ? { kind: 'group', id: group.id } : null
-    );
-
-    /** Where a dragged row would go: before or after a row, or into a group. */
+    /** Where a dragged row would go: before or after a row, or into a group or boolean. */
     /** `end`: last at the top, from the empty space below the rows; `row` is the last row. */
     type Drop = { row: Row; place: 'before' | 'after' | 'into' | 'end' };
-    let dragged = $state<Node | null>(null);
-    /** Whether a row is being dragged: the dragged entry, or inside a dragged group. */
+    let dragged = $state<number | null>(null);
+    /** Whether a row is being dragged: the dragged entry, or inside a dragged node. */
     function isDragged(row: Row) {
-        if (!dragged) return false;
-        if (same(dragged, nodeOf(row))) return true;
-        const within = row.kind === 'group' ? row.item.id : (row.item.parent ?? null);
-        return dragged.kind === 'group' && within != null && isInside(details, within, dragged.id);
+        if (dragged == null) return false;
+        return row.item.id === dragged || isInside(details, row.item.parent, dragged);
     }
 
     /** Below an open group's own row, which comes right before its first entry. */
     const opensInto = (target: Drop) =>
         target.place === 'after' &&
-        target.row.kind === 'group' &&
+        target.row.kind !== 'object' &&
         !collapsed.has(target.row.item.id) &&
         children(details, target.row.item.id).length > 0;
 
@@ -163,22 +186,25 @@
     let drop = $state.raw<Drop | null>(null);
 
     function dragOver(event: DragEvent, row: Row) {
-        if (!dragged || same(dragged, nodeOf(row))) return;
-        // A group cannot go into itself or a group inside it: no row inside it takes it.
+        if (dragged == null || row.item.id === dragged) return;
+        // Nothing goes into itself or a node inside it: no row inside it takes it.
         const beside = row.item.parent ?? null;
-        if (dragged.kind === 'group' && beside != null && isInside(details, beside, dragged.id))
-            return;
+        if (beside != null && isInside(details, beside, dragged)) return;
         event.preventDefault();
         const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
         const at = (event.clientY - box.top) / box.height;
         const place =
-            row.kind === 'group' && at > 0.25 && at < 0.75 ? 'into' : at < 0.5 ? 'before' : 'after';
+            row.kind !== 'object' && at > 0.25 && at < 0.75
+                ? 'into'
+                : at < 0.5
+                  ? 'before'
+                  : 'after';
         drop = { row, place };
     }
 
     /** Below the last row: the entry goes last at the top. */
     function listDragOver(event: DragEvent & { currentTarget: HTMLElement }) {
-        if (!dragged || event.target !== event.currentTarget) return;
+        if (dragged == null || event.target !== event.currentTarget) return;
         const last = event.currentTarget.lastElementChild;
         const row = rows.at(-1);
         if (!row || !last || event.clientY < last.getBoundingClientRect().bottom) return;
@@ -188,36 +214,30 @@
 
     function dropOn(event: DragEvent) {
         event.preventDefault();
-        const [node, target] = [dragged, drop];
+        const [id, target] = [dragged, drop];
         dragged = null;
         drop = null;
-        if (!node || !target) return;
-        if (target.place === 'end') return move(node, null, null);
-        if (target.place === 'into') return move(node, target.row.item.id, null);
-        if (opensInto(target)) return move(node, target.row.item.id, 0);
+        if (id == null || !target) return;
+        if (target.place === 'end') return move(id, null, null);
+        if (target.place === 'into') return move(id, target.row.item.id, null);
+        if (opensInto(target)) return move(id, target.row.item.id, 0);
         const parentId = target.row.item.parent ?? null;
-        const others = children(details, parentId).filter(
-            (child) => !same({ kind: child.kind, id: child.item.id }, node)
-        );
-        const at = others.findIndex((child) =>
-            same({ kind: child.kind, id: child.item.id }, nodeOf(target.row))
-        );
-        return move(node, parentId, at + (target.place === 'after' ? 1 : 0));
+        const others = children(details, parentId).filter((child) => child.id !== id);
+        const at = others.findIndex((child) => child.id === target.row.item.id);
+        return move(id, parentId, at + (target.place === 'after' ? 1 : 0));
     }
 
     function keydown(event: KeyboardEvent) {
         if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
         event.preventDefault();
         if (event.altKey) {
-            if (selectedNode) step(selectedNode, event.key === 'ArrowUp' ? -1 : 1);
+            if (selectedNodeId != null) step(selectedNodeId, event.key === 'ArrowUp' ? -1 : 1);
             return;
         }
-        const index = rows.findIndex((row) =>
-            row.kind === 'group' ? row.item.id === group?.id : row.item.id === object?.id
-        );
+        const index = rows.findIndex((row) => row.item.id === selectedNodeId);
         const next = rows[index + (event.key === 'ArrowDown' ? 1 : -1)];
         if (!next) return;
-        if (next.kind === 'group') selectGroup(store.id, next.item.id);
+        if (next.kind !== 'object') selectGroup(store.id, next.item.id);
         else select(store.id, 'geometry', next.item.id);
     }
 </script>
@@ -251,7 +271,7 @@
     {/if}
 {/snippet}
 
-{#snippet order(node: { kind: 'group' | 'object'; id: number })}
+{#snippet order(id: number)}
     <div class="flex flex-col gap-1">
         <span class="label">Order</span>
         <div class="flex h-8 items-center">
@@ -260,7 +280,7 @@
                 class="btn btn-ghost btn-sm size-8 px-0"
                 title="Move up the list, behind (Alt+↑)"
                 aria-label="Move up"
-                onclick={() => step(node, -1)}>
+                onclick={() => step(id, -1)}>
                 <Icon icon={arrowUp} class="size-3.5" />
             </button>
             <button
@@ -268,7 +288,7 @@
                 class="btn btn-ghost btn-sm size-8 px-0"
                 title="Move down the list, in front (Alt+↓)"
                 aria-label="Move down"
-                onclick={() => step(node, 1)}>
+                onclick={() => step(id, 1)}>
                 <Icon icon={arrowDown} class="size-3.5" />
             </button>
         </div>
@@ -277,11 +297,11 @@
 
 {#snippet groupPicker(
     value: number | null | undefined,
-    options: GroupInfo[],
+    options: HolderInfo[],
     change: (id: number | null) => void
 )}
     <label class="flex flex-col gap-1">
-        <span class="label">In group</span>
+        <span class="label">In</span>
         <select
             class="control"
             value={value ?? ''}
@@ -291,9 +311,66 @@
             }}>
             <option value="">(top)</option>
             {#each options as option (option.id)}
-                <option value={option.id}>{option.name}</option>
+                <option value={option.id}>{option.path}</option>
             {/each}
         </select>
+    </label>
+{/snippet}
+
+{#snippet materialPicker(id: number, value: number | null | undefined, holder: boolean)}
+    {@const around = booleanAround(details, details.geometry.find((n) => n.id === id)?.parent)}
+    {#if around}
+        <div class="flex flex-col gap-1">
+            <span class="label">Material</span>
+            <span
+                class="text-muted flex h-8 items-center text-sm"
+                title="An operand is filled with its boolean's material">
+                of ‘{around.name}’
+                {#if value != null}
+                    <button
+                        type="button"
+                        class="text-warning ml-2 text-xs underline"
+                        title="An operand's own material is not used"
+                        onclick={() => attempt(() => patch(id, { material: null }))}>
+                        clear its own
+                    </button>
+                {/if}
+            </span>
+        </div>
+    {:else}
+        <label class="flex flex-col gap-1">
+            <span class="label">Material</span>
+            <select
+                class="control"
+                value={value ?? ''}
+                onchange={(event) =>
+                    attempt(() =>
+                        patch(id, {
+                            material:
+                                event.currentTarget.value === ''
+                                    ? null
+                                    : Number(event.currentTarget.value)
+                        })
+                    )}>
+                {#if value == null}
+                    <option value="" disabled>{holder ? '(choose one)' : '(none)'}</option>
+                {/if}
+                {#each details.materials as material (material.id)}
+                    <option value={material.id}>{material.name}</option>
+                {/each}
+            </select>
+        </label>
+    {/if}
+{/snippet}
+
+{#snippet enabledBox(id: number, enabled: boolean)}
+    <label class="flex h-8 items-center gap-2">
+        <input
+            type="checkbox"
+            checked={enabled}
+            onchange={(event) =>
+                attempt(() => patch(id, { enabled: event.currentTarget.checked }))} />
+        <span>Enabled</span>
     </label>
 {/snippet}
 
@@ -305,7 +382,7 @@
             <button
                 type="button"
                 class="btn btn-sm text-accent hover:bg-hover ml-auto gap-1"
-                title={parent == null ? 'Add an object' : 'Add an object to the group'}
+                title={parent == null ? 'Add an object' : 'Add an object inside'}
                 onclick={addObject}>
                 <Icon icon={plus} class="size-3.5" />
                 New
@@ -313,7 +390,7 @@
             <button
                 type="button"
                 class="btn btn-sm text-accent hover:bg-hover size-7 px-0"
-                title={parent == null ? 'Add a group' : 'Add a group inside the group'}
+                title={parent == null ? 'Add a group' : 'Add a group inside'}
                 aria-label="Add a group"
                 onclick={addGroup}>
                 <span class="relative">
@@ -324,10 +401,39 @@
                 </span>
             </button>
         </div>
+        {#if booleans}
+            <div
+                class="border-line text-muted flex h-8 shrink-0 items-center gap-1 border-b px-3 text-xs">
+                {#if combining.length}
+                    <span class="mr-auto">
+                        {combining.length === 1
+                            ? 'Make a boolean of it'
+                            : `Combine ${combining.length}`}
+                    </span>
+                    {#each ['union', 'subtract', 'intersect'] as const as operation (operation)}
+                        <button
+                            type="button"
+                            class="btn btn-ghost btn-sm text-accent size-7 px-0"
+                            title="{operationLabels[
+                                operation
+                            ]}: a new boolean of {combining.length === 1
+                                ? 'the selected node'
+                                : 'the selected and Ctrl-clicked nodes, in that order'}"
+                            aria-label={operationLabels[operation]}
+                            onclick={() => combineInto(operation)}>
+                            <Icon icon={operationIcons[operation]} class="size-4" />
+                        </button>
+                    {/each}
+                {:else}
+                    <span>Ctrl-click nodes to combine them</span>
+                {/if}
+            </div>
+        {/if}
         <ul
             class="flex min-h-0 flex-1 flex-col gap-px overflow-auto py-2 outline-none"
             role="listbox"
             aria-label="Geometry"
+            aria-multiselectable="true"
             tabindex="0"
             onkeydown={keydown}
             ondragover={listDragOver}
@@ -336,25 +442,28 @@
                 const into = event.relatedTarget as Element | null;
                 if (!into || !event.currentTarget.contains(into)) drop = null;
             }}>
-            {#each rows as row (`${row.kind}-${row.item.id}`)}
-                {#if row.kind === 'group'}
+            {#each rows as row (row.item.id)}
+                {@const isPicked = picked.includes(row.item.id)}
+                {#if row.kind !== 'object'}
                     {@const entry = row.item}
+                    {@const fill = entry.kind === 'boolean' ? materialOf(entry.material) : null}
                     <li
                         role="option"
-                        aria-selected={entry.id === group?.id}
+                        aria-selected={entry.id === group?.id || isPicked}
                         draggable="true"
-                        ondragstart={() => (dragged = nodeOf(row))}
+                        ondragstart={() => (dragged = entry.id)}
                         ondragend={() => ((dragged = null), (drop = null))}
                         ondragover={(event) => dragOver(event, row)}
                         ondrop={dropOn}
                         class={[
                             'relative mx-2 flex cursor-pointer items-center gap-1 rounded-md py-1.5 pr-2.5 transition-colors',
                             entry.id === group?.id ? 'selected-row' : 'hover:bg-row',
+                            isPicked && 'ring-accent ring-dashed ring-1',
                             drop?.row === row && drop.place === 'into' && 'ring-accent ring-1',
                             isDragged(row) && 'opacity-40'
                         ]}
                         style:padding-left="{0.25 + row.depth}rem"
-                        onclick={() => selectGroup(store.id, entry.id)}
+                        onclick={(event) => choose(event, row)}
                         onkeydown={() => {}}>
                         <button
                             type="button"
@@ -371,11 +480,22 @@
                                     !collapsed.has(entry.id) && 'rotate-90'
                                 ]} />
                         </button>
-                        <Icon icon={shapes} class="text-muted size-3.5 shrink-0" />
+                        {#if entry.kind === 'boolean'}
+                            <span
+                                class="shrink-0 rounded-sm"
+                                title="{operationLabels[entry.operation]}{fill
+                                    ? ` · ${fill.name}`
+                                    : ''}"
+                                style:color={fill ? cssColor(fill) : undefined}>
+                                <Icon
+                                    icon={operationIcons[entry.operation]}
+                                    class={['size-3.5', !fill && 'text-muted']} />
+                            </span>
+                        {:else}
+                            <Icon icon={shapes} class="text-muted size-3.5 shrink-0" />
+                        {/if}
                         <span class="truncate" class:text-muted={!entry.enabled}>{entry.name}</span>
-                        {@render leftOut(
-                            setupsLeavingOut(details, 'groups', entry.id, entry.parent)
-                        )}
+                        {@render leftOut(setupsLeavingOut(details, entry.id, entry.parent))}
                         <span class="text-muted ml-auto text-xs">
                             {entry.enabled ? row.size : 'disabled'}
                         </span>
@@ -383,41 +503,45 @@
                     </li>
                 {:else}
                     {@const entry = row.item}
-                    {@const material = materialOf(entry.material)}
+                    {@const operand = isOperand(details, entry)}
+                    {@const material = operand ? null : materialOf(entry.material)}
                     <li
                         role="option"
-                        aria-selected={entry.id === object?.id}
+                        aria-selected={entry.id === object?.id || isPicked}
                         draggable="true"
-                        ondragstart={() => (dragged = nodeOf(row))}
+                        ondragstart={() => (dragged = entry.id)}
                         ondragend={() => ((dragged = null), (drop = null))}
                         ondragover={(event) => dragOver(event, row)}
                         ondrop={dropOn}
                         class={[
                             'relative mx-2 cursor-pointer rounded-md py-1.5 pr-2.5 transition-colors',
                             entry.id === object?.id ? 'selected-row' : 'hover:bg-row',
-                            drop?.row === row && drop.place === 'into' && 'ring-accent ring-1',
+                            isPicked && 'ring-accent ring-dashed ring-1',
                             isDragged(row) && 'opacity-40'
                         ]}
                         style:padding-left="{0.625 + row.depth + (row.depth ? 0.5 : 0)}rem"
-                        onclick={() => select(store.id, 'geometry', entry.id)}
+                        onclick={(event) => choose(event, row)}
                         onkeydown={() => {}}>
                         <div class="flex items-center gap-2">
                             <span
-                                class="border-line-strong size-3 shrink-0 rounded-sm border"
-                                style:background={cssColor(material)}>
+                                class={[
+                                    'border-line-strong size-3 shrink-0 rounded-sm border',
+                                    operand && 'border-dashed'
+                                ]}
+                                style:background={material ? cssColor(material) : undefined}>
                             </span>
                             <span class="truncate" class:text-muted={!entry.enabled}>
                                 {entry.name}
                             </span>
-                            {@render leftOut(
-                                setupsLeavingOut(details, 'objects', entry.id, entry.parent)
-                            )}
+                            {@render leftOut(setupsLeavingOut(details, entry.id, entry.parent))}
                             {#if !entry.enabled}
                                 <span class="text-muted ml-auto text-xs">disabled</span>
                             {/if}
                         </div>
                         <div class="text-muted truncate pl-5 text-xs tabular-nums">
-                            {material?.name ?? '?'} · {bounds(entry)}
+                            {operand ? 'operand' : (material?.name ?? 'no material')} · {bounds(
+                                entry
+                            )}
                         </div>
                         {@render dropLine(row)}
                     </li>
@@ -444,38 +568,14 @@
                             value={target.name}
                             commit={(name) => patch(target.id, { name: name.trim() })} />
                     </div>
-                    <label class="flex flex-col gap-1">
-                        <span class="label">Material</span>
-                        <select
-                            class="control"
-                            value={target.material}
-                            onchange={(event) =>
-                                attempt(() =>
-                                    patch(target.id, {
-                                        material: Number(event.currentTarget.value)
-                                    })
-                                )}>
-                            {#each details.materials as material (material.id)}
-                                <option value={material.id}>{material.name}</option>
-                            {/each}
-                        </select>
-                    </label>
-                    {@render order({ kind: 'object', id: target.id })}
-                    {#if groups.length}
-                        {@render groupPicker(target.parent, groups, (id) =>
+                    {@render materialPicker(target.id, target.material, false)}
+                    {@render order(target.id)}
+                    {#if holders.length}
+                        {@render groupPicker(target.parent, holders, (id) =>
                             attempt(() => patch(target.id, { parent: id }))
                         )}
                     {/if}
-                    <label class="flex h-8 items-center gap-2">
-                        <input
-                            type="checkbox"
-                            checked={target.enabled}
-                            onchange={(event) =>
-                                attempt(() =>
-                                    patch(target.id, { enabled: event.currentTarget.checked })
-                                )} />
-                        <span>Enabled</span>
-                    </label>
+                    {@render enabledBox(target.id, target.enabled)}
                     <button
                         type="button"
                         class="btn btn-danger"
@@ -539,32 +639,41 @@
         {:else if group}
             {@const target = group}
             {@const inside = groupContentBounds(details, target.id)}
+            {@const noun = target.kind === 'boolean' ? 'Boolean' : 'Group'}
             <div class="grid max-w-2xl gap-5 p-5">
                 <div class="flex flex-wrap items-end gap-3">
                     <div class="flex min-w-48 flex-1 flex-col gap-1">
-                        <span class="label">Group name</span>
+                        <span class="label">{noun} name</span>
                         <TextCell
                             boxed
-                            label="Group name"
+                            label="{noun} name"
                             value={target.name}
-                            commit={(name) => patchGroup(target.id, { name: name.trim() })} />
+                            commit={(name) => patch(target.id, { name: name.trim() })} />
                     </div>
-                    {@render order({ kind: 'group', id: target.id })}
+                    {#if target.kind === 'boolean'}
+                        <label class="flex flex-col gap-1">
+                            <span class="label">Operation</span>
+                            <select
+                                class="control"
+                                value={target.operation}
+                                onchange={(event) =>
+                                    attempt(() =>
+                                        patch(target.id, {
+                                            operation: event.currentTarget.value as Operation
+                                        })
+                                    )}>
+                                {#each ['union', 'subtract', 'intersect'] as const as operation (operation)}
+                                    <option value={operation}>{operationLabels[operation]}</option>
+                                {/each}
+                            </select>
+                        </label>
+                        {@render materialPicker(target.id, target.material, true)}
+                    {/if}
+                    {@render order(target.id)}
                     {@render groupPicker(target.parent, parentsFor(target), (id) =>
-                        attempt(() => patchGroup(target.id, { parent: id }))
+                        attempt(() => patch(target.id, { parent: id }))
                     )}
-                    <label class="flex h-8 items-center gap-2">
-                        <input
-                            type="checkbox"
-                            checked={target.enabled}
-                            onchange={(event) =>
-                                attempt(() =>
-                                    patchGroup(target.id, {
-                                        enabled: event.currentTarget.checked
-                                    })
-                                )} />
-                        <span>Enabled</span>
-                    </label>
+                    {@render enabledBox(target.id, target.enabled)}
                     <button
                         type="button"
                         class="btn btn-danger"
@@ -581,15 +690,25 @@
                     {flat}
                     {space}
                     center={space ? null : inside && middle(inside)}
-                    commit={(transform) => patchGroup(target.id, { transform })} />
-                <p class="text-muted text-xs">
-                    A group's transform moves everything in it, after their own transforms. A
-                    disabled group takes what is in it out of the model. New objects and groups go
-                    into the selected group.
-                </p>
+                    commit={(transform) => patch(target.id, { transform })} />
+                {#if target.kind === 'boolean'}
+                    <p class="text-muted text-xs">
+                        A boolean fills what its children make with its material: their union, their
+                        overlap, or the first with the others cut out of it. Its children are its
+                        operands, in the list's order, and take no material of their own; a group
+                        among them counts as everything in it. Drag nodes into it to add them. Its
+                        transform moves it all.
+                    </p>
+                {:else}
+                    <p class="text-muted text-xs">
+                        A group's transform moves everything in it, after their own transforms. A
+                        disabled group takes what is in it out of the model. New objects and groups
+                        go into the selected group.
+                    </p>
+                {/if}
             </div>
         {:else}
-            <p class="text-muted p-5">Select an object or a group, or create one.</p>
+            <p class="text-muted p-5">Select an object, a group or a boolean, or create one.</p>
         {/if}
     </div>
 </div>

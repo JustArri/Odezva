@@ -67,10 +67,11 @@
     import { colormapColor, colormapGradient } from '$lib/colormaps';
     import { mapRange, nearest, rasterize, valueAt } from '$lib/fieldMap';
     import { planeAxes, sectionMaterials, type PlaneSpan } from '$lib/fieldSlice';
-    import { geometryOf, matrixOf } from '$lib/solidMeshes';
+    import { geometryOf, matrixOf, treeGeometry } from '$lib/solidMeshes';
     import { arrowCells, centroids, cornerCells, cornerValues } from '$lib/surfaceView';
     import { vectorColor } from '$lib/vectorColormaps';
-    import { placedOutlines, placedSolids } from '$lib/solids';
+    import { placedBodies } from '$lib/solids';
+    import { outline as shapeOutline } from '$lib/shapes';
     import { ui } from '$lib/state/ui.svelte';
     import { formatValue } from '$lib/units';
     import MathName from './MathName.svelte';
@@ -520,15 +521,33 @@
         structure.add(axes);
         if (!ui.structure.show) return;
         const edges = themeColor('--color-fg');
-        const placed = [
-            ...placedSolids(details),
-            ...placedOutlines(details, box.min[1], box.max[1])
-        ];
-        for (const { object, solid, world } of placed) {
-            const material = details.materials.find((m) => m.id === object.material);
+        const extruded = details.domain.dimension === 'two';
+        const bodies = extruded
+            ? placedBodies(details, (object) => {
+                  const profile = shapeOutline(object.shape);
+                  return (
+                      profile && {
+                          kind: 'extrusion',
+                          axis: 'y',
+                          from: box.min[1],
+                          to: box.max[1],
+                          profile
+                      }
+                  );
+              })
+            : placedBodies(details);
+        for (const { material: fill, tree } of bodies) {
+            const material = details.materials.find((m) => m.id === fill);
             const { r, g, b } = material?.rgba ?? { r: 160, g: 160, b: 160 };
-            const geometry = geometryOf(solid);
-            const matrix = matrixOf(world);
+            let geometry: THREE.BufferGeometry;
+            try {
+                geometry =
+                    tree.kind === 'solid' ? geometryOf(tree.placed.solid) : treeGeometry(tree);
+            } catch {
+                continue;
+            }
+            const matrix =
+                tree.kind === 'solid' ? matrixOf(tree.placed.world) : new THREE.Matrix4();
             const mesh = new THREE.Mesh(
                 geometry,
                 new THREE.MeshStandardMaterial({
@@ -1012,7 +1031,7 @@
     });
 
     $effect(() => {
-        void [details.geometry, details.groups, details.materials, boxKey, dark];
+        void [details.geometry, details.materials, boxKey, dark];
         void [ui.structure.show, ui.structure.opacity];
         untrack(() => {
             buildStructure();

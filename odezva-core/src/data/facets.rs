@@ -64,10 +64,46 @@ impl Edge {
     }
 }
 
+/// How far, in steps, a boolean's facets and edges are tested off each
+/// side: well inside a cell, far beyond rounding.
+const SIDE_STEP: Real = 1e-3;
+
 impl Outline {
+    /// Whether a boolean's surface runs through an operand's facet or edge
+    /// at `off(0)`, `off(±d)` being the points `d` along its normal: where
+    /// the boolean's inside changes across it, and no earlier operand of
+    /// `before` has its own surface there, so that faces the operands
+    /// share count once.
+    fn surface_at(
+        &self,
+        before: &[&Outline],
+        step: Real,
+        off: &dyn Fn(Real) -> Point<Real>,
+    ) -> bool {
+        let d = step * SIDE_STEP;
+        let changes = |outline: &Outline| outline.contains(&off(d)) != outline.contains(&off(-d));
+        changes(self)
+            && !before
+                .iter()
+                .any(|earlier| earlier.contains(&off(0.0)) && changes(earlier))
+    }
+
     /// A plane outline's boundary as segments about `step` long, where it
     /// is; empty for a solid or an interval.
     pub fn edges(&self, step: Real) -> Vec<Edge> {
+        if let Outline::Boolean { .. } = self {
+            let leaves = self.leaves();
+            let point = |at: [Real; 2]| Point::xz(at[0], at[1]);
+            let mut edges = Vec::new();
+            for (k, leaf) in leaves.iter().enumerate() {
+                edges.extend(leaf.edges(step).into_iter().filter(|edge| {
+                    self.surface_at(&leaves[..k], step, &|sign| {
+                        point(std::array::from_fn(|i| edge.at[i] + sign * edge.normal[i]))
+                    })
+                }));
+            }
+            return edges;
+        }
         boundary(self, step)
             .into_iter()
             .map(|segment| Edge {
@@ -83,6 +119,25 @@ impl Outline {
     /// A solid's surface as triangles about `step` across, where it is;
     /// empty for a plane outline.
     pub fn facets(&self, step: Real) -> Vec<Facet> {
+        if let Outline::Boolean { .. } = self {
+            let leaves = self.leaves();
+            let point = |at: [Real; 3]| Point {
+                x: Some(at[0]),
+                y: Some(at[1]),
+                z: Some(at[2]),
+            };
+            let mut facets = Vec::new();
+            for (k, leaf) in leaves.iter().enumerate() {
+                facets.extend(leaf.facets(step).into_iter().filter(|facet| {
+                    self.surface_at(&leaves[..k], step, &|sign| {
+                        point(std::array::from_fn(|i| {
+                            facet.at[i] + sign * facet.normal[i]
+                        }))
+                    })
+                }));
+            }
+            return facets;
+        }
         let Outline::Solid {
             solid,
             map,
@@ -552,7 +607,7 @@ fn boundary(profile: &Outline, step: Real) -> Vec<Segment> {
                 }
             }
         }
-        Outline::Interval { .. } | Outline::Solid { .. } => {}
+        Outline::Interval { .. } | Outline::Solid { .. } | Outline::Boolean { .. } => {}
     }
     out
 }
@@ -794,5 +849,63 @@ mod tests {
         assert!(facets.iter().any(|f| {
             (f.normal[0] - f.normal[1]).abs() < 1e-9 && (f.normal[0].abs() - 0.5f64.sqrt()) < 1e-9
         }));
+    }
+
+    #[test]
+    fn a_booleans_surface_is_its_operands_where_its_inside_changes() {
+        use crate::data::node::Operation;
+
+        let cube = |x0: Real, x1: Real| {
+            solid(Shape::Box {
+                min: p(x0, 0.0, 0.0),
+                max: p(x1, 2.0, 2.0),
+            })
+        };
+        // A 2 mm cube less its upper half along x: a 1 × 2 × 2 box, whose
+        // faces come from both operands.
+        let half = Outline::Boolean {
+            operation: Operation::Subtract,
+            operands: vec![cube(0.0, 2.0), cube(1.0, 3.0)],
+        };
+        assert!(half.contains(&p(0.5, 1.0, 1.0)));
+        assert!(!half.contains(&p(1.5, 1.0, 1.0)));
+        // It keeps the face where the cut was, as a 1 mm box would.
+        assert!(half.contains(&p(1.0, 1.0, 1.0)));
+        // But no face of no thickness: a slot cut through leaves none
+        // where its sides lay on the cube's, nor do touching cubes meet.
+        let slot = Outline::Boolean {
+            operation: Operation::Subtract,
+            operands: vec![
+                cube(0.0, 2.0),
+                solid(Shape::Box {
+                    min: p(0.5, 0.0, 0.0),
+                    max: p(1.5, 2.0, 2.0),
+                }),
+            ],
+        };
+        assert!(!slot.contains(&p(1.0, 0.0, 1.0)));
+        assert!(slot.contains(&p(0.5, 0.0, 1.0)));
+        let touching = Outline::Boolean {
+            operation: Operation::Intersect,
+            operands: vec![cube(0.0, 1.0), cube(1.0, 2.0)],
+        };
+        assert!(!touching.contains(&p(1.0, 1.0, 1.0)));
+        let bounds = half.bounds();
+        assert_eq!((bounds.min.x, bounds.max.x), (Some(0.0), Some(2.0)));
+        let area: Real = half.facets(0.25).iter().map(Facet::area).sum();
+        assert!((area - 16.0).abs() < 1e-9, "area {area}");
+        // Their union and intersection likewise.
+        let union = Outline::Boolean {
+            operation: Operation::Union,
+            operands: vec![cube(0.0, 2.0), cube(1.0, 3.0)],
+        };
+        let area: Real = union.facets(0.25).iter().map(Facet::area).sum();
+        assert!((area - 2.0 * (6.0 + 6.0 + 4.0)).abs() < 1e-9, "area {area}");
+        let both = Outline::Boolean {
+            operation: Operation::Intersect,
+            operands: vec![cube(0.0, 2.0), cube(1.0, 3.0)],
+        };
+        let area: Real = both.facets(0.25).iter().map(Facet::area).sum();
+        assert!((area - 16.0).abs() < 1e-9, "area {area}");
     }
 }

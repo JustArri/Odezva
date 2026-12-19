@@ -41,7 +41,7 @@ disabled { groups?, objects?, elements?, excitations?, outputs? }   lists of ids
 ```json
 { "name": "no screw", "setup": {
     "solver": "fdtd_2d",
-    "disabled": { "objects": [4], "elements": [1], "outputs": [3] } } }
+    "disabled": { "geometry": [4], "elements": [1], "outputs": [3] } } }
 ```
 
 - Each list holds ids of that kind; an absent or empty list leaves
@@ -53,7 +53,7 @@ disabled { groups?, objects?, elements?, excitations?, outputs? }   lists of ids
   Files are checked on load.
 - **Deleting** an entity a setup leaves out removes it from the list, and
   the editor publishes the changed setups. Replacing the whole geometry
-  empties every `objects` list, since the ids then name new objects. Leaving out what no longer exists means
+  empties every `geometry` list, since the ids then name new nodes. Leaving out what no longer exists means
   nothing, so it does not block the deletion, unlike references that use
   an entity.
 
@@ -61,8 +61,7 @@ disabled { groups?, objects?, elements?, excitations?, outputs? }   lists of ids
 
 | Kind | Left out |
 |---|---|
-| `groups` | The group and everything in it, at any depth |
-| `objects` | The object: it no longer fills its region or counts for the extent |
+| `geometry` | A geometry node: an object no longer fills its region or counts for the extent; a group or boolean takes everything in it along. Separate `groups` and `objects` lists until the [geometry tree](geometry-tree.md)'s phase 1 |
 | `elements` | The lumped element, its circuit and any Touchstone block it alone used |
 | `excitations` | The excitation as a whole: a port is no longer a port at all |
 | `outputs` | The output: no results for it |
@@ -188,7 +187,7 @@ A study over variants is then a loop:
 ```python
 for name, left_out in variants.items():
     setup = post(f"{p}/setups", {"name": name, "setup": {
-        "solver": "fdtd_2d", "disabled": {"objects": left_out}}})
+        "solver": "fdtd_2d", "disabled": {"geometry": left_out}}})
     spec = get(f"{p}/setups/{setup['id']}/job-spec")
     jobs.append(post(f"{runtime}/jobs", spec))
 ```

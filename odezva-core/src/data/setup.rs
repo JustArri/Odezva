@@ -20,8 +20,7 @@ use crate::{
             ExprField, ExprInfo, FieldSet, FieldSpec, Quantity, check_fields, create_fields,
             delete_fields, field_ids, field_infos, replace_fields,
         },
-        group::GroupId,
-        object::ObjectId,
+        node::NodeId,
         output::OutputId,
         project::ProjectError,
         signal::SignalId,
@@ -70,16 +69,13 @@ pub struct SolverSetup<F> {
 }
 
 /// Entities a setup leaves out, by kind: its model is built as if they
-/// were not in the project. A group takes everything in it along.
+/// were not in the project. A geometry node takes everything in it along.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Disabled {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub groups: Vec<GroupId>,
-
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub objects: Vec<ObjectId>,
+    pub geometry: Vec<NodeId>,
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub elements: Vec<ElementId>,
@@ -94,8 +90,7 @@ pub struct Disabled {
 /// One entity a setup can leave out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Switchable {
-    Group(GroupId),
-    Object(ObjectId),
+    Node(NodeId),
     Element(ElementId),
     Excitation(ExcitationId),
     Output(OutputId),
@@ -108,8 +103,7 @@ impl Disabled {
 
     pub fn contains(&self, entity: Switchable) -> bool {
         match entity {
-            Switchable::Group(id) => self.groups.contains(&id),
-            Switchable::Object(id) => self.objects.contains(&id),
+            Switchable::Node(id) => self.geometry.contains(&id),
             Switchable::Element(id) => self.elements.contains(&id),
             Switchable::Excitation(id) => self.excitations.contains(&id),
             Switchable::Output(id) => self.outputs.contains(&id),
@@ -124,8 +118,7 @@ impl Disabled {
             list.len() != before
         }
         match entity {
-            Switchable::Group(id) => remove(&mut self.groups, id),
-            Switchable::Object(id) => remove(&mut self.objects, id),
+            Switchable::Node(id) => remove(&mut self.geometry, id),
             Switchable::Element(id) => remove(&mut self.elements, id),
             Switchable::Excitation(id) => remove(&mut self.excitations, id),
             Switchable::Output(id) => remove(&mut self.outputs, id),
@@ -134,13 +127,11 @@ impl Disabled {
 
     /// Every entity listed, in the lists' order.
     pub fn entities(&self) -> Vec<Switchable> {
-        let groups = self.groups.iter().copied().map(Switchable::Group);
-        let objects = self.objects.iter().copied().map(Switchable::Object);
+        let geometry = self.geometry.iter().copied().map(Switchable::Node);
         let elements = self.elements.iter().copied().map(Switchable::Element);
         let excitations = self.excitations.iter().copied().map(Switchable::Excitation);
         let outputs = self.outputs.iter().copied().map(Switchable::Output);
-        groups
-            .chain(objects)
+        geometry
             .chain(elements)
             .chain(excitations)
             .chain(outputs)
@@ -152,8 +143,7 @@ impl Switchable {
     /// The list it belongs in, as the API names it.
     pub fn list(self) -> &'static str {
         match self {
-            Switchable::Group(_) => "groups",
-            Switchable::Object(_) => "objects",
+            Switchable::Node(_) => "geometry",
             Switchable::Element(_) => "elements",
             Switchable::Excitation(_) => "excitations",
             Switchable::Output(_) => "outputs",
@@ -162,8 +152,7 @@ impl Switchable {
 
     fn id(self) -> String {
         match self {
-            Switchable::Group(id) => id.to_string(),
-            Switchable::Object(id) => id.to_string(),
+            Switchable::Node(id) => id.to_string(),
             Switchable::Element(id) => id.to_string(),
             Switchable::Excitation(id) => id.to_string(),
             Switchable::Output(id) => id.to_string(),
@@ -631,9 +620,9 @@ impl Setups {
         }
     }
 
-    /// Empties every setup's list of objects, as when the geometry is
-    /// replaced and the ids name new objects.
-    pub(crate) fn forget_objects(&mut self) {
+    /// Empties every setup's list of geometry nodes, as when the geometry
+    /// is replaced and the ids name new nodes.
+    pub(crate) fn forget_geometry(&mut self) {
         let ids: Vec<_> = self.items.iter().map(|(id, _)| id).collect();
         for id in ids {
             self.items
@@ -641,7 +630,7 @@ impl Setups {
                 .expect("listed")
                 .setup
                 .disabled
-                .objects
+                .geometry
                 .clear();
         }
     }

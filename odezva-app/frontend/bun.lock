@@ -7,6 +7,8 @@
       "dependencies": {
         "@fontsource/noto-sans-math": "^5.3.1",
         "three": "^0.187.0",
+        "three-bvh-csg": "^0.0.19",
+        "three-mesh-bvh": "^0.10.1",
         "uplot": "^1.6.32",
       },
       "devDependencies": {
@@ -677,6 +679,10 @@
     "tapable": ["tapable@2.3.6", "", {}, "sha512-PLvwBVHOkT+I3o03s88ZTNf9xid1+7kS5qGKxIXUsC8iEfpmvRYCzptLiajDcpbS8tVmMUlAFQk9NdgF1UUQWA=="],
 
     "three": ["three@0.187.0", "", {}, "sha512-Qiu7R+Cmh8CstZsY1uJOSWnVlfo7ZtNLV7mF8Jltk3LB3AtDu9cRZlcnRKkAk8Y4z6KKw35z7Y7Urd7jWY8etA=="],
+
+    "three-bvh-csg": ["three-bvh-csg@0.0.19", "", { "peerDependencies": { "three": ">=0.179.0", "three-mesh-bvh": ">=0.9.11" } }, "sha512-aYX12cVnkBV7QZFagoilf7VhL/w5VLFD2fqAYsAU1VyadMkAxjWYPsU+wOoNFc8krp+GI6PwAbT3yEeWTOu+KA=="],
+
+    "three-mesh-bvh": ["three-mesh-bvh@0.10.1", "", { "peerDependencies": { "three": ">= 0.159.0" } }, "sha512-iFaMOwSfUV34x6t5b5rxjfQ/uiobViRUh2xEZhFsNjsFB20mYeNfSSkLgSibysLuxMA0yPXhSrXiTvZNBjKRIw=="],
 
     "tinyglobby": ["tinyglobby@0.2.17", "", { "dependencies": { "fdir": "^6.5.0", "picomatch": "^4.0.4" } }, "sha512-wXR/dYpcqKmfWpEdZjiKJOwCNFndD0DMnrW/cYjVGttEkBfVgcLFHoNrlj47mjOVic9yyNu65alsgF4NQyTa2g=="],
 

@@ -3767,3 +3767,55 @@ fn a_coaxial_line_against_50_ohms_is_a_textbook_line_section() {
     eprintln!("|S| off the line section's by {worst:.2e}");
     assert!(worst < 0.01, "|S| off by {worst}");
 }
+
+/// A periodic PEC screen at z 50–52 mm with a square hole from 6 to
+/// 14 mm along x and y, under a normal plane wave: four bars, or one plate
+/// with the hole subtracted.
+fn screen_with_a_hole(boolean: bool) -> Results<Array> {
+    use crate::data::node::{NodeInput, Operation};
+
+    let mut project = project(("20", "20", "100"), Boundary::Periodic, Boundary::Open);
+    let layer =
+        |(x0, x1): (&str, &str), (y0, y1): (&str, &str)| cuboid((x0, y0, "50"), (x1, y1, "52"));
+    if boolean {
+        project
+            .create_node(NodeInput::boolean(
+                "screen",
+                Operation::Subtract,
+                PEC,
+                vec![
+                    NodeInput::operand("plate", layer(("0", "20"), ("0", "20"))),
+                    NodeInput::operand("hole", layer(("6", "14"), ("6", "14"))),
+                ],
+            ))
+            .unwrap();
+    } else {
+        for (name, x, y) in [
+            ("left", ("0", "6"), ("0", "20")),
+            ("right", ("14", "20"), ("0", "20")),
+            ("front", ("6", "14"), ("0", "6")),
+            ("back", ("6", "14"), ("14", "20")),
+        ] {
+            project
+                .create_object(ObjectInput::new(name, PEC, layer(x, y)))
+                .unwrap();
+        }
+    }
+    plane_wave(&mut project, "0", "0", "0");
+    probe(&mut project, Component::X, ("10", "10", "80"));
+    run(&mut project, "20")
+}
+
+#[test]
+fn a_subtracted_hole_is_the_bars_around_it() {
+    // The same points and mesh lines: the same run, to the last bit.
+    let (bars, boolean) = (screen_with_a_hole(false), screen_with_a_hole(true));
+    assert_eq!(bars.outputs.len(), 1);
+    assert_eq!(bars.outputs[0].data, boolean.outputs[0].data);
+    // Something comes through the hole.
+    let (_, _, values) = signal(&bars, 0);
+    let peak = values
+        .iter()
+        .fold(0.0f64, |peak, value| peak.max(value.abs()));
+    assert!(peak > 0.01, "peak {peak}");
+}

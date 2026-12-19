@@ -1,11 +1,10 @@
 import type {
     ExprInfo,
-    GroupInfo,
-    ObjectInfo,
     ProjectDetails,
     TransformExprInfo,
     TransformString
 } from '$lib/generated/editor/models';
+import { holdersOf, type HolderInfo, type ObjectInfo } from '$lib/nodes';
 import { constant } from '$lib/geometry';
 
 export type XZ = [number, number];
@@ -123,12 +122,13 @@ export function transformMap(transform: TransformExprInfo | undefined): Affine |
     return values && affineOf(values);
 }
 
-/** `group` and the groups it is in, innermost first. */
-export function ancestors(details: ProjectDetails, group: number | null | undefined): GroupInfo[] {
-    const chain: GroupInfo[] = [];
+/** `group` and the groups and booleans it is in, innermost first. */
+export function ancestors(details: ProjectDetails, group: number | null | undefined): HolderInfo[] {
+    const chain: HolderInfo[] = [];
+    const holders = holdersOf(details);
     let next = group;
     while (next != null) {
-        const found = (details.groups ?? []).find((entry) => entry.id === next);
+        const found = holders.find((entry) => entry.id === next);
         if (!found || chain.includes(found)) break;
         chain.push(found);
         next = found.parent;

@@ -9,18 +9,18 @@ import {
 } from './leaveOut';
 
 test('lists stay sorted and empty ones go', () => {
-    const one = withLeftOut(undefined, 'objects', 4, true);
-    expect(one).toEqual({ objects: [4] });
-    expect(withLeftOut(one, 'objects', 1, true)).toEqual({ objects: [1, 4] });
-    expect(withLeftOut(one, 'objects', 4, true)).toEqual({ objects: [4] });
-    expect(withLeftOut({ objects: [4], outputs: [2] }, 'objects', 4, false)).toEqual({
+    const one = withLeftOut(undefined, 'geometry', 4, true);
+    expect(one).toEqual({ geometry: [4] });
+    expect(withLeftOut(one, 'geometry', 1, true)).toEqual({ geometry: [1, 4] });
+    expect(withLeftOut(one, 'geometry', 4, true)).toEqual({ geometry: [4] });
+    expect(withLeftOut({ geometry: [4], outputs: [2] }, 'geometry', 4, false)).toEqual({
         outputs: [2]
     });
-    expect(withLeftOut(one, 'objects', 4, false)).toBeUndefined();
+    expect(withLeftOut(one, 'geometry', 4, false)).toBeUndefined();
 });
 
 test('the summary counts each list', () => {
-    expect(leftOutSummary({ objects: [1, 2], outputs: [0] })).toBe('2 objects, 1 output');
+    expect(leftOutSummary({ geometry: [1, 2], outputs: [0] })).toBe('2 geometry nodes, 1 output');
     expect(leftOutSummary(undefined)).toBe('');
 });
 
@@ -42,21 +42,20 @@ test('leaving out an excitation stops running and driving it', () => {
     expect(next.simultaneous?.drives).toEqual([{ excitation: 0, mode: 0 }]);
 });
 
-test('a left-out group takes what is inside it along', () => {
+test('a left-out group or boolean takes what is inside it along', () => {
     const details = {
-        groups: [
-            { id: 0, name: 'outer', parent: null },
-            { id: 1, name: 'inner', parent: 0 }
+        geometry: [
+            { id: 0, kind: 'group', name: 'outer', parent: null },
+            { id: 1, kind: 'boolean', name: 'inner', parent: 0 }
         ],
-        geometry: [],
         setups: [
-            { id: 0, name: 'without outer', setup: { solver: 'x', disabled: { groups: [0] } } },
-            { id: 1, name: 'without 3', setup: { solver: 'x', disabled: { objects: [3] } } }
+            { id: 0, name: 'without outer', setup: { solver: 'x', disabled: { geometry: [0] } } },
+            { id: 1, name: 'without 3', setup: { solver: 'x', disabled: { geometry: [3] } } }
         ]
     } as unknown as ProjectDetails;
-    expect(leftOutByGroup(details, { groups: [0] }, 1)).toBe(true);
-    expect(leftOutByGroup(details, { groups: [1] }, 0)).toBe(false);
-    expect(leftOutByGroup(details, { groups: [0] }, null)).toBe(false);
-    expect(setupsLeavingOut(details, 'objects', 3, 1)).toEqual(['without outer', 'without 3']);
-    expect(setupsLeavingOut(details, 'objects', 2, null)).toEqual([]);
+    expect(leftOutByGroup(details, { geometry: [0] }, 1)).toBe(true);
+    expect(leftOutByGroup(details, { geometry: [1] }, 0)).toBe(false);
+    expect(leftOutByGroup(details, { geometry: [0] }, null)).toBe(false);
+    expect(setupsLeavingOut(details, 3, 1)).toEqual(['without outer', 'without 3']);
+    expect(setupsLeavingOut(details, 2, null)).toEqual([]);
 });

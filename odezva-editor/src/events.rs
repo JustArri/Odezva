@@ -4,10 +4,9 @@ use odezva_core::data::{
     element::{ElementId, ElementInfo},
     excitation::{ExcitationId, ExcitationInfo},
     field::ExprInfo,
-    group::{GroupId, GroupInfo},
     material::{MaterialId, MaterialInfo},
     model::Model,
-    object::{ObjectId, ObjectInfo},
+    node::{NodeId, NodeInfo},
     output::{OutputId, OutputInfo},
     project::{ParameterChanges, ProjectId},
     setup::{SetupId, SetupInfo},
@@ -84,17 +83,12 @@ pub enum ProjectChangeKind {
     Domain {
         domain: DomainInfo,
     },
-    /// Objects of the geometry created or changed, with their full new
-    /// state, and deleted.
+    /// The geometry tree's nodes: every node with its full new state,
+    /// since an edit can move its siblings' indexes and its contents'
+    /// paths, and those deleted.
     Geometry {
-        updated: Vec<ObjectInfo>,
-        deleted: Vec<ObjectId>,
-    },
-    /// Groups of the geometry tree created or changed, with their full new
-    /// state, and deleted.
-    Groups {
-        updated: Vec<GroupInfo>,
-        deleted: Vec<GroupId>,
+        updated: Vec<NodeInfo>,
+        deleted: Vec<NodeId>,
     },
     /// Lumped elements created or changed, with their full new state, and
     /// deleted.

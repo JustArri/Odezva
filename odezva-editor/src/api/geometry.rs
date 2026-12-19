@@ -1,3 +1,6 @@
+//! The geometry tree: groups, objects and booleans, all nodes under one
+//! kind of id (`book/src/design/geometry-tree.md`).
+
 use super::{
     ApiError, ApiResult, ProjectPath, get_project, project_error,
     setups::{leaving_out, publish_touched},
@@ -5,59 +8,67 @@ use super::{
 use crate::{app_state::AppState, events::ProjectChangeKind};
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
 };
 use odezva_core::{
+    Real,
     api_error::ErrorBody,
     data::{
-        group::GroupId,
-        object::{ObjectId, ObjectInfo, ObjectInput, ObjectPatch},
-        project::{Project, ProjectId},
+        geometry::Point,
+        model::ModelIssue,
+        node::{GeometryEdit, NodeId, NodeInfo, NodeInput, NodePatch, NodeTree},
+        project::{PointContent, Project, ProjectId},
         setup::Switchable,
     },
 };
-use serde::Deserialize;
-use utoipa::IntoParams;
+use serde::{Deserialize, Serialize};
+use utoipa::{IntoParams, ToSchema};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
-        .routes(routes!(list_geometry, create_object, replace_geometry))
-        .routes(routes!(object, update_object, delete_object))
+        .routes(routes!(list_geometry, create_node, replace_geometry))
+        .routes(routes!(geometry_tree))
+        .routes(routes!(edit_geometry))
+        .routes(routes!(content_at))
+        .routes(routes!(node, update_node, delete_node))
 }
 
 #[derive(Deserialize, IntoParams)]
-struct ObjectPath {
+struct NodePath {
     project_id: ProjectId,
-    object_id: ObjectId,
+    node_id: NodeId,
 }
 
-/// Publishes the whole tree: any edit can move its siblings' indexes, and
-/// siblings are objects and groups alike.
-pub(super) fn publish_tree(
+/// Publishes the whole geometry: any edit can move its siblings' indexes
+/// and its contents' paths.
+pub(super) fn publish_geometry(
     state: &AppState,
     project_id: ProjectId,
     project: &Project,
-    deleted_objects: Vec<ObjectId>,
-    deleted_groups: Vec<GroupId>,
+    deleted: Vec<NodeId>,
 ) {
     state.publish(
         project_id,
         project,
         ProjectChangeKind::Geometry {
             updated: project.geometry(),
-            deleted: deleted_objects,
+            deleted,
         },
     );
-    state.publish(
-        project_id,
-        project,
-        ProjectChangeKind::Groups {
-            updated: project.groups(),
-            deleted: deleted_groups,
-        },
-    );
+}
+
+/// The nodes an edit removed: those of `before` no longer there.
+fn gone(project: &Project, before: Vec<NodeId>) -> Vec<NodeId> {
+    before
+        .into_iter()
+        .filter(|&id| project.node(id).is_none())
+        .collect()
+}
+
+fn ids(project: &Project) -> Vec<NodeId> {
+    project.geometry().into_iter().map(|node| node.id).collect()
 }
 
 //--------------------------------------------------------------------------------------------------
@@ -67,16 +78,35 @@ pub(super) fn publish_tree(
     path = "/{project_id}/geometry",
     params(ProjectPath),
     responses(
-        (status = OK, body = Vec<ObjectInfo>, description = "Objects in id order"),
+        (status = OK, body = Vec<NodeInfo>, description = "Every node in id order, each with its parent and its index among its siblings"),
         (status = NOT_FOUND, body = ErrorBody, description = "Project is not open"),
     ),
 )]
 async fn list_geometry(
     State(state): State<AppState>,
     Path(ProjectPath { project_id }): Path<ProjectPath>,
-) -> ApiResult<Json<Vec<ObjectInfo>>> {
+) -> ApiResult<Json<Vec<NodeInfo>>> {
     let project = get_project(&state, project_id).await?;
     Ok(Json(project.read().await.geometry()))
+}
+
+//--------------------------------------------------------------------------------------------------
+
+#[utoipa::path(
+    get,
+    path = "/{project_id}/geometry/tree",
+    params(ProjectPath),
+    responses(
+        (status = OK, body = Vec<NodeTree>, description = "The top's nodes in order, each with its children in order: the later in front"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open"),
+    ),
+)]
+async fn geometry_tree(
+    State(state): State<AppState>,
+    Path(ProjectPath { project_id }): Path<ProjectPath>,
+) -> ApiResult<Json<Vec<NodeTree>>> {
+    let project = get_project(&state, project_id).await?;
+    Ok(Json(project.read().await.geometry_tree()))
 }
 
 //--------------------------------------------------------------------------------------------------
@@ -85,24 +115,26 @@ async fn list_geometry(
     post,
     path = "/{project_id}/geometry",
     params(ProjectPath),
-    request_body = ObjectInput,
-    description = "Creates an object. Shape fields are lengths in the project's unit and must be constant.",
+    request_body = NodeInput,
+    description = "Creates a node, and the nodes in `children` inside it: a group, an object (a shape filled with a material) or a boolean (its children combined, filled with its material). \
+        Shape fields are lengths in the project's unit and must be constant. `parent` is an id or a path of names (`board/top`). \
+        Nothing is created if any node is rejected.",
     responses(
-        (status = CREATED, body = ObjectInfo, description = "Object created"),
-        (status = BAD_REQUEST, body = ErrorBody, description = "Empty or duplicate name, unknown material, or a shape field uses $t, $x, $y or $z"),
+        (status = CREATED, body = NodeInfo, description = "The node created"),
+        (status = BAD_REQUEST, body = ErrorBody, description = "Empty name, or one its siblings have; unknown material or parent; a parent that is an object; or a shape field that uses $t, $x, $y or $z"),
         (status = NOT_FOUND, body = ErrorBody, description = "Project is not open"),
     ),
 )]
-async fn create_object(
+async fn create_node(
     State(state): State<AppState>,
     Path(ProjectPath { project_id }): Path<ProjectPath>,
-    Json(input): Json<ObjectInput>,
-) -> ApiResult<(StatusCode, Json<ObjectInfo>)> {
+    Json(input): Json<NodeInput>,
+) -> ApiResult<(StatusCode, Json<NodeInfo>)> {
     let project = get_project(&state, project_id).await?;
     let mut project = project.write().await;
-    let id = project.create_object(input).map_err(project_error)?;
-    let info = project.object(id).expect("created object exists");
-    publish_tree(&state, project_id, &project, Vec::new(), Vec::new());
+    let id = project.create_node(input).map_err(project_error)?;
+    let info = project.node(id).expect("created node exists");
+    publish_geometry(&state, project_id, &project, Vec::new());
     Ok((StatusCode::CREATED, Json(info)))
 }
 
@@ -112,114 +144,236 @@ async fn create_object(
     put,
     path = "/{project_id}/geometry",
     params(ProjectPath),
-    request_body = Vec<ObjectInput>,
-    description = "Replaces all objects. The new objects get ids 0, 1, … in request order. \
-        Nothing changes if any object is rejected.",
+    request_body = Vec<NodeInput>,
+    description = "Replaces the whole geometry with these nodes and their children, in order, under new ids. \
+        Setups forget the nodes they left out. Nothing changes if any node is rejected.",
     responses(
-        (status = OK, body = Vec<ObjectInfo>, description = "The new objects"),
-        (status = BAD_REQUEST, body = ErrorBody, description = "An object is rejected; nothing changes"),
+        (status = OK, body = Vec<NodeInfo>, description = "The new nodes, in id order"),
+        (status = BAD_REQUEST, body = ErrorBody, description = "A node is rejected; nothing changes"),
         (status = NOT_FOUND, body = ErrorBody, description = "Project is not open"),
     ),
 )]
 async fn replace_geometry(
     State(state): State<AppState>,
     Path(ProjectPath { project_id }): Path<ProjectPath>,
-    Json(inputs): Json<Vec<ObjectInput>>,
-) -> ApiResult<Json<Vec<ObjectInfo>>> {
+    Json(inputs): Json<Vec<NodeInput>>,
+) -> ApiResult<Json<Vec<NodeInfo>>> {
     let project = get_project(&state, project_id).await?;
     let mut project = project.write().await;
-    let old = project.object_ids();
-    let touched = leaving_out(&project, |entity| matches!(entity, Switchable::Object(_)));
+    let before = ids(&project);
+    let touched = leaving_out(&project, |entity| matches!(entity, Switchable::Node(_)));
     project.replace_geometry(inputs).map_err(project_error)?;
-    let objects = project.geometry();
-    let deleted = old
-        .into_iter()
-        .filter(|id| objects.iter().all(|object| object.id != *id))
-        .collect();
-    publish_tree(&state, project_id, &project, deleted, Vec::new());
+    let deleted = gone(&project, before);
+    publish_geometry(&state, project_id, &project, deleted);
     publish_touched(&state, project_id, &project, touched);
-    Ok(Json(objects))
+    Ok(Json(project.geometry()))
+}
+
+//--------------------------------------------------------------------------------------------------
+
+/// A batch of edits.
+#[derive(Debug, Deserialize, ToSchema)]
+struct GeometryEdits {
+    /// Applied in order, all or none. A later edit may name the nodes
+    /// earlier ones created or renamed by their paths.
+    edits: Vec<GeometryEdit>,
+    /// Checks the edits and reports the model they would give, without
+    /// applying them.
+    #[serde(default)]
+    dry_run: bool,
+}
+
+/// What a batch did, or would do.
+#[derive(Debug, Serialize, ToSchema)]
+struct GeometryEditsResult {
+    /// Per edit, the node it acted on: a created node's id, a deleted
+    /// node's former one. In a dry run, the ids the nodes would get.
+    nodes: Vec<NodeId>,
+    /// Whether the edits were applied: false for a dry run.
+    applied: bool,
+    /// In a dry run, the issues of the model the edits would give, which
+    /// keep it from running.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    issues: Option<Vec<ModelIssue>>,
+    /// In a dry run, the model's warnings.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    warnings: Option<Vec<ModelIssue>>,
+}
+
+#[utoipa::path(
+    post,
+    path = "/{project_id}/geometry/edits",
+    params(ProjectPath),
+    request_body = GeometryEdits,
+    description = "Applies creates, updates (renames, moves, field changes) and deletes in order, as one edit: all or none. \
+        Nodes are named by id or by path, so a later edit can refer to a node an earlier one created. \
+        With `dry_run`, nothing changes and the answer lists the issues the resulting model would have.",
+    responses(
+        (status = OK, body = GeometryEditsResult, description = "The edits were applied, or checked in a dry run"),
+        (status = BAD_REQUEST, body = ErrorBody, description = "An edit is rejected, named by its index; nothing changes"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open"),
+    ),
+)]
+async fn edit_geometry(
+    State(state): State<AppState>,
+    Path(ProjectPath { project_id }): Path<ProjectPath>,
+    Json(GeometryEdits { edits, dry_run }): Json<GeometryEdits>,
+) -> ApiResult<Json<GeometryEditsResult>> {
+    let project = get_project(&state, project_id).await?;
+    if dry_run {
+        let project = project.read().await;
+        let (nodes, model) = project.try_geometry_edits(edits).map_err(project_error)?;
+        return Ok(Json(GeometryEditsResult {
+            nodes,
+            applied: false,
+            issues: Some(model.issues),
+            warnings: Some(model.warnings),
+        }));
+    }
+    let mut project = project.write().await;
+    let before = ids(&project);
+    let touched = leaving_out(&project, |entity| matches!(entity, Switchable::Node(_)));
+    let nodes = project.edit_geometry(edits).map_err(project_error)?;
+    let deleted = gone(&project, before);
+    // Setups forget deleted nodes they left out.
+    let touched = if deleted.is_empty() {
+        Vec::new()
+    } else {
+        touched
+    };
+    publish_geometry(&state, project_id, &project, deleted);
+    publish_touched(&state, project_id, &project, touched);
+    Ok(Json(GeometryEditsResult {
+        nodes,
+        applied: true,
+        issues: None,
+        warnings: None,
+    }))
+}
+
+//--------------------------------------------------------------------------------------------------
+
+/// A point in the project's length unit; the axes the dimension has.
+#[derive(Debug, Deserialize, IntoParams)]
+struct PointQuery {
+    x: Option<Real>,
+    y: Option<Real>,
+    z: Option<Real>,
+}
+
+#[utoipa::path(
+    get,
+    path = "/{project_id}/geometry/at",
+    params(ProjectPath, PointQuery),
+    description = "What fills a point, as the solvers see it: the object or boolean in front there and its material, or the domain's background. \
+        Reads the project as it is now, not the last updated model.",
+    responses(
+        (status = OK, body = PointContent, description = "The node and material at the point"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open"),
+    ),
+)]
+async fn content_at(
+    State(state): State<AppState>,
+    Path(ProjectPath { project_id }): Path<ProjectPath>,
+    Query(PointQuery { x, y, z }): Query<PointQuery>,
+) -> ApiResult<Json<PointContent>> {
+    let project = get_project(&state, project_id).await?;
+    let content = project.read().await.content_at(Point { x, y, z });
+    Ok(Json(content))
 }
 
 //--------------------------------------------------------------------------------------------------
 
 #[utoipa::path(
     get,
-    path = "/{project_id}/geometry/{object_id}",
-    params(ObjectPath),
+    path = "/{project_id}/geometry/{node_id}",
+    params(NodePath),
     responses(
-        (status = OK, body = ObjectInfo, description = "The object"),
-        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open or object not found"),
+        (status = OK, body = NodeInfo, description = "The node"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open or node not found"),
     ),
 )]
-async fn object(
+async fn node(
     State(state): State<AppState>,
-    Path(ObjectPath {
+    Path(NodePath {
         project_id,
-        object_id,
-    }): Path<ObjectPath>,
-) -> ApiResult<Json<ObjectInfo>> {
+        node_id,
+    }): Path<NodePath>,
+) -> ApiResult<Json<NodeInfo>> {
     let project = get_project(&state, project_id).await?;
-    let info = project.read().await.object(object_id);
+    let info = project.read().await.node(node_id);
     info.map(Json)
-        .ok_or_else(|| ApiError::not_found(format!("object {object_id} not found")))
+        .ok_or_else(|| ApiError::not_found(format!("geometry node {node_id} not found")))
 }
 
 //--------------------------------------------------------------------------------------------------
 
 #[utoipa::path(
     patch,
-    path = "/{project_id}/geometry/{object_id}",
-    params(ObjectPath),
-    request_body = ObjectPatch,
-    description = "Changes the given fields. The update is atomic: if a field is rejected, nothing changes.",
+    path = "/{project_id}/geometry/{node_id}",
+    params(NodePath),
+    request_body = NodePatch,
+    description = "Changes the given fields; a node keeps its kind. `parent` (an id or a path, `null` for the top) and `index` move it. \
+        The update is atomic: if a field is rejected, nothing changes.",
     responses(
-        (status = OK, body = ObjectInfo, description = "The updated object"),
-        (status = BAD_REQUEST, body = ErrorBody, description = "Empty or duplicate name, unknown material, or a shape field uses $t, $x, $y or $z"),
-        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open or object not found"),
+        (status = OK, body = NodeInfo, description = "The updated node"),
+        (status = BAD_REQUEST, body = ErrorBody, description = "Empty name or one its siblings have, unknown material or parent, a field its kind lacks, a move into itself or an object, or a shape field that uses $t, $x, $y or $z"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open or node not found"),
     ),
 )]
-async fn update_object(
+async fn update_node(
     State(state): State<AppState>,
-    Path(ObjectPath {
+    Path(NodePath {
         project_id,
-        object_id,
-    }): Path<ObjectPath>,
-    Json(patch): Json<ObjectPatch>,
-) -> ApiResult<Json<ObjectInfo>> {
+        node_id,
+    }): Path<NodePath>,
+    Json(patch): Json<NodePatch>,
+) -> ApiResult<Json<NodeInfo>> {
     let project = get_project(&state, project_id).await?;
     let mut project = project.write().await;
-    project
-        .update_object(object_id, patch)
-        .map_err(project_error)?;
-    let info = project.object(object_id).expect("updated object exists");
-    publish_tree(&state, project_id, &project, Vec::new(), Vec::new());
+    project.update_node(node_id, patch).map_err(project_error)?;
+    let info = project.node(node_id).expect("updated node exists");
+    publish_geometry(&state, project_id, &project, Vec::new());
     Ok(Json(info))
 }
 
 //--------------------------------------------------------------------------------------------------
 
+#[derive(Debug, Deserialize, IntoParams)]
+struct DeleteQuery {
+    /// Deletes the nodes inside too; without it, a node holding others is
+    /// refused.
+    #[serde(default)]
+    with_contents: bool,
+}
+
 #[utoipa::path(
     delete,
-    path = "/{project_id}/geometry/{object_id}",
-    params(ObjectPath),
+    path = "/{project_id}/geometry/{node_id}",
+    params(NodePath, DeleteQuery),
     responses(
-        (status = NO_CONTENT, description = "Object deleted"),
-        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open or object not found"),
+        (status = NO_CONTENT, description = "Node deleted"),
+        (status = CONFLICT, body = ErrorBody, description = "The node holds others, and `with_contents` is not set"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open or node not found"),
     ),
 )]
-async fn delete_object(
+async fn delete_node(
     State(state): State<AppState>,
-    Path(ObjectPath {
+    Path(NodePath {
         project_id,
-        object_id,
-    }): Path<ObjectPath>,
+        node_id,
+    }): Path<NodePath>,
+    Query(DeleteQuery { with_contents }): Query<DeleteQuery>,
 ) -> ApiResult<StatusCode> {
     let project = get_project(&state, project_id).await?;
     let mut project = project.write().await;
-    let touched = leaving_out(&project, |entity| entity == Switchable::Object(object_id));
-    project.delete_object(object_id).map_err(project_error)?;
-    publish_tree(&state, project_id, &project, vec![object_id], Vec::new());
+    let before = ids(&project);
+    let touched = leaving_out(&project, |entity| matches!(entity, Switchable::Node(_)));
+    project
+        .delete_node(node_id, with_contents)
+        .map_err(project_error)?;
+    let deleted = gone(&project, before);
+    publish_geometry(&state, project_id, &project, deleted);
     publish_touched(&state, project_id, &project, touched);
     Ok(StatusCode::NO_CONTENT)
 }

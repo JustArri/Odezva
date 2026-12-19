@@ -17,8 +17,6 @@
     import type {
         Boundary,
         Face,
-        GroupInfo,
-        ObjectInfo,
         PointExprInfo,
         TransformExprInfo
     } from '$lib/generated/editor/models';
@@ -27,13 +25,23 @@
     import { errorMessage } from '$lib/api/fetch';
     import { appendObject, confirmDeleteGroup, confirmDeleteObject } from '$lib/objects';
     import { cssColor } from '$lib/materials';
+    import {
+        holdersOf,
+        objectOf,
+        operationLabels,
+        type BooleanInfo,
+        type ObjectInfo
+    } from '$lib/nodes';
     import { isSpan, portLines } from '$lib/excitations';
     import { constant, formatAt, niceStep } from '$lib/geometry';
     import {
         drawOrder,
         extent2d,
         outline,
+        outlineBounds,
+        outlineContains,
         outlinePath,
+        placed as placeOutline,
         worldOutline,
         type Bounds
     } from '$lib/shapes';
@@ -64,9 +72,16 @@
         type TransformValues,
         type XZ
     } from '$lib/transform';
-    import { groupContentBounds, isInside, middle, shapeBounds } from '$lib/tree';
+    import {
+        drawnBodies,
+        groupContentBounds,
+        isInside,
+        middle,
+        shapeBounds,
+        type Body
+    } from '$lib/tree';
     import { formatNumber, lengthUnits } from '$lib/units';
-    import { select, selectedGroup, selectedId } from '$lib/selection';
+    import { select, selectGroup, selectedGroup, selectedId } from '$lib/selection';
     import { ui, type CanvasGrid } from '$lib/state/ui.svelte';
     import { drawnNodes, meshView2d } from '$lib/meshView';
     import { currentLoop, voltagePath, type MeshLines, type Vec3 } from '$lib/integrals';
@@ -79,11 +94,11 @@
     const unit = $derived(lengthUnits[details.units.length]);
     const section = $derived(page.params.section);
     const inGeometry = $derived(section === 'geometry');
-    const selectedObject = $derived(
-        inGeometry ? (details.geometry.find((o) => o.id === selectedId()) ?? null) : null
-    );
+    const selectedObject = $derived(inGeometry ? (objectOf(details, selectedId()) ?? null) : null);
     const selectedGroupInfo = $derived(
-        inGeometry ? ((details.groups ?? []).find((g) => g.id === selectedGroup()) ?? null) : null
+        inGeometry
+            ? (holdersOf(details).find((holder) => holder.id === selectedGroup()) ?? null)
+            : null
     );
     const selectedExcitation = $derived(section === 'excitations' ? selectedId() : null);
     const selectedOutput = $derived(
@@ -269,18 +284,139 @@
         return outer && values && compose(outer, affineOf(values));
     }
 
+    /**
+     * A boolean drawn as masks: each node of its body one, white where it
+     * is; a union paints its parts, a subtraction paints its body and
+     * blacks out the rest, an intersection nests its parts' masks.
+     */
+    type Mask =
+        | { kind: 'path'; id: string; path: string; matrix: string }
+        | { kind: 'union' | 'subtract' | 'intersect'; id: string; parts: Mask[] };
+
+    /** A body's masks, its leaves' places where they are now; `null` while one has none. */
+    function maskOf(body: Body, prefix: string, counter: { n: number }): Mask | null {
+        const id = `${prefix}-${counter.n++}`;
+        if (body.kind === 'object') {
+            const form = outline(body.object.shape);
+            const world = objectWorld(body.object);
+            if (!form || !world) return null;
+            return { kind: 'path', id, path: outlinePath(form), matrix: svgMatrix(world) };
+        }
+        const parts = body.operands.map((operand) => maskOf(operand, prefix, counter));
+        if (parts.some((part) => !part)) return null;
+        return { kind: body.operation, id, parts: parts as Mask[] };
+    }
+
+    /** Whether a body holds a world point, as the model has it. */
+    function bodyHolds(body: Body, at: XZ): boolean {
+        if (body.kind === 'object') {
+            const form = outline(body.object.shape);
+            const world = objectWorld(body.object);
+            return !!form && !!world && outlineContains(placeOutline(form, world), at);
+        }
+        const inside = body.operands.map((operand) => bodyHolds(operand, at));
+        if (body.operation === 'union') return inside.some(Boolean);
+        if (body.operation === 'intersect') return inside.every(Boolean);
+        return inside[0] && !inside.slice(1).some(Boolean);
+    }
+
+    function leavesOf(body: Body): ObjectInfo[] {
+        return body.kind === 'object' ? [body.object] : body.operands.flatMap(leavesOf);
+    }
+
+    type DrawnObject = {
+        kind: 'object';
+        id: number;
+        name: string;
+        object: ObjectInfo;
+        path: string | null;
+        matrix: string;
+        fill: (typeof details.materials)[number] | undefined;
+    };
+    type DrawnBoolean = {
+        kind: 'boolean';
+        id: number;
+        name: string;
+        node: BooleanInfo;
+        body: Body;
+        mask: Mask | null;
+        /** Where its masks paint, in the drawing's units, z negated. */
+        region: { x: number; y: number; width: number; height: number } | null;
+        /** Its operands' outlines. */
+        outlines: { path: string; matrix: string }[];
+        fill: (typeof details.materials)[number] | undefined;
+    };
+
     const objects = $derived(
-        drawOrder(details).map((object) => {
-            const form = outline(object.shape);
-            const world = objectWorld(object);
+        drawnBodies(details).map(({ node, body }): DrawnObject | DrawnBoolean => {
+            const fill = details.materials.find((m) => m.id === node.material);
+            if (node.kind === 'object') {
+                const form = outline(node.shape);
+                const world = objectWorld(node);
+                return {
+                    kind: 'object',
+                    id: node.id,
+                    name: node.name,
+                    object: node,
+                    path: form && world ? outlinePath(form) : null,
+                    matrix: world ? svgMatrix(world) : '',
+                    fill
+                };
+            }
+            const mask = maskOf(body, `boolean-${node.id}`, { n: 0 });
+            const leaves = leavesOf(body).flatMap((object) => {
+                const form = outline(object.shape);
+                const world = objectWorld(object);
+                return form && world ? [{ form, world }] : [];
+            });
+            const boxes = leaves.map(({ form, world }) => outlineBounds(placeOutline(form, world)));
+            const pad = 1e-3 * Math.max(1, ...boxes.map((b) => b.x[1] - b.x[0] + b.z[1] - b.z[0]));
+            const region = boxes.length
+                ? {
+                      x: Math.min(...boxes.map((b) => b.x[0])) - pad,
+                      y: -Math.max(...boxes.map((b) => b.z[1])) - pad,
+                      width:
+                          Math.max(...boxes.map((b) => b.x[1])) -
+                          Math.min(...boxes.map((b) => b.x[0])) +
+                          2 * pad,
+                      height:
+                          Math.max(...boxes.map((b) => b.z[1])) -
+                          Math.min(...boxes.map((b) => b.z[0])) +
+                          2 * pad
+                  }
+                : null;
             return {
-                ...object,
-                path: form && world ? outlinePath(form) : null,
-                matrix: world ? svgMatrix(world) : '',
-                fill: details.materials.find((m) => m.id === object.material)
+                kind: 'boolean',
+                id: node.id,
+                name: node.name,
+                node,
+                body,
+                mask,
+                region,
+                outlines: leaves.map(({ form, world }) => ({
+                    path: outlinePath(form),
+                    matrix: svgMatrix(world)
+                })),
+                fill
             };
         })
     );
+
+    /** A press on a boolean: where it fills, it is selected or moved, as an object is. */
+    async function pressBoolean(event: PointerEvent, drawn: DrawnBoolean) {
+        if (event.button !== 0 || !bodyHolds(drawn.body, toWorld(...pointer(event)))) return;
+        if (selectedGroupInfo && node && isInside(details, drawn.node.id, selectedGroupInfo.id)) {
+            startEdit(event, 'move', node);
+            return;
+        }
+        event.stopPropagation();
+        if (!inGeometry) {
+            await selectGroup(store.id, drawn.id);
+            return;
+        }
+        if (selectedGroupInfo?.id !== drawn.id) await selectGroup(store.id, drawn.id);
+        if (node && node.id === drawn.id) startEdit(event, 'move', node);
+    }
 
     // ---- The gizmo of the selected object or group.
 
@@ -687,9 +823,7 @@
         }
         const transform = transformSource(rounded(changed.values, changed.exact), true);
         try {
-            if (changed.kind === 'object')
-                await edits.objects.update(store, changed.id, { transform });
-            else await edits.groups.update(store, changed.id, { transform });
+            await edits.nodes.update(store, changed.id, { transform });
         } catch (failure) {
             error = errorMessage(failure);
         } finally {
@@ -745,8 +879,7 @@
         clearTimeout(done.timer);
         const transform = transformSource(rounded(done.values), true);
         try {
-            if (done.kind === 'object') await edits.objects.update(store, done.id, { transform });
-            else await edits.groups.update(store, done.id, { transform });
+            await edits.nodes.update(store, done.id, { transform });
         } catch (failure) {
             error = errorMessage(failure);
         } finally {
@@ -971,7 +1104,7 @@
             const done = selectedObject
                 ? await confirmDeleteObject(store, selectedObject)
                 : selectedGroupInfo
-                  ? await confirmDeleteGroup(store, selectedGroupInfo as GroupInfo)
+                  ? await confirmDeleteGroup(store, selectedGroupInfo)
                   : false;
             if (done) await select(store.id, 'geometry', null);
         } catch (failure) {
@@ -1009,6 +1142,52 @@
         return 'cursor-nwse-resize';
     }
 </script>
+
+{#snippet paint(
+    mask: Mask,
+    region: { x: number; y: number; width: number; height: number },
+    fill: string
+)}
+    <g mask="url(#{mask.id})">
+        <rect {...region} {fill} />
+    </g>
+{/snippet}
+
+{#snippet chain(
+    parts: Mask[],
+    index: number,
+    region: { x: number; y: number; width: number; height: number }
+)}
+    {#if index === parts.length}
+        <rect {...region} fill="white" />
+    {:else}
+        <g mask="url(#{parts[index].id})">{@render chain(parts, index + 1, region)}</g>
+    {/if}
+{/snippet}
+
+<!-- A mask per node of a boolean's body, white where the node is. -->
+{#snippet maskDefs(mask: Mask, region: { x: number; y: number; width: number; height: number })}
+    <mask id={mask.id} maskUnits="userSpaceOnUse" {...region}>
+        {#if mask.kind === 'path'}
+            <path d={mask.path} transform={mask.matrix} fill="white" fill-rule="evenodd" />
+        {:else if mask.kind === 'union'}
+            {#each mask.parts as part (part.id)}
+                {@render paint(part, region, 'white')}
+            {/each}
+        {:else if mask.kind === 'subtract'}
+            {#each mask.parts as part, index (part.id)}
+                {@render paint(part, region, index ? 'black' : 'white')}
+            {/each}
+        {:else}
+            {@render chain(mask.parts, 0, region)}
+        {/if}
+    </mask>
+    {#if mask.kind !== 'path'}
+        {#each mask.parts as part (part.id)}
+            {@render maskDefs(part, region)}
+        {/each}
+    {/if}
+{/snippet}
 
 <svelte:window onkeydown={keydown} />
 
@@ -1106,16 +1285,17 @@
 
         <!-- Later objects win, so they are drawn on top. -->
         <g transform={viewTransform}>
-            {#each objects as object (object.id)}
-                {#if object.path}
+            {#each objects as drawn (drawn.id)}
+                {#if drawn.kind === 'object' && drawn.path}
+                    {@const object = drawn.object}
                     <path
                         role="button"
                         tabindex="-1"
-                        aria-label="Object {object.name}"
-                        d={object.path}
-                        transform={object.matrix}
+                        aria-label="Object {drawn.name}"
+                        d={drawn.path}
+                        transform={drawn.matrix}
                         fill-rule="evenodd"
-                        fill={cssColor(object.fill, 0.8)}
+                        fill={cssColor(drawn.fill, 0.8)}
                         vector-effect="non-scaling-stroke"
                         class={[
                             'outline-none',
@@ -1133,9 +1313,38 @@
                             }
                         }}>
                         <title>
-                            {`${object.name} · ${object.fill?.name ?? '?'}`}
+                            {`${drawn.name} · ${drawn.fill?.name ?? '?'}`}
                         </title>
                     </path>
+                {:else if drawn.kind === 'boolean' && drawn.mask && drawn.region}
+                    {@const selected = drawn.id === selectedGroupInfo?.id}
+                    <defs>{@render maskDefs(drawn.mask, drawn.region)}</defs>
+                    <g
+                        role="button"
+                        tabindex="-1"
+                        aria-label="Boolean {drawn.name}"
+                        class={['outline-none', inGeometry ? 'cursor-move' : 'cursor-pointer']}
+                        onpointerdown={(event) => pressBoolean(event, drawn)}>
+                        {@render paint(drawn.mask, drawn.region, cssColor(drawn.fill, 0.8))}
+                        <title>
+                            {`${drawn.name} · ${operationLabels[drawn.node.operation].toLowerCase()} · ${drawn.fill?.name ?? '?'}`}
+                        </title>
+                    </g>
+                    <!-- Its operands' outlines, faint: where it was cut or joined. -->
+                    {#each drawn.outlines as line, index (index)}
+                        <path
+                            d={line.path}
+                            transform={line.matrix}
+                            fill="none"
+                            vector-effect="non-scaling-stroke"
+                            pointer-events="none"
+                            class={[
+                                selected ? 'stroke-accent' : 'stroke-line-strong',
+                                '[stroke-dasharray:3_3]'
+                            ]}
+                            stroke-width={selected ? 1.5 : 1}
+                            opacity={selected ? 1 : 0.6} />
+                    {/each}
                 {/if}
             {/each}
         </g>

@@ -17,14 +17,13 @@ import type {
     ExcitationInput,
     ExcitationKindString,
     ExcitationPatch,
-    GroupInput,
-    GroupPatch,
     IntervalString,
     MaterialInput,
     MaterialKindString,
     MaterialPatch,
-    ObjectInput,
-    ObjectPatch,
+    NodeInfo,
+    NodeInput,
+    NodePatch,
     OutputInput,
     OutputKindString,
     OutputPatch,
@@ -105,55 +104,130 @@ function collection<I extends Entity, Input, Patch>(kind: string, ops: Ops<I, In
     };
 }
 
-/**
- * The request with its parent group as it is now: undo recreates deleted
- * groups under new ids.
- */
-function withParent<T extends { parent?: number | null }>(project: string, request: T): T {
-    return request.parent == null
+/** The parent as it is now: undo recreates deleted nodes under new ids. */
+function withParent<T extends { parent?: number | string | null }>(project: string, request: T): T {
+    return typeof request.parent !== 'number'
         ? request
-        : { ...request, parent: resolve(project, 'groups', request.parent) };
+        : { ...request, parent: resolve(project, 'nodes', request.parent) };
 }
 
-export const objects = collection<ProjectDetails['geometry'][number], ObjectInput, ObjectPatch>(
-    'objects',
-    {
-        noun: 'object',
-        list: (details) => details.geometry,
-        state: (info) => ({
-            name: info.name,
-            material: info.material,
-            shape: toSource(info.shape) as ShapeString,
-            enabled: info.enabled,
-            transform: toSource(info.transform ?? {}) as TransformString,
-            parent: info.parent ?? null,
-            index: info.index
-        }),
-        create: async (project, input) =>
-            ok(await api.createObject(project, withParent(project, input))).data.id,
-        update: (project, id, patch) => api.updateObject(project, id, withParent(project, patch)),
-        remove: (project, id) => api.deleteObject(project, id)
+/** A node's own fields as a request: its kind's, and where it is. */
+function nodeFields(info: NodeInfo): NodeInput {
+    const common = {
+        name: info.name,
+        enabled: info.enabled,
+        transform: toSource(info.transform ?? {}) as TransformString,
+        parent: info.parent ?? null,
+        index: info.index
+    };
+    switch (info.kind) {
+        case 'group':
+            return { ...common, kind: 'group' };
+        case 'object':
+            return {
+                ...common,
+                kind: 'object',
+                material: info.material ?? null,
+                shape: toSource(info.shape) as ShapeString
+            };
+        case 'boolean':
+            return {
+                ...common,
+                kind: 'boolean',
+                material: info.material ?? null,
+                operation: info.operation
+            };
     }
-);
+}
 
-export const groups = collection<ProjectDetails['groups'][number], GroupInput, GroupPatch>(
-    'groups',
-    {
-        noun: 'group',
-        list: (details) => details.groups,
-        state: (info) => ({
-            name: info.name,
-            enabled: info.enabled,
-            transform: toSource(info.transform ?? {}) as TransformString,
-            parent: info.parent ?? null,
-            index: info.index
-        }),
-        create: async (project, input) =>
-            ok(await api.createGroup(project, withParent(project, input))).data.id,
-        update: (project, id, patch) => api.updateGroup(project, id, withParent(project, patch)),
-        remove: (project, id) => api.deleteGroup(project, id)
+/** A node and what it holds, to create them again. */
+function nodeTree(details: ProjectDetails, info: NodeInfo, depth = 0): NodeInput {
+    const children =
+        depth > details.geometry.length
+            ? []
+            : details.geometry
+                  .filter((entry) => entry.parent === info.id)
+                  .sort((a, b) => a.index - b.index)
+                  .map((child) => {
+                      // A child goes where it is listed: no parent or index of its own.
+                      const rest: Partial<NodeInput> = nodeTree(details, child, depth + 1);
+                      delete rest.parent;
+                      delete rest.index;
+                      return rest as NodeInput;
+                  });
+    return { ...nodeFields(info), ...(children.length ? { children } : {}) };
+}
+
+/** A patch that sets a node back to `info`. */
+function nodePatch(info: NodeInfo): NodePatch {
+    const fields: Partial<NodeInput> = nodeFields(info);
+    delete fields.kind;
+    return fields as NodePatch;
+}
+
+/**
+ * Edits of the geometry tree: groups, objects and booleans. Deleting a node
+ * deletes what it holds; undo brings it all back.
+ */
+export const nodes = {
+    async create(target: Target, input: NodeInput): Promise<number> {
+        const project = target.id;
+        const id = ok(await api.createNode(project, withParent(project, input))).data.id;
+        record(project, {
+            label: `add ${input.kind} ‘${input.name}’`,
+            undo: () =>
+                api.deleteNode(project, resolve(project, 'nodes', id), { with_contents: true }),
+            redo: async () =>
+                rebind(
+                    project,
+                    'nodes',
+                    id,
+                    ok(await api.createNode(project, withParent(project, input))).data.id
+                )
+        });
+        return id;
+    },
+
+    async update(target: Target, id: number, patch: NodePatch) {
+        const project = target.id;
+        // Taken first: the change event may arrive before the answer.
+        const info = target.details?.geometry.find((entry) => entry.id === id);
+        const before = info && nodePatch(info);
+        ok(await api.updateNode(project, id, withParent(project, patch)));
+        if (!info) return;
+        record(project, {
+            label: `edit ${info.kind} ‘${info.name}’`,
+            undo: () =>
+                api.updateNode(
+                    project,
+                    resolve(project, 'nodes', id),
+                    withParent(project, before!)
+                ),
+            redo: () =>
+                api.updateNode(project, resolve(project, 'nodes', id), withParent(project, patch))
+        });
+    },
+
+    async remove(target: Target, id: number) {
+        const project = target.id;
+        const info = target.details?.geometry.find((entry) => entry.id === id);
+        const input = info && target.details && nodeTree(target.details, info);
+        ok(await api.deleteNode(project, id, { with_contents: true }));
+        if (!info) return;
+        record(project, {
+            label: `delete ${info.kind} ‘${info.name}’`,
+            undo: async () =>
+                rebind(
+                    project,
+                    'nodes',
+                    id,
+                    ok(await api.createNode(project, withParent(project, input!))).data.id
+                ),
+            redo: () =>
+                api.deleteNode(project, resolve(project, 'nodes', id), { with_contents: true })
+        });
     }
-);
+};
 
 export const elements = collection<ProjectDetails['elements'][number], ElementInput, ElementPatch>(
     'elements',

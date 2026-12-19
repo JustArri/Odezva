@@ -119,6 +119,7 @@ impl Solver for Fdtd2d {
                 dimensions: vec![Dimension::Two],
                 time_varying_materials: true,
                 space_varying_materials: true,
+                booleans: true,
                 dispersion: true,
                 loss_tangent: true,
                 anisotropic_materials: true,
@@ -820,8 +821,17 @@ impl<'a> Problem<'a> {
             for (outline, bounds, material) in &materials.objects {
                 breakpoints.push(bounds[axis]);
                 breakpoints.push(bounds[axis + 2]);
-                if let Outline::Polygon(points) = outline {
-                    breakpoints.extend(points.iter().map(|point| point[axis]));
+                // A boolean's shapes' own edges and corners, too.
+                for leaf in outline.leaves() {
+                    if let Outline::Polygon(points) = leaf {
+                        breakpoints.extend(points.iter().map(|point| point[axis]));
+                    } else if leaf != outline {
+                        let b = leaf.bounds();
+                        let along = |p: &crate::data::geometry::Point<f64>| {
+                            if axis == 0 { p.x } else { p.z }
+                        };
+                        breakpoints.extend(along(&b.min).into_iter().chain(along(&b.max)));
+                    }
                 }
                 let medium = &materials.media[*material];
                 if !medium.pec {

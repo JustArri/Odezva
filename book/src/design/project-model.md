@@ -930,7 +930,7 @@ Each section follows the pattern parameters, materials and objects use:
 | `/projects/{id}/frequencies-of-interest` | PUT |
 | `/projects/{id}/materials`, `/{material_id}` | GET, POST / GET, PATCH, DELETE |
 | `/projects/{id}/domain` | GET, PATCH |
-| `/projects/{id}/geometry`, `/{object_id}` | GET, POST, PUT / GET, PATCH, DELETE |
+| `/projects/{id}/geometry`, `/{node_id}` | GET, POST, PUT / GET, PATCH, DELETE |
 | `/projects/{id}/signals`, `/{signal_id}` | GET, POST / GET, PATCH, DELETE |
 | `/projects/{id}/excitations`, `/{excitation_id}` | GET, POST / GET, PATCH, DELETE |
 | `/projects/{id}/outputs`, `/{output_id}` | GET, POST / GET, PATCH, DELETE |

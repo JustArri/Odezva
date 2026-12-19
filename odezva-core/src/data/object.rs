@@ -1,4 +1,4 @@
-//! Objects: shapes filled with a material.
+//! Shapes: what an object of the geometry tree fills (see [`super::node`]).
 //!
 //! Shapes are given in the axes of the project's dimension (in 1D, a box is
 //! an interval along z), as expression fields in the project's length unit
@@ -6,28 +6,16 @@
 //! order wins (see [`super::order`]). A disabled object stays in the
 //! project but not in the model.
 
-use crate::{
-    data::{
-        collection::{Collection, Entity, check_name, entity_id},
-        domain::Dimension,
-        field::{
-            ExprField, ExprInfo, FieldSet, FieldSpec, Quantity, check_fields, create_fields,
-            delete_fields, field_ids, field_infos, field_specs, replace_fields,
-        },
-        geometry::{Axis, Point},
-        group::{GroupId, check_input_transform, some_or_null},
-        material::MaterialId,
-        project::ProjectError,
-        transform::Transform,
-    },
-    expressions::{
-        ExpressionId,
-        engine::{ChangeSet, Engine},
-    },
+use crate::data::{
+    domain::Dimension,
+    field::{FieldSet, FieldSpec, Quantity},
+    geometry::{Axis, Point},
+    material::MaterialId,
+    node::{NodeId, NodeInput, NodePatch, NodeRef},
+    project::ProjectError,
+    transform::Transform,
 };
 use serde::{Deserialize, Serialize};
-
-entity_id!(ObjectId);
 
 /// An object's shape, in the axes of the project's dimension, before its
 /// transform. `F` is the field type: sources in requests, fields in saved
@@ -527,31 +515,17 @@ impl Shape<String> {
     }
 }
 
-/// A new object.
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// A new object, for Rust callers: a [`NodeInput`] of the object kind
+/// with a material.
+#[derive(Debug, Clone, PartialEq)]
 pub struct ObjectInput {
     pub name: String,
     pub material: MaterialId,
     pub shape: Shape<String>,
-    /// Absent means enabled.
-    #[serde(default = "enabled")]
     pub enabled: bool,
-    /// Where it goes among the others in its group (or at the top), from
-    /// 0; absent or past the end puts it last, in front.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub index: Option<usize>,
-    /// Applied to the shape, before its groups' transforms. Absent is the
-    /// identity.
-    #[serde(default, skip_serializing_if = "Transform::is_identity")]
     pub transform: Transform<String>,
-    /// The group it is in; absent at the top.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub parent: Option<GroupId>,
-}
-
-fn enabled() -> bool {
-    true
+    pub parent: Option<NodeId>,
 }
 
 impl ObjectInput {
@@ -568,302 +542,41 @@ impl ObjectInput {
     }
 }
 
-/// Changes to an object; absent fields are kept. `parent: null` moves it to
-/// the top. `index` moves it among its siblings; a new parent without one
-/// puts it last.
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+impl From<ObjectInput> for NodeInput {
+    fn from(input: ObjectInput) -> Self {
+        NodeInput {
+            enabled: input.enabled,
+            index: input.index,
+            transform: input.transform,
+            parent: input.parent.map(NodeRef::Id),
+            ..NodeInput::object(input.name, input.material, input.shape)
+        }
+    }
+}
+
+/// Changes to an object, for Rust callers: a [`NodePatch`].
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct ObjectPatch {
     pub name: Option<String>,
     pub material: Option<MaterialId>,
     pub shape: Option<Shape<String>>,
     pub enabled: Option<bool>,
     pub index: Option<usize>,
-    /// Replaces the whole transform; `{}` is the identity.
     pub transform: Option<Transform<String>>,
-    #[serde(default, deserialize_with = "some_or_null")]
-    #[cfg_attr(feature = "openapi", schema(value_type = Option<GroupId>))]
-    pub parent: Option<Option<GroupId>>,
+    pub parent: Option<Option<NodeId>>,
 }
 
-/// An object as clients see it, with its shape in project units.
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ObjectInfo {
-    pub id: ObjectId,
-    pub name: String,
-    pub material: MaterialId,
-    pub shape: Shape<ExprInfo>,
-    /// A disabled object is not in the model.
-    pub enabled: bool,
-    /// Its place among its siblings, from 0; where objects overlap, the
-    /// later in the tree wins.
-    pub index: usize,
-    pub transform: Transform<ExprInfo>,
-    pub parent: Option<GroupId>,
-}
-
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Object {
-    name: String,
-    material: MaterialId,
-    shape: Shape<ExprField>,
-    #[serde(default = "enabled")]
-    enabled: bool,
-    #[serde(default, skip_serializing_if = "Transform::is_identity")]
-    transform: Transform<ExprField>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    parent: Option<GroupId>,
-}
-
-impl Entity for Object {
-    const KIND: &'static str = "object";
-
-    fn name(&self) -> &str {
-        &self.name
-    }
-}
-
-impl Object {
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-
-    pub fn material(&self) -> MaterialId {
-        self.material
-    }
-
-    pub fn shape(&self) -> &Shape<ExprField> {
-        &self.shape
-    }
-
-    pub fn enabled(&self) -> bool {
-        self.enabled
-    }
-
-    pub fn transform(&self) -> &Transform<ExprField> {
-        &self.transform
-    }
-
-    pub fn parent(&self) -> Option<GroupId> {
-        self.parent
-    }
-
-    fn info(&self, id: ObjectId, engine: &Engine) -> ObjectInfo {
-        ObjectInfo {
-            id,
-            name: self.name.clone(),
-            material: self.material,
-            shape: field_infos(&self.shape, engine),
-            enabled: self.enabled,
-            // The project sets it from the tree's order.
-            index: 0,
-            transform: field_infos(&self.transform, engine),
-            parent: self.parent,
+impl From<ObjectPatch> for NodePatch {
+    fn from(patch: ObjectPatch) -> Self {
+        NodePatch {
+            name: patch.name,
+            material: patch.material.map(Some),
+            shape: patch.shape,
+            operation: None,
+            enabled: patch.enabled,
+            transform: patch.transform,
+            parent: patch.parent.map(|parent| parent.map(NodeRef::Id)),
+            index: patch.index,
         }
-    }
-}
-
-/// The project's objects. Ids are stable; names are unique. Material
-/// references are checked by the project, which owns both collections.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct Objects {
-    pub(crate) items: Collection<ObjectId, Object>,
-}
-
-#[cfg(feature = "openapi")]
-crate::data::collection::collection_schema!(Objects, Object);
-
-impl Objects {
-    pub fn get(&self, id: ObjectId) -> Option<&Object> {
-        self.items.get(id)
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.items.is_empty()
-    }
-
-    /// Every object, in id order.
-    pub fn iter(&self) -> impl Iterator<Item = (ObjectId, &Object)> {
-        self.items.iter()
-    }
-
-    pub fn ids(&self) -> Vec<ObjectId> {
-        self.items.ids()
-    }
-
-    /// All objects, in id order.
-    pub fn infos(&self, engine: &Engine) -> Vec<ObjectInfo> {
-        self.iter()
-            .map(|(id, object)| object.info(id, engine))
-            .collect()
-    }
-
-    pub fn info(&self, id: ObjectId, engine: &Engine) -> Option<ObjectInfo> {
-        Some(self.get(id)?.info(id, engine))
-    }
-
-    /// The objects in `group`, by name.
-    pub fn in_group(&self, group: GroupId) -> Vec<String> {
-        self.iter()
-            .filter(|(_, object)| object.parent == Some(group))
-            .map(|(_, object)| format!("object '{}'", object.name))
-            .collect()
-    }
-
-    /// Names of the objects made of `material`, in id order.
-    pub fn using_material(&self, material: MaterialId) -> Vec<String> {
-        self.iter()
-            .filter(|(_, object)| object.material == material)
-            .map(|(_, object)| object.name.clone())
-            .collect()
-    }
-
-    pub fn create(
-        &mut self,
-        input: ObjectInput,
-        dimension: Dimension,
-        engine: &mut Engine,
-    ) -> Result<(ObjectId, ChangeSet), ProjectError> {
-        let name = self.items.check_name(&input.name, None)?;
-        input.shape.check_axes(dimension)?;
-        check_fields(&input.shape)?;
-        check_input_transform(&input.transform, dimension)?;
-        let (shape, mut changes) = create_fields(input.shape, engine)?;
-        let (transform, transform_changes) = create_fields(input.transform, engine)?;
-        changes.merge(transform_changes);
-        let id = self.items.push(Object {
-            name,
-            material: input.material,
-            shape,
-            enabled: input.enabled,
-            transform,
-            parent: input.parent,
-        });
-        Ok((id, changes))
-    }
-
-    /// Applies a patch, all of it or nothing.
-    pub fn update(
-        &mut self,
-        id: ObjectId,
-        patch: ObjectPatch,
-        dimension: Dimension,
-        engine: &mut Engine,
-    ) -> Result<ChangeSet, ProjectError> {
-        if !self.items.contains(id) {
-            return Err(ProjectError::ObjectNotFound(id));
-        }
-        let name = patch
-            .name
-            .map(|name| self.items.check_name(&name, Some(id)))
-            .transpose()?;
-        if let Some(shape) = &patch.shape {
-            shape.check_axes(dimension)?;
-            check_fields(shape)?;
-        }
-        if let Some(transform) = &patch.transform {
-            check_input_transform(transform, dimension)?;
-        }
-
-        let object = self.items.get_mut(id).expect("checked");
-        if let Some(name) = name {
-            object.name = name;
-        }
-        if let Some(material) = patch.material {
-            object.material = material;
-        }
-        if let Some(enabled) = patch.enabled {
-            object.enabled = enabled;
-        }
-        if let Some(parent) = patch.parent {
-            object.parent = parent;
-        }
-        let mut changes = match patch.shape {
-            Some(shape) => replace_fields(&mut object.shape, shape, engine)?,
-            None => ChangeSet::default(),
-        };
-        if let Some(transform) = patch.transform {
-            changes.merge(replace_fields(&mut object.transform, transform, engine)?);
-        }
-        Ok(changes)
-    }
-
-    pub fn delete(&mut self, id: ObjectId, engine: &mut Engine) -> Result<ChangeSet, ProjectError> {
-        let object = self
-            .items
-            .remove(id)
-            .ok_or(ProjectError::ObjectNotFound(id))?;
-        let mut changes = delete_fields(&object.shape, engine);
-        changes.merge(delete_fields(&object.transform, engine));
-        Ok(changes)
-    }
-
-    /// Replaces all objects. The new objects get ids 0, 1, … in order.
-    /// Nothing changes if any object is rejected.
-    pub fn replace(
-        &mut self,
-        inputs: Vec<ObjectInput>,
-        dimension: Dimension,
-        engine: &mut Engine,
-    ) -> Result<ChangeSet, ProjectError> {
-        let mut names = Vec::new();
-        for input in &inputs {
-            names.push(check_name(
-                Object::KIND,
-                &input.name,
-                names.iter().map(String::as_str),
-            )?);
-            input.shape.check_axes(dimension)?;
-            check_fields(&input.shape)?;
-            check_input_transform(&input.transform, dimension)?;
-        }
-
-        let mut changes = ChangeSet::default();
-        for object in self.items.take_all() {
-            changes.merge(delete_fields(&object.shape, engine));
-            changes.merge(delete_fields(&object.transform, engine));
-        }
-        for input in inputs {
-            let (_, created) = self.create(input, dimension, engine).expect("checked");
-            changes.merge(created);
-        }
-        Ok(changes)
-    }
-
-    pub(crate) fn expression_ids(&self) -> impl Iterator<Item = ExpressionId> + '_ {
-        self.iter().flat_map(|(_, object)| {
-            field_ids(&object.shape)
-                .into_iter()
-                .chain(field_ids(&object.transform))
-        })
-    }
-
-    /// Every field with its spec.
-    pub(crate) fn field_specs(&self) -> impl Iterator<Item = (ExprField, &'static FieldSpec)> + '_ {
-        self.iter().flat_map(|(_, object)| {
-            field_specs(&object.shape)
-                .into_iter()
-                .chain(field_specs(&object.transform))
-        })
-    }
-
-    /// Checks loaded objects: valid unique names and shapes in the axes of
-    /// `dimension`. Material references are checked by the project.
-    pub(crate) fn validate(&self, dimension: Dimension) -> Result<(), String> {
-        self.items.validate_names()?;
-        for (_, object) in self.iter() {
-            object
-                .shape
-                .check_axes(dimension)
-                .map_err(|error| format!("object '{}': {error}", object.name))?;
-            object
-                .transform
-                .check_axes(dimension, "transform")
-                .map_err(|error| format!("object '{}': {error}", object.name))?;
-        }
-        Ok(())
     }
 }
