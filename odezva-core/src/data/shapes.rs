@@ -637,7 +637,13 @@ impl Solid {
                 taper,
             } => {
                 let w = p[index(*axis)];
-                if w < *from || w > *to {
+                // A sheet's plane, against rounding where a map moved it.
+                let slack = if from == to {
+                    1e-9 * from.abs().max(1e-3)
+                } else {
+                    0.0
+                };
+                if w < from - slack || w > to + slack {
                     return false;
                 }
                 let [a, b] = profile_axes(*axis);
@@ -1179,6 +1185,57 @@ impl Outline {
 
     /// The outline of a shape whose fields are constant, in `dimension`;
     /// an error when it is empty or not a simple figure.
+    /// A sheet: `profile` laid flat at `at` across `axis`, as a solid of no
+    /// thickness, whose surface is the sheet. In 2D the profile is a box
+    /// along the plane's other axis, and the sheet the segment it spans.
+    pub fn sheet(
+        axis: Axis,
+        at: Real,
+        profile: &Shape<Real>,
+        dimension: Dimension,
+    ) -> Result<Self, ShapeError> {
+        let plane = profile_axes(axis);
+        let profile = if dimension == Dimension::Three {
+            plane_profile(profile, plane, "a sheet's")?
+        } else {
+            let Shape::Box { min, max, .. } = profile else {
+                return Err(ShapeError::Invalid("a 2D sheet's profile is a box".into()));
+            };
+            let along = if axis == Axis::X { Axis::Z } else { Axis::X };
+            let (start, end) = (
+                min.get(along).copied().unwrap_or(0.0),
+                max.get(along).copied().unwrap_or(0.0),
+            );
+            if start >= end {
+                return Err(ShapeError::Empty {
+                    axis: along,
+                    start,
+                    end,
+                });
+            }
+            // A polygon of two points: the segment, both ways.
+            let point = |value: Real| {
+                if plane[0] == along {
+                    [value, 0.0]
+                } else {
+                    [0.0, value]
+                }
+            };
+            Outline::Polygon(vec![point(start), point(end)])
+        };
+        Ok(Outline::Solid {
+            solid: Solid::Extrusion {
+                axis,
+                from: at,
+                to: at,
+                profile: Box::new(profile),
+                taper: 0.0,
+            },
+            map: Affine::IDENTITY,
+            inverse: Affine::IDENTITY,
+        })
+    }
+
     pub fn new(shape: &Shape<Real>, dimension: Dimension) -> Result<Self, ShapeError> {
         let invalid = |message: String| Err(ShapeError::Invalid(message));
         if dimension == Dimension::One {

@@ -525,6 +525,66 @@ fn normalized(name: &str) -> Vec<String> {
     parts
 }
 
+/// A wire's named points, in its own frame: `start`, `end`, `middle`
+/// (halfway along its path, which runs along x, then y, then z from each
+/// point to the next) and `points[k]`.
+pub fn wire_features(points: &[[Real; 3]]) -> Vec<Feature> {
+    let feature = |name: String, point: [Real; 3]| Feature {
+        name,
+        point,
+        face: None,
+    };
+    let mut runs = Vec::new();
+    for pair in points.windows(2) {
+        let mut at = pair[0];
+        for axis in 0..3 {
+            let mut next = at;
+            next[axis] = pair[1][axis];
+            runs.push((at, next, (next[axis] - at[axis]).abs()));
+            at = next;
+        }
+    }
+    let total: Real = runs.iter().map(|run| run.2).sum();
+    let mut left = total / 2.0;
+    let mut middle = points.first().copied().unwrap_or_default();
+    for &(from, to, length) in &runs {
+        if length > 0.0 && left <= length {
+            let t = left / length;
+            middle = std::array::from_fn(|i| from[i] + t * (to[i] - from[i]));
+            break;
+        }
+        left -= length;
+        middle = to;
+    }
+    let mut features = vec![
+        feature("start".into(), points.first().copied().unwrap_or_default()),
+        feature("end".into(), points.last().copied().unwrap_or_default()),
+        feature("middle".into(), middle),
+    ];
+    features.extend(
+        points
+            .iter()
+            .enumerate()
+            .map(|(k, &point)| feature(format!("points[{k}]"), point)),
+    );
+    features
+}
+
+/// Whether `name` names a point of a wire of `count` points; the error
+/// lists the names it has.
+pub fn check_wire_name(count: usize, name: &str) -> Result<(), String> {
+    if wire_features(&vec![[0.0; 3]; count])
+        .iter()
+        .any(|feature| feature.name == name.trim())
+    {
+        return Ok(());
+    }
+    Err(format!(
+        "a wire has no '{name}'; it has start, end, middle and points[0] to points[{}]",
+        count.saturating_sub(1)
+    ))
+}
+
 /// Whether `name` could name a feature of a shape of this kind, whatever
 /// its values; the error lists the names it has.
 pub fn check_name<F: Clone>(

@@ -36,6 +36,11 @@ impl Axis {
         }
     }
 
+    /// 0 for x, 1 for y, 2 for z.
+    pub fn index(self) -> usize {
+        self as usize
+    }
+
     /// The application variable of the coordinate: `$x`.
     pub fn variable(self) -> &'static str {
         match self {

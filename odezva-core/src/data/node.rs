@@ -27,9 +27,9 @@ use crate::{
         },
         domain::Dimension,
         field::{
-            ExprField, ExprInfo, FieldSet, FieldSpec, check_fields, copy_variables, create_fields,
-            delete_fields, field_ids, field_infos, field_infos_at, field_specs, field_values,
-            replace_fields,
+            ExprField, ExprInfo, FieldSet, FieldSpec, Quantity, check_fields, copy_variables,
+            create_fields, delete_fields, field_ids, field_infos, field_infos_at, field_specs,
+            field_values, replace_fields,
         },
         geometry::{Axis, Point},
         material::MaterialId,
@@ -165,7 +165,35 @@ pub enum NodeKind<F> {
         #[serde(default = "none", skip_serializing_if = "Option::is_none")]
         origin: Option<Point<F>>,
     },
+    /// A conductor of no thickness: `profile` laid flat at `at` across
+    /// `axis`, its points in the plane's two axes as an extrusion's profile
+    /// gives them. Its `material` is PEC or a lossy metal, whose
+    /// `thickness` gives the sheet its conductance. In 2D its axis is x or
+    /// z and its profile a box along the other: a segment in the plane.
+    Sheet {
+        axis: Axis,
+        at: F,
+        material: MaterialId,
+        profile: Shape<F>,
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        thickness: Option<F>,
+    },
+    /// 3D: a conductor of `radius`, below a cell, along `path`, which runs
+    /// along x, then y, then z from each point to the next, as an element's
+    /// edge path does. Its `material` is PEC or a lossy metal.
+    Wire {
+        material: MaterialId,
+        path: Vec<Point<F>>,
+        radius: F,
+    },
 }
+
+/// Where a sheet lies along its axis.
+pub static AT: FieldSpec = FieldSpec::constant("at", Quantity::Length).per_copy();
+/// A sheet's metal thickness, for its conductance.
+pub static THICKNESS: FieldSpec = FieldSpec::constant("thickness", Quantity::Length)
+    .positive()
+    .per_copy();
 
 impl<F> FieldSet<F> for NodeKind<F> {
     type With<G> = NodeKind<G>;
@@ -190,6 +218,33 @@ impl<F> FieldSet<F> for NodeKind<F> {
             } => {
                 let mut fields = origin(o);
                 fields.push(("count".to_owned(), &crate::data::copies::COUNT, count));
+                fields
+            }
+            NodeKind::Sheet {
+                at,
+                profile,
+                thickness,
+                ..
+            } => {
+                let mut fields = vec![("at".to_owned(), &AT, at)];
+                if let Some(thickness) = thickness {
+                    fields.push(("thickness".to_owned(), &THICKNESS, thickness));
+                }
+                fields.extend(
+                    profile
+                        .fields()
+                        .into_iter()
+                        .map(|(path, spec, value)| (format!("profile.{path}"), spec, value)),
+                );
+                fields
+            }
+            NodeKind::Wire { path, radius, .. } => {
+                let mut fields: Vec<_> = path
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(k, point)| point.prefixed_fields(&format!("path[{k}].")))
+                    .collect();
+                fields.push(("radius".to_owned(), &crate::data::object::RADIUS, radius));
                 fields
             }
         }
@@ -237,6 +292,35 @@ impl<F> FieldSet<F> for NodeKind<F> {
                 axis,
                 origin: origin.map(|origin| origin.map(f)),
             },
+            NodeKind::Sheet {
+                axis,
+                at,
+                material,
+                profile,
+                thickness,
+            } => {
+                let at = f(&AT, at);
+                let thickness = thickness.map(|value| f(&THICKNESS, value));
+                NodeKind::Sheet {
+                    axis,
+                    at,
+                    material,
+                    profile: profile.map(f),
+                    thickness,
+                }
+            }
+            NodeKind::Wire {
+                material,
+                path,
+                radius,
+            } => {
+                let path = path.into_iter().map(|point| point.map(f)).collect();
+                NodeKind::Wire {
+                    material,
+                    path,
+                    radius: f(&crate::data::object::RADIUS, radius),
+                }
+            }
         }
     }
 }
@@ -250,7 +334,11 @@ impl NodeKind<ExpressionValue> {
             Some(origin) => constant_point(origin).map(Some),
         };
         Some(match self {
-            NodeKind::Group | NodeKind::Object { .. } | NodeKind::Boolean { .. } => return None,
+            NodeKind::Group
+            | NodeKind::Object { .. }
+            | NodeKind::Boolean { .. }
+            | NodeKind::Sheet { .. }
+            | NodeKind::Wire { .. } => return None,
             NodeKind::Array { steps } => steps
                 .iter()
                 .map(|step| {
@@ -311,6 +399,8 @@ impl<F> NodeKind<F> {
             NodeKind::Mirror { .. } => "mirror",
             NodeKind::Polar { .. } => "polar",
             NodeKind::Symmetric { .. } => "symmetric",
+            NodeKind::Sheet { .. } => "sheet",
+            NodeKind::Wire { .. } => "wire",
         }
     }
 
@@ -328,13 +418,17 @@ impl<F> NodeKind<F> {
     pub fn material(&self) -> Option<MaterialId> {
         match self {
             NodeKind::Object { material, .. } | NodeKind::Boolean { material, .. } => *material,
+            NodeKind::Sheet { material, .. } | NodeKind::Wire { material, .. } => Some(*material),
             _ => None,
         }
     }
 
     /// Whether other nodes may be put in it.
     pub fn holds_nodes(&self) -> bool {
-        !matches!(self, NodeKind::Object { .. })
+        !matches!(
+            self,
+            NodeKind::Object { .. } | NodeKind::Sheet { .. } | NodeKind::Wire { .. }
+        )
     }
 }
 
@@ -504,6 +598,18 @@ pub struct NodePatch {
     pub group: Option<PointGroup>,
     /// A copy node's.
     pub excitations: Option<ExcitationCopies>,
+    /// A sheet's.
+    pub at: Option<String>,
+    /// A sheet's.
+    pub profile: Option<Shape<String>>,
+    /// A sheet's; `null` clears it.
+    #[serde(default, deserialize_with = "some_or_null")]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>))]
+    pub thickness: Option<Option<String>>,
+    /// A wire's; replaces it whole.
+    pub path: Option<Vec<Point<String>>>,
+    /// A wire's.
+    pub radius: Option<String>,
     pub enabled: Option<bool>,
     /// Replaces the whole transform; `{}` is the identity.
     pub transform: Option<Transform<String>>,
@@ -572,9 +678,12 @@ pub struct NodeTree {
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum GeometryEdit {
     /// Creates a node and its children.
-    Create { node: NodeInput },
+    Create { node: Box<NodeInput> },
     /// Changes a node: renames, moves, or sets its fields.
-    Update { node: NodeRef, patch: NodePatch },
+    Update {
+        node: NodeRef,
+        patch: Box<NodePatch>,
+    },
     /// Deletes a node; one holding others only `with_contents`, which
     /// deletes them too.
     Delete {
@@ -713,9 +822,92 @@ fn check_input_kind(kind: &NodeKind<String>, dimension: Dimension) -> Result<(),
                 .map_err(mismatch)?;
             check_origin(origin)?;
         }
+        NodeKind::Sheet { axis, profile, .. } => check_sheet(*axis, profile, dimension)?,
+        NodeKind::Wire { path, .. } => check_wire(path, dimension)?,
         NodeKind::Group | NodeKind::Boolean { .. } => {}
     }
     check_fields(kind)?;
+    Ok(())
+}
+
+/// Checks a sheet's axis and profile: a plane shape in the plane across
+/// the axis in 3D, a box along the plane's other axis in 2D.
+fn check_sheet(
+    axis: Axis,
+    profile: &Shape<String>,
+    dimension: Dimension,
+) -> Result<(), ProjectError> {
+    let mismatch = ProjectError::DimensionMismatch;
+    match dimension {
+        Dimension::Three => {
+            if profile.kind().is_solid() {
+                return Err(ProjectError::InvalidShape(format!(
+                    "a sheet's profile is a plane shape, not a {}",
+                    profile.kind().name()
+                )));
+            }
+            profile.check_profile_axes(
+                crate::data::object::profile_axes(axis),
+                "a sheet across",
+                axis,
+            )
+        }
+        Dimension::Two => {
+            let along = match axis {
+                Axis::X => Axis::Z,
+                Axis::Z => Axis::X,
+                Axis::Y => {
+                    return Err(mismatch(
+                        "a 2D sheet lies across x or z: one across y would fill the plane".into(),
+                    ));
+                }
+            };
+            let Shape::Box { min, max, bevels } = profile else {
+                return Err(ProjectError::InvalidShape(format!(
+                    "a 2D sheet's profile is a box along {}, its segment",
+                    along.name()
+                )));
+            };
+            if !bevels.is_empty() {
+                return Err(ProjectError::InvalidShape(
+                    "a 2D sheet's profile takes no bevels".into(),
+                ));
+            }
+            for (point, what) in [(min, "min"), (max, "max")] {
+                let only = Axis::ALL
+                    .iter()
+                    .all(|&each| point.get(each).is_some() == (each == along));
+                if !only || point.anchor.is_some() {
+                    return Err(mismatch(format!(
+                        "a 2D sheet's profile.{what} gives {} alone",
+                        along.name()
+                    )));
+                }
+            }
+            Ok(())
+        }
+        Dimension::One => Err(mismatch("1D projects have no sheets".into())),
+    }
+}
+
+/// Checks a wire's path: 3D only, two points or more, each with x, y and z.
+fn check_wire(path: &[Point<String>], dimension: Dimension) -> Result<(), ProjectError> {
+    if dimension != Dimension::Three {
+        return Err(ProjectError::DimensionMismatch(format!(
+            "wires need a 3D project; {} has none",
+            dimension.label()
+        )));
+    }
+    if path.len() < 2 {
+        return Err(ProjectError::InvalidNode(
+            "a wire's path takes two points or more".into(),
+        ));
+    }
+    for (k, point) in path.iter().enumerate() {
+        point
+            .check_plain_axes(dimension, &format!("path[{k}]"))
+            .map_err(ProjectError::DimensionMismatch)?;
+    }
     Ok(())
 }
 
@@ -1033,7 +1225,7 @@ impl Nodes {
             (
                 patch.material.is_some(),
                 "material",
-                &["object", "boolean"][..],
+                &["object", "boolean", "sheet", "wire"][..],
             ),
             (patch.shape.is_some(), "shape", &["object"]),
             (patch.operation.is_some(), "operation", &["boolean"]),
@@ -1041,8 +1233,13 @@ impl Nodes {
             (
                 patch.axis.is_some(),
                 "axis",
-                &["mirror", "polar", "symmetric"],
+                &["mirror", "polar", "symmetric", "sheet"],
             ),
+            (patch.at.is_some(), "at", &["sheet"]),
+            (patch.profile.is_some(), "profile", &["sheet"]),
+            (patch.thickness.is_some(), "thickness", &["sheet"]),
+            (patch.path.is_some(), "path", &["wire"]),
+            (patch.radius.is_some(), "radius", &["wire"]),
             (
                 patch.origin.is_some(),
                 "origin",
@@ -1065,7 +1262,11 @@ impl Nodes {
             check_fields(shape)?;
         }
         // A copy node's fields, as sources with the patch applied.
-        let copying = node.kind.copies().then(|| {
+        let conductor = matches!(node.kind, NodeKind::Sheet { .. } | NodeKind::Wire { .. });
+        if conductor && patch.material == Some(None) {
+            return refuse("empty material: it is a conductor");
+        }
+        let copying = (node.kind.copies() || conductor).then(|| {
             let mut source: NodeKind<String> =
                 field_infos(&node.kind, engine).map(&mut |_, info| info.expression);
             match &mut source {
@@ -1110,6 +1311,44 @@ impl Nodes {
                     }
                     if let Some(new) = patch.group {
                         *group = new;
+                    }
+                }
+                NodeKind::Sheet {
+                    axis,
+                    at,
+                    material,
+                    profile,
+                    thickness,
+                } => {
+                    if let Some(new) = patch.axis {
+                        *axis = new;
+                    }
+                    if let Some(new) = patch.at.clone() {
+                        *at = new;
+                    }
+                    if let Some(Some(new)) = patch.material {
+                        *material = new;
+                    }
+                    if let Some(new) = patch.profile.clone() {
+                        *profile = new;
+                    }
+                    if let Some(new) = patch.thickness.clone() {
+                        *thickness = new;
+                    }
+                }
+                NodeKind::Wire {
+                    material,
+                    path,
+                    radius,
+                } => {
+                    if let Some(Some(new)) = patch.material {
+                        *material = new;
+                    }
+                    if let Some(new) = patch.path.clone() {
+                        *path = new;
+                    }
+                    if let Some(new) = patch.radius.clone() {
+                        *radius = new;
                     }
                 }
                 _ => {}

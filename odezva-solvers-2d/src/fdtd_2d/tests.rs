@@ -1216,6 +1216,94 @@ fn s_matrix(results: &Results<Array>) -> (Vec<f64>, usize, Vec<Complex>) {
     )
 }
 
+/// A sheet across z at 30 mm over the cell's width, of `material`.
+fn sheet_across(project: &mut Project, material: MaterialId, thickness: Option<&str>) {
+    use odezva_core::data::{
+        geometry::Axis,
+        node::{NodeInput, NodeKind},
+    };
+    project
+        .create_node(NodeInput::new(
+            "sheet",
+            NodeKind::Sheet {
+                axis: Axis::Z,
+                at: "30".into(),
+                material,
+                profile: Shape::Box {
+                    min: Point::new(Some("0".into()), None, None),
+                    max: Point::new(Some("10".into()), None, None),
+                    bevels: Vec::new(),
+                },
+                thickness: thickness.map(Into::into),
+            },
+        ))
+        .unwrap();
+}
+
+fn lossy_metal(project: &mut Project, sigma: &str) -> MaterialId {
+    use odezva_core::data::material::lossy_metal::LossyMetal;
+    project
+        .create_material(MaterialInput {
+            name: format!("metal σ {sigma}"),
+            preview_color: None,
+            kind: MaterialKind::LossyMetal(LossyMetal {
+                sigma: sigma.into(),
+                mu_r: "1".into(),
+            }),
+        })
+        .unwrap()
+}
+
+#[test]
+fn a_resistive_sheet_passes_two_thirds_at_its_free_space_impedance() {
+    // σ·t = 1/η₀: T = 2/(2 + η₀ σ t) = 2/3 and R = −1/3 at every
+    // frequency, t far below the skin depth.
+    let eta_0 = (super::medium::MU_0 / super::medium::EPS_0).sqrt();
+    let sigma = 1e4;
+    let thickness = 1.0 / (eta_0 * sigma) * 1e3;
+    for system in [System::TeY, System::TmY] {
+        let mut project = project("10", "60", Boundary::Periodic, Boundary::Open);
+        let metal = lossy_metal(&mut project, &sigma.to_string());
+        sheet_across(&mut project, metal, Some(&thickness.to_string()));
+        eigen_port(&mut project, "in", Face::ZMin, &[(system, 1)], None);
+        eigen_port(&mut project, "out", Face::ZMax, &[(system, 1)], None);
+        s_parameters(&mut project);
+        let results = run(&mut project, "30");
+        let (frequencies, n, s) = s_matrix(&results);
+        assert_eq!(n, 2);
+        let mut worst: f64 = 0.0;
+        for k in 0..frequencies.len() {
+            let (s11, s21) = (s[k * 4], s[k * 4 + 2]);
+            worst = worst
+                .max((s21.abs() - 2.0 / 3.0).abs())
+                .max((s11.abs() - 1.0 / 3.0).abs());
+        }
+        assert!(worst < 0.01, "{system:?}: off by {worst}");
+    }
+}
+
+#[test]
+fn a_pec_sheet_reflects_all() {
+    for system in [System::TeY, System::TmY] {
+        let mut project = project("10", "60", Boundary::Periodic, Boundary::Open);
+        sheet_across(&mut project, MaterialId(1), None);
+        eigen_port(&mut project, "in", Face::ZMin, &[(system, 1)], None);
+        eigen_port(&mut project, "out", Face::ZMax, &[(system, 1)], None);
+        s_parameters(&mut project);
+        let results = run(&mut project, "20");
+        let (frequencies, _, s) = s_matrix(&results);
+        for k in 0..frequencies.len() {
+            let (s11, s21) = (s[k * 4], s[k * 4 + 2]);
+            assert!(s21.abs() < 1e-3, "{system:?}: S21 {}", s21.abs());
+            assert!(
+                (s11.abs() - 1.0).abs() < 1e-3,
+                "{system:?}: S11 {}",
+                s11.abs()
+            );
+        }
+    }
+}
+
 #[test]
 fn a_mirror_copies_a_port_to_the_opposite_face() {
     use odezva_core::data::{

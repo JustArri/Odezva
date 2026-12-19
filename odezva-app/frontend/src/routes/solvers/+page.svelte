@@ -60,6 +60,14 @@
             )
         },
         {
+            title: 'Geometry',
+            rows: [
+                { label: 'Booleans', has: (c) => !!c.booleans },
+                { label: 'Sheets', has: (c) => !!c.sheets },
+                { label: 'Thin wires', has: (c) => !!c.wires }
+            ]
+        },
+        {
             title: 'Boundaries',
             rows: among(
                 Boundary,

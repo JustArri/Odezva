@@ -67,6 +67,13 @@ pub struct Model {
     pub materials: Vec<ModelMaterial>,
     /// Objects in id order.
     pub geometry: Vec<ModelObject>,
+    /// Sheets, conductors of no thickness, in the tree's order, each copy
+    /// its own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sheets: Vec<ModelSheet>,
+    /// Thin wires, in the tree's order, each copy its own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wires: Vec<ModelWire>,
     /// The nodes that copy their contents, in the tree's order, for
     /// solvers that reduce a run by a symmetry or a lattice. Their copies
     /// are already in `geometry` and `elements`.
@@ -306,6 +313,106 @@ pub struct ModelObject {
     pub name: String,
     pub material: MaterialId,
     pub body: Body,
+}
+
+/// A sheet where it is: its profile laid flat at `at` across `axis`, then
+/// moved by `transform`.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ModelSheet {
+    pub id: NodeId,
+    /// Its path in the tree.
+    pub name: String,
+    pub material: MaterialId,
+    pub axis: Axis,
+    pub at: ExpressionValue,
+    pub profile: Box<Shape<ExpressionValue>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thickness: Option<ExpressionValue>,
+    #[serde(default, skip_serializing_if = "Affine::is_identity")]
+    pub transform: Affine,
+}
+
+impl ModelSheet {
+    /// Its outline where it is: a solid of no thickness, whose surface is
+    /// the sheet. `None` while a field is not constant.
+    pub fn outline(&self, dimension: Dimension) -> Option<Outline> {
+        let profile = constant_shape(&self.profile)?;
+        Some(
+            Outline::sheet(self.axis, self.at.constant()?, &profile, dimension)
+                .ok()?
+                .transformed(&self.transform),
+        )
+    }
+
+    /// Its plane where it is: the axis across it and its place along that
+    /// axis, m. `None` while `at` is not constant, or when its transform
+    /// tilts it off the axes.
+    pub fn plane(&self) -> Option<(Axis, Real)> {
+        let at = self.at.constant()?;
+        let a = self.axis.index();
+        let normal: [Real; 3] = std::array::from_fn(|row| self.transform.matrix[row][a]);
+        // The normal moves with the matrix's inverse transpose; for maps
+        // that keep the axes, a column of the matrix points the same way.
+        let axis = (0..3).max_by(|&i, &j| normal[i].abs().total_cmp(&normal[j].abs()))?;
+        let size = normal[axis].abs();
+        if (0..3).any(|i| i != axis && normal[i].abs() > 1e-9 * size) {
+            return None;
+        }
+        let mut point = [0.0; 3];
+        point[a] = at;
+        Some((Axis::ALL[axis], self.transform.apply(point)[axis]))
+    }
+}
+
+impl ModelSheet {
+    /// Its conductance per square (S) when it lets fields through: a lossy
+    /// metal of `metal` (σ in S/m, μ_r) whose thickness is within the skin
+    /// depth at `max_frequency` (Hz), so σ·t. `None` for PEC and for metal
+    /// thicker than that, which is opaque: a conductor whose two faces
+    /// carry its surface impedance.
+    pub fn conductance(&self, metal: Option<(Real, Real)>, max_frequency: Real) -> Option<Real> {
+        let (sigma, mu_r) = metal?;
+        let thickness = self.thickness.as_ref()?.constant()?;
+        let mu = mu_r * 4e-7 * std::f64::consts::PI;
+        let depth = 1.0 / (std::f64::consts::PI * max_frequency * mu * sigma).sqrt();
+        (thickness <= depth).then_some(sigma * thickness)
+    }
+}
+
+/// A thin wire where it is.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ModelWire {
+    pub id: NodeId,
+    /// Its path in the tree.
+    pub name: String,
+    pub material: MaterialId,
+    /// Its path's points where they are, (x, y, z) in m; it runs along x,
+    /// then y, then z from each to the next.
+    pub points: Vec<[Real; 3]>,
+    /// m.
+    pub radius: Real,
+}
+
+impl ModelWire {
+    /// Its straight runs, each along one axis, in order: (axis, start,
+    /// end), empty ones left out.
+    pub fn runs(&self) -> Vec<(Axis, [Real; 3], [Real; 3])> {
+        let mut runs = Vec::new();
+        for pair in self.points.windows(2) {
+            let mut at = pair[0];
+            for axis in 0..3 {
+                if at[axis] != pair[1][axis] {
+                    let mut next = at;
+                    next[axis] = pair[1][axis];
+                    runs.push((Axis::ALL[axis], at, next));
+                    at = next;
+                }
+            }
+        }
+        runs
+    }
 }
 
 /// A node that copies its contents: an array, a mirror, a polar or a
@@ -822,6 +929,8 @@ impl Model {
                 dimension: self.domain.dimension,
                 boundaries: self.domain.boundaries,
                 objects: &self.geometry,
+                sheets: &self.sheets,
+                wires: &self.wires,
                 materials: &self.materials,
                 elements: &self.elements,
                 excitations: self
@@ -944,8 +1053,12 @@ impl Model {
             copies: Vec::new(),
             binding: Binding::default(),
             patterned: BTreeSet::new(),
+            sheets: Vec::new(),
+            wires: Vec::new(),
         };
         let model_objects = flattener.top(None, Some(Affine::IDENTITY));
+        let model_sheets = std::mem::take(&mut flattener.sheets);
+        let model_wires = std::mem::take(&mut flattener.wires);
         let unplaced = std::mem::take(&mut flattener.unplaced);
         let mut model_copies = std::mem::take(&mut flattener.copies);
         let mut patterned = std::mem::take(&mut flattener.patterned);
@@ -954,7 +1067,12 @@ impl Model {
         dedup_from(&mut issues, issues_before);
         dedup_from(&mut geometry_warnings, 0);
 
-        let mut used: BTreeSet<_> = model_objects.iter().map(|object| object.material).collect();
+        let mut used: BTreeSet<_> = model_objects
+            .iter()
+            .map(|object| object.material)
+            .chain(model_sheets.iter().map(|sheet| sheet.material))
+            .chain(model_wires.iter().map(|wire| wire.material))
+            .collect();
         used.insert(domain.background());
         let colors = materials.color_engine(engine);
         let mut table_failures = Vec::new();
@@ -1099,8 +1217,96 @@ impl Model {
                 _ => all_bounded = false,
             }
         }
+        let conductor = |id: MaterialId| {
+            materials.get(id).is_none_or(|material| {
+                matches!(
+                    material.kind(),
+                    MaterialKind::Pec | MaterialKind::LossyMetal(_)
+                )
+            })
+        };
+        let not_conductor = |id: NodeId, kind: &str, material: MaterialId| ModelIssue {
+            target: IssueTarget::Node { id },
+            field: Some("material".into()),
+            code: IssueCode::InvalidReference,
+            message: format!(
+                "{kind} '{}' is a conductor: its material '{}' is neither PEC nor a lossy metal",
+                nodes.path(id),
+                materials
+                    .get(material)
+                    .map_or_else(|| material.to_string(), |found| found.name().to_owned())
+            ),
+        };
+        for sheet in &model_sheets {
+            let (id, name) = (sheet.id, &sheet.name);
+            let target = IssueTarget::Node { id };
+            check_fields(target, "profile.", &*sheet.profile, &mut issues);
+            if !conductor(sheet.material) {
+                issues.push(not_conductor(id, "sheet", sheet.material));
+            }
+            let (Some(profile), Some(at)) = (constant_shape(&sheet.profile), sheet.at.constant())
+            else {
+                all_bounded = false;
+                continue;
+            };
+            match Outline::sheet(sheet.axis, at, &profile, dimension) {
+                Ok(outline) => {
+                    boxes.push(outline.transformed(&sheet.transform).bounds());
+                    if sheet.plane().is_none() {
+                        issues.push(ModelIssue {
+                            target,
+                            field: None,
+                            code: IssueCode::Unplaceable,
+                            message: format!(
+                                "sheet '{name}' is turned off the axes: a sheet lies across x, y \
+                                 or z"
+                            ),
+                        });
+                    }
+                }
+                Err(ShapeError::Empty { axis, start, end }) => issues.push(ModelIssue {
+                    target,
+                    field: Some("profile".into()),
+                    code: IssueCode::InvalidInterval,
+                    message: format!(
+                        "sheet '{name}' starts at {start} m along {}, not below its end {end} m",
+                        axis.name(),
+                    ),
+                }),
+                Err(ShapeError::Invalid(reason)) => issues.push(ModelIssue {
+                    target,
+                    field: Some("profile".into()),
+                    code: IssueCode::InvalidShape,
+                    message: format!("sheet '{name}': {reason}"),
+                }),
+            }
+        }
+        for wire in &model_wires {
+            if !conductor(wire.material) {
+                issues.push(not_conductor(wire.id, "wire", wire.material));
+            }
+            let r = wire.radius;
+            let corner = |pick: fn(Real, Real) -> Real, sign: Real| -> Point<Real> {
+                let mut at = wire.points[0];
+                for point in &wire.points {
+                    for axis in 0..3 {
+                        at[axis] = pick(at[axis], point[axis]);
+                    }
+                }
+                Point {
+                    anchor: None,
+                    x: Some(at[0] + sign * r),
+                    y: Some(at[1] + sign * r),
+                    z: Some(at[2] + sign * r),
+                }
+            };
+            boxes.push(Bounds {
+                min: corner(Real::min, -1.0),
+                max: corner(Real::max, 1.0),
+            });
+        }
 
-        if model_objects.is_empty() {
+        if model_objects.is_empty() && model_sheets.is_empty() && model_wires.is_empty() {
             let message = if nodes.is_empty() {
                 "the domain is empty: add an object to give it a size"
             } else if left_out.geometry.is_empty() {
@@ -1358,6 +1564,8 @@ impl Model {
             },
             materials: model_materials,
             geometry: model_objects,
+            sheets: model_sheets,
+            wires: model_wires,
             copies: model_copies,
             elements: model_elements,
             signals: model_signals,
@@ -1386,6 +1594,8 @@ struct Flattener<'a, S> {
     binding: Binding,
     /// Copy nodes whose copies differ by their indices.
     patterned: BTreeSet<NodeId>,
+    sheets: Vec<ModelSheet>,
+    wires: Vec<ModelWire>,
 }
 
 /// Drops the entries of `list` from `start` on that an earlier one repeats.
@@ -1555,6 +1765,66 @@ impl<S: Fn(Quantity) -> Real> Flattener<'_, S> {
             .collect()
     }
 
+    /// Adds sheet or wire `id` where `map` puts it.
+    fn conductor(&mut self, id: NodeId, map: Option<Affine>) {
+        let definition = self.definition;
+        let nodes = &definition.geometry;
+        let node = nodes.get(id).expect("listed");
+        let Some(map) = map else {
+            self.unplaced.insert(id);
+            return;
+        };
+        let name = nodes.path(id);
+        match self.values(id, node.kind()) {
+            NodeKind::Sheet {
+                axis,
+                at,
+                material,
+                profile,
+                thickness,
+            } => self.sheets.push(ModelSheet {
+                id,
+                name,
+                material,
+                axis,
+                at,
+                profile: Box::new(profile),
+                thickness,
+                transform: map,
+            }),
+            NodeKind::Wire {
+                material,
+                path,
+                radius,
+            } => {
+                let points: Option<Vec<[Real; 3]>> = path
+                    .iter()
+                    .map(|point| {
+                        let point = constant_point(point)?;
+                        let get = |axis: Axis| point.get(axis).copied().unwrap_or(0.0);
+                        Some(map.apply([get(Axis::X), get(Axis::Y), get(Axis::Z)]))
+                    })
+                    .collect();
+                match points.zip(radius.constant()) {
+                    Some((points, radius)) => self.wires.push(ModelWire {
+                        id,
+                        name,
+                        material,
+                        points,
+                        radius,
+                    }),
+                    None => self.issues.push(ModelIssue {
+                        target: IssueTarget::Node { id },
+                        field: None,
+                        code: IssueCode::Unevaluable,
+                        message: format!("wire '{name}' needs constant points and radius"),
+                    }),
+                }
+            }
+            _ => unreachable!("a sheet or a wire"),
+        }
+    }
+
     fn leaf(&mut self, id: NodeId, map: Option<Affine>) -> Option<Body> {
         let definition = self.definition;
         let shape = definition.geometry.get(id)?.shape()?;
@@ -1583,6 +1853,10 @@ impl<S: Fn(Quantity) -> Real> Flattener<'_, S> {
                 }
                 NodeKind::Object { .. } => self.leaf(id, map),
                 NodeKind::Boolean { operation, .. } => self.boolean(id, *operation, map),
+                NodeKind::Sheet { .. } | NodeKind::Wire { .. } => {
+                    self.conductor(id, map);
+                    continue;
+                }
                 _ => {
                     // Each object or boolean inside, as one union of its
                     // copies, so copies that touch join without a seam.
@@ -1691,6 +1965,20 @@ impl<S: Fn(Quantity) -> Real> Flattener<'_, S> {
         let mut bodies = Vec::new();
         for (id, map) in self.children(Some(parent), outer) {
             let node = nodes.get(id).expect("listed");
+            if matches!(node.kind(), NodeKind::Sheet { .. } | NodeKind::Wire { .. }) {
+                self.issues.push(ModelIssue {
+                    target: IssueTarget::Node { id },
+                    field: None,
+                    code: IssueCode::Unsupported,
+                    message: format!(
+                        "{} '{}' is in boolean '{}': a boolean combines solids; put it beside",
+                        node.kind().name(),
+                        nodes.path(id),
+                        nodes.path(parent)
+                    ),
+                });
+                continue;
+            }
             if node.material().is_some() {
                 self.warnings.push(ModelIssue {
                     target: IssueTarget::Node { id },
@@ -3164,6 +3452,8 @@ struct Selection<'a> {
     dimension: Dimension,
     boundaries: Faces<Boundary>,
     objects: &'a [ModelObject],
+    sheets: &'a [ModelSheet],
+    wires: &'a [ModelWire],
     materials: &'a [ModelMaterial],
     elements: &'a [ModelElement],
     excitations: Vec<&'a ModelExcitation>,
@@ -3222,6 +3512,24 @@ fn check_capabilities(
                     format!("{} shapes", kind.name()),
                 );
             }
+        }
+    }
+
+    let mut reported = std::collections::HashSet::new();
+    for (id, kind, supported) in selection
+        .sheets
+        .iter()
+        .map(|sheet| (sheet.id, "sheets", capabilities.sheets))
+        .chain(
+            selection
+                .wires
+                .iter()
+                .map(|wire| (wire.id, "wires", capabilities.wires)),
+        )
+    {
+        // Copies share their node: one issue for them all.
+        if !supported && reported.insert(id) {
+            unsupported(IssueTarget::Node { id }, None, kind.to_owned());
         }
     }
 

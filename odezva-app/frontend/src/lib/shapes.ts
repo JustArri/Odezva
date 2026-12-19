@@ -21,6 +21,7 @@ import { constant } from '$lib/geometry';
 import { boxEdge, edgeBevels } from '$lib/bevels';
 import { apply, objectWorld, type Affine, type XZ } from '$lib/transform';
 import { bodyBounds, bodyLeaves, drawnBodies } from '$lib/tree';
+import { shownConductors } from '$lib/conductors';
 
 export type ShapeType = ShapeString['type'];
 
@@ -624,8 +625,15 @@ export function drawOrder(details: ProjectDetails): ObjectInfo[] {
  */
 export function extent2d(details: ProjectDetails): { box: Bounds; outer: Bounds } | null {
     const all = drawnBodies(details).map(({ body }) => bodyBounds(details, body));
-    if (!all.length || all.some((bounds) => !bounds)) return null;
+    if (all.some((bounds) => !bounds)) return null;
     const boxes = all as Bounds[];
+    // Sheets bound the domain too.
+    for (const points of shownConductors(details).flatMap((entry) => entry.pieces))
+        boxes.push({
+            x: [Math.min(...points.map((p) => p[0])), Math.max(...points.map((p) => p[0]))],
+            z: [Math.min(...points.map((p) => p[2])), Math.max(...points.map((p) => p[2]))]
+        });
+    if (!boxes.length) return null;
     const box: Bounds = {
         x: [Math.min(...boxes.map((b) => b.x[0])), Math.max(...boxes.map((b) => b.x[1]))],
         z: [Math.min(...boxes.map((b) => b.z[0])), Math.max(...boxes.map((b) => b.z[1]))]

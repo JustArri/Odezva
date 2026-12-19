@@ -111,6 +111,8 @@ impl Solver for Fdtd1d {
                 time_varying_materials: true,
                 space_varying_materials: true,
                 booleans: false,
+                sheets: false,
+                wires: false,
                 dispersion: true,
                 loss_tangent: true,
                 anisotropic_materials: true,

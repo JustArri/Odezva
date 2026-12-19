@@ -281,6 +281,46 @@ component. We store transforms on the nodes instead, so a project stays a
 plain document that scripts read and write without replaying a history;
 the composed maps in the model are what a history replay would give.
 
+## Sheets and wires
+
+Conductors thinner than the cells: copper on a board, a wire antenna.
+Resolving them would cost cells for nothing.
+
+```json
+{ "kind": "sheet", "name": "patch", "axis": "z", "at": "1.6", "material": 1,
+  "profile": { "type": "box", "min": { "x": "0", "y": "0" }, "max": { "x": "30", "y": "40" } },
+  "thickness": "0.035" }
+{ "kind": "wire", "name": "dipole", "material": 1, "radius": "0.5",
+  "path": [ { "x": "0", "y": "0", "z": "-75" }, { "x": "0", "y": "0", "z": "75" } ] }
+```
+
+- A **sheet** is its `profile` laid flat at `at` across `axis`, of no
+  thickness on the grid. In 3D the profile is a plane shape that gives
+  the two other axes (x and y across z); in 2D the axis is x or z and
+  the profile a box along the other, a segment. The mesher puts a line
+  through its plane.
+- Its material is a conductor, PEC or a lossy metal; another is an
+  `invalid_reference` issue. A sheet of PEC, or of lossy metal at least
+  a skin depth thick at the top of the band, is **opaque**, a conductor's
+  surface. A thinner one passes part of a wave as its **sheet
+  conductance** σ·t says, so lossy metal wants its `thickness`; without
+  one it is opaque.
+- A **wire** runs from each point of its `path` to the next along x, then
+  y, then z, on mesh lines, which the mesher puts through its points. Its
+  `radius`, below the cell, sets its inductance (a thin-wire model), so a
+  dipole resonates where its length and radius say, whatever the cell
+  size. A radius above a cell's width over e is refused: make it a
+  cylinder. Its points and radius must be constant; a lossy wire runs as
+  PEC, with a warning.
+- Ports and elements anchor on a wire: a discrete port from `middle`
+  feeds a dipole, and the wire leaves its edge to it.
+- Sheets and wires copy in copy nodes, and take transforms, but are no
+  operands of a boolean. Wires are 3D only. Solvers list `sheets` and
+  `wires` in their capabilities: the 2D FDTD takes sheets, the 3D FDTD
+  both (on the GPU, sheets of lossy metal not).
+- The GUI adds them from the tree's toolbar, edits a sheet's box profile
+  and a wire's points, and draws them in both views.
+
 ## Copies
 
 A copy node holds nodes as a group does, and copies them: its contents
@@ -414,6 +454,7 @@ The features, in the shape's own coordinates:
 | Cylinder, cone | `center`, `start`, `end` (its axis' ends) |
 | Torus | `center` |
 | Revolve | `center` (of its bounds), `origin` |
+| Wire node | `start`, `end`, `middle` (half its length along its runs), `points[k]` |
 | Extrusion | `center`; its cap centers `start` and `end`; for a polygon or box profile also `side k`, `corner k` (at mid height), `start·side k`, `end·corner k`, …, moved in with the taper |
 
 The order of the parts of a name does not matter: `z_max·x_min` is

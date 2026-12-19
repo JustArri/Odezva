@@ -11,10 +11,12 @@ import { ancestors, compose, groupWorld, inverse, objectWorld, type Affine } fro
 import { compose3, objectWorld3, type Affine3 } from '$lib/solids';
 import { holderWorld3, isCopying, planeMap, worldCopies } from '$lib/copies';
 import { outline, outlineBounds, placed, type Bounds } from '$lib/shapes';
+import { isConductor, type ConductorInfo } from '$lib/conductors';
 
 export type Row =
     | { kind: HolderInfo['kind']; item: HolderInfo; depth: number; size: number }
-    | { kind: 'object'; item: ObjectInfo; depth: number };
+    | { kind: 'object'; item: ObjectInfo; depth: number }
+    | { kind: 'conductor'; item: ConductorInfo; depth: number };
 
 /** Whether `node` is `within` or inside it. */
 export function isInside(details: ProjectDetails, node: number | null | undefined, within: number) {
@@ -50,6 +52,10 @@ export function treeRows(details: ProjectDetails, collapsed: Set<number>): Row[]
                 rows.push({ kind: 'object', item: child, depth });
                 continue;
             }
+            if (isConductor(child)) {
+                rows.push({ kind: 'conductor', item: child, depth });
+                continue;
+            }
             const inside = descendants(details, child.id);
             rows.push({
                 kind: child.kind,
@@ -71,7 +77,7 @@ export function treeOrder(details: ProjectDetails): ObjectInfo[] {
         if (depth > details.geometry.length) return;
         for (const child of children(details, parent)) {
             if (isObject(child)) result.push(child);
-            else visit(child.id, depth + 1);
+            else if (!isConductor(child)) visit(child.id, depth + 1);
         }
     };
     visit(null, 0);
@@ -132,7 +138,7 @@ export function drawnBodies(details: ProjectDetails): Drawn[] {
         depth > limit
             ? []
             : children(d, parent).flatMap((child): Body[] => {
-                  if (!child.enabled) return [];
+                  if (!child.enabled || isConductor(child)) return [];
                   if (isObject(child)) return [leaf(d, child)];
                   const inner = isCopying(child)
                       ? copiesOf(d, child, path).flatMap((copy) =>
@@ -154,7 +160,7 @@ export function drawnBodies(details: ProjectDetails): Drawn[] {
         const result: Drawn[] = [];
         if (depth > limit) return result;
         for (const child of children(d, parent)) {
-            if (!child.enabled) continue;
+            if (!child.enabled || isConductor(child)) continue;
             if (isObject(child)) result.push({ node: child, body: leaf(d, child) });
             else if (child.kind === 'group') result.push(...visit(d, child.id, depth + 1, path));
             else if (isCopying(child)) {

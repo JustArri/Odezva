@@ -24,6 +24,7 @@ import { objectWorld } from '$lib/transform';
 import { children, descendants, groupContentBounds } from '$lib/tree';
 import { ask } from '$lib/state/dialog.svelte';
 import { formatNumber } from '$lib/units';
+import { newConductor, type ConductorInfo } from '$lib/conductors';
 
 export function defaultMaterial(details: ProjectDetails): number {
     const own = details.materials.filter((material) => !material.builtin);
@@ -32,6 +33,21 @@ export function defaultMaterial(details: ProjectDetails): number {
         details.materials.find((material) => material.builtin === 'pec') ??
         details.materials[0];
     return pick.id;
+}
+
+/** Adds a sheet or a wire of perfect conductor to `parent`, by what is there. */
+export function appendConductor(
+    target: Target,
+    details: ProjectDetails,
+    parent: number | null,
+    kind: 'sheet' | 'wire'
+): Promise<number> {
+    const box = groupContentBounds(details, parent);
+    const pec = details.materials.find((material) => material.builtin === 'pec');
+    const material = pec?.id ?? defaultMaterial(details);
+    const name = freshName(kind, children(details, parent));
+    const space = details.domain.dimension === 'three';
+    return nodes.create(target, newConductor(kind, material, parent, space, name, box));
 }
 
 /** Adds an object to `parent` (null: the top), after what is there. */
@@ -108,8 +124,11 @@ function nextName(name: string, taken: { name: string }[]): string {
     }
 }
 
-export async function confirmDeleteObject(project: Target, target: ObjectInfo): Promise<boolean> {
-    const answer = await ask(`Delete object ‘${target.name}’?`, 'Undo brings it back.', [
+export async function confirmDeleteObject(
+    project: Target,
+    target: ObjectInfo | ConductorInfo
+): Promise<boolean> {
+    const answer = await ask(`Delete ${target.kind} ‘${target.name}’?`, 'Undo brings it back.', [
         { label: 'Delete', value: 'delete', tone: 'danger' }
     ]);
     if (answer !== 'delete') return false;

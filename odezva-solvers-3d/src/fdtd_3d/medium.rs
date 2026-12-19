@@ -42,8 +42,35 @@ pub(super) struct Materials {
     pub media: Vec<Medium>,
     pub background: usize,
     /// Objects in the tree's order, the last in front: outline, its box
-    /// (x0, y0, z0, x1, y1, z1) and its material.
+    /// (x0, y0, z0, x1, y1, z1) and its material. Opaque sheets come last,
+    /// in front of all on their planes.
     pub objects: Vec<(Outline, [f64; 6], usize)>,
+    /// Sheets thinner than their skin depth, which let fields through.
+    pub resistive: Vec<Resistive>,
+    /// Thin wires.
+    pub wires: Vec<Wire>,
+}
+
+/// A thin wire on the grid.
+pub(super) struct Wire {
+    pub name: String,
+    /// m.
+    pub radius: f64,
+    /// Its straight runs: axis, start and end.
+    pub runs: Vec<(usize, [f64; 3], [f64; 3])>,
+}
+
+/// A sheet that lets fields through: its edges in its plane take its
+/// conductance.
+pub(super) struct Resistive {
+    pub outline: Outline,
+    /// (x0, y0, z0, x1, y1, z1).
+    pub bounds: [f64; 6],
+    /// The axis across it, and where it lies along it, m.
+    pub axis: usize,
+    pub at: f64,
+    /// Per square, S.
+    pub conductance: f64,
 }
 
 impl Materials {
@@ -101,6 +128,36 @@ impl Materials {
             let ([x0, y0, z0], [x1, y1, z1]) = (get(&bounds.min), get(&bounds.max));
             objects.push((outline, [x0, y0, z0, x1, y1, z1], index(object.material)?));
         }
+        let mut resistive = Vec::new();
+        for sheet in &model.sheets {
+            let outline = sheet
+                .outline(Dimension::Three)
+                .ok_or_else(|| format!("sheet '{}' has no constant shape", sheet.name))?;
+            let (axis, at) = sheet
+                .plane()
+                .ok_or_else(|| format!("sheet '{}' is turned off the axes", sheet.name))?;
+            let bounds = outline.bounds();
+            let get = |point: &Point<f64>| {
+                [
+                    point.x.unwrap_or(0.0),
+                    point.y.unwrap_or(0.0),
+                    point.z.unwrap_or(0.0),
+                ]
+            };
+            let ([x0, y0, z0], [x1, y1, z1]) = (get(&bounds.min), get(&bounds.max));
+            let bounds = [x0, y0, z0, x1, y1, z1];
+            let material = index(sheet.material)?;
+            match sheet.conductance(axes[0].list[material].metal, max_frequency) {
+                Some(conductance) => resistive.push(Resistive {
+                    outline,
+                    bounds,
+                    axis: axis.index(),
+                    at,
+                    conductance,
+                }),
+                None => objects.push((outline, bounds, material)),
+            }
+        }
         let mut materials = Self {
             axes,
             values,
@@ -108,6 +165,23 @@ impl Materials {
             media: Vec::new(),
             background,
             objects,
+            resistive,
+            wires: model
+                .wires
+                .iter()
+                .map(|wire| {
+                    let runs = wire
+                        .runs()
+                        .into_iter()
+                        .map(|(axis, from, to)| (axis.index(), from, to))
+                        .collect();
+                    Wire {
+                        name: wire.name.clone(),
+                        radius: wire.radius,
+                        runs,
+                    }
+                })
+                .collect(),
         };
         let samples = materials.samples(extent);
         let mut media: Option<Vec<Medium>> = None;

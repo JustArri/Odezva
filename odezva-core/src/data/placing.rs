@@ -6,15 +6,16 @@ use crate::{
     Real,
     data::{
         anchors::{
-            Ends, Feature, Flat, Placing, Spot, check_name, feature, gap, keeps_axes, keeps_axis,
-            place,
+            Ends, Feature, Flat, Placing, Spot, check_name, check_wire_name, feature, gap,
+            keeps_axes, keeps_axis, place, wire_features,
         },
+        copies::constant_point,
         domain::Dimension,
         excitation::ExcitationKind,
         field::{FieldSet, Quantity, field_values},
         geometry::{Anchor, Axis, Point},
         model::{IssueCode, IssueTarget, ModelElement, ModelIssue},
-        node::{NodeId, NodeRef},
+        node::{NodeId, NodeKind, NodeRef},
         object::Shape,
         output::OutputKind,
         project::{ProjectDefinition, ProjectError},
@@ -128,6 +129,10 @@ impl ProjectDefinition {
         anchor.node = NodeRef::Id(id);
         if let Some(at) = &anchor.at {
             let node = self.geometry.get(id).expect("resolved");
+            if let NodeKind::Wire { path: points, .. } = node.kind() {
+                return check_wire_name(points.len(), at)
+                    .map_err(|error| invalid(format!("{path}.anchor: {error}")));
+            }
             let Some(shape) = node.shape() else {
                 return Err(invalid(format!(
                     "{path}.anchor: {} '{}' names no features; anchor it without `at`, at its \
@@ -323,6 +328,8 @@ pub(crate) struct Placer {
     maps: BTreeMap<NodeId, Option<Affine>>,
     /// Every object's shape in meters, when constant.
     shapes: BTreeMap<NodeId, Option<Shape<Real>>>,
+    /// Every wire's points in its own frame, in meters, when constant.
+    wires: BTreeMap<NodeId, Option<Vec<[Real; 3]>>>,
     paths: BTreeMap<NodeId, String>,
 }
 
@@ -335,6 +342,7 @@ impl Placer {
         let nodes = &definition.geometry;
         let mut maps = BTreeMap::new();
         let mut shapes = BTreeMap::new();
+        let mut wires = BTreeMap::new();
         let mut paths = BTreeMap::new();
         for id in nodes.ids() {
             // From the top down: the ancestors' maps, then its own.
@@ -353,12 +361,24 @@ impl Placer {
                     constant_shape(&field_values(shape, &definition.expressions, si))
                 }),
             );
+            if let NodeKind::Wire { path, .. } = node.kind() {
+                let points: Option<Vec<[Real; 3]>> = path
+                    .iter()
+                    .map(|point| {
+                        let point =
+                            constant_point(&field_values(point, &definition.expressions, si))?;
+                        Some([point.x?, point.y?, point.z?])
+                    })
+                    .collect();
+                wires.insert(id, points);
+            }
             paths.insert(id, nodes.path(id));
         }
         Placer {
             dimension: definition.domain.dimension(),
             maps,
             shapes,
+            wires,
             paths,
         }
     }
@@ -386,6 +406,18 @@ impl Placer {
     }
 
     fn feature(&self, id: NodeId, at: &str) -> Result<Feature, String> {
+        if let Some(points) = self.wires.get(&id) {
+            let points = points.as_ref().ok_or_else(|| {
+                format!(
+                    "the path of wire '{}' has no constant value",
+                    self.paths[&id]
+                )
+            })?;
+            return wire_features(points)
+                .into_iter()
+                .find(|feature| feature.name == at.trim())
+                .ok_or_else(|| format!("'{}' has no '{at}'", self.paths[&id]));
+        }
         let shape = self
             .shapes
             .get(&id)
@@ -760,6 +792,13 @@ impl ProjectDefinition {
             point: point(map.apply([0.0; 3])),
             flat: false,
         }];
+        if let Some(Some(wire)) = placer.wires.get(&id) {
+            points.extend(wire_features(wire).into_iter().map(|feature| AnchorPoint {
+                at: Some(feature.name),
+                point: point(map.apply(feature.point)),
+                flat: false,
+            }));
+        }
         if node.shape().is_some()
             && let Some(Some(shape)) = placer.shapes.get(&id)
         {

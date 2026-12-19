@@ -304,6 +304,7 @@ impl Space {
             space.sites[component.index()] = sites;
             space.lossy[component.index()] = lossy;
         }
+        space.resistive(materials)?;
         space.walls();
         space.dt = match dt {
             Some(dt) => dt,
@@ -332,6 +333,71 @@ impl Space {
             space.pml_loss(settings.pml_loss);
         }
         Ok(space)
+    }
+
+    /// Adds each sheet's conductance that lets fields through to the E
+    /// points along its line: the sheet's share of each point's length
+    /// along the line (of its dual cell, for Eᵧ) over its dual cell's
+    /// length across it, as a conductivity.
+    fn resistive(&mut self, materials: &Materials) -> Result<(), String> {
+        let (nx, nz) = (self.x.len(), self.z.len());
+        for sheet in &materials.resistive {
+            let lines = [&self.x, &self.z];
+            let (u, v) = (sheet.axis, 1 - sheet.axis);
+            let across = lines[u];
+            let Some(q) = (1..=across.len()).find(|&q| {
+                (across.nodes[q - 1] - sheet.at).abs() <= 1e-9 * sheet.at.abs().max(1e-3)
+            }) else {
+                return Err("a sheet's line has no mesh line".into());
+            };
+            let thick = across.dual[q - 1];
+            let along_v = if v == 0 { Component::Ex } else { Component::Ez };
+            for component in [along_v, Component::Ey] {
+                let (lx, lz) = component.lattice();
+                let lattice = [lx, lz];
+                let (n_along, line) = ([nx, nz][v], lines[v]);
+                for p in span(lattice[v], n_along) {
+                    let (low, high) = match lattice[v] {
+                        Lattice::Cell => (line.nodes[p - 1], line.nodes[p]),
+                        Lattice::Node => line.dual_span(p - 1),
+                    };
+                    if high < sheet.bounds[v] || low > sheet.bounds[v + 2] {
+                        continue;
+                    }
+                    let covered = (0..EDGE_SAMPLES)
+                        .filter(|&k| {
+                            let t = low + (k as f64 + 0.5) / EDGE_SAMPLES as f64 * (high - low);
+                            let mut at = [0.0; 2];
+                            at[u] = sheet.at;
+                            at[v] = t;
+                            sheet
+                                .outline
+                                .contains(&crate::data::geometry::Point::xz(at[0], at[1]))
+                        })
+                        .count();
+                    if covered == 0 {
+                        continue;
+                    }
+                    let (px, pz) = if u == 0 { (q, p) } else { (p, q) };
+                    let i = self.layout.at(px, pz);
+                    if self.sites[component.index()]
+                        .iter()
+                        .any(|site| site.index == i)
+                    {
+                        return Err("a sheet lies on a dispersive, nonlinear or varying \
+                                    material, whose update its conductance cannot join"
+                            .into());
+                    }
+                    let seen = &mut self.seen[component.index()];
+                    if seen.fixed[i] {
+                        continue;
+                    }
+                    seen.sigma[i] +=
+                        sheet.conductance * covered as f64 / EDGE_SAMPLES as f64 / thick;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Adds a loss of `share` of the PML's σ, as a rate σ/ε₀ shared by E

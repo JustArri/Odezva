@@ -12,10 +12,14 @@
     import mirrorIcon from '@iconify-icons/lucide/flip-horizontal-2';
     import polarIcon from '@iconify-icons/lucide/rotate-cw';
     import symmetricIcon from '@iconify-icons/lucide/snowflake';
+    import sheetIcon from '@iconify-icons/lucide/square';
+    import wireIcon from '@iconify-icons/lucide/spline';
+    import minus from '@iconify-icons/lucide/minus';
     import * as edits from '$lib/edits';
     import { errorMessage } from '$lib/api/fetch';
     import type { NodePatch, Operation } from '$lib/generated/editor/models';
     import {
+        appendConductor,
         appendGroup,
         appendObject,
         combine,
@@ -59,6 +63,10 @@
     import ExprInput from './ExprInput.svelte';
     import TextCell from './TextCell.svelte';
     import { setupsLeavingOut } from '$lib/leaveOut';
+    import { conductorSummary, isConductor, type ConductorInfo } from '$lib/conductors';
+    import { profileAxes } from '$lib/solids';
+    import type { Axis, PointString, ShapeString } from '$lib/generated/editor/models';
+    import OptionalExpr from './OptionalExpr.svelte';
 
     let { store }: { store: ProjectStore } = $props();
 
@@ -66,6 +74,10 @@
     const details = $derived(store.details!);
     const holders = $derived(holdersOf(details));
     const object = $derived(objectOf(details, selectedId()) ?? null);
+    const conductor = $derived.by(() => {
+        const node = details.geometry.find((entry) => entry.id === selectedId());
+        return node && isConductor(node) ? node : null;
+    });
     const group = $derived(holders.find((entry) => entry.id === selectedGroup()) ?? null);
     const unit = $derived(lengthUnits[details.units.length]);
     const flat = $derived(details.domain.dimension === 'two');
@@ -75,6 +87,11 @@
     const materialOf = (id: number | null | undefined) =>
         details.materials.find((material) => material.id === id);
     const operationIcons = { union: unite, subtract, intersect };
+    const conductorIcons = { sheet: sheetIcon, wire: wireIcon };
+    /** Materials a sheet or a wire may be of: conductors. */
+    const conductors = $derived(
+        details.materials.filter((m) => m.kind.type === 'pec' || m.kind.type === 'lossy_metal')
+    );
     const copyIcons = {
         array: gridIcon,
         mirror: mirrorIcon,
@@ -92,11 +109,11 @@
     let error = $state<string | null>(null);
 
     /** Where new entries go: into the selected group or boolean, or beside the selected object. */
-    const parent = $derived(group ? group.id : (object?.parent ?? null));
+    const parent = $derived(group ? group.id : ((object ?? conductor)?.parent ?? null));
 
     /** Nodes picked with Ctrl or Shift, to combine; the selected one first. */
     let picked = $state<number[]>([]);
-    const selectedNodeId = $derived(object?.id ?? group?.id ?? null);
+    const selectedNodeId = $derived(object?.id ?? conductor?.id ?? group?.id ?? null);
     const combining = $derived(
         selectedNodeId == null
             ? picked
@@ -116,6 +133,10 @@
         attempt(async () =>
             select(store.id, 'geometry', await appendObject(store, details, parent))
         );
+    const addConductor = (kind: 'sheet' | 'wire') =>
+        attempt(async () =>
+            select(store.id, 'geometry', await appendConductor(store, details, parent, kind))
+        );
     const addGroup = () =>
         attempt(async () => selectGroup(store.id, await appendGroup(store, details, parent)));
     const combineInto = (operation: Operation) =>
@@ -134,7 +155,7 @@
 
     const patch = (id: number, fields: NodePatch) => edits.nodes.update(store, id, fields);
 
-    const removeObject = (target: ObjectInfo) =>
+    const removeObject = (target: ObjectInfo | ConductorInfo) =>
         attempt(async () => {
             if (await confirmDeleteObject(store, target)) await select(store.id, 'geometry', null);
         });
@@ -142,6 +163,56 @@
         attempt(async () => {
             if (await confirmDeleteGroup(store, target)) await select(store.id, 'geometry', null);
         });
+
+    /** A sheet's profile on the plane across `axis`, its box's values kept in order. */
+    function reaxis(sheet: Extract<ConductorInfo, { kind: 'sheet' }>, axis: Axis): ShapeString {
+        const shape = sheet.profile;
+        const [u, v] = profileAxes[sheet.axis];
+        const [nu, nv] = profileAxes[axis];
+        if (shape.type !== 'box') return { type: 'box', min: {}, max: {} };
+        if (!space) {
+            // 2D: the segment runs along the plane's other axis.
+            const from: Axis = sheet.axis === 'x' ? 'z' : 'x';
+            const to: Axis = axis === 'x' ? 'z' : 'x';
+            const end = (point: typeof shape.min) => ({ [to]: point[from]?.expression ?? '0' });
+            return { type: 'box', min: end(shape.min), max: end(shape.max) };
+        }
+        const plane = (point: typeof shape.min) => ({
+            [nu]: point[u]?.expression ?? '0',
+            [nv]: point[v]?.expression ?? '0'
+        });
+        return { type: 'box', min: plane(shape.min), max: plane(shape.max) };
+    }
+
+    /** A box profile with one end's coordinate set. */
+    function profileWith(
+        sheet: Extract<ConductorInfo, { kind: 'sheet' }>,
+        corner: 'min' | 'max',
+        axis: Axis,
+        expression: string
+    ): ShapeString {
+        const source = (shape: typeof sheet.profile) => {
+            if (shape.type !== 'box') return null;
+            const point = (p: typeof shape.min) =>
+                Object.fromEntries(
+                    (['x', 'y', 'z'] as const).filter((a) => p[a]).map((a) => [a, p[a]!.expression])
+                );
+            return { min: point(shape.min), max: point(shape.max) };
+        };
+        const box = source(sheet.profile) ?? { min: {}, max: {} };
+        box[corner] = { ...box[corner], [axis]: expression };
+        return { type: 'box', ...box };
+    }
+
+    /** A wire's path as sources, with one point's coordinate set, or a point added or taken. */
+    function pathOf(wire: Extract<ConductorInfo, { kind: 'wire' }>): PointString[] {
+        return wire.path.map((point) => ({
+            ...(point.anchor ? { anchor: point.anchor } : {}),
+            x: point.x?.expression ?? '0',
+            y: point.y?.expression ?? '0',
+            z: point.z?.expression ?? '0'
+        }));
+    }
 
     function toggle(id: number) {
         const next = new Set(collapsed);
@@ -161,6 +232,9 @@
     const parentsFor = (target: { id: number }) =>
         holders.filter((entry) => !isInside(details, entry.id, target.id));
 
+    /** Whether a row is a node that holds others. */
+    const holds = (row: Row) => row.kind !== 'object' && row.kind !== 'conductor';
+
     /** A click on a row: selects it, or with Ctrl or Shift picks it to combine. */
     function choose(event: MouseEvent, row: Row) {
         if (booleans && (event.ctrlKey || event.metaKey || event.shiftKey)) {
@@ -169,7 +243,7 @@
             return;
         }
         picked = [];
-        if (row.kind === 'object') select(store.id, 'geometry', row.item.id);
+        if (!holds(row)) select(store.id, 'geometry', row.item.id);
         else selectGroup(store.id, row.item.id);
     }
 
@@ -205,7 +279,7 @@
     /** Below an open group's own row, which comes right before its first entry. */
     const opensInto = (target: Drop) =>
         target.place === 'after' &&
-        target.row.kind !== 'object' &&
+        holds(target.row) &&
         !collapsed.has(target.row.item.id) &&
         children(details, target.row.item.id).length > 0;
 
@@ -220,12 +294,7 @@
         event.preventDefault();
         const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
         const at = (event.clientY - box.top) / box.height;
-        const place =
-            row.kind !== 'object' && at > 0.25 && at < 0.75
-                ? 'into'
-                : at < 0.5
-                  ? 'before'
-                  : 'after';
+        const place = holds(row) && at > 0.25 && at < 0.75 ? 'into' : at < 0.5 ? 'before' : 'after';
         drop = { row, place };
     }
 
@@ -264,7 +333,7 @@
         const index = rows.findIndex((row) => row.item.id === selectedNodeId);
         const next = rows[index + (event.key === 'ArrowDown' ? 1 : -1)];
         if (!next) return;
-        if (next.kind !== 'object') selectGroup(store.id, next.item.id);
+        if (holds(next)) selectGroup(store.id, next.item.id);
         else select(store.id, 'geometry', next.item.id);
     }
 </script>
@@ -427,6 +496,23 @@
                         class="bg-panel absolute -right-1.5 -bottom-1 size-2.5 rounded-full" />
                 </span>
             </button>
+            {#each booleans ? ((space ? ['sheet', 'wire'] : ['sheet']) as ('sheet' | 'wire')[]) : [] as kind (kind)}
+                <button
+                    type="button"
+                    class="btn btn-sm text-accent hover:bg-hover size-7 px-0"
+                    title={kind === 'sheet'
+                        ? 'Add a sheet: a conductor of no thickness'
+                        : 'Add a thin wire'}
+                    aria-label={kind === 'sheet' ? 'Add a sheet' : 'Add a wire'}
+                    onclick={() => addConductor(kind)}>
+                    <span class="relative">
+                        <Icon icon={conductorIcons[kind]} class="size-3.5" />
+                        <Icon
+                            icon={plus}
+                            class="bg-panel absolute -right-1.5 -bottom-1 size-2.5 rounded-full" />
+                    </span>
+                </button>
+            {/each}
         </div>
         {#if booleans}
             <div
@@ -489,7 +575,47 @@
             }}>
             {#each rows as row (row.item.id)}
                 {@const isPicked = picked.includes(row.item.id)}
-                {#if row.kind !== 'object'}
+                {#if row.kind === 'conductor'}
+                    {@const entry = row.item}
+                    {@const material = materialOf(entry.material)}
+                    <li
+                        role="option"
+                        aria-selected={entry.id === conductor?.id}
+                        draggable="true"
+                        ondragstart={() => (dragged = entry.id)}
+                        ondragend={() => ((dragged = null), (drop = null))}
+                        ondragover={(event) => dragOver(event, row)}
+                        ondrop={dropOn}
+                        class={[
+                            'relative mx-2 cursor-pointer rounded-md py-1.5 pr-2.5 transition-colors',
+                            entry.id === conductor?.id ? 'selected-row' : 'hover:bg-row',
+                            isDragged(row) && 'opacity-40'
+                        ]}
+                        style:padding-left="{0.625 + row.depth + (row.depth ? 0.5 : 0)}rem"
+                        onclick={(event) => choose(event, row)}
+                        onkeydown={() => {}}>
+                        <div class="flex items-center gap-2">
+                            <span
+                                class="shrink-0"
+                                title={kindLabels[entry.kind]}
+                                style:color={material ? cssColor(material) : undefined}>
+                                <Icon icon={conductorIcons[entry.kind]} class="size-3" />
+                            </span>
+                            <span class="truncate" class:text-muted={!entry.enabled}>
+                                {entry.name}
+                            </span>
+                            {@render leftOut(setupsLeavingOut(details, entry.id, entry.parent))}
+                            {#if !entry.enabled}
+                                <span class="text-muted ml-auto text-xs">disabled</span>
+                            {/if}
+                        </div>
+                        <div class="text-muted truncate pl-5 text-xs tabular-nums">
+                            {kindLabels[entry.kind].toLowerCase()} · {material?.name ??
+                                'no material'} · {conductorSummary(entry, unit)}
+                        </div>
+                        {@render dropLine(row)}
+                    </li>
+                {:else if row.kind !== 'object'}
                     {@const entry = row.item}
                     {@const fill = entry.kind === 'boolean' ? materialOf(entry.material) : null}
                     <li
@@ -698,6 +824,203 @@
                     {flat}
                     {space}
                     center={space ? null : local && middle(local)}
+                    commit={(transform) => patch(target.id, { transform })} />
+            </div>
+        {:else if conductor}
+            {@const target = conductor}
+            <div class="grid max-w-2xl gap-5 p-5">
+                <div class="flex flex-wrap items-end gap-3">
+                    <div class="flex min-w-48 flex-1 flex-col gap-1">
+                        <span class="label">Name</span>
+                        <TextCell
+                            boxed
+                            label="{kindLabels[target.kind]} name"
+                            value={target.name}
+                            commit={(name) => patch(target.id, { name: name.trim() })} />
+                    </div>
+                    <label class="flex flex-col gap-1">
+                        <span class="label">Conductor</span>
+                        <select
+                            class="control"
+                            value={target.material}
+                            onchange={(event) =>
+                                attempt(() =>
+                                    patch(target.id, {
+                                        material: Number(event.currentTarget.value)
+                                    })
+                                )}>
+                            {#each conductors as material (material.id)}
+                                <option value={material.id}>{material.name}</option>
+                            {/each}
+                        </select>
+                    </label>
+                    {@render order(target.id)}
+                    {#if holders.length}
+                        {@render groupPicker(target.parent, holders, (id) =>
+                            attempt(() => patch(target.id, { parent: id }))
+                        )}
+                    {/if}
+                    {@render enabledBox(target.id, target.enabled)}
+                    <button
+                        type="button"
+                        class="btn btn-danger"
+                        onclick={() => removeObject(target)}>
+                        Delete
+                    </button>
+                </div>
+                {#if error}
+                    <p class="text-danger text-xs">{error}</p>
+                {/if}
+                {#if target.kind === 'sheet'}
+                    {@const sheet = target}
+                    {@const plane = space
+                        ? profileAxes[sheet.axis]
+                        : [sheet.axis === 'x' ? 'z' : 'x']}
+                    <section class="grid gap-3">
+                        <div class="grid grid-cols-3 gap-3">
+                            <label class="flex flex-col gap-1">
+                                <span class="label">Across</span>
+                                <select
+                                    class="control"
+                                    value={sheet.axis}
+                                    onchange={(event) => {
+                                        const axis = event.currentTarget.value as Axis;
+                                        attempt(() =>
+                                            patch(sheet.id, { axis, profile: reaxis(sheet, axis) })
+                                        );
+                                    }}>
+                                    {#each (space ? ['x', 'y', 'z'] : ['x', 'z']) as Axis[] as axis (axis)}
+                                        <option value={axis}>{axis}</option>
+                                    {/each}
+                                </select>
+                            </label>
+                            <ExprInput
+                                label="At {sheet.axis}"
+                                {unit}
+                                info={sheet.at}
+                                commit={(at) => patch(sheet.id, { at })} />
+                            <OptionalExpr
+                                label="Thickness"
+                                {unit}
+                                info={sheet.thickness}
+                                fallback="none"
+                                initial="0.035"
+                                clearLabel="No thickness"
+                                commit={(thickness) =>
+                                    patch(sheet.id, { thickness: thickness ?? null })} />
+                        </div>
+                        {#if sheet.profile.type === 'box'}
+                            {@const box = sheet.profile}
+                            <div class="grid grid-cols-2 gap-3">
+                                {#each plane as Axis[] as axis (axis)}
+                                    {#each ['min', 'max'] as const as corner (corner)}
+                                        <ExprInput
+                                            label="{axis} {corner === 'min' ? 'from' : 'to'}"
+                                            {unit}
+                                            info={box[corner][axis] ?? undefined}
+                                            commit={(expression) =>
+                                                patch(sheet.id, {
+                                                    profile: profileWith(
+                                                        sheet,
+                                                        corner,
+                                                        axis,
+                                                        expression
+                                                    )
+                                                })} />
+                                    {/each}
+                                {/each}
+                            </div>
+                        {:else}
+                            <p class="text-muted text-sm">
+                                Its profile is a {sheet.profile.type}, which the API edits.
+                            </p>
+                        {/if}
+                        <p class="text-muted text-xs">
+                            A sheet conducts on the plane across its axis, with no thickness on the
+                            grid. Of perfect conductor, or of lossy metal thicker than its skin
+                            depth, it is opaque; thinner lossy metal passes some of a wave as its
+                            sheet conductance σ·t says, so it needs its thickness.
+                        </p>
+                    </section>
+                {:else}
+                    {@const wire = target}
+                    <section class="grid gap-3">
+                        <div class="grid grid-cols-3 gap-3">
+                            <ExprInput
+                                label="Radius"
+                                {unit}
+                                info={wire.radius}
+                                commit={(radius) => patch(wire.id, { radius })} />
+                        </div>
+                        <div class="grid gap-2">
+                            <div
+                                class="text-muted grid grid-cols-[2rem_1fr_1fr_1fr_2rem] gap-2 text-xs">
+                                <span>#</span>
+                                <span>x ({unit})</span>
+                                <span>y ({unit})</span>
+                                <span>z ({unit})</span>
+                                <span></span>
+                            </div>
+                            {#each wire.path as point, k (k)}
+                                <div
+                                    class="grid grid-cols-[2rem_1fr_1fr_1fr_2rem] items-center gap-2">
+                                    <span class="text-muted text-xs tabular-nums">{k}</span>
+                                    {#each ['x', 'y', 'z'] as const as axis (axis)}
+                                        <ExprInput
+                                            {unit}
+                                            info={point[axis] ?? undefined}
+                                            commit={(expression) => {
+                                                const path = pathOf(wire);
+                                                path[k] = { ...path[k], [axis]: expression };
+                                                return patch(wire.id, { path });
+                                            }} />
+                                    {/each}
+                                    <button
+                                        type="button"
+                                        class="btn btn-ghost text-muted"
+                                        title="Remove point {k}"
+                                        aria-label="Remove point {k}"
+                                        disabled={wire.path.length <= 2}
+                                        onclick={() =>
+                                            attempt(() =>
+                                                patch(wire.id, {
+                                                    path: pathOf(wire).filter((_, j) => j !== k)
+                                                })
+                                            )}>
+                                        <Icon icon={minus} />
+                                    </button>
+                                </div>
+                            {/each}
+                        </div>
+                        <div>
+                            <button
+                                type="button"
+                                class="btn btn-sm text-accent hover:bg-hover gap-1"
+                                onclick={() =>
+                                    attempt(() => {
+                                        const path = pathOf(wire);
+                                        path.push({ ...path[path.length - 1] });
+                                        return patch(wire.id, { path });
+                                    })}>
+                                <Icon icon={plus} class="size-3.5" />
+                                Point
+                            </button>
+                        </div>
+                        <p class="text-muted text-xs">
+                            A thin wire runs along x, then y, then z from each point to the next, on
+                            the mesh lines, which it puts through its points. Its radius, far below
+                            the cells, sets its inductance; it needs constant values. A port or
+                            element anchors to its start, end, middle or points[k]. Lossy wires run
+                            as perfect conductors for now.
+                        </p>
+                    </section>
+                {/if}
+                <TransformFields
+                    transform={target.transform}
+                    {unit}
+                    {flat}
+                    {space}
+                    center={null}
                     commit={(transform) => patch(target.id, { transform })} />
             </div>
         {:else if group}
