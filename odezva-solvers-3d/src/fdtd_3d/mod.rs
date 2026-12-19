@@ -154,6 +154,9 @@ impl Solver for Fdtd3d {
                     ShapeKind::Ellipsoid,
                     ShapeKind::Cylinder,
                     ShapeKind::Extrusion,
+                    ShapeKind::Cone,
+                    ShapeKind::Torus,
+                    ShapeKind::Revolve,
                 ],
                 excitations: vec![
                     PlaneWave,

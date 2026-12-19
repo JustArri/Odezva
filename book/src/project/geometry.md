@@ -13,7 +13,7 @@ Node { kind, name, enabled?, transform?, parent?, index? } and one of
 └── boolean { operation, material? }     union | subtract | intersect
 
 shape
-├── box      { min, max }                        1D: a segment of z; 2D: a rectangle
+├── box      { min, max, bevels? }               1D: a segment of z; 2D: a rectangle
 ├── polygon  { points: [Vertex], holes? }        2D, at least 3 points each
 ├── path     { points: [Vertex], width, ends? }  2D: a trace, at least 2 points
 ├── circle   { center, radius }                  2D
@@ -127,6 +127,62 @@ least (h − from)·tan(taper) inside the profile, so straight sides stay
 flat and corners become rounded where they move out. It must lie
 between −90° and 90°, and an ellipse profile that is not a circle takes
 none.
+
+```
+cone     { start, end, radius, end_radius,
+           inner_radius?, inner_end_radius? }   a frustum, hollow with inner radii
+torus    { center, axis, radius, tube_radius }
+revolve  { axis, origin?, profile,
+           start_angle?, end_angle? }           a plane shape turned about an axis
+```
+
+- A **cone** runs from `start` (of `radius`) to `end` (of `end_radius`);
+  either radius may be 0, for a point. With `inner_radius` it is hollow;
+  `inner_end_radius` defaults to keeping the wall as thick as at the
+  start, down to 0. Inner radii must stay below the outer ones.
+- A **torus** is a tube of `tube_radius` around a circle of `radius`
+  about `axis` through `center`. The tube must not cross the axis
+  (`tube_radius` up to `radius`).
+- A **revolve** turns its `profile`, any plane shape above, about the
+  line along `axis` through `origin` (the coordinate origin when absent).
+  The profile is drawn where it lies, in the half-plane of the axis and
+  the first other axis: its x is that axis (y for an `x` axis, x
+  otherwise), its z is `axis`. It must lie on one side of the axis line
+  (`invalid_shape` otherwise). Whole without angles; with both, it
+  sweeps from `start_angle` to `end_angle`, turning the first other axis
+  towards the second (x towards y about z, x towards z about y, y
+  towards z about x).
+
+```json
+{ "kind": "object", "name": "horn", "material": 1,
+  "shape": { "type": "revolve", "axis": "z",
+             "profile": { "type": "polygon", "points": [
+               { "x": "2", "z": "0" }, { "x": "3", "z": "0" },
+               { "x": "8", "z": "20" }, { "x": "7", "z": "20" }] } } }
+```
+
+**Box bevels** round or cut a box's edges: in 3D any of its twelve, in
+2D its four corners (the edges along y). `bevels` lists them, each a
+`fillet` (a radius) or a `chamfer` (how far the cut starts from the
+edge along both faces) and the `edges` it applies to:
+
+```json
+{ "type": "box", "min": { "x": "0", "y": "0", "z": "0" },
+  "max": { "x": "20", "y": "10", "z": "5" },
+  "bevels": [ { "edges": ["all"], "fillet": "1" },
+              { "edges": ["x_max·z_max"], "chamfer": "0.5" } ] }
+```
+
+- An edge is named by its two faces, in either order: `x_max·z_max`. A
+  face name, `y_min`, names all its edges; `all` names every edge. A
+  later bevel replaces an earlier one on the same edge.
+- Where three fillets of one radius meet, the corner is a ball's
+  octant. Otherwise beveled edges meeting at a corner end where their
+  cuts meet; none is refused.
+- Two bevels on opposite edges of a face must fit its width together
+  (`invalid_shape` names both edges otherwise). 1D boxes take none.
+- A box as an extrusion's or revolve's profile names its corners in the
+  profile's own axes: `y_max·z_min` for a profile in y and z.
 
 ## Transforms
 
@@ -249,7 +305,9 @@ The features, in the shape's own coordinates:
 | Polygon | `center` (of its bounds), `corner k`, `side k` from corner k to k + 1 (on an arc, its middle; only straight sides are flat faces); a hole's as `hole h·corner k`, `hole h·side k` |
 | Path | `center` (of its bounds), `start`, `end`, `corner k` (its points) |
 | Circle, ellipse, ring, sphere, ellipsoid | `center` |
-| Cylinder | `center`, `start`, `end` (its axis' ends) |
+| Cylinder, cone | `center`, `start`, `end` (its axis' ends) |
+| Torus | `center` |
+| Revolve | `center` (of its bounds), `origin` |
 | Extrusion | `center`; its cap centers `start` and `end`; for a polygon or box profile also `side k`, `corner k` (at mid height), `start·side k`, `end·corner k`, …, moved in with the taper |
 
 The order of the parts of a name does not matter: `z_max·x_min` is

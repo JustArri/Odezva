@@ -12,6 +12,9 @@ import type { BooleanInfo, ObjectInfo } from '$lib/nodes';
 import { constant } from '$lib/geometry';
 import { outline, outlineBounds, shapeLabels, type Outline } from '$lib/shapes';
 import { ancestors } from '$lib/transform';
+import { edgeBevels, type EdgeBevel } from '$lib/bevels';
+
+const TAU = 2 * Math.PI;
 import { drawnBodies, type Body } from '$lib/tree';
 
 export type Vec3 = [number, number, number];
@@ -116,7 +119,23 @@ export const axisIndex: Record<Axis, number> = { x: 0, y: 1, z: 2 };
 
 /** A 3D shape in its own frame, in project units. */
 export type Solid =
-    | { kind: 'box'; min: Vec3; max: Vec3 }
+    /** `bevels` by edge number (see `bevels.ts`), empty when it has none. */
+    | { kind: 'box'; min: Vec3; max: Vec3; bevels: (EdgeBevel | null)[] }
+    /** Radii at the start and the end; inner ones of 0 leave it solid there. */
+    | { kind: 'cone'; start: Vec3; end: Vec3; radii: [number, number]; inner: [number, number] }
+    | { kind: 'torus'; center: Vec3; axis: Axis; radius: number; tube: number }
+    /**
+     * `profile` in (x, z) = (the first other axis, `axis`), absolute: its x
+     * is the origin's plus the distance from the axis. `sector` turns the
+     * first other axis towards the second, in radians.
+     */
+    | {
+          kind: 'revolve';
+          axis: Axis;
+          origin: Vec3;
+          profile: Outline;
+          sector: { start: number; sweep: number } | null;
+      }
     | { kind: 'ellipsoid'; center: Vec3; radii: Vec3 }
     | { kind: 'cylinder'; start: Vec3; end: Vec3; radius: number; inner: number }
     | {
@@ -129,9 +148,24 @@ export type Solid =
           taper: number;
       };
 
+/** The axes a revolve's profile gives, read as its x and z. */
+export const revolveAxes = (axis: Axis): [Axis, Axis] => [profileAxes[axis][0], axis];
+
+/** A profile box's edge names in its own axes `plane`, as a plane shape's. */
+function planeEdgeNames(names: string[], [a, b]: [Axis, Axis]): string[] {
+    return names.map((name) =>
+        name
+            .split('·')
+            .map((part) => {
+                const [axis, side] = part.trim().split('_');
+                return axis === a ? `x_${side}` : axis === b ? `z_${side}` : part;
+            })
+            .join('·')
+    );
+}
+
 /** The profile's points moved to x and z, so the plane outline reads it. */
-function flatProfile(profile: ShapeExprInfo, axis: Axis): ShapeExprInfo {
-    const [a, b] = profileAxes[axis];
+function flatProfile(profile: ShapeExprInfo, [a, b]: [Axis, Axis]): ShapeExprInfo {
     const plane = (p: PointExprInfo): PointExprInfo => ({ x: p[a], z: p[b] });
     const vertex = (v: VertexExprInfo): VertexExprInfo => ({
         ...v,
@@ -141,7 +175,15 @@ function flatProfile(profile: ShapeExprInfo, axis: Axis): ShapeExprInfo {
     });
     switch (profile.type) {
         case 'box':
-            return { ...profile, min: plane(profile.min), max: plane(profile.max) };
+            return {
+                ...profile,
+                min: plane(profile.min),
+                max: plane(profile.max),
+                bevels: profile.bevels?.map((bevel) => ({
+                    ...bevel,
+                    edges: planeEdgeNames(bevel.edges, [a, b])
+                }))
+            };
         case 'polygon':
             return {
                 ...profile,
@@ -164,7 +206,48 @@ export function solid(shape: ShapeExprInfo): Solid | null {
     switch (shape.type) {
         case 'box': {
             const [min, max] = [vec(shape.min, 0), vec(shape.max, 0)];
-            return min && max ? { kind: 'box', min, max } : null;
+            const bevels = shape.bevels?.length
+                ? edgeBevels(
+                      shape.bevels.map((bevel) => ({
+                          edges: bevel.edges,
+                          fillet: bevel.fillet ? value(bevel.fillet, 0) : null,
+                          chamfer: bevel.chamfer ? value(bevel.chamfer, 0) : null
+                      })),
+                      true
+                  )
+                : [];
+            return min && max && bevels ? { kind: 'box', min, max, bevels } : null;
+        }
+        case 'cone': {
+            const [start, end] = [vec(shape.start, 0), vec(shape.end, 0)];
+            const [r0, r1] = [value(shape.radius, 0), value(shape.end_radius, 0)];
+            const i0 = value(shape.inner_radius, 0);
+            const given = shape.inner_end_radius ? value(shape.inner_end_radius, 0) : undefined;
+            if (!start || !end || r0 == null || r1 == null || i0 == null || given === null)
+                return null;
+            const i1 = given ?? (shape.inner_radius ? Math.max(r1 - (r0 - i0), 0) : 0);
+            return { kind: 'cone', start, end, radii: [r0, r1], inner: [i0, i1] };
+        }
+        case 'torus': {
+            const center = vec(shape.center, 0);
+            const [radius, tube] = [value(shape.radius, 0), value(shape.tube_radius, 0)];
+            if (!center || radius == null || tube == null) return null;
+            return { kind: 'torus', center, axis: shape.axis, radius, tube };
+        }
+        case 'revolve': {
+            const origin = vec(shape.origin, 0);
+            const profile = outline(flatProfile(shape.profile, revolveAxes(shape.axis)));
+            if (!origin || !profile) return null;
+            let sector = null;
+            if (shape.start_angle && shape.end_angle) {
+                const [start, end] = [value(shape.start_angle, 0), value(shape.end_angle, 0)];
+                if (start == null || end == null) return null;
+                const delta = ((end - start) * Math.PI) / 180;
+                const sweep = ((delta % TAU) + TAU) % TAU;
+                if (Math.abs(delta) < TAU - 1e-12 && sweep > 1e-12)
+                    sector = { start: ((((start * Math.PI) / 180) % TAU) + TAU) % TAU, sweep };
+            }
+            return { kind: 'revolve', axis: shape.axis, origin, profile, sector };
         }
         case 'sphere': {
             const [center, r] = [vec(shape.center, 0), value(shape.radius, 0)];
@@ -183,7 +266,7 @@ export function solid(shape: ShapeExprInfo): Solid | null {
         }
         case 'extrusion': {
             const [from, to] = [value(shape.from, 0), value(shape.to, 0)];
-            const profile = outline(flatProfile(shape.profile, shape.axis));
+            const profile = outline(flatProfile(shape.profile, profileAxes[shape.axis]));
             const degrees = value(shape.taper, 0);
             if (from == null || to == null || !profile || degrees == null) return null;
             const taper = Math.tan((degrees * Math.PI) / 180);
@@ -201,6 +284,53 @@ export function solidBounds(shape: Solid): Box3 {
     switch (shape.kind) {
         case 'box':
             return { min: shape.min, max: shape.max };
+        case 'cone': {
+            const { start, end, radii } = shape;
+            const d = [0, 1, 2].map((i) => end[i] - start[i]);
+            const length = Math.hypot(d[0], d[1], d[2]) || 1;
+            const reach = (r: number, i: number) =>
+                r * Math.sqrt(Math.max(0, 1 - (d[i] / length) ** 2));
+            return {
+                min: [0, 1, 2].map((i) =>
+                    Math.min(start[i] - reach(radii[0], i), end[i] - reach(radii[1], i))
+                ) as Vec3,
+                max: [0, 1, 2].map((i) =>
+                    Math.max(start[i] + reach(radii[0], i), end[i] + reach(radii[1], i))
+                ) as Vec3
+            };
+        }
+        case 'torus': {
+            const w = axisIndex[shape.axis];
+            const reach = [0, 1, 2].map((i) => (i === w ? shape.tube : shape.radius + shape.tube));
+            return {
+                min: shape.center.map((c, i) => c - reach[i]) as Vec3,
+                max: shape.center.map((c, i) => c + reach[i]) as Vec3
+            };
+        }
+        case 'revolve': {
+            const [u, v] = profileAxes[shape.axis].map((axis) => axisIndex[axis]);
+            const w = axisIndex[shape.axis];
+            const flat = outlineBounds(shape.profile);
+            const near = Math.max(flat.x[0] - shape.origin[u], 0);
+            const far = flat.x[1] - shape.origin[u];
+            const { start, sweep } = shape.sector ?? { start: 0, sweep: TAU };
+            const angles = [start, start + sweep];
+            for (let k = 0; k < 4; k++) {
+                const angle = (k * Math.PI) / 2;
+                if ((((angle - start) % TAU) + TAU) % TAU <= sweep) angles.push(angle);
+            }
+            const points = angles.flatMap((t) =>
+                [near, far].map((r) => [r * Math.cos(t), r * Math.sin(t)])
+            );
+            const min: Vec3 = [0, 0, 0];
+            const max: Vec3 = [0, 0, 0];
+            min[u] = shape.origin[u] + Math.min(...points.map((p) => p[0]));
+            max[u] = shape.origin[u] + Math.max(...points.map((p) => p[0]));
+            min[v] = shape.origin[v] + Math.min(...points.map((p) => p[1]));
+            max[v] = shape.origin[v] + Math.max(...points.map((p) => p[1]));
+            [min[w], max[w]] = flat.z;
+            return { min, max };
+        }
         case 'ellipsoid': {
             const { center: c, radii: r } = shape;
             return {

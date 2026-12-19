@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { outlineContains, type Outline } from '$lib/shapes';
 import { insetLoops, oriented, signedArea } from '$lib/contours';
+import { bevelField, type EdgeBevel } from '$lib/bevels';
 import type { XZ } from '$lib/transform';
 import { ADDITION, Brush, Evaluator, INTERSECTION, SUBTRACTION } from 'three-bvh-csg';
 import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
@@ -79,6 +80,7 @@ function planeShape(shape: Exclude<Outline, { kind: 'loops' }>): THREE.Shape {
 export function geometryOf(shape: Solid): THREE.BufferGeometry {
     switch (shape.kind) {
         case 'box': {
+            if (shape.bevels.some(Boolean)) return beveledBox(shape.min, shape.max, shape.bevels);
             const size = [0, 1, 2].map((i) => Math.max(shape.max[i] - shape.min[i], 1e-9));
             const geometry = new THREE.BoxGeometry(size[0], size[1], size[2]);
             geometry.translate(
@@ -115,6 +117,75 @@ export function geometryOf(shape: Solid): THREE.BufferGeometry {
             geometry.applyQuaternion(turn);
             geometry.translate(...start);
             return geometry;
+        }
+        case 'cone': {
+            const { start, end, radii, inner } = shape;
+            const axis = new THREE.Vector3(...end).sub(new THREE.Vector3(...start));
+            const length = axis.length();
+            const w = length > 0 ? axis.normalize() : new THREE.Vector3(0, 0, 1);
+            const [u, v] = perpendicular(w);
+            const loop: XZ[] = [
+                [Math.max(inner[0], 0), 0],
+                [radii[0], 0],
+                [radii[1], length],
+                [Math.max(inner[1], 0), length]
+            ];
+            return revolved([oriented(loop)], null, {
+                origin: start,
+                u,
+                v,
+                w: [w.x, w.y, w.z]
+            });
+        }
+        case 'torus': {
+            const [u, v] = profileAxes[shape.axis].map((axis) => unitAxis(axisIndex[axis]));
+            const tube: XZ[] = Array.from({ length: 48 }, (_, k) => [
+                shape.radius + shape.tube * Math.cos((2 * Math.PI * k) / 48),
+                shape.tube * Math.sin((2 * Math.PI * k) / 48)
+            ]);
+            return revolved([tube], null, {
+                origin: shape.center,
+                u,
+                v,
+                w: unitAxis(axisIndex[shape.axis])
+            });
+        }
+        case 'revolve': {
+            const [a, b] = profileAxes[shape.axis].map((axis) => axisIndex[axis]);
+            const w = axisIndex[shape.axis];
+            // The profile's x out from the axis, its z along it from 0.
+            const loops = planeShapes(shape.profile).flatMap((part) => {
+                const { shape: contour, holes } = part.extractPoints(48);
+                const loop = (points: THREE.Vector2[], clockwise: boolean) =>
+                    oriented(
+                        closedLoop(points).map(([x, z]) => [x - shape.origin[a], z] as XZ),
+                        clockwise
+                    );
+                return [loop(contour, false), ...holes.map((hole) => loop(hole, true))];
+            });
+            const origin: Vec3 = [...shape.origin];
+            origin[w] = 0;
+            const caps = shape.sector
+                ? planeShapes(shape.profile).map((part) => {
+                      const { shape: contour, holes } = part.extractPoints(48);
+                      const move = (points: THREE.Vector2[]) =>
+                          closedLoop(points).map(
+                              ([x, z]) => new THREE.Vector2(x - shape.origin[a], z)
+                          );
+                      return [move(contour), ...holes.map(move)];
+                  })
+                : [];
+            return revolved(
+                loops,
+                shape.sector,
+                {
+                    origin,
+                    u: unitAxis(a),
+                    v: unitAxis(b),
+                    w: unitAxis(w)
+                },
+                caps
+            );
         }
         case 'extrusion': {
             const depth = Math.max(shape.to - shape.from, 1e-9);
@@ -190,6 +261,189 @@ function taperedPrism(shapes: THREE.Shape[], depth: number, inset: number): THRE
     geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
     geometry.computeVertexNormals();
     return geometry;
+}
+
+const unitAxis = (i: number): Vec3 => [0, 1, 2].map((k) => (k === i ? 1 : 0)) as Vec3;
+
+function perpendicular(w: THREE.Vector3): [Vec3, Vec3] {
+    const helper = Math.abs(w.x) < 0.9 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0);
+    const u = new THREE.Vector3().crossVectors(w, helper).normalize();
+    const v = new THREE.Vector3().crossVectors(w, u);
+    return [
+        [u.x, u.y, u.z],
+        [v.x, v.y, v.z]
+    ];
+}
+
+/** Points as (x, z), the repeated last point dropped. */
+function closedLoop(points: THREE.Vector2[]): XZ[] {
+    const xz = points.map((p) => [p.x, p.y] as XZ);
+    const [first, last] = [xz[0], xz[xz.length - 1]];
+    if (xz.length > 1 && first[0] === last[0] && first[1] === last[1]) xz.pop();
+    return xz;
+}
+
+/**
+ * Triangles as a geometry, each turned so its normal agrees with
+ * `outward` at its centroid; those with no area left out.
+ */
+function soup(
+    triangles: [Vec3, Vec3, Vec3][],
+    outward: (at: Vec3, index: number) => Vec3
+): THREE.BufferGeometry {
+    const positions: number[] = [];
+    for (const [index, [p, q, r]] of triangles.entries()) {
+        const e1 = [q[0] - p[0], q[1] - p[1], q[2] - p[2]];
+        const e2 = [r[0] - p[0], r[1] - p[1], r[2] - p[2]];
+        const n = [
+            e1[1] * e2[2] - e1[2] * e2[1],
+            e1[2] * e2[0] - e1[0] * e2[2],
+            e1[0] * e2[1] - e1[1] * e2[0]
+        ];
+        if (Math.hypot(n[0], n[1], n[2]) === 0) continue;
+        const at = [0, 1, 2].map((i) => (p[i] + q[i] + r[i]) / 3) as Vec3;
+        const out = outward(at, index);
+        if (n[0] * out[0] + n[1] * out[1] + n[2] * out[2] >= 0) positions.push(...p, ...q, ...r);
+        else positions.push(...p, ...r, ...q);
+    }
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geometry.computeVertexNormals();
+    return geometry;
+}
+
+type Frame = { origin: Vec3; u: Vec3; v: Vec3; w: Vec3 };
+
+/**
+ * Loops in (distance from the axis, height along it), each with the shape
+ * on its left, turned about `frame`'s w from its u towards its v: whole,
+ * or over `sector` with `caps` (shapes in the same plane, the first loop
+ * of each its outline) closing the ends.
+ */
+function revolved(
+    loops: XZ[][],
+    sector: { start: number; sweep: number } | null,
+    frame: Frame,
+    caps: THREE.Vector2[][][] = []
+): THREE.BufferGeometry {
+    const { start, sweep } = sector ?? { start: 0, sweep: 2 * Math.PI };
+    const steps = Math.max(Math.ceil((64 * sweep) / (2 * Math.PI)), 4);
+    // A whole turn ends where it starts, so the seam welds.
+    const angle = (j: number) => (sector || j < steps ? start + (sweep * j) / steps : start);
+    const radial = (phi: number): Vec3 =>
+        [0, 1, 2].map((i) => Math.cos(phi) * frame.u[i] + Math.sin(phi) * frame.v[i]) as Vec3;
+    const place = ([rho, h]: XZ, j: number): Vec3 => {
+        const r = radial(angle(j));
+        return [0, 1, 2].map((i) => frame.origin[i] + rho * r[i] + h * frame.w[i]) as Vec3;
+    };
+    const triangles: [Vec3, Vec3, Vec3][] = [];
+    const outwards: Vec3[] = [];
+    for (const loop of loops) {
+        for (let k = 0; k < loop.length; k++) {
+            const [p, q] = [loop[k], loop[(k + 1) % loop.length]];
+            // The shape lies left of p → q, so out is to the right.
+            const [dr, dh] = [q[0] - p[0], q[1] - p[1]];
+            for (let j = 0; j < steps; j++) {
+                const quad = [place(p, j), place(q, j), place(q, j + 1), place(p, j + 1)];
+                const mid = radial((angle(j) + angle(j) + sweep / steps) / 2);
+                const out = [0, 1, 2].map((i) => dh * mid[i] - dr * frame.w[i]) as Vec3;
+                for (const t of [
+                    [0, 1, 2],
+                    [0, 2, 3]
+                ]) {
+                    const triangle = t.map((i) => quad[i]) as [Vec3, Vec3, Vec3];
+                    triangles.push(triangle);
+                    outwards.push(out);
+                }
+            }
+        }
+    }
+    for (const [j, side] of [
+        [0, -1],
+        [steps, 1]
+    ]) {
+        if (!sector) break;
+        const phi = angle(j);
+        const turning = radial(phi + Math.PI / 2).map((x) => side * x) as Vec3;
+        for (const [contour, ...holes] of caps) {
+            const faces = THREE.ShapeUtils.triangulateShape(contour, holes);
+            const all = [contour, ...holes].flat();
+            for (const face of faces) {
+                const triangle = face.map((i) => place([all[i].x, all[i].y], j)) as [
+                    Vec3,
+                    Vec3,
+                    Vec3
+                ];
+                triangles.push(triangle);
+                outwards.push(turning);
+            }
+        }
+    }
+    return soup(triangles, (_, index) => outwards[index]);
+}
+
+/**
+ * A beveled box's surface: a grid over the box, denser near its edges,
+ * each point carried from the box shrunk by the bevels along the ray
+ * through it to the surface, so the mesh stays closed.
+ */
+function beveledBox(min: Vec3, max: Vec3, bevels: (EdgeBevel | null)[]): THREE.BufferGeometry {
+    const cut = Math.max(...bevels.map((bevel) => bevel?.size ?? 0));
+    const size = Math.max(...[0, 1, 2].map((i) => max[i] - min[i]));
+    // Lines per axis: eight across each bevel at both ends, a few between.
+    const lines = [0, 1, 2].map((i) => {
+        const [lo, hi] = [min[i], max[i]];
+        const reach = Math.min(cut, (hi - lo) / 2);
+        const out = new Set<number>();
+        for (let k = 0; k <= 8; k++) {
+            out.add(lo + (reach * k) / 8);
+            out.add(hi - (reach * k) / 8);
+        }
+        const middle = Math.max(Math.ceil((hi - lo - 2 * reach) / (size / 16)), 1);
+        for (let k = 0; k <= middle; k++)
+            out.add(lo + reach + ((hi - lo - 2 * reach) * k) / middle);
+        return [...out].sort((p, q) => p - q);
+    });
+    const inner = (p: Vec3) =>
+        [0, 1, 2].map((i) => Math.min(Math.max(p[i], min[i] + cut), max[i] - cut)) as Vec3;
+    const carry = (p: Vec3): Vec3 => {
+        const q = inner(p);
+        let [inside, outside] = [0, 1];
+        const at = (t: number) => [0, 1, 2].map((i) => q[i] + t * (p[i] - q[i])) as Vec3;
+        if (bevelField(min, max, bevels, p)[0] <= 0) return p;
+        for (let k = 0; k < 50; k++) {
+            const mid = (inside + outside) / 2;
+            if (bevelField(min, max, bevels, at(mid))[0] <= 0) inside = mid;
+            else outside = mid;
+        }
+        return at((inside + outside) / 2);
+    };
+    const triangles: [Vec3, Vec3, Vec3][] = [];
+    for (let k = 0; k < 3; k++) {
+        const [a, b] = [(k + 1) % 3, (k + 2) % 3];
+        for (const at of [min[k], max[k]]) {
+            const point = (i: number, j: number) => {
+                const p: Vec3 = [0, 0, 0];
+                p[k] = at;
+                p[a] = lines[a][i];
+                p[b] = lines[b][j];
+                return carry(p);
+            };
+            const grid = lines[a].map((_, i) => lines[b].map((_, j) => point(i, j)));
+            for (let i = 0; i + 1 < lines[a].length; i++) {
+                for (let j = 0; j + 1 < lines[b].length; j++) {
+                    const [p, q, r, s] = [
+                        grid[i][j],
+                        grid[i + 1][j],
+                        grid[i + 1][j + 1],
+                        grid[i][j + 1]
+                    ];
+                    triangles.push([p, q, r], [p, r, s]);
+                }
+            }
+        }
+    }
+    return soup(triangles, (centroid) => bevelField(min, max, bevels, centroid)[1]);
 }
 
 /** A solid's surface where it is, welded so it is closed, for the CSG. */

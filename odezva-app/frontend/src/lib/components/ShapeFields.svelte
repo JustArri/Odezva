@@ -4,6 +4,7 @@
     import trash from '@iconify-icons/lucide/trash-2';
     import ellipsis from '@iconify-icons/lucide/ellipsis';
     import type {
+        BevelString,
         ExprInfo,
         ShapeExprInfo,
         ShapeString,
@@ -174,6 +175,59 @@
         }
     }
 
+    /** Commits the box's bevels changed by `change`; none left drops the list. */
+    function editBevels(change: (bevels: BevelString[]) => BevelString[]) {
+        if (source.type !== 'box') return Promise.resolve();
+        const bevels = change(JSON.parse(JSON.stringify(source.bevels ?? [])));
+        return commit({ ...source, bevels: bevels.length ? bevels : undefined });
+    }
+
+    function addBevel() {
+        let size = 1;
+        if (shape.type === 'box') {
+            const sides = (['x', 'y', 'z'] as const).flatMap((a) => {
+                const [lo, hi] = [num(shape.min[a]), num(shape.max[a])];
+                return lo == null || hi == null ? [] : [Math.abs(hi - lo)];
+            });
+            if (sides.length) size = Math.min(...sides) / 10;
+        }
+        return editBevels((bevels) => [...bevels, { edges: ['all'], fillet: fmt(size) }]);
+    }
+
+    /** Commits bevel `index` changed by `change`. */
+    const editBevel = (index: number, change: (bevel: BevelString) => BevelString) =>
+        editBevels((bevels) => bevels.map((bevel, i) => (i === index ? change(bevel) : bevel)));
+
+    const setBevelEdges = (index: number, edges: string) =>
+        editBevel(index, (bevel) => ({
+            ...bevel,
+            edges: edges
+                .split(',')
+                .map((edge) => edge.trim())
+                .filter(Boolean)
+        }));
+
+    const setBevelKind = (index: number, kind: 'fillet' | 'chamfer') =>
+        editBevel(index, (bevel) => ({
+            edges: bevel.edges,
+            [kind]: bevel.fillet ?? bevel.chamfer ?? '1'
+        }));
+
+    const setBevelSize = (index: number, size: string) =>
+        editBevel(index, (bevel) => ({
+            edges: bevel.edges,
+            [bevel.fillet != null ? 'fillet' : 'chamfer']: size
+        }));
+
+    /** Sets a field of a revolve's origin, the coordinate origin until one is given. */
+    function setOrigin(axis: 'x' | 'y' | 'z', expression: string) {
+        if (source.type !== 'revolve') return Promise.resolve();
+        const origin = { x: '0', y: '0', z: '0', ...source.origin };
+        return commit({ ...source, origin: { ...origin, [axis]: expression } });
+    }
+
+    const zero: ExprInfo = { expression: '0', value: { kind: 'value', value: 0 } };
+
     async function copyPoints() {
         if (source.type !== 'polygon' && source.type !== 'path') return;
         await navigator.clipboard.writeText(formatPoints(source.points));
@@ -296,6 +350,53 @@
             {/if}
             <ExprInput label="z min" {unit} info={shape.min.z!} commit={set('min.z')} />
             <ExprInput label="z max" {unit} info={shape.max.z!} commit={set('max.z')} />
+        </div>
+        <div class="grid gap-1">
+            <span class="label">{space ? 'Edge bevels' : 'Corner bevels'}</span>
+            {#each shape.bevels ?? [] as bevel, index (index)}
+                <div class="grid grid-cols-[7rem_1fr_2rem] items-end gap-2">
+                    <label class="col-span-3 flex flex-col gap-1">
+                        <span class="text-muted text-xs">{space ? 'Edges' : 'Corners'}</span>
+                        <input
+                            class="control"
+                            value={bevel.edges.join(', ')}
+                            onchange={(event) => setBevelEdges(index, event.currentTarget.value)} />
+                    </label>
+                    <label class="flex flex-col gap-1">
+                        <span class="text-muted text-xs">Kind</span>
+                        <select
+                            class="control"
+                            value={bevel.fillet ? 'fillet' : 'chamfer'}
+                            onchange={(event) =>
+                                setBevelKind(
+                                    index,
+                                    event.currentTarget.value as 'fillet' | 'chamfer'
+                                )}>
+                            <option value="fillet">Fillet</option>
+                            <option value="chamfer">Chamfer</option>
+                        </select>
+                    </label>
+                    <ExprInput
+                        label={bevel.fillet ? 'Radius' : 'Size'}
+                        {unit}
+                        info={(bevel.fillet ?? bevel.chamfer)!}
+                        commit={(expression) => setBevelSize(index, expression)} />
+                    <button
+                        type="button"
+                        class="btn btn-ghost text-muted"
+                        title="Remove bevel {index}"
+                        aria-label="Remove bevel {index}"
+                        onclick={() =>
+                            editBevels((bevels) => bevels.filter((_, i) => i !== index))}>
+                        <Icon icon={trash} />
+                    </button>
+                </div>
+            {/each}
+            <div>
+                <button type="button" class="btn btn-ghost" onclick={addBevel}>
+                    <Icon icon={plus} /> Add bevel
+                </button>
+            </div>
         </div>
     {:else if shape.type === 'polygon' || shape.type === 'path'}
         {#if shape.type === 'path'}
@@ -483,6 +584,90 @@
                 info={or(shape.inner_radius)}
                 commit={set('inner_radius')} />
         </div>
+    {:else if shape.type === 'cone'}
+        <div class="grid grid-cols-3 gap-3">
+            {#each ['start', 'end'] as const as end (end)}
+                {#each ['x', 'y', 'z'] as const as axis (axis)}
+                    <ExprInput
+                        label="{end === 'start' ? 'Start' : 'End'} {axis}"
+                        {unit}
+                        info={or(shape[end][axis])}
+                        commit={set(`${end}.${axis}`)} />
+                {/each}
+            {/each}
+            <ExprInput label="Start radius" {unit} info={shape.radius} commit={set('radius')} />
+            <ExprInput
+                label="End radius"
+                {unit}
+                info={shape.end_radius}
+                commit={set('end_radius')} />
+            <span></span>
+            <ExprInput
+                label="Inner start radius"
+                {unit}
+                info={or(shape.inner_radius)}
+                commit={set('inner_radius')} />
+            <ExprInput
+                label="Inner end radius"
+                {unit}
+                info={or(shape.inner_end_radius)}
+                commit={set('inner_end_radius')} />
+        </div>
+    {:else if shape.type === 'torus'}
+        <div class="grid grid-cols-3 gap-3">
+            {#each ['x', 'y', 'z'] as const as axis (axis)}
+                <ExprInput
+                    label="Center {axis}"
+                    {unit}
+                    info={or(shape.center[axis])}
+                    commit={set(`center.${axis}`)} />
+            {/each}
+            <label class="flex flex-col gap-1">
+                <span class="label">Axis</span>
+                <select
+                    class="control"
+                    value={shape.axis}
+                    onchange={(event) => {
+                        if (source.type !== 'torus') return;
+                        const axis = event.currentTarget.value as 'x' | 'y' | 'z';
+                        return commit({ ...source, axis });
+                    }}>
+                    {#each ['x', 'y', 'z'] as axis (axis)}
+                        <option value={axis}>{axis}</option>
+                    {/each}
+                </select>
+            </label>
+            <ExprInput label="Radius" {unit} info={shape.radius} commit={set('radius')} />
+            <ExprInput
+                label="Tube radius"
+                {unit}
+                info={shape.tube_radius}
+                commit={set('tube_radius')} />
+        </div>
+    {:else if shape.type === 'revolve'}
+        <div class="grid grid-cols-3 gap-3">
+            <div class="flex flex-col gap-1">
+                <span class="label">About</span>
+                <span>{shape.axis}</span>
+            </div>
+            <ExprInput
+                label="Start angle"
+                unit="°"
+                info={or(shape.start_angle)}
+                commit={set('start_angle')} />
+            <ExprInput
+                label="End angle"
+                unit="°"
+                info={or(shape.end_angle)}
+                commit={set('end_angle')} />
+            {#each ['x', 'y', 'z'] as const as axis (axis)}
+                <ExprInput
+                    label="Origin {axis}"
+                    {unit}
+                    info={shape.origin?.[axis] ?? zero}
+                    commit={(expression) => setOrigin(axis, expression)} />
+            {/each}
+        </div>
     {:else if shape.type === 'extrusion'}
         <div class="grid grid-cols-3 gap-3">
             <div class="flex flex-col gap-1">
@@ -510,6 +695,21 @@
             arc through it. Bends are round.
         {:else if shape.type === 'cylinder'}
             Leave the inner radius empty for a solid cylinder.
+        {:else if shape.type === 'cone'}
+            Leave the inner radii empty for a solid cone; an empty inner end radius keeps the wall
+            as thick as at the start.
+        {:else if shape.type === 'torus'}
+            The radius runs from the center to the middle of the tube, around the axis.
+        {:else if shape.type === 'revolve'}
+            Its profile is set through the API for now: drawn in the half-plane of the axis, it
+            turns about the line through the origin along the axis. Leave both angles empty for a
+            whole turn.
+        {:else if shape.type === 'box' && space}
+            A bevel's edges are names like x_max·z_max, a face like y_min for all its edges, or all;
+            separate several by commas. Three equal fillets round their corner into a ball.
+        {:else if shape.type === 'box'}
+            A bevel's corners are names like x_max·z_max, a side like x_min for both its corners, or
+            all; separate several by commas.
         {:else if shape.type === 'extrusion'}
             Its profile is set through the API for now. A taper leans the sides in by its angle from
             the start towards the end; a negative one leans them out.

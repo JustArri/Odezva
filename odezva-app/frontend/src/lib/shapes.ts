@@ -18,6 +18,7 @@ import {
 } from '$lib/contours';
 import type { ObjectInfo } from '$lib/nodes';
 import { constant } from '$lib/geometry';
+import { boxEdge, edgeBevels } from '$lib/bevels';
 import { apply, objectWorld, type Affine, type XZ } from '$lib/transform';
 import { bodyBounds, bodyLeaves, drawnBodies } from '$lib/tree';
 
@@ -40,7 +41,10 @@ export const shapeLabels: Record<ShapeType, string> = {
     sphere: 'Sphere',
     ellipsoid: 'Ellipsoid',
     cylinder: 'Cylinder',
-    extrusion: 'Extrusion'
+    extrusion: 'Extrusion',
+    cone: 'Cone',
+    torus: 'Torus',
+    revolve: 'Revolve'
 };
 
 /** Whether a shape is a 3D solid, which the plane views do not draw. */
@@ -71,7 +75,16 @@ export function shapeSource(shape: ShapeExprInfo): ShapeString {
             return {
                 type: 'box',
                 min: point(shape.min),
-                max: point(shape.max)
+                max: point(shape.max),
+                ...(shape.bevels?.length
+                    ? {
+                          bevels: shape.bevels.map((bevel) => ({
+                              edges: bevel.edges,
+                              ...(bevel.fillet ? { fillet: bevel.fillet.expression } : {}),
+                              ...(bevel.chamfer ? { chamfer: bevel.chamfer.expression } : {})
+                          }))
+                      }
+                    : {})
             };
         case 'polygon':
             return {
@@ -138,6 +151,33 @@ export function shapeSource(shape: ShapeExprInfo): ShapeString {
                 profile: shapeSource(shape.profile),
                 ...(shape.taper ? { taper: shape.taper.expression } : {})
             };
+        case 'cone':
+            return {
+                type: 'cone',
+                start: point(shape.start),
+                end: point(shape.end),
+                radius: shape.radius.expression,
+                end_radius: shape.end_radius.expression,
+                inner_radius: optional(shape.inner_radius),
+                inner_end_radius: optional(shape.inner_end_radius)
+            };
+        case 'torus':
+            return {
+                type: 'torus',
+                center: point(shape.center),
+                axis: shape.axis,
+                radius: shape.radius.expression,
+                tube_radius: shape.tube_radius.expression
+            };
+        case 'revolve':
+            return {
+                type: 'revolve',
+                axis: shape.axis,
+                ...(shape.origin ? { origin: point(shape.origin) } : {}),
+                profile: shapeSource(shape.profile),
+                start_angle: optional(shape.start_angle),
+                end_angle: optional(shape.end_angle)
+            };
     }
 }
 
@@ -153,13 +193,23 @@ export function withField(shape: ShapeString, path: string, expression: string):
     for (const key of keys.slice(0, -1)) target = target[key] as Record<string, unknown>;
     const last = keys[keys.length - 1];
     // A ring needs its inner radius; a cylinder is solid without one.
-    const optional = OPTIONAL.has(last) || (last === 'inner_radius' && copy.type === 'cylinder');
+    const optional =
+        OPTIONAL.has(last) ||
+        (last === 'inner_radius' && (copy.type === 'cylinder' || copy.type === 'cone'));
     if (expression.trim() === '' && optional) delete target[last];
     else target[last] = expression;
     return copy as ShapeString;
 }
 
-const OPTIONAL = new Set(['start_angle', 'end_angle', 'fillet', 'chamfer', 'taper', 'through']);
+const OPTIONAL = new Set([
+    'start_angle',
+    'end_angle',
+    'fillet',
+    'chamfer',
+    'taper',
+    'through',
+    'inner_end_radius'
+]);
 
 const fmt = (value: number) => String(Number(value.toPrecision(6)));
 
@@ -262,7 +312,33 @@ export function outline(shape: ShapeExprInfo): Outline | null {
         case 'box': {
             const [min, max] = [xz(shape.min), xz(shape.max)];
             if (!min || !max) return null;
-            return { kind: 'polygon', points: [min, [max[0], min[1]], max, [min[0], max[1]]] };
+            const corners: XZ[] = [min, [max[0], min[1]], max, [min[0], max[1]]];
+            if (!shape.bevels?.length) return { kind: 'polygon', points: corners };
+            const bevels = edgeBevels(
+                shape.bevels.map((bevel) => ({
+                    edges: bevel.edges,
+                    fillet: bevel.fillet ? value(bevel.fillet) : null,
+                    chamfer: bevel.chamfer ? value(bevel.chamfer) : null
+                })),
+                false
+            );
+            if (!bevels) return null;
+            // The corners are the edges along y: z's side, then x's.
+            const sides = [
+                [0, 0],
+                [1, 0],
+                [1, 1],
+                [0, 1]
+            ];
+            const points: Corner[] = corners.map((at, k) => {
+                const bevel = bevels[boxEdge(1, sides[k][1], sides[k][0])];
+                return {
+                    at,
+                    fillet: bevel?.fillet ? bevel.size : undefined,
+                    chamfer: bevel && !bevel.fillet ? bevel.size : undefined
+                };
+            });
+            return { kind: 'loops', loops: polygonLoops(points, []) };
         }
         case 'polygon': {
             const holes = shape.holes ?? [];
@@ -331,6 +407,9 @@ export function outline(shape: ShapeExprInfo): Outline | null {
         case 'ellipsoid':
         case 'cylinder':
         case 'extrusion':
+        case 'cone':
+        case 'torus':
+        case 'revolve':
             return null;
     }
 }

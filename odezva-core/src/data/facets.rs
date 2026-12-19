@@ -14,7 +14,7 @@ use crate::{
         contours::Piece,
         geometry::Point,
         object::{PathEnds, profile_axes},
-        shapes::{Outline, Solid},
+        shapes::{EdgeBevel, Outline, Solid, beveled_box},
         transform::Affine,
     },
 };
@@ -221,7 +221,10 @@ impl Solid {
     fn facets(&self, step: Real) -> Vec<Facet> {
         let mut out = Vec::new();
         match self {
-            Solid::Box { min, max } => {
+            Solid::Box { min, max, bevels } if bevels.iter().any(Option::is_some) => {
+                beveled_box_facets(&mut out, min, max, bevels, step);
+            }
+            Solid::Box { min, max, .. } => {
                 for axis in 0..3 {
                     let (b, c) = ((axis + 1) % 3, (axis + 2) % 3);
                     for at in [min[axis], max[axis]] {
@@ -307,6 +310,190 @@ impl Solid {
                     grid_patch(&mut out, rings, around, point, flat);
                 }
             }
+            Solid::Cone {
+                start,
+                end,
+                radii,
+                inner,
+            } => {
+                let d = sub(*end, *start);
+                let length = norm(d);
+                let e = d.map(|v| v / length);
+                let (u, v) = perpendicular(e);
+                let reach = radii[0].max(radii[1]);
+                let around = pieces(TAU * reach, step, 12);
+                let along = pieces(length.hypot(radii[1] - radii[0]), step, 1);
+                let on = |r: Real, t: Real, phi: Real| -> [Real; 3] {
+                    std::array::from_fn(|i| {
+                        start[i] + t * d[i] + r * (phi.cos() * u[i] + phi.sin() * v[i])
+                    })
+                };
+                for (pair, out_side) in [(*radii, 1.0), (*inner, -1.0)] {
+                    if pair[0] <= 0.0 && pair[1] <= 0.0 {
+                        continue;
+                    }
+                    let radius_at = |t: Real| pair[0] + (pair[1] - pair[0]) * t;
+                    let slope = (pair[1] - pair[0]) / length;
+                    let point = |row: usize, column: usize| {
+                        let t = row as Real / along as Real;
+                        on(radius_at(t), t, TAU * column as Real / around as Real)
+                    };
+                    let project = |q: [Real; 3]| {
+                        let w = sub(q, *start);
+                        let t = (dot(w, e) / length).clamp(0.0, 1.0);
+                        let radial = unit(std::array::from_fn(|i| w[i] - t * length * e[i]));
+                        let at =
+                            std::array::from_fn(|i| start[i] + t * d[i] + radius_at(t) * radial[i]);
+                        let normal = unit(std::array::from_fn(|i| {
+                            out_side * (radial[i] - slope * e[i])
+                        }));
+                        (at, normal)
+                    };
+                    grid_patch(&mut out, along, around, point, project);
+                }
+                // The caps, as rings between the radii at each end.
+                for (k, t) in [(0, 0.0), (1, 1.0)] {
+                    let (outer, hole) = (radii[k], inner[k].max(0.0));
+                    if outer <= 0.0 {
+                        continue;
+                    }
+                    let rings = pieces(outer - hole, step, 1);
+                    let point = |row: usize, column: usize| {
+                        let r = hole + (outer - hole) * row as Real / rings as Real;
+                        on(r, t, TAU * column as Real / around as Real)
+                    };
+                    let flat = |q: [Real; 3]| (q, e);
+                    grid_patch(&mut out, rings, around, point, flat);
+                }
+            }
+            Solid::Torus {
+                center,
+                axis,
+                radius,
+                tube,
+            } => {
+                let [a, b] = profile_axes(*axis);
+                let (a, b, w) = (index(a), index(b), index(*axis));
+                let rows = pieces(TAU * tube, step, 8);
+                let columns = pieces(TAU * (radius + tube), step, 12);
+                let point = |row: usize, column: usize| {
+                    let theta = TAU * row as Real / rows as Real;
+                    let phi = TAU * column as Real / columns as Real;
+                    let rho = radius + tube * theta.cos();
+                    let mut q = *center;
+                    q[a] += rho * phi.cos();
+                    q[b] += rho * phi.sin();
+                    q[w] += tube * theta.sin();
+                    q
+                };
+                let project = |q: [Real; 3]| {
+                    let phi = (q[b] - center[b]).atan2(q[a] - center[a]);
+                    let mut core = *center;
+                    core[a] += radius * phi.cos();
+                    core[b] += radius * phi.sin();
+                    let normal = unit(sub(q, core));
+                    (std::array::from_fn(|i| core[i] + tube * normal[i]), normal)
+                };
+                grid_patch(&mut out, rows, columns, point, project);
+            }
+            Solid::Revolve {
+                axis,
+                origin,
+                profile,
+                sector,
+            } => {
+                let [a, b] = profile_axes(*axis);
+                let (a, b, w) = (index(a), index(b), index(*axis));
+                let (start, sweep) = sector.unwrap_or((0.0, TAU));
+                let radial = |phi: Real| {
+                    let mut r = [0.0; 3];
+                    r[a] = phi.cos();
+                    r[b] = phi.sin();
+                    r
+                };
+                let mut along_axis = [0.0; 3];
+                along_axis[w] = 1.0;
+                // (x, z) of the profile at angle phi: x the distance out.
+                let place = |p: [Real; 2], phi: Real| -> [Real; 3] {
+                    let rho = p[0] - origin[a];
+                    let r = radial(phi);
+                    let mut q = std::array::from_fn(|i| origin[i] + rho * r[i]);
+                    q[w] = p[1];
+                    q
+                };
+                let reach = profile.bounds().max.x.unwrap_or(0.0) - origin[a];
+                let around = pieces(sweep * reach, step, (12.0 * sweep / TAU).ceil() as usize);
+                for segment in boundary(profile, step) {
+                    let rho = segment.mid[0] - origin[a];
+                    for column in 0..around {
+                        let phi = |c: usize| start + sweep * c as Real / around as Real;
+                        let quad = [
+                            place(segment.a, phi(column)),
+                            place(segment.b, phi(column)),
+                            place(segment.b, phi(column + 1)),
+                            place(segment.a, phi(column + 1)),
+                        ];
+                        let size = norm(sub(quad[2], quad[0])).max(norm(sub(quad[3], quad[1])));
+                        for triangle in [[0, 1, 2], [0, 2, 3]] {
+                            let corners = triangle.map(|k| quad[k]);
+                            let area = norm(cross(
+                                sub(corners[1], corners[0]),
+                                sub(corners[2], corners[0]),
+                            ));
+                            if area <= 1e-12 * size * size {
+                                continue;
+                            }
+                            let centroid: [Real; 3] = std::array::from_fn(|k| {
+                                (corners[0][k] + corners[1][k] + corners[2][k]) / 3.0
+                            });
+                            let mid_phi = (centroid[b] - origin[b]).atan2(centroid[a] - origin[a]);
+                            let r = radial(mid_phi);
+                            let normal: [Real; 3] = std::array::from_fn(|i| {
+                                segment.normal[0] * r[i] + segment.normal[1] * along_axis[i]
+                            });
+                            let tangent = unit(std::array::from_fn(|i| {
+                                (segment.b[0] - segment.a[0]) * r[i]
+                                    + (segment.b[1] - segment.a[1]) * along_axis[i]
+                            }));
+                            let mut turning = [0.0; 3];
+                            turning[a] = -mid_phi.sin();
+                            turning[b] = mid_phi.cos();
+                            let around_curvature = if rho > 0.0 {
+                                segment.normal[0] / rho
+                            } else {
+                                0.0
+                            };
+                            let along_shape = outer(tangent, segment.curvature);
+                            let around_shape = outer(turning, around_curvature);
+                            out.push(Facet {
+                                corners,
+                                at: place(segment.mid, mid_phi),
+                                normal,
+                                shape: std::array::from_fn(|i| {
+                                    std::array::from_fn(|j| along_shape[i][j] + around_shape[i][j])
+                                }),
+                            });
+                        }
+                    }
+                }
+                // A sector's two flat ends: the profile, turned.
+                if sector.is_some() {
+                    for phi in [start, start + sweep] {
+                        let mut normal = [0.0; 3];
+                        normal[a] = -phi.sin();
+                        normal[b] = phi.cos();
+                        profile_cap(
+                            &mut out,
+                            profile,
+                            step,
+                            0.0,
+                            |q| profile.contains(&Point::xz(q[0], q[1])),
+                            |q| place(q, phi),
+                            normal,
+                        );
+                    }
+                }
+            }
             Solid::Extrusion {
                 axis,
                 from,
@@ -373,53 +560,19 @@ impl Solid {
                         }
                     }
                 }
-                // The caps: squares over the profile's bounds, each triangle
-                // kept where its centroid lies in the profile.
-                let bounds = profile.bounds();
+                // The caps, where the sides have moved at each end.
                 let grow = (-(to - from) * taper).max(0.0);
-                let (x0, z0) = (
-                    bounds.min.x.unwrap_or(0.0) - grow,
-                    bounds.min.z.unwrap_or(0.0) - grow,
-                );
-                let (x1, z1) = (
-                    bounds.max.x.unwrap_or(0.0) + grow,
-                    bounds.max.z.unwrap_or(0.0) + grow,
-                );
-                let (nx, nz) = (pieces(x1 - x0, step, 1), pieces(z1 - z0, step, 1));
-                let corner = |i: usize, k: usize| {
-                    [
-                        x0 + (x1 - x0) * i as Real / nx as Real,
-                        z0 + (z1 - z0) * k as Real / nz as Real,
-                    ]
-                };
                 let normal = lift([0.0, 0.0], 1.0);
-                for i in 0..nx {
-                    for k in 0..nz {
-                        let square = [
-                            corner(i, k),
-                            corner(i + 1, k),
-                            corner(i + 1, k + 1),
-                            corner(i, k + 1),
-                        ];
-                        for triangle in [[0, 1, 2], [0, 2, 3]] {
-                            let flat = triangle.map(|i| square[i]);
-                            let centroid = [
-                                (flat[0][0] + flat[1][0] + flat[2][0]) / 3.0,
-                                (flat[0][1] + flat[1][1] + flat[2][1]) / 3.0,
-                            ];
-                            for cap in [*from, *to] {
-                                if !profile.contains_at(centroid, (cap - from) * taper) {
-                                    continue;
-                                }
-                                out.push(Facet {
-                                    corners: flat.map(|p| lift(p, cap)),
-                                    at: lift(centroid, cap),
-                                    normal,
-                                    shape: [[0.0; 3]; 3],
-                                });
-                            }
-                        }
-                    }
+                for cap in [*from, *to] {
+                    profile_cap(
+                        &mut out,
+                        profile,
+                        step,
+                        grow,
+                        |q| profile.contains_at(q, (cap - from) * taper),
+                        |q| lift(q, cap),
+                        normal,
+                    );
                 }
             }
         }
@@ -485,22 +638,225 @@ fn grid_patch(
                 let centroid =
                     std::array::from_fn(|k| (corners[0][k] + corners[1][k] + corners[2][k]) / 3.0);
                 let (at, normal) = project(centroid);
-                let step = 1e-4 * size;
-                let (u, v) = perpendicular(normal);
-                let mut shape = [[0.0; 3]; 3];
-                for t in [u, v] {
-                    let (_, turned) = project(std::array::from_fn(|k| at[k] + step * t[k]));
-                    for i in 0..3 {
-                        for j in 0..3 {
-                            shape[i][j] += (turned[i] - normal[i]) / step * t[j];
-                        }
-                    }
-                }
                 out.push(Facet {
                     corners,
                     at,
                     normal,
-                    shape: symmetric(shape),
+                    shape: numeric_shape(&project, at, normal, size),
+                });
+            }
+        }
+    }
+}
+
+/// A beveled box's surface: from each face's side, a grid over the face
+/// carried in along its normal to the surface, each triangle kept on the
+/// side its normal faces most, so that rounds and cuts between two faces
+/// are covered once.
+fn beveled_box_facets(
+    out: &mut Vec<Facet>,
+    min: &[Real; 3],
+    max: &[Real; 3],
+    bevels: &[Option<EdgeBevel>; 12],
+    step: Real,
+) {
+    let size = (0..3).map(|i| max[i] - min[i]).fold(0.0, Real::max);
+    let field = |p: [Real; 3]| beveled_box(min, max, bevels, p);
+    for k in 0..3 {
+        let (a, b) = ((k + 1) % 3, (k + 2) % 3);
+        for side in 0..2 {
+            let face = if side == 0 { min[k] } else { max[k] };
+            let middle = (min[k] + max[k]) / 2.0;
+            // Where the line through (u, v) along k meets the surface on
+            // this side, if it does.
+            let hit = |u: Real, v: Real| -> Option<[Real; 3]> {
+                let mut q = [0.0; 3];
+                q[a] = u;
+                q[b] = v;
+                let at = |t: Real| {
+                    let mut p = q;
+                    p[k] = t;
+                    p
+                };
+                // One tolerance for both, so that a line lying in a cut's
+                // plane reaches the face rather than stopping halfway.
+                let tolerance = 1e-12 * size;
+                if field(at(middle)).0 > tolerance {
+                    return None;
+                }
+                let (mut inside, mut outside) = (middle, face);
+                for _ in 0..60 {
+                    let mid = (inside + outside) / 2.0;
+                    if field(at(mid)).0 <= tolerance {
+                        inside = mid;
+                    } else {
+                        outside = mid;
+                    }
+                }
+                Some(at((inside + outside) / 2.0))
+            };
+            let project = |q: [Real; 3]| {
+                let at = hit(q[a].clamp(min[a], max[a]), q[b].clamp(min[b], max[b])).unwrap_or(q);
+                (at, field(at).1)
+            };
+            let (nu, nv) = (
+                pieces(max[a] - min[a], step, 2),
+                pieces(max[b] - min[b], step, 2),
+            );
+            // Whether this side takes a surface point: its normal faces k
+            // most, ties going to the lowest axis.
+            let takes = |normal: [Real; 3]| {
+                let facing = normal[k] * if side == 0 { -1.0 } else { 1.0 };
+                facing > 0.0
+                    && (0..3).filter(|&j| j != k).all(|j| {
+                        if j < k {
+                            facing > normal[j].abs() + 1e-9
+                        } else {
+                            facing >= normal[j].abs() - 1e-9
+                        }
+                    })
+            };
+            let uv = |i: usize, j: usize| {
+                [
+                    min[a] + (max[a] - min[a]) * i as Real / nu as Real,
+                    min[b] + (max[b] - min[b]) * j as Real / nv as Real,
+                ]
+            };
+            for i in 0..nu {
+                for j in 0..nv {
+                    let quad = [uv(i, j), uv(i + 1, j), uv(i + 1, j + 1), uv(i, j + 1)];
+                    for triangle in [[0, 1, 2], [0, 2, 3]] {
+                        let corners = triangle.map(|t| quad[t]);
+                        split_and_keep(out, &hit, &project, &takes, corners, 3, size);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The triangle over `corners` in a face's (u, v), carried to the surface
+/// by `hit`: kept when `takes` the normal at its centroid, split in four
+/// while its corners disagree, `depth` times at most, so a side's edge
+/// follows where faces meet.
+fn split_and_keep(
+    out: &mut Vec<Facet>,
+    hit: &impl Fn(Real, Real) -> Option<[Real; 3]>,
+    project: &impl Fn([Real; 3]) -> ([Real; 3], [Real; 3]),
+    takes: &impl Fn([Real; 3]) -> bool,
+    corners: [[Real; 2]; 3],
+    depth: usize,
+    size: Real,
+) {
+    let on = corners.map(|[u, v]| hit(u, v));
+    let taken: Vec<Option<bool>> = on
+        .iter()
+        .map(|point| point.map(|q| takes(project(q).1)))
+        .collect();
+    let agree = taken.iter().all(|t| *t == Some(true)) || taken.iter().all(|t| *t == Some(false));
+    if !agree && depth > 0 {
+        let mid = |p: [Real; 2], q: [Real; 2]| [(p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0];
+        let [p, q, r] = corners;
+        let (pq, qr, rp) = (mid(p, q), mid(q, r), mid(r, p));
+        for part in [[p, pq, rp], [pq, q, qr], [rp, qr, r], [pq, qr, rp]] {
+            split_and_keep(out, hit, project, takes, part, depth - 1, size);
+        }
+        return;
+    }
+    let [Some(p), Some(q), Some(r)] = on else {
+        return;
+    };
+    let corners = [p, q, r];
+    let area = norm(cross(sub(q, p), sub(r, p)));
+    let span = norm(sub(q, p)).max(norm(sub(r, p)));
+    if area <= 1e-12 * span * span {
+        return;
+    }
+    let centroid = std::array::from_fn(|t| (p[t] + q[t] + r[t]) / 3.0);
+    let (at, normal) = project(centroid);
+    if !takes(normal) {
+        return;
+    }
+    out.push(Facet {
+        corners,
+        at,
+        normal,
+        shape: numeric_shape(project, at, normal, span.min(size)),
+    });
+}
+
+/// The shape operator at `at`, from how `project`'s normal turns a little
+/// along the surface, on a patch about `size` across.
+fn numeric_shape(
+    project: &impl Fn([Real; 3]) -> ([Real; 3], [Real; 3]),
+    at: [Real; 3],
+    normal: [Real; 3],
+    size: Real,
+) -> [[Real; 3]; 3] {
+    let step = 1e-4 * size;
+    let (u, v) = perpendicular(normal);
+    let mut shape = [[0.0; 3]; 3];
+    for t in [u, v] {
+        let (_, turned) = project(std::array::from_fn(|k| at[k] + step * t[k]));
+        for i in 0..3 {
+            for j in 0..3 {
+                shape[i][j] += (turned[i] - normal[i]) / step * t[j];
+            }
+        }
+    }
+    symmetric(shape)
+}
+
+/// A plane profile's area as flat facets: squares over its bounds, each
+/// triangle kept where its centroid lies in it (`inside`), `lift` placing
+/// its (x, z) in space.
+fn profile_cap(
+    out: &mut Vec<Facet>,
+    profile: &Outline,
+    step: Real,
+    grow: Real,
+    inside: impl Fn([Real; 2]) -> bool,
+    lift: impl Fn([Real; 2]) -> [Real; 3],
+    normal: [Real; 3],
+) {
+    let bounds = profile.bounds();
+    let (x0, z0) = (
+        bounds.min.x.unwrap_or(0.0) - grow,
+        bounds.min.z.unwrap_or(0.0) - grow,
+    );
+    let (x1, z1) = (
+        bounds.max.x.unwrap_or(0.0) + grow,
+        bounds.max.z.unwrap_or(0.0) + grow,
+    );
+    let (nx, nz) = (pieces(x1 - x0, step, 1), pieces(z1 - z0, step, 1));
+    let corner = |i: usize, k: usize| {
+        [
+            x0 + (x1 - x0) * i as Real / nx as Real,
+            z0 + (z1 - z0) * k as Real / nz as Real,
+        ]
+    };
+    for i in 0..nx {
+        for k in 0..nz {
+            let square = [
+                corner(i, k),
+                corner(i + 1, k),
+                corner(i + 1, k + 1),
+                corner(i, k + 1),
+            ];
+            for triangle in [[0, 1, 2], [0, 2, 3]] {
+                let flat = triangle.map(|i| square[i]);
+                let centroid = [
+                    (flat[0][0] + flat[1][0] + flat[2][0]) / 3.0,
+                    (flat[0][1] + flat[1][1] + flat[2][1]) / 3.0,
+                ];
+                if !inside(centroid) {
+                    continue;
+                }
+                out.push(Facet {
+                    corners: flat.map(&lift),
+                    at: lift(centroid),
+                    normal,
+                    shape: [[0.0; 3]; 3],
                 });
             }
         }
@@ -816,7 +1172,7 @@ mod tests {
     use crate::data::{
         domain::Dimension,
         geometry::{Axis, Point},
-        object::Shape,
+        object::{Bevel, Shape},
     };
 
     fn solid(shape: Shape<Real>) -> Outline {
@@ -836,11 +1192,153 @@ mod tests {
         facets.iter().map(Facet::area).sum()
     }
 
+    fn bevel(edges: &str, fillet: Option<Real>, chamfer: Option<Real>) -> Bevel<Real> {
+        Bevel {
+            edges: vec![edges.into()],
+            fillet,
+            chamfer,
+        }
+    }
+
+    /// Facets' points lie on the surface, with the field's normal.
+    fn on_surface(outline: &Outline, facets: &[Facet]) {
+        let Outline::Solid {
+            solid: Solid::Box { min, max, bevels },
+            ..
+        } = outline
+        else {
+            return;
+        };
+        for facet in facets {
+            let (value, normal) = beveled_box(min, max, bevels, facet.at);
+            assert!(value.abs() < 1e-9, "{facet:?}");
+            assert!(dot(normal, facet.normal) > 1.0 - 1e-9);
+        }
+    }
+
+    #[test]
+    fn a_rounded_box_has_flat_faces_quarter_rods_and_ball_corners() {
+        let (a, b, c, r) = (4.0, 3.0, 2.0, 0.5);
+        let outline = solid(Shape::Box {
+            min: p(0.0, 0.0, 0.0),
+            max: p(a, b, c),
+            bevels: vec![bevel("all", Some(r), None)],
+        });
+        let facets = outline.facets(0.02);
+        on_surface(&outline, &facets);
+        let (a, b, c) = (a - 2.0 * r, b - 2.0 * r, c - 2.0 * r);
+        let exact = 2.0 * (a * b + b * c + c * a) + TAU * r * (a + b + c) + 4.0 * PI * r * r;
+        assert!(
+            (area(&facets) - exact).abs() < 0.01 * exact,
+            "{}",
+            area(&facets)
+        );
+    }
+
+    #[test]
+    fn a_chamfered_box_has_strips_and_triangle_corners() {
+        let (a, b, c, k) = (4.0, 3.0, 2.0, 0.5);
+        let outline = solid(Shape::Box {
+            min: p(0.0, 0.0, 0.0),
+            max: p(a, b, c),
+            bevels: vec![bevel("all", None, Some(k))],
+        });
+        let facets = outline.facets(0.02);
+        on_surface(&outline, &facets);
+        let (a, b, c) = (a - 2.0 * k, b - 2.0 * k, c - 2.0 * k);
+        // The three cuts at a corner meet in a point: each strip ends in
+        // a wedge reaching k/2 further, a quarter k² √2 in area.
+        let exact = 2.0 * (a * b + b * c + c * a)
+            + 4.0 * Real::sqrt(2.0) * k * (a + b + c)
+            + 6.0 * Real::sqrt(2.0) * k * k;
+        assert!(
+            (area(&facets) - exact).abs() < 0.01 * exact,
+            "{}",
+            area(&facets)
+        );
+    }
+
+    #[test]
+    fn a_cone_has_a_slanted_mantle_and_two_caps() {
+        let (r0, r1, h) = (2.0, 1.0, 3.0);
+        let facets = solid(Shape::Cone {
+            start: p(0.0, 0.0, 0.0),
+            end: p(0.0, h, 0.0),
+            radius: r0,
+            end_radius: r1,
+            inner_radius: None,
+            inner_end_radius: None,
+        })
+        .facets(0.05);
+        let slant = h.hypot(r0 - r1);
+        let exact = PI * (r0 + r1) * slant + PI * (r0 * r0 + r1 * r1);
+        assert!((area(&facets) - exact).abs() < 0.01 * exact);
+        // The mantle's normals lean back along the axis by the slope.
+        let side = facets
+            .iter()
+            .find(|f| f.at[1] > 0.1 && f.at[1] < h - 0.1)
+            .unwrap();
+        let lean = (r0 - r1) / slant;
+        assert!((side.normal[1].abs() - lean).abs() < 1e-6, "{side:?}");
+    }
+
+    #[test]
+    fn a_torus_is_its_tube_around_its_circle() {
+        let (big, small) = (3.0, 1.0);
+        let facets = solid(Shape::Torus {
+            center: p(0.0, 0.0, 0.0),
+            axis: Axis::Z,
+            radius: big,
+            tube_radius: small,
+        })
+        .facets(0.05);
+        let exact = 4.0 * PI * PI * big * small;
+        assert!((area(&facets) - exact).abs() < 0.01 * exact);
+        for facet in &facets {
+            let rho = facet.at[0].hypot(facet.at[1]);
+            assert!(((rho - big).hypot(facet.at[2]) - small).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn a_revolved_rectangle_is_a_tube_and_its_sector_has_ends() {
+        let tube = |angles: Option<(Real, Real)>| {
+            solid(Shape::Revolve {
+                axis: Axis::Y,
+                origin: None,
+                profile: Box::new(Shape::Box {
+                    min: Point {
+                        anchor: None,
+                        x: Some(1.0),
+                        y: Some(0.0),
+                        z: None,
+                    },
+                    max: Point {
+                        anchor: None,
+                        x: Some(2.0),
+                        y: Some(3.0),
+                        z: None,
+                    },
+                    bevels: Vec::new(),
+                }),
+                start_angle: angles.map(|a| a.0),
+                end_angle: angles.map(|a| a.1),
+            })
+        };
+        let whole = area(&tube(None).facets(0.05));
+        let exact = TAU * 3.0 * (1.0 + 2.0) + 2.0 * PI * (4.0 - 1.0);
+        assert!((whole - exact).abs() < 0.01 * exact, "{whole}");
+        let quarter = area(&tube(Some((0.0, PI / 2.0))).facets(0.05));
+        let exact = exact / 4.0 + 2.0 * 3.0;
+        assert!((quarter - exact).abs() < 0.01 * exact, "{quarter}");
+    }
+
     #[test]
     fn a_box_is_covered_once() {
         let facets = solid(Shape::Box {
             min: p(0.0, 0.0, 0.0),
             max: p(1.0, 2.0, 3.0),
+            bevels: Vec::new(),
         })
         .facets(0.25);
         assert!((area(&facets) - 2.0 * (2.0 + 3.0 + 6.0)).abs() < 1e-9);
@@ -927,6 +1425,7 @@ mod tests {
             &Shape::Box {
                 min: Point::xz(0.0, 0.0),
                 max: Point::xz(2.0, 1.0),
+                bevels: Vec::new(),
             },
             Dimension::Two,
         )
@@ -997,6 +1496,7 @@ mod tests {
         let outline = solid(Shape::Box {
             min: p(0.0, 0.0, 0.0),
             max: p(1.0, 1.0, 1.0),
+            bevels: Vec::new(),
         })
         .transformed(&Affine::of(&Transform {
             rotate: Some(PI / 4.0),
@@ -1019,6 +1519,7 @@ mod tests {
             solid(Shape::Box {
                 min: p(x0, 0.0, 0.0),
                 max: p(x1, 2.0, 2.0),
+                bevels: Vec::new(),
             })
         };
         // A 2 mm cube less its upper half along x: a 1 × 2 × 2 box, whose
@@ -1040,6 +1541,7 @@ mod tests {
                 solid(Shape::Box {
                     min: p(0.5, 0.0, 0.0),
                     max: p(1.5, 2.0, 2.0),
+                    bevels: Vec::new(),
                 }),
             ],
         };

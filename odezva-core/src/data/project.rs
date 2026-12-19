@@ -2109,6 +2109,7 @@ mod tests {
                 ..Point::z("0".into())
             },
             max: Point::z("1".into()),
+            bevels: Vec::new(),
         };
         let error = project
             .create_object(ObjectInput::new("flat", VACUUM, flat))
@@ -2130,6 +2131,7 @@ mod tests {
                             y: None,
                             z: None,
                         },
+                        bevels: Vec::new(),
                     }),
                     ..Default::default()
                 },
@@ -4820,6 +4822,7 @@ mod tests {
                 Shape::Box {
                     min: point("-10", "-10", "-10"),
                     max: point("10", "10", "10"),
+                    bevels: Vec::new(),
                 },
             ))
             .unwrap();
@@ -5937,6 +5940,7 @@ mod tests {
                 Shape::Box {
                     min: at("0", "0", "0"),
                     max: at("10", "10", "10"),
+                    bevels: Vec::new(),
                 },
             ))
             .unwrap();

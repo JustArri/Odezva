@@ -793,7 +793,7 @@ fn lengths(line: &Line, lattice: Lattice) -> Vec<f64> {
 
 /// The materials, and per object where it surely holds every point: the
 /// part of its box inside it for an untransformed box, whose test is then
-/// exactly the box's.
+/// exactly the box's (beveled, less the bevels' size all round).
 struct Regions<'a> {
     materials: &'a Materials,
     filled: Vec<Option<[f64; 6]>>,
@@ -806,16 +806,24 @@ impl<'a> Regions<'a> {
             .iter()
             .map(|(outline, b, _)| match outline {
                 Outline::Solid {
-                    solid: Solid::Box { min, max },
+                    solid: Solid::Box { min, max, bevels },
                     inverse,
                     ..
-                } if *inverse == Affine::IDENTITY => Some(std::array::from_fn(|k| {
-                    if k < 3 {
-                        b[k].max(min[k])
-                    } else {
-                        b[k].min(max[k - 3])
-                    }
-                })),
+                } if *inverse == Affine::IDENTITY => {
+                    // Bevels take no more than their size off any face.
+                    let cut = bevels
+                        .iter()
+                        .flatten()
+                        .map(|bevel| bevel.size)
+                        .fold(0.0, f64::max);
+                    Some(std::array::from_fn(|k| {
+                        if k < 3 {
+                            b[k].max(min[k] + cut)
+                        } else {
+                            b[k].min(max[k - 3] - cut)
+                        }
+                    }))
+                }
                 _ => None,
             })
             .collect();
