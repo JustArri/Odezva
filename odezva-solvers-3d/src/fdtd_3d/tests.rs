@@ -39,6 +39,7 @@ fn cuboid(min: (&str, &str, &str), max: (&str, &str, &str)) -> Shape<String> {
     Shape::Box {
         min: point(min.0, min.1, min.2),
         max: point(max.0, max.1, max.2),
+        bevels: Vec::new(),
     }
 }
 

@@ -20,6 +20,8 @@ import {
     axisIndex,
     compose3,
     profileAxes,
+    solid,
+    solidBounds,
     transform3,
     type Affine3,
     type Vec3
@@ -195,11 +197,23 @@ export function features(shape: ShapeExprInfo, dimension: Dimension): Feature[] 
         case 'ellipse':
         case 'ring':
         case 'sphere':
-        case 'ellipsoid': {
+        case 'ellipsoid':
+        case 'torus': {
             const c = vec(shape.center);
             return c ? [center(c)] : null;
         }
-        case 'cylinder': {
+        case 'revolve': {
+            const form = solid(shape);
+            const origin = shape.origin ? vec(shape.origin) : [0, 0, 0];
+            if (!form || !origin) return null;
+            const { min, max } = solidBounds(form);
+            return [
+                center(middle(min, max)),
+                { name: 'origin', point: origin as Vec3, face: null }
+            ];
+        }
+        case 'cylinder':
+        case 'cone': {
             const [a, b] = [vec(shape.start), vec(shape.end)];
             if (!a || !b) return null;
             return [

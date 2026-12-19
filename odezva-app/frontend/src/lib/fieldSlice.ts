@@ -3,8 +3,11 @@ import type { ProjectDetails } from '$lib/generated/editor/models';
 import { cssColor } from '$lib/materials';
 import { outline, outlineLoops, type Outline } from '$lib/shapes';
 import { loopsContain, loopsDistance } from '$lib/contours';
+import { bevelField } from '$lib/bevels';
 import {
+    axisIndex,
     placedBodies,
+    profileAxes,
     treeSolids,
     type Affine3,
     type Placed,
@@ -173,12 +176,46 @@ function insideOutline(shape: Outline, [x, z]: [number, number]): boolean {
 /** Whether a solid holds the point p of its own frame. */
 export function insideSolid(shape: Solid, p: Vec3): boolean {
     switch (shape.kind) {
-        case 'box':
-            return [0, 1, 2].every(
+        case 'box': {
+            const inBox = [0, 1, 2].every(
                 (a) =>
                     p[a] >= Math.min(shape.min[a], shape.max[a]) &&
                     p[a] <= Math.max(shape.min[a], shape.max[a])
             );
+            if (!inBox || !shape.bevels.some(Boolean)) return inBox;
+            const size = Math.max(...[0, 1, 2].map((a) => shape.max[a] - shape.min[a]));
+            return bevelField(shape.min, shape.max, shape.bevels, p)[0] <= 1e-12 * size;
+        }
+        case 'cone': {
+            const axis = [0, 1, 2].map((a) => shape.end[a] - shape.start[a]);
+            const length2 = axis[0] ** 2 + axis[1] ** 2 + axis[2] ** 2;
+            if (length2 === 0) return false;
+            const d = [0, 1, 2].map((a) => p[a] - shape.start[a]);
+            const t = (d[0] * axis[0] + d[1] * axis[1] + d[2] * axis[2]) / length2;
+            if (t < 0 || t > 1) return false;
+            const r = Math.sqrt(d.reduce((sum, v, a) => sum + (v - t * axis[a]) ** 2, 0));
+            const at = ([s0, s1]: [number, number]) => s0 + (s1 - s0) * t;
+            const hole = at(shape.inner);
+            return r <= at(shape.radii) && (hole <= 0 || r >= hole);
+        }
+        case 'torus': {
+            const [u, v] = profileAxes[shape.axis].map((axis) => axisIndex[axis]);
+            const w = axisIndex[shape.axis];
+            const rho = Math.hypot(p[u] - shape.center[u], p[v] - shape.center[v]);
+            return Math.hypot(rho - shape.radius, p[w] - shape.center[w]) <= shape.tube;
+        }
+        case 'revolve': {
+            const [u, v] = profileAxes[shape.axis].map((axis) => axisIndex[axis]);
+            const w = axisIndex[shape.axis];
+            const [du, dv] = [p[u] - shape.origin[u], p[v] - shape.origin[v]];
+            const rho = Math.hypot(du, dv);
+            if (shape.sector && rho > 0) {
+                const turn = 2 * Math.PI;
+                const angle = (((Math.atan2(dv, du) - shape.sector.start) % turn) + turn) % turn;
+                if (angle > shape.sector.sweep + 1e-12) return false;
+            }
+            return insideOutline(shape.profile, [shape.origin[u] + rho, p[w]]);
+        }
         case 'ellipsoid':
             return (
                 [0, 1, 2].reduce(

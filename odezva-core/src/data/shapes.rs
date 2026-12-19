@@ -11,7 +11,10 @@ use crate::{
         geometry::{Axis, Bounds, Point},
         model::{Body, ModelObject},
         node::Operation,
-        object::{PathEnds, Shape, Vertex, profile_axes},
+        object::{
+            Bevel, PathEnds, Shape, Vertex, bevel_edges, box_edge, box_edge_name, plane_edge_names,
+            profile_axes, revolve_axes,
+        },
         transform::Affine,
     },
     expressions::engine::ExpressionValue,
@@ -76,15 +79,14 @@ pub enum Outline {
 /// A 3D shape in its own coordinates, before its transform.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Solid {
+    /// `bevels` by edge number ([`box_edge`]).
     Box {
         min: [Real; 3],
         max: [Real; 3],
+        bevels: Box<[Option<EdgeBevel>; 12]>,
     },
     /// A sphere has equal radii.
-    Ellipsoid {
-        center: [Real; 3],
-        radii: [Real; 3],
-    },
+    Ellipsoid { center: [Real; 3], radii: [Real; 3] },
     Cylinder {
         start: [Real; 3],
         end: [Real; 3],
@@ -102,6 +104,115 @@ pub enum Solid {
         profile: Box<Outline>,
         taper: Real,
     },
+    /// Radii at the start and the end, outer and inner; inner ones of 0
+    /// or less leave it solid there.
+    Cone {
+        start: [Real; 3],
+        end: [Real; 3],
+        radii: [Real; 2],
+        inner: [Real; 2],
+    },
+    Torus {
+        center: [Real; 3],
+        axis: Axis,
+        radius: Real,
+        tube: Real,
+    },
+    /// `profile` is a plane outline in (x, z) = ([`revolve_axes`]),
+    /// absolute: its x is `origin`'s plus the distance from the axis.
+    /// `sector` is (start, sweep) below a full turn, the first other axis
+    /// turning towards the second.
+    Revolve {
+        axis: Axis,
+        origin: [Real; 3],
+        profile: Box<Outline>,
+        sector: Option<(Real, Real)>,
+    },
+}
+
+/// A box edge's bevel: a fillet of radius `size`, or a chamfer `size`
+/// from the edge along both faces.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EdgeBevel {
+    pub fillet: bool,
+    pub size: Real,
+}
+
+/// The bevels a box's `bevels` give each edge, later ones replacing
+/// earlier; a box's edges named by its own `plane` axes when it is a
+/// profile.
+fn edge_bevels(
+    bevels: &[Bevel<Real>],
+    dimension: Dimension,
+) -> Result<[Option<EdgeBevel>; 12], ShapeError> {
+    let mut out = [None; 12];
+    for (index, bevel) in bevels.iter().enumerate() {
+        let edges = bevel_edges(&bevel.edges, dimension)
+            .map_err(|message| ShapeError::Invalid(format!("bevels[{index}].edges: {message}")))?;
+        let value = match (bevel.fillet, bevel.chamfer) {
+            (Some(size), None) => EdgeBevel { fillet: true, size },
+            (None, Some(size)) => EdgeBevel {
+                fillet: false,
+                size,
+            },
+            _ => {
+                return Err(ShapeError::Invalid(format!(
+                    "bevels[{index}] takes a fillet or a chamfer: one of the two"
+                )));
+            }
+        };
+        for e in edges {
+            out[e] = Some(value);
+        }
+    }
+    Ok(out)
+}
+
+/// Checks that bevels along each face fit: two on parallel edges of a
+/// face need no more than its width between them.
+fn check_bevel_room(
+    min: [Real; 3],
+    max: [Real; 3],
+    bevels: &[Option<EdgeBevel>; 12],
+) -> Result<(), ShapeError> {
+    for c in 0..3 {
+        let (a, b) = ((c + 1) % 3, (c + 2) % 3);
+        for sa in 0..2 {
+            for sb in 0..2 {
+                let e = box_edge(c, sa, sb);
+                let Some(here) = bevels[e] else { continue };
+                // Across a (on the face of b) and across b (on the face of a).
+                for (other, across) in [(box_edge(c, 1 - sa, sb), a), (box_edge(c, sa, 1 - sb), b)]
+                {
+                    let there = bevels[other];
+                    if there.is_some() && other < e {
+                        continue;
+                    }
+                    let there = there.map_or(0.0, |bevel| bevel.size);
+                    let width = max[across] - min[across];
+                    if here.size + there > width * (1.0 + 1e-12) {
+                        let between = if there > 0.0 {
+                            format!("{} and {}", box_edge_name(e), box_edge_name(other))
+                        } else {
+                            box_edge_name(e)
+                        };
+                        return Err(ShapeError::Invalid(format!(
+                            "the bevels on {between} need more than the {width} m along {}",
+                            ["x", "y", "z"][across]
+                        )));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The radial unit vectors of the plane across `axis`: its first and
+/// second other axes ([`profile_axes`]).
+fn across(axis: Axis) -> (usize, usize, usize) {
+    let [a, b] = profile_axes(axis);
+    (index(a), index(b), index(axis))
 }
 
 fn xyz(point: &Point<Real>) -> [Real; 3] {
@@ -124,7 +235,7 @@ impl Solid {
     fn new(shape: &Shape<Real>) -> Result<Self, ShapeError> {
         let invalid = |message: String| Err(ShapeError::Invalid(message));
         match shape {
-            Shape::Box { min, max } => {
+            Shape::Box { min, max, bevels } => {
                 let (min, max) = (xyz(min), xyz(max));
                 for axis in Axis::ALL {
                     let (start, end) = (min[index(axis)], max[index(axis)]);
@@ -132,7 +243,109 @@ impl Solid {
                         return Err(ShapeError::Empty { axis, start, end });
                     }
                 }
-                Ok(Solid::Box { min, max })
+                let bevels = edge_bevels(bevels, Dimension::Three)?;
+                check_bevel_room(min, max, &bevels)?;
+                Ok(Solid::Box {
+                    min,
+                    max,
+                    bevels: Box::new(bevels),
+                })
+            }
+            Shape::Cone {
+                start,
+                end,
+                radius,
+                end_radius,
+                inner_radius,
+                inner_end_radius,
+            } => {
+                let (start, end) = (xyz(start), xyz(end));
+                let radii = [*radius, *end_radius];
+                if radii[0] <= 0.0 && radii[1] <= 0.0 {
+                    return invalid("a cone needs a radius above 0 at one end at least".into());
+                }
+                let inner = match (inner_radius, inner_end_radius) {
+                    (None, None) => [0.0, 0.0],
+                    (Some(inner), None) => [*inner, (end_radius - (radius - inner)).max(0.0)],
+                    (inner, Some(inner_end)) => [inner.unwrap_or(0.0), *inner_end],
+                };
+                for (k, name) in [(0, "start"), (1, "end")] {
+                    if inner[k] > 0.0 && inner[k] >= radii[k] {
+                        return invalid(format!(
+                            "the inner radius {} m is not below the radius {} m at the {name}",
+                            inner[k], radii[k]
+                        ));
+                    }
+                }
+                let length = (0..3)
+                    .map(|i| (end[i] - start[i]).powi(2))
+                    .sum::<Real>()
+                    .sqrt();
+                if length <= 1e-12 * radius.max(*end_radius) {
+                    return invalid("the cone's start and end are the same point".into());
+                }
+                Ok(Solid::Cone {
+                    start,
+                    end,
+                    radii,
+                    inner,
+                })
+            }
+            Shape::Torus {
+                center,
+                axis,
+                radius,
+                tube_radius,
+            } => {
+                if tube_radius > radius {
+                    return invalid(format!(
+                        "the tube radius {tube_radius} m is above the radius {radius} m"
+                    ));
+                }
+                Ok(Solid::Torus {
+                    center: xyz(center),
+                    axis: *axis,
+                    radius: *radius,
+                    tube: *tube_radius,
+                })
+            }
+            Shape::Revolve {
+                axis,
+                origin,
+                profile,
+                start_angle,
+                end_angle,
+            } => {
+                let origin = origin.as_ref().map_or([0.0; 3], xyz);
+                let profile = plane_profile(profile, revolve_axes(*axis), "a revolve's")?;
+                let bounds = profile.bounds();
+                let (u, _, _) = across(*axis);
+                let reach = bounds.max.x.unwrap_or(0.0) - origin[u];
+                let near = bounds.min.x.unwrap_or(0.0) - origin[u];
+                if near < -1e-9 * reach.abs().max(Real::MIN_POSITIVE) {
+                    return invalid(format!(
+                        "the profile reaches {} m across the axis; it lies on one side of it",
+                        -near
+                    ));
+                }
+                if reach <= 0.0 {
+                    return invalid("the profile lies on the axis".into());
+                }
+                let sector = match (start_angle, end_angle) {
+                    (Some(start), Some(end)) => {
+                        let delta = end - start;
+                        let sweep = delta.rem_euclid(TAU);
+                        (delta.abs() < TAU - 1e-12 && sweep > 1e-12)
+                            .then(|| (start.rem_euclid(TAU), sweep))
+                    }
+                    _ => None,
+                };
+                Ok(Solid::Revolve {
+                    axis: *axis,
+                    origin,
+                    profile: Box::new(profile),
+                    sector,
+                })
             }
             Shape::Sphere { center, radius } => Ok(Solid::Ellipsoid {
                 center: xyz(center),
@@ -183,77 +396,7 @@ impl Solid {
                         end: *to,
                     });
                 }
-                // The profile's two axes go to x and z, so the plane
-                // outline reads it.
-                let [a, b] = profile_axes(*axis);
-                let plane = |point: Point<Real>| Point {
-                    anchor: None,
-                    x: point.get(a).copied(),
-                    y: None,
-                    z: point.get(b).copied(),
-                };
-                let vertex = |v: Vertex<Real>| {
-                    let at = Point {
-                        anchor: None,
-                        x: v.x,
-                        y: v.y,
-                        z: v.z,
-                    };
-                    Vertex {
-                        through: v.through.map(plane),
-                        ..Vertex::from(plane(at))
-                    }
-                    .with_bevels(v.fillet, v.chamfer)
-                };
-                let vertices = |points: Vec<Vertex<Real>>| points.into_iter().map(vertex).collect();
-                let flat = (**profile).clone().map(&mut |_, value| value);
-                let flat = match flat {
-                    Shape::Box { min, max } => Shape::Box {
-                        min: plane(min),
-                        max: plane(max),
-                    },
-                    Shape::Polygon { points, holes } => Shape::Polygon {
-                        points: vertices(points),
-                        holes: holes.into_iter().map(vertices).collect(),
-                    },
-                    Shape::Path {
-                        points,
-                        width,
-                        ends,
-                    } => Shape::Path {
-                        points: vertices(points),
-                        width,
-                        ends,
-                    },
-                    Shape::Circle { center, radius } => Shape::Circle {
-                        center: plane(center),
-                        radius,
-                    },
-                    Shape::Ellipse { center, radii } => Shape::Ellipse {
-                        center: plane(center),
-                        radii,
-                    },
-                    Shape::Ring {
-                        center,
-                        inner_radius,
-                        outer_radius,
-                        start_angle,
-                        end_angle,
-                    } => Shape::Ring {
-                        center: plane(center),
-                        inner_radius,
-                        outer_radius,
-                        start_angle,
-                        end_angle,
-                    },
-                    other => {
-                        return invalid(format!(
-                            "an extrusion's profile is a plane shape, not a {}",
-                            other.kind().name()
-                        ));
-                    }
-                };
-                let profile = Outline::new(&flat, Dimension::Two)?;
+                let profile = plane_profile(profile, profile_axes(*axis), "an extrusion's")?;
                 let taper = match taper {
                     None => 0.0,
                     Some(angle) => {
@@ -289,7 +432,76 @@ impl Solid {
     /// coordinates.
     fn bounds(&self) -> ([Real; 3], [Real; 3]) {
         match self {
-            Solid::Box { min, max } => (*min, *max),
+            Solid::Box { min, max, .. } => (*min, *max),
+            Solid::Cone {
+                start, end, radii, ..
+            } => {
+                let d: [Real; 3] = std::array::from_fn(|i| end[i] - start[i]);
+                let length = d.iter().map(|v| v * v).sum::<Real>().sqrt();
+                let reach = |r: Real, i: usize| r * (1.0 - (d[i] / length).powi(2)).max(0.0).sqrt();
+                (
+                    std::array::from_fn(|i| {
+                        (start[i] - reach(radii[0], i)).min(end[i] - reach(radii[1], i))
+                    }),
+                    std::array::from_fn(|i| {
+                        (start[i] + reach(radii[0], i)).max(end[i] + reach(radii[1], i))
+                    }),
+                )
+            }
+            Solid::Torus {
+                center,
+                axis,
+                radius,
+                tube,
+            } => {
+                let w = index(*axis);
+                let reach: [Real; 3] =
+                    std::array::from_fn(|i| if i == w { *tube } else { radius + tube });
+                (
+                    std::array::from_fn(|i| center[i] - reach[i]),
+                    std::array::from_fn(|i| center[i] + reach[i]),
+                )
+            }
+            Solid::Revolve {
+                axis,
+                origin,
+                profile,
+                sector,
+            } => {
+                let (u, v, w) = across(*axis);
+                let flat = profile.bounds();
+                let near = (flat.min.x.unwrap_or(0.0) - origin[u]).max(0.0);
+                let far = flat.max.x.unwrap_or(0.0) - origin[u];
+                let mut min = [0.0; 3];
+                let mut max = [0.0; 3];
+                min[w] = flat.min.z.unwrap_or(0.0);
+                max[w] = flat.max.z.unwrap_or(0.0);
+                let (start, sweep) = sector.unwrap_or((0.0, TAU));
+                // Its ends at both radii, and its far edge where the sector
+                // holds each way across.
+                let mut angles = vec![start, start + sweep];
+                for k in 0..4 {
+                    let angle = k as Real * std::f64::consts::FRAC_PI_2;
+                    if (angle - start).rem_euclid(TAU) <= sweep {
+                        angles.push(angle);
+                    }
+                }
+                let (mut lo, mut hi) = ([Real::INFINITY; 2], [Real::NEG_INFINITY; 2]);
+                for angle in angles {
+                    for r in [near, far] {
+                        let at = [r * angle.cos(), r * angle.sin()];
+                        for k in 0..2 {
+                            lo[k] = lo[k].min(at[k]);
+                            hi[k] = hi[k].max(at[k]);
+                        }
+                    }
+                }
+                for (k, i) in [(0, u), (1, v)] {
+                    min[i] = origin[i] + lo[k];
+                    max[i] = origin[i] + hi[k];
+                }
+                (min, max)
+            }
             Solid::Ellipsoid { center, radii } => (
                 std::array::from_fn(|i| center[i] - radii[i]),
                 std::array::from_fn(|i| center[i] + radii[i]),
@@ -337,7 +549,62 @@ impl Solid {
     /// included.
     fn contains(&self, p: [Real; 3]) -> bool {
         match self {
-            Solid::Box { min, max } => (0..3).all(|i| p[i] >= min[i] && p[i] <= max[i]),
+            Solid::Box { min, max, bevels } => {
+                (0..3).all(|i| p[i] >= min[i] && p[i] <= max[i])
+                    && (bevels.iter().all(Option::is_none)
+                        || beveled_box(min, max, bevels, p).0
+                            <= 1e-12 * (0..3).map(|i| max[i] - min[i]).fold(0.0, Real::max))
+            }
+            Solid::Cone {
+                start,
+                end,
+                radii,
+                inner,
+            } => {
+                let d: [Real; 3] = std::array::from_fn(|i| end[i] - start[i]);
+                let w: [Real; 3] = std::array::from_fn(|i| p[i] - start[i]);
+                let dd: Real = d.iter().map(|v| v * v).sum();
+                let t = (0..3).map(|i| w[i] * d[i]).sum::<Real>() / dd;
+                let tolerance = 1e-12;
+                if !(-tolerance..=1.0 + tolerance).contains(&t) {
+                    return false;
+                }
+                let r = (0..3)
+                    .map(|i| (w[i] - t * d[i]).powi(2))
+                    .sum::<Real>()
+                    .sqrt();
+                let at = |pair: &[Real; 2]| pair[0] + (pair[1] - pair[0]) * t;
+                let slack = tolerance * radii[0].max(radii[1]);
+                let hole = at(inner);
+                r <= at(radii) + slack && (hole <= 0.0 || r >= hole - slack)
+            }
+            Solid::Torus {
+                center,
+                axis,
+                radius,
+                tube,
+            } => {
+                let (u, v, w) = across(*axis);
+                let rho = (p[u] - center[u]).hypot(p[v] - center[v]);
+                (rho - radius).hypot(p[w] - center[w]) <= tube * (1.0 + 1e-12)
+            }
+            Solid::Revolve {
+                axis,
+                origin,
+                profile,
+                sector,
+            } => {
+                let (u, v, w) = across(*axis);
+                let (du, dv) = (p[u] - origin[u], p[v] - origin[v]);
+                let rho = du.hypot(dv);
+                if let Some((start, sweep)) = sector
+                    && rho > 0.0
+                    && (dv.atan2(du) - start).rem_euclid(TAU) > sweep + 1e-12
+                {
+                    return false;
+                }
+                profile.contains(&Point::xz(origin[u] + rho, p[w]))
+            }
             Solid::Ellipsoid { center, radii } => {
                 (0..3)
                     .map(|i| ((p[i] - center[i]) / radii[i]).powi(2))
@@ -378,6 +645,181 @@ impl Solid {
             }
         }
     }
+}
+
+/// A profile in the plane of `plane` as a plane outline: its first axis
+/// as x, its second as z.
+fn plane_profile(
+    profile: &Shape<Real>,
+    plane: [Axis; 2],
+    whose: &str,
+) -> Result<Outline, ShapeError> {
+    let [a, b] = plane;
+    let flat_point = |point: Point<Real>| Point {
+        anchor: None,
+        x: point.get(a).copied(),
+        y: None,
+        z: point.get(b).copied(),
+    };
+    let vertex = |v: Vertex<Real>| {
+        let at = Point {
+            anchor: None,
+            x: v.x,
+            y: v.y,
+            z: v.z,
+        };
+        Vertex {
+            through: v.through.map(flat_point),
+            ..Vertex::from(flat_point(at))
+        }
+        .with_bevels(v.fillet, v.chamfer)
+    };
+    let vertices = |points: Vec<Vertex<Real>>| points.into_iter().map(vertex).collect();
+    let flat = match profile.clone() {
+        Shape::Box { min, max, bevels } => Shape::Box {
+            min: flat_point(min),
+            max: flat_point(max),
+            bevels: bevels
+                .into_iter()
+                .map(|bevel| Bevel {
+                    edges: plane_edge_names(&bevel.edges, plane),
+                    ..bevel
+                })
+                .collect(),
+        },
+        Shape::Polygon { points, holes } => Shape::Polygon {
+            points: vertices(points),
+            holes: holes.into_iter().map(vertices).collect(),
+        },
+        Shape::Path {
+            points,
+            width,
+            ends,
+        } => Shape::Path {
+            points: vertices(points),
+            width,
+            ends,
+        },
+        Shape::Circle { center, radius } => Shape::Circle {
+            center: flat_point(center),
+            radius,
+        },
+        Shape::Ellipse { center, radii } => Shape::Ellipse {
+            center: flat_point(center),
+            radii,
+        },
+        Shape::Ring {
+            center,
+            inner_radius,
+            outer_radius,
+            start_angle,
+            end_angle,
+        } => Shape::Ring {
+            center: flat_point(center),
+            inner_radius,
+            outer_radius,
+            start_angle,
+            end_angle,
+        },
+        other => {
+            return Err(ShapeError::Invalid(format!(
+                "{whose} profile is a plane shape, not a {}",
+                other.kind().name()
+            )));
+        }
+    };
+    Outline::new(&flat, Dimension::Two)
+}
+
+/// How far `p` lies outside a beveled box, its surface at 0 (negative
+/// inside), and the outward normal of the face, edge or corner nearest:
+/// the most violated of its faces, its bevels' round or flat cuts, and the
+/// balls of corners where three fillets of one radius meet.
+pub(crate) fn beveled_box(
+    min: &[Real; 3],
+    max: &[Real; 3],
+    bevels: &[Option<EdgeBevel>; 12],
+    p: [Real; 3],
+) -> (Real, [Real; 3]) {
+    // Inward distance to each face, and its outward normal's sign.
+    let depth = |axis: usize, side: usize| {
+        if side == 0 {
+            p[axis] - min[axis]
+        } else {
+            max[axis] - p[axis]
+        }
+    };
+    let sign = |side: usize| if side == 0 { -1.0 } else { 1.0 };
+    let mut best = (Real::NEG_INFINITY, [0.0; 3]);
+    let mut consider = |value: Real, normal: [Real; 3]| {
+        if value > best.0 {
+            best = (value, normal);
+        }
+    };
+    for axis in 0..3 {
+        for side in 0..2 {
+            let mut normal = [0.0; 3];
+            normal[axis] = sign(side);
+            consider(-depth(axis, side), normal);
+        }
+    }
+    for c in 0..3 {
+        let (a, b) = ((c + 1) % 3, (c + 2) % 3);
+        for sa in 0..2 {
+            for sb in 0..2 {
+                let Some(bevel) = bevels[box_edge(c, sa, sb)] else {
+                    continue;
+                };
+                let (da, db) = (depth(a, sa), depth(b, sb));
+                let s = bevel.size;
+                if da >= s || db >= s {
+                    continue;
+                }
+                let mut normal = [0.0; 3];
+                if bevel.fillet {
+                    let (ea, eb) = (s - da, s - db);
+                    let reach = ea.hypot(eb);
+                    if reach > 0.0 {
+                        normal[a] = sign(sa) * ea / reach;
+                        normal[b] = sign(sb) * eb / reach;
+                    }
+                    consider(reach - s, normal);
+                } else {
+                    let half = std::f64::consts::FRAC_1_SQRT_2;
+                    normal[a] = sign(sa) * half;
+                    normal[b] = sign(sb) * half;
+                    consider((s - da - db) * half, normal);
+                }
+            }
+        }
+    }
+    for corner in 0..8 {
+        let sides = [corner & 1, (corner >> 1) & 1, (corner >> 2) & 1];
+        let edges = (0..3).map(|c| bevels[box_edge(c, sides[(c + 1) % 3], sides[(c + 2) % 3])]);
+        let mut radius = None;
+        let mut ball = true;
+        for edge in edges {
+            match (edge, radius) {
+                (Some(EdgeBevel { fillet: true, size }), None) => radius = Some(size),
+                (Some(EdgeBevel { fillet: true, size }), Some(r))
+                    if (size - r).abs() <= 1e-12 * r => {}
+                _ => ball = false,
+            }
+        }
+        let Some(r) = radius.filter(|_| ball) else {
+            continue;
+        };
+        let e: [Real; 3] = std::array::from_fn(|axis| r - depth(axis, sides[axis]));
+        if e.iter().any(|&v| v <= 0.0) {
+            continue;
+        }
+        let reach = (e[0] * e[0] + e[1] * e[1] + e[2] * e[2]).sqrt();
+        consider(
+            reach - r,
+            std::array::from_fn(|axis| sign(sides[axis]) * e[axis] / reach),
+        );
+    }
+    best
 }
 
 /// Why a shape is not valid, for the model's issues.
@@ -761,19 +1203,37 @@ impl Outline {
             });
         }
         match shape {
-            Shape::Box { min, max } => {
+            Shape::Box { min, max, bevels } => {
                 let ([x0, z0], [x1, z1]) = (xz(min), xz(max));
                 for (axis, start, end) in [(Axis::X, x0, x1), (Axis::Z, z0, z1)] {
                     if start >= end {
                         return Err(ShapeError::Empty { axis, start, end });
                     }
                 }
-                Ok(Outline::Polygon(vec![
-                    [x0, z0],
-                    [x1, z0],
-                    [x1, z1],
-                    [x0, z1],
-                ]))
+                let corners = [[x0, z0], [x1, z0], [x1, z1], [x0, z1]];
+                if bevels.is_empty() {
+                    return Ok(Outline::Polygon(corners.to_vec()));
+                }
+                // The corners are the edges along y: z's side, then x's.
+                let edges = edge_bevels(bevels, Dimension::Two)?;
+                check_bevel_room([x0, 0.0, z0], [x1, 1.0, z1], &edges)?;
+                let sides = [(0, 0), (1, 0), (1, 1), (0, 1)];
+                let points: Vec<Vertex<Real>> = corners
+                    .iter()
+                    .zip(sides)
+                    .map(|(&[x, z], (sx, sz))| {
+                        let bevel = edges[box_edge(1, sz, sx)];
+                        Vertex::from(Point::xz(x, z)).with_bevels(
+                            bevel.filter(|b| b.fillet).map(|b| b.size),
+                            bevel.filter(|b| !b.fillet).map(|b| b.size),
+                        )
+                    })
+                    .collect();
+                Ok(Outline::Contour {
+                    center: [0.0, 0.0],
+                    axes: IDENTITY,
+                    loops: contours::polygon_loops(&points, &[]).map_err(ShapeError::Invalid)?,
+                })
             }
             Shape::Polygon { points, holes } => {
                 let plain = holes.is_empty()
@@ -857,7 +1317,10 @@ impl Outline {
             Shape::Sphere { .. }
             | Shape::Ellipsoid { .. }
             | Shape::Cylinder { .. }
-            | Shape::Extrusion { .. } => {
+            | Shape::Extrusion { .. }
+            | Shape::Cone { .. }
+            | Shape::Torus { .. }
+            | Shape::Revolve { .. } => {
                 invalid(format!("{} shapes need a 3D project", shape.kind().name()))
             }
         }
@@ -1237,6 +1700,7 @@ mod tests {
             Shape::Box {
                 min: p(-1.0, -1.0),
                 max: p(1.0, 1.0),
+                bevels: Vec::new(),
             },
             TAU / 8.0,
             p(0.0, 0.0),
@@ -1252,6 +1716,7 @@ mod tests {
             Shape::Box {
                 min: p(-2.0, -0.1),
                 max: p(2.0, 0.1),
+                bevels: Vec::new(),
             },
             TAU / 8.0,
             p(0.0, 0.0),
@@ -1411,6 +1876,7 @@ mod tests {
             &Shape::Box {
                 min: Point::z(1.0),
                 max: Point::z(2.0),
+                bevels: Vec::new(),
             },
             Dimension::One,
         )
@@ -1419,6 +1885,7 @@ mod tests {
         let empty = Shape::Box {
             min: Point::z(2.0),
             max: Point::z(1.0),
+            bevels: Vec::new(),
         };
         assert!(matches!(
             Outline::new(&empty, Dimension::One),
@@ -1470,6 +1937,160 @@ mod tests {
     }
 
     #[test]
+    fn cones_tori_and_revolves_hold_their_insides() {
+        let three = |shape: Shape<Real>| Outline::new(&shape, Dimension::Three);
+        // A hollow frustum along y, its wall 0.5 thick throughout.
+        let horn = three(Shape::Cone {
+            start: xyz(0.0, 0.0, 0.0),
+            end: xyz(0.0, 4.0, 0.0),
+            radius: 1.0,
+            end_radius: 3.0,
+            inner_radius: Some(0.5),
+            inner_end_radius: None,
+        })
+        .unwrap();
+        assert!(horn.contains(&xyz(0.75, 0.0, 0.0)));
+        assert!(!horn.contains(&xyz(0.25, 0.0, 0.0)), "in the bore");
+        assert!(horn.contains(&xyz(2.75, 4.0, 0.0)));
+        assert!(
+            !horn.contains(&xyz(2.25, 4.0, 0.0)),
+            "the bore keeps the wall"
+        );
+        assert!(!horn.contains(&xyz(1.9, 1.0, 0.0)), "outside the slant");
+        assert_eq!(horn.bounds().max, xyz(3.0, 4.0, 3.0));
+
+        let ring = three(Shape::Torus {
+            center: xyz(0.0, 0.0, 1.0),
+            axis: Axis::Z,
+            radius: 2.0,
+            tube_radius: 0.5,
+        })
+        .unwrap();
+        assert!(ring.contains(&xyz(0.0, 2.2, 1.3)));
+        assert!(!ring.contains(&xyz(0.0, 0.0, 1.0)), "the hole");
+        assert_eq!(ring.bounds().min, xyz(-2.5, -2.5, 0.5));
+        assert!(
+            three(Shape::Torus {
+                center: xyz(0.0, 0.0, 0.0),
+                axis: Axis::Z,
+                radius: 1.0,
+                tube_radius: 2.0,
+            })
+            .is_err()
+        );
+
+        // A disk turned a quarter about z, through x = 2 at y = 0, from +x
+        // towards +y: a quarter of a ring of a doughnut.
+        let profile = |x: Real| {
+            Box::new(Shape::Circle {
+                center: Point {
+                    anchor: None,
+                    x: Some(x),
+                    y: None,
+                    z: Some(0.0),
+                },
+                radius: 0.5,
+            })
+        };
+        let bend = three(Shape::Revolve {
+            axis: Axis::Z,
+            origin: Some(xyz(1.0, 0.0, 0.0)),
+            profile: profile(3.0),
+            start_angle: Some(0.0),
+            end_angle: Some(std::f64::consts::FRAC_PI_2),
+        })
+        .unwrap();
+        assert!(bend.contains(&xyz(3.0, 0.0, 0.2)));
+        assert!(bend.contains(&xyz(1.0, 2.0, 0.0)));
+        assert!(!bend.contains(&xyz(1.0, -2.0, 0.0)), "outside the sector");
+        let bounds = bend.bounds();
+        assert!((bounds.max.x.unwrap() - 3.5).abs() < 1e-12);
+        assert!((bounds.min.y.unwrap()).abs() < 1e-12);
+        // The profile must stay on one side of the axis.
+        assert!(
+            three(Shape::Revolve {
+                axis: Axis::Z,
+                origin: Some(xyz(2.8, 0.0, 0.0)),
+                profile: profile(3.0),
+                start_angle: None,
+                end_angle: None,
+            })
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn bevels_round_and_cut_box_edges_and_balls_round_corners() {
+        let bevel = |edges: &str, fillet: Option<Real>, chamfer: Option<Real>| Bevel {
+            edges: vec![edges.into()],
+            fillet,
+            chamfer,
+        };
+        let cube = |bevels: Vec<Bevel<Real>>| {
+            Outline::new(
+                &Shape::Box {
+                    min: xyz(0.0, 0.0, 0.0),
+                    max: xyz(2.0, 2.0, 2.0),
+                    bevels,
+                },
+                Dimension::Three,
+            )
+        };
+        let round = cube(vec![bevel("all", Some(1.0), None)]).unwrap();
+        // A ball of radius 1, as every edge and corner is rounded by it.
+        assert!(round.contains(&xyz(1.0, 1.0, 1.95)));
+        assert!(!round.contains(&xyz(0.2, 0.2, 1.0)), "off the rounded edge");
+        assert!(!round.contains(&xyz(0.4, 0.4, 0.4)), "off the ball");
+        assert!(round.contains(&xyz(0.5, 0.5, 0.5)));
+
+        // One edge cut, a later bevel replacing it with a round.
+        let cut = cube(vec![bevel("x_max·y_max", None, Some(1.0))]).unwrap();
+        assert!(!cut.contains(&xyz(1.6, 1.6, 0.0)));
+        assert!(cut.contains(&xyz(1.4, 1.4, 0.0)));
+        assert!(cut.contains(&xyz(0.1, 1.95, 0.0)), "the other edges stay");
+        let replaced = cube(vec![
+            bevel("z_min", None, Some(0.5)),
+            bevel("y_max·z_min", Some(0.5), None),
+        ])
+        .unwrap();
+        assert!(replaced.contains(&xyz(1.0, 1.75, 0.15)), "inside the round");
+        assert!(!replaced.contains(&xyz(1.0, 0.1, 0.1)), "cut on y_min");
+
+        // Bevels must fit: here two of 1.5 on a face 2 wide.
+        assert!(cube(vec![bevel("y_max", Some(1.5), None)]).is_err());
+        assert!(cube(vec![bevel("y_max·y_min", Some(0.5), None)]).is_err());
+
+        // In 2D the corners: a rectangle with a round and a cut corner.
+        let plate = Outline::new(
+            &Shape::Box {
+                min: Point::xz(0.0, 0.0),
+                max: Point::xz(4.0, 2.0),
+                bevels: vec![
+                    bevel("x_max·z_max", Some(1.0), None),
+                    bevel("x_min·z_min", None, Some(1.0)),
+                ],
+            },
+            Dimension::Two,
+        )
+        .unwrap();
+        assert!(!plate.contains(&Point::xz(3.9, 1.9)));
+        assert!(plate.contains(&Point::xz(3.5, 1.5)));
+        assert!(!plate.contains(&Point::xz(0.4, 0.4)));
+        assert!(plate.contains(&Point::xz(0.6, 0.6)));
+        assert!(
+            Outline::new(
+                &Shape::Box {
+                    min: Point::xz(0.0, 0.0),
+                    max: Point::xz(4.0, 2.0),
+                    bevels: vec![bevel("x_max·y_max", Some(1.0), None)],
+                },
+                Dimension::Two,
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
     fn extrusions_sweep_their_profile_in_the_other_two_axes() {
         // A circle of radius 1 about (x, y) = (2, 3), from z = 0 to 5.
         let rod = Outline::new(
@@ -1507,6 +2128,7 @@ mod tests {
             &Shape::Box {
                 min: xyz(0.0, -0.1, -0.1),
                 max: xyz(1.0, 0.1, 0.1),
+                bevels: Vec::new(),
             },
             Dimension::Three,
         )

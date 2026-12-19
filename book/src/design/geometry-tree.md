@@ -262,6 +262,19 @@ inside when it lies as deep in the profile as the sides have moved at
 its height, which keeps flat sides flat for any profile, arcs and paths
 included; convex corners that move out become round.
 
+*Built* (phase 3b): cones, tori and revolves as above, with
+`inner_end_radius` on cones so a horn's wall stays as thick as it
+starts; a revolve's `origin` is optional and its profile is drawn
+absolute, in the half-plane of the axis and the first other axis. Box
+edge bevels are built on the box shape itself (`bevels` beside `min`
+and `max`) rather than on the node, as level 1 below describes: edges
+by name, a face name for its edges, or `all`, later bevels replacing
+earlier. Containment stays analytic, the most violated of the faces and
+each bevel's round or flat cut; three equal fillets round their corner
+into a ball, and other corners end where the cuts meet. The facets the
+3D solver takes project a grid on each face onto the surface. In 2D the
+same bevels round or cut a rectangle's corners.
+
 ## Edges and bevels
 
 Bevels come in two levels. The first needs no CAD kernel; the second

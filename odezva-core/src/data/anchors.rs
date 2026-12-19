@@ -11,6 +11,7 @@ use crate::{
         geometry::{Axis, Point, Region},
         node::{NodeId, NodeRef, some_or_null},
         object::{Shape, Vertex, profile_axes},
+        shapes::Outline,
         transform::Affine,
     },
 };
@@ -253,7 +254,7 @@ fn profile_corners(profile: &Shape<Real>) -> Option<Vec<[Real; 2]>> {
                 .map(|p| [p.x.unwrap_or(0.0), p.z.unwrap_or(0.0)])
                 .collect(),
         ),
-        Shape::Box { min, max } => {
+        Shape::Box { min, max, .. } => {
             let (a, b) = (xyz(min), xyz(max));
             Some(vec![[a[0], a[2]], [b[0], a[2]], [b[0], b[2]], [a[0], b[2]]])
         }
@@ -348,7 +349,7 @@ pub fn features(shape: &Shape<Real>, dimension: Dimension) -> Vec<Feature> {
         face: None,
     };
     match shape {
-        Shape::Box { min, max } => box_features(xyz(min), xyz(max), dimension.axes()),
+        Shape::Box { min, max, .. } => box_features(xyz(min), xyz(max), dimension.axes()),
         Shape::Polygon { points, holes } => {
             let corners: Vec<[Real; 3]> = points.iter().map(|v| xyz(&v.at().cloned())).collect();
             let mut features = vec![center(bounds_middle(&corners))];
@@ -387,7 +388,21 @@ pub fn features(shape: &Shape<Real>, dimension: Dimension) -> Vec<Feature> {
         | Shape::Ring { center: c, .. }
         | Shape::Sphere { center: c, .. }
         | Shape::Ellipsoid { center: c, .. } => vec![center(xyz(c))],
-        Shape::Cylinder { start, end, .. } => {
+        Shape::Torus { center: c, .. } => vec![center(xyz(c))],
+        Shape::Revolve { origin, .. } => {
+            let mut features = Vec::new();
+            if let Ok(outline) = Outline::new(shape, Dimension::Three) {
+                let bounds = outline.bounds();
+                features.push(center(middle(xyz(&bounds.min), xyz(&bounds.max))));
+            }
+            features.push(Feature {
+                name: "origin".into(),
+                point: origin.as_ref().map_or([0.0; 3], xyz),
+                face: None,
+            });
+            features
+        }
+        Shape::Cylinder { start, end, .. } | Shape::Cone { start, end, .. } => {
             let (a, b) = (xyz(start), xyz(end));
             vec![
                 center(middle(a, b)),
@@ -681,6 +696,7 @@ mod tests {
         let shape = Shape::Box {
             min: Point::new(Some(0.0), Some(0.0), Some(0.0)),
             max: Point::new(Some(2.0), Some(4.0), Some(6.0)),
+            bevels: Vec::new(),
         };
         let at = |name| feature(&shape, Dimension::Three, name).map(|f| f.point);
         assert_eq!(at("center"), Some([1.0, 2.0, 3.0]));
@@ -700,6 +716,7 @@ mod tests {
         let rectangle = Shape::Box {
             min: p(0.0, None, 0.0),
             max: p(2.0, None, 6.0),
+            bevels: Vec::new(),
         };
         let names: Vec<_> = features(&rectangle, Dimension::Two)
             .into_iter()

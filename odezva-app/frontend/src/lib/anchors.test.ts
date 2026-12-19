@@ -71,7 +71,7 @@ test('features are named in any order', () => {
         [4, 0, 0],
         [4, 0, 2]
     ]);
-    expect(feature(shape, 'two', 'y_max')).toBeNull();
+    expect(feature(shape, 'two', 'y_max')).toBe(null);
 });
 
 test('a gap spans where two faces overlap', () => {

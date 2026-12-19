@@ -482,3 +482,17 @@ billionth of its size): the closure of its inside, as the
 axis at a time is not enough: on a face two shapes only touch, the
 probes along the face stay on it.
 
+
+## Beveled box facets that covered a face twice
+
+A beveled box's surface facets come from a grid on each face, each
+point carried along the face's axis to where the line meets the
+surface, found by bisection from the box's middle. With a chamfer, the
+end faces came out larger than their whole rectangle. A line lying in
+a chamfer's plane runs along the surface: the field there is zero up to
+rounding, and the bisection's test (`≤ 0`) stopped such lines halfway
+where the start test had let them in with a tolerance. Their triangles
+then stood across the box. Both tests now take one tolerance. Where a
+side's triangles end is decided by the normal at their middle (a face
+takes what faces it most, ties going to the lowest axis), else the
+strips between two cuts are counted on both sides.

@@ -30,10 +30,13 @@ use serde::{Deserialize, Serialize};
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Shape<F> {
     /// An axis-aligned box from `min` to `max`: an interval in 1D, a
-    /// rectangle in 2D.
+    /// rectangle in 2D. `bevels` round or cut its edges in 3D, its
+    /// corners in 2D ([`Bevel`]).
     Box {
         min: Point<F>,
         max: Point<F>,
+        #[serde(default = "Vec::new", skip_serializing_if = "Vec::is_empty")]
+        bevels: Vec<Bevel<F>>,
     },
     /// The polygon through `points` in order, at least three, the last
     /// joined to the first. An edge may be an arc and a corner may be
@@ -112,6 +115,195 @@ pub enum Shape<F> {
         #[serde(default = "none", skip_serializing_if = "Option::is_none")]
         taper: Option<F>,
     },
+    /// 3D: a frustum from `start` to `end`, of `radius` at the start and
+    /// `end_radius` at the end, either 0 for a point. With `inner_radius`
+    /// it is hollow: the hole's radius goes from `inner_radius` to
+    /// `inner_end_radius`, which keeps the wall's thickness when absent.
+    Cone {
+        start: Point<F>,
+        end: Point<F>,
+        radius: F,
+        end_radius: F,
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        inner_radius: Option<F>,
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        inner_end_radius: Option<F>,
+    },
+    /// 3D: a ring of `tube_radius` around a circle of `radius` about
+    /// `center`, in the plane across `axis`.
+    Torus {
+        center: Point<F>,
+        axis: Axis,
+        radius: F,
+        tube_radius: F,
+    },
+    /// 3D: a plane profile turned about the line along `axis` through
+    /// `origin` (the coordinate origin when absent). The profile is drawn
+    /// where it starts, in the half-plane of the axis and the first of
+    /// the other two axes ([`revolve_axes`]): its points give that axis
+    /// and `axis`, and lie on the side of it away from the axis. Whole
+    /// without angles; with both, it turns from `start_angle` to
+    /// `end_angle`, the first other axis towards the second, as an
+    /// extrusion's profile angles do.
+    Revolve {
+        axis: Axis,
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        origin: Option<Point<F>>,
+        #[cfg_attr(feature = "openapi", schema(no_recursion))]
+        profile: Box<Shape<F>>,
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        start_angle: Option<F>,
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        end_angle: Option<F>,
+    },
+}
+
+/// Edges of a box rounded (`fillet`, a radius) or cut (`chamfer`, how far
+/// from the edge along both faces); one of the two. `edges` names them:
+/// an edge by its two faces, `x_max·z_max` in either order; a face, as
+/// `z_max`, for all its edges; or `all`. In 2D the edges are the
+/// rectangle's corners, `x_min·z_min` …, a side names its two corners.
+/// A later bevel replaces an earlier one on the same edge. Where three
+/// fillets of one radius meet, a ball rounds the corner.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Bevel<F> {
+    pub edges: Vec<String>,
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub fillet: Option<F>,
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub chamfer: Option<F>,
+}
+
+/// A box's edges: twelve, numbered `4·c + 2·sa + sb` for the edge along
+/// axis c between the faces of the next two axes a = c + 1 and b = c + 2
+/// (mod 3), on their min (0) or max (1) sides.
+pub fn box_edge(c: usize, sa: usize, sb: usize) -> usize {
+    4 * c + 2 * sa + sb
+}
+
+/// The edges a bevel's `edges` name, in `dimension`, by their numbers
+/// ([`box_edge`]); 2D has the four edges along y.
+pub fn bevel_edges(names: &[String], dimension: Dimension) -> Result<Vec<usize>, String> {
+    const AXES: [&str; 3] = ["x", "y", "z"];
+    let face = |name: &str| -> Option<(usize, usize)> {
+        let (axis, side) = name.trim().split_once('_')?;
+        let axis = AXES.iter().position(|a| *a == axis)?;
+        let side = match side {
+            "min" => 0,
+            "max" => 1,
+            _ => return None,
+        };
+        Some((axis, side))
+    };
+    let all: Vec<usize> = if dimension == Dimension::Three {
+        (0..12).collect()
+    } else {
+        (0..4).map(|k| box_edge(1, k / 2, k % 2)).collect()
+    };
+    let mut out = Vec::new();
+    for name in names {
+        let parts: Vec<&str> = name.split('·').collect();
+        let found: Vec<usize> = match parts.as_slice() {
+            ["all"] => all.clone(),
+            [one] => {
+                let (axis, side) = face(one).ok_or_else(|| format!("'{name}' names no face"))?;
+                all.iter()
+                    .copied()
+                    .filter(|&e| {
+                        let c = e / 4;
+                        let (a, b) = ((c + 1) % 3, (c + 2) % 3);
+                        (a == axis && (e / 2) % 2 == side) || (b == axis && e % 2 == side)
+                    })
+                    .collect()
+            }
+            [first, second] => {
+                let (Some(f1), Some(f2)) = (face(first), face(second)) else {
+                    return Err(format!("'{name}' names no edge"));
+                };
+                if f1.0 == f2.0 {
+                    return Err(format!("'{name}' joins two faces across one axis"));
+                }
+                let c = 3 - f1.0 - f2.0;
+                let side = |axis: usize| if f1.0 == axis { f1.1 } else { f2.1 };
+                let e = box_edge(c, side((c + 1) % 3), side((c + 2) % 3));
+                if !all.contains(&e) {
+                    return Err(format!("'{name}' is no edge in {}", dimension.label()));
+                }
+                vec![e]
+            }
+            _ => return Err(format!("'{name}' names no edge")),
+        };
+        if found.is_empty() {
+            return Err(format!("'{name}' names no edge in {}", dimension.label()));
+        }
+        out.extend(found);
+    }
+    Ok(out)
+}
+
+/// A profile box's edge names, in the profile's own axes `plane`, as a
+/// plane shape's: the first axis as x, the second as z.
+pub fn plane_edge_names(names: &[String], plane: [Axis; 2]) -> Vec<String> {
+    names
+        .iter()
+        .map(|name| {
+            name.split('·')
+                .map(|part| match part.trim().split_once('_') {
+                    Some((axis, side)) if axis == plane[0].name() => format!("x_{side}"),
+                    Some((axis, side)) if axis == plane[1].name() => format!("z_{side}"),
+                    Some((axis, side)) if axis == "x" || axis == "y" || axis == "z" => {
+                        format!("{axis}?_{side}")
+                    }
+                    _ => part.to_owned(),
+                })
+                .collect::<Vec<_>>()
+                .join("·")
+        })
+        .collect()
+}
+
+/// Checks that each bevel is a fillet or a chamfer and names edges of a
+/// box in `dimension`.
+fn check_bevels<F>(bevels: &[Bevel<F>], dimension: Dimension) -> Result<(), ProjectError> {
+    for (index, bevel) in bevels.iter().enumerate() {
+        let what = format!("bevels[{index}]");
+        if bevel.fillet.is_some() == bevel.chamfer.is_some() {
+            return Err(ProjectError::InvalidShape(format!(
+                "{what} takes a fillet or a chamfer: one of the two"
+            )));
+        }
+        if dimension == Dimension::One {
+            return Err(ProjectError::InvalidShape(
+                "an interval has no edges to bevel".into(),
+            ));
+        }
+        if bevel.edges.is_empty() {
+            return Err(ProjectError::InvalidShape(format!("{what} names no edges")));
+        }
+        bevel_edges(&bevel.edges, dimension)
+            .map_err(|message| ProjectError::InvalidShape(format!("{what}.edges: {message}")))?;
+    }
+    Ok(())
+}
+
+/// The name of edge `e` ([`box_edge`]), as `x_max·z_max`.
+pub fn box_edge_name(e: usize) -> String {
+    const AXES: [&str; 3] = ["x", "y", "z"];
+    let c = e / 4;
+    let mut faces = [((c + 1) % 3, (e / 2) % 2), ((c + 2) % 3, e % 2)];
+    faces.sort();
+    faces
+        .map(|(axis, side)| format!("{}_{}", AXES[axis], ["min", "max"][side]))
+        .join("·")
+}
+
+/// The axes a revolve's profile gives, as (x, z) of a plane shape: the
+/// first of the other two axes ([`profile_axes`]), along which it reaches
+/// out from the axis, and the axis itself.
+pub fn revolve_axes(axis: Axis) -> [Axis; 2] {
+    [profile_axes(axis)[0], axis]
 }
 
 /// A polygon's or a path's point. `through` makes the edge from the
@@ -333,6 +525,12 @@ pub static FILLET: FieldSpec = FieldSpec::constant("fillet", Quantity::Length).p
 pub static CHAMFER: FieldSpec = FieldSpec::constant("chamfer", Quantity::Length).positive();
 pub static WIDTH: FieldSpec = FieldSpec::constant("width", Quantity::Length).positive();
 pub static TAPER: FieldSpec = FieldSpec::constant("taper", Quantity::Angle);
+pub static CONE_RADIUS: FieldSpec = FieldSpec::constant("radius", Quantity::Length).non_negative();
+pub static END_RADIUS: FieldSpec =
+    FieldSpec::constant("end_radius", Quantity::Length).non_negative();
+pub static INNER_END_RADIUS: FieldSpec =
+    FieldSpec::constant("inner_end_radius", Quantity::Length).non_negative();
+pub static TUBE_RADIUS: FieldSpec = FieldSpec::constant("tube_radius", Quantity::Length).positive();
 
 /// The type names of shapes, as requests spell them and solvers list them.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -349,6 +547,9 @@ pub enum ShapeKind {
     Ellipsoid,
     Cylinder,
     Extrusion,
+    Cone,
+    Torus,
+    Revolve,
 }
 
 impl ShapeKind {
@@ -364,6 +565,9 @@ impl ShapeKind {
             ShapeKind::Ellipsoid => "ellipsoid",
             ShapeKind::Cylinder => "cylinder",
             ShapeKind::Extrusion => "extrusion",
+            ShapeKind::Cone => "cone",
+            ShapeKind::Torus => "torus",
+            ShapeKind::Revolve => "revolve",
         }
     }
 
@@ -372,7 +576,13 @@ impl ShapeKind {
     pub fn is_solid(self) -> bool {
         matches!(
             self,
-            ShapeKind::Sphere | ShapeKind::Ellipsoid | ShapeKind::Cylinder | ShapeKind::Extrusion
+            ShapeKind::Sphere
+                | ShapeKind::Ellipsoid
+                | ShapeKind::Cylinder
+                | ShapeKind::Extrusion
+                | ShapeKind::Cone
+                | ShapeKind::Torus
+                | ShapeKind::Revolve
         )
     }
 }
@@ -393,9 +603,17 @@ impl<F> FieldSet<F> for Shape<F> {
     fn fields(&self) -> Vec<(String, &'static FieldSpec, &F)> {
         let mut fields = Vec::new();
         match self {
-            Shape::Box { min, max } => {
+            Shape::Box { min, max, bevels } => {
                 fields.extend(min.prefixed_fields("min."));
                 fields.extend(max.prefixed_fields("max."));
+                for (index, bevel) in bevels.iter().enumerate() {
+                    if let Some(fillet) = &bevel.fillet {
+                        fields.push((format!("bevels[{index}].fillet"), &FILLET, fillet));
+                    }
+                    if let Some(chamfer) = &bevel.chamfer {
+                        fields.push((format!("bevels[{index}].chamfer"), &CHAMFER, chamfer));
+                    }
+                }
             }
             Shape::Polygon { points, holes } => {
                 for (index, point) in points.iter().enumerate() {
@@ -473,15 +691,67 @@ impl<F> FieldSet<F> for Shape<F> {
                         .map(|(path, spec, value)| (format!("profile.{path}"), spec, value)),
                 );
             }
+            Shape::Cone {
+                start,
+                end,
+                radius,
+                end_radius,
+                inner_radius,
+                inner_end_radius,
+            } => {
+                fields.extend(start.prefixed_fields("start."));
+                fields.extend(end.prefixed_fields("end."));
+                fields.push(("radius".to_owned(), &CONE_RADIUS, radius));
+                fields.push(("end_radius".to_owned(), &END_RADIUS, end_radius));
+                optional(&mut fields, &INNER_RADIUS, inner_radius);
+                optional(&mut fields, &INNER_END_RADIUS, inner_end_radius);
+            }
+            Shape::Torus {
+                center,
+                radius,
+                tube_radius,
+                ..
+            } => {
+                fields.extend(center.prefixed_fields("center."));
+                fields.push(("radius".to_owned(), &RADIUS, radius));
+                fields.push(("tube_radius".to_owned(), &TUBE_RADIUS, tube_radius));
+            }
+            Shape::Revolve {
+                origin,
+                profile,
+                start_angle,
+                end_angle,
+                ..
+            } => {
+                if let Some(origin) = origin {
+                    fields.extend(origin.prefixed_fields("origin."));
+                }
+                optional(&mut fields, &START_ANGLE, start_angle);
+                optional(&mut fields, &END_ANGLE, end_angle);
+                fields.extend(
+                    profile
+                        .fields()
+                        .into_iter()
+                        .map(|(path, spec, value)| (format!("profile.{path}"), spec, value)),
+                );
+            }
         }
         fields
     }
 
     fn map<G>(self, f: &mut impl FnMut(&'static FieldSpec, F) -> G) -> Shape<G> {
         match self {
-            Shape::Box { min, max } => Shape::Box {
+            Shape::Box { min, max, bevels } => Shape::Box {
                 min: min.map(f),
                 max: max.map(f),
+                bevels: bevels
+                    .into_iter()
+                    .map(|bevel| Bevel {
+                        edges: bevel.edges,
+                        fillet: bevel.fillet.map(|value| f(&FILLET, value)),
+                        chamfer: bevel.chamfer.map(|value| f(&CHAMFER, value)),
+                    })
+                    .collect(),
             },
             Shape::Polygon { points, holes } => Shape::Polygon {
                 points: points.into_iter().map(|point| point.map(f)).collect(),
@@ -559,6 +829,45 @@ impl<F> FieldSet<F> for Shape<F> {
                 profile: Box::new(profile.map(f)),
                 taper: taper.map(|value| f(&TAPER, value)),
             },
+            Shape::Cone {
+                start,
+                end,
+                radius,
+                end_radius,
+                inner_radius,
+                inner_end_radius,
+            } => Shape::Cone {
+                start: start.map(f),
+                end: end.map(f),
+                radius: f(&CONE_RADIUS, radius),
+                end_radius: f(&END_RADIUS, end_radius),
+                inner_radius: inner_radius.map(|value| f(&INNER_RADIUS, value)),
+                inner_end_radius: inner_end_radius.map(|value| f(&INNER_END_RADIUS, value)),
+            },
+            Shape::Torus {
+                center,
+                axis,
+                radius,
+                tube_radius,
+            } => Shape::Torus {
+                center: center.map(f),
+                axis,
+                radius: f(&RADIUS, radius),
+                tube_radius: f(&TUBE_RADIUS, tube_radius),
+            },
+            Shape::Revolve {
+                axis,
+                origin,
+                profile,
+                start_angle,
+                end_angle,
+            } => Shape::Revolve {
+                axis,
+                origin: origin.map(|origin| origin.map(f)),
+                profile: Box::new(profile.map(f)),
+                start_angle: start_angle.map(|value| f(&START_ANGLE, value)),
+                end_angle: end_angle.map(|value| f(&END_ANGLE, value)),
+            },
         }
     }
 }
@@ -584,6 +893,9 @@ impl<F> Shape<F> {
             Shape::Ellipsoid { .. } => ShapeKind::Ellipsoid,
             Shape::Cylinder { .. } => ShapeKind::Cylinder,
             Shape::Extrusion { .. } => ShapeKind::Extrusion,
+            Shape::Cone { .. } => ShapeKind::Cone,
+            Shape::Torus { .. } => ShapeKind::Torus,
+            Shape::Revolve { .. } => ShapeKind::Revolve,
         }
     }
 
@@ -619,10 +931,12 @@ impl<F> Shape<F> {
             }
         }
         match self {
-            Shape::Box { min, max, .. } => min
-                .check_plain_axes(dimension, "min")
-                .and_then(|()| max.check_plain_axes(dimension, "max"))
-                .map_err(mismatch),
+            Shape::Box { min, max, bevels } => {
+                min.check_plain_axes(dimension, "min")
+                    .and_then(|()| max.check_plain_axes(dimension, "max"))
+                    .map_err(mismatch)?;
+                check_bevels(bevels, dimension)
+            }
             Shape::Polygon { points, holes } => {
                 check_vertices(points, holes, false, &|point, what| {
                     point.check_plain_axes(dimension, what)
@@ -663,15 +977,52 @@ impl<F> Shape<F> {
                         profile.kind().name()
                     )));
                 }
-                profile.check_profile_axes(*axis)
+                profile.check_profile_axes(profile_axes(*axis), "a profile along", *axis)
+            }
+            Shape::Cone { start, end, .. } => start
+                .check_plain_axes(dimension, "start")
+                .and_then(|()| end.check_plain_axes(dimension, "end"))
+                .map_err(mismatch),
+            Shape::Torus { center, .. } => center
+                .check_plain_axes(dimension, "center")
+                .map_err(mismatch),
+            Shape::Revolve {
+                axis,
+                origin,
+                profile,
+                start_angle,
+                end_angle,
+            } => {
+                if start_angle.is_some() != end_angle.is_some() {
+                    return Err(ProjectError::InvalidShape(
+                        "a revolve's sector needs both start_angle and end_angle".into(),
+                    ));
+                }
+                if let Some(origin) = origin {
+                    origin
+                        .check_plain_axes(dimension, "origin")
+                        .map_err(mismatch)?;
+                }
+                if profile.kind().is_solid() {
+                    return Err(ProjectError::InvalidShape(format!(
+                        "a revolve's profile is a plane shape, not a {}",
+                        profile.kind().name()
+                    )));
+                }
+                profile.check_profile_axes(revolve_axes(*axis), "a profile about", *axis)
             }
         }
     }
 
-    /// Checks a plane shape as the profile of an extrusion along `axis`: its
-    /// points give the plane's two axes only.
-    fn check_profile_axes(&self, axis: Axis) -> Result<(), ProjectError> {
-        let plane = profile_axes(axis);
+    /// Checks a plane shape as a profile in the plane of `plane`, an
+    /// extrusion's along `axis` or a revolve's about it (`what`): its
+    /// points give those two axes only.
+    fn check_profile_axes(
+        &self,
+        plane: [Axis; 2],
+        what_profile: &str,
+        axis: Axis,
+    ) -> Result<(), ProjectError> {
         let point = |point: &Point<&F>, what: &str| {
             if point.anchor.is_some() {
                 return Err(format!("profile.{what} takes no anchor"));
@@ -683,7 +1034,7 @@ impl<F> Shape<F> {
                     }
                     (false, true) => {
                         return Err(format!(
-                            "profile.{what} gives {}, which a profile along {} does not have",
+                            "profile.{what} gives {}, which {what_profile} {} does not have",
                             each.name(),
                             axis.name()
                         ));
@@ -702,8 +1053,19 @@ impl<F> Shape<F> {
             }
         }
         let result = match self {
-            Shape::Box { min, max } => {
-                point(&borrowed(min), "min").and_then(|()| point(&borrowed(max), "max"))
+            Shape::Box { min, max, bevels } => {
+                point(&borrowed(min), "min")
+                    .and_then(|()| point(&borrowed(max), "max"))
+                    .map_err(ProjectError::DimensionMismatch)?;
+                let bevels: Vec<_> = bevels
+                    .iter()
+                    .map(|bevel| Bevel {
+                        edges: plane_edge_names(&bevel.edges, plane),
+                        fillet: bevel.fillet.as_ref(),
+                        chamfer: bevel.chamfer.as_ref(),
+                    })
+                    .collect();
+                return check_bevels(&bevels, Dimension::Two);
             }
             Shape::Polygon { points, holes } => {
                 return check_vertices(points, holes, false, &|p: &Point<&F>, what: &str| {
@@ -734,7 +1096,10 @@ impl<F> Shape<F> {
             Shape::Sphere { .. }
             | Shape::Ellipsoid { .. }
             | Shape::Cylinder { .. }
-            | Shape::Extrusion { .. } => Ok(()),
+            | Shape::Extrusion { .. }
+            | Shape::Cone { .. }
+            | Shape::Torus { .. }
+            | Shape::Revolve { .. } => Ok(()),
         };
         result.map_err(ProjectError::DimensionMismatch)
     }
@@ -757,6 +1122,7 @@ impl Shape<Real> {
         Shape::Box {
             min: Point::xz(x0, z0),
             max: Point::xz(x1, z1),
+            bevels: Vec::new(),
         }
     }
 }
@@ -768,6 +1134,7 @@ impl Shape<String> {
         Shape::Box {
             min: Point::z(start.into()),
             max: Point::z(end.into()),
+            bevels: Vec::new(),
         }
     }
 
@@ -779,6 +1146,7 @@ impl Shape<String> {
         Shape::Box {
             min: Point::xz(x0.into(), z0.into()),
             max: Point::xz(x1.into(), z1.into()),
+            bevels: Vec::new(),
         }
     }
 }
