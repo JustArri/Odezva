@@ -119,6 +119,8 @@ impl Solver for Fdtd2d {
                 time_varying_materials: true,
                 space_varying_materials: true,
                 booleans: true,
+                sheets: true,
+                wires: false,
                 dispersion: true,
                 loss_tangent: true,
                 anisotropic_materials: true,
@@ -822,6 +824,10 @@ impl<'a> Problem<'a> {
                     size_for(background.max_index)
                 },
             }];
+            for sheet in &materials.resistive {
+                breakpoints.push(sheet.bounds[axis]);
+                breakpoints.push(sheet.bounds[axis + 2]);
+            }
             for (outline, bounds, material) in &materials.objects {
                 breakpoints.push(bounds[axis]);
                 breakpoints.push(bounds[axis + 2]);

@@ -167,6 +167,24 @@ function nodeFields(info: NodeInfo): NodeInput {
                 ...(info.axis ? { axis: info.axis } : {}),
                 ...(info.origin ? { origin: toSource(info.origin) as PointString } : {})
             };
+        case 'sheet':
+            return {
+                ...common,
+                kind: 'sheet',
+                axis: info.axis,
+                at: info.at.expression,
+                material: info.material,
+                profile: toSource(info.profile) as ShapeString,
+                ...(info.thickness ? { thickness: info.thickness.expression } : {})
+            };
+        case 'wire':
+            return {
+                ...common,
+                kind: 'wire',
+                material: info.material,
+                path: toSource(info.path) as PointString[],
+                radius: info.radius.expression
+            };
     }
 }
 

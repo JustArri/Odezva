@@ -165,6 +165,18 @@ loses the conductor.
 - In 2D a sheet is a segment: a thin strip across the plane.
 - A solver lists `sheets` in its capabilities.
 
+*Built* (phase 5, 2026-12-19), with an optional `thickness`. A sheet of
+PEC, or of lossy metal at least a skin depth thick at the band's top, is
+opaque: it joins the conductors, so its edges are held or take the
+metal's surface impedance on both faces, with conformal walls where its
+outline cuts cells. Thinner lossy metal is a **resistive sheet** of
+conductance σ·t: the E points in its plane take σ·t over the dual cell
+across it, in the share of their cell the outline covers, so a sheet of
+σt = 1/η₀ passes ⅔ of a normal wave, as the analytic sheet does. Its
+profile gives the two axes across `axis` (one in 2D, as a box); a sheet
+may not be a boolean's operand. The 2D and 3D FDTD support sheets, the
+GPU too, but not of lossy metal, which it does not support.
+
 ### Wires
 
 ```json
@@ -185,6 +197,17 @@ loses the conductor.
 - A wire as thick as a cell is warned about: a solid cylinder is right
   there.
 - A solver lists `wires` in its capabilities.
+
+*Built* (phase 5, 2026-12-19), in the 3D FDTD, CPU and GPU: its E edges
+are held, and each H face beside one weighs the face's two edges along
+the wire by 2/ln(Δ/r), Δ the face's width across it (Umashankar, Taflove
+and Beker). A 150 mm dipole resonates at 0.91–0.92 c/2L for radii of
+0.1–1.5 mm, higher the thinner, and within 1 % from 40 to 60 cells per
+wavelength. Δ/r below e is refused: a cylinder is right there. The anchors
+are `start`, `end`, `middle` (half its length) and `points[k]`, so a
+discrete port on the middle edge feeds a dipole; the element's edge keeps
+its E. A lossy wire runs as PEC, with a warning. Its points and radius
+must be constant.
 
 ### Symmetry
 
@@ -522,14 +545,14 @@ page has the details.
    with the boards.
 3. **Shapes**: (a) arcs, holes and paths in profiles, profile corner
    bevels, tapers: *done*; (b) cones, tori, revolves, bevels of box
-   edges with blended corners.
+   edges with blended corners: *done*.
 4. **Symmetry and arrays**: (a) `mirror`, `polar`, `symmetric` and the
    [array](arrays.md) node, elements that copy, the model's list of
    copy nodes: *done*; (b) `$i`, `$j`, `$k`, `$n` in expressions, so
    copies and their loads grade: *done*; (c) ports and outputs that copy,
    with terminals and results by copy: *done*. Reducing runs by them is
    the solvers' step after.
-5. **Sheets and wires** in the 2D and 3D FDTD, CPU and GPU.
+5. **Sheets and wires** in the 2D and 3D FDTD, CPU and GPU: *done*.
 6. **KiCad boards**: the stackup, copper, vias, overrides, re-import,
    components as lumped elements.
 7. **Meshes**: STL import.
@@ -549,8 +572,6 @@ page has the details.
 
 ## To decide
 
-- The board's content kept in the project (proposed) or only a path to
-  the file.
 - Whether a boolean's result may take several materials (each operand
   its own, intersections the later's), or one as proposed.
 - The kernel for phase 8, when it comes.

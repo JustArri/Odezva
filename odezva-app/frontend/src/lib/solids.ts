@@ -16,6 +16,7 @@ import { edgeBevels, type EdgeBevel } from '$lib/bevels';
 
 const TAU = 2 * Math.PI;
 import { drawnBodies, leafWorld3, type Body } from '$lib/tree';
+import { shownConductors } from '$lib/conductors';
 
 export type Vec3 = [number, number, number];
 
@@ -478,10 +479,17 @@ function treeBounds(tree: SolidTree): Box3 | null {
 export function extent3d(details: ProjectDetails): { box: Box3; outer: Box3 } | null {
     const bodies = drawnBodies(details);
     const placed = placedBodies(details);
-    if (!bodies.length || placed.length !== bodies.length) return null;
+    if (placed.length !== bodies.length) return null;
     const found = placed.map((body) => treeBounds(body.tree));
     if (found.some((box) => !box)) return null;
     const boxes = found as Box3[];
+    // Sheets and wires bound the domain too.
+    for (const points of shownConductors(details).flatMap((entry) => entry.pieces))
+        boxes.push({
+            min: [0, 1, 2].map((i) => Math.min(...points.map((p) => p[i]))) as Vec3,
+            max: [0, 1, 2].map((i) => Math.max(...points.map((p) => p[i]))) as Vec3
+        });
+    if (!boxes.length) return null;
     const box: Box3 = {
         min: [0, 1, 2].map((i) => Math.min(...boxes.map((b) => b.min[i]))) as Vec3,
         max: [0, 1, 2].map((i) => Math.max(...boxes.map((b) => b.max[i]))) as Vec3

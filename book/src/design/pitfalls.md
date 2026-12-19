@@ -525,3 +525,16 @@ runs, and a joint run in any project with S-parameters failed with
 "terminal … was not excited". The job now builds S-matrices only when
 each port runs alone; a joint run gives active S-parameters. A 1D test
 runs two ports together with an S-parameter output.
+
+## A thin wire that drifted with the cell
+
+A thin wire can carry its radius two ways: by the H faces beside it,
+whose edges along the wire weigh 2/ln(Δ/r) in Faraday's law, or by
+scaling μ on those faces and 1/ε on the radial edges out from its nodes
+by ln(Δ/r)/ln(Δ/r₀) (Holland). Both hold the wire's own edges at 0. The
+second, tried first here, put a 150 mm dipole of 0.1 mm radius at 0.82,
+0.89 and 0.92 of c/2L at 20, 40 and 60 cells per wavelength; the first
+puts it at about 0.90, 0.92 and 0.93, and keeps a fixed cell's resonance
+rising as the wire thins, as the theory has it. The solver uses the
+faces. Short cells at the wire's ends, tried to keep its length, moved
+nothing worth their cost and were dropped.

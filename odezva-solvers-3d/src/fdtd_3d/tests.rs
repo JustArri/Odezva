@@ -436,6 +436,75 @@ fn a_conducting_sheet_reflects_everything() {
 }
 
 #[test]
+fn sheets_reflect_and_pass_as_their_conductance_says() {
+    use odezva_core::data::{
+        geometry::Axis,
+        material::lossy_metal::LossyMetal,
+        node::{NodeInput, NodeKind},
+    };
+    // A PEC sheet reflects everything; one of σ·t = 1/η₀, far thinner
+    // than its skin depth, passes T = 2/(2 + η₀σt) = 2/3 and reflects
+    // R = −1/3, for either polarization.
+    let eta_0 = super::port::MU_0 * C_0;
+    let sigma = 1e4;
+    for (resistive, psi) in [(false, "0"), (true, "0"), (true, "90")] {
+        let mut project = project(("2", "2", "100"), Boundary::Periodic, Boundary::Open);
+        let (material, thickness, r, t) = if resistive {
+            let metal = project
+                .create_material(MaterialInput {
+                    name: "metal".into(),
+                    preview_color: None,
+                    kind: MaterialKind::LossyMetal(LossyMetal {
+                        sigma: sigma.to_string(),
+                        mu_r: "1".into(),
+                    }),
+                })
+                .unwrap();
+            let thickness = 1e3 / (eta_0 * sigma);
+            (metal, Some(thickness.to_string()), -1.0 / 3.0, 2.0 / 3.0)
+        } else {
+            (PEC, None, -1.0, 0.0)
+        };
+        project
+            .create_node(NodeInput::new(
+                "sheet",
+                NodeKind::Sheet {
+                    axis: Axis::Z,
+                    at: "50".into(),
+                    material,
+                    profile: Shape::Box {
+                        min: Point::new(Some("0".into()), Some("0".into()), None),
+                        max: Point::new(Some("2".into()), Some("2".into()), None),
+                        bevels: Vec::new(),
+                    },
+                    thickness,
+                },
+            ))
+            .unwrap();
+        plane_wave(&mut project, "0", "0", psi);
+        line_monitor(&mut project, "5", "1", "100");
+        let results = run(&mut project, "60");
+        let k = 2.0 * PI * 5e9 / C_0;
+        let component = if psi == "0" { 0 } else { 1 };
+        let worst = along_z(&results, 0, component)
+            .into_iter()
+            .map(|(z, value)| {
+                let expected = if z < 50e-3 {
+                    Complex::cis(-k * z) + Complex::cis(-k * (100e-3 - z)) * r
+                } else {
+                    Complex::cis(-k * z) * t
+                };
+                (value - expected).abs()
+            })
+            .fold(0.0, f64::max);
+        assert!(
+            worst < 0.015,
+            "resistive {resistive}, ψ {psi}: off by {worst}"
+        );
+    }
+}
+
+#[test]
 fn a_sphere_scatters_symmetrically_about_its_planes_of_symmetry() {
     for conductor in [true, false] {
         let mut project = project(("40", "40", "40"), Boundary::Open, Boundary::Open);
@@ -646,6 +715,42 @@ fn the_gpu_and_single_precision_step_as_the_cpu_does() {
                 },
             ))
             .unwrap();
+        {
+            use odezva_core::data::{
+                geometry::Axis,
+                node::{NodeInput, NodeKind},
+            };
+            project
+                .create_node(NodeInput::new(
+                    "wire",
+                    NodeKind::Wire {
+                        material: PEC,
+                        path: vec![
+                            point("18", "8", "6"),
+                            point("18", "14", "6"),
+                            point("18", "14", "12"),
+                        ],
+                        radius: "0.1".into(),
+                    },
+                ))
+                .unwrap();
+            project
+                .create_node(NodeInput::new(
+                    "sheet",
+                    NodeKind::Sheet {
+                        axis: Axis::Z,
+                        at: "18".into(),
+                        material: PEC,
+                        profile: Shape::Box {
+                            min: Point::new(Some("8".into()), Some("8".into()), None),
+                            max: Point::new(Some("16".into()), Some("16".into()), None),
+                            bevels: Vec::new(),
+                        },
+                        thickness: None,
+                    },
+                ))
+                .unwrap();
+        }
         plane_wave(&mut project, theta, phi, psi);
         probe(&mut project, Component::X, ("12", "12", "8"));
         probe(&mut project, Component::Y, ("3", "20", "27"));
@@ -2475,6 +2580,80 @@ fn dipole(project: &mut Project, name: &str, (x, y): (&str, &str), (z0, z1): (&s
             },
         })
         .unwrap();
+}
+
+/// The first frequency (Hz) where the port's reactance turns from
+/// negative to positive: a dipole's first resonance.
+fn first_resonance(results: &Results<Array>) -> f64 {
+    let (frequencies, n, s) = s_matrix(results);
+    assert_eq!(n, 1);
+    let reactance = |k: usize| {
+        let one = Complex::new(1.0, 0.0);
+        ((one + s[k]) / (one - s[k]) * Complex::new(50.0, 0.0)).im
+    };
+    (1..frequencies.len())
+        .find(|&k| reactance(k - 1) < 0.0 && reactance(k) >= 0.0)
+        .map(|k| {
+            let (x0, x1) = (reactance(k - 1), reactance(k));
+            frequencies[k - 1] + (frequencies[k] - frequencies[k - 1]) * x0 / (x0 - x1)
+        })
+        .expect("a resonance")
+}
+
+/// The first resonance of a 150 mm wire dipole of `radius` mm, fed at its
+/// middle, at `cells` per wavelength.
+fn wire_dipole(radius: &str, cells: &str) -> f64 {
+    use odezva_core::data::node::{NodeInput, NodeKind};
+    let mut project = project_in(
+        ("200", "200", "300"),
+        Boundary::Open,
+        Boundary::Open,
+        ("0.6", "1.4"),
+    );
+    project
+        .create_node(NodeInput::new(
+            "dipole",
+            NodeKind::Wire {
+                material: PEC,
+                path: vec![point("100", "100", "75"), point("100", "100", "225")],
+                radius: radius.into(),
+            },
+        ))
+        .unwrap();
+    dipole(&mut project, "feed", ("100", "100"), ("149", "151"));
+    s_parameters(&mut project);
+    let results = run_setup(
+        &mut project,
+        SolverSetup::new("fdtd_3d")
+            .with("cells_per_wavelength", cells)
+            .with("frequency_points", "401")
+            .with_choice("stop", "energy_decay")
+            .with("level_db", "-50"),
+    )
+    .unwrap();
+    first_resonance(&results) / (C_0 / 0.3)
+}
+
+#[test]
+fn a_thin_wire_dipole_resonates_by_its_length_and_radius() {
+    // Its first resonance near 0.47 c/L, not c/2L, and higher the thinner
+    // the wire, as the antenna's theory has it; at 20 cells per
+    // wavelength it sits some 2 % lower.
+    let (thin, medium, thick) = (
+        wire_dipole("0.1", "40"),
+        wire_dipole("0.5", "40"),
+        wire_dipole("1.5", "40"),
+    );
+    let finer = wire_dipole("0.5", "60");
+    eprintln!("of c/2L: {thin:.4}, {medium:.4}, {thick:.4}; finer {finer:.4}");
+    for f in [thin, medium, thick, finer] {
+        assert!((0.90..0.95).contains(&f), "{f} of c/2L");
+    }
+    assert!(thin > medium && medium > thick, "{thin} {medium} {thick}");
+    assert!(
+        (finer / medium - 1.0).abs() < 0.01,
+        "{finer} against {medium}"
+    );
 }
 
 #[test]

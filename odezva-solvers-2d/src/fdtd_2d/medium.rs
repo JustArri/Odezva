@@ -27,8 +27,24 @@ pub(super) struct Materials {
     pub media: Vec<Medium>,
     pub background: usize,
     /// Objects in the tree's order, the last in front: outline, its box
-    /// (x0, z0, x1, z1) and its material.
+    /// (x0, z0, x1, z1) and its material. Opaque sheets come last, in front
+    /// of all on their lines.
     pub objects: Vec<(Outline, [f64; 4], usize)>,
+    /// Sheets thinner than their skin depth, which let fields through.
+    pub resistive: Vec<Resistive>,
+}
+
+/// A sheet that lets fields through: its E points along its line take its
+/// conductance.
+pub(super) struct Resistive {
+    pub outline: Outline,
+    /// (x0, z0, x1, z1).
+    pub bounds: [f64; 4],
+    /// Across x (0) or z (1), and where it lies along that axis, m.
+    pub axis: usize,
+    pub at: f64,
+    /// Per square, S.
+    pub conductance: f64,
 }
 
 impl Materials {
@@ -58,11 +74,37 @@ impl Materials {
             let ([x0, z0], [x1, z1]) = (get(&bounds.min), get(&bounds.max));
             objects.push((outline, [x0, z0, x1, z1], index(object.material)?));
         }
+        let mut resistive = Vec::new();
+        for sheet in &model.sheets {
+            let outline = sheet
+                .outline(Dimension::Two)
+                .ok_or_else(|| format!("sheet '{}' has no constant shape", sheet.name))?;
+            let (axis, at) = sheet
+                .plane()
+                .filter(|(axis, _)| *axis != Axis::Y)
+                .ok_or_else(|| format!("sheet '{}' is turned off the x and z axes", sheet.name))?;
+            let bounds = outline.bounds();
+            let get = |point: &Point<f64>| [point.x.unwrap_or(0.0), point.z.unwrap_or(0.0)];
+            let ([x0, z0], [x1, z1]) = (get(&bounds.min), get(&bounds.max));
+            let bounds = [x0, z0, x1, z1];
+            let material = index(sheet.material)?;
+            match sheet.conductance(axes[0].list[material].metal, max_frequency) {
+                Some(conductance) => resistive.push(Resistive {
+                    outline,
+                    bounds,
+                    axis: if axis == Axis::X { 0 } else { 1 },
+                    at,
+                    conductance,
+                }),
+                None => objects.push((outline, bounds, material)),
+            }
+        }
         let mut materials = Self {
             axes,
             media: Vec::new(),
             background,
             objects,
+            resistive,
         };
         let samples = materials.samples(extent);
         let mut media: Option<Vec<Medium>> = None;

@@ -12,7 +12,8 @@ export type CopyInfo = Extract<NodeInfo, { kind: 'array' | 'mirror' | 'polar' | 
 export type HolderInfo = GroupInfo | BooleanInfo | CopyInfo;
 
 export const isObject = (node: NodeInfo): node is ObjectInfo => node.kind === 'object';
-export const isHolder = (node: NodeInfo): node is HolderInfo => node.kind !== 'object';
+export const isHolder = (node: NodeInfo): node is HolderInfo =>
+    node.kind !== 'object' && node.kind !== 'sheet' && node.kind !== 'wire';
 
 export const objectsOf = (details: ProjectDetails): ObjectInfo[] =>
     details.geometry.filter(isObject);
@@ -49,7 +50,12 @@ export const isOperand = (details: ProjectDetails, node: { parent?: number | nul
 
 /** The material a node is filled with, if it is one that fills. */
 export const materialOf = (node: NodeInfo): number | null =>
-    node.kind === 'object' || node.kind === 'boolean' ? (node.material ?? null) : null;
+    node.kind === 'object' ||
+    node.kind === 'boolean' ||
+    node.kind === 'sheet' ||
+    node.kind === 'wire'
+        ? (node.material ?? null)
+        : null;
 
 export const kindLabels: Record<NodeInfo['kind'], string> = {
     group: 'Group',
@@ -58,7 +64,9 @@ export const kindLabels: Record<NodeInfo['kind'], string> = {
     array: 'Array',
     mirror: 'Mirror',
     polar: 'Polar copies',
-    symmetric: 'Symmetric'
+    symmetric: 'Symmetric',
+    sheet: 'Sheet',
+    wire: 'Wire'
 };
 
 export const operationLabels = {

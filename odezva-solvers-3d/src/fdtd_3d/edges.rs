@@ -135,6 +135,11 @@ impl Edges {
                     wires.push(component.index() * size + index);
                     continue;
                 }
+                // A device in a thin wire: the wire leaves the edge to it.
+                let place = component.index() * size + index;
+                if let Some(before) = space.walls.wire_edge(place) {
+                    space.places[place] = before;
+                }
                 let entry = space.entry(component, index);
                 if entry.a == 0.0 && entry.b == 0.0 {
                     return Err(format!(

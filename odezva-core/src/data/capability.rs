@@ -70,6 +70,12 @@ pub struct Capabilities {
     /// intersections of shapes.
     #[serde(default)]
     pub booleans: bool,
+    /// Sheet nodes: conducting surfaces of no thickness on the grid.
+    #[serde(default)]
+    pub sheets: bool,
+    /// Wire nodes: conductors thinner than the cells, by their radius.
+    #[serde(default)]
+    pub wires: bool,
     /// Shape types; absent means boxes only.
     #[serde(default = "boxes")]
     pub shapes: Vec<ShapeKind>,

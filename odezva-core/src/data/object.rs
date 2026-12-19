@@ -1039,7 +1039,7 @@ impl<F> Shape<F> {
     /// Checks a plane shape as a profile in the plane of `plane`, an
     /// extrusion's along `axis` or a revolve's about it (`what`): its
     /// points give those two axes only.
-    fn check_profile_axes(
+    pub(crate) fn check_profile_axes(
         &self,
         plane: [Axis; 2],
         what_profile: &str,

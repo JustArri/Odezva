@@ -375,6 +375,7 @@ impl Space {
             pool,
         };
         space.average(input, materials, settings.subpixel.max(1), settings.lossy)?;
+        space.resistive(materials)?;
         if settings.pml_loss > 0.0 {
             space.pml_loss(settings.pml_loss);
         }
@@ -694,6 +695,104 @@ impl Space {
                 let entry = entry_of(fill, electric, values, dt)?;
                 self.places[component.index() * layout.size() + index] =
                     place(&mut self.table, entry);
+            }
+        }
+        Ok(())
+    }
+
+    /// Adds each sheet's conductance that lets fields through to the E
+    /// edges in its plane: per edge, the sheet's share of it over the dual
+    /// cell's length across the plane, as a conductivity.
+    fn resistive(&mut self, materials: &Materials) -> Result<(), String> {
+        let size = self.layout.size();
+        let mut places: HashMap<[u64; 4], u32> = self
+            .table
+            .iter()
+            .enumerate()
+            .map(|(place, entry)| (key(entry), place as u32))
+            .collect();
+        for sheet in &materials.resistive {
+            let u = sheet.axis;
+            let line = &self.lines[u];
+            let Some(q) = (1..=line.len())
+                .find(|&q| (line.nodes[q - 1] - sheet.at).abs() <= 1e-9 * sheet.at.abs().max(1e-3))
+            else {
+                return Err("a sheet's plane has no mesh line".into());
+            };
+            for component in Component::E {
+                let v = component.axis();
+                if v == u {
+                    continue;
+                }
+                let lattice = component.lattice();
+                let n: [usize; 3] = std::array::from_fn(|axis| self.lines[axis].len());
+                let ranges: [Vec<usize>; 3] = std::array::from_fn(|axis| {
+                    if axis == u {
+                        return vec![q];
+                    }
+                    span(lattice[axis], n[axis])
+                        .filter(|&p| {
+                            let line = &self.lines[axis];
+                            let (low, high) = match lattice[axis] {
+                                Lattice::Cell => (line.nodes[p - 1], line.nodes[p]),
+                                Lattice::Node => (line.nodes[p - 1], line.nodes[p - 1]),
+                            };
+                            high >= sheet.bounds[axis] && low <= sheet.bounds[axis + 3]
+                        })
+                        .collect()
+                });
+                for &pz in &ranges[2] {
+                    for &py in &ranges[1] {
+                        for &px in &ranges[0] {
+                            let p = [px, py, pz];
+                            let at = component.index() * size + self.layout.at(p);
+                            if self.places[at] == 0 {
+                                continue;
+                            }
+                            let mut point: [f64; 3] = std::array::from_fn(|axis| {
+                                position(&self.lines[axis], lattice[axis], p[axis])
+                            });
+                            let line = &self.lines[v];
+                            let (from, to) = (line.nodes[p[v] - 1], line.nodes[p[v]]);
+                            let covered = (0..EDGE_SAMPLES)
+                                .filter(|&k| {
+                                    point[v] =
+                                        from + (k as f64 + 0.5) / EDGE_SAMPLES as f64 * (to - from);
+                                    sheet.outline.contains(&crate::data::geometry::Point {
+                                        anchor: None,
+                                        x: Some(point[0]),
+                                        y: Some(point[1]),
+                                        z: Some(point[2]),
+                                    })
+                                })
+                                .count();
+                            if covered == 0 {
+                                continue;
+                            }
+                            if self.sites[component.index()]
+                                .iter()
+                                .any(|site| site.index == self.layout.at(p))
+                            {
+                                return Err("a sheet lies on a dispersive, nonlinear or varying \
+                                     material, whose update its conductance cannot join"
+                                    .into());
+                            }
+                            let across = self.length[u][Lattice::Node.index()][q];
+                            let share = covered as f64 / EDGE_SAMPLES as f64;
+                            let entry = self.table[self.places[at] as usize];
+                            let entry = coefficients(
+                                entry.value,
+                                entry.sigma + sheet.conductance * share / across,
+                                self.dt,
+                            );
+                            let table = &mut self.table;
+                            self.places[at] = *places.entry(key(&entry)).or_insert_with(|| {
+                                table.push(entry);
+                                (table.len() - 1) as u32
+                            });
+                        }
+                    }
+                }
             }
         }
         Ok(())

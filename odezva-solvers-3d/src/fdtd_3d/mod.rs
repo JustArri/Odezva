@@ -129,6 +129,8 @@ impl Solver for Fdtd3d {
                 time_varying_materials: true,
                 space_varying_materials: true,
                 booleans: true,
+                sheets: true,
+                wires: true,
                 dispersion: true,
                 loss_tangent: true,
                 anisotropic_materials: true,
@@ -309,6 +311,20 @@ fn solve(
     let problem = problem.map_err(SolverError::Failed)?;
     let mut results = Results::default();
     results.warnings.extend(problem.ports.warnings.clone());
+    for wire in &input.model.wires {
+        let material = input.model.materials.iter().find(|m| m.id == wire.material);
+        if let Some(material) = material
+            && matches!(
+                material.kind,
+                odezva_core::data::material::MaterialKind::LossyMetal(_)
+            )
+        {
+            results.warnings.push(format!(
+                "wire '{}' of lossy metal '{}' runs as a perfect conductor: its loss is left out",
+                wire.name, material.name
+            ));
+        }
+    }
     if input.wants(MESH) {
         results.diagnostics.push(problem.mesh_diagnostic());
     }
@@ -909,6 +925,16 @@ impl<'a> Problem<'a> {
                     .iter()
                     .filter_map(|point| [point.x, point.y, point.z][axis]),
             );
+            for sheet in &materials.resistive {
+                breakpoints.push(sheet.bounds[axis]);
+                breakpoints.push(sheet.bounds[axis + 3]);
+            }
+            for medium::Wire { runs, .. } in &materials.wires {
+                for (_, from, to) in runs {
+                    breakpoints.push(from[axis]);
+                    breakpoints.push(to[axis]);
+                }
+            }
             for (outline, bounds, material) in &materials.objects {
                 breakpoints.push(bounds[axis]);
                 breakpoints.push(bounds[axis + 3]);

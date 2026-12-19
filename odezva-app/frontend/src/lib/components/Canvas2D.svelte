@@ -47,6 +47,7 @@
         worldOutline,
         type Bounds
     } from '$lib/shapes';
+    import { shownConductors } from '$lib/conductors';
     import {
         directions,
         features,
@@ -1381,6 +1382,33 @@
                             opacity={selected ? 1 : 0.6} />
                     {/each}
                 {/if}
+            {/each}
+            <!-- Sheets: segments on the plane, drawn over the objects. -->
+            {#each shownConductors(details) as { node, pieces } (node.id)}
+                {@const fill = details.materials.find((m) => m.id === node.material)}
+                {@const selected = inGeometry && node.id === selectedId()}
+                {#each pieces as [a, b], index (index)}
+                    <line
+                        role="button"
+                        tabindex="-1"
+                        aria-label="Sheet {node.name}"
+                        x1={a[0]}
+                        y1={-a[2]}
+                        x2={b[0]}
+                        y2={-b[2]}
+                        stroke={selected ? undefined : cssColor(fill, 1)}
+                        class={['cursor-pointer outline-none', selected && 'stroke-accent']}
+                        stroke-width={selected ? 4 : 3}
+                        stroke-linecap="round"
+                        vector-effect="non-scaling-stroke"
+                        onpointerdown={(event) => {
+                            if (event.button !== 0) return;
+                            event.stopPropagation();
+                            select(store.id, 'geometry', node.id);
+                        }}>
+                        <title>{`${node.name} · sheet · ${fill?.name ?? '?'}`}</title>
+                    </line>
+                {/each}
             {/each}
         </g>
 

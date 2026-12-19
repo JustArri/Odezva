@@ -94,6 +94,9 @@ pub(super) struct Walls {
     places: HashMap<usize, usize>,
     /// The open share of each E edge a conductor cuts, by its place.
     shares: HashMap<usize, f64>,
+    /// The E edges thin wires hold at 0, by their place, with their
+    /// table places before: an element's device on one takes it back.
+    wire_edges: HashMap<usize, u32>,
     size: usize,
 }
 
@@ -117,6 +120,50 @@ impl Walls {
         } else {
             (geometry.staircase(space), HashMap::new())
         };
+        let wires = geometry.wires(space)?;
+        let size = space.layout.size();
+        let mut walls_at: HashMap<usize, usize> = list
+            .iter()
+            .enumerate()
+            .map(|(k, wall)| (wall.component.index() * size + wall.index, k))
+            .collect();
+        for &(component, q, axis, factor) in &wires.faces {
+            let along = |c: Component| c.electric() && c.axis() == axis;
+            let place = component.index() * size + space.layout.at(q);
+            match walls_at.get(&place) {
+                Some(&k) => {
+                    for term in &mut list[k].terms {
+                        if along(term.0) {
+                            term.2 *= factor;
+                        }
+                    }
+                }
+                None => {
+                    let Some((_, edges, _)) = geometry.face_at(space, component, q) else {
+                        continue;
+                    };
+                    walls_at.insert(place, list.len());
+                    list.push(Wall {
+                        component,
+                        index: space.layout.at(q),
+                        terms: edges
+                            .iter()
+                            .map(|edge| {
+                                let weight = if along(edge.component) {
+                                    edge.weight * factor
+                                } else {
+                                    edge.weight
+                                };
+                                (edge.component, edge.index, weight)
+                            })
+                            .collect(),
+                        b: 0.0,
+                        open: 1.0,
+                        surface: None,
+                    });
+                }
+            }
+        }
         let dt = space.dt;
         let size = space.layout.size();
         let sites: HashSet<usize> = space
@@ -192,13 +239,25 @@ impl Walls {
             .enumerate()
             .map(|(k, wall)| (wall.component.index() * size + wall.index, k))
             .collect();
+        let mut held = HashMap::new();
+        for place in wires.edges {
+            held.insert(place, space.places[place]);
+            space.places[place] = 0;
+        }
         Ok(Self {
             list,
             surfaces,
             places,
             shares,
+            wire_edges: held,
             size,
         })
+    }
+
+    /// The table place a thin wire held the E edge at `place` from, so an
+    /// element's device can take the edge back.
+    pub fn wire_edge(&self, place: usize) -> Option<u32> {
+        self.wire_edges.get(&place).copied()
     }
 
     /// The wall at an H point, if one.
@@ -285,6 +344,16 @@ impl Walls {
             }
         }
     }
+}
+
+/// Thin wires on the grid.
+#[derive(Default)]
+struct WireGrid {
+    /// The places of the E edges along them, held at 0.
+    edges: Vec<usize>,
+    /// The H faces beside their edges: component, p, the wire's axis and
+    /// the weight of the face's edges along it.
+    faces: Vec<(Component, [usize; 3], usize, f64)>,
 }
 
 /// Where conductors are, sampled.
@@ -377,6 +446,74 @@ impl<'a> Geometry<'a> {
             let t = (k as f64 + 0.5) / SAMPLES as f64;
             self.conductor(std::array::from_fn(|a| from[a] + t * (to[a] - from[a])))
         })
+    }
+
+    /// The thin wires on the grid: the E edges along them, by their places,
+    /// and the H faces beside those edges. A face takes the wire's in-cell
+    /// inductance: with H and the radial E falling as 1/r from the wire's
+    /// surface, Faraday's law over the face weighs its two edges along the
+    /// wire by 2/ln(Δ/r), Δ the face's width across the wire, and its
+    /// radial edges as before (Umashankar, Taflove and Beker's thin wire).
+    /// The wire's own edges are held; an element's device on one keeps
+    /// its E, and the weight.
+    fn wires(&self, space: &Space) -> Result<WireGrid, String> {
+        let size = space.layout.size();
+        let mut grid = WireGrid::default();
+        let mut seen = HashSet::new();
+        for super::medium::Wire { name, radius, runs } in &self.materials.wires {
+            let node = |axis: usize, value: f64| -> Result<usize, String> {
+                let line = &space.lines[axis];
+                let k = (line.first..=line.last)
+                    .min_by(|&a, &b| {
+                        (line.nodes[a] - value)
+                            .abs()
+                            .total_cmp(&(line.nodes[b] - value).abs())
+                    })
+                    .ok_or("the grid has no nodes")?;
+                let cell = line.h[k.min(line.h.len() - 1)];
+                if (line.nodes[k] - value).abs() > 1e-6 * cell {
+                    return Err(format!("wire '{name}' runs off the mesh lines"));
+                }
+                Ok(k)
+            };
+            for &(a, from, to) in runs {
+                let mut p = [0; 3];
+                for axis in 0..3 {
+                    p[axis] = node(axis, from[axis])? + 1;
+                }
+                let (k0, k1) = (node(a, from[a])?, node(a, to[a])?);
+                for k in k0.min(k1)..k0.max(k1) {
+                    p[a] = k + 1;
+                    let index = space.layout.at(p);
+                    grid.edges
+                        .push(Component::along(true, a).index() * size + index);
+                    for b in [(a + 1) % 3, (a + 2) % 3] {
+                        let c = 3 - a - b;
+                        for qc in [p[c], p[c] - 1] {
+                            if qc < 1 || qc >= space.lines[c].len() {
+                                continue;
+                            }
+                            let mut q = p;
+                            q[c] = qc;
+                            let h = Component::along(false, b);
+                            if !seen.insert(h.index() * size + space.layout.at(q)) {
+                                continue;
+                            }
+                            let width = space.lines[c].h[qc - 1];
+                            let ratio = (width / radius).ln();
+                            if ratio < 1.0 {
+                                return Err(format!(
+                                    "wire '{name}' of radius {radius} m is as thick as its cells \
+                                     ({width} m): refine the mesh, or make it a cylinder"
+                                ));
+                            }
+                            grid.faces.push((h, q, a, 2.0 / ratio));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(grid)
     }
 
     /// A lossy metal's surface for `material`, if it is one.

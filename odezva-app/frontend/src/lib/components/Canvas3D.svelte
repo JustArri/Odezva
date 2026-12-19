@@ -26,6 +26,7 @@
         type Vec3
     } from '$lib/solids';
     import { geometryOf, matrixOf, treeGeometry } from '$lib/solidMeshes';
+    import { shownConductors } from '$lib/conductors';
     import { formatNumber, lengthUnits } from '$lib/units';
     import { select, selectGroup, selectedGroup, selectedId } from '$lib/selection';
     import { meshView3d } from '$lib/meshView';
@@ -244,6 +245,8 @@
             }
         }
 
+        addConductors(inGeometry, accent, fg);
+
         if (extent) {
             content.add(boxLines(extent.outer, line, true));
             for (const face of faces) {
@@ -277,6 +280,68 @@
         if (section === 'elements') addElement(accent);
         if (section === 'outputs') addOutput(accent);
         render();
+    }
+
+    /** Sheets as flat polygons, wires as lines, each copy where it is. */
+    function addConductors(inGeometry: boolean, accent: THREE.Color, fg: THREE.Color) {
+        for (const { node, pieces } of shownConductors(details)) {
+            const material = details.materials.find((m) => m.id === node.material);
+            const { r, g, b } = material?.rgba ?? { r: 160, g: 160, b: 160 };
+            const color = new THREE.Color(`rgb(${r}, ${g}, ${b})`);
+            const isSelected = inGeometry && node.id === selectedNode;
+            for (const points of pieces) {
+                const vectors = points.map((p) => new THREE.Vector3(...p));
+                if (node.kind === 'wire') {
+                    const wire = new THREE.Line(
+                        new THREE.BufferGeometry().setFromPoints(vectors),
+                        new THREE.LineBasicMaterial({ color: isSelected ? accent : color })
+                    );
+                    if (isSelected) wire.renderOrder = 2;
+                    content.add(wire);
+                    continue;
+                }
+                // Triangulated in the sheet's own plane: the two axes it spans.
+                const normal = new THREE.Vector3();
+                for (let k = 0; k < vectors.length; k++) {
+                    const [a, c] = [vectors[k], vectors[(k + 1) % vectors.length]];
+                    normal.x += (a.y - c.y) * (a.z + c.z);
+                    normal.y += (a.z - c.z) * (a.x + c.x);
+                    normal.z += (a.x - c.x) * (a.y + c.y);
+                }
+                const across = [normal.x, normal.y, normal.z].map(Math.abs);
+                const drop = across.indexOf(Math.max(...across));
+                const [u, v] = [0, 1, 2].filter((i) => i !== drop);
+                const flat = points.map((p) => new THREE.Vector2(p[u], p[v]));
+                const geometry = new THREE.BufferGeometry().setFromPoints(vectors);
+                if (vectors.length > 2)
+                    geometry.setIndex(THREE.ShapeUtils.triangulateShape(flat, []).flat());
+                const sheet = new THREE.Mesh(
+                    geometry,
+                    new THREE.MeshStandardMaterial({
+                        color,
+                        emissive: isSelected ? accent : new THREE.Color(0),
+                        emissiveIntensity: isSelected ? 0.35 : 0,
+                        side: THREE.DoubleSide,
+                        roughness: 0.6,
+                        metalness: 0.2
+                    })
+                );
+                sheet.userData.id = node.id;
+                sheet.userData.kind = node.kind;
+                pickable.push(sheet);
+                content.add(sheet);
+                content.add(
+                    new THREE.LineLoop(
+                        new THREE.BufferGeometry().setFromPoints(vectors),
+                        new THREE.LineBasicMaterial({
+                            color: isSelected ? accent : fg,
+                            transparent: !isSelected,
+                            opacity: isSelected ? 1 : 0.35
+                        })
+                    )
+                );
+            }
+        }
     }
 
     /**
@@ -698,7 +763,16 @@
 
     $effect(() => {
         // Rebuilds on any change to what is drawn.
-        void [bodies, extent, selectedNode, section, seeThrough, details.materials, details.domain];
+        void [
+            bodies,
+            extent,
+            selectedNode,
+            section,
+            seeThrough,
+            details.materials,
+            details.domain,
+            details.geometry
+        ];
         void [details.excitations, details.outputs, details.elements];
         void [mesh, meshNormal, planeIndex];
         untrack(build);

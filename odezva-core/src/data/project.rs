@@ -366,7 +366,8 @@ impl ProjectDefinition {
         let children = std::mem::take(&mut input.children);
         if !children.is_empty() && !input.kind.holds_nodes() {
             return Err(ProjectError::InvalidNode(format!(
-                "object '{}' holds no nodes; put children in a group or a boolean",
+                "{} '{}' holds no nodes; put children in a group or a boolean",
+                input.kind.name(),
                 input.name
             )));
         }
@@ -485,10 +486,10 @@ impl ProjectDefinition {
 
     fn edit_geometry(&mut self, edit: GeometryEdit) -> Result<NodeId, ProjectError> {
         match edit {
-            GeometryEdit::Create { node } => self.create_node(node, None),
+            GeometryEdit::Create { node } => self.create_node(*node, None),
             GeometryEdit::Update { node, patch } => {
                 let id = self.geometry.resolve(&node)?;
-                self.update_node(id, patch)?;
+                self.update_node(id, *patch)?;
                 Ok(id)
             }
             GeometryEdit::Delete {
@@ -3966,6 +3967,8 @@ mod tests {
             time_varying_materials: false,
             space_varying_materials: false,
             booleans: false,
+            sheets: false,
+            wires: false,
             dispersion: false,
             loss_tangent: false,
             anisotropic_materials: false,
@@ -5275,6 +5278,145 @@ mod tests {
     }
 
     #[test]
+    fn sheets_and_wires_conduct_copy_and_anchor() {
+        use crate::data::{
+            copies::LatticeStep, geometry::Axis, material::lossy_metal::LossyMetal, node::NodeKind,
+        };
+
+        let mut project = Project::new(
+            "conductors".into(),
+            Dimension::Three,
+            Units::default(),
+            Interval::new("1".into(), "2".into()),
+        )
+        .unwrap();
+        let p =
+            |x: &str, y: &str, z: &str| Point::new(Some(x.into()), Some(y.into()), Some(z.into()));
+        let square = |size: &str| Shape::Box {
+            min: Point::new(Some("0".into()), Some("0".into()), None),
+            max: Point::new(Some(size.into()), Some(size.into()), None),
+            bevels: Vec::new(),
+        };
+        project
+            .create_node(NodeInput::object(
+                "space",
+                VACUUM,
+                Shape::Box {
+                    min: p("-20", "-20", "-20"),
+                    max: p("40", "40", "40"),
+                    bevels: Vec::new(),
+                },
+            ))
+            .unwrap();
+        let metal = project
+            .create_material(MaterialInput {
+                name: "copper".into(),
+                preview_color: None,
+                kind: MaterialKind::LossyMetal(LossyMetal {
+                    sigma: "5.8e7".into(),
+                    mu_r: "1".into(),
+                }),
+            })
+            .unwrap();
+        // Two sheets in a row along x, and a wire bent once.
+        project
+            .create_node(
+                NodeInput::new(
+                    "row",
+                    NodeKind::Array {
+                        steps: vec![LatticeStep {
+                            count: "2".into(),
+                            step: Point::new(Some("15".into()), None, None),
+                        }],
+                    },
+                )
+                .with_children(vec![NodeInput::new(
+                    "patch",
+                    NodeKind::Sheet {
+                        axis: Axis::Z,
+                        at: "1".into(),
+                        material: metal,
+                        profile: square("10"),
+                        thickness: Some("0.035".into()),
+                    },
+                )]),
+            )
+            .unwrap();
+        let wire = project
+            .create_node(NodeInput::new(
+                "feed",
+                NodeKind::Wire {
+                    material: PEC,
+                    path: vec![p("0", "0", "-10"), p("0", "0", "0"), p("6", "0", "0")],
+                    radius: "0.2".into(),
+                },
+            ))
+            .unwrap();
+        let model = project.update_model().clone();
+        assert!(model.is_valid(), "{:?}", model.issues);
+        assert_eq!(model.sheets.len(), 2);
+        assert_eq!(model.sheets[1].plane(), Some((Axis::Z, 1e-3)));
+        // 35 µm of copper is far thicker than its skin depth at 2 GHz
+        // (1.5 µm): opaque, a conductor's surface.
+        assert_eq!(model.sheets[0].conductance(Some((5.8e7, 1.0)), 2e9), None);
+        assert_eq!(model.wires.len(), 1);
+        assert_eq!(model.wires[0].points.len(), 3);
+
+        // The wire's middle is 8 mm along its 16, on the first run.
+        let middle = project
+            .anchor_points(wire)
+            .unwrap()
+            .into_iter()
+            .find(|anchor| anchor.at.as_deref() == Some("middle"))
+            .unwrap();
+        assert_eq!(
+            (middle.point.x, middle.point.y, middle.point.z),
+            (Some(0.0), Some(0.0), Some(-2.0))
+        );
+        // A dielectric conducts nothing; a wire needs two points, and
+        // three dimensions.
+        project
+            .update_node(
+                wire,
+                NodePatch {
+                    material: Some(Some(VACUUM)),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(
+            issue_codes(&mut project)
+                .contains(&(IssueTarget::Node { id: wire }, IssueCode::InvalidReference))
+        );
+        assert!(
+            project
+                .update_node(
+                    wire,
+                    NodePatch {
+                        path: Some(vec![p("0", "0", "0")]),
+                        ..Default::default()
+                    },
+                )
+                .is_err()
+        );
+        let mut flat = project_2d();
+        assert!(
+            flat.create_node(NodeInput::new(
+                "wire",
+                NodeKind::Wire {
+                    material: PEC,
+                    path: vec![
+                        Point::xz("0".into(), "0".into()),
+                        Point::xz("1".into(), "0".into())
+                    ],
+                    radius: "0.1".into(),
+                },
+            ))
+            .is_err()
+        );
+    }
+
+    #[test]
     fn copy_indices_grade_copies_in_the_model() {
         use crate::data::{anchors::Placing, copies::LatticeStep, node::NodeKind};
 
@@ -5513,27 +5655,29 @@ mod tests {
             |name: &str| NodeInput::object(name, VACUUM, Shape::rectangle(("0", "0"), ("1", "1")));
         let edits = vec![
             GeometryEdit::Create {
-                node: NodeInput::group("cell"),
+                node: Box::new(NodeInput::group("cell")),
             },
             GeometryEdit::Create {
-                node: square("patch").in_parent("cell"),
+                node: Box::new(square("patch").in_parent("cell")),
             },
             GeometryEdit::Create {
-                node: NodeInput::boolean(
-                    "slot",
-                    Operation::Intersect,
-                    PEC,
-                    vec![square_operand("a"), square_operand("b")],
-                )
-                .in_parent("cell"),
+                node: Box::new(
+                    NodeInput::boolean(
+                        "slot",
+                        Operation::Intersect,
+                        PEC,
+                        vec![square_operand("a"), square_operand("b")],
+                    )
+                    .in_parent("cell"),
+                ),
             },
             GeometryEdit::Update {
                 node: "cell/patch".into(),
-                patch: NodePatch {
+                patch: Box::new(NodePatch {
                     name: Some("arm".into()),
                     index: Some(9),
                     ..Default::default()
-                },
+                }),
             },
         ];
         // A dry run changes nothing and reports the model it would give.

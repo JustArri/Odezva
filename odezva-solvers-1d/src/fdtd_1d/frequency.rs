@@ -57,6 +57,8 @@ impl Solver for Fdfd1d {
                 time_varying_materials: false,
                 space_varying_materials: false,
                 booleans: false,
+                sheets: false,
+                wires: false,
                 dispersion: true,
                 loss_tangent: true,
                 anisotropic_materials: false,
