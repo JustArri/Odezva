@@ -22,6 +22,7 @@
     import { select, selectedId } from '$lib/selection';
     import { meshView3d } from '$lib/meshView';
     import { currentLoop, voltagePath, type MeshLines } from '$lib/integrals';
+    import { portLines } from '$lib/excitations';
     import { loadMesh } from '$lib/state/meshLoader.svelte';
     import MeshPicker from './MeshPicker.svelte';
 
@@ -395,6 +396,22 @@
                     })
                 )
             );
+            // Each mode's voltage path and current loop, on the face.
+            const bounds = [0, 1, 2].map((i) => [outer.min[i], outer.max[i]] as [number, number]);
+            for (const line of portLines(kind, bounds)) {
+                if (line.path)
+                    addVoltage(voltagePath(line.path[0], line.path[1], snapLines()), accent, span);
+                if (line.loop) {
+                    const { corners } = currentLoop(
+                        line.loop[0],
+                        line.loop[1],
+                        line.normal,
+                        snapLines()
+                    );
+                    // Counterclockwise seen from inside the domain: into it.
+                    addLoop(line.side === 1 ? corners : corners.reverse(), accent, span);
+                }
+            }
         } else if (
             kind.type === 'discrete_port' ||
             kind.type === 'voltage_source' ||
@@ -543,30 +560,36 @@
                 coordinates(kind.position, outer),
                 coordinates(kind.end, outer),
                 snapLines()
-            ).map((point) => new THREE.Vector3(...point));
-            content.add(overlayLine(corners, accent, false));
-            content.add(marker(corners[0], accent, span));
-            if (corners.length > 1)
-                content.add(
-                    arrowHead(
-                        corners[corners.length - 2],
-                        corners[corners.length - 1],
-                        accent,
-                        span
-                    )
-                );
+            );
+            addVoltage(corners, accent, span);
         } else if (kind.type === 'current') {
             const { corners } = currentLoop(
                 coordinates(kind.region.min, outer),
                 coordinates(kind.region.max, outer),
-                false,
+                null,
                 snapLines()
             );
-            const points = corners.map((point) => new THREE.Vector3(...point));
-            content.add(overlayLine(points, accent, true));
-            const middle = points[0].clone().lerp(points[1], 0.5);
-            content.add(arrowHead(points[0], middle, accent, span));
+            addLoop(corners, accent, span);
         }
+    }
+
+    /** A voltage path: a dot at its first end, an arrow at its second. */
+    function addVoltage(path: Vec3[], accent: THREE.Color, span: number) {
+        const corners = path.map((point) => new THREE.Vector3(...point));
+        content.add(overlayLine(corners, accent, false));
+        content.add(marker(corners[0], accent, span));
+        if (corners.length > 1)
+            content.add(
+                arrowHead(corners[corners.length - 2], corners[corners.length - 1], accent, span)
+            );
+    }
+
+    /** A current loop, with an arrow the way it runs. */
+    function addLoop(loop: Vec3[], accent: THREE.Color, span: number) {
+        const points = loop.map((point) => new THREE.Vector3(...point));
+        content.add(overlayLine(points, accent, true));
+        const middle = points[0].clone().lerp(points[1], 0.5);
+        content.add(arrowHead(points[0], middle, accent, span));
     }
 
     // ---- The camera.

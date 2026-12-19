@@ -246,8 +246,9 @@ modes at the mode frequency, four past the highest it lists: effective
 index (0 where one does not propagate), cutoff, and the tangential E of
 unit power on the plane's nodes (`e_u` and `e_v`, `[mode, u, v]`, along
 the face's tangent axes named by `axes`). The setup form's Ports group
-lists them, draws a mode's |E_t| across the plane, and adds a mode to
-its port in a click.
+lists them, draws a mode's |E_t| across the plane, adds a mode to its
+port in a click, and gives each listed mode's Z, V and I from its path
+or loop.
 
 **Line impedance**: a mode's voltage path sums E along its edges on the
 measuring plane, and its current loop sums H along the dual edges around

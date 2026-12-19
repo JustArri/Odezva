@@ -27,7 +27,7 @@
     import { errorMessage } from '$lib/api/fetch';
     import { appendObject, confirmDeleteGroup, confirmDeleteObject } from '$lib/objects';
     import { cssColor } from '$lib/materials';
-    import { isSpan } from '$lib/excitations';
+    import { isSpan, portLines } from '$lib/excitations';
     import { constant, formatAt, niceStep } from '$lib/geometry';
     import {
         drawOrder,
@@ -190,13 +190,37 @@
                     points: currentLoop(
                         at(kind.region.min),
                         at(kind.region.max),
-                        true,
+                        1,
                         lines
                     ).corners.map(screen)
                 };
             default:
                 return null;
         }
+    });
+
+    /** The selected waveguide port's voltage paths, on its face, as the solver takes them. */
+    const portMarks = $derived.by((): { mark: OutputMark; label: string }[] => {
+        if (section !== 'excitations' || !extent) return [];
+        const port = details.excitations.find((entry) => entry.id === selectedId());
+        if (!port) return [];
+        const lines: MeshLines | null = mesh
+            ? { lines: [mesh.x, null, mesh.z], extent: [mesh.extentX, null, mesh.extentZ] }
+            : null;
+        const toScreen = (point: Vec3): [number, number] => [px(point[0]), pz(point[2])];
+        return portLines(port.kind, [extent.outer.x, [0, 0], extent.outer.z]).flatMap((line) =>
+            line.path
+                ? [
+                      {
+                          mark: {
+                              type: 'path' as const,
+                              points: voltagePath(line.path[0], line.path[1], lines).map(toScreen)
+                          },
+                          label: `mode ${line.mode + 1} V`
+                      }
+                  ]
+                : []
+        );
     });
     const screen = ([x, z]: XZ): XZ => [px(x), pz(z)];
     const gridSettings = $derived(ui.canvasGrid(store.id));
@@ -1208,9 +1232,8 @@
             </g>
         {/each}
 
-        {#if outputMark && selectedOutput}
-            {@const mark = outputMark}
-            <g aria-label="Output {selectedOutput.name}" pointer-events="none">
+        {#snippet integralMark(mark: OutputMark, name: string, aria: string)}
+            <g aria-label={aria} pointer-events="none">
                 {#if mark.type === 'point'}
                     <circle cx={mark.x} cy={mark.y} r="4" class="fill-accent" />
                 {:else if mark.type === 'region'}
@@ -1254,10 +1277,17 @@
                     x={markLabel(mark)[0] + 6}
                     y={markLabel(mark)[1] - 6}
                     class="fill-accent text-[11px]">
-                    {selectedOutput.name}
+                    {name}
                 </text>
             </g>
+        {/snippet}
+
+        {#if outputMark && selectedOutput}
+            {@render integralMark(outputMark, selectedOutput.name, `Output ${selectedOutput.name}`)}
         {/if}
+        {#each portMarks as { mark, label } (label)}
+            {@render integralMark(mark, label, label)}
+        {/each}
 
         {#if gizmo && node}
             {@const target = node}

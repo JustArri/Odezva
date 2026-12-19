@@ -25,7 +25,7 @@ test('a path snaps its ends to nodes and runs along x, then y, then z', () => {
 });
 
 test('a 3D loop lies on cell centers, flat along its thinnest axis', () => {
-    const { corners, flat } = currentLoop([2.2, 3.1, 5.2], [7.9, 7.6, 5.2], false, mesh(true));
+    const { corners, flat } = currentLoop([2.2, 3.1, 5.2], [7.9, 7.6, 5.2], null, mesh(true));
     expect(flat).toBe(2);
     // Counterclockwise seen from +z: +x along the low y, then +y.
     expect(corners).toEqual([
@@ -37,7 +37,7 @@ test('a 3D loop lies on cell centers, flat along its thinnest axis', () => {
 });
 
 test('a 2D loop runs counterclockwise seen from +y: up z first', () => {
-    const { corners, flat } = currentLoop([1.2, 0, 2.3], [3.8, 0, 5.7], true, mesh(false));
+    const { corners, flat } = currentLoop([1.2, 0, 2.3], [3.8, 0, 5.7], 1, mesh(false));
     expect(flat).toBe(1);
     expect(corners).toEqual([
         [1.5, 0, 2.5],

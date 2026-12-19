@@ -57,20 +57,21 @@ export function voltagePath(position: Vec3, end: Vec3, mesh: MeshLines | null): 
 
 /**
  * A current loop's four corners in the order it runs: counterclockwise seen from the
- * positive side of the axis it is flat in (y in 2D, else the axis it is thinnest along),
- * its sides on cell centers. Also that axis.
+ * positive side of the axis it is flat in, its sides on cell centers. Also that axis.
+ * `along` gives the axis and keeps the plane where `min` has it (y in 2D, a port's
+ * normal); without it the loop is flat along its thinnest axis, on cell centers.
  */
 export function currentLoop(
     min: Vec3,
     max: Vec3,
-    planar: boolean,
+    along: number | null,
     mesh: MeshLines | null
 ): { corners: Vec3[]; flat: number } {
-    let flat = 1;
-    if (!planar)
+    let flat = along ?? 1;
+    if (along == null)
         for (const axis of [0, 2]) if (max[axis] - min[axis] < max[flat] - min[flat]) flat = axis;
     const [b, c] = [(flat + 1) % 3, (flat + 2) % 3];
-    const plane = planar ? min[flat] : center(mesh, flat, (min[flat] + max[flat]) / 2);
+    const plane = along != null ? min[flat] : center(mesh, flat, (min[flat] + max[flat]) / 2);
     const [b0, b1] = [center(mesh, b, min[b]), center(mesh, b, max[b])];
     const [c0, c1] = [center(mesh, c, min[c]), center(mesh, c, max[c])];
     const corner = (bv: number, cv: number): Vec3 => {

@@ -1,6 +1,6 @@
 # Line impedance for waveguide ports
 
-Status: phase 1 built (2026-12-19); the GUI is next. Phase 3 of the
+Status: built (2026-12-19). Phase 3 of the
 [voltage and current monitors](voltage-current-monitors.md#phases).
 
 A 2D or 3D waveguide port refers its S-parameters to modes of unit power
@@ -180,13 +180,16 @@ SMatrix {
 - The port form gets a **Voltage path** and a **Current loop** section
   per mode, with the face's two tangent axes (one in 2D), off by
   default; the reference impedance field is enabled once every mode has
-  one.
+  one. Switched on, a 2D path spans the port's stretch of face, a 3D
+  path runs from the face's middle out along its first tangent axis, and
+  a loop takes the middle half; `te_y` modes get no path.
 - The 2D canvas and the 3D view draw the selected port's paths and loops
   on its face, with the voltage monitor's dot and arrow and the current
   monitor's loop arrow, snapped to the mesh while it is shown
   (`src/lib/integrals.ts`).
-- The mode survey shows each mode's Z beside its effective index, and the
-  S-parameter plots show the line impedance over frequency.
+- The mode survey shows each listed mode's Z, V and I under its port's
+  table, and the S-parameter view plots the line impedance over
+  frequency, its axis at least ±1 % wide so a flat Z reads as flat.
 
 ## Tests
 
