@@ -7,6 +7,7 @@ pub mod collection;
 pub mod contours;
 pub mod copies;
 pub mod domain;
+pub mod edge_bevels;
 pub mod element;
 pub mod error;
 pub mod excitation;

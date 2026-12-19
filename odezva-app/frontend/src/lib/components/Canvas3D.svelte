@@ -30,6 +30,8 @@
     import { boardView, loadBoards } from '$lib/boards.svelte';
     import { isBoard } from '$lib/boards';
     import { loadMeshes, meshView } from '$lib/meshes.svelte';
+    import { loadBevels, bevelView } from '$lib/booleanBevels.svelte';
+    import { beveledSurface } from '$lib/booleanBevels';
     import { isMesh, meshScale } from '$lib/meshes';
     import { isOperand } from '$lib/nodes';
     import { formatNumber, lengthUnits } from '$lib/units';
@@ -195,7 +197,11 @@
         scene.background = themeColor('--color-inset');
 
         const inGeometry = section === 'geometry';
+        // A beveled boolean as the server rounds it, every copy at once.
+        const beveledDrawn = new Set<number>();
         for (const { node, material: fill, tree } of bodies) {
+            const surface = node.kind === 'boolean' ? beveledSurface(details, node) : null;
+            if (surface && beveledDrawn.has(node.id)) continue;
             const material = details.materials.find((m) => m.id === fill);
             const { r, g, b, a } = material?.rgba ?? { r: 160, g: 160, b: 160, a: 255 };
             const isSelected = inGeometry && node.id === selectedNode;
@@ -204,8 +210,18 @@
             // each of a union of copies, in its own frame.
             const pieces: [THREE.BufferGeometry, THREE.Matrix4][] = [];
             try {
-                const parts = unionSolids(tree);
-                if (parts)
+                const parts = surface ? null : unionSolids(tree);
+                if (surface) {
+                    beveledDrawn.add(node.id);
+                    const geometry = new THREE.BufferGeometry();
+                    geometry.setAttribute(
+                        'position',
+                        new THREE.BufferAttribute(new Float32Array(surface.vertices), 3)
+                    );
+                    geometry.setIndex(surface.triangles);
+                    geometry.computeVertexNormals();
+                    pieces.push([geometry, new THREE.Matrix4()]);
+                } else if (parts)
                     for (const part of parts)
                         pieces.push([geometryOf(part.solid), matrixOf(part.world)]);
                 else pieces.push([treeGeometry(tree), new THREE.Matrix4()]);
@@ -888,11 +904,16 @@
         void [mesh, meshNormal, planeIndex];
         void details.geometry.filter(isBoard).map((node) => boardView(details, node));
         void details.geometry.filter(isMesh).map((node) => meshView(details, node));
+        void details.geometry.map((node) => node.kind === 'boolean' && bevelView(details, node));
         untrack(build);
     });
 
     $effect(() => loadBoards(details));
     $effect(() => loadMeshes(details));
+    $effect(() => {
+        void [details.geometry, details.parameters];
+        untrack(() => loadBevels(details));
+    });
 
     // ---- Picking: a click, not a drag, selects the object under it.
 

@@ -276,6 +276,39 @@ is and none of the others.
   boolean as one entry, an operation over its operands with their
   composed transforms.
 
+### Bevels of the edges a boolean makes
+
+In 3D a boolean's `bevels` round (`fillet`, a radius) or cut (`chamfer`,
+a length along each face) an edge where two of its operands' faces meet,
+such as the rim of a hole drilled through a plate or the foot of a post
+standing on it:
+
+```json
+{ "kind": "boolean", "name": "board", "operation": "subtract", "material": 1,
+  "bevels": [
+    { "between": ["plate.z_max", "hole.side"], "fillet": "0.3" },
+    { "between": ["plate.z_min", "holes/hole.side"], "chamfer": "0.2" } ] }
+```
+
+- Each face is an operand's path from the boolean, through groups and
+  copy nodes, then a face of its shape: a box's `x_min` … `z_max`, a
+  cylinder's `side`, `inner`, `start` and `end`, a cone's or an
+  extrusion's `start` and `end`. Every copy of a copied operand counts.
+- Flat faces meet at any angle; a cylinder's side meets a flat face
+  across its axis. Other pairs are refused with the reason.
+- A convex edge loses material, a hollow one (where a post stands on a
+  plate) gains it, filled with the boolean's material.
+- A bevel whose faces are missing, parallel or make no edge of the
+  boolean is an issue on the boolean. `PATCH` with `bevels` replaces the
+  list; the sizes are expressions and may use `$i` in copies.
+- `GET /geometry/{node}/bevels` gives the boolean's surface as the
+  bevels shape it, in the project's length unit, and the issues of its
+  bevels; the GUI draws beveled booleans from it, but one that is itself
+  an operand of another boolean without its bevels.
+
+A box's own edges are beveled on the box (its `bevels`); a boolean's
+bevels are for edges no single shape has.
+
 **CST** keeps transforms in its history list and groups solids by
 component. We store transforms on the nodes instead, so a project stays a
 plain document that scripts read and write without replaying a history;

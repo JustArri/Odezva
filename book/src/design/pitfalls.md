@@ -573,3 +573,13 @@ line, so a face seen edge-on, whose projected edges have no length,
 counted as grazed by every ray; it measures against the edge as a
 segment now. A grazing ray moves aside by a hair, in a few directions
 of irrational ratios, until it passes clear.
+
+## Bevel facets kept by which way they faced
+
+A beveled boolean keeps the facets of its operands that still lie on its
+surface. The first test kept a facet where the point a hair behind it
+was inside and the one a hair in front was outside, which needs every
+facet's normal to point out; a box's facets on its lower faces do not
+promise that, so half a beveled box went missing. A facet now stays
+where the two points differ, whichever way it faces, as the boolean's
+own facets were already chosen.
