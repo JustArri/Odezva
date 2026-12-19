@@ -276,8 +276,9 @@ grid propagates, not the continuum's.
   (0 where one does not propagate), cutoff, and E and H along the line;
   for a listed mode with a path, `{id}.{mode}.voltage` and
   `.line_impedance`.
-  The setup form's Ports group shows them, with a field plot, and adds a
-  mode to its port in a click.
+  The setup form's Ports group shows them, with a field plot, adds a
+  mode to its port in a click, and gives each listed mode's Z and V
+  from its path.
 
 Tests: the modes of a parallel-plate line and of a dielectric slab
 against their closed forms, a periodic cell's Floquet pair, the TE and

@@ -7,10 +7,13 @@
         ExcitationInfo,
         ExcitationKindString,
         Face,
+        Axis,
+        ExprInfo,
         ModeString,
         PointExprInfo,
         System
     } from '$lib/generated/editor/models';
+    import { constant } from '$lib/geometry';
     import {
         angleText,
         faceTangents,
@@ -319,6 +322,69 @@
         );
     }
 
+    /** A waveguide port's face along each of its tangent axes (one in 2D): the stretch its
+     * region takes, else the domain's. */
+    function faceRanges(target: ExcitationInfo): { axis: Axis; range: [number, number] }[] {
+        if (target.kind.type !== 'waveguide_port') return [];
+        const region = target.kind.region;
+        const of = (info: ExprInfo | null | undefined, fallback: number) =>
+            (info ? constant(info.value) : null) ?? fallback;
+        if (solid) {
+            const extent = extent3d(details);
+            const index = { x: 0, y: 1, z: 2 } as const;
+            return faceTangents[target.kind.face].map((axis) => {
+                const [low, high] = extent
+                    ? [extent.outer.min[index[axis]], extent.outer.max[index[axis]]]
+                    : [0, 1];
+                const rectangle = region && !isSpan(region) ? region : null;
+                return {
+                    axis,
+                    range: [of(rectangle?.min[axis], low), of(rectangle?.max[axis], high)]
+                };
+            });
+        }
+        const extent = extent2d(details);
+        const alongX = target.kind.face === 'z_min' || target.kind.face === 'z_max';
+        const [low, high] = extent ? (alongX ? extent.outer.x : extent.outer.z) : [0, 1];
+        const span = region && isSpan(region) ? region : null;
+        return [{ axis: alongX ? 'x' : 'z', range: [of(span?.start, low), of(span?.end, high)] }];
+    }
+
+    /** Gives a port's mode a voltage path, or takes it away: in 2D across the whole face,
+     * in 3D from the face's middle out along its first tangent axis. */
+    function setVoltage(target: ExcitationInfo, index: number, on: boolean) {
+        const at = ['modes', String(index), 'voltage'];
+        if (!on) return run(() => patchKind(target, at, undefined));
+        const ranges = faceRanges(target);
+        const middle = ([low, high]: [number, number]) => (low + high) / 2;
+        const point = (pick: (range: [number, number], t: number) => number) =>
+            Object.fromEntries(
+                ranges.map(({ axis, range }, t) => [axis, formatNumber(pick(range, t))])
+            );
+        const voltage = flat
+            ? { position: point(([low]) => low), end: point(([, high]) => high) }
+            : {
+                  position: point(middle),
+                  end: point((range, t) => (t === 0 ? range[1] : middle(range)))
+              };
+        return run(() => patchKind(target, at, voltage));
+    }
+
+    /** Gives a port's mode a current loop around the face's middle half, or takes it away. */
+    function setCurrent(target: ExcitationInfo, index: number, on: boolean) {
+        const at = ['modes', String(index), 'current'];
+        if (!on) return run(() => patchKind(target, at, undefined));
+        const ranges = faceRanges(target);
+        const corner = (sign: number) =>
+            Object.fromEntries(
+                ranges.map(({ axis, range: [low, high] }) => [
+                    axis,
+                    formatNumber((low + high) / 2 + (sign * (high - low)) / 4)
+                ])
+            );
+        return run(() => patchKind(target, at, { min: corner(-1), max: corner(1) }));
+    }
+
     async function remove(target: ExcitationInfo) {
         const answer = await ask(
             `Delete excitation ‘${target.name}’?`,
@@ -475,15 +541,26 @@
                                     {/each}
                                 </select>
                             </label>
-                            {#if dimension === 'one'}
+                            {#if dimension === 'one' || kind.reference_impedance || kind.modes.every((mode) => mode.voltage || mode.current)}
                                 <OptionalExpr
                                     label="Reference impedance"
                                     unit={resistance.symbol}
                                     info={kind.reference_impedance}
-                                    fallback="The port medium's wave impedance"
+                                    fallback={dimension === 'one'
+                                        ? "The port medium's wave impedance"
+                                        : 'Each mode’s line impedance'}
                                     initial={formatNumber(50 / resistance.scale)}
                                     commit={(value) =>
                                         patchKind(target, ['reference_impedance'], value)} />
+                            {:else}
+                                <div class="flex flex-col gap-1">
+                                    <span class="label">Reference impedance</span>
+                                    <span class="text-muted text-xs">
+                                        Each mode’s unit power. Give every mode a voltage path{solid
+                                            ? ' or current loop'
+                                            : ''} to refer it to an impedance.
+                                    </span>
+                                </div>
                             {/if}
                             <OptionalExpr
                                 label="Reference plane"
@@ -704,7 +781,114 @@
                                     Remove
                                 </button>
                             </div>
+                            {#if kind.type === 'waveguide_port' && (flat || solid)}
+                                {@const pathless =
+                                    flat && mode.type === 'eigenmode' && mode.system === 'te_y'}
+                                <div class="ml-19 grid gap-2">
+                                    <label class="flex items-center gap-2">
+                                        <input
+                                            type="checkbox"
+                                            checked={!!mode.voltage}
+                                            disabled={pathless && !mode.voltage}
+                                            onchange={(event) =>
+                                                setVoltage(
+                                                    target,
+                                                    index,
+                                                    event.currentTarget.checked
+                                                )} />
+                                        <span>
+                                            Voltage path{pathless
+                                                ? ': none for E along y, which has no voltage in the plane'
+                                                : ''}
+                                        </span>
+                                    </label>
+                                    {#if mode.voltage}
+                                        {@const path = mode.voltage}
+                                        <div class="grid grid-cols-2 gap-3">
+                                            {#each ['position', 'end'] as const as end (end)}
+                                                {#each faceRanges(target) as { axis } (axis)}
+                                                    {#if path[end][axis]}
+                                                        <ExprInput
+                                                            label="{end === 'position'
+                                                                ? 'From'
+                                                                : 'To'} {axis}"
+                                                            {unit}
+                                                            info={path[end][axis]!}
+                                                            commit={(value) =>
+                                                                patchKind(
+                                                                    target,
+                                                                    [
+                                                                        'modes',
+                                                                        String(index),
+                                                                        'voltage',
+                                                                        end,
+                                                                        axis
+                                                                    ],
+                                                                    value
+                                                                )} />
+                                                    {/if}
+                                                {/each}
+                                            {/each}
+                                        </div>
+                                    {/if}
+                                    {#if solid}
+                                        <label class="flex items-center gap-2">
+                                            <input
+                                                type="checkbox"
+                                                checked={!!mode.current}
+                                                onchange={(event) =>
+                                                    setCurrent(
+                                                        target,
+                                                        index,
+                                                        event.currentTarget.checked
+                                                    )} />
+                                            <span>Current loop</span>
+                                        </label>
+                                        {#if mode.current}
+                                            {@const loop = mode.current}
+                                            <div class="grid grid-cols-2 gap-3">
+                                                {#each faceRanges(target) as { axis } (axis)}
+                                                    {#each ['min', 'max'] as const as side (side)}
+                                                        {#if loop[side][axis]}
+                                                            <ExprInput
+                                                                label="{side === 'min'
+                                                                    ? 'From'
+                                                                    : 'To'} {axis}"
+                                                                {unit}
+                                                                info={loop[side][axis]!}
+                                                                commit={(value) =>
+                                                                    patchKind(
+                                                                        target,
+                                                                        [
+                                                                            'modes',
+                                                                            String(index),
+                                                                            'current',
+                                                                            side,
+                                                                            axis
+                                                                        ],
+                                                                        value
+                                                                    )} />
+                                                        {/if}
+                                                    {/each}
+                                                {/each}
+                                            </div>
+                                        {/if}
+                                    {/if}
+                                </div>
+                            {/if}
                         {/each}
+                        {#if kind.type === 'waveguide_port' && (flat || solid)}
+                            <p class="text-muted text-xs">
+                                A voltage path{solid ? ', a current loop or both' : ''} give a mode its
+                                line impedance at each frequency: |V|²/2P from a path{solid
+                                    ? ', 2P/|I|² from a loop, V/I from both'
+                                    : ''}{flat ? ', for 1 m of y' : ''}. Its S-parameters are then
+                                referred to it, or to the reference impedance. Run the path from the
+                                signal conductor to ground: it fixes the mode’s sign. {solid
+                                    ? 'The loop goes around the signal conductor; its current flows into the domain.'
+                                    : ''}
+                            </p>
+                        {/if}
                     </section>
                 {:else if kind.type === 'voltage_source' || kind.type === 'current_source'}
                     {#if kind.type === 'voltage_source'}

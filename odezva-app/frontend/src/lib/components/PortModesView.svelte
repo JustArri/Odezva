@@ -8,12 +8,12 @@
         System
     } from '$lib/generated/editor/models';
     import type { DiagnosticResultArray } from '$lib/generated/runtime/models';
-    import { faces, systems } from '$lib/excitations';
+    import { faces, modeText, systems } from '$lib/excitations';
     import FieldMap from './FieldMap.svelte';
     import { portModesSetup } from '$lib/state/jobs.svelte';
     import type { ProjectStore } from '$lib/state/project.svelte';
     import { toSource } from '$lib/source';
-    import { formatNumber, frequencyScale, frequencyUnits, lengthScale } from '$lib/units';
+    import { formatNumber, frequencyScale, frequencyUnits, lengthScale, unitOf } from '$lib/units';
 
     let {
         store,
@@ -78,6 +78,35 @@
         const n = values(`${tag}.n_eff`);
         const cutoff = values(`${tag}.cutoff`);
         return n.map((n_eff, index) => ({ number: index + 1, n_eff, cutoff: cutoff[index] }));
+    }
+
+    /** A port's listed modes with a path or loop: their voltage, current and line
+     * impedance at the mode frequency, in the project's units, as texts. */
+    function lines(port: number) {
+        const kind = details.excitations.find((e) => e.id === port)?.kind;
+        if (kind?.type !== 'waveguide_port') return [];
+        const number = (key: string) => {
+            const value = survey?.values[key];
+            return value == null || typeof value === 'string' ? null : value.value;
+        };
+        const text = (value: number | null, key: 'voltage' | 'current' | 'resistance') => {
+            if (value == null) return null;
+            const unit = unitOf(details.units, key);
+            return `${formatNumber(Number((value / unit.scale).toPrecision(5)))} ${unit.symbol}`;
+        };
+        return kind.modes.flatMap((mode, index) => {
+            const z = number(`${port}.${index}.line_impedance`);
+            if (z == null) return [];
+            return [
+                {
+                    index,
+                    label: modeText(mode),
+                    voltage: text(number(`${port}.${index}.voltage`), 'voltage'),
+                    current: text(number(`${port}.${index}.current`), 'current'),
+                    impedance: Number.isFinite(z) ? text(z, 'resistance') : 'none'
+                }
+            ];
+        });
     }
 
     const frequency = $derived.by(() => {
@@ -262,6 +291,19 @@
                             </table>
                         {/each}
                     </div>
+                    {#each lines(port.id) as line (line.index)}
+                        <p class="text-xs tabular-nums">
+                            <span class="text-muted">
+                                Listed mode {line.index + 1}, {line.label}:
+                            </span>
+                            Z {line.impedance}{line.voltage
+                                ? `, V ${line.voltage}`
+                                : ''}{line.current ? `, I ${line.current}` : ''}
+                            <span class="text-muted">
+                                of unit power{three ? '' : ' per meter of y'}
+                            </span>
+                        </p>
+                    {/each}
                 </section>
             {/if}
         {/each}

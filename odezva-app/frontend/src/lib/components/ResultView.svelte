@@ -221,6 +221,9 @@
                 return [
                     { name: 'frequencies', ref: data.frequencies },
                     { name: 'values', ref: data.values },
+                    ...(data.line_impedances
+                        ? [{ name: 'line_impedances', ref: data.line_impedances }]
+                        : []),
                     ...conversionRefs(data.conversion)
                 ];
             case 'port_signals':
@@ -1123,6 +1126,16 @@
     let balanceMode = $state<'share' | 'power'>('share');
 
     /** Column `index` of a real `[rows, count]` array. */
+    /** A y range for impedances: their own, padded to at least ±1 % of their size, so a
+     * flat line impedance reads as flat rather than as its rounding. */
+    function impedanceRange(curves: Float64Array[]): [number, number] | null {
+        const finite = curves.flatMap((curve) => Array.from(curve).filter(Number.isFinite));
+        if (!finite.length) return null;
+        const [low, high] = [Math.min(...finite), Math.max(...finite)];
+        const pad = Math.max(0.01 * Math.max(Math.abs(low), Math.abs(high)), 0.1 * (high - low));
+        return [low - pad, high + pad];
+    }
+
     function column(array: NpyArray, index: number, count: number): Float64Array {
         const rows = Math.floor(array.data.length / count);
         return Float64Array.from({ length: rows }, (_, r) => array.data[r * count + index]);
@@ -1719,6 +1732,30 @@
                 <p class="text-muted text-xs">
                     Renormalized after the run from the ports’ reference impedances; the stored
                     result and its downloads stay as the run made them.
+                </p>
+            {/if}
+            {#if arrays.line_impedances}
+                {@const lines = arrays.line_impedances}
+                {@const withLine = ports
+                    .map((_, i) => i)
+                    .filter((i) => column(lines, i, count).some((z) => Number.isFinite(z)))}
+                <div class="grid gap-1">
+                    <h4 class="eyebrow">Line impedance</h4>
+                    <Plot
+                        x={scaled(arrays.frequencies, units.frequency.scale)}
+                        series={withLine.map((i) => ({
+                            label: `Z${i + 1} (Ω)`,
+                            values: column(lines, i, count)
+                        }))}
+                        yRange={impedanceRange(withLine.map((i) => column(lines, i, count)))}
+                        xLabel="f ({units.frequency.name})"
+                        yLabel="Ω" />
+                </div>
+                <p class="text-muted text-xs">
+                    Each port mode’s line impedance from its voltage path or current loop, at each
+                    frequency{data.reference_impedance_spectrum
+                        ? '. A port without a reference impedance is referred to it there: the impedances above are its values at the mode frequency, and the Touchstone file is renormalized to them'
+                        : ''}.
                 </p>
             {/if}
         </div>

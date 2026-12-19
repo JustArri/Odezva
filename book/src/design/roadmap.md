@@ -106,11 +106,11 @@ Left from the [conversion results](conversion.md):
 - **Voltage and current monitors** (E along a path, H around a loop), in
   2D and 3D: built (2026-12-19, [design](voltage-current-monitors.md))
   in both FDTDs, the outputs form, the 2D canvas and the 3D view.
-- **Port line impedance**: phase 1 built (2026-12-19): a voltage path,
-  current loop or both on each mode of a 2D or 3D waveguide port give
-  its line impedance over frequency, S referred to it or renormalized to
-  `reference_impedance`, TDR in ohms. Next: the GUI
-  ([design](port-line-impedance.md)).
+- **Port line impedance**: built (2026-12-19): a voltage path, current
+  loop or both on each mode of a 2D or 3D waveguide port give its line
+  impedance over frequency, S referred to it or renormalized to
+  `reference_impedance`, TDR in ohms; the port form, the canvases, the
+  survey and the S view show them ([design](port-line-impedance.md)).
 - **Compressed recordings**: done (2026-12-18): field monitors packed per
   frame (f32 by default, a *precision* per monitor), byte-shuffled and
   compressed with zstd as they record, served as f64; time monitors keep

@@ -4,12 +4,15 @@ import type {
     ExpressionValue,
     Face,
     ModeExprInfo,
+    PointExprInfo,
     PortRegionExprInfo,
     ProjectDetails,
     SpanExprInfo,
     System
 } from '$lib/generated/editor/models';
 import type { Terminal } from '$lib/generated/runtime/models';
+import { constant } from '$lib/geometry';
+import type { Vec3 } from '$lib/integrals';
 
 export const faces: Record<Face, string> = {
     x_min: 'x min',
@@ -112,4 +115,43 @@ export function terminalLabel(
     const name = excitation?.name ?? `excitation ${terminal.excitation}`;
     const modes = excitation && 'modes' in excitation.kind ? excitation.kind.modes.length : 1;
     return modes > 1 ? `${name}, mode ${terminal.mode + 1}` : name;
+}
+
+/** A waveguide port mode's voltage path and current loop, in three coordinates. */
+export type PortLine = {
+    /** The mode's index in its port. */
+    mode: number;
+    path: [Vec3, Vec3] | null;
+    loop: [Vec3, Vec3] | null;
+    /** The face's normal axis, 0 to 2, and +1 on a min face, −1 on a max face. */
+    normal: number;
+    side: 1 | -1;
+};
+
+const AXES = ['x', 'y', 'z'] as const;
+
+/**
+ * A waveguide port's paths and loops, for the modes that have one. Points lie on the
+ * port's face; a coordinate they leave out or have no value for is the middle of
+ * `bounds`, the domain's extent along x, y and z.
+ */
+export function portLines(kind: ExcitationKindExprInfo, bounds: [number, number][]): PortLine[] {
+    if (kind.type !== 'waveguide_port') return [];
+    const normal = AXES.indexOf(kind.face[0] as 'x' | 'y' | 'z');
+    const side = kind.face.endsWith('min') ? 1 : -1;
+    const at = (point: PointExprInfo): Vec3 =>
+        [0, 1, 2].map((i) => {
+            if (i === normal) return bounds[i][side === 1 ? 0 : 1];
+            const info = point[AXES[i]];
+            return (info ? constant(info.value) : null) ?? (bounds[i][0] + bounds[i][1]) / 2;
+        }) as Vec3;
+    return kind.modes.flatMap((mode, index) => {
+        const path = mode.voltage
+            ? ([at(mode.voltage.position), at(mode.voltage.end)] as [Vec3, Vec3])
+            : null;
+        const loop = mode.current
+            ? ([at(mode.current.min), at(mode.current.max)] as [Vec3, Vec3])
+            : null;
+        return path || loop ? [{ mode: index, path, loop, normal, side }] : [];
+    });
 }

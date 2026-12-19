@@ -234,6 +234,12 @@ are ([design](../design/port-line-impedance.md)):
 - S-parameters are referred to it, unchanged but for their sign, or to
   `reference_impedance` if given, renormalized frequency by frequency.
   Port signals and TDR then read in ohms of the line.
+- In the GUI, each mode of a 2D or 3D port has a **Voltage path** and,
+  in 3D, a **Current loop** switch; the reference impedance can be set
+  once every mode has one. The 2D canvas and the 3D view draw the
+  selected port's paths and loops on its face, snapped to the shown
+  mesh, and the S-parameter view plots each line impedance over
+  frequency.
 - Refused: a path or loop in 1D, on a discrete port, a loop in 2D, a path
   on a 2D `te_y` mode, and `reference_impedance` on a port with a mode
   lacking both. The run refuses a path or loop off the port's plane, a
