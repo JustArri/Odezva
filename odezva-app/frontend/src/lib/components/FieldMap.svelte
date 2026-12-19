@@ -312,15 +312,6 @@
             onpointerup={onUp}
             onpointerleave={() => (hover = null)}>
         </canvas>
-        {#if overlay}
-            <div
-                class="absolute"
-                style:left="{margin.left}px"
-                style:top="{margin.top + box.height}px"
-                style:width="{box.width}px">
-                <div class="absolute inset-x-0 bottom-0">{@render overlay()}</div>
-            </div>
-        {/if}
         <svg
             class="pointer-events-none absolute inset-0 overflow-visible text-[11px]"
             width={margin.left + box.width + margin.right + barWidth}
@@ -440,6 +431,10 @@
             </div>
         {/if}
     </div>
+    <!-- Below the map rather than over it: a map may be too narrow to hold it. -->
+    {#if overlay}
+        <div class="max-w-xl">{@render overlay()}</div>
+    {/if}
     <p class="text-muted h-4 text-xs tabular-nums" aria-live="polite">
         {#if !values}
             Loading the field…

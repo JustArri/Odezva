@@ -2430,13 +2430,17 @@
     player: Snippet | null = null
 )}
     {@const shown = shownScale(values, planeValues, range, unit, diverging)}
-    <!-- The player over the view's bottom edge, as on a video: it hides while playing
-    unless the pointer is over the view. -->
+    {@const flat = !(surfaceGrid && surfaceBox) && !(shows3d && planeValues && grid3d)}
+    <!-- In 3D the player lies over the view's bottom edge, as on a video, and hides
+    while playing unless the pointer is over the view; a flat map has it below. -->
     {#snippet overlay()}
         <div
             class={[
-                'bg-panel/85 m-2 rounded-md px-2 py-1.5 backdrop-blur-sm transition-opacity',
-                playerPlaying && 'opacity-0 group-hover/view:opacity-100 focus-within:opacity-100'
+                'bg-panel/85 rounded-md px-2 py-1.5 backdrop-blur-sm transition-opacity',
+                flat ? 'my-1' : 'm-2',
+                !flat &&
+                    playerPlaying &&
+                    'opacity-0 group-hover/view:opacity-100 focus-within:opacity-100'
             ]}>
             {@render player?.()}
         </div>
