@@ -14,11 +14,11 @@
     import { frameAt, loadJobMap, type MapFrames, type MapQuery } from '$lib/materialMap';
     import { ui } from '$lib/state/ui.svelte';
     import { errorMessage } from '$lib/api/fetch';
-    import { constant, objectSpans } from '$lib/geometry';
+    import { constant, copySpans, objectSpans } from '$lib/geometry';
     import { outline, outlineEdges, outlinePath } from '$lib/shapes';
-    import { bodyLeaves, drawnBodies } from '$lib/tree';
+    import { bodyCopies, drawnBodies, leafWorld } from '$lib/tree';
     import { objectOf } from '$lib/nodes';
-    import { objectWorld, svgMatrix } from '$lib/transform';
+    import { svgMatrix } from '$lib/transform';
     import { cssColor } from '$lib/materials';
     import {
         complexPart,
@@ -617,7 +617,7 @@
 
     // Objects behind field plots, in display length units.
     const geometry = $derived<PlotBand[]>(
-        objectSpans(details).map((span) => {
+        [...objectSpans(details), ...copySpans(details)].map((span) => {
             const object = objectOf(details, span.id);
             const material = details.materials.find((m) => m.id === object?.material);
             return { start: span.start, end: span.end, color: cssColor(material, 0.14) };
@@ -634,9 +634,10 @@
               })
             : details.domain.dimension === 'two'
               ? drawnBodies(details).flatMap(({ node, body }) =>
-                    bodyLeaves(body).flatMap((object) => {
+                    bodyCopies(body).flatMap((leaf) => {
+                        const object = leaf.object;
                         const form = outline(object.shape);
-                        const world = objectWorld(details, object);
+                        const world = leafWorld(details, leaf);
                         if (!form || !world) return [];
                         // A boolean's operands in its material: their outlines show
                         // what it is made of.

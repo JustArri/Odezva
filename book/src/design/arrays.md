@@ -1,6 +1,10 @@
 # Arrays
 
-Status: noted on 2026-12-16, for 2D and 3D; not designed in detail yet.
+Status: noted on 2026-12-16, for 2D and 3D. The array node is built
+(phase 4a of the [geometry tree](geometry-tree.md), 2026-12-19): a count
+and a step vector per direction, in 1D, 2D and 3D
+([geometry](../project/geometry.md#copies)). Index variables, ports that
+copy and the solver side below are to come.
 
 Antenna arrays, metasurfaces, reflectarrays, photonic crystals and
 gratings are many copies of one structure, often with a small change from
@@ -114,7 +118,8 @@ length in y).
 
 ## Open questions
 
-- Lattices beyond rectangular: triangular and circular rings first?
+- Lattices beyond rectangular: step vectors give triangular and oblique
+  ones; rings of copies are polar nodes.
 - Whether index variables may also reach the excitation's signal
   (per-element waveforms), or only amplitudes and delays.
 - How results of a 64-port array are shown: matrices by index, active

@@ -1208,11 +1208,11 @@ impl From<ObjectPatch> for NodePatch {
             name: patch.name,
             material: patch.material.map(Some),
             shape: patch.shape,
-            operation: None,
             enabled: patch.enabled,
             transform: patch.transform,
             parent: patch.parent.map(|parent| parent.map(NodeRef::Id)),
             index: patch.index,
+            ..NodePatch::default()
         }
     }
 }

@@ -453,7 +453,14 @@ function brushOf(placed: Placed): Brush {
     const bare = new THREE.BufferGeometry();
     bare.setAttribute('position', source.getAttribute('position'));
     if (source.index) bare.setIndex(source.index);
-    const brush = new Brush(mergeVertices(bare, 1e-9));
+    const welded = mergeVertices(bare, 1e-9);
+    // A mirror turns the triangles inside out: turn them back.
+    if (matrixOf(placed.world).determinant() < 0 && welded.index) {
+        const index = welded.index.array;
+        for (let k = 0; k + 2 < index.length; k += 3)
+            [index[k + 1], index[k + 2]] = [index[k + 2], index[k + 1]];
+    }
+    const brush = new Brush(welded);
     source.dispose();
     bare.dispose();
     brush.updateMatrixWorld();

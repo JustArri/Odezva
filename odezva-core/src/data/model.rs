@@ -11,6 +11,7 @@ use crate::{
     Real,
     data::{
         capability::Capabilities,
+        copies::PointGroup,
         domain::{Boundary, Dimension, Face, Faces},
         element::{Circuit, ElementId, Elements},
         excitation::{
@@ -22,7 +23,7 @@ use crate::{
             DispersionTable, LossTangent, LossTangentFit, MaterialColor, MaterialId, MaterialKind,
             NormalMaterial, TableFit, loss_tangent, wraps,
         },
-        node::{NodeId, NodeKind, Operation},
+        node::{NodeId, NodeKind, Nodes, Operation},
         object::Shape,
         output::{Component, MAX_ORDER, Orders, OutputId, OutputKind, Outputs, Sampling},
         placing::Placer,
@@ -57,6 +58,11 @@ pub struct Model {
     pub materials: Vec<ModelMaterial>,
     /// Objects in id order.
     pub geometry: Vec<ModelObject>,
+    /// The nodes that copy their contents, in the tree's order, for
+    /// solvers that reduce a run by a symmetry or a lattice. Their copies
+    /// are already in `geometry` and `elements`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub copies: Vec<ModelCopies>,
     /// Lumped elements, in id order.
     pub elements: Vec<ModelElement>,
     /// Signals the excitations use, in id order.
@@ -293,6 +299,32 @@ pub struct ModelObject {
     pub body: Body,
 }
 
+/// A node that copies its contents: an array, a mirror, a polar or a
+/// symmetric node.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ModelCopies {
+    pub id: NodeId,
+    /// Its path in the tree.
+    pub name: String,
+    /// The node's kind: `array`, `mirror`, `polar` or `symmetric`.
+    pub kind: String,
+    /// A symmetric node's point group.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<PointGroup>,
+    /// Each copy as a map of space, the identity first. Inside other copy
+    /// nodes, the maps of their copy 0.
+    pub copies: Vec<ModelCopy>,
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ModelCopy {
+    /// Its place: per direction in an array, one number otherwise.
+    pub index: Vec<usize>,
+    pub map: Affine,
+}
+
 /// A body's points: a shape where it is, or a combination of bodies.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -334,6 +366,24 @@ impl Body {
     pub fn is_boolean(&self) -> bool {
         matches!(self, Body::Boolean { .. })
     }
+
+    /// Its shapes, when it is one or a union of them, as copy nodes make:
+    /// together they fill what it fills, each alone. `None` when it
+    /// subtracts or intersects.
+    pub fn union_parts(&self) -> Option<Vec<&Body>> {
+        match self {
+            Body::Shape { .. } => Some(vec![self]),
+            Body::Boolean {
+                operation: Operation::Union,
+                operands,
+            } => operands
+                .iter()
+                .map(Body::union_parts)
+                .collect::<Option<Vec<_>>>()
+                .map(|parts| parts.concat()),
+            Body::Boolean { .. } => None,
+        }
+    }
 }
 
 /// A lumped element with its fields in SI units.
@@ -347,6 +397,10 @@ pub struct ModelElement {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end: Option<Point<ExpressionValue>>,
     pub circuit: Circuit<ExpressionValue>,
+    /// Which copy it is, when it sits in copy nodes: their indices, the
+    /// outermost node's first. Its name ends in them, as `load[2][1,0]`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub copy: Vec<usize>,
     /// A Touchstone block's admittance, when it could be fitted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub block_fit: Option<BlockFit>,
@@ -810,6 +864,7 @@ impl Model {
             }
         }
         let mut geometry_warnings = Vec::new();
+        let issues_before = issues.len();
         let mut flattener = Flattener {
             definition,
             left_out,
@@ -817,9 +872,15 @@ impl Model {
             issues: &mut issues,
             warnings: &mut geometry_warnings,
             unplaced: BTreeSet::new(),
+            copies: Vec::new(),
         };
         let model_objects = flattener.top(None, Some(Affine::IDENTITY));
         let unplaced = std::mem::take(&mut flattener.unplaced);
+        let model_copies = std::mem::take(&mut flattener.copies);
+        // Every copy reports the same problems of what it copies: once is
+        // enough.
+        dedup_from(&mut issues, issues_before);
+        dedup_from(&mut geometry_warnings, 0);
 
         let mut used: BTreeSet<_> = model_objects.iter().map(|object| object.material).collect();
         used.insert(domain.background());
@@ -1034,6 +1095,7 @@ impl Model {
         );
         let model_elements = build_elements(
             (elements, &placer),
+            (&definition.geometry, &model_copies),
             &excluded.elements,
             engine,
             si,
@@ -1073,6 +1135,50 @@ impl Model {
         ));
         warnings.extend(color_warnings);
         warnings.extend(geometry_warnings);
+        // Ports and outputs do not copy yet: each stays in copy 0.
+        let copied = |parent: Option<NodeId>| {
+            definition
+                .geometry
+                .ancestors(parent)
+                .into_iter()
+                .find(|&id| model_copies.iter().any(|copies| copies.id == id))
+                .map(|id| definition.geometry.path(id))
+        };
+        let once = excitations
+            .iter()
+            .filter(|(id, _)| !excluded.excitations.contains(id))
+            .filter_map(|(id, e)| {
+                let node = copied(e.placing().parent())?;
+                Some((
+                    IssueTarget::Excitation { id },
+                    format!("excitation '{}'", e.name()),
+                    node,
+                ))
+            })
+            .chain(
+                outputs
+                    .iter()
+                    .filter(|(id, _)| !excluded.outputs.contains(id))
+                    .filter_map(|(id, o)| {
+                        let node = copied(o.placing().parent())?;
+                        Some((
+                            IssueTarget::Output { id },
+                            format!("output '{}'", o.name()),
+                            node,
+                        ))
+                    }),
+            );
+        for (target, what, node) in once {
+            warnings.push(ModelIssue {
+                target,
+                field: Some("parent".into()),
+                code: IssueCode::Unsupported,
+                message: format!(
+                    "{what} is in '{node}', which copies its contents; excitations and outputs \
+                     are not copied yet, so it is only in the first copy"
+                ),
+            });
+        }
 
         let mut model_setups = Vec::new();
         let mut setup_issues = Vec::new();
@@ -1207,6 +1313,7 @@ impl Model {
             },
             materials: model_materials,
             geometry: model_objects,
+            copies: model_copies,
             elements: model_elements,
             signals: model_signals,
             excitations: model_excitations,
@@ -1228,6 +1335,19 @@ struct Flattener<'a, S> {
     warnings: &'a mut Vec<ModelIssue>,
     /// Objects whose transform, or a parent's, has no constant value.
     unplaced: BTreeSet<NodeId>,
+    /// The copy nodes met, each once.
+    copies: Vec<ModelCopies>,
+}
+
+/// Drops the entries of `list` from `start` on that an earlier one repeats.
+fn dedup_from<T: PartialEq>(list: &mut Vec<T>, start: usize) {
+    let mut kept: Vec<T> = Vec::new();
+    for item in list.drain(start..).collect::<Vec<_>>() {
+        if !kept.contains(&item) {
+            kept.push(item);
+        }
+    }
+    list.extend(kept);
 }
 
 impl<S: Fn(Quantity) -> Real> Flattener<'_, S> {
@@ -1261,6 +1381,57 @@ impl<S: Fn(Quantity) -> Real> Flattener<'_, S> {
         result
     }
 
+    /// The maps of copy node `id`, each after `map`, the node's own; one
+    /// unplaced copy while they have no value. Records the node the first
+    /// time it is met.
+    fn copy_maps(&mut self, id: NodeId, map: Option<Affine>) -> Vec<Option<Affine>> {
+        let definition = self.definition;
+        let node = definition.geometry.get(id).expect("listed");
+        let values = field_values(node.kind(), &definition.expressions, self.si);
+        let target = IssueTarget::Node { id };
+        check_fields(target, "", &values, self.issues);
+        let path = definition.geometry.path(id);
+        let maps = match values.copying() {
+            Some(Some(copying)) => match copying.maps() {
+                Ok(maps) => maps,
+                Err(message) => {
+                    self.issues.push(ModelIssue {
+                        target,
+                        field: None,
+                        code: IssueCode::OutOfRange,
+                        message: format!("{} '{path}': {message}", node.kind().name()),
+                    });
+                    return vec![None];
+                }
+            },
+            _ => return vec![None],
+        };
+        if let Some(map) = map
+            && let Some(back) = map.inverse()
+            && !self.copies.iter().any(|copies| copies.id == id)
+        {
+            self.copies.push(ModelCopies {
+                id,
+                name: path,
+                kind: node.kind().name().to_owned(),
+                group: match node.kind() {
+                    NodeKind::Symmetric { group, .. } => Some(*group),
+                    _ => None,
+                },
+                copies: maps
+                    .iter()
+                    .map(|(index, copy)| ModelCopy {
+                        index: index.clone(),
+                        map: map.then_after(copy).then_after(&back),
+                    })
+                    .collect(),
+            });
+        }
+        maps.into_iter()
+            .map(|(_, copy)| map.map(|map| map.then_after(&copy)))
+            .collect()
+    }
+
     fn leaf(&mut self, id: NodeId, map: Option<Affine>) -> Option<Body> {
         let definition = self.definition;
         let shape = definition.geometry.get(id)?.shape()?;
@@ -1289,6 +1460,34 @@ impl<S: Fn(Quantity) -> Real> Flattener<'_, S> {
                 }
                 NodeKind::Object { .. } => self.leaf(id, map),
                 NodeKind::Boolean { operation, .. } => self.boolean(id, *operation, map),
+                _ => {
+                    // Each object or boolean inside, as one union of its
+                    // copies, so copies that touch join without a seam.
+                    let copies: Vec<Vec<ModelObject>> = self
+                        .copy_maps(id, map)
+                        .into_iter()
+                        .map(|map| self.top(Some(id), map))
+                        .collect();
+                    let mut copies = copies.into_iter();
+                    let first = copies.next().unwrap_or_default();
+                    let mut rest: Vec<_> = copies.map(Vec::into_iter).collect();
+                    for mut object in first {
+                        let mut operands = vec![object.body];
+                        for copy in &mut rest {
+                            operands.extend(copy.next().map(|other| other.body));
+                        }
+                        object.body = if operands.len() == 1 {
+                            operands.pop().expect("one")
+                        } else {
+                            Body::Boolean {
+                                operation: Operation::Union,
+                                operands,
+                            }
+                        };
+                        objects.push(object);
+                    }
+                    continue;
+                }
             };
             let Some(body) = body else {
                 continue;
@@ -1395,6 +1594,17 @@ impl<S: Fn(Quantity) -> Real> Flattener<'_, S> {
                 }
                 NodeKind::Object { .. } => self.leaf(id, map),
                 NodeKind::Boolean { operation, .. } => self.boolean(id, *operation, map),
+                _ => {
+                    let operands: Vec<Body> = self
+                        .copy_maps(id, map)
+                        .into_iter()
+                        .flat_map(|map| self.operands(id, map))
+                        .collect();
+                    (!operands.is_empty()).then_some(Body::Boolean {
+                        operation: Operation::Union,
+                        operands,
+                    })
+                }
             };
             bodies.extend(body);
         }
@@ -2720,7 +2930,7 @@ fn check_capabilities(
     }
 
     for object in selection.objects {
-        if object.body.is_boolean() && !capabilities.booleans {
+        if object.body.union_parts().is_none() && !capabilities.booleans {
             unsupported(
                 IssueTarget::Node { id: object.id },
                 None,
@@ -2902,6 +3112,7 @@ fn check_capabilities(
 /// inside the extent, and no other element at the same place.
 fn build_elements(
     (elements, placer): (&Elements, &Placer),
+    (nodes, copies): (&Nodes, &[ModelCopies]),
     left_out: &[ElementId],
     engine: &Engine,
     si: impl Fn(Quantity) -> Real + Copy,
@@ -2935,6 +3146,7 @@ fn build_elements(
             position: field_values(element.position(), engine, si),
             end: element.end().map(|end| field_values(end, engine, si)),
             circuit,
+            copy: Vec::new(),
             block_fit,
         };
         placer.place_all(
@@ -2949,9 +3161,70 @@ fn build_elements(
             check_fields(target, "end.", end, issues);
         }
         check_fields(target, "circuit.", &built.circuit, issues);
-        model.push(built);
+        model.extend(copied(built, element.placing().parent(), nodes, copies));
     }
     model
+}
+
+/// An element and its copies by the copy nodes its parent is in, each
+/// named by its place in them; alone when it is in none, or while its
+/// points have no value.
+fn copied(
+    element: ModelElement,
+    parent: Option<NodeId>,
+    nodes: &Nodes,
+    copies: &[ModelCopies],
+) -> Vec<ModelElement> {
+    let mut around: Vec<&ModelCopies> = nodes
+        .ancestors(parent)
+        .into_iter()
+        .filter_map(|id| copies.iter().find(|copies| copies.id == id))
+        .collect();
+    around.reverse();
+    let point = |p: &Point<ExpressionValue>| crate::data::copies::constant_point(p);
+    let (Some(position), end) = (point(&element.position), element.end.as_ref().map(point)) else {
+        return vec![element];
+    };
+    if around.is_empty() || end == Some(None) {
+        return vec![element];
+    }
+    let end = end.flatten();
+    // Each copy's map and its name, outermost first.
+    let mut maps = vec![(Vec::new(), String::new(), Affine::IDENTITY)];
+    for node in around {
+        maps = maps
+            .into_iter()
+            .flat_map(|(index, name, map)| {
+                node.copies.iter().map(move |copy| {
+                    let mut index = index.clone();
+                    index.extend(&copy.index);
+                    let name = crate::data::copies::copy_name(&name, &copy.index);
+                    (index, name, map.then_after(&copy.map))
+                })
+            })
+            .collect();
+    }
+    let moved = |map: &Affine, p: &Point<Real>, like: &Point<ExpressionValue>| {
+        let [x, y, z] = map.apply([p.x.unwrap_or(0.0), p.y.unwrap_or(0.0), p.z.unwrap_or(0.0)]);
+        let value = |v: Real| ExpressionValue::Value { value: v };
+        Point::new(
+            like.x.as_ref().map(|_| value(x)),
+            like.y.as_ref().map(|_| value(y)),
+            like.z.as_ref().map(|_| value(z)),
+        )
+    };
+    maps.into_iter()
+        .map(|(index, suffix, map)| ModelElement {
+            name: format!("{}{suffix}", element.name),
+            position: moved(&map, &position, &element.position),
+            end: end
+                .as_ref()
+                .zip(element.end.as_ref())
+                .map(|(p, like)| moved(&map, p, like)),
+            copy: index,
+            ..element.clone()
+        })
+        .collect()
 }
 
 /// Checks the places of lumped elements and discrete ports: strictly

@@ -71,7 +71,7 @@ memory.
 | `dimensions` | Project dimensions it handles (`one`, `two`; later `three`) |
 | `boundaries` | Boundary conditions it implements |
 | `shapes` | Shape types it fills (`box`, `polygon`, `path`, `circle`, `ellipse`, `ring`); boxes only when absent |
-| `booleans` | Booleans of shapes ([geometry](../project/geometry.md#booleans)); none when absent |
+| `booleans` | Booleans of shapes ([geometry](../project/geometry.md#booleans)) that subtract or intersect; unions of shapes, as [copy nodes](../project/geometry.md#copies) make, every solver takes |
 | `time_varying_materials` | Material properties that use `$t` |
 | `space_varying_materials` | Material properties that use `$x`, `$y` or `$z` |
 | `dispersion` | Debye, Lorentz and Drude terms |

@@ -6,7 +6,8 @@ import type {
     ShapeString
 } from '$lib/generated/editor/models';
 import { groupEnabled, isIdentity, objectWorld } from '$lib/transform';
-import { treeOrder } from '$lib/tree';
+import { bodyCopies, drawnBodies, leafWorld, treeOrder } from '$lib/tree';
+import { planeMap } from '$lib/copies';
 import { objectOf } from '$lib/nodes';
 
 export const constant = (value: ExpressionValue): number | null =>
@@ -48,11 +49,34 @@ export function objectSpans(details: ProjectDetails): Span[] {
 }
 
 /**
+ * The other copies of objects in copy nodes, as spans: drawn, but not
+ * moved by their ends, as their object is.
+ */
+export function copySpans(details: ProjectDetails): Span[] {
+    return drawnBodies(details).flatMap(({ body }) =>
+        bodyCopies(body).flatMap((leaf) => {
+            const copy = leaf.copy;
+            if (!copy || isIdentity(planeMap(copy))) return [];
+            if (leaf.object.shape.type !== 'box') return [];
+            const range = zRange(leaf.object.shape);
+            const [start, end] = [constant(range.start.value), constant(range.end.value)];
+            const map = leafWorld(details, leaf);
+            if (start == null || end == null || !map) return [];
+            const along = (z: number) => map.m[1][1] * z + map.o[1];
+            const [a, b] = [along(start), along(end)];
+            return [
+                { id: leaf.object.id, start: Math.min(a, b), end: Math.max(a, b), moved: true }
+            ];
+        })
+    );
+}
+
+/**
  * The z range as the model will compute it: the objects' bounding box and
  * the padding, in project length units. `null` without objects.
  */
 export function domainExtent(details: ProjectDetails) {
-    const spans = objectSpans(details);
+    const spans = [...objectSpans(details), ...copySpans(details)];
     if (!spans.length) return null;
     const box = {
         start: Math.min(...spans.map((span) => span.start)),
