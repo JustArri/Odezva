@@ -3010,6 +3010,7 @@ fn check_port_regions(
             face,
             region,
             modes,
+            direction,
             ..
         } = &excitation.kind
         else {
@@ -3023,6 +3024,34 @@ fn check_port_regions(
                 message,
             });
         };
+        if let Some(direction) = direction
+            && let (Some(x), Some(y), Some(z)) = (
+                direction.x.constant(),
+                direction.y.constant(),
+                direction.z.constant(),
+            )
+        {
+            let length = (x * x + y * y + z * z).sqrt();
+            let along = [x, y, z][face.axis() as usize].abs();
+            let tilt = if length > 0.0 {
+                (along / length).clamp(-1.0, 1.0).acos().to_degrees()
+            } else {
+                90.0
+            };
+            if length == 0.0 || tilt > crate::data::excitation::MAX_TILT + 1e-9 {
+                issue(
+                    "direction",
+                    IssueCode::OutOfRange,
+                    format!(
+                        "port '{}': its line leans {tilt:.1}° off the normal of {}, past the {}° \
+                         a port takes: its cross-section would be too coarse to solve",
+                        excitation.name,
+                        face.name(),
+                        crate::data::excitation::MAX_TILT
+                    ),
+                );
+            }
+        }
         // Per tangent axis: the axis, the start and end, and the fields
         // that give them.
         type Side = (Axis, Option<Real>, Option<Real>, String, String);

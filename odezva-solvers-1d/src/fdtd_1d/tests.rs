@@ -4754,6 +4754,7 @@ fn drives_together_at_crossed_polarizations_superpose() {
                     p2,
                     ExcitationPatch {
                         kind: Some(ExcitationKind::WaveguidePort {
+                            direction: None,
                             region: None,
                             face: Face::ZMax,
                             modes: modes.clone(),

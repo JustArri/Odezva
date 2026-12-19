@@ -266,6 +266,7 @@ impl Mesh for FdtdMesh<'_> {
                 },
                 eta: exit.eta,
                 basis: Vec::new(),
+                phased: None,
                 scales: Vec::new(),
                 cutoff: 0.0,
                 line: None,

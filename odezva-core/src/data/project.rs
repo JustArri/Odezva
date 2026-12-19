@@ -5701,6 +5701,7 @@ mod tests {
                     .collect(),
                 reference_impedance: None,
                 reference_plane: None,
+                direction: None,
             },
         };
         let left = project
@@ -5767,6 +5768,82 @@ mod tests {
             Err(ProjectError::DimensionMismatch(_))
         ));
         let _ = left;
+    }
+
+    #[test]
+    fn a_port_line_leans_up_to_60_degrees_and_only_in_3d() {
+        use crate::data::excitation::LineDirection;
+
+        let direction = |x: &str, z: &str| LineDirection {
+            x: x.to_owned(),
+            y: "0".to_owned(),
+            z: z.to_owned(),
+        };
+        let leaning = |name: &str, along: Option<LineDirection<String>>| {
+            let mut input = port(name, Face::ZMin);
+            if let ExcitationKind::WaveguidePort { direction, .. } = &mut input.kind {
+                *direction = along;
+            }
+            input
+        };
+        let mut project = Project::new(
+            "guide".into(),
+            Dimension::Three,
+            Units::default(),
+            Interval::new("1".into(), "2".into()),
+        )
+        .unwrap();
+        let vacuum = project.materials()[0].id;
+        project
+            .create_object(ObjectInput::new(
+                "ball",
+                vacuum,
+                Shape::Sphere {
+                    center: Point {
+                        anchor: None,
+                        x: Some("0".into()),
+                        y: Some("0".into()),
+                        z: Some("0".into()),
+                    },
+                    radius: "10".into(),
+                },
+            ))
+            .unwrap();
+        // 30° and, either way along the line, 60° are taken.
+        let ok = project
+            .create_excitation(leaning("ok", Some(direction("1", "-1.7320508075688772"))))
+            .unwrap();
+        let edge = project
+            .create_excitation(leaning("edge", Some(direction("-1.7320508075688772", "1"))))
+            .unwrap();
+        let steep = project
+            .create_excitation(leaning("steep", Some(direction("3", "1"))))
+            .unwrap();
+        let flat = project
+            .create_excitation(leaning("flat", Some(direction("0", "0"))))
+            .unwrap();
+        let model = project.update_model();
+        let issues: Vec<_> = model
+            .issues
+            .iter()
+            .filter(|issue| issue.field.as_deref() == Some("direction"))
+            .map(|issue| (issue.target, issue.code))
+            .collect();
+        let target = |id| IssueTarget::Excitation { id };
+        assert_eq!(
+            issues,
+            [
+                (target(steep), IssueCode::OutOfRange),
+                (target(flat), IssueCode::OutOfRange),
+            ]
+        );
+        let _ = (ok, edge);
+        // A 2D port's line runs across its face.
+        let mut flat = project_2d();
+        assert!(matches!(
+            flat.create_excitation(leaning("p", Some(direction("1", "1")))),
+            Err(ProjectError::DimensionMismatch(_))
+        ));
     }
 
     fn project_2d() -> Project {

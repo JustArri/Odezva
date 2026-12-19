@@ -13,6 +13,7 @@
 
 use super::{
     medium::{EPS_0, MU_0, Materials},
+    tilt::Shear,
     walls::Walls,
 };
 use crate::{
@@ -394,7 +395,7 @@ impl Space {
             courant,
             settings.max_frequency,
         )?;
-        space.hold_closed_edges();
+        space.hold_closed_edges(input);
         Ok(space)
     }
 
@@ -402,8 +403,14 @@ impl Space {
     /// counterpart on the face the conformal walls close whole. The PML
     /// continues the face's materials on the staircase, where an edge on a
     /// conductor's surface may stay free; without this a guide whose walls
-    /// run into the PML widens there, and reflects.
-    fn hold_closed_edges(&mut self) {
+    /// run into the PML widens there, and reflects. Beyond a tilted port's
+    /// face the counterpart lies back along its line.
+    fn hold_closed_edges(&mut self, input: &SolverInput) {
+        let extent: [[f64; 2]; 3] = std::array::from_fn(|axis| {
+            let line = &self.lines[axis];
+            [line.nodes[line.first], line.nodes[line.last]]
+        });
+        let shears = Shear::of_model(input.model, &extent);
         let size = self.layout.size();
         let n: [usize; 3] = std::array::from_fn(|axis| self.lines[axis].len());
         let mut held = Vec::new();
@@ -429,6 +436,20 @@ impl Space {
                             {
                                 beyond = true;
                                 q[axis] = p[axis].clamp(low, high);
+                            }
+                        }
+                        let x: [f64; 3] = std::array::from_fn(|axis| {
+                            position(&self.lines[axis], lattice[axis], p[axis])
+                        });
+                        if beyond
+                            && let Some(shift) = shears.iter().find_map(|shear| shear.offset(x))
+                        {
+                            for axis in 0..3 {
+                                let line = &self.lines[axis];
+                                let at =
+                                    (x[axis] + shift[axis]).clamp(extent[axis][0], extent[axis][1]);
+                                let nearest = super::tilt::nearest(line, lattice[axis], at) + 1;
+                                q[axis] = if q[axis] == p[axis] { nearest } else { q[axis] };
                             }
                         }
                         if beyond && self.walls.closed(component, self.layout.at(q)) {
@@ -529,7 +550,8 @@ impl Space {
             let line = &lines[axis];
             [line.nodes[line.first], line.nodes[line.last]]
         });
-        let regions = Regions::new(materials);
+        let mut regions = Regions::new(materials);
+        regions.shears = Shear::of_model(input.model, &extent);
         // Each z plane's components on a task of its own, their places
         // first in the plane's own list of entries, whose entry 0 is the
         // table's; the table merges the lists after, in order.
@@ -914,6 +936,8 @@ fn lengths(line: &Line, lattice: Lattice) -> Vec<f64> {
 struct Regions<'a> {
     materials: &'a Materials,
     filled: Vec<Option<[f64; 6]>>,
+    /// Beyond tilted ports' faces.
+    shears: Vec<Shear>,
 }
 
 impl<'a> Regions<'a> {
@@ -944,7 +968,11 @@ impl<'a> Regions<'a> {
                 _ => None,
             })
             .collect();
-        Self { materials, filled }
+        Self {
+            materials,
+            filled,
+            shears: Vec::new(),
+        }
     }
 
     /// The material [`Materials::at`] finds at every point whose
@@ -978,6 +1006,14 @@ fn point_fill(
     let materials = regions.materials;
     let lattice = component.lattice();
     let axis = component.axis();
+    // Beyond a tilted port's face, the point back along its line.
+    let unclamped: [f64; 3] =
+        std::array::from_fn(|a| super::space::position(&lines[a], lattice[a], p[a]));
+    let shift = regions
+        .shears
+        .iter()
+        .find_map(|shear| shear.offset(unclamped))
+        .unwrap_or_default();
     // The dual cell, clamped into the extent: a PML continues the
     // materials of its face.
     let span: [[f64; 2]; 3] = std::array::from_fn(|a| {
@@ -987,8 +1023,8 @@ fn point_fill(
             Lattice::Node => line.dual_span(p[a] - 1),
         };
         [
-            low.clamp(extent[a][0], extent[a][1]),
-            high.clamp(extent[a][0], extent[a][1]),
+            (low + shift[a]).clamp(extent[a][0], extent[a][1]),
+            (high + shift[a]).clamp(extent[a][0], extent[a][1]),
         ]
     });
     let at = |f: [f64; 3]| -> [f64; 3] {
@@ -996,9 +1032,8 @@ fn point_fill(
     };
     // The material at the point itself, which on a graded axis is not
     // its dual cell's middle.
-    let position: [f64; 3] = std::array::from_fn(|a| {
-        super::space::position(&lines[a], lattice[a], p[a]).clamp(extent[a][0], extent[a][1])
-    });
+    let position: [f64; 3] =
+        std::array::from_fn(|a| (unclamped[a] + shift[a]).clamp(extent[a][0], extent[a][1]));
     let own = materials.at(position);
     let pec = |material: usize| materials.values[material][axis].pec;
     // An E in a conductor whose edge, ends included, is partly outside it
@@ -1009,8 +1044,8 @@ fn point_fill(
     if component.electric() && pec(own) {
         let line = &lines[axis];
         let (from, to) = (
-            line.nodes[p[axis] - 1].clamp(extent[axis][0], extent[axis][1]),
-            line.nodes[p[axis]].clamp(extent[axis][0], extent[axis][1]),
+            (line.nodes[p[axis] - 1] + shift[axis]).clamp(extent[axis][0], extent[axis][1]),
+            (line.nodes[p[axis]] + shift[axis]).clamp(extent[axis][0], extent[axis][1]),
         );
         let sample = |k: usize| {
             let mut point = position;

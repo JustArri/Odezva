@@ -1162,6 +1162,7 @@ fn eigen_port(
             name: name.into(),
             signal: None,
             kind: ExcitationKind::WaveguidePort {
+                direction: None,
                 face,
                 region: region.map(|(start, end)| {
                     PortRegion::Span(Span {
@@ -1339,6 +1340,7 @@ fn a_mirror_copies_a_port_to_the_opposite_face() {
             name: "port".into(),
             signal: None,
             kind: ExcitationKind::WaveguidePort {
+                direction: None,
                 face: Face::ZMin,
                 region: None,
                 modes: vec![Mode::Eigenmode {
@@ -2059,6 +2061,7 @@ fn moving_the_reference_planes_matches_a_shorter_guide() {
                     name: name.into(),
                     signal: None,
                     kind: ExcitationKind::WaveguidePort {
+                        direction: None,
                         face,
                         region: None,
                         modes: vec![Mode::Eigenmode {
@@ -3919,6 +3922,7 @@ fn path_port(
             name: name.into(),
             signal: None,
             kind: ExcitationKind::WaveguidePort {
+                direction: None,
                 face,
                 region: region.map(|(start, end)| {
                     PortRegion::Span(Span {

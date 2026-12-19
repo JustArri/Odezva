@@ -45,6 +45,20 @@ pub struct Direction<F> {
     pub phi: F,
 }
 
+/// The way a tilted line runs through a waveguide port's face: a vector
+/// of any length, its sign either way.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LineDirection<F> {
+    pub x: F,
+    pub y: F,
+    pub z: F,
+}
+
+/// The most a port's line may lean off its face's normal, degrees.
+pub const MAX_TILT: f64 = 60.0;
+
 /// The direction of the electric field: `angle` in degrees. For a plane
 /// wave it turns E from θ̂ towards φ̂ of its direction; for a 1D TEM mode
 /// from +x towards +y.
@@ -200,6 +214,11 @@ pub enum ExcitationKind<F> {
         /// the face; negative inward. Absent means the face itself.
         #[serde(default = "none", skip_serializing_if = "Option::is_none")]
         reference_plane: Option<F>,
+        /// In 3D, the way the line runs through the face, when it crosses
+        /// at a slant, up to [`MAX_TILT`] off the normal; absent, along
+        /// the normal. The reference plane is then measured along it.
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        direction: Option<LineDirection<F>>,
     },
     /// A source in series with `impedance` (Ω, 50 when absent) at
     /// `position`, strictly inside the domain: in 1D a sheet across it.
@@ -325,6 +344,9 @@ pub static REFERENCE_PLANE: FieldSpec = FieldSpec::constant("reference_plane", Q
 pub static SPAN_START: FieldSpec = FieldSpec::constant("start", Quantity::Length);
 pub static SPAN_END: FieldSpec = FieldSpec::constant("end", Quantity::Length);
 pub static THETA: FieldSpec = FieldSpec::constant("theta", Quantity::Angle);
+pub static DIRECTION_X: FieldSpec = FieldSpec::constant("x", Quantity::Dimensionless);
+pub static DIRECTION_Y: FieldSpec = FieldSpec::constant("y", Quantity::Dimensionless);
+pub static DIRECTION_Z: FieldSpec = FieldSpec::constant("z", Quantity::Dimensionless);
 pub static PHI: FieldSpec = FieldSpec::constant("phi", Quantity::Angle);
 pub static ANGLE: FieldSpec = FieldSpec::constant("angle", Quantity::Angle);
 pub static VOLTAGE: FieldSpec = FieldSpec::constant("voltage", Quantity::Voltage);
@@ -372,9 +394,15 @@ impl<F> FieldSet<F> for ExcitationKind<F> {
                 modes,
                 reference_impedance,
                 reference_plane,
+                direction,
                 ..
             } => {
                 let mut fields = mode_fields(modes);
+                if let Some(direction) = direction {
+                    fields.push(("direction.x".to_owned(), &DIRECTION_X, &direction.x));
+                    fields.push(("direction.y".to_owned(), &DIRECTION_Y, &direction.y));
+                    fields.push(("direction.z".to_owned(), &DIRECTION_Z, &direction.z));
+                }
                 match region {
                     Some(PortRegion::Span(region)) => {
                         fields.push(("region.start".to_owned(), &SPAN_START, &region.start));
@@ -493,7 +521,13 @@ impl<F> FieldSet<F> for ExcitationKind<F> {
                 modes,
                 reference_impedance,
                 reference_plane,
+                direction,
             } => ExcitationKind::WaveguidePort {
+                direction: direction.map(|direction| LineDirection {
+                    x: f(&DIRECTION_X, direction.x),
+                    y: f(&DIRECTION_Y, direction.y),
+                    z: f(&DIRECTION_Z, direction.z),
+                }),
                 face,
                 region: region.map(|region| match region {
                     PortRegion::Span(region) => PortRegion::Span(Span {
@@ -825,7 +859,18 @@ impl<F> ExcitationKind<F> {
         if let Some(end) = self.end() {
             check_end(end, dimension)?;
         }
-        if let ExcitationKind::WaveguidePort { face, region, .. } = self {
+        if let ExcitationKind::WaveguidePort {
+            face,
+            region,
+            direction,
+            ..
+        } = self
+        {
+            if direction.is_some() && dimension != Dimension::Three {
+                return Err(ProjectError::DimensionMismatch(
+                    "only a 3D port's line runs at a slant: a direction needs a 3D project".into(),
+                ));
+            }
             if !Face::of(dimension).contains(face) {
                 return Err(ProjectError::DimensionMismatch(format!(
                     "{} projects have no face {}",
@@ -1037,6 +1082,7 @@ impl ExcitationKind<String> {
             region: None,
             reference_impedance: None,
             reference_plane: None,
+            direction: None,
         }
     }
 
@@ -1447,6 +1493,7 @@ mod tests {
             modes: vec![mode],
             reference_impedance: reference_impedance.map(str::to_owned),
             reference_plane: None,
+            direction: None,
         }
     }
 

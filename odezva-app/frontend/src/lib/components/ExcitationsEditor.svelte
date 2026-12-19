@@ -289,6 +289,16 @@
             kind: withValue(toSource(target.kind), path, value) as ExcitationKindString
         });
 
+    /** Gives the port's line a direction, at first the face's normal, or clears it. */
+    function setDirection(target: ExcitationInfo, on: boolean) {
+        if (target.kind.type !== 'waveguide_port') return;
+        const normal = target.kind.face[0];
+        const direction = on
+            ? Object.fromEntries(['x', 'y', 'z'].map((axis) => [axis, axis === normal ? '1' : '0']))
+            : undefined;
+        run(() => patchKind(target, ['direction'], direction));
+    }
+
     /** Sets the port's region, along its face, to its whole face, or clears it. */
     function setRegion(target: ExcitationInfo, on: boolean) {
         if (target.kind.type !== 'waveguide_port') return;
@@ -570,6 +580,33 @@
                                 initial="0"
                                 commit={(value) => patchKind(target, ['reference_plane'], value)} />
                         </div>
+                        {#if solid}
+                            <label class="flex items-center gap-2">
+                                <input
+                                    type="checkbox"
+                                    checked={!!kind.direction}
+                                    onchange={(event) =>
+                                        setDirection(target, event.currentTarget.checked)} />
+                                <span>The line crosses the face at a slant</span>
+                            </label>
+                            {#if kind.direction}
+                                {@const direction = kind.direction}
+                                <div class="grid grid-cols-3 gap-3">
+                                    {#each ['x', 'y', 'z'] as const as axis (axis)}
+                                        <ExprInput
+                                            label="Along {axis}"
+                                            info={direction[axis]}
+                                            commit={(value) =>
+                                                patchKind(target, ['direction', axis], value)} />
+                                    {/each}
+                                </div>
+                                <p class="text-muted text-xs">
+                                    The way the line runs, any length, either sign; up to 60° off
+                                    the face's normal. The port solves its modes across the line,
+                                    and the reference plane lies across it too.
+                                </p>
+                            {/if}
+                        {/if}
                         {#if flat}
                             {@const axis =
                                 kind.face === 'z_min' || kind.face === 'z_max' ? 'x' : 'z'}

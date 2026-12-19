@@ -425,6 +425,7 @@ impl TestMesh {
                         },
                         eta: VACUUM_IMPEDANCE,
                         basis: Vec::new(),
+                        phased: None,
                         scales: Vec::new(),
                         cutoff: 0.0,
                         line: None,
