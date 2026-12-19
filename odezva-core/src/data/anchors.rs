@@ -10,7 +10,7 @@ use crate::{
         field::FieldSet,
         geometry::{Axis, Point, Region},
         node::{NodeId, NodeRef, some_or_null},
-        object::{Shape, profile_axes},
+        object::{Shape, Vertex, profile_axes},
         transform::Affine,
     },
 };
@@ -247,7 +247,7 @@ fn box_features(min: [Real; 3], max: [Real; 3], axes: &[Axis]) -> Vec<Feature> {
 /// straight sides: a polygon's points, a box's four corners.
 fn profile_corners(profile: &Shape<Real>) -> Option<Vec<[Real; 2]>> {
     match profile {
-        Shape::Polygon { points } => Some(
+        Shape::Polygon { points, .. } => Some(
             points
                 .iter()
                 .map(|p| [p.x.unwrap_or(0.0), p.z.unwrap_or(0.0)])
@@ -259,6 +259,66 @@ fn profile_corners(profile: &Shape<Real>) -> Option<Vec<[Real; 2]>> {
         }
         _ => None,
     }
+}
+
+/// The unit normals out of a loop's sides, side k from corner k to k + 1.
+fn outward_normals(corners: &[[Real; 2]]) -> Vec<[Real; 2]> {
+    let n = corners.len();
+    let area: Real = (0..n)
+        .map(|k| {
+            let (a, b) = (corners[k], corners[(k + 1) % n]);
+            a[0] * b[1] - b[0] * a[1]
+        })
+        .sum();
+    let sign = if area >= 0.0 { 1.0 } else { -1.0 };
+    (0..n)
+        .map(|k| {
+            let (a, b) = (corners[k], corners[(k + 1) % n]);
+            let d = [b[0] - a[0], b[1] - a[1]];
+            let length = d[0].hypot(d[1]).max(Real::MIN_POSITIVE);
+            [sign * d[1] / length, -sign * d[0] / length]
+        })
+        .collect()
+}
+
+/// A polygon loop's corners and sides, their names after `prefix`: a
+/// straight side is a flat face, an arc's middle is on the arc.
+fn loop_features(points: &[Vertex<Real>], prefix: &str) -> Vec<Feature> {
+    let corners: Vec<[Real; 3]> = points.iter().map(|v| xyz(&v.at().cloned())).collect();
+    let mut features = Vec::new();
+    for (k, &corner) in corners.iter().enumerate() {
+        let next_index = (k + 1) % corners.len();
+        let next = corners[next_index];
+        features.push(Feature {
+            name: format!("{prefix}corner {k}"),
+            point: corner,
+            face: None,
+        });
+        let (point, face) = match &points[next_index].through {
+            None => (
+                middle(corner, next),
+                Some(Flat {
+                    corners: vec![corner, next],
+                }),
+            ),
+            Some(through) => {
+                let m = xyz(through);
+                let on = crate::data::contours::arc_middle(
+                    [corner[0], corner[2]],
+                    [m[0], m[2]],
+                    [next[0], next[2]],
+                )
+                .unwrap_or([m[0], m[2]]);
+                ([on[0], 0.0, on[1]], None)
+            }
+        };
+        features.push(Feature {
+            name: format!("{prefix}side {k}"),
+            point,
+            face,
+        });
+    }
+    features
 }
 
 /// A plane shape's center in its own two coordinates.
@@ -289,22 +349,35 @@ pub fn features(shape: &Shape<Real>, dimension: Dimension) -> Vec<Feature> {
     };
     match shape {
         Shape::Box { min, max } => box_features(xyz(min), xyz(max), dimension.axes()),
-        Shape::Polygon { points } => {
-            let corners: Vec<[Real; 3]> = points.iter().map(xyz).collect();
+        Shape::Polygon { points, holes } => {
+            let corners: Vec<[Real; 3]> = points.iter().map(|v| xyz(&v.at().cloned())).collect();
             let mut features = vec![center(bounds_middle(&corners))];
-            for (k, &corner) in corners.iter().enumerate() {
-                let next = corners[(k + 1) % corners.len()];
+            features.extend(loop_features(points, ""));
+            for (h, hole) in holes.iter().enumerate() {
+                features.extend(loop_features(hole, &format!("hole {h}{MEET}")));
+            }
+            features
+        }
+        Shape::Path { points, .. } => {
+            let line: Vec<[Real; 3]> = points.iter().map(|v| xyz(&v.at().cloned())).collect();
+            let mut features = vec![
+                center(bounds_middle(&line)),
+                Feature {
+                    name: "start".into(),
+                    point: line[0],
+                    face: None,
+                },
+                Feature {
+                    name: "end".into(),
+                    point: line[line.len() - 1],
+                    face: None,
+                },
+            ];
+            for (k, &corner) in line.iter().enumerate() {
                 features.push(Feature {
                     name: format!("corner {k}"),
                     point: corner,
                     face: None,
-                });
-                features.push(Feature {
-                    name: format!("side {k}"),
-                    point: middle(corner, next),
-                    face: Some(Flat {
-                        corners: vec![corner, next],
-                    }),
                 });
             }
             features
@@ -335,7 +408,10 @@ pub fn features(shape: &Shape<Real>, dimension: Dimension) -> Vec<Feature> {
             from,
             to,
             profile,
+            taper,
         } => {
+            // How far the sides have moved in at each end.
+            let inset = |w: Real| (w - from) * taper.map_or(0.0, Real::tan);
             let [pa, pb] = profile_axes(*axis);
             let lift = |[u, v]: [Real; 2], w: Real| {
                 let mut p = [0.0; 3];
@@ -347,9 +423,24 @@ pub fn features(shape: &Shape<Real>, dimension: Dimension) -> Vec<Feature> {
             let mid = (from + to) / 2.0;
             let c = profile_center(profile);
             let corners = profile_corners(profile);
+            // A corner where the sides have moved in by `d`.
+            let moved = |corners: &[[Real; 2]], k: usize, d: Real| -> [Real; 2] {
+                let n = corners.len();
+                let p = corners[k];
+                if d == 0.0 {
+                    return p;
+                }
+                let normals = outward_normals(corners);
+                let (a, b) = (normals[(k + n - 1) % n], normals[k]);
+                let scale = 1.0 + a[0] * b[0] + a[1] * b[1];
+                let miter = [(a[0] + b[0]) / scale, (a[1] + b[1]) / scale];
+                [p[0] - d * miter[0], p[1] - d * miter[1]]
+            };
             let cap = |w: Real| {
                 corners.as_ref().map(|corners| Flat {
-                    corners: corners.iter().map(|&p| lift(p, w)).collect(),
+                    corners: (0..corners.len())
+                        .map(|k| lift(moved(corners, k, inset(w)), w))
+                        .collect(),
                 })
             };
             let mut features = vec![
@@ -368,26 +459,31 @@ pub fn features(shape: &Shape<Real>, dimension: Dimension) -> Vec<Feature> {
             if let Some(corners) = &corners {
                 let n = corners.len();
                 for k in 0..n {
-                    let (p, q) = (corners[k], corners[(k + 1) % n]);
-                    let side = [(p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0];
+                    let next = (k + 1) % n;
+                    let p = |w: Real| moved(corners, k, inset(w));
+                    let q = |w: Real| moved(corners, next, inset(w));
+                    let side = |w: Real| {
+                        let (p, q) = (p(w), q(w));
+                        [(p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0]
+                    };
                     let mut add =
                         |name: String, point, face| features.push(Feature { name, point, face });
                     add(
                         format!("side {k}"),
-                        lift(side, mid),
+                        lift(side(mid), mid),
                         Some(Flat {
                             corners: vec![
-                                lift(p, *from),
-                                lift(q, *from),
-                                lift(q, *to),
-                                lift(p, *to),
+                                lift(p(*from), *from),
+                                lift(q(*from), *from),
+                                lift(q(*to), *to),
+                                lift(p(*to), *to),
                             ],
                         }),
                     );
-                    add(format!("corner {k}"), lift(p, mid), None);
+                    add(format!("corner {k}"), lift(p(mid), mid), None);
                     for (end, w) in [("start", *from), ("end", *to)] {
-                        add(format!("{end}{MEET}side {k}"), lift(side, w), None);
-                        add(format!("{end}{MEET}corner {k}"), lift(p, w), None);
+                        add(format!("{end}{MEET}side {k}"), lift(side(w), w), None);
+                        add(format!("{end}{MEET}corner {k}"), lift(p(w), w), None);
                     }
                 }
             }
@@ -616,9 +712,11 @@ mod tests {
 
     #[test]
     fn polygons_and_extrusions_name_sides_and_corners_by_index() {
-        let triangle = Shape::Polygon {
-            points: vec![p(0.0, None, 0.0), p(4.0, None, 0.0), p(0.0, None, 2.0)],
-        };
+        let triangle = Shape::polygon(vec![
+            p(0.0, None, 0.0),
+            p(4.0, None, 0.0),
+            p(0.0, None, 2.0),
+        ]);
         let at = |shape: &Shape<Real>, name| feature(shape, Dimension::Two, name).unwrap().point;
         assert_eq!(at(&triangle, "corner 1"), [4.0, 0.0, 0.0]);
         assert_eq!(at(&triangle, "side 1"), [2.0, 0.0, 1.0]);
@@ -629,6 +727,7 @@ mod tests {
             from: 1.0,
             to: 3.0,
             profile: Box::new(triangle),
+            taper: None,
         };
         let at3 = |name| feature(&prism, Dimension::Three, name).unwrap().point;
         assert_eq!(at3("start"), [2.0, 1.0, 1.0]);

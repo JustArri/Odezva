@@ -531,7 +531,8 @@
                           axis: 'y',
                           from: box.min[1],
                           to: box.max[1],
-                          profile
+                          profile,
+                          taper: 0
                       }
                   );
               })

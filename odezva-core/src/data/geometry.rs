@@ -200,6 +200,18 @@ impl<F> Point<F> {
     }
 }
 
+impl<F: Clone> Point<&F> {
+    /// The point with its fields cloned.
+    pub fn cloned(&self) -> Point<F> {
+        Point {
+            anchor: self.anchor.clone(),
+            x: self.x.cloned(),
+            y: self.y.cloned(),
+            z: self.z.cloned(),
+        }
+    }
+}
+
 impl<F> FieldSet<F> for Point<F> {
     type With<G> = Point<G>;
 

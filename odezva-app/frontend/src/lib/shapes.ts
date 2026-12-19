@@ -4,8 +4,18 @@ import type {
     PointString,
     ProjectDetails,
     ShapeExprInfo,
-    ShapeString
+    ShapeString,
+    VertexExprInfo,
+    VertexString
 } from '$lib/generated/editor/models';
+import {
+    boundarySegments,
+    pathLine,
+    polygonLoops,
+    traceLoops,
+    loopsContain,
+    type Corner
+} from '$lib/contours';
 import type { ObjectInfo } from '$lib/nodes';
 import { constant } from '$lib/geometry';
 import { apply, objectWorld, type Affine, type XZ } from '$lib/transform';
@@ -14,11 +24,12 @@ import { bodyBounds, bodyLeaves, drawnBodies } from '$lib/tree';
 export type ShapeType = ShapeString['type'];
 
 /** The shapes of the x–z plane, which 2D projects take. */
-export type PlaneShapeType = 'box' | 'polygon' | 'circle' | 'ellipse' | 'ring';
+export type PlaneShapeType = 'box' | 'polygon' | 'path' | 'circle' | 'ellipse' | 'ring';
 
 export const planeShapeLabels: Record<PlaneShapeType, string> = {
     box: 'Rectangle',
     polygon: 'Polygon',
+    path: 'Path (trace)',
     circle: 'Circle',
     ellipse: 'Ellipse',
     ring: 'Ring or arc'
@@ -45,6 +56,14 @@ const point = (p: PointExprInfo): PointString => ({
 
 const optional = (info: Info | undefined | null) => (info ? info.expression : undefined);
 
+/** A polygon's or a path's point as a request gives it. */
+export const vertexSource = (v: VertexExprInfo): VertexString => ({
+    ...point(v as PointExprInfo),
+    ...(v.through ? { through: point(v.through) } : {}),
+    ...(v.fillet ? { fillet: v.fillet.expression } : {}),
+    ...(v.chamfer ? { chamfer: v.chamfer.expression } : {})
+});
+
 /** The shape as a request gives it: its expressions. */
 export function shapeSource(shape: ShapeExprInfo): ShapeString {
     switch (shape.type) {
@@ -57,7 +76,17 @@ export function shapeSource(shape: ShapeExprInfo): ShapeString {
         case 'polygon':
             return {
                 type: 'polygon',
-                points: shape.points.map(point)
+                points: shape.points.map(vertexSource),
+                ...(shape.holes?.length
+                    ? { holes: shape.holes.map((hole) => hole.map(vertexSource)) }
+                    : {})
+            };
+        case 'path':
+            return {
+                type: 'path',
+                points: shape.points.map(vertexSource),
+                width: shape.width.expression,
+                ...(shape.ends && shape.ends !== 'round' ? { ends: shape.ends } : {})
             };
         case 'circle':
             return {
@@ -106,7 +135,8 @@ export function shapeSource(shape: ShapeExprInfo): ShapeString {
                 axis: shape.axis,
                 from: shape.from.expression,
                 to: shape.to.expression,
-                profile: shapeSource(shape.profile)
+                profile: shapeSource(shape.profile),
+                ...(shape.taper ? { taper: shape.taper.expression } : {})
             };
     }
 }
@@ -129,7 +159,7 @@ export function withField(shape: ShapeString, path: string, expression: string):
     return copy as ShapeString;
 }
 
-const OPTIONAL = new Set(['start_angle', 'end_angle']);
+const OPTIONAL = new Set(['start_angle', 'end_angle', 'fillet', 'chamfer', 'taper', 'through']);
 
 const fmt = (value: number) => String(Number(value.toPrecision(6)));
 
@@ -158,6 +188,17 @@ export function shapeIn(
                     { x: center.x, z: fmt(z1) }
                 ]
             };
+        case 'path': {
+            const z = center.z;
+            return {
+                type,
+                points: [
+                    { x: fmt(x0), z },
+                    { x: fmt(x1), z }
+                ],
+                width: fmt(Math.max(rz, (x1 - x0) / 20))
+            };
+        }
         case 'circle':
             return { type, center, radius: fmt(r) };
         case 'ellipse':
@@ -181,6 +222,8 @@ const IDENTITY_AXES: Matrix = [
  */
 export type Outline =
     | { kind: 'polygon'; points: XZ[] }
+    /** Loops filled by the nonzero rule: a polygon with arcs, bevels or holes, or a trace. */
+    | { kind: 'loops'; loops: XZ[][] }
     | { kind: 'ellipse'; center: XZ; axes: Matrix }
     | {
           kind: 'ring';
@@ -222,9 +265,28 @@ export function outline(shape: ShapeExprInfo): Outline | null {
             return { kind: 'polygon', points: [min, [max[0], min[1]], max, [min[0], max[1]]] };
         }
         case 'polygon': {
-            const points = shape.points.map(xz);
-            if (points.some((p) => !p) || points.length < 3) return null;
-            return { kind: 'polygon', points: points as XZ[] };
+            const holes = shape.holes ?? [];
+            const plain =
+                !holes.length && shape.points.every((v) => !v.through && !v.fillet && !v.chamfer);
+            if (plain) {
+                const points = shape.points.map((v) => xz(v as PointExprInfo));
+                if (points.some((p) => !p) || points.length < 3) return null;
+                return { kind: 'polygon', points: points as XZ[] };
+            }
+            const outer = corners(shape.points);
+            const inner = holes.map(corners);
+            if (!outer || outer.length < 3 || inner.some((hole) => !hole || hole.length < 3))
+                return null;
+            return { kind: 'loops', loops: polygonLoops(outer, inner as Corner[][]) };
+        }
+        case 'path': {
+            const line = corners(shape.points);
+            const width = value(shape.width);
+            if (!line || line.length < 2 || width == null || width <= 0) return null;
+            return {
+                kind: 'loops',
+                loops: traceLoops(pathLine(line), width / 2, shape.ends === 'flat')
+            };
         }
         case 'circle': {
             const [center, r] = [xz(shape.center), value(shape.radius)];
@@ -273,11 +335,30 @@ export function outline(shape: ShapeExprInfo): Outline | null {
     }
 }
 
+/** Points with what they carry, as values; `null` while one has none. */
+function corners(points: VertexExprInfo[]): Corner[] | null {
+    const out: Corner[] = [];
+    for (const v of points) {
+        const at = xz(v as PointExprInfo);
+        const through = v.through ? xz(v.through) : undefined;
+        const fillet = v.fillet ? value(v.fillet) : undefined;
+        const chamfer = v.chamfer ? value(v.chamfer) : undefined;
+        if (!at || through === null || fillet === null || chamfer === null) return null;
+        out.push({ at, through, fillet, chamfer });
+    }
+    return out;
+}
+
 /** The outline moved by `map`. */
 export function placed(shape: Outline, map: Affine): Outline {
     switch (shape.kind) {
         case 'polygon':
             return { kind: 'polygon', points: shape.points.map((p) => apply(map, p)) };
+        case 'loops':
+            return {
+                kind: 'loops',
+                loops: shape.loops.map((loop) => loop.map((p) => apply(map, p)))
+            };
         case 'ellipse':
         case 'ring':
             return { ...shape, center: apply(map, shape.center), axes: product(map.m, shape.axes) };
@@ -292,6 +373,7 @@ function boundsOf(points: XZ[]): Bounds {
 
 /** Whether an outline holds a point, its edge included. */
 export function outlineContains(shape: Outline, [x, z]: XZ): boolean {
+    if (shape.kind === 'loops') return loopsContain(shape.loops, [x, z]);
     if (shape.kind === 'polygon') {
         let inside = false;
         const points = shape.points;
@@ -320,6 +402,8 @@ export function outlineBounds(shape: Outline): Bounds {
     switch (shape.kind) {
         case 'polygon':
             return boundsOf(shape.points);
+        case 'loops':
+            return boundsOf(shape.loops.flat());
         case 'ellipse':
         case 'ring': {
             const [x, z] = shape.center;
@@ -356,7 +440,8 @@ export function outlineBounds(shape: Outline): Bounds {
 /**
  * SVG path data for an outline in its own frame (`outline` gives it), in
  * project units with z negated: the caller flips z and places it with
- * `svgMatrix`. Rings use the even-odd rule.
+ * `svgMatrix`. Fill by the nonzero rule: loops turn so that it holds
+ * their holes.
  */
 export function outlinePath(shape: Outline): string {
     const f = (n: number) => Number(n.toPrecision(9));
@@ -364,6 +449,8 @@ export function outlinePath(shape: Outline): string {
     switch (shape.kind) {
         case 'polygon':
             return `M ${shape.points.map(pt).join(' L ')} Z`;
+        case 'loops':
+            return shape.loops.map((loop) => `M ${loop.map(pt).join(' L ')} Z`).join(' ');
         case 'ellipse': {
             const [a, b] = [shape.axes[0][0], shape.axes[1][1]];
             const [cx, cz] = shape.center;
@@ -377,11 +464,13 @@ export function outlinePath(shape: Outline): string {
                 center[0] + r * Math.cos(angle),
                 center[1] + r * Math.sin(angle)
             ];
-            const circle = (r: number) => {
+            // The inner circle turns the other way, so the nonzero rule
+            // leaves it out.
+            const circle = (r: number, back = 0) => {
                 const [p1, p2] = [pt(at(r, 0)), pt(at(r, Math.PI))];
-                return `M ${p1} A ${f(r)} ${f(r)} 0 1 0 ${p2} A ${f(r)} ${f(r)} 0 1 0 ${p1} Z`;
+                return `M ${p1} A ${f(r)} ${f(r)} 0 1 ${back} ${p2} A ${f(r)} ${f(r)} 0 1 ${back} ${p1} Z`;
             };
-            if (!sector) return inner > 0 ? `${circle(outer)} ${circle(inner)}` : circle(outer);
+            if (!sector) return inner > 0 ? `${circle(outer)} ${circle(inner, 1)}` : circle(outer);
             const { start, sweep } = sector;
             const end = start + sweep;
             const large = sweep > Math.PI ? 1 : 0;
@@ -391,6 +480,48 @@ export function outlinePath(shape: Outline): string {
             return `${outerArc} L ${pt(at(inner, end))} A ${f(inner)} ${f(inner)} 0 ${large} 1 ${pt(at(inner, start))} Z`;
         }
     }
+}
+
+/** An outline's edges as loops of points, its curves in short chords. */
+export function outlineLoops(shape: Outline): XZ[][] {
+    switch (shape.kind) {
+        case 'polygon':
+            return [shape.points];
+        case 'loops':
+            return shape.loops;
+        case 'ellipse':
+        case 'ring': {
+            const { center, axes } = shape;
+            const at = (r: number, t: number): XZ => {
+                const [dx, dz] = times(axes, [r * Math.cos(t), r * Math.sin(t)]);
+                return [center[0] + dx, center[1] + dz];
+            };
+            const arc = (r: number, start: number, sweep: number) =>
+                Array.from({ length: 65 }, (_, k) => at(r, start + (sweep * k) / 64));
+            if (shape.kind === 'ellipse') return [arc(1, 0, TAU).slice(0, -1)];
+            const { inner, outer, sector } = shape;
+            if (!sector) {
+                const loops = [arc(outer, 0, TAU).slice(0, -1)];
+                if (inner > 0) loops.push(arc(inner, 0, TAU).slice(0, -1));
+                return loops;
+            }
+            const back = inner > 0 ? arc(inner, sector.start, sector.sweep).reverse() : [center];
+            return [[...arc(outer, sector.start, sector.sweep), ...back]];
+        }
+    }
+}
+
+/**
+ * SVG path data for the edges to stroke when they are not `outlinePath`'s:
+ * a trace's parts overlap, and only their union's boundary is drawn.
+ */
+export function outlineEdges(shape: Outline): string | null {
+    if (shape.kind !== 'loops' || shape.loops.length < 2) return null;
+    const f = (n: number) => Number(n.toPrecision(9));
+    const pt = ([x, z]: XZ) => `${f(x)} ${f(-z)}`;
+    return boundarySegments(shape.loops)
+        .map(([a, b]) => `M ${pt(a)} L ${pt(b)}`)
+        .join(' ');
 }
 
 /** An object's outline where it is, after its and its groups' transforms. */

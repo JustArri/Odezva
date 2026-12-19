@@ -11,8 +11,9 @@
 use crate::{
     Real,
     data::{
+        contours::Piece,
         geometry::Point,
-        object::profile_axes,
+        object::{PathEnds, profile_axes},
         shapes::{Outline, Solid},
         transform::Affine,
     },
@@ -311,6 +312,7 @@ impl Solid {
                 from,
                 to,
                 profile,
+                taper,
             } => {
                 let [a, b] = profile_axes(*axis);
                 let (w, a, b) = (index(*axis), index(a), index(b));
@@ -324,19 +326,44 @@ impl Solid {
                 let along = pieces(to - from, step, 1);
                 let height = |k: usize| from + (to - from) * k as Real / along as Real;
                 for segment in boundary(profile, step) {
+                    // Out of the profile, so a taper moves the side against
+                    // it.
+                    let probe = step * SIDE_STEP;
+                    let outward = if profile.contains(&Point::xz(
+                        segment.mid[0] + probe * segment.normal[0],
+                        segment.mid[1] + probe * segment.normal[1],
+                    )) {
+                        [-segment.normal[0], -segment.normal[1]]
+                    } else {
+                        segment.normal
+                    };
+                    let at = |p: [Real; 2], k: usize| {
+                        let d = (height(k) - from) * taper;
+                        lift([p[0] - d * outward[0], p[1] - d * outward[1]], height(k))
+                    };
                     for k in 0..along {
                         let corners = [
-                            lift(segment.a, height(k)),
-                            lift(segment.b, height(k)),
-                            lift(segment.b, height(k + 1)),
-                            lift(segment.a, height(k + 1)),
+                            at(segment.a, k),
+                            at(segment.b, k),
+                            at(segment.b, k + 1),
+                            at(segment.a, k + 1),
                         ];
-                        let normal = lift(segment.normal, 0.0);
+                        let mut normal = lift(outward, 0.0);
+                        normal[w] = *taper;
+                        let normal = unit(normal);
                         let shape = outer(unit(sub(corners[1], corners[0])), segment.curvature);
                         for triangle in [[0, 1, 2], [0, 2, 3]] {
                             let corners = triangle.map(|i| corners[i]);
-                            let mut at = lift(segment.mid, 0.0);
-                            at[w] = corners.iter().map(|p| p[w]).sum::<Real>() / 3.0;
+                            let middle = corners.iter().map(|p| p[w]).sum::<Real>() / 3.0;
+                            let d = (middle - from) * taper;
+                            let mut at = lift(
+                                [
+                                    segment.mid[0] - d * outward[0],
+                                    segment.mid[1] - d * outward[1],
+                                ],
+                                0.0,
+                            );
+                            at[w] = middle;
                             out.push(Facet {
                                 corners,
                                 at,
@@ -349,8 +376,15 @@ impl Solid {
                 // The caps: squares over the profile's bounds, each triangle
                 // kept where its centroid lies in the profile.
                 let bounds = profile.bounds();
-                let (x0, z0) = (bounds.min.x.unwrap_or(0.0), bounds.min.z.unwrap_or(0.0));
-                let (x1, z1) = (bounds.max.x.unwrap_or(0.0), bounds.max.z.unwrap_or(0.0));
+                let grow = (-(to - from) * taper).max(0.0);
+                let (x0, z0) = (
+                    bounds.min.x.unwrap_or(0.0) - grow,
+                    bounds.min.z.unwrap_or(0.0) - grow,
+                );
+                let (x1, z1) = (
+                    bounds.max.x.unwrap_or(0.0) + grow,
+                    bounds.max.z.unwrap_or(0.0) + grow,
+                );
                 let (nx, nz) = (pieces(x1 - x0, step, 1), pieces(z1 - z0, step, 1));
                 let corner = |i: usize, k: usize| {
                     [
@@ -373,10 +407,10 @@ impl Solid {
                                 (flat[0][0] + flat[1][0] + flat[2][0]) / 3.0,
                                 (flat[0][1] + flat[1][1] + flat[2][1]) / 3.0,
                             ];
-                            if !profile.contains(&Point::xz(centroid[0], centroid[1])) {
-                                continue;
-                            }
                             for cap in [*from, *to] {
+                                if !profile.contains_at(centroid, (cap - from) * taper) {
+                                    continue;
+                                }
                                 out.push(Facet {
                                     corners: flat.map(|p| lift(p, cap)),
                                     at: lift(centroid, cap),
@@ -608,9 +642,132 @@ fn boundary(profile: &Outline, step: Real) -> Vec<Segment> {
                 }
             }
         }
+        Outline::Contour {
+            center,
+            axes,
+            loops,
+        } => {
+            for piece in loops.iter().flatten() {
+                piece_boundary(&mut out, center, axes, piece, 0.0, step);
+            }
+        }
+        Outline::Trace {
+            center,
+            axes,
+            pieces,
+            half,
+            ends,
+        } => {
+            // Every curve the edge may follow, kept where the trace's
+            // inside changes across it: each side of each piece, circles
+            // about its bends and round ends, flat ends straight across.
+            let mut candidates = Vec::new();
+            for piece in pieces {
+                for side in [-half, *half] {
+                    piece_boundary(&mut candidates, center, axes, piece, side, step);
+                }
+            }
+            let last = pieces.len() - 1;
+            let mut joints: Vec<[Real; 2]> = pieces.iter().skip(1).map(|p| p.start()).collect();
+            let place = |q: [Real; 2]| {
+                [
+                    center[0] + axes[0][0] * q[0] + axes[0][1] * q[1],
+                    center[1] + axes[1][0] * q[0] + axes[1][1] * q[1],
+                ]
+            };
+            match ends {
+                PathEnds::Round => joints.extend([pieces[0].start(), pieces[last].end()]),
+                PathEnds::Flat => {
+                    for (point, piece) in [
+                        (pieces[0].start(), &pieces[0]),
+                        (pieces[last].end(), &pieces[last]),
+                    ] {
+                        let tangent = piece_tangent(piece, point);
+                        let across = [-tangent[1] * half, tangent[0] * half];
+                        straight(
+                            &mut candidates,
+                            place([point[0] - across[0], point[1] - across[1]]),
+                            place([point[0] + across[0], point[1] + across[1]]),
+                            step,
+                        );
+                    }
+                }
+            }
+            for joint in joints {
+                arc(&mut candidates, place(joint), axes, *half, (0.0, TAU), step);
+            }
+            let probe = step * SIDE_STEP;
+            out.extend(candidates.into_iter().filter(|segment| {
+                let off = |sign: Real| {
+                    Point::xz(
+                        segment.mid[0] + sign * probe * segment.normal[0],
+                        segment.mid[1] + sign * probe * segment.normal[1],
+                    )
+                };
+                profile.contains(&off(1.0)) != profile.contains(&off(-1.0))
+            }));
+        }
         Outline::Interval { .. } | Outline::Solid { .. } | Outline::Boolean { .. } => {}
     }
     out
+}
+
+/// A piece's unit direction at its point `at`, along it.
+fn piece_tangent(piece: &Piece, at: [Real; 2]) -> [Real; 2] {
+    match *piece {
+        Piece::Line { a, b } => {
+            let d = [b[0] - a[0], b[1] - a[1]];
+            let length = d[0].hypot(d[1]).max(Real::MIN_POSITIVE);
+            [d[0] / length, d[1] / length]
+        }
+        Piece::Arc { center, sweep, .. } => {
+            let r = [at[0] - center[0], at[1] - center[1]];
+            let length = r[0].hypot(r[1]).max(Real::MIN_POSITIVE);
+            let s = sweep.signum();
+            [-s * r[1] / length, s * r[0] / length]
+        }
+    }
+}
+
+/// A piece at `center + axes·q`, moved `side` to its left (a line) or out
+/// from its center (an arc), in segments of about `step`.
+fn piece_boundary(
+    out: &mut Vec<Segment>,
+    center: &[Real; 2],
+    axes: &[[Real; 2]; 2],
+    piece: &Piece,
+    side: Real,
+    step: Real,
+) {
+    let place = |q: [Real; 2]| {
+        [
+            center[0] + axes[0][0] * q[0] + axes[0][1] * q[1],
+            center[1] + axes[1][0] * q[0] + axes[1][1] * q[1],
+        ]
+    };
+    match *piece {
+        Piece::Line { a, b } => {
+            let t = piece_tangent(piece, a);
+            let left = [-t[1] * side, t[0] * side];
+            straight(
+                out,
+                place([a[0] + left[0], a[1] + left[1]]),
+                place([b[0] + left[0], b[1] + left[1]]),
+                step,
+            );
+        }
+        Piece::Arc {
+            center: c,
+            radius,
+            start,
+            sweep,
+        } => {
+            let r = radius + side;
+            if r > 0.0 {
+                arc(out, place(c), axes, r, (start, sweep), step);
+            }
+        }
+    }
 }
 
 fn sub(a: [Real; 3], b: [Real; 3]) -> [Real; 3] {
@@ -819,6 +976,7 @@ mod tests {
                 start_angle: None,
                 end_angle: None,
             }),
+            taper: None,
         })
         .facets(0.05);
         for facet in facets.iter().filter(|f| f.normal[1].abs() < 0.5) {

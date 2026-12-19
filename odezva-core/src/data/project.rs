@@ -5330,11 +5330,11 @@ mod tests {
             .create_object(ObjectInput::new(
                 "bow tie",
                 VACUUM,
-                Shape::Polygon {
-                    points: [("0", "0"), ("2", "2"), ("2", "0"), ("0", "1")]
+                Shape::polygon(
+                    [("0", "0"), ("2", "2"), ("2", "0"), ("0", "1")]
                         .map(|(x, z)| Point::xz(x.into(), z.into()))
                         .to_vec(),
-                },
+                ),
             ))
             .unwrap();
         let ring = project
@@ -5368,9 +5368,7 @@ mod tests {
         );
 
         // Requests that fields cannot check are refused at once.
-        let two_points = Shape::Polygon {
-            points: vec![Point::xz("0".into(), "0".into()); 2],
-        };
+        let two_points = Shape::polygon(vec![Point::xz("0".into(), "0".into()); 2]);
         assert!(matches!(
             project.create_object(ObjectInput::new("line", VACUUM, two_points)),
             Err(ProjectError::InvalidShape(_))
@@ -5386,6 +5384,82 @@ mod tests {
             project.create_object(ObjectInput::new("half", VACUUM, half_sector)),
             Err(ProjectError::InvalidShape(_))
         ));
+    }
+
+    #[test]
+    fn profiles_with_arcs_holes_bevels_and_paths_are_checked_in_the_model() {
+        let mut project = project_2d();
+        fn add(
+            project: &mut Project,
+            name: &str,
+            shape: serde_json::Value,
+        ) -> Result<NodeId, ProjectError> {
+            let shape = serde_json::from_value(shape).unwrap();
+            project.create_object(ObjectInput::new(name, VACUUM, shape))
+        }
+        let square = |h: f64, at: f64| {
+            serde_json::json!([
+                { "x": (at - h).to_string(), "z": (at - h).to_string() },
+                { "x": (at + h).to_string(), "z": (at - h).to_string() },
+                { "x": (at + h).to_string(), "z": (at + h).to_string(), "fillet": "0.1" },
+                { "x": (at - h).to_string(), "z": (at + h).to_string() },
+            ])
+        };
+        add(
+            &mut project,
+            "plate",
+            serde_json::json!({ "type": "polygon", "points": [
+                { "x": "0", "z": "0" }, { "x": "8", "z": "0", "chamfer": "1" },
+                { "x": "8", "z": "8" },
+                { "x": "0", "z": "8", "through": { "x": "4", "z": "9" } } ],
+                "holes": [square(1.0, 4.0)] }),
+        )
+        .unwrap();
+        add(
+            &mut project,
+            "track",
+            serde_json::json!({ "type": "path", "width": "0.5", "ends": "flat", "points": [
+                { "x": "10", "z": "0" }, { "x": "14", "z": "0" },
+                { "x": "16", "z": "2", "through": { "x": "15.4", "z": "0.6" } } ] }),
+        )
+        .unwrap();
+        let outside = add(
+            &mut project,
+            "outside",
+            serde_json::json!({ "type": "polygon", "points": square(2.0, 0.0),
+                "holes": [square(1.0, 5.0)] }),
+        )
+        .unwrap();
+        let too_round = add(
+            &mut project,
+            "too round",
+            serde_json::json!({ "type": "polygon", "points": [
+                { "x": "0", "z": "0" }, { "x": "1", "z": "0", "fillet": "5" },
+                { "x": "1", "z": "1" } ] }),
+        )
+        .unwrap();
+        let object = |id| IssueTarget::Node { id };
+        assert_eq!(
+            issue_codes(&mut project),
+            [
+                (object(outside), IssueCode::InvalidShape),
+                (object(too_round), IssueCode::InvalidShape),
+            ]
+        );
+
+        // A path's first point has no edge to bend, and its bends no corner.
+        for points in [
+            serde_json::json!([{ "x": "0", "z": "0", "through": { "x": "1", "z": "1" } },
+                { "x": "2", "z": "0" }]),
+            serde_json::json!([{ "x": "0", "z": "0" }, { "x": "2", "z": "0", "fillet": "1" },
+                { "x": "2", "z": "2" }]),
+        ] {
+            let shape = serde_json::json!({ "type": "path", "width": "1", "points": points });
+            assert!(matches!(
+                add(&mut project, "bent", shape),
+                Err(ProjectError::InvalidShape(_))
+            ));
+        }
     }
 
     #[test]
