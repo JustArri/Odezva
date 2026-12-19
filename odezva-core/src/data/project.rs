@@ -3345,6 +3345,8 @@ mod tests {
         } = &mut kind
         {
             modes.push(Mode::Tem {
+                voltage: None,
+                current: None,
                 polarization: Polarization { angle: "45".into() },
             });
             *impedance = Some("-5".into());
@@ -4593,6 +4595,8 @@ mod tests {
                 modes: numbers
                     .iter()
                     .map(|&number| Mode::Eigenmode {
+                        voltage: None,
+                        current: None,
                         system: None,
                         number,
                     })
@@ -4641,6 +4645,8 @@ mod tests {
                 max: Point::z("2".into()),
             }));
             modes[0] = Mode::Eigenmode {
+                voltage: None,
+                current: None,
                 system: Some(System::TeY),
                 number: 1,
             };
@@ -4652,6 +4658,8 @@ mod tests {
         let mut systemic = port("systemic", None, &[1]);
         if let ExcitationKind::WaveguidePort { modes, .. } = &mut systemic.kind {
             modes[0] = Mode::Eigenmode {
+                voltage: None,
+                current: None,
                 system: Some(System::TeY),
                 number: 1,
             };

@@ -1167,6 +1167,8 @@ fn eigen_port(
                 modes: modes
                     .iter()
                     .map(|&(system, number)| Mode::Eigenmode {
+                        voltage: None,
+                        current: None,
                         system: Some(system),
                         number,
                     })
@@ -1877,6 +1879,8 @@ fn moving_the_reference_planes_matches_a_shorter_guide() {
                         face,
                         region: None,
                         modes: vec![Mode::Eigenmode {
+                            voltage: None,
+                            current: None,
                             system: Some(System::TeY),
                             number: 1,
                         }],
@@ -2620,6 +2624,8 @@ fn a_discrete_port_across_a_plate_line_sees_both_halves() {
                     position: Point::xz("0".into(), "30".into()),
                     end: Some(Point::xz("10".into(), "30".into())),
                     modes: vec![Mode::Tem {
+                        voltage: None,
+                        current: None,
                         polarization: Polarization { angle: "0".into() },
                     }],
                     impedance: Some(resistance.to_string()),
@@ -3572,6 +3578,8 @@ fn a_voltage_path_across_a_discrete_port_reads_its_voltage() {
                 position: Point::xz("0".into(), "30".into()),
                 end: Some(Point::xz("10".into(), "30".into())),
                 modes: vec![Mode::Tem {
+                    voltage: None,
+                    current: None,
                     polarization: Polarization { angle: "0".into() },
                 }],
                 impedance: Some("10".into()),
@@ -3693,4 +3701,291 @@ fn a_loop_around_a_conducting_rod_carries_the_current_the_series_says() {
     }
     eprintln!("the loop's current off by {worst:.2e}");
     assert!(worst < 0.03, "the loop's current off by {worst}");
+}
+
+/// A port with TM_y mode 1 and, where given, a voltage path along its
+/// face from `path.0` to `path.1` mm, referred to `reference` Ω.
+fn path_port(
+    project: &mut Project,
+    name: &str,
+    face: Face,
+    path: Option<(&str, &str)>,
+    region: Option<(&str, &str)>,
+    reference: Option<&str>,
+) {
+    use crate::data::excitation::ModeVoltage;
+    let along = |value: &str| Point {
+        x: Some(value.to_owned()),
+        y: None,
+        z: None,
+    };
+    project
+        .create_excitation(ExcitationInput {
+            name: name.into(),
+            signal: None,
+            kind: ExcitationKind::WaveguidePort {
+                face,
+                region: region.map(|(start, end)| {
+                    PortRegion::Span(Span {
+                        start: start.into(),
+                        end: end.into(),
+                    })
+                }),
+                modes: vec![Mode::Eigenmode {
+                    system: Some(System::TmY),
+                    number: 1,
+                    voltage: path.map(|(start, end)| ModeVoltage {
+                        position: along(start),
+                        end: along(end),
+                    }),
+                    current: None,
+                }],
+                reference_impedance: reference.map(Into::into),
+                reference_plane: None,
+            },
+        })
+        .unwrap();
+}
+
+fn s_matrix_data(results: &Results<Array>) -> &crate::jobs::results::SMatrix<Array> {
+    results
+        .outputs
+        .iter()
+        .find_map(|output| match &output.data {
+            OutputData::SMatrix(matrix) => Some(matrix),
+            _ => None,
+        })
+        .expect("an S-matrix")
+}
+
+#[test]
+fn a_parallel_plate_lines_impedance_is_eta_times_its_gap() {
+    // Plates 20 mm apart: η₀ · 20 mm for 1 m of y, 7.53 Ω.
+    let mut project = project_in("20", "60", Boundary::Electric, Boundary::Open, ("1", "10"));
+    path_port(
+        &mut project,
+        "in",
+        Face::ZMin,
+        Some(("0", "20")),
+        None,
+        None,
+    );
+    let setup = project
+        .create_setup(SetupInput {
+            name: "td".into(),
+            setup: SolverSetup::new("fdtd_2d").with("cells_per_wavelength", "20"),
+        })
+        .unwrap();
+    let spec = JobSpec::new(&project, setup, None).unwrap();
+    let survey = crate::jobs::solver::port_modes_job(&spec, &Fdtd2d)
+        .unwrap()
+        .expect("the 2D FDTD solves port modes");
+    let number = |name: &str| match &survey.values[name] {
+        crate::jobs::results::DiagnosticValue::Number { value, .. } => *value,
+        _ => panic!("no {name}"),
+    };
+    let expected = 376.730_313_668 * 0.02;
+    let z = number("0.0.line_impedance");
+    assert!(
+        (z / expected - 1.0).abs() < 5e-3,
+        "{z} Ω against {expected}"
+    );
+    assert!((number("0.0.voltage").powi(2) - z).abs() < 1e-9 * z);
+}
+
+/// A parallel-plate line half filled with εr 4 along x, its TM_y mode
+/// dispersive, between ports whose paths cross the gap (the out port's
+/// reversed if asked; none if `paths` is false), referred to `reference`.
+fn half_filled_line(paths: bool, reference: Option<&str>, reversed: bool) -> Results<Array> {
+    let mut project = project_in("20", "60", Boundary::Electric, Boundary::Open, ("1", "10"));
+    let fill = material(&mut project, "4", "0");
+    project
+        .create_object(ObjectInput::new(
+            "fill",
+            fill,
+            Shape::rectangle(("0", "0"), ("10", "60")),
+        ))
+        .unwrap();
+    let path = |path| paths.then_some(path);
+    path_port(
+        &mut project,
+        "in",
+        Face::ZMin,
+        path(("0", "20")),
+        None,
+        reference,
+    );
+    let out = if reversed { ("20", "0") } else { ("0", "20") };
+    path_port(&mut project, "out", Face::ZMax, path(out), None, reference);
+    s_parameters(&mut project);
+    run_setup(
+        &mut project,
+        SolverSetup::new("fdtd_2d")
+            .with("cells_per_wavelength", "20")
+            .with("min_cell_size", "0.01")
+            .with_choice("stop", "energy_decay")
+            .with("level_db", "-60"),
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_line_against_another_reference_is_renormalized_at_each_frequency() {
+    let own = half_filled_line(true, None, false);
+    let other = half_filled_line(true, Some("20"), false);
+    let reversed = half_filled_line(true, None, true);
+    let modal = half_filled_line(false, None, false);
+    let (own, other, reversed, modal) = (
+        s_matrix_data(&own),
+        s_matrix_data(&other),
+        s_matrix_data(&reversed),
+        s_matrix_data(&modal),
+    );
+    assert!(modal.line_impedances.is_none());
+    let lines = real(&own.line_impedances.as_ref().expect("line impedances").data).to_vec();
+    let frequencies = real(&own.frequencies.data).to_vec();
+    let n = own.terminals.len();
+    assert_eq!(n, 2);
+    // Its own references follow the line; a given one does not.
+    assert!(own.reference_impedance_spectrum.is_some());
+    assert!(other.reference_impedance_spectrum.is_none());
+    assert_eq!(other.reference_impedances, [20.0, 20.0]);
+    let (low, high) = lines
+        .iter()
+        .fold((f64::INFINITY, 0.0_f64), |(l, h), &z| (l.min(z), h.max(z)));
+    eprintln!("the line's impedance runs from {low:.4} to {high:.4} Ω");
+    assert!(low > 0.0 && high.is_finite());
+    let (s_own, s_other, s_reversed, s_modal) = (
+        complex(&own.values.data),
+        complex(&other.values.data),
+        complex(&reversed.values.data),
+        complex(&modal.values.data),
+    );
+    let mut worst: f64 = 0.0;
+    for k in 0..frequencies.len() {
+        let at = |s: &[Complex], i: usize, j: usize| s[(k * n + i) * n + j];
+        // Referred to its own line, S is the modes' but for its sign.
+        for (i, j) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            let (a, b) = (at(s_own, i, j), at(s_modal, i, j));
+            assert!(
+                (a.abs() - b.abs()).abs() < 1e-9,
+                "S{}{}: {a:?} and {b:?}",
+                i + 1,
+                j + 1
+            );
+        }
+        let z = [lines[k * n], lines[k * n + 1]];
+        let block = &s_own[k * n * n..(k + 1) * n * n];
+        let expected = crate::jobs::network::renormalize(block, &z, &[20.0, 20.0]);
+        for (i, value) in expected.iter().enumerate() {
+            worst = worst.max((*value - s_other[k * n * n + i]).abs());
+        }
+        // Reversing the out port's path turns its mode, and S21's sign.
+        let (a, b) = (at(s_own, 1, 0), at(s_reversed, 1, 0));
+        assert!(
+            (a + b).abs() < 1e-9 * a.abs(),
+            "S21 {a:?} and reversed {b:?}"
+        );
+        assert!((at(s_own, 0, 0) - at(s_reversed, 0, 0)).abs() < 1e-9);
+    }
+    assert!(worst < 1e-9, "renormalized S off by {worst}");
+}
+
+#[test]
+fn tdr_reads_both_lines_of_a_narrowing_parallel_plate_line() {
+    use crate::data::signal::{SignalInput, SignalKind};
+    // 20 mm between plates for 30 mm, then 10 mm: η₀ · 20 mm, then η₀ · 10 mm.
+    let mut project = project_in("20", "60", Boundary::Electric, Boundary::Open, ("0", "10"));
+    project
+        .create_object(ObjectInput::new(
+            "step",
+            MaterialId(1),
+            Shape::rectangle(("10", "30"), ("20", "60")),
+        ))
+        .unwrap();
+    path_port(
+        &mut project,
+        "in",
+        Face::ZMin,
+        Some(("0", "20")),
+        None,
+        None,
+    );
+    path_port(
+        &mut project,
+        "out",
+        Face::ZMax,
+        Some(("0", "10")),
+        Some(("0", "10")),
+        None,
+    );
+    let pulse = project
+        .create_signal(SignalInput {
+            name: "step".into(),
+            kind: SignalKind::GaussianPulse {
+                max_frequency: "10".into(),
+            },
+        })
+        .unwrap();
+    for id in project.excitations().into_iter().map(|e| e.id) {
+        project
+            .update_excitation(
+                id,
+                crate::data::excitation::ExcitationPatch {
+                    signal: Some(pulse),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+    }
+    project
+        .create_output(OutputInput {
+            name: "signals".into(),
+            kind: OutputKind::PortSignals {
+                ports: None,
+                band: None,
+            },
+        })
+        .unwrap();
+    let results = run_setup(
+        &mut project,
+        SolverSetup::new("fdtd_2d")
+            .with("cells_per_wavelength", "30")
+            .with("min_cell_size", "0.01")
+            .with_choice("stop", "energy_decay")
+            .with("level_db", "-60"),
+    )
+    .unwrap();
+    let OutputData::PortSignals(signals) = &results.outputs[0].data else {
+        panic!("port signals expected");
+    };
+    let n = signals.terminals.len();
+    let profile = real(&signals.tdr_impedance.as_ref().expect("a profile").data);
+    let a = real(&signals.incident.data);
+    // Times from the incident step's half height.
+    let total: f64 = (0..a.len() / n).map(|t| a[t * n]).sum();
+    let mut sum = 0.0;
+    let half = (0..a.len() / n)
+        .position(|t| {
+            sum += a[t * n];
+            sum >= total / 2.0
+        })
+        .unwrap();
+    let mean = |from: f64, to: f64| {
+        let values: Vec<f64> = (0..profile.len() / n)
+            .filter(|&t| {
+                let time = (t as f64 - half as f64) * signals.step;
+                time >= from && time <= to
+            })
+            .map(|t| profile[t * n])
+            .collect();
+        values.iter().sum::<f64>() / values.len() as f64
+    };
+    // The step returns from 27 mm in, after 0.18 ns; the far port takes
+    // the rest away.
+    let eta = 376.730_313_668;
+    let (first, second) = (mean(0.03e-9, 0.12e-9), mean(0.35e-9, 0.5e-9));
+    eprintln!("TDR: {first:.4} Ω, then {second:.4} Ω");
+    assert!((first / (eta * 0.02) - 1.0).abs() < 0.02, "{first} Ω");
+    assert!((second / (eta * 0.01) - 1.0).abs() < 0.02, "{second} Ω");
 }

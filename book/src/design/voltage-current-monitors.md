@@ -178,8 +178,8 @@ the line's current.
    and the GPU, the recording, the mesher's breakpoints, tests as above.
 2. **The GUI**: the paths and loops drawn in the 2D canvas and the 3D
    view; the plots are the probes'.
-3. **Line impedance from a path** for 2D and 3D waveguide ports, which
-   `reference_impedance` and TDR refuse today
+3. **Line impedance from a path** for 2D and 3D waveguide ports, built
+   in the solvers (2026-12-19)
    ([ports](fdtd-2d-ports.md#impedance)): each mode takes a voltage path,
    a current loop or both on its face, and S is referred to its line
    impedance or a given one ([design](port-line-impedance.md)).

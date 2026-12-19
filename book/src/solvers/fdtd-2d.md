@@ -254,6 +254,12 @@ grid propagates, not the continuum's.
   everywhere.
 - Each mode carries 1 W/m at the signal's peak; S-parameters are referred
   to those unit-power modes, and `reference_plane` shifts them by β(f)·d.
+- A `tm_y` mode's voltage path sums E along the line's cells between its
+  snapped ends: Z(f) = V² for 1 m of y, from the profile at each
+  frequency, and the mode is turned so that V is positive
+  ([line impedance](../project/excitations.md#line-impedance)). S is then
+  referred to Z(f), or renormalized to `reference_impedance`. A
+  parallel-plate line has η₀ d within 0.5 %.
   Below a mode's cutoff they are 0 and the S-matrix lists the cutoff.
 - The structure must not change between the face and the measuring line,
   and the face must have no conductivity there; ports in dispersive,
@@ -263,10 +269,13 @@ grid propagates, not the continuum's.
   the band, where a closed guide rings.
 - The `ports` diagnostic gives each listed mode's profile (E and H along
   the line), cutoff, wave impedance, and β and effective index over
-  frequency.
+  frequency; with a path also its `line_impedance` over frequency and at
+  the mode frequency.
 - `POST /api/jobs/port-modes` answers, without running, each port's
   first modes of both systems at the mode frequency: effective index
-  (0 where one does not propagate), cutoff, and E and H along the line.
+  (0 where one does not propagate), cutoff, and E and H along the line;
+  for a listed mode with a path, `{id}.{mode}.voltage` and
+  `.line_impedance`.
   The setup form's Ports group shows them, with a field plot, and adds a
   mode to its port in a click.
 

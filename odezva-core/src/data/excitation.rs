@@ -63,7 +63,17 @@ pub enum Mode<F> {
     /// A TEM mode with a known field direction, as a 1D line carries. In
     /// 2D, on a face of one material or a parallel-plate line, it is
     /// eigenmode 1 of the system its angle picks.
-    Tem { polarization: Polarization<F> },
+    Tem {
+        polarization: Polarization<F>,
+        /// The path its line impedance takes its voltage along, on a 2D or
+        /// 3D waveguide port's face.
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        voltage: Option<ModeVoltage<F>>,
+        /// The loop its line impedance takes its current around, on a 3D
+        /// waveguide port's face.
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        current: Option<Region<F>>,
+    },
     /// The `number`-th mode (from 1) of the port's cross-section by
     /// falling effective index: in 2D of `system` on its line, which 2D
     /// requires; in 3D of the face, whose modes are hybrid, without one.
@@ -71,7 +81,37 @@ pub enum Mode<F> {
         #[serde(default = "none", skip_serializing_if = "Option::is_none")]
         system: Option<System>,
         number: u32,
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        voltage: Option<ModeVoltage<F>>,
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        current: Option<Region<F>>,
     },
+}
+
+/// A voltage path on a port's face, from `position` to `end`: points with
+/// only the face's tangent axes, x and y on z faces, y and z on x faces, z
+/// and x on y faces; in 2D x on z faces and z on x faces. V is the
+/// potential of `position` over `end`.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModeVoltage<F> {
+    pub position: Point<F>,
+    pub end: Point<F>,
+}
+
+impl<F> Mode<F> {
+    /// Its line impedance's voltage path and current loop, where given.
+    pub fn line(&self) -> (Option<&ModeVoltage<F>>, Option<&Region<F>>) {
+        match self {
+            Mode::Tem {
+                voltage, current, ..
+            }
+            | Mode::Eigenmode {
+                voltage, current, ..
+            } => (voltage.as_ref(), current.as_ref()),
+        }
+    }
 }
 
 /// One of the two independent systems of 2D fields.
@@ -559,18 +599,33 @@ fn source_fields<'a, F>(
 }
 
 fn mode_fields<F>(modes: &[Mode<F>]) -> Vec<(String, &'static FieldSpec, &F)> {
-    modes
-        .iter()
-        .enumerate()
-        .filter_map(|(index, mode)| match mode {
-            Mode::Tem { polarization } => Some((
+    let mut fields = Vec::new();
+    for (index, mode) in modes.iter().enumerate() {
+        if let Mode::Tem { polarization, .. } = mode {
+            fields.push((
                 format!("modes[{index}].polarization.angle"),
                 &ANGLE,
                 &polarization.angle,
-            )),
-            Mode::Eigenmode { .. } => None,
-        })
-        .collect()
+            ));
+        }
+        let (voltage, current) = mode.line();
+        if let Some(voltage) = voltage {
+            fields.extend(
+                voltage
+                    .position
+                    .prefixed_fields(&format!("modes[{index}].voltage.position.")),
+            );
+            fields.extend(
+                voltage
+                    .end
+                    .prefixed_fields(&format!("modes[{index}].voltage.end.")),
+            );
+        }
+        if let Some(current) = current {
+            fields.extend(current.prefixed_fields(&format!("modes[{index}].current.")));
+        }
+    }
+    fields
 }
 
 fn map_modes<F, G>(
@@ -580,14 +635,40 @@ fn map_modes<F, G>(
     modes
         .into_iter()
         .map(|mode| match mode {
-            Mode::Tem { polarization } => Mode::Tem {
+            Mode::Tem {
+                polarization,
+                voltage,
+                current,
+            } => Mode::Tem {
                 polarization: Polarization {
                     angle: f(&ANGLE, polarization.angle),
                 },
+                voltage: voltage.map(|voltage| map_voltage(voltage, f)),
+                current: current.map(|current| current.map(f)),
             },
-            Mode::Eigenmode { system, number } => Mode::Eigenmode { system, number },
+            Mode::Eigenmode {
+                system,
+                number,
+                voltage,
+                current,
+            } => Mode::Eigenmode {
+                system,
+                number,
+                voltage: voltage.map(|voltage| map_voltage(voltage, f)),
+                current: current.map(|current| current.map(f)),
+            },
         })
         .collect()
+}
+
+fn map_voltage<F, G>(
+    voltage: ModeVoltage<F>,
+    f: &mut impl FnMut(&'static FieldSpec, F) -> G,
+) -> ModeVoltage<G> {
+    ModeVoltage {
+        position: voltage.position.map(f),
+        end: voltage.end.map(f),
+    }
 }
 
 impl<F> ExcitationKind<F> {
@@ -704,8 +785,9 @@ impl<F> ExcitationKind<F> {
                 }
             }
         }
+        self.check_lines(dimension)?;
         for mode in self.modes() {
-            let Mode::Eigenmode { number, system } = mode else {
+            let Mode::Eigenmode { number, system, .. } = mode else {
                 continue;
             };
             match (system, dimension) {
@@ -751,6 +833,96 @@ impl<F> ExcitationKind<F> {
     }
 }
 
+impl<F> ExcitationKind<F> {
+    /// Checks the modes' voltage paths and current loops: only on a 2D or
+    /// 3D waveguide port, loops only in 3D, no path on a 2D `te_y` mode,
+    /// points with exactly the face's tangent axes, and a reference
+    /// impedance only when every mode has one or the other.
+    fn check_lines(&self, dimension: Dimension) -> Result<(), ProjectError> {
+        let invalid = |message: String| Err(ProjectError::InvalidExcitation(message));
+        let mismatch = |message: String| Err(ProjectError::DimensionMismatch(message));
+        let (face, reference_impedance) = match self {
+            ExcitationKind::WaveguidePort {
+                face,
+                reference_impedance,
+                ..
+            } => (Some(*face), reference_impedance.is_some()),
+            _ => (None, false),
+        };
+        for (index, mode) in self.modes().iter().enumerate() {
+            let (voltage, current) = mode.line();
+            if voltage.is_none() && current.is_none() {
+                if reference_impedance && dimension != Dimension::One {
+                    return invalid(format!(
+                        "a reference impedance needs every mode's line impedance, and mode                          {} has no voltage path or current loop: modes[{index}]",
+                        index + 1
+                    ));
+                }
+                continue;
+            }
+            let Some(face) = face else {
+                return invalid(format!(
+                    "only a waveguide port's modes take a voltage path or current loop:                      modes[{index}]"
+                ));
+            };
+            if dimension == Dimension::One {
+                return mismatch(format!(
+                    "a 1D port's line impedance is the medium's, without a path or loop:                      modes[{index}]"
+                ));
+            }
+            if current.is_some() && dimension == Dimension::Two {
+                return mismatch(format!(
+                    "a 2D loop measures the current along y, not along the line: give a                      voltage path instead: modes[{index}].current"
+                ));
+            }
+            if voltage.is_some()
+                && matches!(
+                    mode,
+                    Mode::Eigenmode {
+                        system: Some(System::TeY),
+                        ..
+                    }
+                )
+            {
+                return invalid(format!(
+                    "a te_y mode's E is along y, with no voltage in the plane:                      modes[{index}].voltage"
+                ));
+            }
+            let tangents: Vec<Axis> = match dimension {
+                Dimension::Two => face
+                    .tangents()
+                    .into_iter()
+                    .filter(|&axis| axis != Axis::Y)
+                    .collect(),
+                _ => face.tangents().to_vec(),
+            };
+            let mut points = Vec::new();
+            if let Some(voltage) = voltage {
+                points.push(("voltage.position", &voltage.position));
+                points.push(("voltage.end", &voltage.end));
+            }
+            if let Some(current) = current {
+                points.push(("current.min", &current.min));
+                points.push(("current.max", &current.max));
+            }
+            for (what, point) in points {
+                for axis in Axis::ALL {
+                    if point.get(axis).is_some() != tangents.contains(&axis) {
+                        let names: Vec<&str> = tangents.iter().map(|axis| axis.name()).collect();
+                        return mismatch(format!(
+                            "a path or loop on {} gives {} of its points, not {}:                              modes[{index}].{what}",
+                            face.name(),
+                            names.join(" and "),
+                            axis.name()
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 impl ExcitationKind<String> {
     /// A port on `face` with one TEM mode polarized along x, referred to
     /// its own line impedance.
@@ -765,6 +937,8 @@ impl ExcitationKind<String> {
             modes: angles
                 .iter()
                 .map(|angle| Mode::Tem {
+                    voltage: None,
+                    current: None,
                     polarization: Polarization {
                         angle: (*angle).to_owned(),
                     },
@@ -786,6 +960,8 @@ impl ExcitationKind<String> {
                 polarization: Polarization {
                     angle: "0".to_owned(),
                 },
+                voltage: None,
+                current: None,
             }],
             impedance: None,
         }
@@ -1072,5 +1248,141 @@ impl Excitations {
                 .map_err(|error| format!("excitation '{}': {error}", excitation.name))?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn point(axes: &[(Axis, &str)]) -> Point<String> {
+        let mut point = Point {
+            x: None,
+            y: None,
+            z: None,
+        };
+        for (axis, value) in axes {
+            let value = Some((*value).to_owned());
+            match axis {
+                Axis::X => point.x = value,
+                Axis::Y => point.y = value,
+                Axis::Z => point.z = value,
+            }
+        }
+        point
+    }
+
+    fn port(
+        face: Face,
+        mode: Mode<String>,
+        reference_impedance: Option<&str>,
+    ) -> ExcitationKind<String> {
+        ExcitationKind::WaveguidePort {
+            face,
+            region: None,
+            modes: vec![mode],
+            reference_impedance: reference_impedance.map(str::to_owned),
+            reference_plane: None,
+        }
+    }
+
+    fn eigenmode(
+        system: Option<System>,
+        voltage: Option<ModeVoltage<String>>,
+        current: Option<Region<String>>,
+    ) -> Mode<String> {
+        Mode::Eigenmode {
+            system,
+            number: 1,
+            voltage,
+            current,
+        }
+    }
+
+    #[test]
+    fn mode_paths_and_loops_are_checked() {
+        let across_x = ModeVoltage {
+            position: point(&[(Axis::X, "0")]),
+            end: point(&[(Axis::X, "20")]),
+        };
+        let tm = Some(System::TmY);
+        // In 2D: a path on tm_y, along the face.
+        let fine = port(
+            Face::ZMin,
+            eigenmode(tm, Some(across_x.clone()), None),
+            Some("50"),
+        );
+        fine.check_shape(Dimension::Two).unwrap();
+        // Not on te_y, not as a loop, not along the normal.
+        let te = port(
+            Face::ZMin,
+            eigenmode(Some(System::TeY), Some(across_x.clone()), None),
+            None,
+        );
+        assert!(te.check_shape(Dimension::Two).is_err());
+        let loop_2d = Region {
+            min: point(&[(Axis::X, "0")]),
+            max: point(&[(Axis::X, "20")]),
+        };
+        let looped = port(Face::ZMin, eigenmode(tm, None, Some(loop_2d)), None);
+        assert!(looped.check_shape(Dimension::Two).is_err());
+        let normal = ModeVoltage {
+            position: point(&[(Axis::Z, "0")]),
+            end: point(&[(Axis::Z, "20")]),
+        };
+        let along_normal = port(Face::ZMin, eigenmode(tm, Some(normal), None), None);
+        assert!(along_normal.check_shape(Dimension::Two).is_err());
+        // A reference impedance needs a path or loop on every mode.
+        let bare = port(Face::ZMin, eigenmode(tm, None, None), Some("50"));
+        assert!(matches!(
+            bare.check_shape(Dimension::Two),
+            Err(ProjectError::InvalidExcitation(_))
+        ));
+
+        // In 3D: a path and a loop with the face's two tangent axes.
+        let path = ModeVoltage {
+            position: point(&[(Axis::X, "15"), (Axis::Y, "12")]),
+            end: point(&[(Axis::X, "22"), (Axis::Y, "12")]),
+        };
+        let ring = Region {
+            min: point(&[(Axis::X, "7"), (Axis::Y, "7")]),
+            max: point(&[(Axis::X, "17"), (Axis::Y, "17")]),
+        };
+        let both = port(
+            Face::ZMax,
+            eigenmode(None, Some(path.clone()), Some(ring)),
+            Some("50"),
+        );
+        both.check_shape(Dimension::Three).unwrap();
+        // On an x face the tangents are y and z.
+        let wrong_face = port(Face::XMin, eigenmode(None, Some(path.clone()), None), None);
+        assert!(matches!(
+            wrong_face.check_shape(Dimension::Three),
+            Err(ProjectError::DimensionMismatch(_))
+        ));
+
+        // Not in 1D, and not on a discrete port's modes.
+        let tem = Mode::Tem {
+            polarization: Polarization {
+                angle: "0".to_owned(),
+            },
+            voltage: Some(ModeVoltage {
+                position: Point::z("0".to_owned()),
+                end: Point::z("1".to_owned()),
+            }),
+            current: None,
+        };
+        assert!(
+            port(Face::ZMin, tem.clone(), None)
+                .check_shape(Dimension::One)
+                .is_err()
+        );
+        let discrete = ExcitationKind::DiscretePort {
+            position: Point::z("0".to_owned()),
+            end: None,
+            modes: vec![tem],
+            impedance: None,
+        };
+        assert!(discrete.check_shape(Dimension::One).is_err());
     }
 }

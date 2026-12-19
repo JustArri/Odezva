@@ -1514,6 +1514,8 @@ fn eigen_port(project: &mut Project, name: &str, face: Face, numbers: &[u32]) {
                 modes: numbers
                     .iter()
                     .map(|&number| Mode::Eigenmode {
+                        voltage: None,
+                        current: None,
                         system: None,
                         number,
                     })
@@ -1726,6 +1728,8 @@ fn a_square_guide_turns_its_degenerate_pair_to_the_axes_and_tem_along_its_angle(
                 face: Face::ZMin,
                 region: None,
                 modes: vec![Mode::Tem {
+                    voltage: None,
+                    current: None,
                     polarization: Polarization { angle: "45".into() },
                 }],
                 reference_impedance: None,
@@ -2345,6 +2349,8 @@ fn a_discrete_port_across_a_strip_line_sees_both_halves() {
                     position: point("0", "0", "30"),
                     end: Some(point("1", "0", "30")),
                     modes: vec![Mode::Tem {
+                        voltage: None,
+                        current: None,
                         polarization: Polarization { angle: "0".into() },
                     }],
                     impedance: Some(resistance.to_string()),
@@ -2397,6 +2403,8 @@ fn a_resistor_and_a_capacitor_on_a_strip_line_load_its_port_as_the_line_model_sa
                     position: point("0", "0", "20"),
                     end: Some(point("1", "0", "20")),
                     modes: vec![Mode::Tem {
+                        voltage: None,
+                        current: None,
                         polarization: Polarization { angle: "0".into() },
                     }],
                     impedance: Some("50".into()),
@@ -2444,6 +2452,8 @@ fn dipole(project: &mut Project, name: &str, (x, y): (&str, &str), (z0, z1): (&s
                 position: point(x, y, z0),
                 end: Some(point(x, y, z1)),
                 modes: vec![Mode::Tem {
+                    voltage: None,
+                    current: None,
                     polarization: Polarization { angle: "0".into() },
                 }],
                 impedance: Some("50".into()),
@@ -2836,6 +2846,8 @@ fn walled_guide() -> Project {
                 },
             })),
             modes: vec![Mode::Eigenmode {
+                voltage: None,
+                current: None,
                 system: None,
                 number: 1,
             }],
@@ -3610,4 +3622,148 @@ fn voltages_and_currents_record_on_the_gpu_as_on_the_cpu() {
             / scale;
         assert!(off < 1e-3, "GPU off by {off}");
     }
+}
+
+/// A coaxial line, 3 mm inside 10 mm and 30 mm long, between ports whose
+/// TEM mode has the path from the inner conductor to the outer along x,
+/// the loop around the inner, or both, referred to `reference`.
+fn coax_with_lines(
+    path: bool,
+    current: bool,
+    reference: Option<&str>,
+    band: (&str, &str),
+) -> Project {
+    use crate::data::excitation::ModeVoltage;
+    let mut project = guide(("24", "24", "30"), band);
+    project
+        .create_object(ObjectInput::new(
+            "outer",
+            PEC,
+            cuboid(("0", "0", "0"), ("24", "24", "30")),
+        ))
+        .unwrap();
+    let cylinder = |radius: &str| Shape::Cylinder {
+        start: point("12", "12", "0"),
+        end: point("12", "12", "30"),
+        radius: radius.into(),
+        inner_radius: None,
+    };
+    project
+        .create_object(ObjectInput::new("dielectric", VACUUM, cylinder("10")))
+        .unwrap();
+    project
+        .create_object(ObjectInput::new("inner", PEC, cylinder("3")))
+        .unwrap();
+    let xy = |x: &str, y: &str| Point {
+        x: Some(x.to_owned()),
+        y: Some(y.to_owned()),
+        z: None,
+    };
+    for (name, face) in [("in", Face::ZMin), ("out", Face::ZMax)] {
+        project
+            .create_excitation(ExcitationInput {
+                name: name.into(),
+                signal: None,
+                kind: ExcitationKind::WaveguidePort {
+                    face,
+                    region: None,
+                    modes: vec![Mode::Eigenmode {
+                        system: None,
+                        number: 1,
+                        voltage: path.then(|| ModeVoltage {
+                            position: xy("15", "12"),
+                            end: xy("22", "12"),
+                        }),
+                        current: current.then(|| Region {
+                            min: xy("7", "7"),
+                            max: xy("17", "17"),
+                        }),
+                    }],
+                    reference_impedance: reference.map(Into::into),
+                    reference_plane: None,
+                },
+            })
+            .unwrap();
+    }
+    project
+}
+
+fn coax_setup() -> SolverSetup<String> {
+    SolverSetup::new("fdtd_3d")
+        .with("cells_per_wavelength", "40")
+        .with("pml_cells", "24")
+        .with("subpixel", "4")
+        .with("min_cell_size", "0.01")
+        .with_choice("stop", "energy_decay")
+        .with("level_db", "-50")
+}
+
+#[test]
+fn a_coaxial_ports_line_impedance_is_its_z0_by_each_definition() {
+    let z0 = 60.0 * (10.0f64 / 3.0).ln();
+    for (path, current, name) in [
+        (true, false, "the path"),
+        (false, true, "the loop"),
+        (true, true, "both"),
+    ] {
+        let mut project = coax_with_lines(path, current, None, ("2", "6"));
+        let setup = project
+            .create_setup(SetupInput {
+                name: "td".into(),
+                setup: coax_setup(),
+            })
+            .unwrap();
+        let spec = JobSpec::new(&project, setup, None).unwrap();
+        let survey = crate::jobs::solver::port_modes_job(&spec, &Fdtd3d)
+            .unwrap()
+            .expect("the 3D FDTD solves port modes");
+        let number = |key: &str| match &survey.values[key] {
+            crate::jobs::results::DiagnosticValue::Number { value, .. } => *value,
+            _ => panic!("no {key}"),
+        };
+        let z = number("0.0.line_impedance");
+        eprintln!("Z from {name}: {z:.4} Ω against {z0:.4}");
+        assert!(
+            (z / z0 - 1.0).abs() < 0.01,
+            "Z from {name}: {z} Ω, not {z0}"
+        );
+        if path {
+            assert!(number("0.0.voltage") > 0.0);
+        }
+        if path && current {
+            // V I is the mode's unit power, as for any TEM line.
+            let power = number("0.0.voltage") * number("0.0.current");
+            eprintln!("V I = {power:.6} W");
+            assert!((power - 1.0).abs() < 0.01, "V I = {power} W");
+        }
+    }
+}
+
+#[test]
+fn a_coaxial_line_against_50_ohms_is_a_textbook_line_section() {
+    // Z₀ 72.2 Ω for 30 mm between 50 Ω references: S₁₁ and S₂₁ of a line
+    // section, Γ (1 − e^{−2jθ}) / (1 − Γ² e^{−2jθ}) and
+    // (1 − Γ²) e^{−jθ} / (1 − Γ² e^{−2jθ}), θ = β 30 mm.
+    let z0 = 60.0 * (10.0f64 / 3.0).ln();
+    let mut project = coax_with_lines(true, false, Some("50"), ("2", "6"));
+    s_parameters(&mut project);
+    let results = run_on(&mut project, coax_setup(), &Fdtd3d).unwrap();
+    let (frequencies, n, s) = s_matrix(&results);
+    assert_eq!(n, 2);
+    let gamma = (z0 - 50.0) / (z0 + 50.0);
+    let mut worst: f64 = 0.0;
+    for (k, &f) in frequencies.iter().enumerate() {
+        let theta = 2.0 * PI * f / C_0 * 0.03;
+        let twice = Complex::new((2.0 * theta).cos(), -(2.0 * theta).sin());
+        let once = Complex::new(theta.cos(), -theta.sin());
+        let denominator = Complex::new(1.0, 0.0) - twice * (gamma * gamma);
+        let s11 = (Complex::new(1.0, 0.0) - twice) * gamma / denominator;
+        let s21 = once * (1.0 - gamma * gamma) / denominator;
+        let at = |i: usize, j: usize| s[(k * n + i) * n + j];
+        worst = worst
+            .max((at(0, 0).abs() - s11.abs()).abs())
+            .max((at(1, 0).abs() - s21.abs()).abs());
+    }
+    eprintln!("|S| off the line section's by {worst:.2e}");
+    assert!(worst < 0.01, "|S| off by {worst}");
 }

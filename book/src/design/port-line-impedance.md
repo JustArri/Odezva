@@ -1,6 +1,6 @@
 # Line impedance for waveguide ports
 
-Status: designed (2026-12-19), not built. Phase 3 of the
+Status: phase 1 built (2026-12-19); the GUI is next. Phase 3 of the
 [voltage and current monitors](voltage-current-monitors.md#phases).
 
 A 2D or 3D waveguide port refers its S-parameters to modes of unit power
@@ -8,8 +8,7 @@ A 2D or 3D waveguide port refers its S-parameters to modes of unit power
 no impedance, but a circuit view does: S against 50 Ω, Z and Y
 matrices in ohms, TDR, a port's voltage and current. Those need a
 **line impedance**, and a line impedance needs a voltage or a current,
-which need a path or a loop on the port's face. Until then
-`reference_impedance` and TDR are refused on these ports.
+which need a path or a loop on the port's face.
 
 ## What others do
 
@@ -51,7 +50,7 @@ Mode::Eigenmode { system?, number, voltage?, current? }
 Mode::Tem       { polarization,    voltage?, current? }
 
 voltage: { position, end }   // points in the face's tangent axes
-current: { region }          // a rectangle in them, 3D only
+current: { min, max }        // a rectangle in them, 3D only
 ```
 
 ```json
@@ -61,8 +60,8 @@ current: { region }          // a rectangle in them, 3D only
             "modes": [ { "type": "eigenmode", "number": 1,
                          "voltage": { "position": { "x": "15", "y": "12" },
                                       "end": { "x": "22", "y": "12" } },
-                         "current": { "region": { "min": { "x": "7", "y": "7" },
-                                                  "max": { "x": "17", "y": "17" } } } } ] } }
+                         "current": { "min": { "x": "7", "y": "7" },
+                                      "max": { "x": "17", "y": "17" } } } ] } }
 ```
 
 - **Points in the face**: like a port's `region`, a path's points and a
@@ -191,24 +190,28 @@ SMatrix {
 
 ## Tests
 
-- **A coaxial line** in 3D, 3 mm inside 10 mm: Z from a path, from a
-  loop and from both are 60 ln(10/3) Ω within 1 % at 40 cells per
-  wavelength, flat over 2–6 GHz.
-- **Its S-matrix against 50 Ω**: a 30 mm line of Z₀ between 50 Ω
-  references has the textbook S₁₁ and S₂₁ of a line section within 1 %.
+Built:
+
+- **A coaxial line** in 3D, 3 mm inside 10 mm, from the port-modes
+  survey: 72.41 Ω from a path, 72.74 Ω from a loop (on another mesh: the
+  path's ends add mesh lines) and 72.41 Ω from both, against 72.24 Ω.
+  With both on one mesh V·I is the mode's 1 W exactly, so V/I and
+  |V|² / 2P agree.
+- **Its S-matrix against 50 Ω**: 30 mm of line between 50 Ω references
+  has the |S₁₁| and |S₂₁| of a line section within 2.2·10⁻³.
 - **A parallel-plate line** in 2D, `tm_y`: Z = η₀ d for 1 m of y within
-  0.5 %, and the same line against `reference_impedance` as above.
+  0.5 %, and V² = Z.
 - **A dispersive line**: a 2D parallel-plate line half filled with
-  dielectric, whose Z_PV(f) from the per-frequency solves follows the
-  mode solver's own power and voltage at each frequency, and whose S is
-  renormalized per frequency.
-- **The sign**: two ports with paths on a straight line give
-  S₂₁ = e^{−jβL}; reversing one path turns S₂₁'s sign and nothing else.
-- **TDR** on a coax with a step in its inner radius reads both lines'
-  impedances within 2 %.
-- **The checks**: a loop in 2D, a path on `te_y`, a path outside the
-  region, `reference_impedance` with a mode lacking a path, a lossy
-  face.
+  εr 4, whose Z(f) runs from 2.2 to 6.1 Ω across 1–10 GHz. Referred to
+  its own line its |S| is the modes'; against 20 Ω it is that S
+  renormalized per frequency to 10⁻⁹; reversing one path turns S₂₁'s sign
+  and leaves S₁₁ alone.
+- **TDR** on a 2D parallel-plate line whose gap narrows from 20 to
+  10 mm reads η₀ · 20 mm and then η₀ · 10 mm within 2 %.
+- **The checks**: a path on `te_y`, a loop in 2D, a path along the
+  normal, `reference_impedance` with a mode lacking a path, points with
+  another face's axes, a path in 1D or on a discrete port. A lossy face
+  is refused as before: ports refuse conducting media at their face.
 
 ## Phases
 

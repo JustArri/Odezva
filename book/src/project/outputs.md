@@ -302,7 +302,10 @@ DC, to harmonics and to sidebands.
   [Gaussian pulse](signals.md) from 0 Hz, the impedance profile
   Z(t) = R (A + B)/(A − B), A and B the running integrals of a and b:
   what a step sees at the port over the round-trip time. Its rise time is
-  the signal's, 0.876 / f_max. See the [design](../design/tdr.md).
+  the signal's, 0.876 / f_max. On a 2D or 3D waveguide port it is in
+  ohms of the line only with a [voltage path](excitations.md#line-impedance),
+  whose impedance at the mode frequency it takes. See the
+  [design](../design/tdr.md).
 - A band beyond the frequencies of interest makes the mesh finer.
 - It needs the `port_signals` output [capability](../solvers/capabilities.md):
   only time-domain solvers have the signals. See the

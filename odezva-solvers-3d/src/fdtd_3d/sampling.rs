@@ -780,16 +780,18 @@ impl Mesh for GridMesh<'_> {
             .modes
             .iter()
             .map(|mode| Exit {
-                // Unit-power modes are their own reference.
+                // Unit-power modes are their own reference, unless a path
+                // or loop gives them a line impedance.
                 kind: ExitKind::Port {
                     terminal: mode.terminal,
-                    reference_impedance: mode.eta,
+                    reference_impedance: mode.reference_impedance(),
                     reference: ReferencePlane::Phases(mode.phases.clone()),
                 },
                 eta: mode.eta,
                 basis: mode.basis_frequencies(),
                 scales: mode.scales.clone(),
                 cutoff: mode.cutoff,
+                line: mode.line_impedance.clone(),
             })
             .chain(self.discrete.iter().map(|&(terminal, _, resistance)| Exit {
                 // Its waves are referred to its own resistance.
@@ -802,6 +804,7 @@ impl Mesh for GridMesh<'_> {
                 basis: Vec::new(),
                 scales: Vec::new(),
                 cutoff: 0.0,
+                line: None,
             }))
             .collect()
     }

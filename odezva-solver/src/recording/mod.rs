@@ -25,7 +25,7 @@ use crate::{
         capability::DiagnosticSpec,
         domain::{Dimension, Face},
         element::ElementId,
-        excitation::{ExcitationId, Terminal},
+        excitation::{ExcitationId, ExcitationKind, Terminal},
         geometry::{Point, Region},
         material::MaterialId,
         model::Model,
@@ -109,6 +109,17 @@ pub fn path_ends(model: &Model) -> Vec<Point<f64>> {
             _ => None,
         })
         .flatten()
+        .chain(
+            model
+                .excitations
+                .iter()
+                .filter(|excitation| {
+                    matches!(excitation.kind, ExcitationKind::WaveguidePort { .. })
+                })
+                .flat_map(|excitation| excitation.kind.modes())
+                .filter_map(|mode| mode.line().0)
+                .flat_map(|voltage| [point(&voltage.position), point(&voltage.end)]),
+        )
         .collect()
 }
 
@@ -181,6 +192,80 @@ pub struct Exit {
     /// Hz: below it the port's mode does not propagate and its
     /// S-parameters are 0; 0 for none.
     pub cutoff: f64,
+    /// A waveguide port mode's line impedance, from its voltage path or
+    /// current loop; `None` without one, its waves then referred to `eta`.
+    pub line: Option<LineImpedance>,
+}
+
+/// A port mode's line impedance, which its waves of unit power are power
+/// waves against.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LineImpedance {
+    /// Ω per frequency of the plan; NaN where it is unknown: below cutoff,
+    /// or where the path or loop misses the mode.
+    pub spectrum: Vec<f64>,
+    /// Ω at the mode frequency, which time signals are referred to.
+    pub at_mode: f64,
+    /// Whether the reference impedance is the line's own, at each
+    /// frequency, rather than one the port gives.
+    pub follows: bool,
+}
+
+impl Exit {
+    fn reference_impedance(&self) -> f64 {
+        match &self.kind {
+            ExitKind::Port {
+                reference_impedance,
+                ..
+            } => *reference_impedance,
+            ExitKind::Face(_) => self.eta,
+        }
+    }
+
+    /// At the plan's frequency `k`, the impedance its measured waves are
+    /// power waves against and the one its results are referred to. Where
+    /// its line impedance is unknown, both are 1: the waves stay the mode's.
+    pub fn impedances(&self, k: usize) -> (f64, f64) {
+        let reference = self.reference_impedance();
+        let Some(line) = &self.line else {
+            return (self.eta, reference);
+        };
+        match line.spectrum.get(k).copied().filter(|z| z.is_finite()) {
+            Some(z) => (z, if line.follows { z } else { reference }),
+            None => (1.0, 1.0),
+        }
+    }
+
+    /// The reference impedance at the plan's frequency `k`, as results
+    /// report it.
+    pub fn reference_at(&self, k: usize) -> f64 {
+        match &self.line {
+            Some(line) if line.follows => line
+                .spectrum
+                .get(k)
+                .copied()
+                .filter(|z| z.is_finite())
+                .unwrap_or(line.at_mode),
+            _ => self.reference_impedance(),
+        }
+    }
+
+    /// For time signals, the impedance its waves are power waves against
+    /// and the one they are referred to: the line's at the mode frequency.
+    pub fn time_impedances(&self) -> (f64, f64) {
+        let reference = self.reference_impedance();
+        match &self.line {
+            None => (self.eta, reference),
+            Some(line) => (
+                line.at_mode,
+                if line.follows {
+                    line.at_mode
+                } else {
+                    reference
+                },
+            ),
+        }
+    }
 }
 
 /// Where an energy balance measures the power leaving the domain where

@@ -441,3 +441,12 @@ the balance then also took off the energy stored at the stop. That
 energy is where the tail comes from, so it counted twice, and the
 residual came out as minus the stored energy. The balance's totals now
 all stand at the stop; the spectra are still completed.
+
+## A port's path moves the mesh it measures on
+
+A coaxial port's line impedance came out 72.41 Ω from a voltage path
+and 72.74 Ω from a current loop, yet exactly the path's value from both.
+It is no bug: on one mesh a TEM mode's V·I is its unit power exactly,
+so V/I equals V². The loop alone ran on another mesh, since the mesher
+puts lines through a path's ends and a loop adds none. Compare
+definitions on one project with both, as the run's 5 % warning does.

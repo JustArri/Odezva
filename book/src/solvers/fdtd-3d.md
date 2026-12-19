@@ -226,7 +226,7 @@ its region or the whole face ([design](../design/fdtd-3d-ports.md)):
    profile, not by number.
 4. **Checks**: the face must be open and the structure the same from the
    face to the measuring plane; conducting, varying, dispersive and
-   nonlinear materials there are refused, as is `reference_impedance`.
+   nonlinear materials there are refused.
    The run warns when a mode cuts off inside the band, when more modes
    carry power than the port lists, and when a mode reaches the walls a
    region puts around it. A region drawn on a guide's inner surface
@@ -248,6 +248,17 @@ unit power on the plane's nodes (`e_u` and `e_v`, `[mode, u, v]`, along
 the face's tangent axes named by `axes`). The setup form's Ports group
 lists them, draws a mode's |E_t| across the plane, and adds a mode to
 its port in a click.
+
+**Line impedance**: a mode's voltage path sums E along its edges on the
+measuring plane, and its current loop sums H along the dual edges around
+it, from the mode's unit-power profile at each sample frequency, so
+Z(f) follows a dispersive line; between samples it is interpolated as κ²
+is. The launch and the basis are turned so that V (or, alone, I) is
+positive. On one mesh a TEM line's V·I is its 1 W exactly, so V/I and
+|V|²/2P agree. The survey gives each listed mode's `{id}.{mode}.voltage`,
+`.current` and `.line_impedance` at the mode frequency. A coaxial line, 3
+in 10 mm, has 60 ln(10/3) Ω within 0.7 % by each definition, and against
+50 Ω the S of a line section within 3·10⁻³.
 
 **Port signals** are the time series of each listed mode's incident and
 outgoing waves, a and b of its profile at the mode frequency, as in 2D

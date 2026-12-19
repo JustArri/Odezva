@@ -268,6 +268,7 @@ impl Mesh for FdtdMesh<'_> {
                 basis: Vec::new(),
                 scales: Vec::new(),
                 cutoff: 0.0,
+                line: None,
             })
             .collect()
     }

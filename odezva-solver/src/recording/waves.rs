@@ -145,15 +145,10 @@ impl PortRecording {
             .ok()?
             .into_iter()
             .map(|(exit, terminal, found)| {
-                let ExitKind::Port {
-                    reference_impedance: r,
-                    ..
-                } = found.kind
-                else {
-                    unreachable!("ports_of gives ports");
-                };
-                // V = √η (a + b), I = (a − b)/√η, then (V ± R I)/(2√R).
-                let eta = found.eta;
+                // V = √η (a + b), I = (a − b)/√η, then (V ± R I)/(2√R),
+                // with η the port's own impedance: its line's, where it has
+                // one, at the mode frequency.
+                let (eta, r) = found.time_impedances();
                 let scale = 1.0 / (2.0 * (eta * r).sqrt());
                 RecordedPort {
                     terminal,
@@ -1156,9 +1151,7 @@ pub(super) fn active(
     let mut columns = Vec::with_capacity(ports.len());
     for (_, terminal, exit) in &ports {
         let ExitKind::Port {
-            reference_impedance,
-            reference: plane,
-            ..
+            reference: plane, ..
         } = &exit.kind
         else {
             unreachable!("ports_of gives ports");
@@ -1174,10 +1167,14 @@ pub(super) fn active(
                 })
                 .collect()
         };
+        let (own, reference) = (0..plan.frequencies.len())
+            .map(|k| exit.impedances(k))
+            .unzip();
         columns.push(PortWaves {
             terminal: *terminal,
-            eta: exit.eta,
-            reference: *reference_impedance,
+            eta: own,
+            reference,
+            reported: exit.reference_at(plan.frequencies.len() / 2),
             incident: a.map(|a| at_plane(a, false)),
             outgoing: at_plane(b, true),
         });
@@ -1200,12 +1197,15 @@ pub fn wave_unit(dimension: crate::data::domain::Dimension) -> &'static str {
 }
 
 /// One port mode's waves over the frequencies, divided by the reference
-/// signal: power waves against its own wave impedance `eta`.
+/// signal: power waves against its own impedance `eta`, per frequency.
 pub struct PortWaves {
     pub terminal: Terminal,
-    pub eta: f64,
-    /// Ω.
-    pub reference: f64,
+    /// Ω per frequency.
+    pub eta: Vec<f64>,
+    /// Ω per frequency: what the waves are referred to.
+    pub reference: Vec<f64>,
+    /// Ω: the reference impedance the result names.
+    pub reported: f64,
     /// `None` when nothing drives it.
     pub incident: Option<Vec<Complex>>,
     pub outgoing: Vec<Complex>,
@@ -1220,15 +1220,15 @@ pub fn port_results(frequencies: Vec<f64>, ports: Vec<PortWaves>, unit: &str) ->
     let mut driven = Vec::new();
     let mut active: Vec<(Vec<Complex>, Vec<Complex>)> = Vec::new();
     for (i, port) in ports.iter().enumerate() {
-        let r = port.reference;
         let zero = vec![Complex::ZERO; count];
         let a = port.incident.as_ref().unwrap_or(&zero);
-        // The port's voltage and current per unit wave impedance, then the
-        // power waves referred to R: (V ± R I) / (2√R).
-        let root = port.eta.sqrt();
-        let scale = 1.0 / (2.0 * r.sqrt());
         let mut column = (Vec::new(), Vec::new());
         for (k, (&a, &b)) in a.iter().zip(&port.outgoing).enumerate() {
+            // The port's voltage and current per unit impedance, then the
+            // power waves referred to R: (V ± R I) / (2√R).
+            let r = port.reference[k];
+            let root = port.eta[k].sqrt();
+            let scale = 1.0 / (2.0 * r.sqrt());
             let v = (a + b) * root;
             let current = (a - b) * (1.0 / root);
             incident[k * n + i] = (v + current * r) * scale;
@@ -1252,7 +1252,7 @@ pub fn port_results(frequencies: Vec<f64>, ports: Vec<PortWaves>, unit: &str) ->
     }
     OutputData::ActiveSParameters(ActiveSParameters {
         terminals: ports.iter().map(|port| port.terminal).collect(),
-        reference_impedances: ports.iter().map(|port| port.reference).collect(),
+        reference_impedances: ports.iter().map(|port| port.reported).collect(),
         frequencies: Array::real("Hz", frequencies),
         incident: Array::new(vec![count, n], unit, ArrayData::Complex(incident)),
         outgoing: Array::new(vec![count, n], unit, ArrayData::Complex(outgoing)),
@@ -1292,6 +1292,12 @@ pub(super) fn s_matrix(
         planes.push(plane);
     }
     let count = plan.frequencies.len();
+    let lined = ports.iter().any(|(_, _, exit)| exit.line.is_some());
+    let follows = ports
+        .iter()
+        .any(|(_, _, exit)| exit.line.as_ref().is_some_and(|line| line.follows));
+    let mut lines = Vec::with_capacity(if lined { count * n } else { 0 });
+    let mut spectrum = Vec::with_capacity(if follows { count * n } else { 0 });
     let mut values = Vec::with_capacity(count * n * n);
     for (k, &f) in plan.frequencies.iter().enumerate() {
         // Along the port's own line the waves only turn in phase, so the
@@ -1308,7 +1314,17 @@ pub(super) fn s_matrix(
                 s[i * n + j] = column.waves[port_i][k] * planes[i].shift(f) * planes[j].shift(f);
             }
         }
-        values.extend(renormalize(&s, &eta, &reference));
+        let (from, to): (Vec<f64>, Vec<f64>) =
+            ports.iter().map(|(_, _, exit)| exit.impedances(k)).unzip();
+        values.extend(renormalize(&s, &from, &to));
+        for (_, _, exit) in &ports {
+            if lined {
+                lines.push(exit.line.as_ref().map_or(f64::NAN, |line| line.spectrum[k]));
+            }
+            if follows {
+                spectrum.push(exit.reference_at(k));
+            }
+        }
     }
     let conversion = match conversion {
         Some(index) => {
@@ -1335,6 +1351,9 @@ pub(super) fn s_matrix(
         reference_impedances: reference,
         frequencies: Array::real("Hz", plan.frequencies.clone()),
         values: Array::new(vec![count, n, n], "", ArrayData::Complex(values)),
+        line_impedances: lined.then(|| Array::new(vec![count, n], "Ω", ArrayData::Real(lines))),
+        reference_impedance_spectrum: follows
+            .then(|| Array::new(vec![count, n], "Ω", ArrayData::Real(spectrum))),
         wave_impedances: eta,
         reference_phases: planes
             .iter()

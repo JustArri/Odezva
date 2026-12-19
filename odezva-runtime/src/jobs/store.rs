@@ -21,7 +21,7 @@ use crate::{
     },
     jobs::{
         Job, JobId, JobSpec, JobState,
-        network::{NetworkParameters, convert},
+        network::{NetworkParameters, convert_each},
         npy,
         packed::Footer,
         resonances::{Resonances, Span, fit_time_signal},
@@ -471,12 +471,27 @@ impl JobStore {
         let owner = Owner::Output(output);
         let values = self.dataset(id, &owner, &matrix.values.dataset)?;
         let frequencies = self.dataset(id, &owner, &matrix.frequencies.dataset)?;
+        let n = matrix.terminals.len();
+        let spectrum = match &matrix.reference_impedance_spectrum {
+            Some(array) => match self.dataset(id, &owner, &array.dataset)?.data {
+                ArrayData::Real(values) => Some(values),
+                _ => return Err(missing()),
+            },
+            None => None,
+        };
         match (values.data, frequencies.data) {
-            (ArrayData::Complex(values), ArrayData::Real(frequencies)) => Ok(StoredSMatrix {
-                matrix,
-                values,
-                frequencies,
-            }),
+            (ArrayData::Complex(values), ArrayData::Real(frequencies)) => {
+                let references = match spectrum {
+                    Some(spectrum) => spectrum.chunks(n.max(1)).map(<[f64]>::to_vec).collect(),
+                    None => vec![matrix.reference_impedances.clone(); frequencies.len()],
+                };
+                Ok(StoredSMatrix {
+                    matrix,
+                    values,
+                    frequencies,
+                    references,
+                })
+            }
             _ => Err(missing()),
         }
     }
@@ -495,6 +510,7 @@ impl JobStore {
             matrix,
             values,
             frequencies,
+            references,
         } = self.s_matrix(id, output)?;
         let count = matrix.terminals.len();
         let to = impedances(reference_impedances, count)?;
@@ -504,12 +520,7 @@ impl JobStore {
                     .to_owned(),
             ));
         }
-        let converted = convert(
-            &values,
-            &matrix.reference_impedances,
-            parameters,
-            to.as_deref(),
-        );
+        let converted = convert_each(&values, &references, parameters, to.as_deref());
         Ok(Array::new(
             vec![frequencies.len(), count, count],
             parameters.unit(),
@@ -530,8 +541,12 @@ impl JobStore {
             matrix,
             values,
             frequencies,
+            references: own,
         } = self.s_matrix(id, output)?;
         let spec = self.spec(id)?;
+        // A reference that follows its line's impedance over frequency is
+        // fixed at its value at the mode frequency: a file has one per port.
+        let follows = matrix.reference_impedance_spectrum.is_some();
         let count = matrix.terminals.len();
         let given = impedances(options.reference_impedances.as_deref(), count)?;
         let common = |references: &[f64]| references.windows(2).all(|pair| pair[0] == pair[1]);
@@ -550,8 +565,9 @@ impl JobStore {
                         .to_owned(),
                 ));
             }
-            let to = (references != matrix.reference_impedances).then_some(&references[..]);
-            let values = convert(&values, &matrix.reference_impedances, parameters, to);
+            let to =
+                (follows || references != matrix.reference_impedances).then_some(&references[..]);
+            let values = convert_each(&values, &own, parameters, to);
             (version, references, values)
         } else {
             let version = options.version.unwrap_or(TouchstoneVersion::Two);
@@ -571,7 +587,7 @@ impl JobStore {
                 (_, Some(given)) => given,
                 (_, None) => vec![50.0; count],
             };
-            let values = convert(&values, &matrix.reference_impedances, parameters, None);
+            let values = convert_each(&values, &own, parameters, None);
             (version, references, values)
         };
         let project_unit = spec.project.units().frequency;
@@ -599,6 +615,13 @@ impl JobStore {
         if parameters == NetworkParameters::S {
             let list: Vec<String> = references.iter().map(|r| format!("{r} Ω")).collect();
             comments.push(format!("Reference impedances: {}", list.join(", ")));
+            if follows && options.reference_impedances.is_none() {
+                comments.push(
+                    "Ports whose reference follows their line impedance over frequency are \
+                     renormalized to its value at the mode frequency"
+                        .to_owned(),
+                );
+            }
         }
         let excitations = spec.project.excitations();
         let length = spec.project.units().length.symbol();
@@ -1218,6 +1241,9 @@ struct StoredSMatrix {
     values: Vec<Complex>,
     /// Hz.
     frequencies: Vec<f64>,
+    /// Ω, per frequency the reference impedances its values are referred
+    /// to: the matrix's own, or its spectrum where one follows its line.
+    references: Vec<Vec<f64>>,
 }
 
 /// `given` checked against `count` terminals; one value stands for every
