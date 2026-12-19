@@ -103,8 +103,9 @@ Left from the [conversion results](conversion.md):
   [monitor quantities](monitor-quantities.md). Surface current on metals
   comes with 2D: in 1D it is the H beside the conductor, which H monitors
   show already.
-- Voltage and current monitors (E along a path, H around a loop), from 2D
-  on.
+- **Voltage and current monitors** (E along a path, H around a loop), in
+  2D and 3D: designed (2026-12-19, [design](voltage-current-monitors.md)),
+  to review.
 - **Compressed recordings**: done (2026-12-18): field monitors packed per
   frame (f32 by default, a *precision* per monitor), byte-shuffled and
   compressed with zstd as they record, served as f64; time monitors keep
