@@ -3289,14 +3289,15 @@ fn a_conducting_rod_carries_the_current_and_charge_the_series_says() {
     }
 }
 
-/// |H| of a unit plane wave along +z, E along y, around a conducting
-/// cylinder of `radius` m at `center`, at (x, z) outside it (the series).
-fn conducting_cylinder_h(
+/// The gradient (∂/∂x, ∂/∂z) of E_y for a unit plane wave along +z, E
+/// along y, around a conducting cylinder of `radius` m at `center`, at
+/// (x, z) outside it (the series).
+fn conducting_cylinder_gradient(
     frequency: f64,
     radius: f64,
     center: (f64, f64),
     (x, z): (f64, f64),
-) -> f64 {
+) -> [Complex; 2] {
     const TERMS: usize = 24;
     let k = 2.0 * PI * frequency / C_0;
     let (dx, dz) = (x - center.0, z - center.1);
@@ -3323,8 +3324,22 @@ fn conducting_cylinder_h(
         radial += c * slope * (k * (n as f64 * angle).cos());
         around += c * value * (-(n as f64) * (n as f64 * angle).sin() / rho);
     }
+    // ρ̂ = (sin φ, cos φ) and φ̂ = (cos φ, −sin φ) in (x, z).
+    let (sin, cos) = angle.sin_cos();
+    [radial * sin + around * cos, radial * cos - around * sin]
+}
+
+/// |H| of a unit plane wave along +z, E along y, around a conducting
+/// cylinder of `radius` m at `center`, at (x, z) outside it (the series).
+fn conducting_cylinder_h(
+    frequency: f64,
+    radius: f64,
+    center: (f64, f64),
+    point: (f64, f64),
+) -> f64 {
+    let [gx, gz] = conducting_cylinder_gradient(frequency, radius, center, point);
     let omega = 2.0 * PI * frequency;
-    (radial.abs().powi(2) + around.abs().powi(2)).sqrt() / (omega * 4e-7 * PI)
+    (gx.abs().powi(2) + gz.abs().powi(2)).sqrt() / (omega * 4e-7 * PI)
 }
 
 /// The worst error of |H| at the nodes within one cell of a conducting
@@ -3412,4 +3427,270 @@ fn the_field_beside_a_conformal_wall_is_the_series_field() {
     // walls were floored for the time step.
     assert!(first < 0.06, "off by {first} within a cell");
     assert!(second < 0.035, "off by {second} in the next cell");
+}
+
+fn voltage(project: &mut Project, (x, z): (&str, &str), (end_x, end_z): (&str, &str)) {
+    project
+        .create_output(OutputInput {
+            name: format!("V from {x}, {z} to {end_x}, {end_z}"),
+            kind: OutputKind::Voltage {
+                position: Point::xz(x.into(), z.into()),
+                end: Point::xz(end_x.into(), end_z.into()),
+                band: None,
+                conversion: None,
+            },
+        })
+        .unwrap();
+}
+
+fn current(project: &mut Project, (x, z): (&str, &str), (end_x, end_z): (&str, &str)) {
+    project
+        .create_output(OutputInput {
+            name: format!("I around {x}, {z} to {end_x}, {end_z}"),
+            kind: OutputKind::Current {
+                region: Region {
+                    min: Point::xz(x.into(), z.into()),
+                    max: Point::xz(end_x.into(), end_z.into()),
+                },
+                band: None,
+                conversion: None,
+            },
+        })
+        .unwrap();
+}
+
+/// A time signal's spectrum: frequencies, Hz, and values.
+fn spectrum_of(results: &Results<Array>, index: usize) -> (Vec<f64>, Vec<Complex>) {
+    let OutputData::TimeSignal(signal) = &results.outputs[index].data else {
+        panic!("time signal expected");
+    };
+    let spectrum = signal.spectrum.as_ref().expect("a spectrum");
+    (
+        real(&spectrum.frequencies.data).to_vec(),
+        complex(&spectrum.values.data).to_vec(),
+    )
+}
+
+/// The cell centers nearest `low` and `high` on a line of `nodes` whose
+/// extent runs from `start` to `end`, where a loop's sides lie, m.
+fn loop_sides(nodes: &[f64], (start, end): (f64, f64), (low, high): (f64, f64)) -> (f64, f64) {
+    let centers: Vec<f64> = (0..nodes.len() - 1)
+        .filter(|&c| nodes[c] >= start - 1e-12 && nodes[c + 1] <= end + 1e-12)
+        .map(|c| (nodes[c] + nodes[c + 1]) / 2.0)
+        .collect();
+    let nearest = |value: f64| {
+        *centers
+            .iter()
+            .min_by(|a, b| (*a - value).abs().total_cmp(&(*b - value).abs()))
+            .unwrap()
+    };
+    (nearest(low), nearest(high))
+}
+
+/// The dual edges a loop from `low` to `high` takes on a line of `nodes`
+/// whose extent runs from `start` to `end`: each node between the cell
+/// centers nearest the two, with its gap between centers, m.
+fn loop_nodes(nodes: &[f64], (start, end): (f64, f64), (low, high): (f64, f64)) -> Vec<(f64, f64)> {
+    let center = |c: usize| (nodes[c] + nodes[c + 1]) / 2.0;
+    let inside: Vec<usize> = (0..nodes.len() - 1)
+        .filter(|&c| nodes[c] >= start - 1e-12 && nodes[c + 1] <= end + 1e-12)
+        .collect();
+    let nearest = |value: f64| {
+        *inside
+            .iter()
+            .min_by(|&&a, &&b| {
+                (center(a) - value)
+                    .abs()
+                    .total_cmp(&(center(b) - value).abs())
+            })
+            .unwrap()
+    };
+    (nearest(low) + 1..=nearest(high))
+        .map(|node| (nodes[node], center(node) - center(node - 1)))
+        .collect()
+}
+
+#[test]
+fn a_loop_in_vacuum_carries_the_displacement_current_through_it() {
+    // A unit plane wave along +z, E along y, through a loop of about 5 by
+    // 19 mm: ∮H·dl = jωε₀ ∫E_y dA over the E_y nodes inside it, each with
+    // its dual cell, Ampère's law as the update applies it.
+    let mut project = project("10", "100", Boundary::Periodic, Boundary::Open);
+    plane_wave(&mut project, "0", "90");
+    current(&mut project, ("2.5", "40.5"), ("7.5", "59.5"));
+    let results = run_setup(
+        &mut project,
+        SolverSetup::new("fdtd_2d")
+            .with("cells_per_wavelength", "30")
+            .with("min_cell_size", "0.01")
+            .with_choice("stop", "energy_decay")
+            .with("level_db", "-60")
+            .with_diagnostic("mesh"),
+    )
+    .unwrap();
+    let mesh = &results.diagnostics[0];
+    let nodes = |axis: &str| real(&mesh.arrays[axis].array.data).to_vec();
+    let number = |name: &str| match &mesh.values[name] {
+        crate::jobs::results::DiagnosticValue::Number { value, .. } => *value,
+        _ => panic!("{name} is not a number"),
+    };
+    let across = loop_nodes(
+        &nodes("x"),
+        (number("extent_x_start"), number("extent_x_end")),
+        (2.5e-3, 7.5e-3),
+    );
+    let along = loop_nodes(
+        &nodes("z"),
+        (number("extent_start"), number("extent_end")),
+        (40.5e-3, 59.5e-3),
+    );
+    let width: f64 = across.iter().map(|(_, gap)| gap).sum();
+    let (frequencies, values) = spectrum_of(&results, 0);
+    let mut worst: f64 = 0.0;
+    for (f, value) in frequencies.iter().zip(&values) {
+        let k = 2.0 * PI * f / C_0;
+        let flux = along
+            .iter()
+            .map(|&(z, gap)| Complex::cis(-k * z) * gap)
+            .fold(Complex::ZERO, |sum, term| sum + term);
+        let expected = 2.0 * PI * f / (ETA_0 * C_0) * width * flux.abs();
+        worst = worst.max((value.abs() - expected).abs() / expected);
+    }
+    eprintln!("displacement current off by {worst:.2e}");
+    assert!(worst < 0.01, "displacement current off by {worst}");
+}
+
+#[test]
+fn a_voltage_path_across_a_discrete_port_reads_its_voltage() {
+    // V = √R (a + b) of the port's own waves, at every step.
+    let mut project = project("10", "60", Boundary::Electric, Boundary::Open);
+    project
+        .create_excitation(ExcitationInput {
+            name: "feed".into(),
+            signal: None,
+            kind: ExcitationKind::DiscretePort {
+                position: Point::xz("0".into(), "30".into()),
+                end: Some(Point::xz("10".into(), "30".into())),
+                modes: vec![Mode::Tem {
+                    polarization: Polarization { angle: "0".into() },
+                }],
+                impedance: Some("10".into()),
+            },
+        })
+        .unwrap();
+    project
+        .create_output(OutputInput {
+            name: "signals".into(),
+            kind: OutputKind::PortSignals {
+                ports: None,
+                band: None,
+            },
+        })
+        .unwrap();
+    voltage(&mut project, ("0", "30"), ("10", "30"));
+    let results = run(&mut project, "30");
+    let OutputData::PortSignals(signals) = &results.outputs[0].data else {
+        panic!("port signals expected");
+    };
+    let (start, step, values) = signal(&results, 1);
+    assert_eq!(signals.terminals.len(), 1);
+    assert!(
+        (signals.start - start).abs() < 1e-3 * step,
+        "{} against {start}",
+        signals.start
+    );
+    let root = signals.reference_impedances[0].sqrt();
+    let (a, b) = (real(&signals.incident.data), real(&signals.outgoing.data));
+    let peak = values.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+    assert!(peak > 0.0);
+    let worst = values
+        .iter()
+        .zip(a.iter().zip(b))
+        .map(|(v, (a, b))| (v - root * (a + b)).abs())
+        .fold(0.0, f64::max);
+    eprintln!("V off by {:.2e} of its peak", worst / peak);
+    assert!(worst < 1e-9 * peak, "V off by {} of its peak", worst / peak);
+}
+
+#[test]
+fn a_loop_around_a_conducting_rod_carries_the_current_the_series_says() {
+    // E along the rod: ∮H·dl around the loop's rectangle, the rod's
+    // current and the displacement current through the vacuum around it,
+    // from the series' H = ∇E_y × ŷ / (jωμ₀). Measured within 1.8 % from 2
+    // to 9 GHz. Below, the spectrum ripples up to 15 % about the series
+    // whatever the stop's level: the run ends before the rod's slow 2D
+    // tail does. Above, the source's band edge.
+    let (radius, center) = (10e-3, (50e-3, 50e-3));
+    let mut project = project("100", "100", Boundary::Open, Boundary::Open);
+    project
+        .create_object(ObjectInput::new(
+            "rod",
+            MaterialId(1),
+            Shape::Circle {
+                center: Point::xz("50".into(), "50".into()),
+                radius: "10".into(),
+            },
+        ))
+        .unwrap();
+    plane_wave(&mut project, "0", "90");
+    current(&mut project, ("38", "38"), ("62", "62"));
+    let results = run_setup(
+        &mut project,
+        SolverSetup::new("fdtd_2d")
+            .with("cells_per_wavelength", "30")
+            .with("min_cell_size", "0.01")
+            .with_choice("stop", "energy_decay")
+            .with("level_db", "-60")
+            .with_diagnostic("mesh"),
+    )
+    .unwrap();
+    let mesh = &results.diagnostics[0];
+    let nodes = |axis: &str| real(&mesh.arrays[axis].array.data).to_vec();
+    let number = |name: &str| match &mesh.values[name] {
+        crate::jobs::results::DiagnosticValue::Number { value, .. } => *value,
+        _ => panic!("{name} is not a number"),
+    };
+    let (x0, x1) = loop_sides(
+        &nodes("x"),
+        (number("extent_x_start"), number("extent_x_end")),
+        (38e-3, 62e-3),
+    );
+    let (z0, z1) = loop_sides(
+        &nodes("z"),
+        (number("extent_start"), number("extent_end")),
+        (38e-3, 62e-3),
+    );
+    let (frequencies, values) = spectrum_of(&results, 0);
+    let mut worst: f64 = 0.0;
+    let compared = frequencies
+        .iter()
+        .zip(&values)
+        .step_by(50)
+        .filter(|(f, _)| (2e9..=9e9).contains(*f));
+    for (f, value) in compared {
+        // H·dl = (∂E_y/∂z dx − ∂E_y/∂x dz) / (jωμ₀), by the midpoint rule.
+        const STEPS: usize = 50;
+        let mut sum = Complex::ZERO;
+        let mut side = |from: (f64, f64), to: (f64, f64)| {
+            let (dx, dz) = (
+                (to.0 - from.0) / STEPS as f64,
+                (to.1 - from.1) / STEPS as f64,
+            );
+            for s in 0..STEPS {
+                let t = (s as f64 + 0.5) / STEPS as f64;
+                let at = (from.0 + t * (to.0 - from.0), from.1 + t * (to.1 - from.1));
+                let [gx, gz] = conducting_cylinder_gradient(*f, radius, center, at);
+                sum += gz * dx - gx * dz;
+            }
+        };
+        side((x0, z0), (x0, z1));
+        side((x0, z1), (x1, z1));
+        side((x1, z1), (x1, z0));
+        side((x1, z0), (x0, z0));
+        let expected = sum.abs() / (2.0 * PI * f * 4e-7 * PI);
+        let off = (value.abs() - expected).abs() / expected;
+        worst = worst.max(off);
+    }
+    eprintln!("the loop's current off by {worst:.2e}");
+    assert!(worst < 0.03, "the loop's current off by {worst}");
 }

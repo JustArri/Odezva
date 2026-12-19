@@ -103,8 +103,9 @@ Left from the [conversion results](conversion.md):
   [monitor quantities](monitor-quantities.md). Surface current on metals
   comes with 2D: in 1D it is the H beside the conductor, which H monitors
   show already.
-- Voltage and current monitors (E along a path, H around a loop), from 2D
-  on.
+- **Voltage and current monitors** (E along a path, H around a loop), in
+  2D and 3D: built (2026-12-19, [design](voltage-current-monitors.md))
+  in both FDTDs and the outputs form; drawing them in the views is left.
 - **Compressed recordings**: done (2026-12-18): field monitors packed per
   frame (f32 by default, a *precision* per monitor), byte-shuffled and
   compressed with zstd as they record, served as f64; time monitors keep
@@ -196,8 +197,8 @@ Left from the [conversion results](conversion.md):
   is done: Bloch-periodic cells for oblique plane waves
   ([design](fdtd-2d-bloch.md)). Phase 5 is done: lumped elements,
   diodes, Touchstone blocks, circuits, discrete ports and sources on edges
-  ([design](fdtd-2d-elements.md)). The 2D FDTD is complete but for
-  voltage and current monitors. The 3D FDTD is designed ([design](fdtd-3d.md)), in
+  ([design](fdtd-2d-elements.md)). The 2D FDTD is complete, voltage and
+  current monitors included. The 3D FDTD is designed ([design](fdtd-3d.md)), in
   five phases; phases 1 and 2 are done: materials as in 2D, conductors
   and lossy metals with conformal walls, every boundary, plane waves at
   any angle, probes and monitors; phase 3 is done: waveguide ports with
@@ -206,8 +207,7 @@ Left from the [conversion results](conversion.md):
   discrete ports and sources on paths of edges; phase 5 is done:
   Bloch-periodic cells for oblique plane waves. 3D projects take solids, six faces
   and rotations about any axis ([design](project-3d.md)); the GUI shows
-  them in a three.js view and edits them in forms. Output forms still give
-  positions and regions along z only, in 2D as in 3D.
+  them in a three.js view and edits them in forms.
 
 ## 7. After the 3D FDTD
 

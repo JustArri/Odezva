@@ -102,12 +102,25 @@ fn constant(value: &ExpressionValue) -> f64 {
     value.constant().unwrap_or_default()
 }
 
-fn component(component: Component) -> usize {
+/// The unit vector along `component`.
+fn unit_vector(component: Component) -> [f64; 3] {
     match component {
-        Component::X => 0,
-        Component::Y => 1,
-        Component::Z => 2,
+        Component::X => [1.0, 0.0, 0.0],
+        Component::Y => [0.0, 1.0, 0.0],
+        Component::Z => [0.0, 0.0, 1.0],
     }
+}
+
+/// Σ value · weight over the points.
+fn weighted<T>(values: &[[T; 3]], weights: &[[f64; 3]]) -> T
+where
+    T: Copy + Default + std::ops::Add<Output = T> + std::ops::Mul<f64, Output = T>,
+{
+    values
+        .iter()
+        .zip(weights)
+        .flat_map(|(value, weight)| (0..3).map(move |a| value[a] * weight[a]))
+        .fold(T::default(), |sum, term| sum + term)
 }
 
 fn probe_unit(field: ProbeField) -> &'static str {
@@ -292,9 +305,11 @@ impl Sums {
 }
 
 pub(super) enum TimeOutput {
+    /// A field probe, or a voltage or current: Σ field · weight over the
+    /// tap's points.
     Probe {
         electric: bool,
-        component: usize,
+        weights: Vec<[f64; 3]>,
         unit: &'static str,
         tap: usize,
         frame: Frame<f64>,
@@ -534,13 +549,13 @@ impl TimeOutput {
     /// them, if given (and it can), and keeps them in memory otherwise.
     pub fn new(
         kind: &OutputKind<ExpressionValue>,
-        tap: Option<&(usize, Grid<Array>)>,
+        tap: Option<&super::Tapped>,
         frequencies: &[f64],
         dt: f64,
         every: usize,
         recording: Option<&Path>,
     ) -> Self {
-        let Some((tap, grid)) = tap else {
+        let Some((tap, grid, lengths)) = tap else {
             return match kind {
                 OutputKind::EnergyBalance {} => TimeOutput::Balance,
                 OutputKind::PortSignals { .. } => TimeOutput::PortSignals,
@@ -557,7 +572,7 @@ impl TimeOutput {
                 ..
             } => TimeOutput::Probe {
                 electric: *field == ProbeField::E,
-                component: component(*which),
+                weights: vec![unit_vector(*which)],
                 unit: probe_unit(*field),
                 tap: *tap,
                 frame: Frame::new(points),
@@ -584,6 +599,43 @@ impl TimeOutput {
                 absolute_unit: spectrum_unit(*field),
                 every,
             },
+            OutputKind::Voltage {
+                band, conversion, ..
+            }
+            | OutputKind::Current {
+                band, conversion, ..
+            } => {
+                let electric = matches!(kind, OutputKind::Voltage { .. });
+                TimeOutput::Probe {
+                    electric,
+                    weights: lengths.clone(),
+                    unit: if electric { "V" } else { "A" },
+                    tap: *tap,
+                    frame: Frame::new(points),
+                    start: None,
+                    step: dt,
+                    values: Vec::new(),
+                    dft: None,
+                    frequencies: frequencies.to_vec(),
+                    band: band.as_ref().map(|band| {
+                        Transform::new(
+                            spectral::linspace(
+                                constant(&band.start),
+                                constant(&band.end),
+                                frequencies.len(),
+                            ),
+                            every,
+                        )
+                    }),
+                    conversion: conversion.as_ref().map(|conversion| {
+                        let shifted = Shifted::new(conversion, frequencies);
+                        let transform = Transform::new(shifted.frequencies.clone(), every);
+                        (shifted, transform)
+                    }),
+                    absolute_unit: if electric { "V·s" } else { "A·s" },
+                    every,
+                }
+            }
             OutputKind::FieldMonitor {
                 field,
                 at: Sampling::Frequency { frequency },
@@ -771,7 +823,7 @@ impl TimeOutput {
         match self {
             TimeOutput::Probe {
                 electric,
-                component,
+                weights,
                 tap,
                 frame,
                 start,
@@ -790,10 +842,7 @@ impl TimeOutput {
                     return;
                 }
                 fields.sample(*tap, frame);
-                let value = match electric {
-                    true => frame.e[0][*component],
-                    false => frame.h[0][*component],
-                };
+                let value = weighted(if *electric { &frame.e } else { &frame.h }, weights);
                 start.get_or_insert(time);
                 values.push(value);
                 dft.get_or_insert_with(|| Dft::new(frequencies, time, *step).every(*every))
@@ -1011,7 +1060,7 @@ impl TimeOutput {
 pub(super) enum FrequencyOutput {
     Probe {
         electric: bool,
-        component: usize,
+        weights: Vec<[f64; 3]>,
         unit: &'static str,
         tap: usize,
         frame: Frame<Complex>,
@@ -1034,10 +1083,10 @@ pub(super) enum FrequencyOutput {
 impl FrequencyOutput {
     pub fn new(
         kind: &OutputKind<ExpressionValue>,
-        tap: Option<&(usize, Grid<Array>)>,
+        tap: Option<&super::Tapped>,
         frequencies: &[f64],
     ) -> Self {
-        let Some((tap, grid)) = tap else {
+        let Some((tap, grid, lengths)) = tap else {
             return match kind {
                 OutputKind::EnergyBalance {} => FrequencyOutput::Balance,
                 _ => FrequencyOutput::Nothing,
@@ -1051,12 +1100,23 @@ impl FrequencyOutput {
                 ..
             } => FrequencyOutput::Probe {
                 electric: *field == ProbeField::E,
-                component: component(*which),
+                weights: vec![unit_vector(*which)],
                 unit: probe_unit(*field),
                 tap: *tap,
                 frame: Frame::new(points),
                 values: vec![Complex::ZERO; frequencies.len()],
             },
+            OutputKind::Voltage { .. } | OutputKind::Current { .. } => {
+                let electric = matches!(kind, OutputKind::Voltage { .. });
+                FrequencyOutput::Probe {
+                    electric,
+                    weights: lengths.clone(),
+                    unit: if electric { "V" } else { "A" },
+                    tap: *tap,
+                    frame: Frame::new(points),
+                    values: vec![Complex::ZERO; frequencies.len()],
+                }
+            }
             OutputKind::FieldMonitor {
                 field,
                 at: Sampling::Frequency { frequency },
@@ -1082,7 +1142,7 @@ impl FrequencyOutput {
         match self {
             FrequencyOutput::Probe {
                 electric,
-                component,
+                weights,
                 tap,
                 frame,
                 values,
@@ -1090,10 +1150,7 @@ impl FrequencyOutput {
             } => {
                 if let Some(index) = index {
                     fields.sample(*tap, frame);
-                    values[index] = match electric {
-                        true => frame.e[0][*component],
-                        false => frame.h[0][*component],
-                    };
+                    values[index] = weighted(if *electric { &frame.e } else { &frame.h }, weights);
                 }
             }
             FrequencyOutput::Frequency {

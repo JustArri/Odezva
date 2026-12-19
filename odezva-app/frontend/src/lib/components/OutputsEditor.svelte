@@ -48,6 +48,8 @@
     const types: Record<OutputType, string> = {
         field_probe: 'Field probe',
         field_monitor: 'Field monitor',
+        voltage: 'Voltage',
+        current: 'Current',
         s_parameters: 'S-parameters',
         energy_balance: 'Energy balance',
         port_signals: 'Port signals',
@@ -56,16 +58,18 @@
     const shortNames: Record<OutputType, string> = {
         field_probe: 'Probe',
         field_monitor: 'Monitor',
+        voltage: 'Voltage',
+        current: 'Current',
         s_parameters: 'S-params',
         energy_balance: 'Balance',
         port_signals: 'Ports',
         far_field: 'Far field'
     };
     /** The types a project of this dimension can have: a 1D field fills whole planes and has
-     * no far field. */
+     * no far field, nor paths and loops to take a voltage or current along. */
     const offered = $derived(
         (Object.keys(types) as OutputType[]).filter(
-            (type) => type !== 'far_field' || dimension !== 'one'
+            (type) => !['far_field', 'voltage', 'current'].includes(type) || dimension !== 'one'
         )
     );
     const components: Component[] = ['x', 'y', 'z'];
@@ -89,6 +93,19 @@
                 };
             case 'far_field':
                 return { type, frequency: centerFrequency() };
+            case 'voltage': {
+                const { min, max } = boxRegion(details);
+                return { type, position: min, end: max };
+            }
+            case 'current': {
+                // In 3D a rectangle flat along z through the middle.
+                const { min, max } = boxRegion(details);
+                if (dimension === 'three') {
+                    const z = middlePoint(details).z;
+                    return { type, region: { min: { ...min, z }, max: { ...max, z } } };
+                }
+                return { type, region: { min, max } };
+            }
             case 's_parameters':
             case 'energy_balance':
             case 'port_signals':
@@ -130,6 +147,10 @@
                 const probe = `${probeFields[kind.field]}${kind.component} at ${pointText(kind.position, dimension)} ${units.length}`;
                 return kind.conversion ? `${probe} · conversion` : probe;
             }
+            case 'voltage':
+                return `V from ${pointText(kind.position, dimension)} to ${pointText(kind.end, dimension)} ${units.length}`;
+            case 'current':
+                return `I around ${regionText(kind.region, dimension)} ${units.length}`;
             case 'field_monitor': {
                 const at =
                     kind.at.type === 'frequency'
@@ -175,6 +196,8 @@
             const base = {
                 field_probe: 'probe',
                 field_monitor: 'monitor',
+                voltage: 'V',
+                current: 'I',
                 s_parameters: 'S',
                 energy_balance: 'balance',
                 port_signals: 'ports',
@@ -452,6 +475,50 @@
                                 unit={units.length}
                                 info={kind.position[axis]!}
                                 commit={(value) => patchKind(target, ['position', axis], value)} />
+                        {/each}
+                    </div>
+                    {@render bandSection(target, kind.band ?? null)}
+                    {@render conversionSection(target, kind.conversion ?? null)}
+                {:else if kind.type === 'voltage'}
+                    <p class="text-muted">
+                        Records the voltage ∫E·dl from one point to the other over time, with its
+                        spectrum: along the mesh’s edges, along x, then {dimension === 'three'
+                            ? 'y, then z'
+                            : 'z'}, the mesh having lines through both ends. In a static field it is
+                        the potential of the first over the second.
+                    </p>
+                    {#each [['position', 'From'], ['end', 'To']] as const as [side, label] (side)}
+                        <div class="grid gap-3 {columns}">
+                            {#each axes as axis (axis)}
+                                <ExprInput
+                                    label="{label} {axis}"
+                                    unit={units.length}
+                                    info={kind[side][axis]!}
+                                    commit={(value) => patchKind(target, [side, axis], value)} />
+                            {/each}
+                        </div>
+                    {/each}
+                    {@render bandSection(target, kind.band ?? null)}
+                    {@render conversionSection(target, kind.conversion ?? null)}
+                {:else if kind.type === 'current'}
+                    {@const region = kind.region}
+                    <p class="text-muted">
+                        Records the total current ∮H·dl around a rectangle over time, with its
+                        spectrum: conduction and displacement current through it, {dimension ===
+                        'three'
+                            ? 'along the axis it is flat in, its two ends equal there'
+                            : 'along y'}. Its sides lie on the nearest cell centers.
+                    </p>
+                    <div class="grid gap-3 {columns}">
+                        {#each ['min', 'max'] as const as side (side)}
+                            {#each axes as axis (axis)}
+                                <ExprInput
+                                    label="{side === 'min' ? 'From' : 'To'} {axis}"
+                                    unit={units.length}
+                                    info={region[side][axis]!}
+                                    commit={(value) =>
+                                        patchKind(target, ['region', side, axis], value)} />
+                            {/each}
                         {/each}
                     </div>
                     {@render bandSection(target, kind.band ?? null)}

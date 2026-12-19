@@ -2181,6 +2181,70 @@ fn build_outputs(
                     );
                 }
             }
+            OutputKind::Voltage { .. } | OutputKind::Current { .. }
+                if dimension == Dimension::One =>
+            {
+                issue(
+                    None,
+                    IssueCode::DimensionMismatch,
+                    "1D has no paths or loops: a probe of E or H gives the voltage or current \
+                     per width there"
+                        .into(),
+                );
+            }
+            OutputKind::Voltage { position, end, .. } => {
+                let ends = [("position", &*position), ("end", &*end)];
+                for (name, point) in ends {
+                    if let (Some(point), Some(extent)) = (constant_point(point), extent)
+                        && !extent.contains(&point)
+                    {
+                        issue(
+                            Some(name),
+                            IssueCode::OutsideDomain,
+                            format!(
+                                "{name} {} is outside the domain, {} to {}",
+                                describe_point(&point),
+                                describe_point(&extent.min),
+                                describe_point(&extent.max)
+                            ),
+                        );
+                    }
+                }
+                if let (Some(a), Some(b)) = (constant_point(position), constant_point(end))
+                    && a == b
+                {
+                    issue(
+                        Some("end"),
+                        IssueCode::InvalidShape,
+                        format!("the path starts and ends at {}", describe_point(&a)),
+                    );
+                }
+            }
+            OutputKind::Current { region, .. } => {
+                if let Some(bounds) = constant_bounds(&region.min, &region.max) {
+                    check_region(&bounds, extent, &mut issue);
+                    let flat: Vec<Axis> = Axis::ALL
+                        .into_iter()
+                        .filter(|&axis| bounds.along(axis).is_some_and(|r| r.end == r.start))
+                        .collect();
+                    let wanted = usize::from(dimension == Dimension::Three);
+                    if flat.len() != wanted {
+                        issue(
+                            Some("region"),
+                            IssueCode::InvalidShape,
+                            if wanted == 1 {
+                                "a current loop is a rectangle: its region is flat along \
+                                 exactly one axis, the current's"
+                                    .into()
+                            } else {
+                                "a current loop is a rectangle in the x–z plane, with a \
+                                 width along both"
+                                    .into()
+                            },
+                        );
+                    }
+                }
+            }
             OutputKind::FieldMonitor { .. } | OutputKind::EnergyBalance {} => {}
             OutputKind::FarField { step, .. } => {
                 if dimension == Dimension::One {

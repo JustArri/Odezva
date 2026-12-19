@@ -179,6 +179,8 @@ impl Solver for Fdtd3d {
                     EnergyBalance,
                     FarField,
                     SurfaceMonitor,
+                    Voltage,
+                    Current,
                 ],
             },
             settings: settings(),
@@ -878,6 +880,7 @@ impl<'a> Problem<'a> {
             max_grading: settings.number("max_grading"),
         };
         let mut edges = Edges::new(input, model)?;
+        let path_ends = crate::recording::path_ends(model);
         let size_for = |index: f64| C_0 / (max_frequency * index) / cells_per_wavelength;
         let background = &materials.media[materials.background];
         let lines = |axis: usize| {
@@ -893,6 +896,11 @@ impl<'a> Problem<'a> {
                 },
             }];
             breakpoints.extend(edges.breakpoints(axis));
+            breakpoints.extend(
+                path_ends
+                    .iter()
+                    .filter_map(|point| [point.x, point.y, point.z][axis]),
+            );
             for (_, bounds, material) in &materials.objects {
                 breakpoints.push(bounds[axis]);
                 breakpoints.push(bounds[axis + 3]);

@@ -28,6 +28,7 @@ use crate::{
         excitation::{ExcitationId, Terminal},
         geometry::{Point, Region},
         material::MaterialId,
+        model::Model,
         output::{Conversion, OutputKind, Sampling},
     },
     expressions::engine::ExpressionValue,
@@ -49,6 +50,10 @@ pub use waves::{
 };
 use waves::{FrequencyWaves, TimeWaves};
 
+/// A tap's number, where its values are, and for a voltage or current
+/// each edge's dl, m (else empty).
+type Tapped = (usize, Grid<Array>, Vec<[f64; 3]>);
+
 /// Where an output asks for values, in meters.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Placement {
@@ -61,6 +66,50 @@ pub enum Placement {
     /// [`Grid::Surface`], each cell sampled just outside its conductor,
     /// along its normal.
     Surface(Option<Region<f64>>),
+}
+
+/// What a voltage or current output sums over, in meters.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Integral {
+    /// E along the grid's edges from `position` to `end`, along x, then y,
+    /// then z.
+    Path {
+        position: Point<f64>,
+        end: Point<f64>,
+    },
+    /// H along the dual edges around a rectangle, counterclockwise seen
+    /// from the positive side of the axis it is flat in (y in 2D).
+    Loop(Region<f64>),
+}
+
+/// Edges' midpoints, m, as the grid [`Mesh::edges`] gives.
+pub fn edge_grid(midpoints: &[[f64; 3]]) -> Grid<Array> {
+    Grid::Points {
+        positions: Array::new(
+            vec![midpoints.len(), 3],
+            "m",
+            ArrayData::Real(midpoints.iter().flatten().copied().collect()),
+        ),
+    }
+}
+
+/// Where mesh lines must lie for voltage paths: every path's two ends.
+pub fn path_ends(model: &Model) -> Vec<Point<f64>> {
+    let constant = |value: &ExpressionValue| value.constant().unwrap_or_default();
+    let point = |point: &Point<ExpressionValue>| Point {
+        x: point.x.as_ref().map(constant),
+        y: point.y.as_ref().map(constant),
+        z: point.z.as_ref().map(constant),
+    };
+    model
+        .outputs
+        .iter()
+        .filter_map(|output| match &output.kind {
+            OutputKind::Voltage { position, end, .. } => Some([point(position), point(end)]),
+            _ => None,
+        })
+        .flatten()
+        .collect()
 }
 
 /// Where a port's waves are referred to, as the phase a wave gains on its
@@ -192,6 +241,15 @@ pub trait Mesh {
     /// the one nearest it. Taps are numbered in the order they are planned,
     /// from 0.
     fn tap(&mut self, placement: &Placement) -> Result<Grid<Array>, String>;
+
+    /// Plans sampling the edges `integral` sums over, numbered with the
+    /// taps: their midpoints as [`Grid::Points`], each reading only its own
+    /// component, and each edge's vector dl, m, so that the integral is
+    /// Σ field · dl.
+    fn edges(&mut self, integral: &Integral) -> Result<(Grid<Array>, Vec<[f64; 3]>), String> {
+        let _ = integral;
+        Err("this solver records no voltages or currents".into())
+    }
 
     /// Every port mode, and every open face without a port.
     fn exits(&self) -> Vec<Exit>;
@@ -373,8 +431,9 @@ pub struct Plan<'a> {
     input: &'a SolverInput<'a>,
     /// Of spectra, S-parameters and energy balances, Hz.
     frequencies: Vec<f64>,
-    /// Per model output, its tap if it has one.
-    taps: Vec<Option<(usize, Grid<Array>)>>,
+    /// Per model output, its tap if it has one, with the dl of each of its
+    /// edges for a voltage or current.
+    taps: Vec<Option<Tapped>>,
     exits: Vec<Exit>,
     lossy: Vec<Lossy>,
     fluxes: Vec<FluxLine>,
@@ -498,6 +557,30 @@ impl<'a> Plan<'a> {
         for output in &input.model.outputs {
             let placement = match &output.kind {
                 OutputKind::FieldProbe { position, .. } => Placement::Point(point(position)),
+                OutputKind::Voltage { position, end, .. } => {
+                    let integral = Integral::Path {
+                        position: point(position),
+                        end: point(end),
+                    };
+                    let (grid, lengths) = mesh
+                        .edges(&integral)
+                        .map_err(|error| format!("voltage '{}': {error}", output.name))?;
+                    taps.push(Some((count, grid, lengths)));
+                    count += 1;
+                    continue;
+                }
+                OutputKind::Current { region, .. } => {
+                    let integral = Integral::Loop(Region {
+                        min: point(&region.min),
+                        max: point(&region.max),
+                    });
+                    let (grid, lengths) = mesh
+                        .edges(&integral)
+                        .map_err(|error| format!("current '{}': {error}", output.name))?;
+                    taps.push(Some((count, grid, lengths)));
+                    count += 1;
+                    continue;
+                }
                 OutputKind::FieldMonitor { region, field, .. } => {
                     let region = region.as_ref().map(|region| Region {
                         min: point(&region.min),
@@ -531,7 +614,7 @@ impl<'a> Plan<'a> {
                 }
             };
             let grid = mesh.tap(&placement)?;
-            taps.push(Some((count, grid)));
+            taps.push(Some((count, grid, Vec::new())));
             count += 1;
         }
         Ok(Self {
@@ -670,7 +753,7 @@ impl<'a> Plan<'a> {
                 else {
                     return None;
                 };
-                let (_, grid) = tap.as_ref()?;
+                let (_, grid, _) = tap.as_ref()?;
                 let points = outputs::grid_points(grid);
                 let asked = every.as_ref().and_then(ExpressionValue::constant);
                 let every = outputs::snapshot_every(asked, top, dt);

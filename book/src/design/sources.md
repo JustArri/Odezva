@@ -114,4 +114,5 @@ There are no efficiencies: they are defined for port runs.
 
 - Excitations solved together: done, see
   [Solving excitations together](simultaneous.md).
-- Voltage and current monitors, to read a source's impedance.
+- Voltage and current monitors, to read a source's impedance: built
+  ([design](voltage-current-monitors.md)).

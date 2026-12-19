@@ -34,7 +34,8 @@ use crate::{
     jobs::results::{Array, ArrayData, Grid as ResultGrid},
     recording::{
         Exit, ExitKind, Fields as RecordedFields, FluxLine, FluxOwner, Frame as Sample, Huygens,
-        HuygensTerm, Loss, Lossy, Mesh, Mirror, Needs, Placement, ReferencePlane,
+        HuygensTerm, Integral, Loss, Lossy, Mesh, Mirror, Needs, Placement, ReferencePlane,
+        edge_grid,
     },
 };
 use odezva_fdtd::grid::{End, Line};
@@ -377,6 +378,22 @@ impl<'a> GridMesh<'a> {
         reads
     }
 
+    /// A sample of one component at `p` alone, as it lies on the grid.
+    fn edge(&self, component: Component, p: [usize; 3]) -> Point {
+        let lattice = component.lattice();
+        let mut point = Point::default();
+        point.components[component.index()].push(Weight {
+            index: self.space.layout.at(p),
+            weight: 1.0,
+            incident: (!self.frame.total(component, p)).then(|| {
+                std::array::from_fn(|axis| {
+                    position(&self.space.lines[axis], lattice[axis], p[axis])
+                })
+            }),
+        });
+        point
+    }
+
     /// A sample at `at`. Each component interpolates the grid's values
     /// around it of the sample's own material only, where it has some:
     /// across an interface the normal field jumps, and an E a conductor
@@ -589,6 +606,91 @@ fn bracket(line: &Line, lattice: Lattice, value: f64) -> Vec<(usize, f64)> {
 }
 
 impl Mesh for GridMesh<'_> {
+    fn edges(&mut self, integral: &Integral) -> Result<(ResultGrid<Array>, Vec<[f64; 3]>), String> {
+        let lines = &self.space.lines;
+        let mut points = Vec::new();
+        let mut midpoints = Vec::new();
+        let mut lengths = Vec::new();
+        let coordinates = |point: &crate::data::geometry::Point<f64>| {
+            [point.x, point.y, point.z].map(|value| value.unwrap_or(0.0))
+        };
+        match integral {
+            Integral::Path { position, end } => {
+                let (from, to) = (coordinates(position), coordinates(end));
+                let target: [usize; 3] = std::array::from_fn(|a| lines[a].nearest_node(to[a]));
+                let mut node: [usize; 3] = std::array::from_fn(|a| lines[a].nearest_node(from[a]));
+                if node == target {
+                    return Err("its two ends take the same node".into());
+                }
+                // Along x, then y, then z.
+                for axis in 0..3 {
+                    let line = &lines[axis];
+                    let sign = if target[axis] > node[axis] { 1.0 } else { -1.0 };
+                    for c in node[axis].min(target[axis])..node[axis].max(target[axis]) {
+                        let mut p = node.map(|i| i + 1);
+                        p[axis] = c + 1;
+                        points.push(self.edge(Component::along(true, axis), p));
+                        let mut midpoint: [f64; 3] =
+                            std::array::from_fn(|a| lines[a].nodes[node[a]]);
+                        midpoint[axis] = line.center(c);
+                        midpoints.push(midpoint);
+                        let mut length = [0.0; 3];
+                        length[axis] = sign * line.h[c];
+                        lengths.push(length);
+                    }
+                    node[axis] = target[axis];
+                }
+            }
+            Integral::Loop(region) => {
+                let (min, max) = (coordinates(&region.min), coordinates(&region.max));
+                // Flat along the axis it is thinnest along.
+                let flat = (0..3)
+                    .min_by(|&a, &b| (max[a] - min[a]).total_cmp(&(max[b] - min[b])))
+                    .expect("three axes");
+                let (b, c) = ((flat + 1) % 3, (flat + 2) % 3);
+                let plane = lines[flat].nearest_cell((min[flat] + max[flat]) / 2.0);
+                let (b0, b1) = (lines[b].nearest_cell(min[b]), lines[b].nearest_cell(max[b]));
+                let (c0, c1) = (lines[c].nearest_cell(min[c]), lines[c].nearest_cell(max[c]));
+                if b1 <= b0 || c1 <= c0 {
+                    return Err(
+                        "the loop is narrower than a cell: its sides take the same cell centers"
+                            .into(),
+                    );
+                }
+                let gap = |line: &Line, node: usize| line.center(node) - line.center(node - 1);
+                // Counterclockwise seen from the flat axis' positive side:
+                // along b at c's low side, along c at b's high side, then back.
+                let mut side = |along: usize,
+                                across: usize,
+                                (first, last): (usize, usize),
+                                at: usize,
+                                sign: f64| {
+                    for node in first + 1..=last {
+                        let mut cell = [0; 3];
+                        cell[flat] = plane;
+                        cell[across] = at;
+                        cell[along] = node;
+                        let p = cell.map(|i| i + 1);
+                        points.push(self.edge(Component::along(false, along), p));
+                        let mut midpoint: [f64; 3] =
+                            std::array::from_fn(|a| lines[a].center(cell[a]));
+                        midpoint[along] = lines[along].nodes[node];
+                        midpoints.push(midpoint);
+                        let mut length = [0.0; 3];
+                        length[along] = sign * gap(&lines[along], node);
+                        lengths.push(length);
+                    }
+                };
+                side(b, c, (b0, b1), c0, 1.0);
+                side(c, b, (c0, c1), b1, 1.0);
+                side(b, c, (b0, b1), c1, -1.0);
+                side(c, b, (c0, c1), b0, -1.0);
+            }
+        }
+        self.taps.push(points);
+        Ok((edge_grid(&midpoints), lengths))
+    }
+
     fn tap(&mut self, placement: &Placement) -> Result<ResultGrid<Array>, String> {
         let lines = &self.space.lines;
         let (points, grid) = match placement {

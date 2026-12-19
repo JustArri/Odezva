@@ -82,8 +82,8 @@ field is complex.
 ## Not yet
 
 - **Voltage and current monitors**, ∫E·dl along a path and ∮H·dl around
-  it: no solver has these outputs yet; they come with 3D, where they
-  matter most.
+  it: built since, in 2D and 3D
+  ([design](voltage-current-monitors.md)).
 - **Slanted edges** stay refused: a staircased slant would change its
   value with the mesh.
 - **Multipin circuits**, with ports on several edges, wait for 3D.

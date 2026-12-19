@@ -282,7 +282,7 @@ ohms on a 1 m length.
   `x` and `z` as dimensions, per time sample or frequency.
 - **Power and energy** are per unit length in y: W/m, J/m.
 - **Voltage and current monitors**: E along a path, H around a loop,
-  come with elements, as the roadmap has them.
+  built after the five phases ([design](voltage-current-monitors.md)).
 - The recording, stopping, extrapolation, conversion, tone sweeps and
   energy balance live in `odezva-solver` and take samples from the
   solver; they carry over with 2D samplers in place of 1D ones.
@@ -341,8 +341,8 @@ a release of the solver with its capabilities listing what it takes.
 5. **Elements.** Edges for lumped elements, discrete ports, sources,
    diodes and circuits, voltage and current monitors. Tests: a resistor
    across a parallel-plate guide against its line model. *Done*
-   ([design](fdtd-2d-elements.md)), but for voltage and current monitors,
-   which come with 3D.
+   ([design](fdtd-2d-elements.md)); voltage and current monitors came
+   after ([design](voltage-current-monitors.md)).
 
 ## Elsewhere
 

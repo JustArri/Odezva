@@ -209,6 +209,10 @@ pub enum OutputType {
     /// A monitor on conductors' surfaces: surface current or charge, at a
     /// frequency or over time.
     SurfaceMonitor,
+    /// ∫E·dl along a path of edges.
+    Voltage,
+    /// ∮H·dl around a rectangle.
+    Current,
     SParameters,
     EnergyBalance,
     PortSignals,
@@ -258,6 +262,8 @@ impl<F> OutputKind<F> {
                 at: Sampling::Times { .. },
                 ..
             } => OutputType::FieldMonitorTimes,
+            OutputKind::Voltage { .. } => OutputType::Voltage,
+            OutputKind::Current { .. } => OutputType::Current,
             OutputKind::SParameters { .. } => OutputType::SParameters,
             OutputKind::EnergyBalance {} => OutputType::EnergyBalance,
             OutputKind::PortSignals { .. } => OutputType::PortSignals,

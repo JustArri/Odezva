@@ -30,7 +30,7 @@ use crate::{
     jobs::results::{Array, ArrayData, Grid as ResultGrid},
     recording::{
         Exit, ExitKind, Fields as RecordedFields, FluxLine, FluxOwner, Frame, Huygens, HuygensTerm,
-        Loss, Lossy, Mesh, Mirror, Needs, Placement, ReferencePlane,
+        Integral, Loss, Lossy, Mesh, Mirror, Needs, Placement, ReferencePlane, edge_grid,
     },
 };
 
@@ -541,6 +541,20 @@ impl<'a> GridMesh<'a> {
     }
 }
 
+impl GridMesh<'_> {
+    /// A sample of one component at (px, pz) alone, as it lies on the grid.
+    fn edge(&self, component: Component, px: usize, pz: usize) -> Point {
+        let mut point = Point::default();
+        point.components[component.index()].push(Weight {
+            index: self.space.layout.at(px, pz),
+            weight: 1.0,
+            incident: (!self.frame.total(component, px, pz))
+                .then(|| GridMesh::tap(self, component, px, pz)),
+        });
+        point
+    }
+}
+
 /// The p on each side of `value` along a lattice, with their weights,
 /// clamped to the extent.
 fn bracket(line: &super::grid::Line, lattice: Lattice, value: f64) -> Vec<(usize, f64)> {
@@ -638,6 +652,81 @@ impl Mesh for GridMesh<'_> {
         };
         self.taps.push(points);
         Ok(grid)
+    }
+
+    fn edges(&mut self, integral: &Integral) -> Result<(ResultGrid<Array>, Vec<[f64; 3]>), String> {
+        let space = self.space;
+        let (x, z) = (&space.x, &space.z);
+        let mut points = Vec::new();
+        let mut midpoints = Vec::new();
+        let mut lengths = Vec::new();
+        match integral {
+            Integral::Path { position, end } => {
+                let node = |point: &crate::data::geometry::Point<f64>| {
+                    (
+                        x.nearest_node(point.x.unwrap_or(0.0)),
+                        z.nearest_node(point.z.unwrap_or(0.0)),
+                    )
+                };
+                let ((i0, k0), (i1, k1)) = (node(position), node(end));
+                if (i0, k0) == (i1, k1) {
+                    return Err("its two ends take the same node".into());
+                }
+                // Along x at z's first node, then along z at x's last.
+                let sign = if i1 > i0 { 1.0 } else { -1.0 };
+                for c in i0.min(i1)..i0.max(i1) {
+                    points.push(self.edge(Component::Ex, c + 1, k0 + 1));
+                    midpoints.push([x.center(c), 0.0, z.nodes[k0]]);
+                    lengths.push([sign * x.h[c], 0.0, 0.0]);
+                }
+                let sign = if k1 > k0 { 1.0 } else { -1.0 };
+                for c in k0.min(k1)..k0.max(k1) {
+                    points.push(self.edge(Component::Ez, i1 + 1, c + 1));
+                    midpoints.push([x.nodes[i1], 0.0, z.center(c)]);
+                    lengths.push([0.0, 0.0, sign * z.h[c]]);
+                }
+            }
+            Integral::Loop(region) => {
+                let cells = |line: &super::grid::Line, low: Option<f64>, high: Option<f64>| {
+                    let (low, high) = (low.unwrap_or(0.0), high.unwrap_or(0.0));
+                    (line.nearest_cell(low), line.nearest_cell(high))
+                };
+                let (cx0, cx1) = cells(x, region.min.x, region.max.x);
+                let (cz0, cz1) = cells(z, region.min.z, region.max.z);
+                if cx1 <= cx0 || cz1 <= cz0 {
+                    return Err(
+                        "the loop is narrower than a cell: its sides take the same cell centers"
+                            .into(),
+                    );
+                }
+                // Counterclockwise seen from +y, that is from +z towards +x:
+                // up z at its low x, along x at its high z, back down z, back
+                // along x.
+                let gap = |line: &super::grid::Line, node: usize| {
+                    line.center(node) - line.center(node - 1)
+                };
+                let mut side_z = |cx: usize, sign: f64| {
+                    for k in cz0 + 1..=cz1 {
+                        points.push(self.edge(Component::Hz, cx + 1, k + 1));
+                        midpoints.push([x.center(cx), 0.0, z.nodes[k]]);
+                        lengths.push([0.0, 0.0, sign * gap(z, k)]);
+                    }
+                };
+                side_z(cx0, 1.0);
+                side_z(cx1, -1.0);
+                let mut side_x = |cz: usize, sign: f64| {
+                    for i in cx0 + 1..=cx1 {
+                        points.push(self.edge(Component::Hx, i + 1, cz + 1));
+                        midpoints.push([x.nodes[i], 0.0, z.center(cz)]);
+                        lengths.push([sign * gap(x, i), 0.0, 0.0]);
+                    }
+                };
+                side_x(cz1, 1.0);
+                side_x(cz0, -1.0);
+            }
+        }
+        self.taps.push(points);
+        Ok((edge_grid(&midpoints), lengths))
     }
 
     fn exits(&self) -> Vec<Exit> {
