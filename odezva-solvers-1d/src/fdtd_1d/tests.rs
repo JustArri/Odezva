@@ -2723,6 +2723,98 @@ fn a_sheet_between_two_ports_has_the_analytic_s_parameters() {
 }
 
 #[test]
+fn loads_graded_by_their_copy_act_as_the_loads_written_out() {
+    use odezva_core::data::{
+        anchors::Placing,
+        copies::LatticeStep,
+        node::{NodeInput, NodeKind},
+    };
+    // `+ 0 * $t` makes the values vary in time, so the run evaluates them
+    // in its runtime, for each copy.
+    let graded = {
+        let mut project = project("100");
+        let row = project
+            .create_node(NodeInput::new(
+                "row",
+                NodeKind::Array {
+                    steps: vec![LatticeStep {
+                        count: "2".into(),
+                        step: Point::z("20".into()),
+                    }],
+                },
+            ))
+            .unwrap();
+        project
+            .create_element(ElementInput {
+                placing: Placing {
+                    parent: Some(row.into()),
+                    gap: false,
+                },
+                name: "sheet".into(),
+                position: Point::z("40".into()),
+                end: None,
+                circuit: rlc(
+                    Topology::Parallel,
+                    Some("200 + 100 * $i + 0 * $t"),
+                    None,
+                    None,
+                ),
+            })
+            .unwrap();
+        project
+    };
+    let mut written = project("100");
+    element(
+        &mut written,
+        "first",
+        "40",
+        rlc(Topology::Parallel, Some("200 + 0 * $t"), None, None),
+    );
+    element(
+        &mut written,
+        "second",
+        "60",
+        rlc(Topology::Parallel, Some("300 + 0 * $t"), None, None),
+    );
+    let matrices = [graded, written].map(|mut project| {
+        port(&mut project, "p1", Face::ZMin, None);
+        port(&mut project, "p2", Face::ZMax, None);
+        s_parameters(&mut project);
+        s_matrix(&run(&mut project)).1
+    });
+    let worst = matrices[0]
+        .iter()
+        .zip(&matrices[1])
+        .flat_map(|(a, b)| (0..2).flat_map(move |i| (0..2).map(move |j| (a[i][j] - b[i][j]).abs())))
+        .fold(0.0, f64::max);
+    assert!(worst < 1e-9, "off by {worst}");
+    // And they differ from two equal loads: the grading is not lost.
+    let mut equal = project("100");
+    element(
+        &mut equal,
+        "first",
+        "40",
+        rlc(Topology::Parallel, Some("200 + 0 * $t"), None, None),
+    );
+    element(
+        &mut equal,
+        "second",
+        "60",
+        rlc(Topology::Parallel, Some("200 + 0 * $t"), None, None),
+    );
+    port(&mut equal, "p1", Face::ZMin, None);
+    port(&mut equal, "p2", Face::ZMax, None);
+    s_parameters(&mut equal);
+    let same = s_matrix(&run(&mut equal)).1;
+    let apart = matrices[1]
+        .iter()
+        .zip(&same)
+        .map(|(a, b)| (a[0][0] - b[0][0]).abs())
+        .fold(0.0, f64::max);
+    assert!(apart > 1e-3, "{apart}");
+}
+
+#[test]
 fn a_touchstone_block_acts_as_the_circuit_it_was_measured_from() {
     use crate::data::touchstone_block::{BlockParameter, TouchstoneBlock};
     let eta_0 = super::medium::MU_0 * C_0;

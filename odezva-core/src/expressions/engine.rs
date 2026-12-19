@@ -163,6 +163,20 @@ pub struct VariableDependencies {
     pub x: bool,
     pub y: bool,
     pub z: bool,
+    /// Copy indices: known when the model is built, one value per copy,
+    /// so they leave the value constant for a solver.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub i: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub j: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub k: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub n: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl VariableDependencies {
@@ -172,6 +186,19 @@ impl VariableDependencies {
         x: false,
         y: false,
         z: false,
+        i: false,
+        j: false,
+        k: false,
+        n: false,
+    };
+
+    /// The copy indices.
+    pub const COPY: Self = Self {
+        i: true,
+        j: true,
+        k: true,
+        n: true,
+        ..Self::NONE
     };
 
     /// Time only.
@@ -182,10 +209,10 @@ impl VariableDependencies {
 
     /// The three coordinates, not time.
     pub const SPACE: Self = Self {
-        time: false,
         x: true,
         y: true,
         z: true,
+        ..Self::NONE
     };
 
     /// Time and all three coordinates.
@@ -194,7 +221,19 @@ impl VariableDependencies {
         x: true,
         y: true,
         z: true,
+        ..Self::NONE
     };
+
+    /// These and the copy indices.
+    pub const fn with_copies(self) -> Self {
+        Self {
+            i: true,
+            j: true,
+            k: true,
+            n: true,
+            ..self
+        }
+    }
 
     /// The variables of `self` that are not in `allowed`.
     pub fn excluding(self, allowed: Self) -> Self {
@@ -203,6 +242,26 @@ impl VariableDependencies {
             x: self.x && !allowed.x,
             y: self.y && !allowed.y,
             z: self.z && !allowed.z,
+            i: self.i && !allowed.i,
+            j: self.j && !allowed.j,
+            k: self.k && !allowed.k,
+            n: self.n && !allowed.n,
+        }
+    }
+
+    /// Whether it uses a copy index.
+    pub fn copies(self) -> bool {
+        self.i || self.j || self.k || self.n
+    }
+
+    /// Without the copy indices: what is left once a copy is chosen.
+    pub fn without_copies(self) -> Self {
+        Self {
+            i: false,
+            j: false,
+            k: false,
+            n: false,
+            ..self
         }
     }
 
@@ -213,6 +272,10 @@ impl VariableDependencies {
             (self.x, "$x"),
             (self.y, "$y"),
             (self.z, "$z"),
+            (self.i, "$i"),
+            (self.j, "$j"),
+            (self.k, "$k"),
+            (self.n, "$n"),
         ]
         .into_iter()
         .filter_map(|(used, name)| used.then_some(name))
@@ -228,8 +291,9 @@ impl VariableDependencies {
         Some(variables)
     }
 
+    /// Whether it uses no variable, copy indices included.
     pub fn is_constant(self) -> bool {
-        !self.time && !self.x && !self.y && !self.z
+        !self.time && !self.x && !self.y && !self.z && !self.copies()
     }
 
     pub fn class(self) -> DependencyClass {
@@ -246,6 +310,10 @@ impl VariableDependencies {
         self.x |= other.x;
         self.y |= other.y;
         self.z |= other.z;
+        self.i |= other.i;
+        self.j |= other.j;
+        self.k |= other.k;
+        self.n |= other.n;
     }
 
     fn insert(&mut self, kind: VarKind) {
@@ -254,6 +322,10 @@ impl VariableDependencies {
             VarKind::X => self.x = true,
             VarKind::Y => self.y = true,
             VarKind::Z => self.z = true,
+            VarKind::I => self.i = true,
+            VarKind::J => self.j = true,
+            VarKind::K => self.k = true,
+            VarKind::N => self.n = true,
         }
     }
 }
@@ -738,6 +810,19 @@ impl Engine {
             VarKind::X => self.variables.x = value,
             VarKind::Y => self.variables.y = value,
             VarKind::Z => self.variables.z = value,
+            VarKind::I | VarKind::J | VarKind::K | VarKind::N => {
+                if value < 0.0 || value.fract() != 0.0 || value > u32::MAX as Real {
+                    return Err(EngineError::NonFiniteVariable(kind));
+                }
+                let index = value as u32;
+                let copy = &mut self.variables.copy;
+                match kind {
+                    VarKind::I => copy.i = index,
+                    VarKind::J => copy.j = index,
+                    VarKind::K => copy.k = index,
+                    _ => copy.n = index,
+                }
+            }
         }
 
         let affected_expressions: Vec<ExpressionId> = self
@@ -1132,6 +1217,7 @@ fn variable(vars: &Variables, kind: &VarKind) -> Real {
         VarKind::X => vars.x,
         VarKind::Y => vars.y,
         VarKind::Z => vars.z,
+        kind => vars.copy.get(*kind).expect("a copy index") as Real,
     }
 }
 

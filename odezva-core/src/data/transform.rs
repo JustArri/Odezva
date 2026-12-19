@@ -66,10 +66,16 @@ impl<F> Default for Transform<F> {
     }
 }
 
-pub static ROTATE: FieldSpec = FieldSpec::constant("rotate", Quantity::Angle);
-pub static SCALE_X: FieldSpec = FieldSpec::constant("x", Quantity::Dimensionless).non_zero();
-pub static SCALE_Y: FieldSpec = FieldSpec::constant("y", Quantity::Dimensionless).non_zero();
-pub static SCALE_Z: FieldSpec = FieldSpec::constant("z", Quantity::Dimensionless).non_zero();
+pub static ROTATE: FieldSpec = FieldSpec::constant("rotate", Quantity::Angle).per_copy();
+pub static SCALE_X: FieldSpec = FieldSpec::constant("x", Quantity::Dimensionless)
+    .non_zero()
+    .per_copy();
+pub static SCALE_Y: FieldSpec = FieldSpec::constant("y", Quantity::Dimensionless)
+    .non_zero()
+    .per_copy();
+pub static SCALE_Z: FieldSpec = FieldSpec::constant("z", Quantity::Dimensionless)
+    .non_zero()
+    .per_copy();
 
 impl<F> Transform<F> {
     pub fn is_identity(&self) -> bool {

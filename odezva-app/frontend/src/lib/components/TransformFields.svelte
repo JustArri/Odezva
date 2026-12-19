@@ -211,6 +211,7 @@
     {/if}
     <p class="text-muted text-xs">
         Scales{flat || space ? ' and rotates' : ''} about the pivot, then moves. A negative scale mirrors.
-        Empty means none{flat ? '; angles turn counterclockwise' : ''}. Values must be constant.
+        Empty means none{flat ? '; angles turn counterclockwise' : ''}. Values must be constant, but
+        for copy indices in copy nodes.
     </p>
 </section>

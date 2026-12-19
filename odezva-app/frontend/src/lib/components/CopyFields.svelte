@@ -175,7 +175,11 @@
                 ? 'the first other axis (x about z or y, y about x)'
                 : 'x'}. Cₛ is that mirror alone.
         {/if}
-        Copies of an object fill one union of its material. Elements in it copy with it, named by their
-        copy as load[2]; excitations and outputs stay in the first copy for now.
+        Copies of an object fill one union of its material. Fields inside may use the copy's index to
+        make copies differ: {node.kind === 'array'
+            ? '$i, $j and $k, its place along each step'
+            : '$n, its number'}, as in 1 + 0.2 * {node.kind === 'array' ? '$i' : '$n'}. Elements in
+        it copy with it, named by their copy as load[2]; excitations and outputs stay in the first
+        copy for now.
     </p>
 </div>

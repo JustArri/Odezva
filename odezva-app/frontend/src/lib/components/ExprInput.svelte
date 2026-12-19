@@ -186,7 +186,7 @@
                     editing ? 'text-faint' : 'text-muted'
                 ]}
                 title={value.kind === 'varying'
-                    ? `Value at $t = 0 and the origin: ${formatNumber(value.preview)} ${unit}`
+                    ? `Value at $t = 0, the origin and copy 0: ${formatNumber(value.preview)} ${unit}`
                     : undefined}>
                 {#if value.kind === 'value'}
                     = {formatNumber(value.value)} {unit}

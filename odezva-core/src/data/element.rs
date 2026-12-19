@@ -152,100 +152,119 @@ pub static RESISTANCE: FieldSpec = FieldSpec::varying(
     Quantity::Impedance,
     VariableDependencies::TIME,
 )
-.positive();
+.positive()
+.per_copy();
 pub static INDUCTANCE: FieldSpec = FieldSpec::varying(
     "inductance",
     Quantity::Inductance,
     VariableDependencies::TIME,
 )
-.positive();
+.positive()
+.per_copy();
 pub static CAPACITANCE: FieldSpec = FieldSpec::varying(
     "capacitance",
     Quantity::Capacitance,
     VariableDependencies::TIME,
 )
-.positive();
+.positive()
+.per_copy();
 
-pub static ANGLE: FieldSpec = FieldSpec::constant("angle", Quantity::Angle);
-pub static PITCH: FieldSpec = FieldSpec::constant("pitch", Quantity::Length).positive();
+pub static ANGLE: FieldSpec = FieldSpec::constant("angle", Quantity::Angle).per_copy();
+pub static PITCH: FieldSpec = FieldSpec::constant("pitch", Quantity::Length)
+    .positive()
+    .per_copy();
 pub static SATURATION_CURRENT: FieldSpec = FieldSpec::varying(
     "saturation_current",
     Quantity::Current,
     VariableDependencies::TIME,
 )
-.positive();
+.positive()
+.per_copy();
 pub static EMISSION_COEFFICIENT: FieldSpec = FieldSpec::varying(
     "emission_coefficient",
     Quantity::Dimensionless,
     VariableDependencies::TIME,
 )
-.positive();
+.positive()
+.per_copy();
 pub static SERIES_RESISTANCE: FieldSpec = FieldSpec::varying(
     "series_resistance",
     Quantity::Impedance,
     VariableDependencies::TIME,
 )
-.non_negative();
+.non_negative()
+.per_copy();
 pub static JUNCTION_CAPACITANCE: FieldSpec = FieldSpec::varying(
     "junction_capacitance",
     Quantity::Capacitance,
     VariableDependencies::TIME,
 )
-.non_negative();
+.non_negative()
+.per_copy();
 pub static JUNCTION_POTENTIAL: FieldSpec = FieldSpec::varying(
     "junction_potential",
     Quantity::Voltage,
     VariableDependencies::TIME,
 )
-.positive();
+.positive()
+.per_copy();
 pub static GRADING_COEFFICIENT: FieldSpec = FieldSpec::varying(
     "grading_coefficient",
     Quantity::Dimensionless,
     VariableDependencies::TIME,
 )
-.fraction();
+.fraction()
+.per_copy();
 pub static DEPLETION_COEFFICIENT: FieldSpec = FieldSpec::varying(
     "depletion_coefficient",
     Quantity::Dimensionless,
     VariableDependencies::TIME,
 )
-.fraction();
+.fraction()
+.per_copy();
 pub static TRANSIT_TIME: FieldSpec =
-    FieldSpec::varying("transit_time", Quantity::Time, VariableDependencies::TIME).non_negative();
+    FieldSpec::varying("transit_time", Quantity::Time, VariableDependencies::TIME)
+        .non_negative()
+        .per_copy();
 pub static BREAKDOWN_VOLTAGE: FieldSpec = FieldSpec::varying(
     "breakdown_voltage",
     Quantity::Voltage,
     VariableDependencies::TIME,
 )
-.positive();
+.positive()
+.per_copy();
 pub static BREAKDOWN_CURRENT: FieldSpec = FieldSpec::varying(
     "breakdown_current",
     Quantity::Current,
     VariableDependencies::TIME,
 )
-.positive();
+.positive()
+.per_copy();
 
 pub static TEMPERATURE: FieldSpec = FieldSpec::varying(
     "temperature",
     Quantity::Temperature,
     VariableDependencies::TIME,
 )
-.positive();
+.positive()
+.per_copy();
 pub static SHUNT_CONDUCTANCE: FieldSpec = FieldSpec::varying(
     "shunt_conductance",
     Quantity::Conductance,
     VariableDependencies::TIME,
 )
-.non_negative();
+.non_negative()
+.per_copy();
 pub static PARALLEL_CAPACITANCE: FieldSpec = FieldSpec::varying(
     "parallel_capacitance",
     Quantity::Capacitance,
     VariableDependencies::TIME,
 )
-.non_negative();
+.non_negative()
+.per_copy();
 
-pub static BIAS_CURRENT: FieldSpec = FieldSpec::constant("current", Quantity::Current);
-pub static BIAS_VOLTAGE: FieldSpec = FieldSpec::constant("voltage", Quantity::Voltage);
+pub static BIAS_CURRENT: FieldSpec = FieldSpec::constant("current", Quantity::Current).per_copy();
+pub static BIAS_VOLTAGE: FieldSpec = FieldSpec::constant("voltage", Quantity::Voltage).per_copy();
 
 /// A diode's optional parameters: SPICE's in its order (IS, N, RS, CJO, VJ,
 /// M, FC, TT, BV, IBV), then T, GS and CP.

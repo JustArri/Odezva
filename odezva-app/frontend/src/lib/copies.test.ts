@@ -1,6 +1,8 @@
 import { expect, test } from 'bun:test';
 import { copyMaps } from '$lib/copies';
 import type { CopyInfo } from '$lib/nodes';
+import type { ProjectDetails } from '$lib/generated/editor/models';
+import { bodyCopies, drawnBodies, leafWorld3 } from '$lib/tree';
 import { apply3, type Vec3 } from '$lib/solids';
 
 const value = (v: number) => ({
@@ -42,4 +44,50 @@ test('arrays step each direction in turn, and counts must be whole', () => {
     expect(maps[5].index).toEqual([2, 1]);
     close(apply3(maps[5].map, [0, 0, 0]), [2.5, 2, 0]);
     expect(copyMaps(array(2.5))).toBe(null);
+});
+
+test('graded copies draw with their own fields', () => {
+    const box = (x1: number) => ({
+        type: 'box',
+        min: { x: value(0), z: value(0) },
+        max: { x: value(x1), z: value(1) }
+    });
+    const details = {
+        domain: { dimension: 'two', padding: {} },
+        geometry: [
+            {
+                ...common,
+                kind: 'array',
+                name: 'row',
+                parent: null,
+                steps: [{ count: value(3), step: { x: value(10) } }]
+            },
+            {
+                ...common,
+                id: 2,
+                kind: 'object',
+                name: 'bar',
+                parent: 1,
+                material: 1,
+                shape: box(1)
+            }
+        ],
+        graded_copies: [
+            {
+                id: 2,
+                copies: [0, 1, 2].map((i) => ({ index: [[i]], shape: box(1 + i), transform: {} }))
+            }
+        ],
+        elements: [],
+        excitations: [],
+        outputs: []
+    } as unknown as ProjectDetails;
+    const [drawn] = drawnBodies(details);
+    const leaves = bodyCopies(drawn.body);
+    expect(leaves.length).toBe(3);
+    const right = (leaf: (typeof leaves)[number]) => {
+        const shape = leaf.object.shape as { max: { x: { value: { value: number } } } };
+        return apply3(leafWorld3(details, leaf)!, [shape.max.x.value.value, 0, 0])[0];
+    };
+    expect(leaves.map(right)).toEqual([1, 12, 23]);
 });

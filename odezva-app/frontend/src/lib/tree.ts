@@ -83,8 +83,12 @@ export function treeOrder(details: ProjectDetails): ObjectInfo[] {
  * one counts as the union of what it holds.
  */
 export type Body =
-    /** `copy`, when it is a copy, maps where the object is to where the copy is. */
-    | { kind: 'object'; object: ObjectInfo; copy?: Affine3 }
+    /**
+     * `copy`, when it is a copy, maps where the object is to where the copy
+     * is; `details`, when copies differ by their indices, are the project as
+     * this copy sees it, its graded nodes' fields its own.
+     */
+    | { kind: 'object'; object: ObjectInfo; copy?: Affine3; details?: ProjectDetails }
     | { kind: 'boolean'; node: HolderInfo; operation: Operation; operands: Body[] };
 
 /** A body the model fills, under the object or boolean that fills it. */
@@ -97,38 +101,68 @@ export type Drawn = { node: ObjectInfo | BooleanInfo; body: Body };
  */
 export function drawnBodies(details: ProjectDetails): Drawn[] {
     const limit = details.geometry.length;
+    const swaps = copySwaps(details);
+    /** The details as copy `path` sees them: its graded nodes' fields for it. */
+    const forCopy = (d: ProjectDetails, path: number[][]): ProjectDetails => {
+        const swap = swaps.get(JSON.stringify(path));
+        if (!swap) return d;
+        return {
+            ...d,
+            geometry: d.geometry.map((node) => {
+                const fields = swap.get(node.id);
+                return fields ? ({ ...node, ...fields } as NodeInfo) : node;
+            })
+        };
+    };
     /** A copy node's copies where it is; just the one while they have no place. */
-    const copiesOf = (node: CopyInfo) =>
-        worldCopies(node, holderWorld3(details, node.id))?.map((copy) => copy.map) ?? [null];
-    const operands = (parent: number, depth: number): Body[] =>
+    const copiesOf = (d: ProjectDetails, node: CopyInfo, path: number[][]) =>
+        worldCopies(node, holderWorld3(d, node.id))?.map(({ index, map }) => ({
+            map,
+            path: [...path, index],
+            d: forCopy(d, [...path, index])
+        })) ?? [{ map: null, path, d }];
+    const leaf = (d: ProjectDetails, object: ObjectInfo): Body =>
+        d === details ? { kind: 'object', object } : { kind: 'object', object, details: d };
+    const operands = (
+        d: ProjectDetails,
+        parent: number,
+        depth: number,
+        path: number[][]
+    ): Body[] =>
         depth > limit
             ? []
-            : children(details, parent).flatMap((child): Body[] => {
+            : children(d, parent).flatMap((child): Body[] => {
                   if (!child.enabled) return [];
-                  if (isObject(child)) return [{ kind: 'object', object: child }];
+                  if (isObject(child)) return [leaf(d, child)];
                   const inner = isCopying(child)
-                      ? copiesOf(child).flatMap((map) =>
-                            operands(child.id, depth + 1).map((body) => copied(body, map))
+                      ? copiesOf(d, child, path).flatMap((copy) =>
+                            operands(copy.d, child.id, depth + 1, copy.path).map((body) =>
+                                copied(body, copy.map)
+                            )
                         )
-                      : operands(child.id, depth + 1);
+                      : operands(d, child.id, depth + 1, path);
                   if (!inner.length) return [];
                   const operation = child.kind === 'boolean' ? child.operation : 'union';
                   return [{ kind: 'boolean', node: child, operation, operands: inner }];
               });
-    const visit = (parent: number | null, depth: number): Drawn[] => {
+    const visit = (
+        d: ProjectDetails,
+        parent: number | null,
+        depth: number,
+        path: number[][]
+    ): Drawn[] => {
         const result: Drawn[] = [];
         if (depth > limit) return result;
-        for (const child of children(details, parent)) {
+        for (const child of children(d, parent)) {
             if (!child.enabled) continue;
-            if (isObject(child))
-                result.push({ node: child, body: { kind: 'object', object: child } });
-            else if (child.kind === 'group') result.push(...visit(child.id, depth + 1));
+            if (isObject(child)) result.push({ node: child, body: leaf(d, child) });
+            else if (child.kind === 'group') result.push(...visit(d, child.id, depth + 1, path));
             else if (isCopying(child)) {
                 // Each body inside as one union of its copies, as the model has it.
-                const copies = copiesOf(child).map((map) =>
-                    visit(child.id, depth + 1).map((drawn) => ({
+                const copies = copiesOf(d, child, path).map((copy) =>
+                    visit(copy.d, child.id, depth + 1, copy.path).map((drawn) => ({
                         ...drawn,
-                        body: copied(drawn.body, map)
+                        body: copied(drawn.body, copy.map)
                     }))
                 );
                 if (copies.length === 1) {
@@ -142,13 +176,13 @@ export function drawnBodies(details: ProjectDetails): Drawn[] {
                             kind: 'boolean',
                             node: child,
                             operation: 'union',
-                            operands: copies.map((copy) => copy[k].body)
+                            operands: copies.flatMap((copy) => (copy[k] ? [copy[k].body] : []))
                         }
                     });
                 }
             } else {
-                const inner = operands(child.id, depth + 1);
-                if (!inner.length || (child.operation === 'subtract' && !isFirst(child, inner)))
+                const inner = operands(d, child.id, depth + 1, path);
+                if (!inner.length || (child.operation === 'subtract' && !isFirst(d, child, inner)))
                     continue;
                 result.push({
                     node: child,
@@ -164,13 +198,30 @@ export function drawnBodies(details: ProjectDetails): Drawn[] {
         return result;
     };
     // A subtract's body is its first child: disabled, it fills nothing.
-    const isFirst = (node: BooleanInfo, inner: Body[]) => {
-        const first = children(details, node.id)[0];
+    const isFirst = (d: ProjectDetails, node: BooleanInfo, inner: Body[]) => {
+        const first = children(d, node.id)[0];
         if (!first || !first.enabled) return false;
         const id = inner[0].kind === 'object' ? inner[0].object.id : inner[0].node.id;
         return id === first.id;
     };
-    return visit(null, 0);
+    return visit(details, null, 0, []);
+}
+
+/**
+ * The graded nodes' fields by copy: for each copy path (its index in each
+ * copy node around, as JSON), the nodes it swaps and their fields there.
+ */
+function copySwaps(details: ProjectDetails): Map<string, Map<number, Partial<NodeInfo>>> {
+    const swaps = new Map<string, Map<number, Partial<NodeInfo>>>();
+    for (const graded of details.graded_copies ?? []) {
+        for (const { index, ...fields } of graded.copies) {
+            const key = JSON.stringify(index);
+            let swap = swaps.get(key);
+            if (!swap) swaps.set(key, (swap = new Map()));
+            swap.set(graded.id, fields as Partial<NodeInfo>);
+        }
+    }
+    return swaps;
 }
 
 /** `body` moved by `map`, after any copy it already is; as it is for `null`. */
@@ -186,7 +237,7 @@ export function leafWorld3(
     details: ProjectDetails,
     leaf: Extract<Body, { kind: 'object' }>
 ): Affine3 | null {
-    const world = objectWorld3(details, leaf.object);
+    const world = objectWorld3(leaf.details ?? details, leaf.object);
     return world && (leaf.copy ? compose3(leaf.copy, world) : world);
 }
 
@@ -195,7 +246,7 @@ export function leafWorld(
     details: ProjectDetails,
     leaf: Extract<Body, { kind: 'object' }>
 ): Affine | null {
-    const world = objectWorld(details, leaf.object);
+    const world = objectWorld(leaf.details ?? details, leaf.object);
     return world && (leaf.copy ? compose(planeMap(leaf.copy), world) : world);
 }
 

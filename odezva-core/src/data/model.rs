@@ -11,13 +11,15 @@ use crate::{
     Real,
     data::{
         capability::Capabilities,
-        copies::PointGroup,
+        copies::{Binding, PointGroup},
         domain::{Boundary, Dimension, Face, Faces},
         element::{Circuit, ElementId, Elements},
         excitation::{
             ExcitationId, ExcitationKind, Excitations, Mode, PortRegion, System, Terminal,
         },
-        field::{FieldSet, FieldSpec, Quantity, field_values},
+        field::{
+            ExprField, FieldSet, FieldSpec, Quantity, copy_variables, field_values, field_values_at,
+        },
         geometry::{Axis, Bounds, Point},
         material::{
             DispersionTable, LossTangent, LossTangentFit, MaterialColor, MaterialId, MaterialKind,
@@ -35,7 +37,10 @@ use crate::{
         transform::{Affine, constant_transform},
         units::{FrequencyUnit, Interval, Units},
     },
-    expressions::engine::{Engine, ExpressionErrorKind, ExpressionValue},
+    expressions::{
+        CopyIndex,
+        engine::{Engine, ExpressionErrorKind, ExpressionValue, VariableDependencies},
+    },
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -315,6 +320,10 @@ pub struct ModelCopies {
     /// Each copy as a map of space, the identity first. Inside other copy
     /// nodes, the maps of their copy 0.
     pub copies: Vec<ModelCopy>,
+    /// Its copies differ, as their expressions use its copy indices: a
+    /// pattern, not a symmetry or lattice a solver may reduce a run by.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pattern: bool,
 }
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -401,6 +410,10 @@ pub struct ModelElement {
     /// outermost node's first. Its name ends in them, as `load[2][1,0]`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub copy: Vec<usize>,
+    /// The values of `$i`, `$j`, `$k` and `$n` for it, with which a solver
+    /// evaluates its values that vary in time.
+    #[serde(default, skip_serializing_if = "CopyIndex::is_zero")]
+    pub indices: CopyIndex,
     /// A Touchstone block's admittance, when it could be fitted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub block_fit: Option<BlockFit>,
@@ -873,10 +886,13 @@ impl Model {
             warnings: &mut geometry_warnings,
             unplaced: BTreeSet::new(),
             copies: Vec::new(),
+            binding: Binding::default(),
+            patterned: BTreeSet::new(),
         };
         let model_objects = flattener.top(None, Some(Affine::IDENTITY));
         let unplaced = std::mem::take(&mut flattener.unplaced);
-        let model_copies = std::mem::take(&mut flattener.copies);
+        let mut model_copies = std::mem::take(&mut flattener.copies);
+        let mut patterned = std::mem::take(&mut flattener.patterned);
         // Every copy reports the same problems of what it copies: once is
         // enough.
         dedup_from(&mut issues, issues_before);
@@ -1099,8 +1115,12 @@ impl Model {
             &excluded.elements,
             engine,
             si,
-            &mut issues,
+            (&mut issues, &mut geometry_warnings),
+            &mut patterned,
         );
+        for copies in &mut model_copies {
+            copies.pattern = patterned.contains(&copies.id);
+        }
         if dimension != Dimension::One {
             check_edges(dimension, &model_elements, &model_excitations, &mut issues);
         }
@@ -1337,6 +1357,10 @@ struct Flattener<'a, S> {
     unplaced: BTreeSet<NodeId>,
     /// The copy nodes met, each once.
     copies: Vec<ModelCopies>,
+    /// The copy indices where the walk is.
+    binding: Binding,
+    /// Copy nodes whose copies differ by their indices.
+    patterned: BTreeSet<NodeId>,
 }
 
 /// Drops the entries of `list` from `start` on that an earlier one repeats.
@@ -1350,7 +1374,79 @@ fn dedup_from<T: PartialEq>(list: &mut Vec<T>, start: usize) {
     list.extend(kept);
 }
 
+/// Notes the copy nodes whose indices fields of `target` read, and warns of
+/// indices read where no copy node sets them.
+fn note_copy_indices(
+    binding: Binding,
+    used: VariableDependencies,
+    (target, what): (IssueTarget, &str),
+    patterned: &mut BTreeSet<NodeId>,
+    warnings: &mut Vec<ModelIssue>,
+) {
+    let (owners, unset) = binding.owners(used);
+    patterned.extend(owners);
+    if !unset.is_empty() {
+        warnings.push(ModelIssue {
+            target,
+            field: None,
+            code: IssueCode::InvalidReference,
+            message: format!(
+                "{what} uses {} where no copy node sets it: 0 is used ($i, $j and $k are an \
+                 array's, $n a mirror's, polar or symmetric node's)",
+                unset.join(", ")
+            ),
+        });
+    }
+}
+
 impl<S: Fn(Quantity) -> Real> Flattener<'_, S> {
+    /// `stored`'s values for the copy the walk is in, noting the indices
+    /// they use.
+    fn values<T: FieldSet<ExprField> + Clone>(
+        &mut self,
+        id: NodeId,
+        stored: &T,
+    ) -> T::With<ExpressionValue> {
+        let engine = &self.definition.expressions;
+        let used = copy_variables(stored, engine);
+        if used.copies() {
+            let what = format!("node '{}'", self.definition.geometry.path(id));
+            note_copy_indices(
+                self.binding,
+                used,
+                (IssueTarget::Node { id }, &what),
+                &mut self.patterned,
+                self.warnings,
+            );
+        }
+        field_values_at(stored, engine, self.si, self.binding.copy)
+    }
+
+    /// Walks each copy of copy node `id`, as `walk` does with the copy's
+    /// map, inside it.
+    fn each_copy<T>(
+        &mut self,
+        id: NodeId,
+        map: Option<Affine>,
+        mut walk: impl FnMut(&mut Self, Option<Affine>) -> T,
+    ) -> Vec<T> {
+        let array = matches!(
+            self.definition.geometry.get(id).map(|node| node.kind()),
+            Some(NodeKind::Array { .. })
+        );
+        let outer = self.binding;
+        let copies = self.copy_maps(id, map);
+        let result = copies
+            .into_iter()
+            .map(|(index, map)| {
+                self.binding = outer.inside(id, array, &index);
+                walk(self, map)
+            })
+            .collect();
+        self.binding = outer;
+        result
+    }
+
     /// The enabled children of `parent`, in order, each with its map from
     /// its own transform and `outer`'s; `None` while a field has no
     /// constant value.
@@ -1369,7 +1465,7 @@ impl<S: Fn(Quantity) -> Real> Flattener<'_, S> {
             if !node.enabled() || self.left_out.geometry.contains(&id) {
                 continue;
             }
-            let values = field_values(node.transform(), &definition.expressions, self.si);
+            let values = self.values(id, node.transform());
             check_fields(IssueTarget::Node { id }, "transform.", &values, self.issues);
             let own = constant_transform(&values).map(|t| Affine::of(&t));
             let map = match (outer, own) {
@@ -1384,7 +1480,7 @@ impl<S: Fn(Quantity) -> Real> Flattener<'_, S> {
     /// The maps of copy node `id`, each after `map`, the node's own; one
     /// unplaced copy while they have no value. Records the node the first
     /// time it is met.
-    fn copy_maps(&mut self, id: NodeId, map: Option<Affine>) -> Vec<Option<Affine>> {
+    fn copy_maps(&mut self, id: NodeId, map: Option<Affine>) -> Vec<(Vec<usize>, Option<Affine>)> {
         let definition = self.definition;
         let node = definition.geometry.get(id).expect("listed");
         let values = field_values(node.kind(), &definition.expressions, self.si);
@@ -1401,10 +1497,10 @@ impl<S: Fn(Quantity) -> Real> Flattener<'_, S> {
                         code: IssueCode::OutOfRange,
                         message: format!("{} '{path}': {message}", node.kind().name()),
                     });
-                    return vec![None];
+                    return vec![(Vec::new(), None)];
                 }
             },
-            _ => return vec![None],
+            _ => return vec![(Vec::new(), None)],
         };
         if let Some(map) = map
             && let Some(back) = map.inverse()
@@ -1425,10 +1521,11 @@ impl<S: Fn(Quantity) -> Real> Flattener<'_, S> {
                         map: map.then_after(copy).then_after(&back),
                     })
                     .collect(),
+                pattern: false,
             });
         }
         maps.into_iter()
-            .map(|(_, copy)| map.map(|map| map.then_after(&copy)))
+            .map(|(index, copy)| (index, map.map(|map| map.then_after(&copy))))
             .collect()
     }
 
@@ -1440,7 +1537,7 @@ impl<S: Fn(Quantity) -> Real> Flattener<'_, S> {
         }
         Some(Body::Shape {
             id,
-            shape: Box::new(field_values(shape, &definition.expressions, self.si)),
+            shape: Box::new(self.values(id, shape)),
             transform: map.unwrap_or(Affine::IDENTITY),
         })
     }
@@ -1463,11 +1560,8 @@ impl<S: Fn(Quantity) -> Real> Flattener<'_, S> {
                 _ => {
                     // Each object or boolean inside, as one union of its
                     // copies, so copies that touch join without a seam.
-                    let copies: Vec<Vec<ModelObject>> = self
-                        .copy_maps(id, map)
-                        .into_iter()
-                        .map(|map| self.top(Some(id), map))
-                        .collect();
+                    let copies: Vec<Vec<ModelObject>> =
+                        self.each_copy(id, map, |me, map| me.top(Some(id), map));
                     let mut copies = copies.into_iter();
                     let first = copies.next().unwrap_or_default();
                     let mut rest: Vec<_> = copies.map(Vec::into_iter).collect();
@@ -1596,9 +1690,9 @@ impl<S: Fn(Quantity) -> Real> Flattener<'_, S> {
                 NodeKind::Boolean { operation, .. } => self.boolean(id, *operation, map),
                 _ => {
                     let operands: Vec<Body> = self
-                        .copy_maps(id, map)
+                        .each_copy(id, map, |me, map| me.operands(id, map))
                         .into_iter()
-                        .flat_map(|map| self.operands(id, map))
+                        .flatten()
                         .collect();
                     (!operands.is_empty()).then_some(Body::Boolean {
                         operation: Operation::Union,
@@ -3109,14 +3203,16 @@ fn check_capabilities(
 }
 
 /// The model's elements, each checked: its fields, a position strictly
-/// inside the extent, and no other element at the same place.
+/// inside the extent, and no other element at the same place. An element
+/// in copy nodes is one per copy, its values for that copy's indices.
 fn build_elements(
     (elements, placer): (&Elements, &Placer),
     (nodes, copies): (&Nodes, &[ModelCopies]),
     left_out: &[ElementId],
     engine: &Engine,
     si: impl Fn(Quantity) -> Real + Copy,
-    issues: &mut Vec<ModelIssue>,
+    (issues, warnings): (&mut Vec<ModelIssue>, &mut Vec<ModelIssue>),
+    patterned: &mut BTreeSet<NodeId>,
 ) -> Vec<ModelElement> {
     let mut model = Vec::new();
     for (id, element) in elements.iter() {
@@ -3124,87 +3220,145 @@ fn build_elements(
             continue;
         }
         let target = IssueTarget::Element { id };
-        let circuit = field_values(element.circuit(), engine, si);
-        let block_fit = match &circuit {
-            Circuit::Touchstone(block) => match block.fit() {
-                Ok(fit) => Some(fit),
-                Err(error) => {
-                    issues.push(ModelIssue {
-                        target,
-                        field: Some("circuit".into()),
-                        code: IssueCode::OutOfRange,
-                        message: format!("element '{}': {error}", element.name()),
-                    });
-                    None
-                }
-            },
-            _ => None,
-        };
-        let mut built = ModelElement {
-            id,
-            name: element.name().to_owned(),
-            position: field_values(element.position(), engine, si),
-            end: element.end().map(|end| field_values(end, engine, si)),
-            circuit,
-            copy: Vec::new(),
-            block_fit,
-        };
-        placer.place_all(
-            target,
-            &format!("element '{}'", element.name()),
-            element.placing(),
-            &mut built,
-            issues,
-        );
-        check_fields(target, "position.", &built.position, issues);
-        if let Some(end) = &built.end {
-            check_fields(target, "end.", end, issues);
+        let what = format!("element '{}'", element.name());
+        let start = issues.len();
+        let places = copy_places(element.placing().parent(), nodes, copies);
+        let mut used = copy_variables(element.circuit(), engine);
+        for point in std::iter::once(element.position()).chain(element.end()) {
+            let more = copy_variables(point, engine);
+            used = VariableDependencies {
+                i: used.i || more.i,
+                j: used.j || more.j,
+                k: used.k || more.k,
+                n: used.n || more.n,
+                ..used
+            };
         }
-        check_fields(target, "circuit.", &built.circuit, issues);
-        model.extend(copied(built, element.placing().parent(), nodes, copies));
+        if used.copies() {
+            note_copy_indices(
+                places[0].binding,
+                used,
+                (target, &what),
+                patterned,
+                warnings,
+            );
+        }
+        for place in &places {
+            let at = place.binding.copy.restricted(used);
+            let circuit = field_values_at(element.circuit(), engine, si, at);
+            let block_fit = match &circuit {
+                Circuit::Touchstone(block) => match block.fit() {
+                    Ok(fit) => Some(fit),
+                    Err(error) => {
+                        issues.push(ModelIssue {
+                            target,
+                            field: Some("circuit".into()),
+                            code: IssueCode::OutOfRange,
+                            message: format!("{what}: {error}"),
+                        });
+                        None
+                    }
+                },
+                _ => None,
+            };
+            let mut built = ModelElement {
+                id,
+                name: element.name().to_owned(),
+                position: field_values_at(element.position(), engine, si, at),
+                end: element
+                    .end()
+                    .map(|end| field_values_at(end, engine, si, at)),
+                circuit,
+                copy: Vec::new(),
+                indices: at,
+                block_fit,
+            };
+            placer.place_all(target, &what, element.placing(), &mut built, issues);
+            check_fields(target, "position.", &built.position, issues);
+            if let Some(end) = &built.end {
+                check_fields(target, "end.", end, issues);
+            }
+            check_fields(target, "circuit.", &built.circuit, issues);
+            if places.len() == 1 {
+                model.push(built);
+                continue;
+            }
+            match moved(&built, &place.map) {
+                Some((position, end)) => model.push(ModelElement {
+                    name: format!("{}{}", built.name, place.suffix),
+                    position,
+                    end,
+                    copy: place.index.clone(),
+                    ..built
+                }),
+                // Unplaced: once, as its issues say why.
+                None => {
+                    model.push(built);
+                    break;
+                }
+            }
+        }
+        dedup_from(issues, start);
     }
     model
 }
 
-/// An element and its copies by the copy nodes its parent is in, each
-/// named by its place in them; alone when it is in none, or while its
-/// points have no value.
-fn copied(
-    element: ModelElement,
-    parent: Option<NodeId>,
-    nodes: &Nodes,
-    copies: &[ModelCopies],
-) -> Vec<ModelElement> {
+/// One copy of what sits in copy nodes: its index in each, outermost
+/// first, its name's suffix, its map and its copy indices.
+struct CopyPlace {
+    index: Vec<usize>,
+    suffix: String,
+    map: Affine,
+    binding: Binding,
+}
+
+/// The copies of what has `parent`, by the copy nodes it is in; one, in
+/// place, when it is in none.
+fn copy_places(parent: Option<NodeId>, nodes: &Nodes, copies: &[ModelCopies]) -> Vec<CopyPlace> {
     let mut around: Vec<&ModelCopies> = nodes
         .ancestors(parent)
         .into_iter()
         .filter_map(|id| copies.iter().find(|copies| copies.id == id))
         .collect();
     around.reverse();
-    let point = |p: &Point<ExpressionValue>| crate::data::copies::constant_point(p);
-    let (Some(position), end) = (point(&element.position), element.end.as_ref().map(point)) else {
-        return vec![element];
-    };
-    if around.is_empty() || end == Some(None) {
-        return vec![element];
-    }
-    let end = end.flatten();
-    // Each copy's map and its name, outermost first.
-    let mut maps = vec![(Vec::new(), String::new(), Affine::IDENTITY)];
+    let mut places = vec![CopyPlace {
+        index: Vec::new(),
+        suffix: String::new(),
+        map: Affine::IDENTITY,
+        binding: Binding::default(),
+    }];
     for node in around {
-        maps = maps
+        let array = node.kind == "array";
+        places = places
             .into_iter()
-            .flat_map(|(index, name, map)| {
+            .flat_map(|place| {
                 node.copies.iter().map(move |copy| {
-                    let mut index = index.clone();
+                    let mut index = place.index.clone();
                     index.extend(&copy.index);
-                    let name = crate::data::copies::copy_name(&name, &copy.index);
-                    (index, name, map.then_after(&copy.map))
+                    CopyPlace {
+                        index,
+                        suffix: crate::data::copies::copy_name(&place.suffix, &copy.index),
+                        map: place.map.then_after(&copy.map),
+                        binding: place.binding.inside(node.id, array, &copy.index),
+                    }
                 })
             })
             .collect();
     }
-    let moved = |map: &Affine, p: &Point<Real>, like: &Point<ExpressionValue>| {
+    places
+}
+
+/// An element's points moved by `map`; `None` while they have no value.
+type Points = (Point<ExpressionValue>, Option<Point<ExpressionValue>>);
+
+fn moved(element: &ModelElement, map: &Affine) -> Option<Points> {
+    let point = |p: &Point<ExpressionValue>| crate::data::copies::constant_point(p);
+    let position = point(&element.position)?;
+    let end = match &element.end {
+        Some(end) => Some(point(end)?),
+        None => None,
+    };
+    let moved = |p: &Point<Real>, like: &Point<ExpressionValue>| {
         let [x, y, z] = map.apply([p.x.unwrap_or(0.0), p.y.unwrap_or(0.0), p.z.unwrap_or(0.0)]);
         let value = |v: Real| ExpressionValue::Value { value: v };
         Point::new(
@@ -3213,18 +3367,12 @@ fn copied(
             like.z.as_ref().map(|_| value(z)),
         )
     };
-    maps.into_iter()
-        .map(|(index, suffix, map)| ModelElement {
-            name: format!("{}{suffix}", element.name),
-            position: moved(&map, &position, &element.position),
-            end: end
-                .as_ref()
-                .zip(element.end.as_ref())
-                .map(|(p, like)| moved(&map, p, like)),
-            copy: index,
-            ..element.clone()
-        })
-        .collect()
+    Some((
+        moved(&position, &element.position),
+        end.as_ref()
+            .zip(element.end.as_ref())
+            .map(|(p, like)| moved(p, like)),
+    ))
 }
 
 /// Checks the places of lumped elements and discrete ports: strictly

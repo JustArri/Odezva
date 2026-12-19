@@ -111,9 +111,9 @@ pub struct Anchor {
     pub at: Option<String>,
 }
 
-pub static X: FieldSpec = FieldSpec::constant("x", Quantity::Length);
-pub static Y: FieldSpec = FieldSpec::constant("y", Quantity::Length);
-pub static Z: FieldSpec = FieldSpec::constant("z", Quantity::Length);
+pub static X: FieldSpec = FieldSpec::constant("x", Quantity::Length).per_copy();
+pub static Y: FieldSpec = FieldSpec::constant("y", Quantity::Length).per_copy();
+pub static Z: FieldSpec = FieldSpec::constant("z", Quantity::Length).per_copy();
 
 impl<F> Point<F> {
     /// A point with the given coordinates and no anchor.

@@ -19,7 +19,7 @@ use odezva_core::{
         excitation::ExcitationId,
         geometry::Point,
         model::ModelIssue,
-        node::{GeometryEdit, NodeId, NodeInfo, NodeInput, NodePatch, NodeTree},
+        node::{GeometryEdit, NodeCopies, NodeId, NodeInfo, NodeInput, NodePatch, NodeTree},
         output::OutputId,
         placing::AnchorPoint,
         project::{PointContent, Project, ProjectId},
@@ -33,6 +33,7 @@ pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(list_geometry, create_node, replace_geometry))
         .routes(routes!(geometry_tree))
+        .routes(routes!(geometry_copies))
         .routes(routes!(edit_geometry))
         .routes(routes!(content_at))
         .routes(routes!(anchor_points))
@@ -172,6 +173,27 @@ async fn geometry_tree(
 ) -> ApiResult<Json<Vec<NodeTree>>> {
     let project = get_project(&state, project_id).await?;
     Ok(Json(project.read().await.geometry_tree()))
+}
+
+//--------------------------------------------------------------------------------------------------
+
+#[utoipa::path(
+    get,
+    path = "/{project_id}/geometry/copies",
+    params(ProjectPath),
+    description = "The nodes whose own fields use the copy indices $i, $j, $k or $n, each with its fields' values for every copy of the copy nodes around it: what each copy draws. \
+        `index` gives the copy's index in each copy node around, the outermost first. Nodes in no copy node, or in one whose copies have no value yet, are left out.",
+    responses(
+        (status = OK, body = Vec<NodeCopies>, description = "The graded nodes, by id"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open"),
+    ),
+)]
+async fn geometry_copies(
+    State(state): State<AppState>,
+    Path(ProjectPath { project_id }): Path<ProjectPath>,
+) -> ApiResult<Json<Vec<NodeCopies>>> {
+    let project = get_project(&state, project_id).await?;
+    Ok(Json(project.read().await.graded_copies()))
 }
 
 //--------------------------------------------------------------------------------------------------

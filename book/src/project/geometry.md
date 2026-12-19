@@ -331,11 +331,32 @@ without booleans: they are its shapes side by side. The model's
 identity first, for solvers that reduce a run by a symmetry or a
 lattice.
 
+**Copies may differ.** Fields inside a copy node may use its copy
+indices: `$i`, `$j` and `$k` of the nearest array (its place along each
+step), `$n` of the nearest mirror, polar or symmetric node (its number),
+all from 0 ([expressions](expressions.md#copy-indices)). A row of bars
+each wider than the last:
+
+```json
+{ "kind": "array", "name": "row",
+  "steps": [{ "count": "8", "step": { "x": "10" } }],
+  "children": [ { "kind": "object", "name": "bar", "material": 2,
+                  "shape": { "type": "box", "min": { "x": "0", "z": "0" },
+                             "max": { "x": "1 + 0.5 * $i", "z": "1" } } } ] }
+```
+
+A copy node whose contents use its indices is a pattern, not a symmetry:
+the model's `copies` marks it `"pattern": true`, so a solver does not
+reduce a run by it. `GET /geometry/copies` gives each node whose own
+fields use the indices with its fields for every copy, as the GUI draws
+them.
+
 **Elements** whose `parent` is a copy node, or in one, copy with it.
 Each copy is named by its place: `load[3]` in a polar node, `load[2,1]`
 in a two-direction array, `load[1][5]` for a symmetric cell in a row,
 the outer node's index first. The model gives each the indices in
-`copy`. Excitations and outputs do not copy yet: they stay in the first
+`copy`, and the values of `$i`, `$j`, `$k` and `$n` it was evaluated for
+in `indices`; its values may use them, as a graded load does. Excitations and outputs do not copy yet: they stay in the first
 copy, with a warning.
 
 In the GUI, select nodes and pick *Copy as* to put them in a new copy

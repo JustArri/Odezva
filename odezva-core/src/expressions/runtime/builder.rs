@@ -1,6 +1,6 @@
 use super::{Instruction, Program, Register, RuntimeBuildErrorKind, RuntimeEntry, RuntimeId};
 use crate::expressions::{
-    ExpressionId, ParameterId, ParameterReference, Real,
+    CopyIndex, ExpressionId, ParameterId, ParameterReference, Real,
     ast::{AstNode, Atom, BinOpKind, MathFunction, UnaryOpKind, VarKind},
     engine::{DependencyClass, DependencyError, Engine, EngineError},
     simplifier::simplify,
@@ -20,8 +20,13 @@ pub(super) struct RuntimeBuilder<'a> {
     entries: Vec<RuntimeEntry>,
     entry_expression_ids: Vec<ExpressionId>,
     parameters: Vec<(ParameterId, RuntimeId)>,
-    parameter_ids: HashMap<ParameterId, RuntimeId>,
-    expression_ids: HashMap<ExpressionId, RuntimeId>,
+    /// Entries by what they compute: an expression or parameter, for the
+    /// copy indices it uses (all 0 for one that uses none, shared by every
+    /// copy).
+    parameter_ids: HashMap<(ParameterId, CopyIndex), RuntimeId>,
+    expression_ids: HashMap<(ExpressionId, CopyIndex), RuntimeId>,
+    /// The copy outputs are built for now.
+    copy: CopyIndex,
     max_scalar_registers: usize,
     max_field_registers: usize,
 }
@@ -35,16 +40,34 @@ impl<'a> RuntimeBuilder<'a> {
             parameters: Vec::new(),
             parameter_ids: HashMap::new(),
             expression_ids: HashMap::new(),
+            copy: CopyIndex::ZERO,
             max_scalar_registers: 0,
             max_field_registers: 0,
         }
+    }
+
+    /// The copy indices outputs built from now on are for. Index
+    /// variables become constants of each copy, folded before compiling.
+    pub(super) fn set_copy(&mut self, copy: CopyIndex) {
+        self.copy = copy;
+    }
+
+    /// The current copy, restricted to the indices expression `id` uses.
+    fn copy_of(&self, id: ExpressionId) -> CopyIndex {
+        let used = self
+            .engine
+            .dependencies(id)
+            .map(|dependencies| dependencies.variables)
+            .unwrap_or_default();
+        self.copy.restricted(used)
     }
 
     pub(super) fn build_output(
         &mut self,
         expression_id: ExpressionId,
     ) -> Result<RuntimeId, RuntimeBuildErrorKind> {
-        if let Some(&runtime_id) = self.expression_ids.get(&expression_id) {
+        let key = (expression_id, self.copy_of(expression_id));
+        if let Some(&runtime_id) = self.expression_ids.get(&key) {
             return Ok(runtime_id);
         }
 
@@ -64,7 +87,7 @@ impl<'a> RuntimeBuilder<'a> {
             .map_err(|_| EngineError::Dependency(DependencyError::InvalidExpression))?;
         self.build_referenced_parameters(parsed.references())?;
         let runtime_id = self.build_entry(expression_id)?;
-        self.expression_ids.insert(expression_id, runtime_id);
+        self.expression_ids.insert(key, runtime_id);
         Ok(runtime_id)
     }
 
@@ -83,15 +106,16 @@ impl<'a> RuntimeBuilder<'a> {
         &mut self,
         parameter_id: ParameterId,
     ) -> Result<RuntimeId, RuntimeBuildErrorKind> {
-        if let Some(&runtime_id) = self.parameter_ids.get(&parameter_id) {
-            return Ok(runtime_id);
-        }
-
         let expression_id = self
             .engine
             .parameter(parameter_id)
             .ok_or(EngineError::InvalidParameterId)?
             .expression_id();
+        let copy = self.copy_of(expression_id);
+        if let Some(&runtime_id) = self.parameter_ids.get(&(parameter_id, copy)) {
+            return Ok(runtime_id);
+        }
+
         let expression = self
             .engine
             .expression(expression_id)
@@ -103,9 +127,12 @@ impl<'a> RuntimeBuilder<'a> {
         self.build_referenced_parameters(parsed.references())?;
         let runtime_id = self.build_entry(expression_id)?;
 
-        self.parameter_ids.insert(parameter_id, runtime_id);
-        self.expression_ids.insert(expression_id, runtime_id);
-        self.parameters.push((parameter_id, runtime_id));
+        self.parameter_ids.insert((parameter_id, copy), runtime_id);
+        self.expression_ids
+            .insert((expression_id, copy), runtime_id);
+        if copy.is_zero() {
+            self.parameters.push((parameter_id, runtime_id));
+        }
         Ok(runtime_id)
     }
 
@@ -133,11 +160,23 @@ impl<'a> RuntimeBuilder<'a> {
         let parsed = expression
             .parsed()
             .map_err(|_| EngineError::Dependency(DependencyError::InvalidExpression))?;
+        // The entries of the parameters it uses, for this copy; built already.
+        let parameter_ids: HashMap<ParameterId, RuntimeId> = parsed
+            .references()
+            .iter()
+            .filter_map(|reference| reference.target)
+            .filter_map(|id| {
+                let expression_id = self.engine.parameter(id)?.expression_id();
+                let key = (id, self.copy_of(expression_id));
+                Some((id, *self.parameter_ids.get(&key)?))
+            })
+            .collect();
         let ast = replace_constant_parameters(
             parsed.ast_root(),
             parsed.references(),
-            &self.parameter_ids,
+            &parameter_ids,
             &self.entries,
+            self.copy,
         )?;
         let ast = simplify(ast).map_err(EngineError::from)?;
         let runtime_id = RuntimeId(self.entries.len());
@@ -145,13 +184,9 @@ impl<'a> RuntimeBuilder<'a> {
         let entry = if let AstNode::Atom(Atom::Const(value)) = ast {
             RuntimeEntry::Constant(value)
         } else {
-            let dependency_class = runtime_dependency_class(
-                &ast,
-                parsed.references(),
-                &self.parameter_ids,
-                &self.entries,
-            )?;
-            let mut compiler = Compiler::new(parsed.references(), &self.parameter_ids);
+            let dependency_class =
+                runtime_dependency_class(&ast, parsed.references(), &parameter_ids, &self.entries)?;
+            let mut compiler = Compiler::new(parsed.references(), &parameter_ids);
             let result = compiler.compile(&ast)?;
             let register_count = compiler.instructions.len();
             match dependency_class {
@@ -182,8 +217,14 @@ fn replace_constant_parameters(
     references: &[ParameterReference],
     parameter_ids: &HashMap<ParameterId, RuntimeId>,
     entries: &[RuntimeEntry],
+    copy: CopyIndex,
 ) -> Result<AstNode, EngineError> {
+    let replace =
+        |node| replace_constant_parameters(node, references, parameter_ids, entries, copy);
     match node {
+        AstNode::Atom(Atom::Var(kind)) if let Some(index) = copy.get(*kind) => {
+            Ok(AstNode::Atom(Atom::Const(index as Real)))
+        }
         AstNode::Atom(Atom::Param { span, .. }) => {
             let parameter_id = parameter_for_span(references, *span)?;
             let runtime_id = parameter_ids
@@ -199,36 +240,16 @@ fn replace_constant_parameters(
         AstNode::Atom(_) => Ok(node.clone()),
         AstNode::UnaryOp { kind, node } => Ok(AstNode::UnaryOp {
             kind: *kind,
-            node: Box::new(replace_constant_parameters(
-                node,
-                references,
-                parameter_ids,
-                entries,
-            )?),
+            node: Box::new(replace(node)?),
         }),
         AstNode::BinOp { kind, left, right } => Ok(AstNode::BinOp {
             kind: *kind,
-            left: Box::new(replace_constant_parameters(
-                left,
-                references,
-                parameter_ids,
-                entries,
-            )?),
-            right: Box::new(replace_constant_parameters(
-                right,
-                references,
-                parameter_ids,
-                entries,
-            )?),
+            left: Box::new(replace(left)?),
+            right: Box::new(replace(right)?),
         }),
         AstNode::Function { kind, arguments } => Ok(AstNode::Function {
             kind: *kind,
-            arguments: arguments
-                .iter()
-                .map(|argument| {
-                    replace_constant_parameters(argument, references, parameter_ids, entries)
-                })
-                .collect::<Result<_, _>>()?,
+            arguments: arguments.iter().map(replace).collect::<Result<_, _>>()?,
         }),
     }
 }
@@ -336,6 +357,9 @@ impl<'a> Compiler<'a> {
                 VarKind::X => Instruction::LoadX,
                 VarKind::Y => Instruction::LoadY,
                 VarKind::Z => Instruction::LoadZ,
+                VarKind::I | VarKind::J | VarKind::K | VarKind::N => {
+                    unreachable!("copy indices are replaced by constants before compiling")
+                }
             }),
             AstNode::Atom(Atom::Param { span, .. }) => {
                 let parameter_id = parameter_for_span(self.references, *span)?;

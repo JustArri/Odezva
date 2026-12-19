@@ -657,9 +657,10 @@
                             {space}
                             commit={(shape) => patch(target.id, { shape })} />
                         <p class="text-muted text-xs">
-                            Values must be constant. Where objects overlap, the one later in the
-                            list wins: drag rows to reorder them, or use Alt+↑/↓. A disabled object
-                            stays in the project but not in the model or the view.
+                            Values must be constant, but for copy indices ($i, $j, $k, $n) in copy
+                            nodes. Where objects overlap, the one later in the list wins: drag rows
+                            to reorder them, or use Alt+↑/↓. A disabled object stays in the project
+                            but not in the model or the view.
                         </p>
                     </section>
                 {:else}

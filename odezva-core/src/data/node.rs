@@ -22,12 +22,14 @@ use crate::{
     data::{
         collection::{Collection, Entity, entity_id},
         copies::{
-            Copying, LatticeStep, PointGroup, check_copy_axis, check_partial_point, constant_point,
+            Binding, Copying, LatticeStep, PointGroup, check_copy_axis, check_partial_point,
+            constant_point,
         },
         domain::Dimension,
         field::{
-            ExprField, ExprInfo, FieldSet, FieldSpec, check_fields, create_fields, delete_fields,
-            field_ids, field_infos, field_specs, replace_fields,
+            ExprField, ExprInfo, FieldSet, FieldSpec, check_fields, copy_variables, create_fields,
+            delete_fields, field_ids, field_infos, field_infos_at, field_specs, field_values,
+            replace_fields,
         },
         geometry::{Axis, Point},
         material::MaterialId,
@@ -270,6 +272,18 @@ impl NodeKind<ExpressionValue> {
 }
 
 impl<F> NodeKind<F> {
+    /// Whether it copies its contents: an array, mirror, polar or symmetric
+    /// node.
+    pub fn copying_kind(&self) -> bool {
+        matches!(
+            self,
+            NodeKind::Array { .. }
+                | NodeKind::Mirror { .. }
+                | NodeKind::Polar { .. }
+                | NodeKind::Symmetric { .. }
+        )
+    }
+
     pub fn name(&self) -> &'static str {
         match self {
             NodeKind::Group => "group",
@@ -494,6 +508,25 @@ pub struct NodeInfo {
     pub index: usize,
 }
 
+/// A node whose fields use copy indices, with its fields for each copy of
+/// the copy nodes it is in.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NodeCopies {
+    pub id: NodeId,
+    pub copies: Vec<NodeCopy>,
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NodeCopy {
+    /// Its index in each copy node around it, the outermost first.
+    pub index: Vec<Vec<usize>>,
+    #[serde(flatten)]
+    pub kind: NodeKind<ExprInfo>,
+    pub transform: Transform<ExprInfo>,
+}
+
 /// A node with its children, as the tree's nested view gives it.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -609,6 +642,19 @@ fn check_input_kind(kind: &NodeKind<String>, dimension: Dimension) -> Result<(),
         Some(origin) => check_partial_point(origin, dimension, "origin").map_err(mismatch),
         None => Ok(()),
     };
+    if kind.copying_kind() {
+        for (path, _, source) in kind.fields() {
+            let uses = crate::expressions::engine::VariableDependencies::of_source(source)
+                .is_some_and(|used| used.copies());
+            if uses {
+                return Err(invalid(format!(
+                    "a {}'s {path} may not use $i, $j, $k or $n: they number its copies, and \
+                     its copies are made from it",
+                    kind.name()
+                )));
+            }
+        }
+    }
     match kind {
         NodeKind::Object { shape, .. } => shape.check_axes(dimension)?,
         NodeKind::Array { steps } => {
@@ -811,6 +857,69 @@ impl Nodes {
             parent: node.parent,
             index,
         })
+    }
+
+    /// The nodes whose own fields use copy indices, each with its fields
+    /// for every copy it is in; none while a copy node around has no copies.
+    pub fn graded_copies(&self, engine: &Engine) -> Vec<NodeCopies> {
+        let mut graded = Vec::new();
+        for (id, node) in self.iter() {
+            let mut used = copy_variables(&node.kind, engine);
+            let own = copy_variables(&node.transform, engine);
+            used.i |= own.i;
+            used.j |= own.j;
+            used.k |= own.k;
+            used.n |= own.n;
+            if !used.copies() {
+                continue;
+            }
+            let mut around: Vec<NodeId> = self
+                .ancestors(node.parent)
+                .into_iter()
+                .filter(|&outer| self.get(outer).is_some_and(|n| n.kind.copying_kind()))
+                .collect();
+            around.reverse();
+            let mut places = vec![(Vec::<Vec<usize>>::new(), Binding::default())];
+            for outer in around {
+                let kind = &self.get(outer).expect("an ancestor").kind;
+                let values = field_values(kind, engine, |_| 1.0);
+                let Some(Some(maps)) = values.copying().map(|copying| copying.map(|c| c.maps()))
+                else {
+                    places.clear();
+                    break;
+                };
+                let Ok(maps) = maps else {
+                    places.clear();
+                    break;
+                };
+                let array = matches!(kind, NodeKind::Array { .. });
+                places = places
+                    .into_iter()
+                    .flat_map(|(index, binding)| {
+                        maps.iter().map(move |(copy, _)| {
+                            let mut index = index.clone();
+                            index.push(copy.clone());
+                            (index, binding.inside(outer, array, copy))
+                        })
+                    })
+                    .collect();
+            }
+            if places.is_empty() {
+                continue;
+            }
+            graded.push(NodeCopies {
+                id,
+                copies: places
+                    .into_iter()
+                    .map(|(index, binding)| NodeCopy {
+                        index,
+                        kind: field_infos_at(&node.kind, engine, binding.copy),
+                        transform: field_infos_at(&node.transform, engine, binding.copy),
+                    })
+                    .collect(),
+            });
+        }
+        graded
     }
 
     /// The nodes inside `id`, by path.
@@ -1033,10 +1142,10 @@ impl Nodes {
 
     pub(crate) fn expression_ids(&self) -> impl Iterator<Item = ExpressionId> + '_ {
         self.iter().flat_map(|(_, node)| {
+            // The kind's fields: an object's shape, a copy node's steps,
+            // counts and origin.
             let mut ids = field_ids(&node.transform);
-            if let Some(shape) = node.shape() {
-                ids.extend(field_ids(shape));
-            }
+            ids.extend(field_ids(&node.kind));
             ids
         })
     }
@@ -1045,9 +1154,7 @@ impl Nodes {
     pub(crate) fn field_specs(&self) -> impl Iterator<Item = (ExprField, &'static FieldSpec)> + '_ {
         self.iter().flat_map(|(_, node)| {
             let mut specs = field_specs(&node.transform);
-            if let Some(shape) = node.shape() {
-                specs.extend(field_specs(shape));
-            }
+            specs.extend(field_specs(&node.kind));
             specs
         })
     }

@@ -496,3 +496,22 @@ then stood across the box. Both tests now take one tolerance. Where a
 side's triangles end is decided by the normal at their middle (a face
 takes what faces it most, ties going to the lowest axis), else the
 strips between two cuts are counted on both sides.
+
+## Copies that all took copy 0's value
+
+The runtime keys each entry by the copy indices it uses, so that copies
+whose used indices agree share one program. At first it read the used
+indices from the engine's evaluation cache, which only holds them after
+the engine has evaluated; a runtime built from an engine just loaded
+found none, keyed every copy as copy 0 and gave all of them copy 0's
+value. It now reads them from the expression's dependencies, which
+come from its syntax and parameters and need no evaluation.
+
+## Jobs that lost a copy node's fields
+
+A job runs on a snapshot of the project that keeps only the expressions
+its fields use. A node gave those of its transform and, for an object,
+its shape; a copy node's steps, counts and origin were left out, so a
+job with one stopped when the model read them. A node now gives every
+field of its kind, which also brings copy nodes into unit rescaling. A
+solver test runs graded loads in an array.

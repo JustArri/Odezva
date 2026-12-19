@@ -416,6 +416,17 @@ warning, as copying ports needs ports, setups and results to tell
 copies apart, which comes with the `$i` index variables (phase 4b).
 Glide and screw symmetry and `ports: "copy"` wait for those too.
 
+*Built* (phase 4b, 2026-12-19): `$i`, `$j` and `$k` of the nearest
+array and `$n` of the nearest mirror, polar or symmetric node, an inner
+node hiding an outer one of its kind, chosen over indices named per node.
+They may be used in geometry fields and elements' values; materials stay
+shared, so a graded material waits. The model evaluates each copy at
+update; a solver's runtime folds a copy's indices into its programs as
+constants, sharing every entry that uses none, so graded copies cost no
+evaluation at run time beyond what time-varying values already do. A
+node whose contents use its indices is a `pattern` in the model's list.
+Ports and outputs that copy are phase 4c.
+
 ### Loads in cells
 
 Reactive loads are what tune a metasurface or an antenna element, and
@@ -504,9 +515,10 @@ page has the details.
    edges with blended corners.
 4. **Symmetry and arrays**: (a) `mirror`, `polar`, `symmetric` and the
    [array](arrays.md) node, elements that copy, the model's list of
-   copy nodes: *done*; (b) `$i`, `$j`, `$k` in expressions, so copies
-   and their loads grade, and ports and outputs that copy. Reducing runs
-   by them is the solvers' step after.
+   copy nodes: *done*; (b) `$i`, `$j`, `$k`, `$n` in expressions, so
+   copies and their loads grade: *done*; (c) ports and outputs that copy,
+   with terminals and results by copy. Reducing runs by them is the
+   solvers' step after.
 5. **Sheets and wires** in the 2D and 3D FDTD, CPU and GPU.
 6. **KiCad boards**: the stackup, copper, vias, overrides, re-import,
    components as lumped elements.

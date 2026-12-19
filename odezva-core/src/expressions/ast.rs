@@ -263,6 +263,12 @@ pub enum VarKind {
     X,
     Y,
     Z,
+    /// The copy's place along an array's first direction.
+    I,
+    J,
+    K,
+    /// The copy's number in a mirror, polar or symmetric node.
+    N,
 }
 
 impl std::fmt::Display for VarKind {
@@ -278,6 +284,10 @@ impl VarKind {
             VarKind::X => "x",
             VarKind::Y => "y",
             VarKind::Z => "z",
+            VarKind::I => "i",
+            VarKind::J => "j",
+            VarKind::K => "k",
+            VarKind::N => "n",
         }
     }
 }
@@ -294,6 +304,10 @@ impl FromStr for VarKind {
             "x" => Ok(Self::X),
             "y" => Ok(Self::Y),
             "z" => Ok(Self::Z),
+            "i" => Ok(Self::I),
+            "j" => Ok(Self::J),
+            "k" => Ok(Self::K),
+            "n" => Ok(Self::N),
             _ => Err(UnknownVariable),
         }
     }

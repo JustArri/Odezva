@@ -10,7 +10,7 @@ use self::{
     },
 };
 use super::{
-    ExpressionId, ParameterId, Real,
+    CopyIndex, ExpressionId, ParameterId, Real,
     ast::VarKind,
     engine::{DependencyClass, Engine, EngineError},
     numeric::NumericalError,
@@ -45,6 +45,9 @@ impl From<[Real; 3]> for Coordinate {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RuntimeOutput {
     pub expression_id: ExpressionId,
+    /// The copy it is evaluated for; outputs of copies whose used indices
+    /// agree share one entry.
+    pub copy: CopyIndex,
     pub runtime_id: RuntimeId,
 }
 
@@ -147,13 +150,35 @@ impl ExpressionRuntime {
         I: IntoIterator<Item = C>,
         C: Into<Coordinate>,
     {
+        Self::with_copies(
+            engine,
+            expression_ids
+                .into_iter()
+                .map(|expression_id| (expression_id, CopyIndex::ZERO)),
+            coordinates,
+        )
+    }
+
+    /// A runtime whose outputs are expressions for given copies: their copy
+    /// indices are constants of each output, folded into its program, so a
+    /// copy's value costs what a value without indices does.
+    pub fn with_copies<I, C>(
+        engine: &Engine,
+        outputs: impl IntoIterator<Item = (ExpressionId, CopyIndex)>,
+        coordinates: I,
+    ) -> Result<Self, RuntimeBuildError>
+    where
+        I: IntoIterator<Item = C>,
+        C: Into<Coordinate>,
+    {
         let coordinates = Coordinates::new(coordinates)?;
-        let expression_ids = expression_ids.into_iter();
-        let (expression_count, _) = expression_ids.size_hint();
+        let requested = outputs.into_iter();
+        let (expression_count, _) = requested.size_hint();
         let mut builder = RuntimeBuilder::new(engine);
         let mut outputs = Vec::with_capacity(expression_count);
 
-        for expression_id in expression_ids {
+        for (expression_id, copy) in requested {
+            builder.set_copy(copy);
             let runtime_id = builder.build_output(expression_id).map_err(|source| {
                 RuntimeBuildError::Expression {
                     expression_id,
@@ -162,6 +187,7 @@ impl ExpressionRuntime {
             })?;
             outputs.push(RuntimeOutput {
                 expression_id,
+                copy,
                 runtime_id,
             });
         }

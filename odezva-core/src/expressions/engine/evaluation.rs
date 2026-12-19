@@ -3,8 +3,9 @@ use super::{
     VariableDependencies, dependency::collect_variable_dependencies, variable,
 };
 use crate::expressions::{
-    ExpressionId, ParameterId, ParameterReference, Real,
+    CopyIndex, ExpressionId, ParameterId, ParameterReference, Real,
     ast::{AstNode, Atom},
+    engine::{ExpressionErrorKind, ExpressionValue},
     numeric::{checked_binary, checked_function, checked_unary, checked_value},
 };
 
@@ -350,5 +351,94 @@ fn evaluations_equal(
         (Ok(left), Ok(right)) => left.to_bits() == right.to_bits(),
         (Err(left), Err(right)) => left == right,
         _ => false,
+    }
+}
+
+impl Engine {
+    /// The value of expression `id` for one copy: as its value, with the
+    /// copy indices set to `copy`'s. Expressions and parameters that use
+    /// none are taken as already evaluated.
+    pub fn value_at(&self, id: ExpressionId, copy: CopyIndex) -> Option<ExpressionValue> {
+        let expression = self.expressions.get(&id)?;
+        let Some(variables) = expression.variables.filter(|used| used.copies()) else {
+            return self.expression_value(id);
+        };
+        Some(match self.eval_at(id, copy, 0) {
+            Ok(value) => {
+                let left = variables.without_copies();
+                if left.is_constant() {
+                    ExpressionValue::Value { value }
+                } else {
+                    ExpressionValue::Varying {
+                        preview: value,
+                        variables: left,
+                    }
+                }
+            }
+            Err(error) => ExpressionValue::Error {
+                error: ExpressionErrorKind::Numerical,
+                message: error.to_string(),
+            },
+        })
+    }
+
+    fn eval_at(
+        &self,
+        id: ExpressionId,
+        copy: CopyIndex,
+        depth: usize,
+    ) -> Result<Real, EvaluationError> {
+        check_evaluation_depth(depth)?;
+        let expression = self
+            .expressions
+            .get(&id)
+            .ok_or(EvaluationError::InvalidExpression)?;
+        if !expression.variables.is_some_and(|used| used.copies()) {
+            return expression
+                .evaluation
+                .clone()
+                .unwrap_or(Err(EvaluationError::InvalidExpression));
+        }
+        let parsed = expression
+            .parsed
+            .as_ref()
+            .map_err(|_| EvaluationError::InvalidExpression)?;
+        self.eval_node_at(&parsed.ast_root, &parsed.references, copy, depth)
+    }
+
+    fn eval_node_at(
+        &self,
+        node: &AstNode,
+        references: &[ParameterReference],
+        copy: CopyIndex,
+        depth: usize,
+    ) -> Result<Real, EvaluationError> {
+        check_evaluation_depth(depth)?;
+        let eval = |node| self.eval_node_at(node, references, copy, depth + 1);
+        match node {
+            AstNode::Atom(Atom::Const(value)) => Ok(checked_value(*value)?),
+            AstNode::Atom(Atom::BuiltinConst(constant)) => Ok(checked_value(constant.value())?),
+            AstNode::Atom(Atom::Var(kind)) => Ok(checked_value(match copy.get(*kind) {
+                Some(index) => index as Real,
+                None => variable(&self.variables, kind),
+            })?),
+            AstNode::Atom(Atom::Param { span, .. }) => {
+                let parameter = references
+                    .iter()
+                    .find(|reference| reference.span == *span)
+                    .and_then(|reference| reference.target)
+                    .and_then(|id| self.parameters.get(&id))
+                    .ok_or(EvaluationError::InvalidExpression)?;
+                self.eval_at(parameter.expression_id, copy, depth + 1)
+            }
+            AstNode::UnaryOp { kind, node } => Ok(checked_unary(*kind, eval(node)?)?),
+            AstNode::Function { kind, arguments } => {
+                let values = arguments.iter().map(eval).collect::<Result<Vec<_>, _>>()?;
+                Ok(checked_function(*kind, &values)?)
+            }
+            AstNode::BinOp { kind, left, right } => {
+                Ok(checked_binary(*kind, eval(left)?, eval(right)?)?)
+            }
+        }
     }
 }

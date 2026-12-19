@@ -75,6 +75,7 @@ returns `{ "expression": "2*w", "value": … }`.
 | `( )` | grouping |
 | `w`, `slab_width` | a parameter |
 | `$t`, `$x`, `$y`, `$z` | application variables (see below) |
+| `$i`, `$j`, `$k`, `$n` | copy indices (see below) |
 | `sin(x)` | a function call |
 
 **Functions:** `abs`, `sqrt`, `cbrt`, `exp`, `exp2`, `ln`, `log2`, `log10`,
@@ -110,6 +111,8 @@ vary:
 |---|---|
 | Material properties ε_r, μ_r, σ, σ_m | `$t`, and the coordinates of the project's axes (`$z` in 1D) |
 | Expression signal waveform | `$t` |
+| Lumped element values | `$t`, and the copy indices |
+| Geometry: shapes, transforms, points | the copy indices |
 | Everything else | none |
 
 So geometry, padding, frequencies, dispersion parameters, positions and
@@ -118,6 +121,28 @@ $t`, rejected when you enter it) or through a parameter (`end = w`, and
 later `w` becomes `1 + $x`). The second case is accepted as an edit, since
 the parameter is fine on its own, but the field then reports the error
 `variable_not_allowed` and the model lists it as an issue.
+
+## Copy indices
+
+Inside a [copy node](geometry.md#copies), `$i`, `$j` and `$k` are a
+copy's place along the first, second and third step of the nearest array
+around it, and `$n` its number in the nearest mirror, polar or symmetric
+node, all from 0. They make copies differ: a bar `1 + 0.5 * $i` long
+grows along a row, a load `0.2 + 0.05 * $i` pF grades a phase-gradient
+surface, and `C(t − $i τ)` delays each load's modulation by its place.
+
+- An inner node hides an outer one of its kind: in an array of arrays,
+  `$i` is the inner array's. A mirror inside an array leaves `$i` the
+  array's.
+- They may be used in geometry fields (shapes, transforms, points) and in
+  lumped elements' values, directly or through parameters. A copy node's
+  own fields may not use them, as its copies are made from them.
+- A field shows the value of copy 0, as **varying** with the indices it
+  uses; the model has each copy's own value. Outside any copy node that
+  sets it, an index is 0, with a warning.
+- Each copy is evaluated once, when the model is built: for a solver, a
+  graded value is as constant as any other, and a load varying in time
+  compiles one program per copy with its indices as constants.
 
 ## Value ranges
 

@@ -509,28 +509,50 @@ fn none<T>() -> Option<T> {
     None
 }
 
-pub static RADIUS: FieldSpec = FieldSpec::constant("radius", Quantity::Length).positive();
-pub static RADIUS_X: FieldSpec = FieldSpec::constant("x", Quantity::Length).positive();
-pub static RADIUS_Y: FieldSpec = FieldSpec::constant("y", Quantity::Length).positive();
-pub static FROM: FieldSpec = FieldSpec::constant("from", Quantity::Length);
-pub static TO: FieldSpec = FieldSpec::constant("to", Quantity::Length);
-pub static RADIUS_Z: FieldSpec = FieldSpec::constant("z", Quantity::Length).positive();
-pub static INNER_RADIUS: FieldSpec =
-    FieldSpec::constant("inner_radius", Quantity::Length).non_negative();
-pub static OUTER_RADIUS: FieldSpec =
-    FieldSpec::constant("outer_radius", Quantity::Length).positive();
-pub static START_ANGLE: FieldSpec = FieldSpec::constant("start_angle", Quantity::Angle);
-pub static END_ANGLE: FieldSpec = FieldSpec::constant("end_angle", Quantity::Angle);
-pub static FILLET: FieldSpec = FieldSpec::constant("fillet", Quantity::Length).positive();
-pub static CHAMFER: FieldSpec = FieldSpec::constant("chamfer", Quantity::Length).positive();
-pub static WIDTH: FieldSpec = FieldSpec::constant("width", Quantity::Length).positive();
-pub static TAPER: FieldSpec = FieldSpec::constant("taper", Quantity::Angle);
-pub static CONE_RADIUS: FieldSpec = FieldSpec::constant("radius", Quantity::Length).non_negative();
-pub static END_RADIUS: FieldSpec =
-    FieldSpec::constant("end_radius", Quantity::Length).non_negative();
-pub static INNER_END_RADIUS: FieldSpec =
-    FieldSpec::constant("inner_end_radius", Quantity::Length).non_negative();
-pub static TUBE_RADIUS: FieldSpec = FieldSpec::constant("tube_radius", Quantity::Length).positive();
+pub static RADIUS: FieldSpec = FieldSpec::constant("radius", Quantity::Length)
+    .positive()
+    .per_copy();
+pub static RADIUS_X: FieldSpec = FieldSpec::constant("x", Quantity::Length)
+    .positive()
+    .per_copy();
+pub static RADIUS_Y: FieldSpec = FieldSpec::constant("y", Quantity::Length)
+    .positive()
+    .per_copy();
+pub static FROM: FieldSpec = FieldSpec::constant("from", Quantity::Length).per_copy();
+pub static TO: FieldSpec = FieldSpec::constant("to", Quantity::Length).per_copy();
+pub static RADIUS_Z: FieldSpec = FieldSpec::constant("z", Quantity::Length)
+    .positive()
+    .per_copy();
+pub static INNER_RADIUS: FieldSpec = FieldSpec::constant("inner_radius", Quantity::Length)
+    .non_negative()
+    .per_copy();
+pub static OUTER_RADIUS: FieldSpec = FieldSpec::constant("outer_radius", Quantity::Length)
+    .positive()
+    .per_copy();
+pub static START_ANGLE: FieldSpec = FieldSpec::constant("start_angle", Quantity::Angle).per_copy();
+pub static END_ANGLE: FieldSpec = FieldSpec::constant("end_angle", Quantity::Angle).per_copy();
+pub static FILLET: FieldSpec = FieldSpec::constant("fillet", Quantity::Length)
+    .positive()
+    .per_copy();
+pub static CHAMFER: FieldSpec = FieldSpec::constant("chamfer", Quantity::Length)
+    .positive()
+    .per_copy();
+pub static WIDTH: FieldSpec = FieldSpec::constant("width", Quantity::Length)
+    .positive()
+    .per_copy();
+pub static TAPER: FieldSpec = FieldSpec::constant("taper", Quantity::Angle).per_copy();
+pub static CONE_RADIUS: FieldSpec = FieldSpec::constant("radius", Quantity::Length)
+    .non_negative()
+    .per_copy();
+pub static END_RADIUS: FieldSpec = FieldSpec::constant("end_radius", Quantity::Length)
+    .non_negative()
+    .per_copy();
+pub static INNER_END_RADIUS: FieldSpec = FieldSpec::constant("inner_end_radius", Quantity::Length)
+    .non_negative()
+    .per_copy();
+pub static TUBE_RADIUS: FieldSpec = FieldSpec::constant("tube_radius", Quantity::Length)
+    .positive()
+    .per_copy();
 
 /// The type names of shapes, as requests spell them and solvers list them.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]

@@ -60,7 +60,7 @@ use odezva_core::{
         netlist::Component,
     },
     expressions::{
-        ExpressionId,
+        CopyIndex, ExpressionId,
         engine::ExpressionValue,
         runtime::{Coordinate, ExpressionRuntime},
     },
@@ -265,7 +265,8 @@ impl RlcValues {
 /// The project's elements, with a runtime for their time-varying values.
 pub struct Elements {
     pub list: Vec<Lumped>,
-    expressions: Vec<ExpressionId>,
+    /// Each with the copy indices of the element that uses it.
+    expressions: Vec<(ExpressionId, CopyIndex)>,
     /// Project time units per second, for `$t`.
     time_scale: f64,
 }
@@ -279,7 +280,7 @@ impl Elements {
     pub fn new(input: &SolverInput, model: &Model) -> Result<Self, String> {
         let units = input.project.units();
         let definitions = input.project.definition().elements();
-        let mut expressions: Vec<ExpressionId> = Vec::new();
+        let mut expressions: Vec<(ExpressionId, CopyIndex)> = Vec::new();
         let mut list = Vec::new();
         for element in &model.elements {
             let defined = definitions
@@ -294,7 +295,7 @@ impl Elements {
                 };
                 match value {
                     ExpressionValue::Varying { .. } => {
-                        let id = field.expression_id();
+                        let id = (field.expression_id(), element.indices);
                         let output = expressions
                             .iter()
                             .position(|&known| known == id)
@@ -652,7 +653,7 @@ impl Elements {
         } else {
             Some(
                 input
-                    .runtime(
+                    .runtime_with_copies(
                         self.expressions.iter().copied(),
                         [Coordinate::new(0.0, 0.0, 0.0)],
                     )

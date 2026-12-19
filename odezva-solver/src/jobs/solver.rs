@@ -9,7 +9,7 @@ use crate::{
         setup::SetupId,
     },
     expressions::{
-        ExpressionId,
+        CopyIndex, ExpressionId,
         runtime::{Coordinate, ExpressionRuntime, RuntimeBuildError},
     },
     jobs::{
@@ -58,6 +58,16 @@ impl SolverInput<'_> {
         coordinates: impl IntoIterator<Item = C>,
     ) -> Result<ExpressionRuntime, RuntimeBuildError> {
         ExpressionRuntime::new(self.project.expressions(), expressions, coordinates)
+    }
+
+    /// A runtime for expressions of given copies, as model elements in copy
+    /// nodes give them.
+    pub fn runtime_with_copies<C: Into<Coordinate>>(
+        &self,
+        expressions: impl IntoIterator<Item = (ExpressionId, CopyIndex)>,
+        coordinates: impl IntoIterator<Item = C>,
+    ) -> Result<ExpressionRuntime, RuntimeBuildError> {
+        ExpressionRuntime::with_copies(self.project.expressions(), expressions, coordinates)
     }
 }
 

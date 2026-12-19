@@ -24,6 +24,17 @@ export const isCopying = (node: NodeInfo): node is CopyInfo =>
     node.kind === 'polar' ||
     node.kind === 'symmetric';
 
+/** Whether any field in `value`, as the editor reports it, uses `$i`, `$j`, `$k` or `$n`. */
+export function usesCopyIndices(value: unknown): boolean {
+    if (!value || typeof value !== 'object') return false;
+    const record = value as Record<string, unknown>;
+    if (record.kind === 'varying') {
+        const used = record.variables as Record<string, boolean> | undefined;
+        return !!(used?.i || used?.j || used?.k || used?.n);
+    }
+    return Object.values(record).some(usesCopyIndices);
+}
+
 /** The most copies one node makes, as the editor allows. */
 export const MAX_COPIES = 10_000;
 

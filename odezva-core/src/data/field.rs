@@ -10,7 +10,7 @@
 use crate::{
     Real,
     expressions::{
-        ExpressionId,
+        CopyIndex, ExpressionId,
         engine::{ChangeSet, Engine, ExpressionErrorKind, ExpressionValue, VariableDependencies},
     },
 };
@@ -174,6 +174,15 @@ impl FieldSpec {
         }
     }
 
+    /// The field may also use the copy indices `$i`, `$j`, `$k` and `$n`,
+    /// one value per copy: geometry and elements.
+    pub const fn per_copy(self) -> Self {
+        Self {
+            variables: self.variables.with_copies(),
+            ..self
+        }
+    }
+
     /// A field that may use the given variables.
     pub const fn varying(
         name: &'static str,
@@ -286,9 +295,31 @@ impl ExprField {
     /// The field's value with its spec applied: a dependency on a variable the
     /// field may not use, direct or through parameters, is an error.
     pub fn value(self, spec: &FieldSpec, engine: &Engine) -> ExpressionValue {
-        let value = engine
-            .expression_value(self.0)
-            .expect("field expression disappeared");
+        self.checked(spec, engine, engine.expression_value(self.0))
+    }
+
+    /// Its value for one copy: the copy indices set, none left in it.
+    pub fn value_at(self, spec: &FieldSpec, engine: &Engine, copy: CopyIndex) -> ExpressionValue {
+        self.checked(spec, engine, engine.value_at(self.0, copy))
+    }
+
+    /// The copy indices it uses, through parameters too.
+    pub fn copy_variables(self, engine: &Engine) -> VariableDependencies {
+        engine
+            .expression(self.0)
+            .and_then(|expression| expression.variables())
+            .map_or(VariableDependencies::NONE, |used| {
+                used.excluding(VariableDependencies::ALL)
+            })
+    }
+
+    fn checked(
+        self,
+        spec: &FieldSpec,
+        engine: &Engine,
+        value: Option<ExpressionValue>,
+    ) -> ExpressionValue {
+        let value = value.expect("field expression disappeared");
 
         let forbidden = engine
             .expression(self.0)
@@ -425,6 +456,18 @@ pub fn field_ids<T: FieldSet<ExprField>>(stored: &T) -> Vec<ExpressionId> {
 }
 
 /// The group as clients see it, in project units.
+/// The group's fields as clients see them, values for one copy.
+pub fn field_infos_at<T: FieldSet<ExprField> + Clone>(
+    stored: &T,
+    engine: &Engine,
+    copy: CopyIndex,
+) -> T::With<ExprInfo> {
+    stored.clone().map(&mut |spec, field| ExprInfo {
+        expression: field.source(engine).to_owned(),
+        value: field.value_at(spec, engine, copy),
+    })
+}
+
 pub fn field_infos<T: FieldSet<ExprField> + Clone>(
     stored: &T,
     engine: &Engine,
@@ -435,15 +478,43 @@ pub fn field_infos<T: FieldSet<ExprField> + Clone>(
 }
 
 /// The group's values with the field rules applied, converted to SI by
-/// `si_factor`.
+/// `si_factor`; copy indices are those of copy 0.
 pub fn field_values<T: FieldSet<ExprField> + Clone>(
     stored: &T,
     engine: &Engine,
     si_factor: impl Fn(Quantity) -> Real,
 ) -> T::With<ExpressionValue> {
-    stored
-        .clone()
-        .map(&mut |spec, field| field.value(spec, engine).scaled(si_factor(spec.quantity)))
+    field_values_at(stored, engine, si_factor, CopyIndex::ZERO)
+}
+
+/// The group's values for one copy, as [`field_values`] gives them.
+pub fn field_values_at<T: FieldSet<ExprField> + Clone>(
+    stored: &T,
+    engine: &Engine,
+    si_factor: impl Fn(Quantity) -> Real,
+    copy: CopyIndex,
+) -> T::With<ExpressionValue> {
+    stored.clone().map(&mut |spec, field| {
+        field
+            .value_at(spec, engine, copy)
+            .scaled(si_factor(spec.quantity))
+    })
+}
+
+/// The copy indices a group's fields use.
+pub fn copy_variables<T: FieldSet<ExprField>>(stored: &T, engine: &Engine) -> VariableDependencies {
+    let mut used = VariableDependencies::NONE;
+    for (_, _, field) in stored.fields() {
+        let mine = field.copy_variables(engine);
+        used = VariableDependencies {
+            i: used.i || mine.i,
+            j: used.j || mine.j,
+            k: used.k || mine.k,
+            n: used.n || mine.n,
+            ..used
+        };
+    }
+    used
 }
 
 #[cfg(test)]
