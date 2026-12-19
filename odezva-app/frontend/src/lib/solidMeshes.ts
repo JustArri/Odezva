@@ -1,6 +1,16 @@
 import * as THREE from 'three';
 import type { Outline } from '$lib/shapes';
-import { axisIndex, profileAxes, type Affine3, type Solid, type Vec3 } from '$lib/solids';
+import { ADDITION, Brush, Evaluator, INTERSECTION, SUBTRACTION } from 'three-bvh-csg';
+import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import {
+    axisIndex,
+    profileAxes,
+    type Affine3,
+    type Placed,
+    type Solid,
+    type SolidTree,
+    type Vec3
+} from '$lib/solids';
 
 /** An affine map as a three.js matrix. */
 export const matrixOf = (map: Affine3): THREE.Matrix4 => {
@@ -104,4 +114,52 @@ export function geometryOf(shape: Solid): THREE.BufferGeometry {
             return geometry;
         }
     }
+}
+
+/** A solid's surface where it is, welded so it is closed, for the CSG. */
+function brushOf(placed: Placed): Brush {
+    const source = geometryOf(placed.solid);
+    source.applyMatrix4(matrixOf(placed.world));
+    const bare = new THREE.BufferGeometry();
+    bare.setAttribute('position', source.getAttribute('position'));
+    if (source.index) bare.setIndex(source.index);
+    const brush = new Brush(mergeVertices(bare, 1e-9));
+    source.dispose();
+    bare.dispose();
+    brush.updateMatrixWorld();
+    return brush;
+}
+
+const operations = { union: ADDITION, subtract: SUBTRACTION, intersect: INTERSECTION };
+
+/**
+ * A boolean's surface where it is, flat shaded: its operands combined by
+ * three-bvh-csg. Plain solids come out as they go in.
+ */
+export function treeGeometry(tree: SolidTree): THREE.BufferGeometry {
+    const evaluator = new Evaluator();
+    evaluator.attributes = ['position'];
+    evaluator.useGroups = false;
+    const brushes: Brush[] = [];
+    const evaluate = (node: SolidTree): Brush => {
+        if (node.kind === 'solid') {
+            const brush = brushOf(node.placed);
+            brushes.push(brush);
+            return brush;
+        }
+        const [first, ...rest] = node.operands.map(evaluate);
+        let result = first;
+        for (const next of rest) {
+            result = evaluator.evaluate(result, next, operations[node.operation]);
+            brushes.push(result);
+        }
+        return result;
+    };
+    const result = evaluate(tree);
+    const geometry = result.geometry.index
+        ? result.geometry.toNonIndexed()
+        : result.geometry.clone();
+    geometry.computeVertexNormals();
+    for (const brush of brushes) brush.geometry.dispose();
+    return geometry;
 }

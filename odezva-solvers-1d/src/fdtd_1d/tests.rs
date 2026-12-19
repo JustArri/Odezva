@@ -819,7 +819,7 @@ fn normal(epsilon_r: &str) -> NormalMaterial<String> {
 fn layers(project: &mut Project, layers: &[(&str, MaterialId, &str, &str)]) {
     project
         .update_object(
-            crate::data::object::ObjectId(0),
+            crate::data::node::NodeId(0),
             crate::data::object::ObjectPatch {
                 shape: Some(Shape::interval("0", layers[0].2)),
                 ..Default::default()
@@ -1288,7 +1288,7 @@ fn open_faces_need_a_constant_material() {
     );
     project
         .update_object(
-            crate::data::object::ObjectId(0),
+            crate::data::node::NodeId(0),
             crate::data::object::ObjectPatch {
                 material: Some(water),
                 ..Default::default()
@@ -4400,7 +4400,7 @@ fn an_anisotropic_material_at_an_open_face_is_refused() {
     );
     project
         .update_object(
-            crate::data::object::ObjectId(0),
+            crate::data::node::NodeId(0),
             crate::data::object::ObjectPatch {
                 material: Some(crystal),
                 ..Default::default()
@@ -6772,7 +6772,7 @@ fn a_setup_without_a_slab_runs_as_a_project_without_it() {
 
     let (mut variant, slab) = build();
     let mut leaving_out = setup();
-    leaving_out.disabled.objects.push(slab);
+    leaving_out.disabled.geometry.push(slab);
     let left_out = run_setup(&mut variant, leaving_out).unwrap();
     let with_slab = run_setup(&mut variant, setup()).unwrap();
     let (mut without, slab) = build();

@@ -450,3 +450,19 @@ It is no bug: on one mesh a TEM mode's V·I is its unit power exactly,
 so V/I equals V². The loop alone ran on another mesh, since the mesher
 puts lines through a path's ends and a loop adds none. Compare
 definitions on one project with both, as the run's 5 % warning does.
+
+## A subtracted window that shorted the line
+
+A PEC bar with a window subtracted should run exactly as the two plates
+around the window. First it differed by 0.02 in S: points on the
+window's sides, which lay on mesh lines, were inside the plates but
+outside the bar less a closed window. Taking out only the window's
+inside then shorted the line completely: the window's top and bottom
+lay on the bar's own faces, and kept a line of PEC across the window,
+too thin to see yet on every node there. A boolean now holds a point
+when its raw combination holds a hair away from it diagonally (a
+billionth of its size): the closure of its inside, as the
+[geometry](../project/geometry.md#booleans) page says. Probing along one
+axis at a time is not enough: on a face two shapes only touch, the
+probes along the face stay on it.
+

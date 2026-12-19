@@ -1,15 +1,15 @@
 import type {
     ExprInfo,
-    ObjectInfo,
     PointExprInfo,
     PointString,
     ProjectDetails,
     ShapeExprInfo,
     ShapeString
 } from '$lib/generated/editor/models';
+import type { ObjectInfo } from '$lib/nodes';
 import { constant } from '$lib/geometry';
-import { apply, groupEnabled, objectWorld, type Affine, type XZ } from '$lib/transform';
-import { treeOrder } from '$lib/tree';
+import { apply, objectWorld, type Affine, type XZ } from '$lib/transform';
+import { bodyBounds, bodyLeaves, drawnBodies } from '$lib/tree';
 
 export type ShapeType = ShapeString['type'];
 
@@ -290,6 +290,31 @@ function boundsOf(points: XZ[]): Bounds {
     return { x: [Math.min(...xs), Math.max(...xs)], z: [Math.min(...zs), Math.max(...zs)] };
 }
 
+/** Whether an outline holds a point, its edge included. */
+export function outlineContains(shape: Outline, [x, z]: XZ): boolean {
+    if (shape.kind === 'polygon') {
+        let inside = false;
+        const points = shape.points;
+        for (let i = 0, j = points.length - 1; i < points.length; j = i++) {
+            const [xi, zi] = points[i];
+            const [xj, zj] = points[j];
+            if (zi > z !== zj > z && x < ((xj - xi) * (z - zi)) / (zj - zi) + xi) inside = !inside;
+        }
+        return inside;
+    }
+    const [[a, b], [c, d]] = shape.axes;
+    const det = a * d - b * c;
+    if (!det) return false;
+    const [dx, dz] = [x - shape.center[0], z - shape.center[1]];
+    const local: XZ = [(d * dx - b * dz) / det, (a * dz - c * dx) / det];
+    const r = Math.hypot(local[0], local[1]);
+    if (shape.kind === 'ellipse') return r <= 1 + 1e-12;
+    if (r < shape.inner - 1e-12 || r > shape.outer + 1e-12) return false;
+    if (!shape.sector) return true;
+    const angle = (Math.atan2(local[1], local[0]) + TAU) % TAU;
+    return (angle - shape.sector.start + TAU) % TAU <= shape.sector.sweep + 1e-12;
+}
+
 /** The smallest axis-aligned box around an outline. */
 export function outlineBounds(shape: Outline): Bounds {
     switch (shape.kind) {
@@ -375,11 +400,12 @@ export function worldOutline(details: ProjectDetails, object: ObjectInfo): Outli
     return form && map && placed(form, map);
 }
 
-/** Enabled objects in the model's order, the tree's: later ones win. */
+/**
+ * The objects the model fills with, in its order, the tree's: later ones
+ * win. Booleans' operands count, each where it is.
+ */
 export function drawOrder(details: ProjectDetails): ObjectInfo[] {
-    return treeOrder(details).filter(
-        (object) => object.enabled && groupEnabled(details, object.parent)
-    );
+    return drawnBodies(details).flatMap(({ body }) => bodyLeaves(body));
 }
 
 /**
@@ -387,9 +413,9 @@ export function drawOrder(details: ProjectDetails): ObjectInfo[] {
  * the padding, in project units. `null` without objects or values.
  */
 export function extent2d(details: ProjectDetails): { box: Bounds; outer: Bounds } | null {
-    const all = drawOrder(details).map((object) => worldOutline(details, object));
-    if (!all.length || all.some((shape) => !shape)) return null;
-    const boxes = (all as Outline[]).map(outlineBounds);
+    const all = drawnBodies(details).map(({ body }) => bodyBounds(details, body));
+    if (!all.length || all.some((bounds) => !bounds)) return null;
+    const boxes = all as Bounds[];
     const box: Bounds = {
         x: [Math.min(...boxes.map((b) => b.x[0])), Math.max(...boxes.map((b) => b.x[1]))],
         z: [Math.min(...boxes.map((b) => b.z[0])), Math.max(...boxes.map((b) => b.z[1]))]

@@ -1,25 +1,16 @@
-//! The order of the geometry tree, as its list shows it: objects and groups
-//! from first to last, the last in front. Only the order among siblings
-//! counts; reading the tree depth first gives every object's place, so a
-//! group's contents stay together. Where objects overlap the later wins.
+//! The order of the geometry tree, as its list shows it: nodes from first
+//! to last, the last in front. Only the order among siblings counts;
+//! reading the tree depth first gives every node's place, so a group's
+//! contents stay together. Where objects overlap the later wins.
 
-use super::{group::GroupId, object::ObjectId};
+use super::node::NodeId;
 use serde::{Deserialize, Serialize};
-
-/// An object or a group.
-#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Node {
-    Object(ObjectId),
-    Group(GroupId),
-}
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Order {
-    nodes: Vec<Node>,
+    nodes: Vec<NodeId>,
 }
 
 impl Order {
@@ -30,9 +21,9 @@ impl Order {
     /// The children of `parent` with their places in the whole list.
     fn siblings(
         &self,
-        parent: Option<GroupId>,
-        parent_of: &impl Fn(Node) -> Option<GroupId>,
-    ) -> Vec<(usize, Node)> {
+        parent: Option<NodeId>,
+        parent_of: &impl Fn(NodeId) -> Option<NodeId>,
+    ) -> Vec<(usize, NodeId)> {
         self.nodes
             .iter()
             .copied()
@@ -41,15 +32,27 @@ impl Order {
             .collect()
     }
 
+    /// The children of `parent` (none: the top), first to last.
+    pub fn children(
+        &self,
+        parent: Option<NodeId>,
+        parent_of: impl Fn(NodeId) -> Option<NodeId>,
+    ) -> Vec<NodeId> {
+        self.siblings(parent, &parent_of)
+            .into_iter()
+            .map(|(_, node)| node)
+            .collect()
+    }
+
     /// Where `node` is among its siblings, from 0.
-    pub fn index(&self, node: Node, parent_of: impl Fn(Node) -> Option<GroupId>) -> usize {
+    pub fn index(&self, node: NodeId, parent_of: impl Fn(NodeId) -> Option<NodeId>) -> usize {
         self.siblings(parent_of(node), &parent_of)
             .iter()
             .position(|&(_, sibling)| sibling == node)
             .unwrap_or(0)
     }
 
-    pub fn remove(&mut self, node: Node) {
+    pub fn remove(&mut self, node: NodeId) {
         self.nodes.retain(|&other| other != node);
     }
 
@@ -58,10 +61,10 @@ impl Order {
     /// new one included.
     pub fn insert(
         &mut self,
-        node: Node,
-        parent: Option<GroupId>,
+        node: NodeId,
+        parent: Option<NodeId>,
         index: Option<usize>,
-        parent_of: impl Fn(Node) -> Option<GroupId>,
+        parent_of: impl Fn(NodeId) -> Option<NodeId>,
     ) {
         self.remove(node);
         let siblings = self.siblings(parent, &parent_of);
@@ -75,7 +78,7 @@ impl Order {
 
     /// Keeps each node of `present` once, in its place, and adds those
     /// missing at the end, in the order given.
-    pub fn normalize(&mut self, present: impl IntoIterator<Item = Node>) {
+    pub fn normalize(&mut self, present: impl IntoIterator<Item = NodeId>) {
         let present: Vec<_> = present.into_iter().collect();
         let mut kept = Vec::with_capacity(present.len());
         for node in self.nodes.drain(..) {
@@ -91,9 +94,9 @@ impl Order {
         self.nodes = kept;
     }
 
-    /// Every object, the tree read depth first: the first at the back, the
+    /// Every node, the tree read depth first: the first at the back, the
     /// last in front.
-    pub fn objects(&self, parent_of: impl Fn(Node) -> Option<GroupId>) -> Vec<ObjectId> {
+    pub fn depth_first(&self, parent_of: impl Fn(NodeId) -> Option<NodeId>) -> Vec<NodeId> {
         let mut result = Vec::new();
         self.visit(None, &parent_of, &mut result, 0);
         result
@@ -101,20 +104,18 @@ impl Order {
 
     fn visit(
         &self,
-        parent: Option<GroupId>,
-        parent_of: &impl Fn(Node) -> Option<GroupId>,
-        result: &mut Vec<ObjectId>,
+        parent: Option<NodeId>,
+        parent_of: &impl Fn(NodeId) -> Option<NodeId>,
+        result: &mut Vec<NodeId>,
         depth: usize,
     ) {
-        // Groups cannot nest in themselves; the bound only stops a bad file.
+        // Nodes cannot nest in themselves; the bound only stops a bad file.
         if depth > self.nodes.len() {
             return;
         }
         for (_, node) in self.siblings(parent, parent_of) {
-            match node {
-                Node::Object(id) => result.push(id),
-                Node::Group(id) => self.visit(Some(id), parent_of, result, depth + 1),
-            }
+            result.push(node);
+            self.visit(Some(node), parent_of, result, depth + 1);
         }
     }
 }
@@ -123,13 +124,13 @@ impl Order {
 mod tests {
     use super::*;
 
-    fn ids(nodes: &[(Node, Option<usize>)]) -> (Order, impl Fn(Node) -> Option<GroupId> + use<>) {
+    fn ids(nodes: &[(usize, Option<usize>)]) -> (Order, impl Fn(NodeId) -> Option<NodeId> + use<>) {
         let order = Order {
-            nodes: nodes.iter().map(|(node, _)| *node).collect(),
+            nodes: nodes.iter().map(|&(node, _)| NodeId(node)).collect(),
         };
         let parents: Vec<_> = nodes
             .iter()
-            .map(|&(node, parent)| (node, parent.map(GroupId)))
+            .map(|&(node, parent)| (NodeId(node), parent.map(NodeId)))
             .collect();
         let parent_of = move |node| {
             parents
@@ -140,52 +141,38 @@ mod tests {
         (order, parent_of)
     }
 
-    fn object(id: usize) -> Node {
-        Node::Object(ObjectId(id))
-    }
-
-    fn group(id: usize) -> Node {
-        Node::Group(GroupId(id))
+    fn list(nodes: &[NodeId]) -> Vec<usize> {
+        nodes.iter().map(|id| id.0).collect()
     }
 
     #[test]
     fn the_tree_reads_depth_first_and_keeps_groups_together() {
-        // The group's contents come in its place, though listed elsewhere.
-        let (order, parent_of) = ids(&[
-            (object(0), None),
-            (object(1), Some(0)),
-            (group(0), None),
-            (object(2), None),
-            (object(3), Some(0)),
-        ]);
-        let objects: Vec<usize> = order
-            .objects(&parent_of)
-            .into_iter()
-            .map(|id| id.0)
-            .collect();
-        assert_eq!(objects, [0, 1, 3, 2]);
-        assert_eq!(order.index(object(3), &parent_of), 1);
-        assert_eq!(order.index(object(2), &parent_of), 2);
+        // Node 9's contents come in its place, though listed elsewhere.
+        let (order, parent_of) =
+            ids(&[(0, None), (1, Some(9)), (9, None), (2, None), (3, Some(9))]);
+        assert_eq!(list(&order.depth_first(&parent_of)), [0, 9, 1, 3, 2]);
+        assert_eq!(list(&order.children(Some(NodeId(9)), &parent_of)), [1, 3]);
+        assert_eq!(order.index(NodeId(3), &parent_of), 1);
+        assert_eq!(order.index(NodeId(2), &parent_of), 2);
     }
 
     #[test]
     fn inserting_goes_before_the_sibling_at_the_index_or_last() {
-        let (mut order, parent_of) =
-            ids(&[(object(0), None), (object(1), None), (object(2), None)]);
-        order.insert(object(2), None, Some(0), &parent_of);
-        assert_eq!(order.nodes, [object(2), object(0), object(1)]);
-        order.insert(object(2), None, None, &parent_of);
-        assert_eq!(order.nodes, [object(0), object(1), object(2)]);
-        order.insert(object(0), None, Some(9), &parent_of);
-        assert_eq!(order.nodes, [object(1), object(2), object(0)]);
+        let (mut order, parent_of) = ids(&[(0, None), (1, None), (2, None)]);
+        order.insert(NodeId(2), None, Some(0), &parent_of);
+        assert_eq!(list(&order.nodes), [2, 0, 1]);
+        order.insert(NodeId(2), None, None, &parent_of);
+        assert_eq!(list(&order.nodes), [0, 1, 2]);
+        order.insert(NodeId(0), None, Some(9), &parent_of);
+        assert_eq!(list(&order.nodes), [1, 2, 0]);
     }
 
     #[test]
     fn normalizing_drops_strays_and_adds_the_missing() {
         let mut order = Order {
-            nodes: vec![object(5), object(1), object(1), group(0)],
+            nodes: [5, 1, 1, 7].map(NodeId).to_vec(),
         };
-        order.normalize([object(0), object(1), group(0)]);
-        assert_eq!(order.nodes, [object(1), group(0), object(0)]);
+        order.normalize([0, 1, 7].map(NodeId));
+        assert_eq!(list(&order.nodes), [1, 7, 0]);
     }
 }

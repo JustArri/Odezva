@@ -10,10 +10,6 @@
     import { ui } from '$lib/state/ui.svelte';
     import type { ProjectStore } from '$lib/state/project.svelte';
     import RunButton from './RunButton.svelte';
-    import { page } from '$app/state';
-    import { showsGeometry } from '$lib/sections';
-    import panelOpen from '@iconify-icons/lucide/panel-top-open';
-    import panelClose from '@iconify-icons/lucide/panel-top-close';
     import undoIcon from '@iconify-icons/lucide/undo-2';
     import redoIcon from '@iconify-icons/lucide/redo-2';
     import { projectHistory, redo, undo } from '$lib/state/history.svelte';
@@ -126,18 +122,6 @@
         title="{dimensionNames[details.domain.dimension]} project · revision {details.revision}">
         {dimensionBadges[details.domain.dimension]}
     </span>
-    {#if showsGeometry(page.params.section)}
-        <button
-            type="button"
-            class={[button, 'px-1.5', ui.geometryOpen ? 'text-accent' : 'text-muted']}
-            aria-pressed={ui.geometryOpen}
-            title={ui.geometryOpen ? 'Hide the geometry' : 'Show the geometry'}
-            aria-label="Geometry"
-            onclick={() => (ui.geometryOpen = !ui.geometryOpen)}>
-            <Icon icon={ui.geometryOpen ? panelClose : panelOpen} class="size-4" />
-        </button>
-    {/if}
-
     {#if error}
         <span class="text-danger truncate text-xs" title={error}>{error}</span>
     {/if}

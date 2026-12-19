@@ -10,7 +10,6 @@
     import Canvas2D from '$lib/components/Canvas2D.svelte';
     import { provideWorkspace } from '$lib/state/workspace';
     import { showsGeometry } from '$lib/sections';
-    import { ui } from '$lib/state/ui.svelte';
 
     let { children } = $props();
 
@@ -23,9 +22,7 @@
     /** 2D and 3D projects edit on a canvas between each section's list and form. */
     const dimension = $derived(store?.details?.domain.dimension);
     const workspace = $derived(
-        (dimension === 'two' || dimension === 'three') &&
-            showsGeometry(page.params.section) &&
-            ui.geometryOpen
+        (dimension === 'two' || dimension === 'three') && showsGeometry(page.params.section)
     );
     provideWorkspace(() => (workspace ? canvas : null));
 </script>
@@ -51,7 +48,7 @@
         <SectionNav projectId={id} compact={page.params.section === 'results'} />
         <div class="flex min-w-0 flex-1 flex-col">
             <ProjectBar {store} />
-            {#if showsGeometry(page.params.section) && ui.geometryOpen && store.details.domain.dimension === 'one'}
+            {#if showsGeometry(page.params.section) && store.details.domain.dimension === 'one'}
                 <GeometryView {store} />
             {/if}
             <div class="min-h-0 flex-1 overflow-auto">

@@ -108,6 +108,7 @@ impl Solver for Fdtd1d {
                 dimensions: vec![Dimension::One],
                 time_varying_materials: true,
                 space_varying_materials: true,
+                booleans: false,
                 dispersion: true,
                 loss_tangent: true,
                 anisotropic_materials: true,

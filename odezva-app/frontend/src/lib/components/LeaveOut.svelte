@@ -75,14 +75,13 @@
                 <span class="label">Geometry</span>
                 <ul class="grid gap-1">
                     {#each rows as row (`${row.kind}:${row.item.id}`)}
-                        {@const kind = row.kind === 'group' ? 'groups' : 'objects'}
                         {@const implied = leftOutByGroup(details, setup.disabled, row.item.parent)
                             ? 'with its group'
                             : !row.item.enabled
                               ? 'disabled in the project'
                               : null}
                         <li style:padding-left="{row.depth * 1.25}rem">
-                            {@render box(kind, row.item.id, row.item.name, implied)}
+                            {@render box('geometry', row.item.id, row.item.name, implied)}
                         </li>
                     {/each}
                 </ul>

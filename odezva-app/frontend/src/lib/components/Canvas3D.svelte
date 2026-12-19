@@ -16,10 +16,10 @@
     import type { Boundary, ExprInfo, Face, PointExprInfo } from '$lib/generated/editor/models';
     import type { ProjectStore } from '$lib/state/project.svelte';
     import { constant } from '$lib/geometry';
-    import { axisIndex, extent3d, placedSolids, type Box3, type Vec3 } from '$lib/solids';
-    import { geometryOf, matrixOf } from '$lib/solidMeshes';
+    import { axisIndex, extent3d, placedBodies, type Box3, type Vec3 } from '$lib/solids';
+    import { geometryOf, matrixOf, treeGeometry } from '$lib/solidMeshes';
     import { formatNumber, lengthUnits } from '$lib/units';
-    import { select, selectedId } from '$lib/selection';
+    import { select, selectGroup, selectedGroup, selectedId } from '$lib/selection';
     import { meshView3d } from '$lib/meshView';
     import { currentLoop, voltagePath, type MeshLines } from '$lib/integrals';
     import { portLines } from '$lib/excitations';
@@ -33,7 +33,9 @@
     const section = $derived(page.params.section);
     const selected = $derived(selectedId());
     const extent = $derived(extent3d(details));
-    const solids = $derived(placedSolids(details));
+    const bodies = $derived(placedBodies(details));
+    /** The selected object or boolean, in Geometry. */
+    const selectedNode = $derived(selectedGroup() ?? selected);
 
     let host: HTMLDivElement;
     let width = $state(800);
@@ -178,12 +180,20 @@
         scene.background = themeColor('--color-inset');
 
         const inGeometry = section === 'geometry';
-        for (const { object, solid, world } of solids) {
-            const material = details.materials.find((m) => m.id === object.material);
+        for (const { node, material: fill, tree } of bodies) {
+            const material = details.materials.find((m) => m.id === fill);
             const { r, g, b, a } = material?.rgba ?? { r: 160, g: 160, b: 160, a: 255 };
-            const isSelected = inGeometry && object.id === selected;
+            const isSelected = inGeometry && node.id === selectedNode;
             const opacity = (seeThrough ? 0.3 : 1) * (a / 255);
-            const geometry = geometryOf(solid);
+            // A boolean's surface comes out where it is; an object's, in its own frame.
+            let geometry: THREE.BufferGeometry;
+            try {
+                geometry =
+                    tree.kind === 'solid' ? geometryOf(tree.placed.solid) : treeGeometry(tree);
+            } catch {
+                continue;
+            }
+            const world = tree.kind === 'solid' ? matrixOf(tree.placed.world) : new THREE.Matrix4();
             const mesh = new THREE.Mesh(
                 geometry,
                 new THREE.MeshStandardMaterial({
@@ -211,11 +221,12 @@
             );
             for (const drawn of [mesh, edges]) {
                 drawn.matrixAutoUpdate = false;
-                drawn.matrix.copy(matrixOf(world));
+                drawn.matrix.copy(world);
                 if (isSelected) drawn.renderOrder = 2;
                 content.add(drawn);
             }
-            mesh.userData.id = object.id;
+            mesh.userData.id = node.id;
+            mesh.userData.kind = node.kind;
             pickable.push(mesh);
         }
 
@@ -673,7 +684,7 @@
 
     $effect(() => {
         // Rebuilds on any change to what is drawn.
-        void [solids, extent, selected, section, seeThrough, details.materials, details.domain];
+        void [bodies, extent, selectedNode, section, seeThrough, details.materials, details.domain];
         void [details.excitations, details.outputs, details.elements];
         void [mesh, meshNormal, planeIndex];
         untrack(build);
@@ -696,7 +707,9 @@
         const ray = new THREE.Raycaster();
         ray.setFromCamera(pointer, camera);
         const hit = ray.intersectObjects(pickable, false)[0];
-        select(store.id, 'geometry', hit ? (hit.object.userData.id as number) : null);
+        if (hit?.object.userData.kind === 'boolean')
+            selectGroup(store.id, hit.object.userData.id as number);
+        else select(store.id, 'geometry', hit ? (hit.object.userData.id as number) : null);
     }
 </script>
 

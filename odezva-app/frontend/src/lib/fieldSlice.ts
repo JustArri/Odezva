@@ -1,9 +1,18 @@
 import type { NpyArray } from '$lib/api/npy';
 import type { ProjectDetails } from '$lib/generated/editor/models';
 import { cssColor } from '$lib/materials';
-import { drawOrder, outline, type Outline } from '$lib/shapes';
-import { placedSolids, type Affine3, type Solid, type Vec3 } from '$lib/solids';
-import { objectWorld } from '$lib/transform';
+import { outline, type Outline } from '$lib/shapes';
+import {
+    placedBodies,
+    treeSolids,
+    type Affine3,
+    type Placed,
+    type Solid,
+    type SolidTree,
+    type Vec3
+} from '$lib/solids';
+import { objectWorld, type Affine } from '$lib/transform';
+import { bodyLeaves, drawnBodies, type Body } from '$lib/tree';
 
 export type Axis3 = 'x' | 'y' | 'z';
 
@@ -264,10 +273,29 @@ function sectionOwners(
     const [a, b, n] = [across, up, normal].map((axis) => AXES.indexOf(axis));
     const du = (span.across[1] - span.across[0]) / nu;
     const dv = (span.up[1] - span.up[0]) / nv;
-    const placed = placedSolids(details).flatMap((item) => {
-        const local = invert3(item.world);
-        return local ? [{ ...item, local }] : [];
+    // Each body with its solids' maps back to their own frames.
+    const placed = placedBodies(details).flatMap((body) => {
+        const locals = new Map<Placed, Affine3>();
+        for (const item of treeSolids(body.tree)) {
+            const local = invert3(item.world);
+            if (!local) return [];
+            locals.set(item, local);
+        }
+        return [{ ...body, locals }];
     });
+    const holds = (tree: SolidTree, point: Vec3, locals: Map<Placed, Affine3>): boolean => {
+        if (tree.kind === 'boolean') {
+            const inside = tree.operands.map((operand) => holds(operand, point, locals));
+            if (tree.operation === 'union') return inside.some(Boolean);
+            if (tree.operation === 'intersect') return inside.every(Boolean);
+            return inside[0] && !inside.slice(1).some(Boolean);
+        }
+        const { m, o } = locals.get(tree.placed)!;
+        const p: Vec3 = [0, 1, 2].map(
+            (r) => m[r][0] * point[0] + m[r][1] * point[1] + m[r][2] * point[2] + o[r]
+        ) as Vec3;
+        return insideSolid(tree.placed.solid, p);
+    };
     const owner = new Int32Array(nu * nv).fill(-1);
     const point: Vec3 = [0, 0, 0];
     for (let i = 0; i < nu; i++) {
@@ -276,12 +304,7 @@ function sectionOwners(
             point[b] = span.up[0] + (j + 0.5) * dv;
             point[n] = at;
             for (let k = placed.length - 1; k >= 0; k--) {
-                const { local, solid } = placed[k];
-                const [m, o] = [local.m, local.o];
-                const p: Vec3 = [0, 1, 2].map(
-                    (r) => m[r][0] * point[0] + m[r][1] * point[1] + m[r][2] * point[2] + o[r]
-                ) as Vec3;
-                if (insideSolid(solid, p)) {
+                if (holds(placed[k].tree, point, placed[k].locals)) {
                     owner[i * nv + j] = k;
                     break;
                 }
@@ -305,7 +328,7 @@ export function sectionMaterials(
     height: number
 ): Float64Array {
     const { placed, owner } = sectionOwners(details, normal, at, span, width, height);
-    const ids = placed.map(({ object }) => Number(object.material));
+    const ids = placed.map(({ material }) => Number(material));
     const out = new Float64Array(width * height).fill(Number(details.domain.background));
     for (let c = 0; c < width; c++) {
         for (let r = 0; r < height; r++) {
@@ -323,15 +346,34 @@ export function planeMaterials(
     width: number,
     height: number
 ): Float64Array {
-    const placed = drawOrder(details).flatMap((object) => {
-        const form = outline(object.shape);
-        const world = objectWorld(details, object);
-        if (!form || !world) return [];
-        const [[p, q], [r, t]] = world.m;
-        const det = p * t - q * r;
-        if (det === 0) return [];
-        return [{ form, world, det, material: Number(object.material) }];
+    // Each body with its outlines' maps back to their own frames.
+    type Local = { form: Outline; world: Affine; det: number };
+    const placed = drawnBodies(details).flatMap(({ node, body }) => {
+        const locals = new Map<number, Local>();
+        for (const object of bodyLeaves(body)) {
+            const form = outline(object.shape);
+            const world = objectWorld(details, object);
+            if (!form || !world) return [];
+            const [[p, q], [r, t]] = world.m;
+            const det = p * t - q * r;
+            if (det === 0) return [];
+            locals.set(object.id, { form, world, det });
+        }
+        return [{ body, locals, material: Number(node.material) }];
     });
+    const holds = (body: Body, x: number, z: number, locals: Map<number, Local>): boolean => {
+        if (body.kind === 'boolean') {
+            const inside = body.operands.map((operand) => holds(operand, x, z, locals));
+            if (body.operation === 'union') return inside.some(Boolean);
+            if (body.operation === 'intersect') return inside.every(Boolean);
+            return inside[0] && !inside.slice(1).some(Boolean);
+        }
+        const { form, world, det } = locals.get(body.object.id)!;
+        const [[p, q], [s, t]] = world.m;
+        const [dx, dz] = [x - world.o[0], z - world.o[1]];
+        const local: [number, number] = [(t * dx - q * dz) / det, (-s * dx + p * dz) / det];
+        return insideOutline(form, local);
+    };
     const out = new Float64Array(width * height).fill(Number(details.domain.background));
     const du = (span.across[1] - span.across[0]) / width;
     const dv = (span.up[1] - span.up[0]) / height;
@@ -340,11 +382,7 @@ export function planeMaterials(
             const x = span.across[0] + (c + 0.5) * du;
             const z = span.up[1] - (r + 0.5) * dv;
             for (let k = placed.length - 1; k >= 0; k--) {
-                const { form, world, det } = placed[k];
-                const [[p, q], [s, t]] = world.m;
-                const [dx, dz] = [x - world.o[0], z - world.o[1]];
-                const local: [number, number] = [(t * dx - q * dz) / det, (-s * dx + p * dz) / det];
-                if (insideOutline(form, local)) {
+                if (holds(placed[k].body, x, z, placed[k].locals)) {
                     out[r * width + c] = placed[k].material;
                     break;
                 }
@@ -378,7 +416,7 @@ export function sectionStructure(
     const nv = Math.max(1, Math.round(height / step));
     const [du, dv] = [width / nu, height / nv];
     const { placed, owner } = sectionOwners(details, normal, at, span, nu, nv);
-    return placed.flatMap(({ object }, k) => {
+    return placed.flatMap(({ node, material: fill }, k) => {
         const inside = new Uint8Array(nu * nv);
         let any = false;
         for (let c = 0; c < owner.length; c++) {
@@ -398,9 +436,7 @@ export function sectionStructure(
                     'Z'
             )
             .join('');
-        const material = details.materials.find((m) => m.id === object.material);
-        return [
-            { name: object.name, path, matrix: 'matrix(1 0 0 1 0 0)', fill: cssColor(material) }
-        ];
+        const material = details.materials.find((m) => m.id === fill);
+        return [{ name: node.name, path, matrix: 'matrix(1 0 0 1 0 0)', fill: cssColor(material) }];
     });
 }

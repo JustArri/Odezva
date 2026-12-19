@@ -19,7 +19,7 @@ setup { solver, settings?, excitations?, simultaneous?, diagnostics?, disabled? 
 | `excitations` | The excitations to run, by id; absent or `null` means all of them the setup does not leave out. An empty list is `invalid_reference`. |
 | `simultaneous` | Drives to solve [together](#solving-excitations-together) in one run, instead of one run per terminal |
 | `diagnostics` | The solver's [diagnostics](#diagnostics) to produce, by id; none when absent |
-| `disabled` | What the setup [leaves out](#leaving-entities-out) of its model: `groups`, `objects`, `elements`, `excitations`, `outputs`, lists of ids |
+| `disabled` | What the setup [leaves out](#leaving-entities-out) of its model: `geometry` (node ids), `elements`, `excitations`, `outputs`, lists of ids |
 
 ## Settings belong to the solver
 
@@ -94,19 +94,20 @@ tuning screw, with and without a matching element.
 ```json
 { "name": "no screw", "setup": {
     "solver": "fdtd_2d",
-    "disabled": { "groups": [1], "objects": [4], "elements": [0],
+    "disabled": { "geometry": [1, 4], "elements": [0],
                   "excitations": [2], "outputs": [3] } } }
 ```
 
 - The setup's model is built as if those entities were not in the project:
   left-out objects fill nothing and do not count for the extent, a
-  left-out group takes everything in it along, and a left-out excitation
+  left-out group or boolean takes everything in it along (a left-out
+  operand leaves its boolean without it), and a left-out excitation
   is gone, not just undriven. Solvers never see them. A job keeps the
   whole project in its snapshot, so it still shows what was left out.
 - Ids keep their meaning: results and outputs carry the project's ids.
 - Each list holds existing ids, once each (400 otherwise). An empty list
   is the same as none. Deleting an entity a setup leaves out takes it off
-  the list; replacing the whole geometry empties every `objects` list.
+  the list; replacing the whole geometry empties every `geometry` list.
 - A setup can only remove: what the project disables with `enabled: false`
   is gone from every setup, and listing it again changes nothing.
 

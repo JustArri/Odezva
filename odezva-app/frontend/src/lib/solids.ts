@@ -1,17 +1,17 @@
 import type {
     Axis,
     ExprInfo,
-    ObjectInfo,
+    Operation,
     PointExprInfo,
     ProjectDetails,
     ShapeExprInfo,
     TransformExprInfo
 } from '$lib/generated/editor/models';
+import type { BooleanInfo, ObjectInfo } from '$lib/nodes';
 import { constant } from '$lib/geometry';
 import { outline, outlineBounds, shapeLabels, type Outline } from '$lib/shapes';
 import { ancestors } from '$lib/transform';
-import { treeOrder } from '$lib/tree';
-import { groupEnabled } from '$lib/transform';
+import { drawnBodies, type Body } from '$lib/tree';
 
 export type Vec3 = [number, number, number];
 
@@ -221,32 +221,86 @@ export function placedBounds(box: Box3, map: Affine3): Box3 {
     };
 }
 
-/** An object drawn in 3D: its solid and where its transforms put it. */
-export type Placed = { object: ObjectInfo; solid: Solid; world: Affine3 };
+/**
+ * An object drawn in 3D: its solid and where its transforms put it, and
+ * the node that fills it: itself, or the boolean it is an operand of, with
+ * that one's material.
+ */
+export type Placed = {
+    object: ObjectInfo;
+    solid: Solid;
+    world: Affine3;
+    owner: number;
+    material: number | null;
+};
 
-/** Enabled objects with values in the model's order, the tree's. */
-export function placedSolids(details: ProjectDetails): Placed[] {
-    return treeOrder(details).flatMap((object) => {
-        if (!object.enabled || !groupEnabled(details, object.parent)) return [];
-        const shape = solid(object.shape);
-        const world = objectWorld3(details, object);
-        return shape && world ? [{ object, solid: shape, world }] : [];
+/** A boolean's operands placed, as its body combines them. */
+export type SolidTree =
+    | { kind: 'solid'; placed: Placed }
+    | { kind: 'boolean'; operation: Operation; operands: SolidTree[] };
+
+/** What the model fills in 3D: an object, or a boolean's tree. */
+export type PlacedBody = {
+    node: ObjectInfo | BooleanInfo;
+    material: number | null;
+    tree: SolidTree;
+};
+
+/**
+ * The bodies the model fills, in its order, the tree's; those whose fields
+ * have values. `solids` reads an object's shape: the 2D projects' as an
+ * extrusion.
+ */
+export function placedBodies(
+    details: ProjectDetails,
+    solids: (object: ObjectInfo) => Solid | null = (object) => solid(object.shape)
+): PlacedBody[] {
+    return drawnBodies(details).flatMap(({ node, body }) => {
+        const material = node.material ?? null;
+        const tree = (inner: Body): SolidTree | null => {
+            if (inner.kind === 'object') {
+                const shape = solids(inner.object);
+                const world = objectWorld3(details, inner.object);
+                if (!shape || !world) return null;
+                const placed = {
+                    object: inner.object,
+                    solid: shape,
+                    world,
+                    owner: node.id,
+                    material
+                };
+                return { kind: 'solid', placed };
+            }
+            const operands = inner.operands.map(tree);
+            if (operands.some((operand) => !operand)) return null;
+            return {
+                kind: 'boolean',
+                operation: inner.operation,
+                operands: operands as SolidTree[]
+            };
+        };
+        const built = tree(body);
+        return built ? [{ node, material, tree: built }] : [];
     });
 }
 
-/**
- * A 2D project's objects as solids from `from` to `to` along y, for drawing them in 3D;
- * empty for other projects.
- */
-export function placedOutlines(details: ProjectDetails, from: number, to: number): Placed[] {
-    if (details.domain.dimension !== 'two') return [];
-    return treeOrder(details).flatMap((object) => {
-        if (!object.enabled || !groupEnabled(details, object.parent)) return [];
-        const profile = outline(object.shape);
-        const world = objectWorld3(details, object);
-        if (!profile || !world) return [];
-        return [{ object, solid: { kind: 'extrusion', axis: 'y', from, to, profile }, world }];
-    });
+/** A tree's solids. */
+export const treeSolids = (tree: SolidTree): Placed[] =>
+    tree.kind === 'solid' ? [tree.placed] : tree.operands.flatMap(treeSolids);
+
+/** A tree's bounds as the model takes them: a subtraction's its body's. */
+function treeBounds(tree: SolidTree): Box3 | null {
+    if (tree.kind === 'solid')
+        return placedBounds(solidBounds(tree.placed.solid), tree.placed.world);
+    const boxes = tree.operands.map(treeBounds);
+    if (boxes.some((box) => !box)) return null;
+    const all = boxes as Box3[];
+    if (tree.operation === 'subtract') return all[0];
+    const pick = tree.operation === 'union' ? [Math.min, Math.max] : [Math.max, Math.min];
+    return {
+        min: [0, 1, 2].map((i) => pick[0](...all.map((b) => b.min[i]))) as Vec3,
+        max: [0, 1, 2].map((i) => pick[1](...all.map((b) => b.max[i]))) as Vec3
+    };
 }
 
 /**
@@ -255,12 +309,12 @@ export function placedOutlines(details: ProjectDetails, from: number, to: number
  * values.
  */
 export function extent3d(details: ProjectDetails): { box: Box3; outer: Box3 } | null {
-    const enabled = treeOrder(details).filter(
-        (object) => object.enabled && groupEnabled(details, object.parent)
-    );
-    const placed = placedSolids(details);
-    if (!enabled.length || placed.length !== enabled.length) return null;
-    const boxes = placed.map(({ solid, world }) => placedBounds(solidBounds(solid), world));
+    const bodies = drawnBodies(details);
+    const placed = placedBodies(details);
+    if (!bodies.length || placed.length !== bodies.length) return null;
+    const found = placed.map((body) => treeBounds(body.tree));
+    if (found.some((box) => !box)) return null;
+    const boxes = found as Box3[];
     const box: Box3 = {
         min: [0, 1, 2].map((i) => Math.min(...boxes.map((b) => b.min[i]))) as Vec3,
         max: [0, 1, 2].map((i) => Math.max(...boxes.map((b) => b.max[i]))) as Vec3

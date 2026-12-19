@@ -24,7 +24,6 @@ mod domain;
 mod elements;
 mod excitations;
 mod geometry;
-mod groups;
 mod materials;
 mod model;
 mod outputs;
@@ -122,7 +121,6 @@ pub fn api_router() -> OpenApiRouter<AppState> {
                 .merge(materials::router())
                 .merge(domain::router())
                 .merge(geometry::router())
-                .merge(groups::router())
                 .merge(elements::router())
                 .merge(signals::router())
                 .merge(excitations::router())
@@ -155,8 +153,7 @@ pub fn project_error(error: ProjectError) -> ApiError {
     let code = match &error {
         ProjectError::ParameterNotFound(_)
         | ProjectError::MaterialNotFound(_)
-        | ProjectError::ObjectNotFound(_)
-        | ProjectError::GroupNotFound(_)
+        | ProjectError::NodeNotFound(_)
         | ProjectError::SignalNotFound(_)
         | ProjectError::ExcitationNotFound(_)
         | ProjectError::ElementNotFound(_)
@@ -363,8 +360,10 @@ mod tests {
             "/api/projects/{project_id}",
             "/api/projects/{project_id}/parameters/{parameter_id}",
             "/api/projects/{project_id}/materials/{material_id}",
-            "/api/projects/{project_id}/geometry/{object_id}",
-            "/api/projects/{project_id}/groups/{group_id}",
+            "/api/projects/{project_id}/geometry/{node_id}",
+            "/api/projects/{project_id}/geometry/tree",
+            "/api/projects/{project_id}/geometry/edits",
+            "/api/projects/{project_id}/geometry/at",
             "/api/projects/{project_id}/elements/{element_id}",
             "/api/projects/{project_id}/domain",
             "/api/projects/{project_id}/signals/{signal_id}",
@@ -384,7 +383,8 @@ mod tests {
             "ProjectChangeKind",
             "ExpressionValue",
             "MaterialInfo",
-            "ObjectInfo",
+            "NodeInfo",
+            "NodeTree",
             "ElementInfo",
             "DomainInfo",
             "SignalInfo",

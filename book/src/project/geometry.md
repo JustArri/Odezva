@@ -1,12 +1,16 @@
 # Geometry
 
-The geometry is a tree: objects (`geometry` in projects and models), each
-a shape made of a material, in optional groups (`groups`). Both carry a
-transform.
+The geometry is a tree of nodes (`geometry` in projects): **objects**,
+each a shape filled with a material; **groups**, which hold nodes; and
+**booleans**, which fill what their children make with a material. All
+three share one kind of id, carry a transform, and say their kind in
+`kind`. Their design is the [geometry tree](../design/geometry-tree.md).
 
 ```
-Object { name, material, shape, enabled?, transform?, parent?, index? }
-Group  { name, enabled?, transform?, parent?, index? }
+Node { kind, name, enabled?, transform?, parent?, index? } and one of
+├── group   { }
+├── object  { shape, material? }
+└── boolean { operation, material? }     union | subtract | intersect
 
 shape
 ├── box      { min, max }                        1D: a segment of z; 2D: a rectangle
@@ -18,12 +22,12 @@ shape
 ```
 
 ```json
-{ "name": "slab", "material": 2,
+{ "kind": "object", "name": "slab", "material": 2,
   "shape": { "type": "box", "min": { "z": "30" }, "max": { "z": "30 + d" } } }
 ```
 
 ```json
-{ "name": "bend", "material": 3,
+{ "kind": "object", "name": "bend", "material": 3,
   "shape": { "type": "ring", "center": { "x": "32", "z": "6" },
              "inner_radius": "4", "outer_radius": "6",
              "start_angle": "0", "end_angle": "120" } }
@@ -55,8 +59,10 @@ shape
   see it. Use it to try a variant without deleting anything; to keep
   several variants side by side, let setups
   [leave objects out](setups.md#leaving-entities-out) instead.
-- The material must exist (400 otherwise). Deleting a material an object
-  uses is refused.
+- The material must exist (400 otherwise). Deleting a material a node
+  uses is refused. An object or boolean at the top, or in groups only,
+  needs one (a `missing_material` issue otherwise); inside a boolean it
+  takes none.
 - Gaps between objects are filled with the domain's background material.
 
 ## Overlapping objects
@@ -65,27 +71,26 @@ Objects may overlap. Where they do, the one later in the tree's order
 wins, as in graphics editors: the list's last entry is in front. A hole is
 an object of the background material placed after what it cuts.
 
-- `index` gives an object's or group's place among its siblings (the
-  objects and groups with the same parent), from 0. Info always carries
+- `index` gives a node's place among its siblings (the nodes with the
+  same parent), from 0. Info always carries
   it; inputs and patches may send it to move the node, before the sibling
   now at that place. Absent, or past the end, puts the node last.
 - Moving a node to another `parent` without an `index` puts it last there.
 - The tree is read depth first, so a group's contents stay together in
   the group's place.
-- Project files keep the order as `order`, a list of `{ "object": id }` and
-  `{ "group": id }`; only the order among siblings counts. A file without
-  one orders objects by id, then groups.
+- Project files keep the order as `order`, a list of node ids; only the
+  order among siblings counts. A file without one orders nodes by id.
 - The model lists objects in this order, so every solver lets the last
   object containing a point decide its material.
-- Any change to the tree publishes the whole geometry and all groups, as
-  the indexes of siblings may move.
+- Any change to the tree publishes the whole geometry, as the indexes of
+  siblings and the paths of what a node holds may move.
 
 Solvers list the shapes they take (`shapes` in their
 [capabilities](../solvers/capabilities.md)); a shape a solver does not take is
 an `unsupported` issue for its setups.
 
-Later shapes: cylinders, spheres, extrusions, Boolean combinations and
-imported geometry in 3D.
+3D projects also take spheres, ellipsoids, cylinders and extrusions
+([3D projects](../design/project-3d.md)); imported geometry is to come.
 
 ## Transforms
 
@@ -110,24 +115,69 @@ absent means none: `{}` (or no `transform`) is the identity, a missing
 - The shape's own coordinates stay as written: a box keeps its `min` and
   `max`, and the transform says where it goes.
 
+## Names and paths
+
+A node's name is unique among its siblings and has no `/`. Its **path** is
+the names from the top joined by `/`, as `board/top/patch`; info carries
+it. Wherever a request names a node, as `parent` or in a batch, it takes
+an id or a path.
+
 ## Groups
 
-Groups make the geometry a tree. An object or group names the group it is
+Groups make the geometry a tree. A node names the group or boolean it is
 in by `parent` (absent at the top). The tree is stored flat, so every id
 stays stable and scripts address any node directly.
 
 - A group's transform applies to everything in it, after their own
   transforms, and the groups above it apply theirs in turn. The model
-  gives each object one composed map (`transform` in model objects, a
-  3 × 3 matrix and an offset in meters), so solvers never see the tree.
+  gives each object one composed map (a 3 × 3 matrix and an offset in
+  meters), so solvers never see the tree.
 - A disabled group takes everything in it out of the model.
 - A group's place in its parent's list orders everything in it against
   the group's siblings.
-- Group names are unique among groups. A parent must exist, and a group
-  cannot go inside itself or a group in it (400).
-- Deleting a group that holds anything is refused (409, `in_use`, listing
-  what it holds); move or delete its contents first. The GUI deletes the
-  contents with it, as one undoable step.
+- A parent must exist and hold nodes: an object holds none, and nothing
+  goes inside itself or a node in it (400).
+- Deleting a node that holds anything is refused (409, `in_use`, listing
+  what it holds) unless the request says `?with_contents=true`. The GUI
+  deletes the contents with it, as one undoable step.
+
+## Booleans
+
+```json
+{ "kind": "boolean", "name": "iris", "operation": "subtract", "material": 1,
+  "children": [
+    { "kind": "object", "name": "bar",
+      "shape": { "type": "box", "min": { "x": "0", "z": "28" }, "max": { "x": "20", "z": "32" } } },
+    { "kind": "object", "name": "window",
+      "shape": { "type": "circle", "center": { "x": "10", "z": "30" }, "radius": "3" } } ] }
+```
+
+A boolean's children are its **operands**, in the tree's order: `union`
+fills where any is, `intersect` where all are, `subtract` where the first
+is and none of the others.
+
+- The boolean's material fills the result; operands take none. An
+  operand with a material of its own gets an `unused_material` warning,
+  so dragging a filled object into a boolean works, and clearing it
+  silences the warning.
+- A group among the operands counts as the union of what it holds; a
+  boolean among them is combined first. Transforms apply as anywhere in
+  the tree.
+- A hole cut by `subtract` shows **whatever is under it** in the tree's
+  order, which a later vacuum object cannot: a bore through a dielectric
+  on a ground plane shows the ground plane.
+- A boolean keeps the faces it shares with what it cuts, as the same
+  shape built without the cut would, and drops faces of no thickness,
+  as where two operands only touch: the model takes the closure of the
+  result's inside. A bar with a window subtracted runs exactly as the
+  two plates around the window.
+- Disabled operands are left out. A boolean with nothing to combine, or
+  a subtraction whose first operand is disabled, fills nothing (an
+  `empty_boolean` warning).
+- Solvers that take booleans say so in their capabilities (`booleans`);
+  the 2D and 3D FDTD do, the 1D FDTD does not. The model gives each
+  boolean as one entry, an operation over its operands with their
+  composed transforms.
 
 **CST** keeps transforms in its history list and groups solids by
 component. We store transforms on the nodes instead, so a project stays a
@@ -136,15 +186,48 @@ the composed maps in the model are what a history replay would give.
 
 ## Routes
 
-`/api/projects/{id}/geometry` lists the objects (GET), creates one (POST)
-or replaces them all (PUT); `/api/projects/{id}/geometry/{object_id}` reads
-(GET), changes (PATCH) or deletes (DELETE) one. `/api/projects/{id}/groups`
-and `/api/projects/{id}/groups/{group_id}` do the same for groups, without
-replacing them all. `PATCH` with `"parent": null` moves an object or group
-to the top.
+| Route | |
+|---|---|
+| `GET /api/projects/{id}/geometry` | Every node, in id order, with its path, parent and index |
+| `GET …/geometry/tree` | The top's nodes in order, each with its `children` nested |
+| `POST …/geometry` | Creates a node, and the nodes in its `children` inside it |
+| `PUT …/geometry` | Replaces the whole tree from a list of nodes with their children |
+| `GET`, `PATCH`, `DELETE …/geometry/{node_id}` | One node; `DELETE ?with_contents=true` takes what it holds along |
+| `POST …/geometry/edits` | A batch of edits, all or none, or a dry run |
+| `GET …/geometry/at?x=…&y=…&z=…` | What fills a point |
 
-## Replacing objects at once
+`PATCH` changes the given fields; a node keeps its kind. `"parent": null`
+moves a node to the top, `"material": null` clears a material.
 
-`PUT /api/projects/{id}/geometry` replaces the whole list in one edit, giving
-every object a new id. `PATCH` on one object changes only the given fields
-and keeps its id.
+## Edits at once
+
+`POST /api/projects/{id}/geometry/edits` applies `create`, `update` and
+`delete` edits in order, as one revision: if any is refused, none
+applies, and the error names the edit. A later edit may name what an
+earlier one created by its path.
+
+```json
+{ "edits": [
+    { "op": "create", "node": { "kind": "group", "name": "cell" } },
+    { "op": "create", "node": { "kind": "object", "name": "patch", "material": 2,
+                                "parent": "cell", "shape": { … } } },
+    { "op": "update", "node": "cell/patch", "patch": { "name": "arm" } },
+    { "op": "delete", "node": 7, "with_contents": true } ],
+  "dry_run": true }
+```
+
+The answer lists the node each edit acted on. With `"dry_run": true`
+nothing changes, and the answer also gives the `issues` and `warnings`
+the resulting model would have: the cheapest check that a change does
+what was meant.
+
+`GET /api/projects/{id}/geometry/at?x=10&z=30` names what fills a point as
+the solvers see it: the object or boolean in front there, its path and
+its material, or the domain's background. It reads the project as it is,
+not the last updated model.
+
+## Replacing the geometry
+
+`PUT /api/projects/{id}/geometry` replaces the whole tree in one edit,
+giving every node a new id; setups forget the nodes they left out.
+`PATCH` on one node changes only the given fields and keeps its id.

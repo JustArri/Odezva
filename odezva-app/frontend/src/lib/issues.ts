@@ -10,8 +10,7 @@ export function sectionOf(target: IssueTarget): SectionId {
             return 'domain';
         case 'material':
             return 'materials';
-        case 'object':
-        case 'group':
+        case 'node':
             return 'geometry';
         case 'element':
             return 'elements';
@@ -32,14 +31,16 @@ export function describeTarget(target: IssueTarget, details: ProjectDetails | nu
     if (target.kind === 'domain') return 'domain';
     const list = {
         material: details?.materials,
-        object: details?.geometry,
-        group: details?.groups,
+        node: details?.geometry,
         element: details?.elements,
         signal: details?.signals,
         excitation: details?.excitations,
         output: details?.outputs,
         setup: details?.setups
     }[target.kind] as { id: number; name: string }[] | undefined;
-    const name = list?.find((entry) => entry.id === target.id)?.name;
-    return name ? `${target.kind} ‘${name}’` : `${target.kind} ${target.id}`;
+    const found = list?.find((entry) => entry.id === target.id);
+    const noun =
+        target.kind === 'node' ? ((found as { kind?: string })?.kind ?? 'node') : target.kind;
+    const name = target.kind === 'node' ? (found as { path?: string })?.path : found?.name;
+    return name ? `${noun} ‘${name}’` : `${noun} ${target.id}`;
 }

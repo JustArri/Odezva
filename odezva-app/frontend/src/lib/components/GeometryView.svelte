@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { objectOf } from '$lib/nodes';
     import { page } from '$app/state';
     import type { Boundary } from '$lib/generated/editor/models';
     import type { ProjectStore } from '$lib/state/project.svelte';
@@ -238,7 +239,7 @@
     function lockReason(moving: Endpoint[]): string | null {
         const fixed = moving.find((end) => !end.literal);
         if (!fixed) return null;
-        const name = details.geometry.find((object) => object.id === fixed.id)?.name;
+        const name = objectOf(details, fixed.id)?.name;
         return `The ${fixed.side} of ‘${name}’ is ${fixed.expression}; change it in Geometry`;
     }
 
@@ -519,14 +520,12 @@
         // Each object gets both its bounds in one edit, so it never turns
         // inside out halfway.
         const shapes = shiftedShapes(details, moving, offset, exact ? EXACT : precision);
-        const names = [...shapes.keys()].map(
-            (id) => details.geometry.find((entry) => entry.id === id)?.name
-        );
+        const names = [...shapes.keys()].map((id) => objectOf(details, id)?.name);
         const label = names.length === 1 ? `move ‘${names[0]}’` : 'move objects';
         try {
             await grouped(store.id, label, async () => {
                 for (const [id, shape] of shapes) {
-                    await edits.objects.update(store, id, {
+                    await edits.nodes.update(store, id, {
                         shape: interval(shape.start, shape.end)
                     });
                 }
@@ -630,7 +629,7 @@
     }
 
     const selectedObject = $derived(
-        selected == null ? null : (details.geometry.find((entry) => entry.id === selected) ?? null)
+        selected == null ? null : (objectOf(details, selected) ?? null)
     );
 
     async function act(action: () => Promise<void>) {
@@ -649,7 +648,7 @@
 
     const removeObject = (id: number) =>
         act(async () => {
-            const target = details.geometry.find((entry) => entry.id === id);
+            const target = objectOf(details, id);
             if (target && (await confirmDeleteObject(store, target))) {
                 await select(store.id, 'geometry', null);
             }
@@ -657,7 +656,7 @@
 
     function split(event: MouseEvent, id: number) {
         const span = saved.find((entry) => entry.id === id);
-        const target = details.geometry.find((entry) => entry.id === id);
+        const target = objectOf(details, id);
         if (!span || !target || !view) return;
         const raw = zAt(event.clientX);
         const z = aligned(event) ? Math.round(raw / step) * step : raw;
@@ -693,7 +692,7 @@
         const moving = new Set(drag?.active ? drag.moving.map((end) => end.id) : []);
         return spans
             .map((span) => {
-                const object = details.geometry.find((entry) => entry.id === span.id)!;
+                const object = objectOf(details, span.id)!;
                 const material = details.materials.find((entry) => entry.id === object.material);
                 return { ...span, name: object.name, material };
             })

@@ -3989,3 +3989,52 @@ fn tdr_reads_both_lines_of_a_narrowing_parallel_plate_line() {
     assert!((first / (eta * 0.02) - 1.0).abs() < 0.02, "{first} Ω");
     assert!((second / (eta * 0.01) - 1.0).abs() < 0.02, "{second} Ω");
 }
+
+/// A parallel-plate line with an iris of PEC across it at z 28–32 mm,
+/// open from x 7 to 13 mm: two plates, or one bar with the window
+/// subtracted.
+fn iris_line(boolean: bool) -> Results<Array> {
+    use crate::data::node::{NodeInput, Operation};
+
+    let mut project = project_in("20", "60", Boundary::Electric, Boundary::Open, ("1", "10"));
+    let pec = MaterialId(1);
+    let bar = |(x0, x1): (&str, &str)| Shape::rectangle((x0, "28"), (x1, "32"));
+    if boolean {
+        project
+            .create_node(NodeInput::boolean(
+                "iris",
+                Operation::Subtract,
+                pec,
+                vec![
+                    NodeInput::operand("bar", bar(("0", "20"))),
+                    NodeInput::operand("window", bar(("7", "13"))),
+                ],
+            ))
+            .unwrap();
+    } else {
+        for (name, span) in [("left", ("0", "7")), ("right", ("13", "20"))] {
+            project
+                .create_object(ObjectInput::new(name, pec, bar(span)))
+                .unwrap();
+        }
+    }
+    path_port(&mut project, "in", Face::ZMin, None, None, None);
+    path_port(&mut project, "out", Face::ZMax, None, None, None);
+    s_parameters(&mut project);
+    run(&mut project, "20")
+}
+
+#[test]
+fn a_subtracted_window_is_the_plates_around_it() {
+    // The same material at every point and the same mesh lines: the same
+    // run, to the last bit.
+    let (plates, boolean) = (iris_line(false), iris_line(true));
+    let (plates, boolean) = (s_matrix_data(&plates), s_matrix_data(&boolean));
+    assert_eq!(plates, boolean);
+    // And the iris reflects: it is there at all.
+    let ArrayData::Complex(values) = &plates.values.data else {
+        panic!("complex S")
+    };
+    let s11 = values[0].re.hypot(values[0].im);
+    assert!(s11 > 0.05, "|S11| {s11}");
+}

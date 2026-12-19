@@ -7,6 +7,7 @@ import type {
 } from '$lib/generated/editor/models';
 import { groupEnabled, isIdentity, objectWorld } from '$lib/transform';
 import { treeOrder } from '$lib/tree';
+import { objectOf } from '$lib/nodes';
 
 export const constant = (value: ExpressionValue): number | null =>
     value.kind === 'value' ? value.value : null;
@@ -92,7 +93,7 @@ export const isLiteral = (expression: string) => LITERAL.test(expression);
 
 export function endpoints(details: ProjectDetails): Endpoint[] {
     return objectSpans(details).flatMap((span) => {
-        const shape = zRange(details.geometry.find((object) => object.id === span.id)!.shape);
+        const shape = zRange(objectOf(details, span.id)!.shape);
         return (['start', 'end'] as const).map((side) => ({
             id: span.id,
             side,
@@ -152,7 +153,7 @@ export function shiftedShapes(
 ): Map<number, { start: string; end: string }> {
     const shapes = new Map<number, { start: string; end: string }>();
     for (const end of moving) {
-        const object = details.geometry.find((entry) => entry.id === end.id)!;
+        const object = objectOf(details, end.id)!;
         const range = zRange(object.shape);
         const shape = shapes.get(end.id) ?? {
             start: range.start.expression,

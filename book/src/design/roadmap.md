@@ -231,7 +231,10 @@ Left from the [conversion results](conversion.md):
   sheets for thin copper, KiCad boards imported with their stackup and
   nets, anchors that put ports and loads on the geometry, symmetry
   nodes and thin wires; a tree rather than a timeline, for people and
-  agents alike.
+  agents alike. Phase 1 done (2026-12-19): one id space for groups,
+  objects and booleans, paths, batch edits with dry runs, the point
+  query, booleans in the 2D and 3D FDTD, and the GUI's tree with booleans
+  drawn in 2D and 3D. Next: phase 2, anchors and loads.
 - **Geometry tags**: objects carry tags, and operations take them as
   well as single objects, such as enabling or disabling every object of
   a tag, or a setup leaving out the objects of a tag.

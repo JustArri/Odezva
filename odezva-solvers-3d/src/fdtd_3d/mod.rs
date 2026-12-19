@@ -128,6 +128,7 @@ impl Solver for Fdtd3d {
                 dimensions: vec![Dimension::Three],
                 time_varying_materials: true,
                 space_varying_materials: true,
+                booleans: true,
                 dispersion: true,
                 loss_tangent: true,
                 anisotropic_materials: true,
@@ -901,9 +902,17 @@ impl<'a> Problem<'a> {
                     .iter()
                     .filter_map(|point| [point.x, point.y, point.z][axis]),
             );
-            for (_, bounds, material) in &materials.objects {
+            for (outline, bounds, material) in &materials.objects {
                 breakpoints.push(bounds[axis]);
                 breakpoints.push(bounds[axis + 3]);
+                // A boolean's shapes' own faces, too.
+                if outline.leaves().len() > 1 {
+                    for leaf in outline.leaves() {
+                        let b = leaf.bounds();
+                        let along = |p: &crate::data::geometry::Point<f64>| [p.x, p.y, p.z][axis];
+                        breakpoints.extend(along(&b.min).into_iter().chain(along(&b.max)));
+                    }
+                }
                 let medium = &materials.media[*material];
                 if !medium.pec {
                     targets.push(Target {

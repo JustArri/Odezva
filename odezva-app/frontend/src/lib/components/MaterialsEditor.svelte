@@ -1,4 +1,5 @@
 <script lang="ts">
+    import { materialOf } from '$lib/nodes';
     import WorkspaceCanvas from './WorkspaceCanvas.svelte';
     import { formPane, workspaceCanvas } from '$lib/state/workspace';
     import * as edits from '$lib/edits';
@@ -53,8 +54,8 @@
     const users = $derived.by(() => {
         if (!material) return [];
         const list = details.geometry
-            .filter((object) => object.material === material.id)
-            .map((object) => object.name);
+            .filter((node) => materialOf(node) === material.id)
+            .map((node) => node.path);
         if (details.domain.background === material.id) list.unshift('domain background');
         return list;
     });

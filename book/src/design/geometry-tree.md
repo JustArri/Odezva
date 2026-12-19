@@ -1,6 +1,9 @@
 # Geometry tree
 
-Status: proposed on 2026-12-19, to review. It replaces the geometry of
+Status: proposed on 2026-12-19. Phase 1 built on 2026-12-19: nodes,
+booleans, batch edits, paths and the point query, in the editor, the 2D
+and 3D FDTD and the GUI ([Geometry](../project/geometry.md)); what it
+changed from this proposal is marked *built*. It replaces the geometry of
 [the project model](project-model.md#objects), [2D](project-2d.md) and
 [3D projects](project-3d.md): objects in groups, the later winning.
 
@@ -89,7 +92,7 @@ on-board antennas. These steer the design without bounding it.
 Node { id, name, parent?, index?, enabled?, transform? } and one of:
 
 ├── group   { }                                    holds nodes; its transform applies to them
-├── solid   { shape, material, bevels? }           a shape filled with a material
+├── object  { shape, material, bevels? }           a shape filled with a material
 ├── boolean { operation, material, operands }      union, subtract or intersect
 ├── sheet   { axis, at, profile, material }        a conductor of no thickness
 ├── wire    { path, radius, material }             a conductor thinner than a cell
@@ -105,29 +108,38 @@ Node { id, name, parent?, index?, enabled?, transform? } and one of:
 - **One kind of id** for all nodes, replacing separate object and group
   ids, so a reference never needs to say what kind it points at. Ids
   stay stable for the node's life; names may change.
-- **`solid`** is today's object. **`group`** is today's group.
+- **`object`** is today's object. **`group`** is today's group. *Built:*
+  the kind kept the name `object` rather than `solid`, which reads
+  wrong for the 2D shapes it also covers.
 - Nodes are stored flat with `parent` and `index`, as today, so a script
-  addresses any node directly; `GET /geometry?tree` gives the nested
+  addresses any node directly; `GET /geometry/tree` gives the nested
   view, which the GUI's tree list and an agent's first read use.
 - **Order**: among siblings the later wins, as today. A group's place
   orders everything in it.
-- Stored formats stay at version 1 until the first release; projects
-  saved before the change are read as solids and groups.
+- Stored formats stay at version 1 until the first release. *Built:*
+  projects saved before the change, with `groups`, are not read: no
+  conversion before the first release.
 
 ### Booleans
 
 ```json
 { "kind": "boolean", "name": "cavity", "operation": "subtract", "material": 1,
-  "operands": [
-    { "kind": "solid", "name": "block", "shape": { "type": "box", ... } },
-    { "kind": "solid", "name": "bore",  "shape": { "type": "cylinder", ... } } ] }
+  "children": [
+    { "kind": "object", "name": "block", "shape": { "type": "box", ... } },
+    { "kind": "object", "name": "bore",  "shape": { "type": "cylinder", ... } } ] }
 ```
 
 - `union`, `subtract` (the first operand less the others) and
   `intersect`. Operands are nodes of their own (solids, booleans, meshes,
   groups of them), with names and transforms, edited like any node.
 - **Operands have no material**: the boolean's material fills the
-  result. A `material` on an operand is refused.
+  result. *Built:* a `material` on an operand is an `unused_material`
+  warning rather than refused, so a filled object can be dragged in and
+  cleared after.
+- *Built:* the result is regularized: the closure of its inside. A body
+  keeps the faces it shares with what it cuts, and faces of no thickness
+  go, so a bar less a window equals the plates around the window to the
+  last bit ([pitfall](pitfalls.md#a-subtracted-window-that-shorted-the-line)).
 - A hole cut by `subtract` shows **whatever is under it** in the tree's
   order, which a later vacuum object cannot: a bore through a dielectric
   sitting on a ground plane shows the ground plane, not vacuum.
@@ -388,11 +400,13 @@ they come per cell:
 
 ## For agents
 
-- `GET /geometry?tree` returns the whole tree, nested, with every node's
+- `GET /geometry/tree` returns the whole tree, nested, with every node's
   id and path.
 - `POST /api/projects/{id}/edits` applies a list of creates, patches,
   moves and deletes atomically, as one undo step; `?dry_run` checks it
-  and returns the issues it would raise.
+  and returns the issues it would raise. *Built* as
+  `POST /geometry/edits` with `dry_run` in the body: the batch covers the
+  geometry; other sections' batches can join it later.
 - Any input that takes a node id takes its path too.
 - `GET /geometry/at?x=…&y=…&z=…` names the node and material at a point,
   as the solvers would see it: the simplest check that a model is what
@@ -407,7 +421,13 @@ they come per cell:
 - A boolean's operands draw as outlines while it is selected; the result
   draws from the facets the editor computes (the
   [surface](surface-currents.md) facets, kept where they bound the
-  result), so the GUI needs no CSG package.
+  result), so the GUI needs no CSG package. *Built:* the 2D canvas draws
+  a boolean with SVG masks, one per node of it, and the 3D view with
+  three-bvh-csg, chosen on 2026-12-19 over facets from the editor: no
+  round trip while dragging, and solid faces rather than a triangle
+  soup. Result views find the structure at each point from the same
+  tree. Nodes are combined from a selection (Ctrl-click) with union,
+  subtract or intersect.
 - Bevels list their edges by name; the 3D view highlights the edges a
   bevel or filter selects as it is edited.
 - A board shows by layer, with toggles per layer and net, and the 2D

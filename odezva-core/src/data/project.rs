@@ -6,16 +6,21 @@
 //! [`Project::update_model`].
 
 use crate::{
+    Real,
     data::{
         domain::{Dimension, Domain, DomainInfo, DomainPatch},
         element::{ElementId, ElementInfo, ElementInput, ElementPatch, Elements},
         excitation::{ExcitationId, ExcitationInfo, ExcitationInput, ExcitationPatch, Excitations},
         field::{ExprField, ExprInfo, FieldError, FieldSpec, Quantity},
-        group::{GroupId, GroupInfo, GroupInput, GroupPatch, Groups},
+        geometry::Point,
         material::{MaterialId, MaterialInfo, MaterialInput, MaterialPatch, Materials},
         model::Model,
-        object::{ObjectId, ObjectInfo, ObjectInput, ObjectPatch, Objects},
-        order::{Node, Order},
+        node::{
+            GeometryEdit, NodeId, NodeInfo, NodeInput, NodeKind, NodePatch, NodeRef, NodeTree,
+            Nodes,
+        },
+        object::{ObjectInput, ObjectPatch},
+        order::Order,
         output::{OutputId, OutputInfo, OutputInput, OutputKind, OutputPatch, Outputs},
         setup::{SetupId, SetupInfo, SetupInput, SetupPatch, Setups, SolverSetup, Switchable},
         signal::{SignalId, SignalInfo, SignalInput, SignalPatch, Signals},
@@ -68,18 +73,15 @@ pub enum ProjectError {
     #[error("material {0} not found")]
     MaterialNotFound(MaterialId),
 
-    #[error("object {0} not found")]
-    ObjectNotFound(ObjectId),
+    #[error("geometry node {0} not found")]
+    NodeNotFound(NodeId),
 
-    #[error("group {0} not found")]
-    GroupNotFound(GroupId),
-
-    /// A request refers to a group that does not exist.
-    #[error("there is no group {0}")]
-    UnknownGroup(GroupId),
+    /// A request refers to a geometry node that does not exist.
+    #[error("there is no geometry node {0}")]
+    UnknownNode(NodeRef),
 
     #[error("{0}")]
-    InvalidGroup(String),
+    InvalidNode(String),
 
     #[error("signal {0} not found")]
     SignalNotFound(SignalId),
@@ -149,6 +151,17 @@ pub enum ProjectError {
     Engine(#[from] EngineError),
 }
 
+/// What fills a point of the geometry.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PointContent {
+    /// The object or boolean in front there; none in the background.
+    pub node: Option<NodeId>,
+    pub path: Option<String>,
+    pub material: MaterialId,
+    pub material_name: String,
+}
+
 /// A parameter as clients see it.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -197,7 +210,7 @@ pub struct Project {
 /// After it, to change this format: bump `version`, freeze the previous layout
 /// as `ProjectDefinitionV{n}` (including any nested types that change) and
 /// implement `From<ProjectDefinitionV{n}> for ProjectDefinitionV{n + 1}`.
-#[derive(Debug, Migrations)]
+#[derive(Debug, Clone, Migrations)]
 #[cfg_attr(feature = "openapi", migrations(version = 1, version_type = u32))]
 #[cfg_attr(
     not(feature = "openapi"),
@@ -217,10 +230,8 @@ pub struct ProjectDefinition {
     pub(crate) expressions: Engine,
     pub(crate) materials: Materials,
     pub(crate) domain: Domain,
-    pub(crate) geometry: Objects,
-    /// The geometry tree's groups.
-    #[serde(default, skip_serializing_if = "Groups::is_empty")]
-    pub(crate) groups: Groups,
+    /// The geometry tree's nodes.
+    pub(crate) geometry: Nodes,
     /// The geometry tree's order, as its list shows it: the last in front.
     #[serde(default, skip_serializing_if = "Order::is_empty")]
     pub(crate) order: Order,
@@ -249,9 +260,6 @@ pub struct NextIds {
     pub geometry: usize,
 
     #[serde(skip_serializing_if = "is_zero")]
-    pub groups: usize,
-
-    #[serde(skip_serializing_if = "is_zero")]
     pub elements: usize,
 
     #[serde(skip_serializing_if = "is_zero")]
@@ -271,12 +279,9 @@ fn is_zero(count: &usize) -> bool {
     *count == 0
 }
 
-/// Every geometry node's parent, from the objects and groups.
-fn parents<'a>(objects: &'a Objects, groups: &'a Groups) -> impl Fn(Node) -> Option<GroupId> + 'a {
-    move |node| match node {
-        Node::Object(id) => objects.get(id).and_then(|object| object.parent()),
-        Node::Group(id) => groups.get(id).and_then(|group| group.parent()),
-    }
+/// Every geometry node's parent.
+fn parents(nodes: &Nodes) -> impl Fn(NodeId) -> Option<NodeId> + '_ {
+    move |node| nodes.parent(node)
 }
 
 impl ProjectDefinition {
@@ -285,7 +290,6 @@ impl ProjectDefinition {
         NextIds {
             materials: self.materials.items.next_id(),
             geometry: self.geometry.items.next_id(),
-            groups: self.groups.items.next_id(),
             elements: self.elements.items.next_id(),
             signals: self.signals.items.next_id(),
             excitations: self.excitations.items.next_id(),
@@ -299,7 +303,6 @@ impl ProjectDefinition {
         let next = self.next_ids;
         self.materials.items.resume_from(next.materials)?;
         self.geometry.items.resume_from(next.geometry)?;
-        self.groups.items.resume_from(next.groups)?;
         self.elements.items.resume_from(next.elements)?;
         self.signals.items.resume_from(next.signals)?;
         self.excitations.items.resume_from(next.excitations)?;
@@ -312,28 +315,138 @@ impl ProjectDefinition {
     /// Whether the entity a setup may leave out exists.
     pub(crate) fn contains(&self, entity: Switchable) -> bool {
         match entity {
-            Switchable::Group(id) => self.groups.contains(id),
-            Switchable::Object(id) => self.geometry.get(id).is_some(),
+            Switchable::Node(id) => self.geometry.contains(id),
             Switchable::Element(id) => self.elements.get(id).is_some(),
             Switchable::Excitation(id) => self.excitations.get(id).is_some(),
             Switchable::Output(id) => self.outputs.get(id).is_some(),
         }
     }
 
-    /// Objects as the model lists them: the tree's order, the last in front.
-    pub(crate) fn object_order(&self) -> Vec<ObjectId> {
-        self.order.objects(parents(&self.geometry, &self.groups))
-    }
-
-    fn node_index(&self, node: Node) -> usize {
-        self.order
-            .index(node, parents(&self.geometry, &self.groups))
+    fn node_index(&self, node: NodeId) -> usize {
+        self.order.index(node, parents(&self.geometry))
     }
 
     /// Puts a node among its parent's children at `index`, last without one.
-    fn place(&mut self, node: Node, parent: Option<GroupId>, index: Option<usize>) {
+    fn place(&mut self, node: NodeId, parent: Option<NodeId>, index: Option<usize>) {
         self.order
-            .insert(node, parent, index, parents(&self.geometry, &self.groups));
+            .insert(node, parent, index, parents(&self.geometry));
+    }
+
+    /// The children of `parent` (none: the top) in the tree's order.
+    fn children(&self, parent: Option<NodeId>) -> Vec<NodeId> {
+        self.order.children(parent, parents(&self.geometry))
+    }
+
+    fn check_material(&self, material: Option<MaterialId>) -> Result<(), ProjectError> {
+        match material {
+            Some(id) if !self.materials.contains(id) => Err(ProjectError::UnknownMaterial(id)),
+            _ => Ok(()),
+        }
+    }
+
+    /// Creates `input` and its children; `parent` overrides its own, for
+    /// children.
+    fn create_node(
+        &mut self,
+        mut input: NodeInput,
+        parent: Option<NodeId>,
+    ) -> Result<NodeId, ProjectError> {
+        self.check_material(input.kind.material())?;
+        let parent = match parent {
+            Some(parent) => Some(parent),
+            None => self.geometry.check_parent(None, input.parent.as_ref())?,
+        };
+        let index = input.index;
+        let children = std::mem::take(&mut input.children);
+        if !children.is_empty() && !input.kind.holds_nodes() {
+            return Err(ProjectError::InvalidNode(format!(
+                "object '{}' holds no nodes; put children in a group or a boolean",
+                input.name
+            )));
+        }
+        let (id, _) = self.geometry.create(
+            input,
+            parent,
+            self.domain.dimension(),
+            &mut self.expressions,
+        )?;
+        self.place(id, parent, index);
+        for child in children {
+            if child.parent.is_some() {
+                return Err(ProjectError::InvalidNode(format!(
+                    "'{}': a child given in `children` takes its parent from there",
+                    child.name
+                )));
+            }
+            self.create_node(child, Some(id))?;
+        }
+        Ok(id)
+    }
+
+    fn update_node(&mut self, id: NodeId, patch: NodePatch) -> Result<(), ProjectError> {
+        if !self.geometry.contains(id) {
+            return Err(ProjectError::NodeNotFound(id));
+        }
+        if let Some(material) = patch.material {
+            self.check_material(material)?;
+        }
+        let parent = match &patch.parent {
+            Some(parent) => Some(self.geometry.check_parent(Some(id), parent.as_ref())?),
+            None => None,
+        };
+        let before = self.geometry.parent(id);
+        let index = patch.index;
+        self.geometry.update(
+            id,
+            patch,
+            parent,
+            self.domain.dimension(),
+            &mut self.expressions,
+        )?;
+        let after = self.geometry.parent(id);
+        if after != before || index.is_some() {
+            self.place(id, after, index);
+        }
+        Ok(())
+    }
+
+    fn delete_node(&mut self, id: NodeId, with_contents: bool) -> Result<(), ProjectError> {
+        if !self.geometry.contains(id) {
+            return Err(ProjectError::NodeNotFound(id));
+        }
+        let children = self.children(Some(id));
+        if !children.is_empty() && !with_contents {
+            return Err(ProjectError::InUse {
+                entity: format!("'{}'", self.geometry.path(id)),
+                users: self.geometry.children(id),
+            });
+        }
+        for child in children {
+            self.delete_node(child, true)?;
+        }
+        self.geometry.delete(id, &mut self.expressions)?;
+        self.order.remove(id);
+        self.setups.forget(Switchable::Node(id));
+        Ok(())
+    }
+
+    fn edit_geometry(&mut self, edit: GeometryEdit) -> Result<NodeId, ProjectError> {
+        match edit {
+            GeometryEdit::Create { node } => self.create_node(node, None),
+            GeometryEdit::Update { node, patch } => {
+                let id = self.geometry.resolve(&node)?;
+                self.update_node(id, patch)?;
+                Ok(id)
+            }
+            GeometryEdit::Delete {
+                node,
+                with_contents,
+            } => {
+                let id = self.geometry.resolve(&node)?;
+                self.delete_node(id, with_contents)?;
+                Ok(id)
+            }
+        }
     }
 
     pub fn materials(&self) -> &Materials {
@@ -366,7 +479,6 @@ impl ProjectDefinition {
                     .map(|id| (id, "domain")),
             )
             .chain(self.geometry.expression_ids().map(|id| (id, "geometry")))
-            .chain(self.groups.expression_ids().map(|id| (id, "geometry")))
             .chain(self.elements.expression_ids().map(|id| (id, "elements")))
             .chain(self.signals.expression_ids().map(|id| (id, "signals")))
             .chain(
@@ -403,7 +515,6 @@ impl ProjectDefinition {
         self.materials.validate()?;
         self.domain.validate()?;
         self.geometry.validate(self.domain.dimension())?;
-        self.groups.validate(self.domain.dimension())?;
         self.elements.validate(self.domain.dimension())?;
         self.signals.validate()?;
         self.excitations.validate(self.domain.dimension())?;
@@ -465,20 +576,13 @@ impl ProjectDefinition {
                 self.domain.background()
             ));
         }
-        for (_, object) in self.geometry.iter() {
-            if !self.materials.contains(object.material()) {
-                return Err(format!(
-                    "object '{}' uses missing material {}",
-                    object.name(),
-                    object.material()
-                ));
-            }
-            if let Some(parent) = object.parent()
-                && !self.groups.contains(parent)
+        for (id, node) in self.geometry.iter() {
+            if let Some(material) = node.material()
+                && !self.materials.contains(material)
             {
                 return Err(format!(
-                    "object '{}' is in missing group {parent}",
-                    object.name()
+                    "'{}' uses missing material {material}",
+                    self.geometry.path(id)
                 ));
             }
         }
@@ -562,8 +666,7 @@ impl Project {
             expressions,
             materials,
             domain,
-            geometry: Objects::default(),
-            groups: Groups::default(),
+            geometry: Nodes::default(),
             order: Order::default(),
             elements: Elements::default(),
             signals: Signals::with_builtin(),
@@ -576,10 +679,8 @@ impl Project {
 
     fn from_definition(mut definition: ProjectDefinition) -> Self {
         definition.expressions.evaluate_pending();
-        // Files without an order list objects first, the later in front.
-        let nodes: Vec<_> = (definition.geometry.ids().into_iter().map(Node::Object))
-            .chain(definition.groups.ids().into_iter().map(Node::Group))
-            .collect();
+        // Files without an order list nodes in id order, the later in front.
+        let nodes = definition.geometry.ids();
         definition.order.normalize(nodes);
         definition.next_ids = definition.counted_next_ids();
         Self {
@@ -699,7 +800,6 @@ impl Project {
         .chain(definition.materials.field_specs())
         .chain(definition.domain.field_specs())
         .chain(definition.geometry.field_specs())
-        .chain(definition.groups.field_specs())
         .chain(definition.elements.field_specs())
         .chain(definition.signals.field_specs())
         .chain(definition.excitations.field_specs())
@@ -895,12 +995,7 @@ impl Project {
             .materials
             .get(id)
             .ok_or(ProjectError::MaterialNotFound(id))?;
-        let mut users: Vec<_> = definition
-            .geometry
-            .using_material(id)
-            .into_iter()
-            .map(|name| format!("object '{name}'"))
-            .collect();
+        let mut users = definition.geometry.using_material(id);
         if definition.domain.background() == id {
             users.insert(0, "the domain background".to_owned());
         }
@@ -932,169 +1027,165 @@ impl Project {
         Ok(())
     }
 
-    pub fn geometry(&self) -> Vec<ObjectInfo> {
+    /// Every geometry node, in id order.
+    pub fn geometry(&self) -> Vec<NodeInfo> {
         self.definition
             .geometry
-            .infos(&self.definition.expressions)
+            .ids()
             .into_iter()
-            .map(|info| self.object_with_index(info))
+            .filter_map(|id| self.node(id))
             .collect()
     }
 
-    pub fn object(&self, id: ObjectId) -> Option<ObjectInfo> {
+    pub fn node(&self, id: NodeId) -> Option<NodeInfo> {
+        let definition = &self.definition;
+        definition
+            .geometry
+            .info(id, &definition.expressions, definition.node_index(id))
+    }
+
+    /// The geometry as a tree: the top's nodes in order, each with its
+    /// children.
+    pub fn geometry_tree(&self) -> Vec<NodeTree> {
+        self.subtree(None)
+    }
+
+    fn subtree(&self, parent: Option<NodeId>) -> Vec<NodeTree> {
         self.definition
-            .geometry
-            .info(id, &self.definition.expressions)
-            .map(|info| self.object_with_index(info))
-    }
-
-    fn object_with_index(&self, info: ObjectInfo) -> ObjectInfo {
-        ObjectInfo {
-            index: self.definition.node_index(Node::Object(info.id)),
-            ..info
-        }
-    }
-
-    fn group_with_index(&self, info: GroupInfo) -> GroupInfo {
-        GroupInfo {
-            index: self.definition.node_index(Node::Group(info.id)),
-            ..info
-        }
-    }
-
-    pub fn object_ids(&self) -> Vec<ObjectId> {
-        self.definition.geometry.ids()
-    }
-
-    pub fn create_object(&mut self, input: ObjectInput) -> Result<ObjectId, ProjectError> {
-        self.check_material(input.material)?;
-        self.definition.groups.check_parent(None, input.parent)?;
-        let (parent, index) = (input.parent, input.index);
-        let definition = &mut self.definition;
-        let (id, changes) = definition.geometry.create(
-            input,
-            definition.domain.dimension(),
-            &mut definition.expressions,
-        )?;
-        definition.place(Node::Object(id), parent, index);
-        self.finish_entity_edit(&changes);
-        Ok(id)
-    }
-
-    /// Applies a patch, all of it or nothing.
-    pub fn update_object(&mut self, id: ObjectId, patch: ObjectPatch) -> Result<(), ProjectError> {
-        if let Some(material) = patch.material {
-            self.check_material(material)?;
-        }
-        if let Some(parent) = patch.parent {
-            self.definition.groups.check_parent(None, parent)?;
-        }
-        let before = self
-            .definition
-            .geometry
-            .get(id)
-            .ok_or(ProjectError::ObjectNotFound(id))?
-            .parent();
-        let index = patch.index;
-        let definition = &mut self.definition;
-        let changes = definition.geometry.update(
-            id,
-            patch,
-            definition.domain.dimension(),
-            &mut definition.expressions,
-        )?;
-        let after = definition.geometry.get(id).expect("updated").parent();
-        if after != before || index.is_some() {
-            definition.place(Node::Object(id), after, index);
-        }
-        self.finish_entity_edit(&changes);
-        Ok(())
-    }
-
-    pub fn delete_object(&mut self, id: ObjectId) -> Result<(), ProjectError> {
-        let definition = &mut self.definition;
-        let changes = definition
-            .geometry
-            .delete(id, &mut definition.expressions)?;
-        definition.order.remove(Node::Object(id));
-        definition.setups.forget(Switchable::Object(id));
-        self.finish_entity_edit(&changes);
-        Ok(())
-    }
-
-    pub fn groups(&self) -> Vec<GroupInfo> {
-        self.definition
-            .groups
-            .infos(&self.definition.expressions)
+            .children(parent)
             .into_iter()
-            .map(|info| self.group_with_index(info))
+            .filter_map(|id| {
+                Some(NodeTree {
+                    node: self.node(id)?,
+                    children: self.subtree(Some(id)),
+                })
+            })
             .collect()
     }
 
-    pub fn group(&self, id: GroupId) -> Option<GroupInfo> {
-        self.definition
-            .groups
-            .info(id, &self.definition.expressions)
-            .map(|info| self.group_with_index(info))
+    /// The node a reference names.
+    pub fn resolve_node(&self, reference: &NodeRef) -> Result<NodeId, ProjectError> {
+        self.definition.geometry.resolve(reference)
     }
 
-    pub fn create_group(&mut self, input: GroupInput) -> Result<GroupId, ProjectError> {
-        let (parent, index) = (input.parent, input.index);
-        let definition = &mut self.definition;
-        let (id, changes) = definition.groups.create(
-            input,
-            definition.domain.dimension(),
-            &mut definition.expressions,
-        )?;
-        definition.place(Node::Group(id), parent, index);
-        self.finish_entity_edit(&changes);
-        Ok(id)
+    pub fn object_ids(&self) -> Vec<NodeId> {
+        self.definition
+            .geometry
+            .iter()
+            .filter(|(_, node)| matches!(node.kind(), NodeKind::Object { .. }))
+            .map(|(id, _)| id)
+            .collect()
+    }
+
+    /// Runs `edit`, keeping its changes only if it succeeds: then it is one
+    /// edit of the project.
+    fn atomically<T>(
+        &mut self,
+        edit: impl FnOnce(&mut ProjectDefinition) -> Result<T, ProjectError>,
+    ) -> Result<T, ProjectError> {
+        let before = self.definition.clone();
+        match edit(&mut self.definition) {
+            Ok(result) => {
+                self.finish_entity_edit(&ChangeSet::default());
+                Ok(result)
+            }
+            Err(error) => {
+                self.definition = before;
+                Err(error)
+            }
+        }
+    }
+
+    /// Creates a node and its children; none if any is rejected.
+    pub fn create_node(&mut self, input: NodeInput) -> Result<NodeId, ProjectError> {
+        self.atomically(|definition| definition.create_node(input, None))
     }
 
     /// Applies a patch, all of it or nothing.
-    pub fn update_group(&mut self, id: GroupId, patch: GroupPatch) -> Result<(), ProjectError> {
-        let before = self
-            .definition
-            .groups
-            .get(id)
-            .ok_or(ProjectError::GroupNotFound(id))?
-            .parent();
-        let index = patch.index;
-        let definition = &mut self.definition;
-        let changes = definition.groups.update(
-            id,
-            patch,
-            definition.domain.dimension(),
-            &mut definition.expressions,
-        )?;
-        let after = definition.groups.get(id).expect("updated").parent();
-        if after != before || index.is_some() {
-            definition.place(Node::Group(id), after, index);
-        }
-        self.finish_entity_edit(&changes);
-        Ok(())
+    pub fn update_node(&mut self, id: NodeId, patch: NodePatch) -> Result<(), ProjectError> {
+        self.atomically(|definition| definition.update_node(id, patch))
     }
 
-    /// Deletes an empty group.
-    pub fn delete_group(&mut self, id: GroupId) -> Result<(), ProjectError> {
-        let definition = &mut self.definition;
-        let group = definition
-            .groups
-            .get(id)
-            .ok_or(ProjectError::GroupNotFound(id))?;
-        let mut users = definition.groups.children(id);
-        users.extend(definition.geometry.in_group(id));
-        if !users.is_empty() {
-            return Err(ProjectError::InUse {
-                entity: format!("group '{}'", group.name()),
-                users,
-            });
+    /// Deletes a node; one holding others only `with_contents`.
+    pub fn delete_node(&mut self, id: NodeId, with_contents: bool) -> Result<(), ProjectError> {
+        self.atomically(|definition| definition.delete_node(id, with_contents))
+    }
+
+    /// Applies `edits` in order, all or none, as one edit; returns the node
+    /// each acted on (a created one's new id).
+    pub fn edit_geometry(&mut self, edits: Vec<GeometryEdit>) -> Result<Vec<NodeId>, ProjectError> {
+        self.atomically(|definition| {
+            edits
+                .into_iter()
+                .enumerate()
+                .map(|(index, edit)| {
+                    definition.edit_geometry(edit).map_err(|error| {
+                        ProjectError::InvalidNode(format!("edit {index}: {error}"))
+                    })
+                })
+                .collect()
+        })
+    }
+
+    /// The model `edits` would give, without applying them: what a dry run
+    /// reports.
+    pub fn try_geometry_edits(
+        &self,
+        edits: Vec<GeometryEdit>,
+    ) -> Result<(Vec<NodeId>, Model), ProjectError> {
+        let mut trial = Project {
+            definition: self.definition.clone(),
+            revision: self.revision,
+            dirty: true,
+            model: None,
+            saved_fingerprint: None,
+        };
+        let ids = trial.edit_geometry(edits)?;
+        let model = trial.update_model().clone();
+        Ok((ids, model))
+    }
+
+    /// What fills `point`, in the project's length unit, as the solvers
+    /// would see it: the front object or boolean there, or the background.
+    pub fn content_at(&self, point: Point<Real>) -> PointContent {
+        let definition = &self.definition;
+        let length = definition.units.si_factor(Quantity::Length);
+        let point = Point {
+            x: point.x.map(|x| x * length),
+            y: point.y.map(|y| y * length),
+            z: point.z.map(|z| z * length),
+        };
+        let model = Model::build(self.revision, definition);
+        let dimension = definition.domain.dimension();
+        let front = model.geometry.iter().rev().find(|object| {
+            object
+                .outline(dimension)
+                .is_some_and(|outline| outline.contains(&point))
+        });
+        let material = front.map_or(definition.domain.background(), |object| object.material);
+        PointContent {
+            node: front.map(|object| object.id),
+            path: front.map(|object| object.name.clone()),
+            material,
+            material_name: definition
+                .materials
+                .get(material)
+                .map(|material| material.name().to_owned())
+                .unwrap_or_default(),
         }
-        let changes = definition.groups.delete(id, &mut definition.expressions)?;
-        definition.order.remove(Node::Group(id));
-        definition.setups.forget(Switchable::Group(id));
-        self.finish_entity_edit(&changes);
-        Ok(())
+    }
+
+    pub fn create_object(&mut self, input: ObjectInput) -> Result<NodeId, ProjectError> {
+        self.create_node(input.into())
+    }
+
+    /// Applies a patch, all of it or nothing.
+    pub fn update_object(&mut self, id: NodeId, patch: ObjectPatch) -> Result<(), ProjectError> {
+        self.update_node(id, patch.into())
+    }
+
+    pub fn delete_object(&mut self, id: NodeId) -> Result<(), ProjectError> {
+        self.delete_node(id, false)
     }
 
     pub fn elements(&self) -> Vec<ElementInfo> {
@@ -1145,37 +1236,20 @@ impl Project {
         Ok(())
     }
 
-    /// Replaces all objects. The new objects get ids 0, 1, … in order.
-    /// Nothing changes if any object is rejected.
-    pub fn replace_geometry(&mut self, inputs: Vec<ObjectInput>) -> Result<(), ProjectError> {
-        for input in &inputs {
-            self.check_material(input.material)?;
-            self.definition.groups.check_parent(None, input.parent)?;
-        }
-        let places: Vec<_> = inputs
-            .iter()
-            .map(|input| (input.parent, input.index))
-            .collect();
-        let definition = &mut self.definition;
-        let changes = definition.geometry.replace(
-            inputs,
-            definition.domain.dimension(),
-            &mut definition.expressions,
-        )?;
-        // Old ids come back: drop every object first, then place the new.
-        let groups_only: Vec<_> = definition
-            .groups
-            .ids()
-            .into_iter()
-            .map(Node::Group)
-            .collect();
-        definition.order.normalize(groups_only);
-        definition.setups.forget_objects();
-        for (id, (parent, index)) in definition.geometry.ids().into_iter().zip(places) {
-            definition.place(Node::Object(id), parent, index);
-        }
-        self.finish_entity_edit(&changes);
-        Ok(())
+    /// Replaces the whole geometry with `inputs` and their children. The
+    /// new nodes get new ids; setups forget the nodes they left out.
+    /// Nothing changes if any node is rejected.
+    pub fn replace_geometry(&mut self, inputs: Vec<NodeInput>) -> Result<(), ProjectError> {
+        self.atomically(|definition| {
+            let changes = definition.geometry.clear(&mut definition.expressions);
+            drop(changes);
+            definition.order = Order::default();
+            definition.setups.forget_geometry();
+            for input in inputs {
+                definition.create_node(input, None)?;
+            }
+            Ok(())
+        })
     }
 
     pub fn signals(&self) -> Vec<SignalInfo> {
@@ -1445,14 +1519,6 @@ impl Project {
         }
     }
 
-    fn check_material(&self, id: MaterialId) -> Result<(), ProjectError> {
-        if self.definition.materials.contains(id) {
-            Ok(())
-        } else {
-            Err(ProjectError::UnknownMaterial(id))
-        }
-    }
-
     /// Rebuilds the model from the current definition and clears the dirty
     /// flag.
     pub fn update_model(&mut self) -> &Model {
@@ -1543,7 +1609,7 @@ mod tests {
                 BuiltinMaterial, ColorInput, DispersionTerm, LossTangent, MaterialColor,
                 MaterialKind, NormalMaterial, PreviewColorInput, Rgba,
             },
-            model::{IssueCode, IssueTarget, ModelIssue, ModelObject, SetupIssues},
+            model::{Body, IssueCode, IssueTarget, ModelIssue, ModelObject, SetupIssues},
             object::Shape,
             output::{Band, Component, Conversion, MonitorField, Orders, ProbeField, Sampling},
             setup::{Disabled, SettingValue},
@@ -1559,7 +1625,7 @@ mod tests {
     const PEC: MaterialId = MaterialId(1);
 
     /// Adds a vacuum interval object with a generated unique name.
-    fn add(project: &mut Project, start: &str, end: &str) -> ObjectId {
+    fn add(project: &mut Project, start: &str, end: &str) -> NodeId {
         let name = format!("object {}", project.revision());
         project
             .create_object(ObjectInput::new(name, VACUUM, Shape::interval(start, end)))
@@ -1567,7 +1633,10 @@ mod tests {
     }
 
     fn end(object: &ModelObject) -> Option<Real> {
-        let Shape::Box { max, .. } = &object.shape else {
+        let Body::Shape { shape, .. } = &object.body else {
+            unreachable!()
+        };
+        let Shape::Box { max, .. } = &**shape else {
             unreachable!()
         };
         max.z.as_ref()?.constant()
@@ -1696,7 +1765,11 @@ mod tests {
             .geometry()
             .iter()
             .map(|object| {
-                let Shape::Box { max, .. } = &object.shape else {
+                let NodeKind::Object {
+                    shape: Shape::Box { max, .. },
+                    ..
+                } = &object.kind
+                else {
                     unreachable!()
                 };
                 max.z.as_ref().unwrap().expression.clone()
@@ -1804,7 +1877,7 @@ mod tests {
                  }| (*target, field.as_deref(), *code),
             )
             .collect();
-        let layer = |id| IssueTarget::Object { id };
+        let layer = |id| IssueTarget::Node { id };
         assert_eq!(
             issues,
             [
@@ -1874,7 +1947,7 @@ mod tests {
             ..Default::default()
         };
         project.update_object(off, disable.clone()).unwrap();
-        assert!(!project.object(off).unwrap().enabled);
+        assert!(!project.node(off).unwrap().enabled);
         let model = project.update_model();
         assert!(model.is_valid(), "{:?}", model.issues);
         assert_eq!(model.geometry.len(), 1);
@@ -3512,6 +3585,7 @@ mod tests {
             dimensions: vec![crate::data::domain::Dimension::One],
             time_varying_materials: false,
             space_varying_materials: false,
+            booleans: false,
             dispersion: false,
             loss_tangent: false,
             anisotropic_materials: false,
@@ -4691,6 +4765,193 @@ mod tests {
     }
 
     #[test]
+    fn booleans_fill_what_their_operands_make_and_show_what_is_under_a_hole() {
+        use crate::data::node::Operation;
+
+        let mut project = project_2d();
+        let rectangle =
+            |(x0, z0): (&str, &str), (x1, z1): (&str, &str)| Shape::rectangle((x0, z0), (x1, z1));
+        let plane = project
+            .create_object(ObjectInput::new(
+                "plane",
+                PEC,
+                rectangle(("0", "0"), ("10", "1")),
+            ))
+            .unwrap();
+        // A block over the plane, bored through: the bore shows the plane.
+        let block = project
+            .create_node(NodeInput::boolean(
+                "block",
+                Operation::Subtract,
+                VACUUM,
+                vec![
+                    NodeInput::operand("body", rectangle(("0", "0"), ("10", "5"))),
+                    NodeInput::operand("bore", rectangle(("4", "0"), ("6", "5"))),
+                ],
+            ))
+            .unwrap();
+        let model = project.update_model().clone();
+        assert!(model.is_valid(), "{:?}", model.issues);
+        assert!(model.warnings.is_empty(), "{:?}", model.warnings);
+        assert_eq!(model.geometry.len(), 2);
+        assert_eq!(model.geometry[1].name, "block");
+        assert!(model.geometry[1].body.is_boolean());
+        let at = |x: Real, z: Real| project.content_at(Point::xz(x, z));
+        assert_eq!(at(5.0, 0.5).node, Some(plane));
+        assert_eq!(at(5.0, 0.5).material, PEC);
+        assert_eq!(at(2.0, 3.0).node, Some(block));
+        assert_eq!(at(2.0, 3.0).path.as_deref(), Some("block"));
+        assert_eq!(at(5.0, 3.0).node, None);
+
+        // Paths name operands; operands with a material warn, booleans
+        // without one fill nothing.
+        let bore = project.resolve_node(&"block/bore".into()).unwrap();
+        project
+            .update_node(
+                bore,
+                NodePatch {
+                    material: Some(Some(PEC)),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        project
+            .update_node(
+                block,
+                NodePatch {
+                    material: Some(None),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let model = project.update_model().clone();
+        let codes = |issues: &[ModelIssue]| -> Vec<_> {
+            issues
+                .iter()
+                .map(|issue| (issue.target, issue.code))
+                .collect()
+        };
+        assert_eq!(
+            codes(&model.issues),
+            [(IssueTarget::Node { id: block }, IssueCode::MissingMaterial)]
+        );
+        assert_eq!(
+            codes(&model.warnings),
+            [(IssueTarget::Node { id: bore }, IssueCode::UnusedMaterial)]
+        );
+
+        // Objects hold nothing; a boolean whose first operand is disabled
+        // fills nothing.
+        assert!(matches!(
+            project.create_node(NodeInput::group("inside").in_parent("plane")),
+            Err(ProjectError::InvalidNode(_))
+        ));
+        let body = project.resolve_node(&"block/body".into()).unwrap();
+        for (id, patch) in [
+            (
+                block,
+                NodePatch {
+                    material: Some(Some(VACUUM)),
+                    ..Default::default()
+                },
+            ),
+            (
+                body,
+                NodePatch {
+                    enabled: Some(false),
+                    ..Default::default()
+                },
+            ),
+        ] {
+            project.update_node(id, patch).unwrap();
+        }
+        let model = project.update_model().clone();
+        assert_eq!(model.geometry.len(), 1);
+        assert!(
+            codes(&model.warnings)
+                .contains(&(IssueTarget::Node { id: block }, IssueCode::EmptyBoolean))
+        );
+    }
+
+    #[test]
+    fn geometry_edits_apply_all_or_none_and_name_nodes_by_path() {
+        use crate::data::node::{GeometryEdit, Operation};
+
+        let mut project = project_2d();
+        let square =
+            |name: &str| NodeInput::object(name, VACUUM, Shape::rectangle(("0", "0"), ("1", "1")));
+        let edits = vec![
+            GeometryEdit::Create {
+                node: NodeInput::group("cell"),
+            },
+            GeometryEdit::Create {
+                node: square("patch").in_parent("cell"),
+            },
+            GeometryEdit::Create {
+                node: NodeInput::boolean(
+                    "slot",
+                    Operation::Intersect,
+                    PEC,
+                    vec![square_operand("a"), square_operand("b")],
+                )
+                .in_parent("cell"),
+            },
+            GeometryEdit::Update {
+                node: "cell/patch".into(),
+                patch: NodePatch {
+                    name: Some("arm".into()),
+                    index: Some(9),
+                    ..Default::default()
+                },
+            },
+        ];
+        // A dry run changes nothing and reports the model it would give.
+        let revision = project.revision();
+        let (ids, model) = project.try_geometry_edits(edits.clone()).unwrap();
+        assert_eq!(project.revision(), revision);
+        assert!(project.geometry().is_empty());
+        assert_eq!(ids.len(), 4);
+        assert!(model.is_valid(), "{:?}", model.issues);
+        assert_eq!(model.geometry.len(), 2);
+
+        let ids = project.edit_geometry(edits).unwrap();
+        assert_eq!(project.revision(), revision + 1);
+        let arm = project.resolve_node(&"cell/arm".into()).unwrap();
+        assert_eq!(ids[3], arm);
+        assert_eq!(project.node(arm).unwrap().index, 1);
+        let tree = project.geometry_tree();
+        assert_eq!(tree.len(), 1);
+        let names: Vec<_> = tree[0]
+            .children
+            .iter()
+            .map(|child| child.node.path.as_str())
+            .collect();
+        assert_eq!(names, ["cell/slot", "cell/arm"]);
+
+        // A failing edit undoes the batch, and says which edit failed.
+        let error = project
+            .edit_geometry(vec![
+                GeometryEdit::Delete {
+                    node: "cell/arm".into(),
+                    with_contents: false,
+                },
+                GeometryEdit::Delete {
+                    node: "cell".into(),
+                    with_contents: false,
+                },
+            ])
+            .unwrap_err();
+        assert!(error.to_string().starts_with("edit 1: "), "{error}");
+        assert!(project.node(arm).is_some());
+        project.delete_node(ids[0], true).unwrap();
+        assert!(project.geometry().is_empty());
+    }
+
+    fn square_operand(name: &str) -> NodeInput {
+        NodeInput::operand(name, Shape::rectangle(("0", "0"), ("1", "1")))
+    }
+
+    #[test]
     fn two_dimensional_domains_have_x_faces_and_pad_them() {
         let mut project = project_2d();
         let domain = project.domain();
@@ -4845,7 +5106,7 @@ mod tests {
                 Shape::rectangle(("0", "0"), ("0", "1")),
             ))
             .unwrap();
-        let object = |id| IssueTarget::Object { id };
+        let object = |id| IssueTarget::Node { id };
         assert_eq!(
             issue_codes(&mut project),
             [
@@ -4882,7 +5143,7 @@ mod tests {
         let square =
             |name: &str| ObjectInput::new(name, VACUUM, Shape::rectangle(("0", "0"), ("1", "1")));
         let base = project.create_object(square("base")).unwrap();
-        let group = project.create_group(GroupInput::new("layer")).unwrap();
+        let group = project.create_node(NodeInput::group("layer")).unwrap();
         let top = project.create_object(square("top")).unwrap();
         // Into the group, in front of nothing yet: the group's place counts.
         let inside = project
@@ -4891,14 +5152,14 @@ mod tests {
                 ..square("inside")
             })
             .unwrap();
-        let order = |project: &mut Project| -> Vec<ObjectId> {
+        let order = |project: &mut Project| -> Vec<NodeId> {
             let model = project.update_model();
             assert!(model.is_valid(), "{:?}", model.issues);
             model.geometry.iter().map(|object| object.id).collect()
         };
         assert_eq!(order(&mut project), [base, inside, top]);
-        assert_eq!(project.object(top).unwrap().index, 2);
-        assert_eq!(project.group(group).unwrap().index, 1);
+        assert_eq!(project.node(top).unwrap().index, 2);
+        assert_eq!(project.node(group).unwrap().index, 1);
 
         // To the back, then the group to the front.
         project
@@ -4912,15 +5173,15 @@ mod tests {
             .unwrap();
         assert_eq!(order(&mut project), [top, base, inside]);
         project
-            .update_group(
+            .update_node(
                 group,
-                GroupPatch {
+                NodePatch {
                     index: Some(9),
                     ..Default::default()
                 },
             )
             .unwrap();
-        assert_eq!(project.group(group).unwrap().index, 2);
+        assert_eq!(project.node(group).unwrap().index, 2);
 
         // Out of the group, it goes last at the top; the order survives saving.
         project
@@ -4933,7 +5194,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(order(&mut project), [top, base, inside]);
-        assert_eq!(project.object(inside).unwrap().index, 3);
+        assert_eq!(project.node(inside).unwrap().index, 3);
         let saved = serde_json::to_string(&project).unwrap();
         let mut loaded: Project = serde_json::from_str(&saved).unwrap();
         assert_eq!(order(&mut loaded), [top, base, inside]);
@@ -4947,20 +5208,17 @@ mod tests {
             ..Default::default()
         };
         let outer = project
-            .create_group(GroupInput {
-                transform: Transform {
-                    translate: Some(Point::xz("10".into(), "0".into())),
-                    ..Default::default()
-                },
-                ..GroupInput::new("outer")
-            })
+            .create_node(NodeInput::group("outer").with_transform(Transform {
+                translate: Some(Point::xz("10".into(), "0".into())),
+                ..Default::default()
+            }))
             .unwrap();
         let inner = project
-            .create_group(GroupInput {
-                transform: turn("90"),
-                parent: Some(outer),
-                ..GroupInput::new("inner")
-            })
+            .create_node(
+                NodeInput::group("inner")
+                    .with_transform(turn("90"))
+                    .in_parent(outer),
+            )
             .unwrap();
         // A 2 × 1 bar, stretched to 4 × 1, turned upright, then moved right.
         let bar = project
@@ -4987,9 +5245,9 @@ mod tests {
 
         // Disabling a group takes what is in it out of the model.
         project
-            .update_group(
+            .update_node(
                 outer,
-                GroupPatch {
+                NodePatch {
                     enabled: Some(false),
                     ..Default::default()
                 },
@@ -4997,36 +5255,37 @@ mod tests {
             .unwrap();
         assert!(project.update_model().geometry.is_empty());
 
-        // No group goes inside itself; only empty groups are deleted.
-        let into_inner = GroupPatch {
-            parent: Some(Some(inner)),
+        // No group goes inside itself; only empty groups are deleted, unless
+        // with their contents.
+        let into_inner = NodePatch {
+            parent: Some(Some(NodeRef::Id(inner))),
             ..Default::default()
         };
         assert!(matches!(
-            project.update_group(outer, into_inner),
-            Err(ProjectError::InvalidGroup(_))
+            project.update_node(outer, into_inner),
+            Err(ProjectError::InvalidNode(_))
         ));
         assert!(matches!(
-            project.delete_group(inner),
+            project.delete_node(inner, false),
             Err(ProjectError::InUse { .. })
         ));
-        let to_top: ObjectPatch = serde_json::from_str(r#"{"parent": null}"#).unwrap();
+        let to_top: NodePatch = serde_json::from_str(r#"{"parent": null}"#).unwrap();
         assert_eq!(to_top.parent, Some(None));
-        project.update_object(bar, to_top).unwrap();
-        project.delete_group(inner).unwrap();
-        assert_eq!(project.object(bar).unwrap().parent, None);
+        project.update_node(bar, to_top).unwrap();
+        project.delete_node(inner, false).unwrap();
+        assert_eq!(project.node(bar).unwrap().parent, None);
         assert!(matches!(
             project.create_object(ObjectInput {
                 parent: Some(inner),
                 ..ObjectInput::new("lost", VACUUM, Shape::rectangle(("0", "0"), ("1", "1")))
             }),
-            Err(ProjectError::UnknownGroup(_))
+            Err(ProjectError::UnknownNode(_))
         ));
 
         // Groups survive saving.
         let json = serde_json::to_string(&project).unwrap();
         let loaded: Project = serde_json::from_str(&json).unwrap();
-        assert_eq!(loaded.groups(), project.groups());
+        assert_eq!(loaded.geometry(), project.geometry());
     }
 
     #[test]
@@ -5046,7 +5305,7 @@ mod tests {
         let object = project.create_object(turned("tilt")).unwrap();
         assert_eq!(
             issue_codes(&mut project),
-            [(IssueTarget::Object { id: object }, IssueCode::Unevaluable)]
+            [(IssueTarget::Node { id: object }, IssueCode::Unevaluable)]
         );
     }
 
@@ -5422,7 +5681,7 @@ mod tests {
     fn a_setup_runs_on_a_model_without_what_it_leaves_out() {
         let mut project = project();
         let first = add(&mut project, "0", "10");
-        let group = project.create_group(GroupInput::new("middle")).unwrap();
+        let group = project.create_node(NodeInput::group("middle")).unwrap();
         let middle = project
             .create_object(ObjectInput {
                 parent: Some(group),
@@ -5445,8 +5704,7 @@ mod tests {
             .create_setup(leaving_out(
                 "variant",
                 Disabled {
-                    groups: vec![group],
-                    objects: vec![last],
+                    geometry: vec![group, last],
                     elements: vec![screen],
                     excitations: vec![p2],
                     outputs: vec![probe],
@@ -5463,12 +5721,11 @@ mod tests {
 
         // The model's setup lists what it leaves out, groups' contents too.
         let resolved = &model.setups[1].setup;
-        assert_eq!(resolved.disabled.objects, [middle, last]);
-        assert_eq!(resolved.disabled.groups, [group]);
+        assert_eq!(resolved.disabled.geometry, [group, middle, last]);
         assert_eq!(resolved.excitations.as_deref(), Some(&[p1][..]));
 
         let left = Model::build_for(1, project.definition(), variant);
-        let ids = |model: &Model| -> Vec<ObjectId> {
+        let ids = |model: &Model| -> Vec<NodeId> {
             model.geometry.iter().map(|object| object.id).collect()
         };
         assert_eq!(ids(&left), [first]);
@@ -5497,7 +5754,8 @@ mod tests {
 
         // A job's snapshot keeps everything; its model leaves the parts out.
         let spec = JobSpec::new(&project, variant, None).unwrap();
-        assert_eq!(spec.project.definition().geometry.iter().count(), 3);
+        // Three objects and their group.
+        assert_eq!(spec.project.definition().geometry.iter().count(), 4);
         assert_eq!(ids(&spec.model().unwrap()), [first]);
 
         // Saved and loaded unchanged; a setup with nothing left out saves
@@ -5524,9 +5782,9 @@ mod tests {
         project
             .create_output(probe("probe", Component::X, "15"))
             .unwrap();
-        let without = |excitations: Vec<ExcitationId>, objects: Vec<ObjectId>| Disabled {
+        let without = |excitations: Vec<ExcitationId>, geometry: Vec<NodeId>| Disabled {
             excitations,
-            objects,
+            geometry,
             ..Disabled::default()
         };
 
@@ -5596,7 +5854,7 @@ mod tests {
             .create_setup(leaving_out(
                 "fixed",
                 Disabled {
-                    objects: vec![broken],
+                    geometry: vec![broken],
                     ..Disabled::default()
                 },
             ))
@@ -5605,7 +5863,7 @@ mod tests {
             .create_setup(leaving_out(
                 "empty",
                 Disabled {
-                    objects: vec![good, broken],
+                    geometry: vec![good, broken],
                     ..Disabled::default()
                 },
             ))
@@ -5628,7 +5886,7 @@ mod tests {
         let mut project = project();
         let slab = add(&mut project, "0", "10");
         let spare = add(&mut project, "10", "20");
-        let group = project.create_group(GroupInput::new("empty")).unwrap();
+        let group = project.create_node(NodeInput::group("empty")).unwrap();
         let p1 = project.create_excitation(port("p1", Face::ZMin)).unwrap();
         let p2 = project.create_excitation(port("p2", Face::ZMax)).unwrap();
         let screen = project
@@ -5647,11 +5905,11 @@ mod tests {
             refused(
                 &mut project,
                 Disabled {
-                    objects: vec![ObjectId(9)],
+                    geometry: vec![NodeId(9)],
                     ..Disabled::default()
                 }
             ),
-            "disabled.objects lists 9, which does not exist"
+            "disabled.geometry lists 9, which does not exist"
         );
         assert_eq!(
             refused(
@@ -5665,8 +5923,7 @@ mod tests {
         );
 
         let all = Disabled {
-            groups: vec![group],
-            objects: vec![slab, spare],
+            geometry: vec![slab, spare, group],
             elements: vec![screen],
             excitations: vec![p2],
             outputs: vec![out],
@@ -5678,20 +5935,20 @@ mod tests {
         // keep it from being deleted.
         project.delete_excitation(p2).unwrap();
         project.delete_object(spare).unwrap();
-        project.delete_group(group).unwrap();
+        project.delete_node(group, false).unwrap();
         project.delete_element(screen).unwrap();
         project.delete_output(out).unwrap();
         let disabled = |project: &Project| project.setup(id).unwrap().setup.disabled;
         assert_eq!(
             disabled(&project),
             Disabled {
-                objects: vec![slab],
+                geometry: vec![slab],
                 ..Disabled::default()
             }
         );
-        // New geometry has new objects under the old ids.
+        // New geometry forgets what was left out.
         project
-            .replace_geometry(vec![ObjectInput::new(
+            .replace_geometry(vec![NodeInput::object(
                 "new",
                 VACUUM,
                 Shape::interval("0", "1"),

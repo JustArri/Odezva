@@ -18,12 +18,12 @@ use crate::{
         },
         field::{FieldSet, FieldSpec, Quantity, field_values},
         geometry::{Axis, Bounds, Point},
-        group::GroupId,
         material::{
             DispersionTable, LossTangent, LossTangentFit, MaterialColor, MaterialId, MaterialKind,
             NormalMaterial, TableFit, loss_tangent, wraps,
         },
-        object::{ObjectId, Shape},
+        node::{NodeId, NodeKind, Operation},
+        object::Shape,
         output::{Component, MAX_ORDER, Orders, OutputId, OutputKind, Outputs, Sampling},
         project::{FREQUENCY_END, FREQUENCY_START, ProjectDefinition},
         setup::{Disabled, Drive, SetupId, SolverSetup},
@@ -37,7 +37,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     f64::consts::{FRAC_PI_2, PI},
 };
 
@@ -278,18 +278,61 @@ fn check_tables(
     }
 }
 
-/// An object with its shape in meters, and where it is: `transform`
-/// composes its own transform with its groups'.
+/// What fills one material in the model: an object, or a boolean of the
+/// geometry tree with its operands. Where they overlap, the later in the
+/// model wins.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ModelObject {
-    pub id: ObjectId,
+    /// The object's or boolean's node.
+    pub id: NodeId,
+    /// Its path in the tree.
     pub name: String,
     pub material: MaterialId,
-    pub shape: Shape<ExpressionValue>,
-    /// Maps the shape's points to where they are; absent is the identity.
-    #[serde(default, skip_serializing_if = "Affine::is_identity")]
-    pub transform: Affine,
+    pub body: Body,
+}
+
+/// A body's points: a shape where it is, or a combination of bodies.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Body {
+    /// An object's shape in meters; `transform` composes its own transform
+    /// with those of the nodes it is in.
+    Shape {
+        /// The object's node.
+        id: NodeId,
+        /// Boxed: a shape is far larger than a boolean's list of operands.
+        shape: Box<Shape<ExpressionValue>>,
+        /// Maps the shape's points to where they are; absent is the
+        /// identity.
+        #[serde(default, skip_serializing_if = "Affine::is_identity")]
+        transform: Affine,
+    },
+    /// Its operands combined, in order; never empty.
+    Boolean {
+        operation: Operation,
+        #[cfg_attr(feature = "openapi", schema(no_recursion))]
+        operands: Vec<Body>,
+    },
+}
+
+impl Body {
+    /// Its shapes with their nodes and transforms, in order.
+    pub fn leaves(&self) -> Vec<(NodeId, &Shape<ExpressionValue>, &Affine)> {
+        match self {
+            Body::Shape {
+                id,
+                shape,
+                transform,
+            } => vec![(*id, shape, transform)],
+            Body::Boolean { operands, .. } => operands.iter().flat_map(Body::leaves).collect(),
+        }
+    }
+
+    pub fn is_boolean(&self) -> bool {
+        matches!(self, Body::Boolean { .. })
+    }
 }
 
 /// A lumped element with its fields in SI units.
@@ -359,14 +402,28 @@ pub struct ModelIssue {
 pub enum IssueTarget {
     FrequenciesOfInterest,
     Domain,
-    Material { id: MaterialId },
-    Object { id: ObjectId },
-    Group { id: GroupId },
-    Element { id: ElementId },
-    Signal { id: SignalId },
-    Excitation { id: ExcitationId },
-    Output { id: OutputId },
-    Setup { id: SetupId },
+    Material {
+        id: MaterialId,
+    },
+    /// A node of the geometry tree.
+    Node {
+        id: NodeId,
+    },
+    Element {
+        id: ElementId,
+    },
+    Signal {
+        id: SignalId,
+    },
+    Excitation {
+        id: ExcitationId,
+    },
+    Output {
+        id: OutputId,
+    },
+    Setup {
+        id: SetupId,
+    },
 }
 
 /// Machine-readable kind of a [`ModelIssue`].
@@ -411,6 +468,15 @@ pub enum IssueCode {
     /// Two settings that cannot be used together, such as a loss tangent
     /// and electric dispersion terms.
     Conflict,
+    /// An object or boolean that fills nothing: it has no material and is
+    /// not inside a boolean that gives one.
+    MissingMaterial,
+    /// A warning: an operand of a boolean has a material, which the
+    /// boolean's replaces.
+    UnusedMaterial,
+    /// A warning: a boolean with nothing to combine, or nothing left to
+    /// subtract from, which fills nothing.
+    EmptyBoolean,
     /// A warning: a constant color channel outside 0 to 1, drawn clamped.
     ColorOutOfRange,
     /// A warning: a signal whose band does not cover the frequencies of
@@ -698,13 +764,12 @@ impl Model {
             expressions: engine,
             materials,
             domain,
-            geometry: objects,
+            geometry: nodes,
             signals,
             excitations,
             outputs,
             setups,
             elements,
-            groups,
             ..
         } = definition;
         let si = |quantity| units.si_factor(quantity);
@@ -724,71 +789,17 @@ impl Model {
         let band = check_frequencies_of_interest(&frequencies_of_interest, &mut issues);
 
         let dimension = domain.dimension();
-        // Each enabled group's map, from its own transform and its
-        // parents'; `None` while a field has no constant value.
-        let mut group_maps: BTreeMap<GroupId, Option<Affine>> = BTreeMap::new();
-        for (id, group) in groups.iter() {
-            if !groups.enabled(Some(id)) || left_out.groups.contains(&id) {
-                continue;
-            }
-            let values = field_values(group.transform(), engine, si);
-            check_fields(
-                IssueTarget::Group { id },
-                "transform.",
-                &values,
-                &mut issues,
-            );
-            group_maps.insert(id, constant_transform(&values).map(|t| Affine::of(&t)));
-        }
-        let world = |parent: Option<GroupId>| -> Option<Affine> {
-            groups
-                .ancestors(parent)
-                .iter()
-                .try_fold(Affine::IDENTITY, |inner, id| {
-                    Some(group_maps.get(id).copied().flatten()?.then_after(&inner))
-                })
+        let mut geometry_warnings = Vec::new();
+        let mut flattener = Flattener {
+            definition,
+            left_out,
+            si: &si,
+            issues: &mut issues,
+            warnings: &mut geometry_warnings,
+            unplaced: BTreeSet::new(),
         };
-        let mut unplaced = BTreeSet::new();
-        let mut model_objects: Vec<_> = objects
-            .iter()
-            .filter(|(id, object)| {
-                object.enabled()
-                    && groups.enabled(object.parent())
-                    && !left_out.objects.contains(id)
-            })
-            .map(|(id, object)| {
-                let values = field_values(object.transform(), engine, si);
-                check_fields(
-                    IssueTarget::Object { id },
-                    "transform.",
-                    &values,
-                    &mut issues,
-                );
-                let own = constant_transform(&values).map(|t| Affine::of(&t));
-                let transform = match (world(object.parent()), own) {
-                    (Some(outer), Some(own)) => outer.then_after(&own),
-                    _ => {
-                        unplaced.insert(id);
-                        Affine::IDENTITY
-                    }
-                };
-                ModelObject {
-                    id,
-                    name: object.name().to_owned(),
-                    material: object.material(),
-                    shape: field_values(object.shape(), engine, si),
-                    transform,
-                }
-            })
-            .collect();
-        // In the tree's order: the last object containing a point wins it.
-        let places: BTreeMap<ObjectId, usize> = definition
-            .object_order()
-            .into_iter()
-            .enumerate()
-            .map(|(place, id)| (id, place))
-            .collect();
-        model_objects.sort_by_key(|object| places.get(&object.id).copied().unwrap_or(usize::MAX));
+        let model_objects = flattener.top(None, Some(Affine::IDENTITY));
+        let unplaced = std::mem::take(&mut flattener.unplaced);
 
         let mut used: BTreeSet<_> = model_objects.iter().map(|object| object.material).collect();
         used.insert(domain.background());
@@ -891,47 +902,55 @@ impl Model {
         let mut all_bounded = true;
         let mut boxes: Vec<Bounds> = Vec::new();
         for object in &model_objects {
-            let target = IssueTarget::Object { id: object.id };
-            check_fields(target, "", &object.shape, &mut issues);
-            let Some(shape) = constant_shape(&object.shape) else {
-                all_bounded = false;
-                continue;
-            };
-            if unplaced.contains(&object.id) {
-                all_bounded = false;
-                continue;
+            let mut placed = true;
+            for (id, shape, _) in object.body.leaves() {
+                let target = IssueTarget::Node { id };
+                let name = nodes.path(id);
+                check_fields(target, "", shape, &mut issues);
+                let Some(shape) = constant_shape(shape) else {
+                    placed = false;
+                    continue;
+                };
+                if unplaced.contains(&id) {
+                    placed = false;
+                    continue;
+                }
+                match Outline::new(&shape, dimension) {
+                    Ok(_) => {}
+                    Err(ShapeError::Empty { axis, start, end }) => {
+                        issues.push(ModelIssue {
+                            target,
+                            field: None,
+                            code: IssueCode::InvalidInterval,
+                            message: format!(
+                                "object '{name}' starts at {start} m along {}, not below its end \
+                                 {end} m",
+                                axis.name(),
+                            ),
+                        });
+                        placed = false;
+                    }
+                    Err(ShapeError::Invalid(reason)) => {
+                        issues.push(ModelIssue {
+                            target,
+                            field: None,
+                            code: IssueCode::InvalidShape,
+                            message: format!("object '{name}': {reason}"),
+                        });
+                        placed = false;
+                    }
+                }
             }
-            match Outline::new(&shape, dimension) {
-                Ok(outline) => boxes.push(outline.transformed(&object.transform).bounds()),
-                Err(ShapeError::Empty { axis, start, end }) => {
-                    issues.push(ModelIssue {
-                        target,
-                        field: None,
-                        code: IssueCode::InvalidInterval,
-                        message: format!(
-                            "object '{}' starts at {start} m along {}, not below its end {end} m",
-                            object.name,
-                            axis.name(),
-                        ),
-                    });
-                    all_bounded = false;
-                }
-                Err(ShapeError::Invalid(reason)) => {
-                    issues.push(ModelIssue {
-                        target,
-                        field: None,
-                        code: IssueCode::InvalidShape,
-                        message: format!("object '{}': {reason}", object.name),
-                    });
-                    all_bounded = false;
-                }
+            match object.outline(dimension) {
+                Some(outline) if placed => boxes.push(outline.bounds()),
+                _ => all_bounded = false,
             }
         }
 
         if model_objects.is_empty() {
-            let message = if objects.is_empty() {
+            let message = if nodes.is_empty() {
                 "the domain is empty: add an object to give it a size"
-            } else if left_out.objects.is_empty() {
+            } else if left_out.geometry.is_empty() {
                 "the domain is empty: every object is disabled"
             } else {
                 "the domain is empty: every object is disabled or left out by the setup"
@@ -1026,6 +1045,7 @@ impl Model {
             units.frequency,
         ));
         warnings.extend(color_warnings);
+        warnings.extend(geometry_warnings);
 
         let mut model_setups = Vec::new();
         let mut setup_issues = Vec::new();
@@ -1172,35 +1192,209 @@ impl Model {
     }
 }
 
-/// `disabled` with every group and object inside its groups listed too,
+/// Reads the geometry tree into the model's objects, in the tree's order.
+struct Flattener<'a, S> {
+    definition: &'a ProjectDefinition,
+    left_out: &'a Disabled,
+    si: &'a S,
+    issues: &'a mut Vec<ModelIssue>,
+    warnings: &'a mut Vec<ModelIssue>,
+    /// Objects whose transform, or a parent's, has no constant value.
+    unplaced: BTreeSet<NodeId>,
+}
+
+impl<S: Fn(Quantity) -> Real> Flattener<'_, S> {
+    /// The enabled children of `parent`, in order, each with its map from
+    /// its own transform and `outer`'s; `None` while a field has no
+    /// constant value.
+    fn children(
+        &mut self,
+        parent: Option<NodeId>,
+        outer: Option<Affine>,
+    ) -> Vec<(NodeId, Option<Affine>)> {
+        let definition = self.definition;
+        let nodes = &definition.geometry;
+        let mut result = Vec::new();
+        for id in definition.order.children(parent, |id| nodes.parent(id)) {
+            let Some(node) = nodes.get(id) else {
+                continue;
+            };
+            if !node.enabled() || self.left_out.geometry.contains(&id) {
+                continue;
+            }
+            let values = field_values(node.transform(), &definition.expressions, self.si);
+            check_fields(IssueTarget::Node { id }, "transform.", &values, self.issues);
+            let own = constant_transform(&values).map(|t| Affine::of(&t));
+            let map = match (outer, own) {
+                (Some(outer), Some(own)) => Some(outer.then_after(&own)),
+                _ => None,
+            };
+            result.push((id, map));
+        }
+        result
+    }
+
+    fn leaf(&mut self, id: NodeId, map: Option<Affine>) -> Option<Body> {
+        let definition = self.definition;
+        let shape = definition.geometry.get(id)?.shape()?;
+        if map.is_none() {
+            self.unplaced.insert(id);
+        }
+        Some(Body::Shape {
+            id,
+            shape: Box::new(field_values(shape, &definition.expressions, self.si)),
+            transform: map.unwrap_or(Affine::IDENTITY),
+        })
+    }
+
+    /// The model's objects among the children of `parent` and inside its
+    /// groups.
+    fn top(&mut self, parent: Option<NodeId>, outer: Option<Affine>) -> Vec<ModelObject> {
+        let definition = self.definition;
+        let nodes = &definition.geometry;
+        let mut objects = Vec::new();
+        for (id, map) in self.children(parent, outer) {
+            let node = nodes.get(id).expect("listed");
+            let body = match node.kind() {
+                NodeKind::Group => {
+                    objects.extend(self.top(Some(id), map));
+                    continue;
+                }
+                NodeKind::Object { .. } => self.leaf(id, map),
+                NodeKind::Boolean { operation, .. } => self.boolean(id, *operation, map),
+            };
+            let Some(body) = body else {
+                continue;
+            };
+            let path = nodes.path(id);
+            let Some(material) = node.material() else {
+                self.issues.push(ModelIssue {
+                    target: IssueTarget::Node { id },
+                    field: Some("material".into()),
+                    code: IssueCode::MissingMaterial,
+                    message: format!(
+                        "{} '{path}' has no material: give it one, or put it in a boolean",
+                        node.kind().name()
+                    ),
+                });
+                continue;
+            };
+            objects.push(ModelObject {
+                id,
+                name: path,
+                material,
+                body,
+            });
+        }
+        objects
+    }
+
+    /// The boolean `id` of its operands; none, with a warning, when it has
+    /// nothing to combine.
+    fn boolean(&mut self, id: NodeId, operation: Operation, map: Option<Affine>) -> Option<Body> {
+        let operands = self.operands(id, map);
+        let path = self.definition.geometry.path(id);
+        let empty = |message: String| ModelIssue {
+            target: IssueTarget::Node { id },
+            field: None,
+            code: IssueCode::EmptyBoolean,
+            message,
+        };
+        if operands.is_empty() {
+            self.warnings.push(empty(format!(
+                "boolean '{path}' has no enabled operands and fills nothing"
+            )));
+            return None;
+        }
+        // What is subtracted from is the first child; without it, nothing.
+        let first = self
+            .definition
+            .order
+            .children(Some(id), |node| self.definition.geometry.parent(node))
+            .first()
+            .copied();
+        if operation == Operation::Subtract
+            && let Some(first) = first
+            && !self.enabled_here(first)
+        {
+            self.warnings.push(empty(format!(
+                "boolean '{path}' subtracts from its first operand, which is disabled or left \
+                 out, and fills nothing"
+            )));
+            return None;
+        }
+        Some(Body::Boolean {
+            operation,
+            operands,
+        })
+    }
+
+    fn enabled_here(&self, id: NodeId) -> bool {
+        self.definition
+            .geometry
+            .get(id)
+            .is_some_and(|node| node.enabled())
+            && !self.left_out.geometry.contains(&id)
+    }
+
+    /// The bodies of the children of boolean `parent`: a group counts as
+    /// the union of its contents, empty ones dropped.
+    fn operands(&mut self, parent: NodeId, outer: Option<Affine>) -> Vec<Body> {
+        let definition = self.definition;
+        let nodes = &definition.geometry;
+        let mut bodies = Vec::new();
+        for (id, map) in self.children(Some(parent), outer) {
+            let node = nodes.get(id).expect("listed");
+            if node.material().is_some() {
+                self.warnings.push(ModelIssue {
+                    target: IssueTarget::Node { id },
+                    field: Some("material".into()),
+                    code: IssueCode::UnusedMaterial,
+                    message: format!(
+                        "'{}' is an operand of boolean '{}', whose material fills it; its own is \
+                         not used",
+                        nodes.path(id),
+                        nodes.path(parent)
+                    ),
+                });
+            }
+            let body = match node.kind() {
+                NodeKind::Group => {
+                    let operands = self.operands(id, map);
+                    (!operands.is_empty()).then_some(Body::Boolean {
+                        operation: Operation::Union,
+                        operands,
+                    })
+                }
+                NodeKind::Object { .. } => self.leaf(id, map),
+                NodeKind::Boolean { operation, .. } => self.boolean(id, *operation, map),
+            };
+            bodies.extend(body);
+        }
+        bodies
+    }
+}
+
+/// `disabled` with every geometry node inside a listed one listed too,
 /// each list in id order, and ids that do not exist dropped.
 fn resolve_disabled(definition: &ProjectDefinition, disabled: &Disabled) -> Disabled {
-    let groups = &definition.groups;
-    let inside = |parent: Option<GroupId>| {
-        groups
-            .ancestors(parent)
-            .iter()
-            .any(|id| disabled.groups.contains(id))
-    };
+    let nodes = &definition.geometry;
     fn sorted<T: Ord>(mut ids: Vec<T>) -> Vec<T> {
         ids.sort();
         ids.dedup();
         ids
     }
     Disabled {
-        groups: sorted(
-            groups
+        geometry: sorted(
+            nodes
                 .ids()
                 .into_iter()
-                .filter(|&id| inside(Some(id)))
-                .collect(),
-        ),
-        objects: sorted(
-            definition
-                .geometry
-                .iter()
-                .filter(|(id, object)| disabled.objects.contains(id) || inside(object.parent()))
-                .map(|(id, _)| id)
+                .filter(|&id| {
+                    nodes
+                        .ancestors(Some(id))
+                        .iter()
+                        .any(|id| disabled.geometry.contains(id))
+                })
                 .collect(),
         ),
         elements: sorted(
@@ -2463,13 +2657,22 @@ fn check_capabilities(
     }
 
     for object in selection.objects {
-        let kind = object.shape.kind();
-        if !capabilities.shapes.contains(&kind) {
+        if object.body.is_boolean() && !capabilities.booleans {
             unsupported(
-                IssueTarget::Object { id: object.id },
-                Some("shape"),
-                format!("{} shapes", kind.name()),
+                IssueTarget::Node { id: object.id },
+                None,
+                "booleans".to_owned(),
             );
+        }
+        for (id, shape, _) in object.body.leaves() {
+            let kind = shape.kind();
+            if !capabilities.shapes.contains(&kind) {
+                unsupported(
+                    IssueTarget::Node { id },
+                    Some("shape"),
+                    format!("{} shapes", kind.name()),
+                );
+            }
         }
     }
 

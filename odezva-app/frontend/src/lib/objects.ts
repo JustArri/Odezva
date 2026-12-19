@@ -1,10 +1,16 @@
-import type { GroupInfo, ObjectInfo, ProjectDetails } from '$lib/generated/editor/models';
-import { groups, objects, type Target } from '$lib/edits';
+import type {
+    NodeInfo,
+    Operation,
+    ProjectDetails,
+    ShapeString
+} from '$lib/generated/editor/models';
+import { nodes, type Target } from '$lib/edits';
+import { isOperand, nodeOf, operationLabels, type HolderInfo, type ObjectInfo } from '$lib/nodes';
 import { grouped } from '$lib/state/history.svelte';
 import { interval, objectSpans, zRange } from '$lib/geometry';
 import { freshName } from '$lib/materials';
 import { shapeIn } from '$lib/shapes';
-import { descendants, groupContentBounds } from '$lib/tree';
+import { children, descendants, groupContentBounds } from '$lib/tree';
 import { ask } from '$lib/state/dialog.svelte';
 import { formatNumber } from '$lib/units';
 
@@ -24,41 +30,31 @@ export async function appendObject(
     parent: number | null = null
 ): Promise<number> {
     const box = groupContentBounds(details, parent);
+    const name = freshName('object', children(details, parent));
+    // An operand takes its boolean's material.
+    const material = isOperand(details, { parent }) ? null : defaultMaterial(details);
+    const create = (shape: ShapeString) =>
+        nodes.create(target, { kind: 'object', name, material, shape, parent });
     if (details.domain.dimension === 'three') {
         // A cube beside what is there along x.
         const x0 = box ? box.x[1] : 0;
         const at = (value: number) => formatNumber(value);
-        return objects.create(target, {
-            name: freshName('object', details.geometry),
-            material: defaultMaterial(details),
-            shape: {
-                type: 'box',
-                min: { x: at(x0), y: '0', z: '0' },
-                max: { x: at(x0 + 10), y: '10', z: '10' }
-            },
-            parent
+        return create({
+            type: 'box',
+            min: { x: at(x0), y: '0', z: '0' },
+            max: { x: at(x0 + 10), y: '10', z: '10' }
         });
     }
     if (details.domain.dimension === 'two') {
         // To the right of what is there, as tall as it.
         const [x0, z0, z1] = box ? [box.x[1], box.z[0], box.z[1]] : [0, 0, 10];
         const width = box ? Math.max(box.x[1] - box.x[0], z1 - z0) / 2 || 10 : 10;
-        return objects.create(target, {
-            name: freshName('object', details.geometry),
-            material: defaultMaterial(details),
-            shape: shapeIn('box', [x0, x0 + width], [z0, z1 > z0 ? z1 : z0 + width]),
-            parent
-        });
+        return create(shapeIn('box', [x0, x0 + width], [z0, z1 > z0 ? z1 : z0 + width]));
     }
     if (parent != null) {
         const [start, end] = box ? box.z : [0, 10];
         const width = end - start || 10;
-        return objects.create(target, {
-            name: freshName('object', details.geometry),
-            material: defaultMaterial(details),
-            shape: interval(formatNumber(end), formatNumber(end + width)),
-            parent
-        });
+        return create(interval(formatNumber(end), formatNumber(end + width)));
     }
     const spans = objectSpans(details);
     const last = spans.reduce<(typeof spans)[number] | null>(
@@ -67,11 +63,7 @@ export async function appendObject(
     );
     const start = last ? last.end : 0;
     const width = last ? last.end - last.start : 10;
-    return objects.create(target, {
-        name: freshName('object', details.geometry),
-        material: defaultMaterial(details),
-        shape: interval(formatNumber(start), formatNumber(start + width))
-    });
+    return create(interval(formatNumber(start), formatNumber(start + width)));
 }
 
 // The new part keeps the original end expression, so a parametric end stays parametric.
@@ -84,13 +76,15 @@ export function splitObject(
     const range = zRange(target.shape);
     const start = range.start.expression;
     const end = range.end.expression;
-    const name = nextName(target.name, details.geometry);
+    const name = nextName(target.name, children(details, target.parent ?? null));
     return grouped(project.id, `split ‘${target.name}’`, async () => {
-        await objects.update(project, target.id, { shape: interval(start, at) });
-        return objects.create(project, {
+        await nodes.update(project, target.id, { shape: interval(start, at) });
+        return nodes.create(project, {
+            kind: 'object',
             name,
             material: target.material,
-            shape: interval(at, end)
+            shape: interval(at, end),
+            parent: target.parent ?? null
         });
     });
 }
@@ -108,7 +102,7 @@ export async function confirmDeleteObject(project: Target, target: ObjectInfo): 
         { label: 'Delete', value: 'delete', tone: 'danger' }
     ]);
     if (answer !== 'delete') return false;
-    await objects.remove(project, target.id);
+    await nodes.remove(project, target.id);
     return true;
 }
 
@@ -118,29 +112,82 @@ export function appendGroup(
     details: ProjectDetails,
     parent: number | null = null
 ): Promise<number> {
-    return groups.create(target, { name: freshName('group', details.groups), parent });
+    return nodes.create(target, {
+        kind: 'group',
+        name: freshName('group', children(details, parent)),
+        parent
+    });
 }
 
-/** Deletes a group, after asking; with what is in it when it holds anything. */
-export async function confirmDeleteGroup(project: Target, target: GroupInfo): Promise<boolean> {
+/** Deletes a group or boolean, after asking; with what is in it when it holds anything. */
+export async function confirmDeleteGroup(project: Target, target: HolderInfo): Promise<boolean> {
     const details = project.details!;
     const inside = descendants(details, target.id);
-    const count = inside.objects.length + inside.groups.length;
+    const count = inside.objects.length + inside.holders.length;
+    const noun = target.kind;
     const answer = await ask(
-        `Delete group ‘${target.name}’${count ? ' and what is in it' : ''}?`,
+        `Delete ${noun} ‘${target.name}’${count ? ' and what is in it' : ''}?`,
         count
-            ? `${inside.objects.length} objects and ${inside.groups.length} groups go with it. Undo brings them back.`
+            ? `${inside.objects.length} objects and ${inside.holders.length} groups or booleans go with it. Undo brings them back.`
             : 'Undo brings it back.',
         [{ label: 'Delete', value: 'delete', tone: 'danger' }]
     );
     if (answer !== 'delete') return false;
-    await grouped(project.id, `delete group ‘${target.name}’`, async () => {
-        for (const object of inside.objects) await objects.remove(project, object.id);
-        // Innermost first, so each group is empty when it goes.
-        const depth = (group: GroupInfo) => descendants(details, group.id).groups.length;
-        for (const group of [...inside.groups].sort((a, b) => depth(a) - depth(b)))
-            await groups.remove(project, group.id);
-        await groups.remove(project, target.id);
-    });
+    await nodes.remove(project, target.id);
     return true;
+}
+
+/**
+ * Combines `ids`, siblings or not, into a new boolean where the first of
+ * them is: they become its operands in the order given, the first the body
+ * a subtraction cuts. The boolean takes the first filled one's material,
+ * and they give up theirs.
+ */
+export async function combine(
+    project: Target,
+    details: ProjectDetails,
+    ids: number[],
+    operation: Operation
+): Promise<number | null> {
+    const picked = ids.map((id) => nodeOf(details, id)).filter((node): node is NodeInfo => !!node);
+    // Not a node and also what holds it.
+    const top = picked.filter(
+        (node) => !picked.some((other) => other !== node && isWithin(details, node, other.id))
+    );
+    if (!top.length) return null;
+    const first = top[0];
+    const parent = first.parent ?? null;
+    const material =
+        top
+            .map((node) => (node.kind === 'group' ? null : (node.material ?? null)))
+            .find((value) => value != null) ??
+        (isOperand(details, first) ? null : defaultMaterial(details));
+    const label = operationLabels[operation].toLowerCase();
+    return grouped(project.id, `${label} ${top.length} nodes`, async () => {
+        const id = await nodes.create(project, {
+            kind: 'boolean',
+            name: freshName(label, children(details, parent)),
+            operation,
+            material: isOperand(details, first) ? null : material,
+            parent,
+            index: first.index
+        });
+        for (const node of top) {
+            await nodes.update(project, node.id, {
+                parent: id,
+                ...(node.kind !== 'group' && node.material != null ? { material: null } : {})
+            });
+        }
+        return id;
+    });
+}
+
+function isWithin(details: ProjectDetails, node: NodeInfo, holder: number): boolean {
+    const seen = new Set<number>();
+    for (let next = nodeOf(details, node.parent); next && !seen.has(next.id); ) {
+        if (next.id === holder) return true;
+        seen.add(next.id);
+        next = nodeOf(details, next.parent);
+    }
+    return false;
 }

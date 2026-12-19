@@ -56,6 +56,7 @@ impl Solver for Fdfd1d {
                 dimensions: vec![Dimension::One],
                 time_varying_materials: false,
                 space_varying_materials: false,
+                booleans: false,
                 dispersion: true,
                 loss_tangent: true,
                 anisotropic_materials: false,
