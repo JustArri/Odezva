@@ -21,6 +21,7 @@
     import { formatNumber, lengthUnits } from '$lib/units';
     import { select, selectedId } from '$lib/selection';
     import { meshView3d } from '$lib/meshView';
+    import { currentLoop, voltagePath, type MeshLines } from '$lib/integrals';
     import { loadMesh } from '$lib/state/meshLoader.svelte';
     import MeshPicker from './MeshPicker.svelte';
 
@@ -461,7 +462,59 @@
         return dot;
     }
 
-    /** The selected output: a probe's point or a monitor's region. */
+    /** A cone at `to`, pointing from `from`, for a line's direction. */
+    function arrowHead(
+        from: THREE.Vector3,
+        to: THREE.Vector3,
+        color: THREE.Color,
+        span: number
+    ): THREE.Mesh {
+        const cone = new THREE.Mesh(
+            new THREE.ConeGeometry(span * 0.012, span * 0.035, 16),
+            new THREE.MeshBasicMaterial({ color, depthTest: false })
+        );
+        const direction = to.clone().sub(from).normalize();
+        cone.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), direction);
+        // The cone's tip at `to`.
+        cone.position.copy(to).addScaledVector(direction, -span * 0.0175);
+        cone.renderOrder = 3;
+        return cone;
+    }
+
+    /** A line through `points` in front of everything, closed if asked. */
+    function overlayLine(points: THREE.Vector3[], color: THREE.Color, closed: boolean) {
+        const shape = closed ? THREE.LineLoop : THREE.Line;
+        const line = new shape(
+            new THREE.BufferGeometry().setFromPoints(points),
+            new THREE.LineBasicMaterial({ color, depthTest: false })
+        );
+        line.renderOrder = 3;
+        return line;
+    }
+
+    /** The shown mesh's lines and extent, where paths and loops snap to. */
+    function snapLines(): MeshLines | null {
+        if (!mesh) return null;
+        const { min, max } = mesh.extent;
+        return {
+            lines: mesh.lines,
+            extent: [
+                [min[0], max[0]],
+                [min[1], max[1]],
+                [min[2], max[2]]
+            ]
+        };
+    }
+
+    /** A point's three coordinates, those not given at the domain's middle. */
+    function coordinates(p: PointExprInfo, outer: Box3): Vec3 {
+        return (['x', 'y', 'z'] as const).map(
+            (axis, i) => value(p[axis]) ?? (outer.min[i] + outer.max[i]) / 2
+        ) as Vec3;
+    }
+
+    /** The selected output: a probe's point, a monitor's region, a voltage's path with its
+     * direction or a current's loop with the way it runs, on the mesh where it is shown. */
     function addOutput(accent: THREE.Color) {
         const output = details.outputs.find((o) => o.id === selected);
         if (!output || !extent) return;
@@ -485,6 +538,34 @@
                   }
                 : outer;
             content.add(boxLines(region, accent));
+        } else if (kind.type === 'voltage') {
+            const corners = voltagePath(
+                coordinates(kind.position, outer),
+                coordinates(kind.end, outer),
+                snapLines()
+            ).map((point) => new THREE.Vector3(...point));
+            content.add(overlayLine(corners, accent, false));
+            content.add(marker(corners[0], accent, span));
+            if (corners.length > 1)
+                content.add(
+                    arrowHead(
+                        corners[corners.length - 2],
+                        corners[corners.length - 1],
+                        accent,
+                        span
+                    )
+                );
+        } else if (kind.type === 'current') {
+            const { corners } = currentLoop(
+                coordinates(kind.region.min, outer),
+                coordinates(kind.region.max, outer),
+                false,
+                snapLines()
+            );
+            const points = corners.map((point) => new THREE.Vector3(...point));
+            content.add(overlayLine(points, accent, true));
+            const middle = points[0].clone().lerp(points[1], 0.5);
+            content.add(arrowHead(points[0], middle, accent, span));
         }
     }
 

@@ -286,6 +286,21 @@ user page says to keep a loop close to the wire at high frequencies and
 names the half cell
 ([outputs](../project/outputs.md#voltage-and-current)).
 
+### A conformal edge on the grid's last node
+
+**Seen in** the GUI: meshing a coaxial line inside metal walls at the
+default resolution crashed the 3D mesher with an index one past the
+grid's end.
+
+**Cause:** the conformal walls' caps look at the four H faces around a
+cut E edge. They left out the face below an edge on the first node, but
+not the one above an edge on the last: with a metal wall and no PML
+there, a cell the dielectric cut next to the wall reached past the grid.
+The finer mesh of the coax tests put no cut cell there.
+
+**Fix:** an edge on either wall of the grid lists only the faces inside
+it. A test meshes the coax at the default resolution.
+
 ### GPU tests that passed without a GPU
 
 On WSL the GPU solvers found only llvmpipe and refused it, and their

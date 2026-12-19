@@ -19,6 +19,7 @@
         Face,
         GroupInfo,
         ObjectInfo,
+        PointExprInfo,
         TransformExprInfo
     } from '$lib/generated/editor/models';
     import type { ProjectStore } from '$lib/state/project.svelte';
@@ -68,6 +69,7 @@
     import { select, selectedGroup, selectedId } from '$lib/selection';
     import { ui, type CanvasGrid } from '$lib/state/ui.svelte';
     import { drawnNodes, meshView2d } from '$lib/meshView';
+    import { currentLoop, voltagePath, type MeshLines, type Vec3 } from '$lib/integrals';
     import { loadMesh } from '$lib/state/meshLoader.svelte';
     import MeshPicker from './MeshPicker.svelte';
 
@@ -84,6 +86,9 @@
         inGeometry ? ((details.groups ?? []).find((g) => g.id === selectedGroup()) ?? null) : null
     );
     const selectedExcitation = $derived(section === 'excitations' ? selectedId() : null);
+    const selectedOutput = $derived(
+        section === 'outputs' ? (details.outputs.find((o) => o.id === selectedId()) ?? null) : null
+    );
     const background = $derived(details.materials.find((m) => m.id === details.domain.background));
     const extent = $derived(extent2d(details));
 
@@ -128,6 +133,71 @@
     const v = $derived(view ?? { cx: 0, cz: 0, scale: 1 });
     const px = (x: number) => width / 2 + (x - v.cx) * v.scale;
     const pz = (z: number) => height / 2 - (z - v.cz) * v.scale;
+
+    type OutputMark =
+        | { type: 'point'; x: number; y: number }
+        | { type: 'region'; x: number; y: number; width: number; height: number }
+        | { type: 'path'; points: [number, number][] }
+        | { type: 'loop'; points: [number, number][] };
+
+    /**
+     * The selected output on screen: a probe's point, a monitor's region, a voltage's path
+     * from its first end to its second, a current's loop with the way it runs; on the mesh
+     * where it is shown, as the solver takes them.
+     */
+    /** Where an output's name goes: by its point, region corner or first end. */
+    const markLabel = (mark: OutputMark): [number, number] =>
+        mark.type === 'point' || mark.type === 'region' ? [mark.x, mark.y] : mark.points[0];
+
+    const outputMark = $derived.by((): OutputMark | null => {
+        if (!selectedOutput || !extent) return null;
+        const kind = selectedOutput.kind;
+        const { x, z } = extent.outer;
+        const at = (p: PointExprInfo): Vec3 => [
+            (p.x ? constant(p.x.value) : null) ?? (x[0] + x[1]) / 2,
+            0,
+            (p.z ? constant(p.z.value) : null) ?? (z[0] + z[1]) / 2
+        ];
+        const screen = (point: Vec3): [number, number] => [px(point[0]), pz(point[2])];
+        const lines: MeshLines | null = mesh
+            ? { lines: [mesh.x, null, mesh.z], extent: [mesh.extentX, null, mesh.extentZ] }
+            : null;
+        switch (kind.type) {
+            case 'field_probe': {
+                const [sx, sy] = screen(at(kind.position));
+                return { type: 'point', x: sx, y: sy };
+            }
+            case 'field_monitor': {
+                if (!kind.region) return null;
+                const [x1, y1] = screen(at(kind.region.min));
+                const [x2, y2] = screen(at(kind.region.max));
+                return {
+                    type: 'region',
+                    x: Math.min(x1, x2),
+                    y: Math.min(y1, y2),
+                    width: Math.abs(x2 - x1),
+                    height: Math.abs(y2 - y1)
+                };
+            }
+            case 'voltage':
+                return {
+                    type: 'path',
+                    points: voltagePath(at(kind.position), at(kind.end), lines).map(screen)
+                };
+            case 'current':
+                return {
+                    type: 'loop',
+                    points: currentLoop(
+                        at(kind.region.min),
+                        at(kind.region.max),
+                        true,
+                        lines
+                    ).corners.map(screen)
+                };
+            default:
+                return null;
+        }
+    });
     const screen = ([x, z]: XZ): XZ => [px(x), pz(z)];
     const gridSettings = $derived(ui.canvasGrid(store.id));
     let gridOpen = $state(false);
@@ -1137,6 +1207,57 @@
                 <title>{source.name}</title>
             </g>
         {/each}
+
+        {#if outputMark && selectedOutput}
+            {@const mark = outputMark}
+            <g aria-label="Output {selectedOutput.name}" pointer-events="none">
+                {#if mark.type === 'point'}
+                    <circle cx={mark.x} cy={mark.y} r="4" class="fill-accent" />
+                {:else if mark.type === 'region'}
+                    <rect
+                        x={mark.x}
+                        y={mark.y}
+                        width={mark.width}
+                        height={mark.height}
+                        fill="none"
+                        class="stroke-accent [stroke-dasharray:5_3]"
+                        stroke-width="1.5" />
+                {:else if mark.type === 'path'}
+                    <polyline
+                        points={mark.points.map((p) => p.join(',')).join(' ')}
+                        fill="none"
+                        class="stroke-accent"
+                        stroke-width="2"
+                        marker-end="url(#wave-arrow)" />
+                    <circle
+                        cx={mark.points[0][0]}
+                        cy={mark.points[0][1]}
+                        r="3"
+                        class="fill-accent" />
+                {:else}
+                    {@const [a, b] = [mark.points[0], mark.points[1]]}
+                    <polygon
+                        points={mark.points.map((p) => p.join(',')).join(' ')}
+                        fill="none"
+                        class="stroke-accent"
+                        stroke-width="2" />
+                    <line
+                        x1={a[0]}
+                        y1={a[1]}
+                        x2={(a[0] + b[0]) / 2}
+                        y2={(a[1] + b[1]) / 2}
+                        class="stroke-accent"
+                        stroke-width="2"
+                        marker-end="url(#wave-arrow)" />
+                {/if}
+                <text
+                    x={markLabel(mark)[0] + 6}
+                    y={markLabel(mark)[1] - 6}
+                    class="fill-accent text-[11px]">
+                    {selectedOutput.name}
+                </text>
+            </g>
+        {/if}
 
         {#if gizmo && node}
             {@const target = node}

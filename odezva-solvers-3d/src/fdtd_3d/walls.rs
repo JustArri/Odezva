@@ -563,14 +563,17 @@ impl<'a> Geometry<'a> {
             })
         });
         // The four faces of an edge: of H along the next axis at p and one
-        // back along the one after, and the other way round.
+        // back along the one after, and the other way round. An edge on a
+        // wall of the grid has only the faces inside it.
         let faces_of = |edge: &Edge| -> Vec<(Component, [usize; 3])> {
             let k = edge.component.axis();
             let p: [usize; 3] = std::array::from_fn(|a| edge.index / strides[a] % layout.s[a]);
             let mut faces = Vec::with_capacity(4);
             for (h, back) in [((k + 1) % 3, (k + 2) % 3), ((k + 2) % 3, (k + 1) % 3)] {
                 let component = Component::along(false, h);
-                faces.push((component, p));
+                if p[back] < space.lines[back].len() {
+                    faces.push((component, p));
+                }
                 if p[back] > 1 {
                     let mut q = p;
                     q[back] -= 1;
