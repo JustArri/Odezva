@@ -26,7 +26,9 @@
         type Vec3
     } from '$lib/solids';
     import { geometryOf, matrixOf, treeGeometry } from '$lib/solidMeshes';
-    import { shownConductors } from '$lib/conductors';
+    import { conductorMaterial, nodeMaps, shownConductors } from '$lib/conductors';
+    import { boardView, loadBoards } from '$lib/boards.svelte';
+    import { isBoard } from '$lib/boards';
     import { formatNumber, lengthUnits } from '$lib/units';
     import { select, selectGroup, selectedGroup, selectedId } from '$lib/selection';
     import { meshView3d } from '$lib/meshView';
@@ -246,6 +248,7 @@
         }
 
         addConductors(inGeometry, accent, fg);
+        addBoards(inGeometry, accent);
 
         if (extent) {
             content.add(boxLines(extent.outer, line, true));
@@ -282,10 +285,55 @@
         render();
     }
 
+    /** Boards' dielectric layers: the outline extruded through each, see-through. */
+    function addBoards(inGeometry: boolean, accent: THREE.Color) {
+        for (const node of details.geometry.filter(isBoard)) {
+            const view = boardView(details, node);
+            if (!view || !view.outline.length || !node.enabled) continue;
+            const left = new Set(node.leave_out?.layers ?? []);
+            const toVectors = (loop: number[][]) => loop.map(([x, y]) => new THREE.Vector2(x, y));
+            const outline = new THREE.Shape(toVectors(view.outline[0]));
+            outline.holes = view.outline.slice(1).map((loop) => new THREE.Path(toVectors(loop)));
+            const isSelected = inGeometry && node.id === selectedNode;
+            for (const layer of view.layers) {
+                if (layer.copper || left.has(layer.name) || layer.top <= layer.bottom) continue;
+                const id = node.dielectrics?.[layer.name];
+                const material = details.materials.find((m) => m.id === id);
+                const { r, g, b } = material?.rgba ?? { r: 60, g: 140, b: 80 };
+                const geometry = new THREE.ExtrudeGeometry(outline, {
+                    depth: layer.top - layer.bottom,
+                    bevelEnabled: false,
+                    curveSegments: 1
+                });
+                geometry.translate(0, 0, layer.bottom);
+                for (const map of nodeMaps(details, node)) {
+                    const slab = new THREE.Mesh(
+                        geometry,
+                        new THREE.MeshStandardMaterial({
+                            color: new THREE.Color(`rgb(${r}, ${g}, ${b})`),
+                            emissive: isSelected ? accent : new THREE.Color(0),
+                            emissiveIntensity: isSelected ? 0.25 : 0,
+                            transparent: true,
+                            opacity: 0.45,
+                            depthWrite: false,
+                            side: THREE.DoubleSide
+                        })
+                    );
+                    slab.matrixAutoUpdate = false;
+                    slab.matrix.copy(matrixOf(map));
+                    slab.userData.id = node.id;
+                    slab.userData.kind = node.kind;
+                    pickable.push(slab);
+                    content.add(slab);
+                }
+            }
+        }
+    }
+
     /** Sheets as flat polygons, wires as lines, each copy where it is. */
     function addConductors(inGeometry: boolean, accent: THREE.Color, fg: THREE.Color) {
         for (const { node, pieces } of shownConductors(details)) {
-            const material = details.materials.find((m) => m.id === node.material);
+            const material = details.materials.find((m) => m.id === conductorMaterial(node));
             const { r, g, b } = material?.rgba ?? { r: 160, g: 160, b: 160 };
             const color = new THREE.Color(`rgb(${r}, ${g}, ${b})`);
             const isSelected = inGeometry && node.id === selectedNode;
@@ -775,8 +823,11 @@
         ];
         void [details.excitations, details.outputs, details.elements];
         void [mesh, meshNormal, planeIndex];
+        void details.geometry.filter(isBoard).map((node) => boardView(details, node));
         untrack(build);
     });
+
+    $effect(() => loadBoards(details));
 
     // ---- Picking: a click, not a drag, selects the object under it.
 

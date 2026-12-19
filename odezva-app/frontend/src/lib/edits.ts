@@ -185,6 +185,16 @@ function nodeFields(info: NodeInfo): NodeInput {
                 path: toSource(info.path) as PointString[],
                 radius: info.radius.expression
             };
+        case 'board':
+            return {
+                ...common,
+                kind: 'board',
+                source: info.source,
+                copper: info.copper,
+                dielectrics: info.dielectrics ?? {},
+                leave_out: info.leave_out ?? {},
+                components: info.components ?? 'none'
+            };
     }
 }
 
@@ -210,6 +220,14 @@ function nodeTree(details: ProjectDetails, info: NodeInfo, depth = 0): NodeInput
 function nodePatch(info: NodeInfo): NodePatch {
     const fields: Partial<NodeInput> = nodeFields(info);
     delete fields.kind;
+    if (info.kind === 'board') {
+        // A board's file changes by re-import only; its copper is its material.
+        const board = { ...fields } as Partial<Extract<NodeInput, { kind: 'board' }>>;
+        const material = board.copper;
+        delete board.source;
+        delete board.copper;
+        return { ...board, material } as NodePatch;
+    }
     return fields as NodePatch;
 }
 

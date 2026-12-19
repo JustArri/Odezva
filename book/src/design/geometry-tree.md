@@ -401,6 +401,34 @@ simulated here, changed in KiCad, simulated again.
 - **Later**: ODB++ and IPC-2581 for other EDA tools, through the same
   node with another `source` kind.
 
+*Built* (phase 6, 2026-12-19), simpler than the above in places:
+
+- The node keeps no generated children: its pieces are made when the
+  model is, from the file it names by hash (`source`), so a board of
+  thousands of tracks is one node. Its settings are `copper` (a
+  material), `dielectrics` (each dielectric layer's material, by name),
+  `leave_out` (layers and nets by name) and `components`; they are kept
+  by name, so they survive a re-import.
+- Import (`POST …/geometry/boards`) reads the file in-house (an
+  s-expression parser, no package) and refuses what does not read.
+  Dielectric materials are named by the stackup (`FR4 εr 4.3 tanδ
+  0.02`, the loss tangent at 1 GHz, which KiCad does not give) and reused
+  by that name. Re-import is `PUT …/geometry/{node}/board`.
+- The board sits as KiCad draws it seen from above, y turned up, its
+  bottom copper at z = 0, in millimeters: a pad keeps KiCad's x and the
+  negative of its y, and the node's transform moves the whole board.
+- Copper is sheets only, PEC unless the node says otherwise; copper
+  solids (`"copper": "solids"`) and the cropped `region` wait. Plated
+  holes are copper rods; holes without plating, and the cutouts, are
+  holes in every dielectric layer.
+- Pads anchor as `J1.1`, at the center of their topmost copper, and
+  `J1.1@In1.Cu` drops that point to a copper layer, in place of
+  `down_to`. Components are elements anchored to their pads, in the
+  board node; a 0 Ω resistor is 1 mΩ, as an element needs a value.
+  Touchstone blocks for components wait.
+- Files no board uses are kept while the project is open, so undo can
+  bring a deleted board back, and are not saved.
+
 ## Anchors
 
 Ports, elements, sources and outputs are placed in global coordinates
@@ -554,7 +582,7 @@ page has the details.
    the solvers' step after.
 5. **Sheets and wires** in the 2D and 3D FDTD, CPU and GPU: *done*.
 6. **KiCad boards**: the stackup, copper, vias, overrides, re-import,
-   components as lumped elements.
+   components as lumped elements: *done*.
 7. **Meshes**: STL import.
 8. **Bevels of boolean edges**, with a kernel chosen then.
 

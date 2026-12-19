@@ -311,6 +311,7 @@ fn solve(
     let problem = problem.map_err(SolverError::Failed)?;
     let mut results = Results::default();
     results.warnings.extend(problem.ports.warnings.clone());
+    results.warnings.extend(problem.edges.notes.clone());
     for wire in &input.model.wires {
         let material = input.model.materials.iter().find(|m| m.id == wire.material);
         if let Some(material) = material
@@ -1009,7 +1010,7 @@ impl<'a> Problem<'a> {
             },
             COURANT,
         )?;
-        edges.attach(&mut space)?;
+        edges.attach(&mut space, &materials)?;
         let frame = Frame::new(&space);
         let corrections = Corrections::new(&space, &frame);
         let frequencies =

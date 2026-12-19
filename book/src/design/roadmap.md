@@ -247,7 +247,10 @@ Left from the [conversion results](conversion.md):
   (2026-12-19): excitations (on request) and outputs copy, with
   terminals, drives and results by copy. Phase 5 done (2026-12-19):
   sheets (opaque, or resistive by σ·t) in the 2D and 3D FDTD, and thin
-  wires in the 3D FDTD, CPU and GPU.
+  wires in the 3D FDTD, CPU and GPU. Phase 6 done (2026-12-19): KiCad
+  boards imported into the project with their stackup, copper, plated
+  holes, layers and nets to leave out, pads as anchors, components as
+  lumped elements, and re-import.
 - **Geometry tags**: objects carry tags, and operations take them as
   well as single objects, such as enabling or disabling every object of
   a tag, or a setup leaving out the objects of a tag.

@@ -12,15 +12,30 @@ import { copyMaps, isCopying } from '$lib/copies';
 import { compose3, apply3, transform3, profileAxes, type Affine3, type Vec3 } from '$lib/solids';
 import { ancestors, groupEnabled } from '$lib/transform';
 import { formatNumber } from '$lib/units';
+import { boardCopper, boardSummary, type BoardInfo } from '$lib/boards';
+import type { BoardView } from '$lib/generated/editor/models';
+
+type BoardViews = (details: ProjectDetails, node: BoardInfo) => BoardView | null;
+let boardView: BoardViews = () => null;
+
+/** Where boards' views come from: the GUI's fetched ones. */
+export function useBoardViews(views: BoardViews) {
+    boardView = views;
+}
 
 /** A conducting surface of no thickness, in the plane across its axis. */
 export type SheetInfo = Extract<NodeInfo, { kind: 'sheet' }>;
 /** A conductor thinner than the cells, along a path of points. */
 export type WireInfo = Extract<NodeInfo, { kind: 'wire' }>;
-export type ConductorInfo = SheetInfo | WireInfo;
+/** Sheets, wires and boards: leaves of conductors, a board's of its copper. */
+export type ConductorInfo = SheetInfo | WireInfo | BoardInfo;
 
 export const isConductor = (node: NodeInfo): node is ConductorInfo =>
-    node.kind === 'sheet' || node.kind === 'wire';
+    node.kind === 'sheet' || node.kind === 'wire' || node.kind === 'board';
+
+/** A conductor's material: a board's copper. */
+export const conductorMaterial = (node: ConductorInfo) =>
+    node.kind === 'board' ? node.copper : node.material;
 
 const value = (info: ExprInfo | undefined | null) => (info ? constant(info.value) : null);
 
@@ -123,9 +138,20 @@ export function wirePath(wire: WireInfo): Vec3[] | null {
     return path;
 }
 
-/** Each copy's points where they are: a sheet's outline or a wire's path. */
+/**
+ * Each copy's points where they are: a sheet's outline, a wire's path, or
+ * each piece of a board's copper once its view is fetched.
+ */
 export function conductorPieces(details: ProjectDetails, node: ConductorInfo): Vec3[][] {
     const space = details.domain.dimension === 'three';
+    if (node.kind === 'board') {
+        const view = boardView(details, node);
+        if (!view) return [];
+        const pieces = boardCopper(view, node);
+        return nodeMaps(details, node).flatMap((map) =>
+            pieces.map((piece) => piece.map((p) => apply3(map, p)))
+        );
+    }
     const local = node.kind === 'sheet' ? sheetOutline(node, space) : wirePath(node);
     if (!local) return [];
     return nodeMaps(details, node).map((map) => local.map((p) => apply3(map, p)));
@@ -143,7 +169,12 @@ export function shownConductors(
 }
 
 /** One line on a conductor: where it is and how big. */
-export function conductorSummary(node: ConductorInfo, unit: string): string {
+export function conductorSummary(
+    details: ProjectDetails,
+    node: ConductorInfo,
+    unit: string
+): string {
+    if (node.kind === 'board') return boardSummary(boardView(details, node), unit);
     if (node.kind === 'wire') {
         const radius = value(node.radius);
         const points = node.path.length;

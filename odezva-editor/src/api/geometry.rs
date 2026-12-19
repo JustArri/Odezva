@@ -15,6 +15,7 @@ use odezva_core::{
     Real,
     api_error::ErrorBody,
     data::{
+        board::{BoardImport, BoardImported, BoardReimport, BoardView},
         element::ElementId,
         excitation::ExcitationId,
         geometry::Point,
@@ -37,6 +38,8 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(edit_geometry))
         .routes(routes!(content_at))
         .routes(routes!(anchor_points))
+        .routes(routes!(import_board))
+        .routes(routes!(board_view, reimport_board))
         .routes(routes!(node, update_node, delete_node))
 }
 
@@ -90,17 +93,23 @@ fn publish_after(state: &AppState, project_id: ProjectId, project: &Project, bef
         .filter(|&id| project.node(id).is_none())
         .collect();
     publish_geometry(state, project_id, project, nodes);
+    // A board's components come and go as elements.
+    let added: Vec<_> = project
+        .elements()
+        .into_iter()
+        .filter(|element| !before.elements.contains(&element.id))
+        .collect();
     let elements: Vec<_> = before
         .elements
         .into_iter()
         .filter(|&id| project.element(id).is_none())
         .collect();
-    if !elements.is_empty() {
+    if !elements.is_empty() || !added.is_empty() {
         state.publish(
             project_id,
             project,
             ProjectChangeKind::Elements {
-                updated: Vec::new(),
+                updated: added,
                 deleted: elements,
             },
         );
@@ -497,4 +506,108 @@ async fn anchor_points(
         .anchor_points(node_id)
         .map_err(project_error)?;
     Ok(Json(points))
+}
+
+//--------------------------------------------------------------------------------------------------
+
+/// After an import: the new materials and elements with the geometry.
+fn publish_board(state: &AppState, project_id: ProjectId, project: &Project, before: Before) {
+    state.publish(
+        project_id,
+        project,
+        ProjectChangeKind::Materials {
+            updated: project.materials(),
+            deleted: Vec::new(),
+        },
+    );
+    publish_after(state, project_id, project, before);
+}
+
+#[utoipa::path(
+    post,
+    path = "/{project_id}/geometry/boards",
+    params(ProjectPath),
+    request_body = BoardImport,
+    description = "Imports a KiCad board (`.kicad_pcb`, KiCad 6 or later) as a board node: the project keeps the file's text. \
+        Its dielectric layers get materials of their stackup's name (`FR4 εr 4.3 tanδ 0.02`), new ones only where the project has none; \
+        its copper is PEC unless `copper` names a conductor. With `components: lumped`, two-pad resistors, inductors and \
+        capacitors become elements between their pads. 3D projects only.",
+    responses(
+        (status = CREATED, body = BoardImported, description = "The board node, and notes on what it left out"),
+        (status = BAD_REQUEST, body = ErrorBody, description = "The file does not read as a board, or the node is rejected"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open"),
+    ),
+)]
+async fn import_board(
+    State(state): State<AppState>,
+    Path(ProjectPath { project_id }): Path<ProjectPath>,
+    Json(input): Json<BoardImport>,
+) -> ApiResult<(StatusCode, Json<BoardImported>)> {
+    let project = get_project(&state, project_id).await?;
+    let mut project = project.write().await;
+    let snapshot = before(&project);
+    let imported = project.import_board(input).map_err(project_error)?;
+    publish_board(&state, project_id, &project, snapshot);
+    Ok((StatusCode::CREATED, Json(imported)))
+}
+
+#[utoipa::path(
+    get,
+    path = "/{project_id}/geometry/{node_id}/board",
+    params(NodePath),
+    description = "A board node's board, in its frame and the project's units: its layers (top first, with heights), nets, \
+        footprints with their pads' anchor names, and every piece of copper and outline flattened to loops of (x, y), \
+        arcs as short lines, for drawing.",
+    responses(
+        (status = OK, body = BoardView, description = "The board"),
+        (status = BAD_REQUEST, body = ErrorBody, description = "The node is not a board"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open or node not found"),
+    ),
+)]
+async fn board_view(
+    State(state): State<AppState>,
+    Path(NodePath {
+        project_id,
+        node_id,
+    }): Path<NodePath>,
+) -> ApiResult<Json<BoardView>> {
+    let project = get_project(&state, project_id).await?;
+    let view = project
+        .read()
+        .await
+        .board_view(node_id)
+        .map_err(project_error)?;
+    Ok(Json(view))
+}
+
+#[utoipa::path(
+    put,
+    path = "/{project_id}/geometry/{node_id}/board",
+    params(NodePath),
+    request_body = BoardReimport,
+    description = "Re-imports a board node from the file's new text. Its settings stay: materials of layers still there, \
+        the layers and nets it leaves out, its components' choice (whose elements are made again). \
+        New dielectric layers get materials as an import gives them.",
+    responses(
+        (status = OK, body = BoardImported, description = "The board node, and notes on what it left out"),
+        (status = BAD_REQUEST, body = ErrorBody, description = "The file does not read as a board, or the node is not one"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open or node not found"),
+    ),
+)]
+async fn reimport_board(
+    State(state): State<AppState>,
+    Path(NodePath {
+        project_id,
+        node_id,
+    }): Path<NodePath>,
+    Json(input): Json<BoardReimport>,
+) -> ApiResult<Json<BoardImported>> {
+    let project = get_project(&state, project_id).await?;
+    let mut project = project.write().await;
+    let snapshot = before(&project);
+    let imported = project
+        .reimport_board(node_id, input)
+        .map_err(project_error)?;
+    publish_board(&state, project_id, &project, snapshot);
+    Ok(Json(imported))
 }

@@ -8,7 +8,11 @@
 use crate::{
     Real,
     data::{
-        anchors::Spot,
+        anchors::{Placing, Spot},
+        board::{
+            self, BoardFile, BoardFiles, BoardImport, BoardImported, BoardReimport, BoardText,
+            Components,
+        },
         domain::{Dimension, Domain, DomainInfo, DomainPatch},
         element::{ElementId, ElementInfo, ElementInput, ElementPatch, Elements},
         excitation::{ExcitationId, ExcitationInfo, ExcitationInput, ExcitationPatch, Excitations},
@@ -35,7 +39,7 @@ use crate::{
 };
 use odezva_migrations_derive::Migrations;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 pub static FREQUENCY_START: FieldSpec =
     FieldSpec::constant("start", Quantity::Frequency).non_negative();
@@ -248,6 +252,9 @@ pub struct ProjectDefinition {
     pub(crate) excitations: Excitations,
     pub(crate) outputs: Outputs,
     pub(crate) setups: Setups,
+    /// The KiCad board files board nodes use, by their hash.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) boards: BoardFiles,
 
     #[serde(default)]
     pub(crate) next_ids: NextIds,
@@ -350,6 +357,312 @@ impl ProjectDefinition {
         }
     }
 
+    /// Checks a node kind's materials and, for a board, its file.
+    fn check_kind<F>(&self, kind: &NodeKind<F>) -> Result<(), ProjectError> {
+        for material in kind.materials() {
+            self.check_material(Some(material))?;
+        }
+        if let NodeKind::Board { source, .. } = kind
+            && !self.boards.contains_key(source)
+        {
+            return Err(ProjectError::InvalidNode(format!(
+                "the project has no board file '{source}': import the board instead"
+            )));
+        }
+        Ok(())
+    }
+
+    /// The board file of board node `id`, read.
+    pub(crate) fn board_of(
+        &self,
+        id: NodeId,
+    ) -> Result<std::sync::Arc<crate::data::kicad::Board>, String> {
+        let node = self
+            .geometry
+            .get(id)
+            .ok_or_else(|| format!("there is no node {id}"))?;
+        let NodeKind::Board { source, .. } = node.kind() else {
+            return Err(format!(
+                "'{}' is a {}, not a board",
+                self.geometry.path(id),
+                node.kind().name()
+            ));
+        };
+        let file = self
+            .boards
+            .get(source)
+            .ok_or_else(|| format!("board '{}' has lost its file", self.geometry.path(id)))?;
+        board::read(file).map_err(|error| format!("board '{}': {error}", self.geometry.path(id)))
+    }
+
+    /// Keeps a board file, read; refused when it does not read.
+    fn store_board(
+        &mut self,
+        name: &str,
+        content: String,
+    ) -> Result<(String, std::sync::Arc<crate::data::kicad::Board>), ProjectError> {
+        let file = BoardFile {
+            name: name.to_owned(),
+            content: BoardText(content.into()),
+        };
+        let board = board::read(&file)
+            .map_err(|error| ProjectError::InvalidNode(format!("board file '{name}': {error}")))?;
+        let key = board::hash(&file.content.0);
+        self.boards.insert(key.clone(), file);
+        Ok((key, board))
+    }
+
+    /// Each dielectric layer's material: `keep`'s where it names one that
+    /// exists, else the project's material of the stackup's name, else a
+    /// new one.
+    fn dielectric_materials(
+        &mut self,
+        board: &crate::data::kicad::Board,
+        keep: &BTreeMap<String, MaterialId>,
+    ) -> Result<BTreeMap<String, MaterialId>, ProjectError> {
+        use crate::data::material::{MaterialKind, NormalMaterial, loss_tangent::LossTangent};
+        let mut chosen = BTreeMap::new();
+        for layer in &board.stack {
+            let crate::data::kicad::Layer::Dielectric {
+                name,
+                material,
+                epsilon_r,
+                loss_tangent,
+                ..
+            } = layer
+            else {
+                continue;
+            };
+            if let Some(&id) = keep.get(name)
+                && self.materials.contains(id)
+            {
+                chosen.insert(name.clone(), id);
+                continue;
+            }
+            let wanted = board::dielectric_name(material, *epsilon_r, *loss_tangent);
+            let found = self
+                .materials
+                .iter()
+                .find(|(_, existing)| existing.name() == wanted)
+                .map(|(id, _)| id);
+            let id = match found {
+                Some(id) => id,
+                None => {
+                    // KiCad gives no frequency for its loss tangents: 1 GHz.
+                    let ghz = 1e9 / self.units.si_factor(Quantity::Frequency);
+                    let input = MaterialInput {
+                        name: wanted,
+                        preview_color: None,
+                        kind: MaterialKind::Normal(NormalMaterial {
+                            epsilon_r: epsilon_r.to_string(),
+                            mu_r: "1".into(),
+                            sigma: "0".into(),
+                            sigma_m: "0".into(),
+                            electric_dispersion: Vec::new(),
+                            magnetic_dispersion: Vec::new(),
+                            loss_tangent: (*loss_tangent > 0.0).then(|| LossTangent {
+                                tan_delta: loss_tangent.to_string(),
+                                frequency: ghz.to_string(),
+                            }),
+                            magnetic_loss_tangent: None,
+                            dispersion_table: None,
+                            magnetic_dispersion_table: None,
+                            anisotropy: None,
+                            nonlinear: None,
+                        }),
+                    };
+                    self.materials.create(input, &mut self.expressions)?.0
+                }
+            };
+            chosen.insert(name.clone(), id);
+        }
+        Ok(chosen)
+    }
+
+    /// Replaces the lumped elements board node `id` made from `old`'s
+    /// components with those of `board` (none unless it asks for them);
+    /// returns notes on what it left out.
+    fn board_elements(
+        &mut self,
+        id: NodeId,
+        old: Option<&crate::data::kicad::Board>,
+        board: &crate::data::kicad::Board,
+    ) -> Result<Vec<String>, ProjectError> {
+        use crate::data::element::{Circuit, Topology};
+        let Some(NodeKind::Board {
+            components: wanted, ..
+        }) = self.geometry.get(id).map(|node| node.kind().clone())
+        else {
+            return Ok(Vec::new());
+        };
+        let (found, mut notes) = board::components(board);
+        let mut references: HashSet<String> = found.iter().map(|c| c.reference.clone()).collect();
+        if let Some(old) = old {
+            references.extend(board::components(old).0.into_iter().map(|c| c.reference));
+        }
+        let made: Vec<ElementId> = self
+            .elements
+            .iter()
+            .filter(|(_, element)| {
+                element.placing().parent == Some(NodeRef::Id(id))
+                    && references.contains(element.name())
+            })
+            .map(|(element, _)| element)
+            .collect();
+        for element in made {
+            self.elements.delete(element, &mut self.expressions)?;
+            self.setups.forget(Switchable::Element(element));
+        }
+        if wanted == Components::None {
+            return Ok(Vec::new());
+        }
+        let si = |quantity| self.units.si_factor(quantity);
+        let (henry, farad) = (si(Quantity::Inductance), si(Quantity::Capacitance));
+        for component in found {
+            if self
+                .elements
+                .iter()
+                .any(|(_, e)| e.name() == component.reference)
+            {
+                notes.push(format!(
+                    "{}: an element of that name exists, so it was left out",
+                    component.reference
+                ));
+                continue;
+            }
+            let value = |v: f64| Some(v.to_string());
+            let (resistance, inductance, capacitance) = match component.kind {
+                'R' if component.value <= 0.0 => {
+                    notes.push(format!(
+                        "{} is 0 Ω: a 1 mΩ resistor joins its pads",
+                        component.reference
+                    ));
+                    (value(1e-3), None, None)
+                }
+                'R' => (value(component.value), None, None),
+                'L' => (None, value(component.value / henry), None),
+                _ => (None, None, value(component.value / farad)),
+            };
+            if component.value <= 0.0 && component.kind != 'R' {
+                notes.push(format!("{} has no value: left out", component.reference));
+                continue;
+            }
+            let anchor = |at: &str| Point {
+                anchor: Some(Anchor {
+                    node: NodeRef::Id(id),
+                    at: Some(at.to_owned()),
+                }),
+                x: None,
+                y: None,
+                z: None,
+            };
+            let input = ElementInput {
+                name: component.reference.clone(),
+                position: anchor(&component.pads[0]),
+                end: Some(anchor(&component.pads[1])),
+                circuit: Circuit::Rlc {
+                    topology: Topology::Series,
+                    resistance,
+                    inductance,
+                    capacitance,
+                },
+                placing: Placing {
+                    parent: Some(NodeRef::Id(id)),
+                    gap: false,
+                },
+            };
+            self.elements
+                .create(input, self.domain.dimension(), &mut self.expressions)?;
+        }
+        Ok(notes)
+    }
+
+    /// Imports a KiCad board as a new board node.
+    fn import_board(&mut self, input: BoardImport) -> Result<BoardImported, ProjectError> {
+        let (source, board) = self.store_board(&input.file_name, input.content)?;
+        let dielectrics = self.dielectric_materials(&board, &BTreeMap::new())?;
+        let copper = match input.copper {
+            Some(copper) => copper,
+            None => self
+                .materials
+                .find_builtin(crate::data::material::BuiltinMaterial::Pec)
+                .ok_or_else(|| ProjectError::InvalidNode("the project has no PEC".into()))?,
+        };
+        let mut node = NodeInput::new(
+            input.name,
+            NodeKind::Board {
+                source,
+                copper,
+                dielectrics,
+                leave_out: Default::default(),
+                components: input.components,
+            },
+        );
+        node.parent = input.parent;
+        let id = self.create_node(node, None)?;
+        let mut notes = board.notes.clone();
+        notes.extend(self.board_elements(id, None, &board)?);
+        Ok(BoardImported { node: id, notes })
+    }
+
+    /// Replaces board node `id`'s file, keeping its settings: materials of
+    /// layers still there, what it leaves out, its components' choice.
+    fn reimport_board(
+        &mut self,
+        id: NodeId,
+        input: BoardReimport,
+    ) -> Result<BoardImported, ProjectError> {
+        let old = self.board_of(id).ok();
+        let Some(NodeKind::Board {
+            dielectrics,
+            leave_out,
+            ..
+        }) = self.geometry.get(id).map(|node| node.kind().clone())
+        else {
+            return Err(ProjectError::InvalidNode(format!(
+                "'{}' is not a board",
+                self.geometry.path(id)
+            )));
+        };
+        let (source, board) = self.store_board(&input.file_name, input.content)?;
+        let dielectrics = self.dielectric_materials(&board, &dielectrics)?;
+        let mut notes = board.notes.clone();
+        let layers: Vec<&str> = board
+            .stack
+            .iter()
+            .map(|layer| match layer {
+                crate::data::kicad::Layer::Copper { name, .. }
+                | crate::data::kicad::Layer::Dielectric { name, .. } => name.as_str(),
+            })
+            .collect();
+        for layer in &leave_out.layers {
+            if !layers.contains(&layer.as_str()) {
+                notes.push(format!(
+                    "the board has no layer '{layer}' to leave out any more"
+                ));
+            }
+        }
+        for net in &leave_out.nets {
+            if !board.copper.iter().any(|copper| &copper.net == net) {
+                notes.push(format!(
+                    "the board has no net '{net}' to leave out any more"
+                ));
+            }
+        }
+        let node = self.geometry.get_mut(id).expect("checked");
+        if let NodeKind::Board {
+            source: own_source,
+            dielectrics: own,
+            ..
+        } = node.kind_mut()
+        {
+            *own_source = source;
+            *own = dielectrics;
+        }
+        notes.extend(self.board_elements(id, old.as_deref(), &board)?);
+        Ok(BoardImported { node: id, notes })
+    }
+
     /// Creates `input` and its children; `parent` overrides its own, for
     /// children.
     fn create_node(
@@ -357,7 +670,7 @@ impl ProjectDefinition {
         mut input: NodeInput,
         parent: Option<NodeId>,
     ) -> Result<NodeId, ProjectError> {
-        self.check_material(input.kind.material())?;
+        self.check_kind(&input.kind)?;
         let parent = match parent {
             Some(parent) => Some(parent),
             None => self.geometry.check_parent(None, input.parent.as_ref())?,
@@ -397,6 +710,13 @@ impl ProjectDefinition {
         if let Some(material) = patch.material {
             self.check_material(material)?;
         }
+        for &material in patch.dielectrics.iter().flat_map(|all| all.values()) {
+            self.check_material(Some(material))?;
+        }
+        let components_before = match self.geometry.get(id).map(|node| node.kind()) {
+            Some(NodeKind::Board { components, .. }) => Some(*components),
+            _ => None,
+        };
         let parent = match &patch.parent {
             Some(parent) => Some(self.geometry.check_parent(Some(id), parent.as_ref())?),
             None => None,
@@ -413,6 +733,15 @@ impl ProjectDefinition {
         let after = self.geometry.parent(id);
         if after != before || index.is_some() {
             self.place(id, after, index);
+        }
+        let components_after = match self.geometry.get(id).map(|node| node.kind()) {
+            Some(NodeKind::Board { components, .. }) => Some(*components),
+            _ => None,
+        };
+        if components_after != components_before
+            && let Ok(board) = self.board_of(id)
+        {
+            self.board_elements(id, None, &board)?;
         }
         Ok(())
     }
@@ -632,11 +961,19 @@ impl ProjectDefinition {
             ));
         }
         for (id, node) in self.geometry.iter() {
-            if let Some(material) = node.material()
-                && !self.materials.contains(material)
+            for material in node.kind().materials() {
+                if !self.materials.contains(material) {
+                    return Err(format!(
+                        "'{}' uses missing material {material}",
+                        self.geometry.path(id)
+                    ));
+                }
+            }
+            if let NodeKind::Board { source, .. } = node.kind()
+                && !self.boards.contains_key(source)
             {
                 return Err(format!(
-                    "'{}' uses missing material {material}",
+                    "board '{}' uses missing board file {source}",
                     self.geometry.path(id)
                 ));
             }
@@ -670,7 +1007,28 @@ impl Serialize for Project {
             self.definition.counted_next_ids(),
             "an edit did not record the id counters"
         );
-        self.definition.serialize(serializer)
+        // Board files no board node uses are kept while the project is
+        // open, for undo, and not saved.
+        let used: HashSet<&str> = self
+            .definition
+            .geometry
+            .iter()
+            .filter_map(|(_, node)| match node.kind() {
+                NodeKind::Board { source, .. } => Some(source.as_str()),
+                _ => None,
+            })
+            .collect();
+        if self
+            .definition
+            .boards
+            .keys()
+            .all(|key| used.contains(key.as_str()))
+        {
+            return self.definition.serialize(serializer);
+        }
+        let mut saved = self.definition.clone();
+        saved.boards.retain(|key, _| used.contains(key.as_str()));
+        saved.serialize(serializer)
     }
 }
 
@@ -728,6 +1086,7 @@ impl Project {
             excitations: Excitations::default(),
             outputs: Outputs::default(),
             setups: Setups::default(),
+            boards: BoardFiles::default(),
             next_ids: NextIds::default(),
         }))
     }
@@ -1156,6 +1515,53 @@ impl Project {
                 Err(error)
             }
         }
+    }
+
+    /// Imports a KiCad board as a new board node, with materials for its
+    /// dielectrics and, when asked, elements for its components.
+    pub fn import_board(&mut self, input: BoardImport) -> Result<BoardImported, ProjectError> {
+        self.atomically(|definition| definition.import_board(input))
+    }
+
+    /// Replaces a board node's file, keeping its settings.
+    pub fn reimport_board(
+        &mut self,
+        id: NodeId,
+        input: BoardReimport,
+    ) -> Result<BoardImported, ProjectError> {
+        if !self.definition.geometry.contains(id) {
+            return Err(ProjectError::NodeNotFound(id));
+        }
+        self.atomically(|definition| definition.reimport_board(id, input))
+    }
+
+    /// A board node's board as the GUI shows it, in project units.
+    pub fn board_view(&self, id: NodeId) -> Result<board::BoardView, ProjectError> {
+        let board = self.board(id)?;
+        let definition = &self.definition;
+        let Some(NodeKind::Board { source, .. }) = definition.geometry.get(id).map(|n| n.kind())
+        else {
+            unreachable!("read");
+        };
+        let file = &definition.boards[source];
+        Ok(board::view(
+            file,
+            &board,
+            definition.units.si_factor(Quantity::Length),
+        ))
+    }
+
+    /// A board node's board as read from its file.
+    pub fn board(
+        &self,
+        id: NodeId,
+    ) -> Result<std::sync::Arc<crate::data::kicad::Board>, ProjectError> {
+        if !self.definition.geometry.contains(id) {
+            return Err(ProjectError::NodeNotFound(id));
+        }
+        self.definition
+            .board_of(id)
+            .map_err(ProjectError::InvalidNode)
     }
 
     /// Creates a node and its children; none if any is rejected.
@@ -5414,6 +5820,208 @@ mod tests {
             ))
             .is_err()
         );
+    }
+
+    #[test]
+    fn boards_import_model_anchor_and_reimport() {
+        use crate::data::{
+            board::{BoardImport, BoardReimport, Components, LeaveOut},
+            node::NodeKind,
+        };
+
+        const SAMPLE: &str = include_str!("kicad/sample.kicad_pcb");
+        let mut project = Project::new(
+            "board".into(),
+            Dimension::Three,
+            Units::default(),
+            Interval::new("1".into(), "3".into()),
+        )
+        .unwrap();
+        let p =
+            |x: &str, y: &str, z: &str| Point::new(Some(x.into()), Some(y.into()), Some(z.into()));
+        project
+            .create_node(NodeInput::object(
+                "space",
+                VACUUM,
+                Shape::Box {
+                    min: p("90", "-140", "-10"),
+                    max: p("150", "-90", "10"),
+                    bevels: Vec::new(),
+                },
+            ))
+            .unwrap();
+        let imported = project
+            .import_board(BoardImport {
+                name: "pcb".into(),
+                file_name: "sample.kicad_pcb".into(),
+                content: SAMPLE.into(),
+                parent: None,
+                copper: None,
+                components: Components::Lumped,
+            })
+            .unwrap();
+        let board = imported.node;
+        // C1 and R1 (0 Ω, so noted) become elements between their pads.
+        assert!(
+            imported.notes.iter().any(|note| note.contains("R1")),
+            "{:?}",
+            imported.notes
+        );
+        assert_eq!(project.definition.elements.iter().count(), 2);
+        assert_eq!(project.definition.boards.len(), 1);
+        assert!(
+            project
+                .definition
+                .materials
+                .iter()
+                .any(|(_, material)| material.name() == "FR4 εr 4.3 tanδ 0.02")
+        );
+
+        let model = project.update_model().clone();
+        assert!(model.is_valid(), "{:?}", model.issues);
+        let names: Vec<&str> = model.geometry.iter().map(|o| o.name.as_str()).collect();
+        assert!(names.contains(&"pcb/dielectric 1"), "{names:?}");
+        assert_eq!(model.geometry.len(), 1 + 1 + 2);
+        assert!(model.sheets.iter().all(|sheet| sheet.id == board));
+        assert!(
+            model
+                .sheets
+                .iter()
+                .any(|sheet| sheet.name == "pcb/B.Cu/GND/zone 1")
+        );
+        let c1 = model.elements.iter().find(|e| e.name == "C1").unwrap();
+        let x = c1
+            .position
+            .x
+            .as_ref()
+            .and_then(ExpressionValue::constant)
+            .unwrap();
+        let z = c1
+            .position
+            .z
+            .as_ref()
+            .and_then(ExpressionValue::constant)
+            .unwrap();
+        assert!((x - 0.120).abs() < 1e-12 && (z - 1.6e-3).abs() < 1e-12);
+
+        // Leaving out the ground net and moving the board.
+        project
+            .update_node(
+                board,
+                NodePatch {
+                    leave_out: Some(LeaveOut {
+                        layers: Vec::new(),
+                        nets: vec!["GND".into()],
+                    }),
+                    transform: Some(crate::data::transform::Transform {
+                        translate: Some(p("0", "0", "1")),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let model = project.update_model().clone();
+        assert!(
+            model
+                .sheets
+                .iter()
+                .all(|sheet| !sheet.name.contains("/GND/"))
+        );
+        let c1 = model.elements.iter().find(|e| e.name == "C1").unwrap();
+        let z = c1
+            .position
+            .z
+            .as_ref()
+            .and_then(ExpressionValue::constant)
+            .unwrap();
+        assert!((z - 2.6e-3).abs() < 1e-12);
+
+        // A board with C1 gone and a thicker core: settings stay, C1 goes,
+        // the old file with it.
+        let changed = SAMPLE
+            .replace("(thickness 1.6)", "(thickness 0.8)")
+            .replace("\"C1\"", "\"C9\"");
+        let again = project
+            .reimport_board(
+                board,
+                BoardReimport {
+                    file_name: "sample.kicad_pcb".into(),
+                    content: changed,
+                },
+            )
+            .unwrap();
+        assert_eq!(again.node, board);
+        let saved = |project: &Project| serde_json::to_value(project).unwrap()["boards"].clone();
+        assert_eq!(
+            saved(&project).as_object().map(|boards| boards.len()),
+            Some(1)
+        );
+        let names: Vec<String> = project
+            .definition
+            .elements
+            .iter()
+            .map(|(_, e)| e.name().to_owned())
+            .collect();
+        assert!(names.contains(&"C9".to_owned()) && !names.contains(&"C1".to_owned()));
+        let Some(NodeKind::Board { leave_out, .. }) =
+            project.definition.geometry.get(board).map(|n| n.kind())
+        else {
+            panic!("a board");
+        };
+        assert_eq!(leave_out.nets, ["GND"]);
+        let model = project.update_model().clone();
+        let c9 = model.elements.iter().find(|e| e.name == "C9").unwrap();
+        let z = c9
+            .position
+            .z
+            .as_ref()
+            .and_then(ExpressionValue::constant)
+            .unwrap();
+        assert!((z - 1.8e-3).abs() < 1e-12);
+
+        // A pad that is not there; a board in 2D.
+        let error = project
+            .create_element(ElementInput {
+                name: "bad".into(),
+                position: Point {
+                    anchor: Some(Anchor {
+                        node: NodeRef::Id(board),
+                        at: Some("J7.1".into()),
+                    }),
+                    x: None,
+                    y: None,
+                    z: None,
+                },
+                end: None,
+                circuit: crate::data::element::Circuit::Rlc {
+                    topology: crate::data::element::Topology::Series,
+                    resistance: Some("50".into()),
+                    inductance: None,
+                    capacitance: None,
+                },
+                placing: Default::default(),
+            })
+            .unwrap_err();
+        assert!(error.to_string().contains("no pad 'J7.1'"), "{error}");
+        let mut flat = project_2d();
+        assert!(
+            flat.import_board(BoardImport {
+                name: "pcb".into(),
+                file_name: "sample.kicad_pcb".into(),
+                content: SAMPLE.into(),
+                parent: None,
+                copper: None,
+                components: Components::None,
+            })
+            .is_err()
+        );
+        assert!(flat.definition.boards.is_empty());
+
+        // Deleting the board takes its elements; its file is not saved.
+        project.delete_node(board, true).unwrap();
+        assert!(saved(&project).is_null());
+        assert_eq!(project.definition.elements.iter().count(), 0);
     }
 
     #[test]

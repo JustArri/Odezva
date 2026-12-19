@@ -129,6 +129,27 @@ impl ProjectDefinition {
         anchor.node = NodeRef::Id(id);
         if let Some(at) = &anchor.at {
             let node = self.geometry.get(id).expect("resolved");
+            if let NodeKind::Board { .. } = node.kind() {
+                let board = self
+                    .board_of(id)
+                    .map_err(|error| invalid(format!("{path}.anchor: {error}")))?;
+                let pads = crate::data::board::pad_features(&board);
+                if pads.iter().any(|pad| pad.name == at.trim()) {
+                    return Ok(());
+                }
+                let some: Vec<&str> = pads
+                    .iter()
+                    .filter(|pad| !pad.name.contains('@'))
+                    .take(6)
+                    .map(|pad| pad.name.as_str())
+                    .collect();
+                return Err(invalid(format!(
+                    "{path}.anchor: board '{}' has no pad '{at}'; its pads are named by \
+                     reference and number ({}…), `@layer` drops one to a copper layer",
+                    self.geometry.path(id),
+                    some.join(", ")
+                )));
+            }
             if let NodeKind::Wire { path: points, .. } = node.kind() {
                 return check_wire_name(points.len(), at)
                     .map_err(|error| invalid(format!("{path}.anchor: {error}")));
@@ -330,6 +351,8 @@ pub(crate) struct Placer {
     shapes: BTreeMap<NodeId, Option<Shape<Real>>>,
     /// Every wire's points in its own frame, in meters, when constant.
     wires: BTreeMap<NodeId, Option<Vec<[Real; 3]>>>,
+    /// Every board's pads, in its own frame, in meters.
+    boards: BTreeMap<NodeId, Result<Vec<Feature>, String>>,
     paths: BTreeMap<NodeId, String>,
 }
 
@@ -343,6 +366,7 @@ impl Placer {
         let mut maps = BTreeMap::new();
         let mut shapes = BTreeMap::new();
         let mut wires = BTreeMap::new();
+        let mut boards = BTreeMap::new();
         let mut paths = BTreeMap::new();
         for id in nodes.ids() {
             // From the top down: the ancestors' maps, then its own.
@@ -372,6 +396,12 @@ impl Placer {
                     .collect();
                 wires.insert(id, points);
             }
+            if let NodeKind::Board { .. } = node.kind() {
+                let pads = definition
+                    .board_of(id)
+                    .map(|board| crate::data::board::pad_features(&board));
+                boards.insert(id, pads);
+            }
             paths.insert(id, nodes.path(id));
         }
         Placer {
@@ -379,6 +409,7 @@ impl Placer {
             maps,
             shapes,
             wires,
+            boards,
             paths,
         }
     }
@@ -406,6 +437,15 @@ impl Placer {
     }
 
     fn feature(&self, id: NodeId, at: &str) -> Result<Feature, String> {
+        if let Some(pads) = self.boards.get(&id) {
+            return pads
+                .as_ref()
+                .map_err(Clone::clone)?
+                .iter()
+                .find(|pad| pad.name == at.trim())
+                .cloned()
+                .ok_or_else(|| format!("board '{}' has no pad '{at}'", self.paths[&id]));
+        }
         if let Some(points) = self.wires.get(&id) {
             let points = points.as_ref().ok_or_else(|| {
                 format!(
@@ -798,6 +838,18 @@ impl ProjectDefinition {
                 point: point(map.apply(feature.point)),
                 flat: false,
             }));
+        }
+        if let Some(Ok(pads)) = placer.boards.get(&id) {
+            // The pads at their copper, not every layer they drop to.
+            points.extend(
+                pads.iter()
+                    .filter(|pad| !pad.name.contains('@'))
+                    .map(|pad| AnchorPoint {
+                        at: Some(pad.name.clone()),
+                        point: point(map.apply(pad.point)),
+                        flat: false,
+                    }),
+            );
         }
         if node.shape().is_some()
             && let Some(Some(shape)) = placer.shapes.get(&id)

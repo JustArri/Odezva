@@ -269,6 +269,15 @@ impl Materials {
         }
     }
 
+    /// Whether the electric side of material `index` takes the general
+    /// update for its dispersion alone: not in time, not nonlinear.
+    pub fn dispersive_only(&self, axis: usize, index: usize) -> bool {
+        let material = &self.axes[axis].list[index];
+        let in_time =
+            material.time_varying && (material.eps_r.is_varying() || material.sigma.is_varying());
+        !material.pec && !material.electric.is_empty() && !material.is_nonlinear() && !in_time
+    }
+
     /// Whether that side of material `index` varies in space (only: one
     /// that also varies in time is general), so takes values per point.
     pub fn space_varying(&self, electric: bool, axis: usize, index: usize) -> bool {

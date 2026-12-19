@@ -448,6 +448,7 @@ mod tests {
         let mut keys: Vec<_> = file.as_object().unwrap().keys().cloned().collect();
         // Sections left out while empty.
         keys.push("order".into());
+        keys.push("boards".into());
         let mut properties: Vec<_> = schema["properties"]
             .as_object()
             .unwrap()

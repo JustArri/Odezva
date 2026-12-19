@@ -14,6 +14,7 @@
     import symmetricIcon from '@iconify-icons/lucide/snowflake';
     import sheetIcon from '@iconify-icons/lucide/square';
     import wireIcon from '@iconify-icons/lucide/spline';
+    import boardIcon from '@iconify-icons/lucide/circuit-board';
     import minus from '@iconify-icons/lucide/minus';
     import * as edits from '$lib/edits';
     import { errorMessage } from '$lib/api/fetch';
@@ -63,7 +64,16 @@
     import ExprInput from './ExprInput.svelte';
     import TextCell from './TextCell.svelte';
     import { setupsLeavingOut } from '$lib/leaveOut';
-    import { conductorSummary, isConductor, type ConductorInfo } from '$lib/conductors';
+    import {
+        conductorMaterial,
+        conductorSummary,
+        isConductor,
+        type ConductorInfo
+    } from '$lib/conductors';
+    import { boardError, boardView, loadBoards } from '$lib/boards.svelte';
+    import { pickBoardFile, type BoardInfo } from '$lib/boards';
+    import * as api from '$lib/generated/editor/api';
+    import { ok } from '$lib/api/fetch';
     import { profileAxes } from '$lib/solids';
     import type { Axis, PointString, ShapeString } from '$lib/generated/editor/models';
     import OptionalExpr from './OptionalExpr.svelte';
@@ -87,7 +97,7 @@
     const materialOf = (id: number | null | undefined) =>
         details.materials.find((material) => material.id === id);
     const operationIcons = { union: unite, subtract, intersect };
-    const conductorIcons = { sheet: sheetIcon, wire: wireIcon };
+    const conductorIcons = { sheet: sheetIcon, wire: wireIcon, board: boardIcon };
     /** Materials a sheet or a wire may be of: conductors. */
     const conductors = $derived(
         details.materials.filter((m) => m.kind.type === 'pec' || m.kind.type === 'lossy_metal')
@@ -102,6 +112,53 @@
     const copyKinds = $derived<CopyKind[]>(
         booleans ? ['array', 'mirror', 'polar', 'symmetric'] : ['array', 'mirror']
     );
+
+    $effect(() => loadBoards(details));
+    /** What the last import or re-import left out, and why. */
+    let boardNotes = $state<string[]>([]);
+
+    const importBoard = () =>
+        attempt(async () => {
+            const file = await pickBoardFile();
+            if (!file) return;
+            const name = file.name.replace(/\.kicad_pcb$/, '').replaceAll('/', '_') || 'board';
+            const taken = new Set(details.geometry.map((node) => node.name));
+            let fresh = name;
+            for (let k = 2; taken.has(fresh); k++) fresh = `${name} ${k}`;
+            const imported = ok(
+                await api.importBoard(store.id, {
+                    name: fresh,
+                    file_name: file.name,
+                    content: file.content,
+                    parent
+                })
+            ).data;
+            boardNotes = imported.notes;
+            await select(store.id, 'geometry', imported.node);
+        });
+
+    const reimportBoard = (board: BoardInfo) =>
+        attempt(async () => {
+            const file = await pickBoardFile();
+            if (!file) return;
+            const imported = ok(
+                await api.reimportBoard(store.id, board.id, {
+                    file_name: file.name,
+                    content: file.content
+                })
+            ).data;
+            boardNotes = imported.notes;
+        });
+
+    /** A board's leave-out lists with one layer or net in or out. */
+    function leaveOutWith(board: BoardInfo, list: 'layers' | 'nets', name: string, kept: boolean) {
+        const current = {
+            layers: board.leave_out?.layers ?? [],
+            nets: board.leave_out?.nets ?? []
+        };
+        const rest = current[list].filter((entry) => entry !== name);
+        return { ...current, [list]: kept ? rest : [...rest, name] };
+    }
 
     let collapsed = $state(new Set<number>());
     const rows = $derived(treeRows(details, collapsed));
@@ -513,6 +570,21 @@
                     </span>
                 </button>
             {/each}
+            {#if space}
+                <button
+                    type="button"
+                    class="btn btn-sm text-accent hover:bg-hover size-7 px-0"
+                    title="Import a KiCad board (.kicad_pcb)"
+                    aria-label="Import a KiCad board"
+                    onclick={importBoard}>
+                    <span class="relative">
+                        <Icon icon={boardIcon} class="size-3.5" />
+                        <Icon
+                            icon={plus}
+                            class="bg-panel absolute -right-1.5 -bottom-1 size-2.5 rounded-full" />
+                    </span>
+                </button>
+            {/if}
         </div>
         {#if booleans}
             <div
@@ -577,7 +649,7 @@
                 {@const isPicked = picked.includes(row.item.id)}
                 {#if row.kind === 'conductor'}
                     {@const entry = row.item}
-                    {@const material = materialOf(entry.material)}
+                    {@const material = materialOf(conductorMaterial(entry))}
                     <li
                         role="option"
                         aria-selected={entry.id === conductor?.id}
@@ -611,7 +683,7 @@
                         </div>
                         <div class="text-muted truncate pl-5 text-xs tabular-nums">
                             {kindLabels[entry.kind].toLowerCase()} · {material?.name ??
-                                'no material'} · {conductorSummary(entry, unit)}
+                                'no material'} · {conductorSummary(details, entry, unit)}
                         </div>
                         {@render dropLine(row)}
                     </li>
@@ -839,10 +911,12 @@
                             commit={(name) => patch(target.id, { name: name.trim() })} />
                     </div>
                     <label class="flex flex-col gap-1">
-                        <span class="label">Conductor</span>
+                        <span class="label">
+                            {target.kind === 'board' ? 'Copper' : 'Conductor'}
+                        </span>
                         <select
                             class="control"
-                            value={target.material}
+                            value={conductorMaterial(target)}
                             onchange={(event) =>
                                 attempt(() =>
                                     patch(target.id, {
@@ -940,6 +1014,161 @@
                             grid. Of perfect conductor, or of lossy metal thicker than its skin
                             depth, it is opaque; thinner lossy metal passes some of a wave as its
                             sheet conductance σ·t says, so it needs its thickness.
+                        </p>
+                    </section>
+                {:else if target.kind === 'board'}
+                    {@const board = target}
+                    {@const view = boardView(details, board)}
+                    {@const failed = boardError(details, board)}
+                    {@const leftLayers = new Set(board.leave_out?.layers ?? [])}
+                    {@const leftNets = new Set(board.leave_out?.nets ?? [])}
+                    <section class="grid gap-3">
+                        <div class="flex flex-wrap items-end gap-3">
+                            <p class="text-sm">
+                                {view?.file_name ?? 'reading the board…'}
+                            </p>
+                            <button
+                                type="button"
+                                class="btn btn-sm text-accent hover:bg-hover"
+                                title="Read the board's file again, keeping these settings"
+                                onclick={() => reimportBoard(board)}>
+                                Re-import…
+                            </button>
+                            <label class="ml-auto flex flex-col gap-1">
+                                <span class="label">Components</span>
+                                <select
+                                    class="control"
+                                    value={board.components ?? 'none'}
+                                    onchange={(event) =>
+                                        attempt(() =>
+                                            patch(board.id, {
+                                                components: event.currentTarget.value as
+                                                    | 'none'
+                                                    | 'lumped'
+                                            })
+                                        )}>
+                                    <option value="none">Left out</option>
+                                    <option value="lumped">R, L, C as elements</option>
+                                </select>
+                            </label>
+                        </div>
+                        {#if failed}
+                            <p class="text-danger text-xs">{failed}</p>
+                        {/if}
+                        {#if boardNotes.length}
+                            <ul class="text-muted list-disc pl-5 text-xs">
+                                {#each boardNotes as note, k (k)}
+                                    <li>{note}</li>
+                                {/each}
+                            </ul>
+                        {/if}
+                        {#if view}
+                            <div class="grid gap-1">
+                                <span class="label">Stackup, top first</span>
+                                <div
+                                    class="text-muted grid grid-cols-[1.5rem_1fr_6rem_1fr] gap-2 text-xs">
+                                    <span></span>
+                                    <span>Layer</span>
+                                    <span>Height ({unit})</span>
+                                    <span>Material</span>
+                                </div>
+                                {#each view.layers as layer (layer.name)}
+                                    <label
+                                        class="grid grid-cols-[1.5rem_1fr_6rem_1fr] items-center gap-2 text-sm">
+                                        <input
+                                            type="checkbox"
+                                            checked={!leftLayers.has(layer.name)}
+                                            onchange={(event) =>
+                                                attempt(() =>
+                                                    patch(board.id, {
+                                                        leave_out: leaveOutWith(
+                                                            board,
+                                                            'layers',
+                                                            layer.name,
+                                                            event.currentTarget.checked
+                                                        )
+                                                    })
+                                                )} />
+                                        <span class:text-muted={leftLayers.has(layer.name)}>
+                                            {layer.name}
+                                        </span>
+                                        <span class="text-muted tabular-nums">
+                                            {layer.copper
+                                                ? formatNumber(layer.top)
+                                                : `${formatNumber(layer.bottom)} – ${formatNumber(layer.top)}`}
+                                        </span>
+                                        {#if layer.copper}
+                                            <span class="text-muted text-xs">copper</span>
+                                        {:else}
+                                            <select
+                                                class="control"
+                                                value={board.dielectrics?.[layer.name] ?? ''}
+                                                onchange={(event) =>
+                                                    attempt(() =>
+                                                        patch(board.id, {
+                                                            dielectrics: {
+                                                                ...board.dielectrics,
+                                                                [layer.name]: Number(
+                                                                    event.currentTarget.value
+                                                                )
+                                                            }
+                                                        })
+                                                    )}>
+                                                {#each details.materials as material (material.id)}
+                                                    <option value={material.id}>
+                                                        {material.name}
+                                                    </option>
+                                                {/each}
+                                            </select>
+                                        {/if}
+                                    </label>
+                                {/each}
+                            </div>
+                            {#if view.nets.length}
+                                <div class="grid gap-1">
+                                    <span class="label">Nets</span>
+                                    <div
+                                        class="grid max-h-48 grid-cols-2 gap-x-3 gap-y-1 overflow-y-auto text-sm">
+                                        {#each view.nets as net (net)}
+                                            <label class="flex items-center gap-2">
+                                                <input
+                                                    type="checkbox"
+                                                    checked={!leftNets.has(net)}
+                                                    onchange={(event) =>
+                                                        attempt(() =>
+                                                            patch(board.id, {
+                                                                leave_out: leaveOutWith(
+                                                                    board,
+                                                                    'nets',
+                                                                    net,
+                                                                    event.currentTarget.checked
+                                                                )
+                                                            })
+                                                        )} />
+                                                <span
+                                                    class="truncate"
+                                                    class:text-muted={leftNets.has(net)}>
+                                                    {net}
+                                                </span>
+                                            </label>
+                                        {/each}
+                                    </div>
+                                </div>
+                            {/if}
+                            <p class="text-muted text-xs">
+                                {view.footprints.length} footprints. A port or element anchors to a pad
+                                by reference and number ({view.footprints
+                                    .flatMap((footprint) => footprint.pads)
+                                    .slice(0, 3)
+                                    .join(', ') || 'J1.1'}), and to the same point on another copper
+                                layer with @, as J1.1@B.Cu.
+                            </p>
+                        {/if}
+                        <p class="text-muted text-xs">
+                            The board sits as KiCad draws it seen from above, with its bottom copper
+                            at z = 0. Its copper is sheets, its dielectric layers the outline
+                            extruded through them, its plated holes rods of copper. The project
+                            keeps the file; re-import keeps what is set here.
                         </p>
                     </section>
                 {:else}

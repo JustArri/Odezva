@@ -47,7 +47,7 @@
         worldOutline,
         type Bounds
     } from '$lib/shapes';
-    import { shownConductors } from '$lib/conductors';
+    import { conductorMaterial, shownConductors } from '$lib/conductors';
     import {
         directions,
         features,
@@ -1385,7 +1385,7 @@
             {/each}
             <!-- Sheets: segments on the plane, drawn over the objects. -->
             {#each shownConductors(details) as { node, pieces } (node.id)}
-                {@const fill = details.materials.find((m) => m.id === node.material)}
+                {@const fill = details.materials.find((m) => m.id === conductorMaterial(node))}
                 {@const selected = inGeometry && node.id === selectedId()}
                 {#each pieces as [a, b], index (index)}
                     <line
