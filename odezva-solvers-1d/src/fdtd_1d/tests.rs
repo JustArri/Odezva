@@ -2815,6 +2815,112 @@ fn loads_graded_by_their_copy_act_as_the_loads_written_out() {
 }
 
 #[test]
+fn copied_ports_and_probes_act_as_the_ones_written_out() {
+    use odezva_core::data::{
+        anchors::Placing,
+        copies::LatticeStep,
+        excitation::Terminal,
+        node::{ExcitationCopies, NodeInput, NodeKind},
+    };
+    let mut copied = project("100");
+    let mut row = NodeInput::new(
+        "row",
+        NodeKind::Array {
+            steps: vec![LatticeStep {
+                count: "2".into(),
+                step: Point::z("20".into()),
+            }],
+        },
+    );
+    row.excitations = ExcitationCopies::Copy;
+    let row = copied.create_node(row).unwrap();
+    let inside = Placing {
+        parent: Some(row.into()),
+        gap: false,
+    };
+    let feed = copied
+        .create_excitation(ExcitationInput {
+            placing: inside.clone(),
+            name: "feed".into(),
+            signal: None,
+            kind: ExcitationKind::discrete_port_z("40"),
+        })
+        .unwrap();
+    copied
+        .create_output(OutputInput {
+            placing: inside,
+            name: "p".into(),
+            kind: OutputKind::FieldProbe {
+                field: ProbeField::E,
+                component: Component::X,
+                position: Point::z("50".into()),
+                band: None,
+                conversion: None,
+            },
+        })
+        .unwrap();
+    s_parameters(&mut copied);
+    let mut written = project("100");
+    discrete_port(&mut written, "first", "40", None);
+    discrete_port(&mut written, "second", "60", None);
+    probe(&mut written, ProbeField::E, Component::X, "50");
+    probe(&mut written, ProbeField::E, Component::X, "70");
+    s_parameters(&mut written);
+    let (copied, written) = (run(&mut copied), run(&mut written));
+
+    let terminals = |results: &Results<crate::jobs::results::Array>| {
+        results
+            .outputs
+            .iter()
+            .find_map(|output| match &output.data {
+                OutputData::SMatrix(matrix) => Some(matrix.terminals.clone()),
+                _ => None,
+            })
+            .unwrap()
+    };
+    assert_eq!(
+        terminals(&copied),
+        [Terminal::of(feed, 0, 0), Terminal::of(feed, 1, 0)]
+    );
+    let (a, b) = (s_matrix(&copied).1, s_matrix(&written).1);
+    let worst = a
+        .iter()
+        .zip(&b)
+        .flat_map(|(a, b)| (0..2).flat_map(move |i| (0..2).map(move |j| (a[i][j] - b[i][j]).abs())))
+        .fold(0.0, f64::max);
+    assert!(worst < 1e-9, "off by {worst}");
+    // Probe copy c in the run of port copy t is probe c in the run of
+    // port t written out: there, the probe at 70 and the port with id 1.
+    let probes = |results: &Results<crate::jobs::results::Array>| {
+        let mut found: Vec<(u32, Option<usize>, Vec<f64>)> = results
+            .outputs
+            .iter()
+            .enumerate()
+            .filter(|(_, output)| matches!(output.data, OutputData::TimeSignal(_)))
+            .map(|(index, output)| {
+                let copy = output.copy + u32::from(output.name.ends_with("70"));
+                let run = output
+                    .terminal
+                    .map(|terminal| terminal.copy as usize + terminal.excitation.0);
+                (copy, run, signal(results, index).2)
+            })
+            .collect();
+        found.sort_by_key(|(copy, run, _)| (*copy, *run));
+        found
+    };
+    let (a, b) = (probes(&copied), probes(&written));
+    assert_eq!(a.len(), 4);
+    for ((copy, run, a), (_, _, b)) in a.iter().zip(&b) {
+        let worst = a
+            .iter()
+            .zip(b)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f64::max);
+        assert!(worst < 1e-12, "probe {copy} in run {run:?}: off by {worst}");
+    }
+}
+
+#[test]
 fn a_touchstone_block_acts_as_the_circuit_it_was_measured_from() {
     use crate::data::touchstone_block::{BlockParameter, TouchstoneBlock};
     let eta_0 = super::medium::MU_0 * C_0;
@@ -4165,6 +4271,21 @@ fn run_together(
 }
 
 #[test]
+fn a_simultaneous_run_gives_no_s_parameters() {
+    let (p1, p2) = (ExcitationId(0), ExcitationId(1));
+    let mut project = two_ports_around_a_slab(Polarization::X);
+    s_parameters(&mut project);
+    let results = run_together(&mut project, &[(p1, 0, "1", "0"), (p2, 0, "1", "0")]).unwrap();
+    assert!(
+        !results
+            .outputs
+            .iter()
+            .any(|result| matches!(result.data, OutputData::SMatrix(_)))
+    );
+    probe_spectrum(&results, None);
+}
+
+#[test]
 fn a_drives_phase_shifts_it_as_the_delay_it_stands_for() {
     // 90° at 5 GHz is a quarter of 0.2 ns, and −270° the same turn.
     let (p1, p2) = (ExcitationId(0), ExcitationId(1));
@@ -4932,6 +5053,7 @@ fn combination(drives: &[(ExcitationId, &str, &str)]) -> crate::jobs::Combinatio
             .map(
                 |&(excitation, amplitude, delay)| crate::data::setup::Drive {
                     excitation,
+                    copy: None,
                     mode: 0,
                     amplitude: Some(amplitude.into()),
                     delay: Some(delay.into()),

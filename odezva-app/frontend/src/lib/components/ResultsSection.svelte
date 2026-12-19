@@ -109,9 +109,12 @@
     );
     const parameters = $derived.by(() => {
         const output = snapshotOutput;
-        return output && snapshot
-            ? outputParameters(output.kind, snapshot.units, snapshot.excitations)
-            : [];
+        if (!output || !snapshot) return [];
+        const own = outputParameters(output.kind, snapshot.units, snapshot.excitations);
+        // The project holds copy 0; its copy node places the others.
+        return result?.copy
+            ? [{ label: 'Copy', value: `${result.copy}; places are copy 0's` }, ...own]
+            : own;
     });
     const kinds = {
         time_signal: 'time signal',

@@ -144,8 +144,8 @@ impl<'a> GridMesh<'a> {
             .iter()
             .filter(|excitation| matches!(excitation.kind, ExcitationKind::DiscretePort { .. }))
             .filter_map(|excitation| {
-                let (sheet, resistance) = edges.elements.port(excitation.id)?;
-                Some((Terminal::new(excitation.id, 0), sheet, resistance))
+                let (sheet, resistance) = edges.elements.port(excitation.source())?;
+                Some((excitation.terminal(0), sheet, resistance))
             })
             .collect();
         Self {
@@ -438,7 +438,7 @@ impl<'a> GridMesh<'a> {
                         .modes
                         .iter()
                         .find(|mode| mode.line == index)
-                        .map(|mode| FluxOwner::Port(mode.terminal.excitation))
+                        .map(|mode| FluxOwner::Port(mode.terminal.source()))
                 })
                 .unwrap_or(FluxOwner::Face(face))
         };

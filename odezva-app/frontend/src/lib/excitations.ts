@@ -12,6 +12,7 @@ import type {
 } from '$lib/generated/editor/models';
 import type { Terminal } from '$lib/generated/runtime/models';
 import { constant } from '$lib/geometry';
+import { copyNumberName } from '$lib/copies';
 import type { Vec3 } from '$lib/integrals';
 
 export const faces: Record<Face, string> = {
@@ -103,16 +104,23 @@ export function fieldText([x, y]: [number, number, number]): string {
 }
 
 /**
- * A run's name: the excitation's, with the mode when its port has several:
- * `port 1`, `port 1, mode 2`. `null` terminals are whole-run results.
+ * A run's name: the excitation's, with its copy's indices when copied
+ * and the mode when its port has several: `port 1`, `feed[2]`,
+ * `port 1, mode 2`. `null` terminals are whole-run results.
  */
 export function terminalLabel(
     details: ProjectDetails | null | undefined,
-    terminal: Terminal | null | undefined
+    terminal: Terminal | null | undefined,
+    /** Names the excitation as a whole, every copy, as a drive with no `copy` does. */
+    whole = false
 ): string {
     if (!terminal) return '';
     const excitation = details?.excitations.find((entry) => entry.id === terminal.excitation);
-    const name = excitation?.name ?? `excitation ${terminal.excitation}`;
+    const name = !excitation
+        ? `excitation ${terminal.excitation}`
+        : whole
+          ? excitation.name
+          : copyNumberName(details, excitation.name, excitation.parent, terminal.copy ?? 0, true);
     const modes = excitation && 'modes' in excitation.kind ? excitation.kind.modes.length : 1;
     return modes > 1 ? `${name}, mode ${terminal.mode + 1}` : name;
 }

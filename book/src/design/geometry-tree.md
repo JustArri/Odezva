@@ -213,9 +213,9 @@ with the arm.
   across a mirror plane join without a seam. Copies are named
   `arm[3]` in issues and anchors.
 - **Elements, ports and outputs** inside a symmetry node copy with it: a
-  loaded C₄ cell has four loads from one. A port copies only if the
-  node says so (`ports: "copy"`), since a feed usually breaks the
-  symmetry on purpose.
+  loaded C₄ cell has four loads from one. An excitation copies only if
+  the node says so (`excitations: "copy"`), since a feed usually breaks
+  the symmetry on purpose.
 - **Glide and screw** symmetry are a mirror or a turn with a shift:
   `mirror { plane, shift }` and `polar { ..., pitch }` inside an array.
 - **As a pattern**: a child that uses the copy's index (`$k`) in an
@@ -414,7 +414,7 @@ domain alone; a solver checks the rest itself, as above. Elements copy
 with their node; excitations and outputs stay in the first copy with a
 warning, as copying ports needs ports, setups and results to tell
 copies apart, which comes with the `$i` index variables (phase 4b).
-Glide and screw symmetry and `ports: "copy"` wait for those too.
+Glide and screw symmetry wait for those too.
 
 *Built* (phase 4b, 2026-12-19): `$i`, `$j` and `$k` of the nearest
 array and `$n` of the nearest mirror, polar or symmetric node, an inner
@@ -426,6 +426,16 @@ constants, sharing every entry that uses none, so graded copies cost no
 evaluation at run time beyond what time-varying values already do. A
 node whose contents use its indices is a `pattern` in the model's list.
 Ports and outputs that copy are phase 4c.
+
+*Built* (phase 4c, 2026-12-19): outputs copy with their node, each
+copy's results keyed by its number; excitations copy when the node says
+`excitations: "copy"`, covering every placed excitation rather than
+ports alone, chosen so a source array needs nothing more. A terminal
+carries the copy as a flat number, chosen over an index path for short
+keys and dataset names (`e0c5m1`); people see the path, `feed[1,2]`. A
+drive of a copied excitation drives every copy, its fields graded by
+the copy's indices, chosen over a drive per copy, so beam steering is one
+drive; `copy` picks one.
 
 ### Loads in cells
 
@@ -517,8 +527,8 @@ page has the details.
    [array](arrays.md) node, elements that copy, the model's list of
    copy nodes: *done*; (b) `$i`, `$j`, `$k`, `$n` in expressions, so
    copies and their loads grade: *done*; (c) ports and outputs that copy,
-   with terminals and results by copy. Reducing runs by them is the
-   solvers' step after.
+   with terminals and results by copy: *done*. Reducing runs by them is
+   the solvers' step after.
 5. **Sheets and wires** in the 2D and 3D FDTD, CPU and GPU.
 6. **KiCad boards**: the stackup, copper, vias, overrides, re-import,
    components as lumped elements.

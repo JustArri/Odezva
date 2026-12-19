@@ -52,7 +52,7 @@ use crate::{
 use odezva_core::{
     data::{
         element::{Circuit, DIODE_PARAMETERS, DiodeBias, ElementId, Topology},
-        excitation::{ExcitationId, ExcitationKind},
+        excitation::{ExcitationCopy, ExcitationKind},
         field::{ExprField, Quantity},
         geometry::Point,
         material::{MaterialId, lossy_metal::Branch},
@@ -71,8 +71,8 @@ use odezva_solver::jobs::{results::Complex, solver::SolverInput};
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Owner {
     Element(ElementId),
-    Port(ExcitationId),
-    Source(ExcitationId),
+    Port(ExcitationCopy),
+    Source(ExcitationCopy),
     /// The face of a lossy metal.
     Surface(MaterialId),
 }
@@ -530,7 +530,7 @@ impl Elements {
                         None => DEFAULT_IMPEDANCE,
                     };
                     (
-                        Owner::Port(excitation.id),
+                        Owner::Port(excitation.source()),
                         Kind::Rlc {
                             topology: Topology::Parallel,
                             resistance: Some(Property::Constant(resistance)),
@@ -545,7 +545,7 @@ impl Elements {
                     voltage,
                     ..
                 } => (
-                    Owner::Source(excitation.id),
+                    Owner::Source(excitation.source()),
                     source(true, &polarization.angle, pitch, voltage)?,
                 ),
                 ExcitationKind::CurrentSource {
@@ -554,7 +554,7 @@ impl Elements {
                     current,
                     ..
                 } => (
-                    Owner::Source(excitation.id),
+                    Owner::Source(excitation.source()),
                     source(false, &polarization.angle, pitch, current)?,
                 ),
                 ExcitationKind::PlaneWave { .. }
@@ -583,7 +583,7 @@ impl Elements {
     }
 
     /// The sheet of the discrete port `id`, and its resistance, Ω.
-    pub fn port(&self, id: ExcitationId) -> Option<(usize, f64)> {
+    pub fn port(&self, id: ExcitationCopy) -> Option<(usize, f64)> {
         self.list
             .iter()
             .enumerate()
@@ -601,7 +601,7 @@ impl Elements {
 
     /// The sheet of the voltage or current source `id`, and its direction,
     /// radians from +x towards +y.
-    pub fn source(&self, id: ExcitationId) -> Option<(usize, f64)> {
+    pub fn source(&self, id: ExcitationCopy) -> Option<(usize, f64)> {
         self.list
             .iter()
             .enumerate()

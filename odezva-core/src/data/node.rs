@@ -53,6 +53,24 @@ fn enabled() -> bool {
     true
 }
 
+/// What a copy node does with the excitations inside it.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExcitationCopies {
+    /// They stay in copy 0: a feed usually breaks the symmetry on purpose.
+    #[default]
+    First,
+    /// Each copy has its own, a terminal per copy.
+    Copy,
+}
+
+impl ExcitationCopies {
+    pub fn is_first(&self) -> bool {
+        *self == ExcitationCopies::First
+    }
+}
+
 /// `None`, without the `Default` bound `#[serde(default)]` puts on `F`.
 fn none<T>() -> Option<T> {
     None
@@ -362,6 +380,10 @@ pub struct NodeInput {
     /// Absent means enabled.
     #[serde(default = "enabled")]
     pub enabled: bool,
+    /// A copy node's: `copy` gives every copy its own excitations; absent,
+    /// they stay in copy 0.
+    #[serde(default, skip_serializing_if = "ExcitationCopies::is_first")]
+    pub excitations: ExcitationCopies,
     /// Applied to the node, before its parents' transforms. Absent is the
     /// identity.
     #[serde(default, skip_serializing_if = "Transform::is_identity")]
@@ -387,6 +409,7 @@ impl NodeInput {
             name: name.into(),
             kind,
             enabled: true,
+            excitations: ExcitationCopies::First,
             transform: Transform::default(),
             parent: None,
             index: None,
@@ -479,6 +502,8 @@ pub struct NodePatch {
     pub count: Option<String>,
     /// A symmetric node's.
     pub group: Option<PointGroup>,
+    /// A copy node's.
+    pub excitations: Option<ExcitationCopies>,
     pub enabled: Option<bool>,
     /// Replaces the whole transform; `{}` is the identity.
     pub transform: Option<Transform<String>>,
@@ -501,6 +526,9 @@ pub struct NodeInfo {
     pub kind: NodeKind<ExprInfo>,
     /// A disabled node, and all in it, is not in the model.
     pub enabled: bool,
+    /// A copy node's: whether its copies have their own excitations.
+    #[serde(default, skip_serializing_if = "ExcitationCopies::is_first")]
+    pub excitations: ExcitationCopies,
     pub transform: Transform<ExprInfo>,
     pub parent: Option<NodeId>,
     /// Its place among its siblings, from 0; where objects overlap, the
@@ -564,6 +592,8 @@ pub struct Node {
     kind: NodeKind<ExprField>,
     #[serde(default = "enabled")]
     enabled: bool,
+    #[serde(default, skip_serializing_if = "ExcitationCopies::is_first")]
+    excitations: ExcitationCopies,
     #[serde(default, skip_serializing_if = "Transform::is_identity")]
     transform: Transform<ExprField>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -601,6 +631,10 @@ impl Node {
 
     pub fn enabled(&self) -> bool {
         self.enabled
+    }
+
+    pub fn excitations(&self) -> ExcitationCopies {
+        self.excitations
     }
 
     pub fn transform(&self) -> &Transform<ExprField> {
@@ -853,6 +887,7 @@ impl Nodes {
             name: node.name.clone(),
             kind: node.kind_info(engine),
             enabled: node.enabled,
+            excitations: node.excitations,
             transform: field_infos(&node.transform, engine),
             parent: node.parent,
             index,
@@ -949,6 +984,13 @@ impl Nodes {
         let name = self.check_name(&input.name, parent, None)?;
         check_input_kind(&input.kind, dimension)?;
         check_input_transform(&input.transform, dimension)?;
+        if !input.excitations.is_first() && !input.kind.copying_kind() {
+            return Err(ProjectError::InvalidNode(format!(
+                "a {} has no excitations to copy; only array, mirror, polar and symmetric \
+                 nodes do",
+                input.kind.name()
+            )));
+        }
         let (kind, mut changes) = create_fields(input.kind, engine)?;
         let (transform, transform_changes) = create_fields(input.transform, engine)?;
         changes.merge(transform_changes);
@@ -956,6 +998,7 @@ impl Nodes {
             name,
             kind,
             enabled: input.enabled,
+            excitations: input.excitations,
             transform,
             parent,
         });
@@ -1007,6 +1050,11 @@ impl Nodes {
             ),
             (patch.count.is_some(), "count", &["polar"]),
             (patch.group.is_some(), "group", &["symmetric"]),
+            (
+                patch.excitations.is_some(),
+                "excitations",
+                &["array", "mirror", "polar", "symmetric"],
+            ),
         ] {
             if given && !is(kinds) {
                 return refuse(field);
@@ -1081,6 +1129,9 @@ impl Nodes {
         }
         if let Some(enabled) = patch.enabled {
             node.enabled = enabled;
+        }
+        if let Some(excitations) = patch.excitations {
+            node.excitations = excitations;
         }
         if let Some(parent) = parent {
             node.parent = parent;

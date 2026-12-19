@@ -53,16 +53,12 @@ pub fn combine(
     let delays = model.drive_delays(&setup.setup).map_err(failed)?;
     let mut drives = Vec::new();
     for (drive, delay) in simultaneous.drives.iter().zip(delays) {
-        let excitation = model
-            .excitations
-            .iter()
-            .find(|excitation| excitation.id == drive.excitation)
-            .ok_or_else(|| {
-                failed(format!(
-                    "excitation {} is not in the model",
-                    drive.excitation
-                ))
-            })?;
+        let excitation = model.excitation(drive.terminal()).ok_or_else(|| {
+            failed(format!(
+                "excitation {} is not in the model",
+                drive.terminal()
+            ))
+        })?;
         let amplitude = drive
             .amplitude
             .as_ref()
@@ -84,7 +80,7 @@ pub fn combine(
         let runs: Vec<_> = source
             .outputs
             .iter()
-            .filter(|result| result.output == output.id)
+            .filter(|result| result.output == output.id && result.copy == output.copy)
             .collect();
         let mut skip = |why: &str| {
             results
@@ -138,6 +134,7 @@ pub fn combine(
         results.outputs.push(OutputResult {
             output: output.id,
             name: output.name.clone(),
+            copy: output.copy,
             terminal: None,
             data,
         });

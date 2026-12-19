@@ -37,7 +37,9 @@ use crate::{
             SignalType, SolverInfo,
         },
         domain::{Boundary, Dimension, Face},
-        excitation::{ExcitationId, ExcitationKind, FieldData, Mode, Terminal, plane_wave_vectors},
+        excitation::{
+            ExcitationCopy, ExcitationKind, FieldData, Mode, Terminal, plane_wave_vectors,
+        },
         field::Quantity,
         geometry::Axis,
         material::{MaterialId, MaterialKind},
@@ -1175,7 +1177,7 @@ impl<'a> Problem<'a> {
                 // Its waves are referred to its own resistance.
                 ExcitationKind::DiscretePort { .. } => {
                     let (sheet, resistance) = elements
-                        .port(excitation.id)
+                        .port(excitation.source())
                         .ok_or("a discrete port without its sheet")?;
                     (elements.list[sheet].node, resistance, resistance, 0.0)
                 }
@@ -1190,7 +1192,7 @@ impl<'a> Problem<'a> {
                     return Err("1D ports have TEM modes only".into());
                 };
                 ports.push(Port {
-                    terminal: Terminal::new(excitation.id, index),
+                    terminal: excitation.terminal(index),
                     node,
                     polarization: Polarization::new(constant(
                         &polarization.angle,
@@ -1226,7 +1228,7 @@ impl<'a> Problem<'a> {
                 amplitude: 1.0,
                 delay: 0.0,
             }],
-            reference: self.excitation(terminal.excitation)?.signal,
+            reference: self.excitation(terminal)?.signal,
         })
     }
 
@@ -1255,7 +1257,7 @@ impl<'a> Problem<'a> {
         let first = drives.first().ok_or("a simultaneous run needs a drive")?;
         let reference = match simultaneous.reference_signal {
             Some(signal) => signal,
-            None => self.excitation(first.terminal.excitation)?.signal,
+            None => self.excitation(first.terminal)?.signal,
         };
         Ok(Some(RunPlan {
             terminal: None,
@@ -1295,7 +1297,7 @@ impl<'a> Problem<'a> {
         let mut drivers = Vec::new();
         for drive in &run_plan.drives {
             let mut major = Driver::new(input, self, drive)?;
-            let excitation = self.excitation(drive.terminal.excitation)?;
+            let excitation = self.excitation(drive.terminal)?;
             if let ExcitationKind::FieldSource { data, .. } = &excitation.kind {
                 drivers.extend(self.field_drivers(input, drive, data)?);
                 continue;
@@ -1399,12 +1401,10 @@ impl<'a> Problem<'a> {
         Ok(drivers)
     }
 
-    fn excitation(&self, id: ExcitationId) -> Result<&ModelExcitation, String> {
+    fn excitation(&self, terminal: Terminal) -> Result<&ModelExcitation, String> {
         self.model
-            .excitations
-            .iter()
-            .find(|excitation| excitation.id == id)
-            .ok_or_else(|| format!("excitation {id} is not in the model"))
+            .excitation(terminal)
+            .ok_or_else(|| format!("excitation {terminal} is not in the model"))
     }
 
     /// Solves a run and returns what the recording made of it, and the
@@ -1956,8 +1956,8 @@ struct Driver {
 
 impl Driver {
     fn new(input: &SolverInput, problem: &Problem, drive: &DriveSpec) -> Result<Self, String> {
-        let id = drive.terminal.excitation;
-        let excitation = problem.excitation(id)?;
+        let id = drive.terminal.source();
+        let excitation = problem.excitation(drive.terminal)?;
         Ok(Self {
             terminal: drive.terminal,
             name: excitation.name.clone(),
@@ -2012,7 +2012,7 @@ impl Source {
     fn new(
         grid: &Grid,
         (elements, densities): (&Elements, &Densities),
-        id: ExcitationId,
+        id: ExcitationCopy,
         kind: &ExcitationKind<ExpressionValue>,
         mode: usize,
     ) -> Result<Self, String> {

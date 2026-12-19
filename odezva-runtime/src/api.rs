@@ -363,6 +363,12 @@ struct OutputPath {
 }
 
 #[derive(Deserialize, IntoParams)]
+struct CopyQuery {
+    /// The output's copy, in copy nodes; absent, copy 0.
+    copy: Option<u32>,
+}
+
+#[derive(Deserialize, IntoParams)]
 struct NetworkQuery {
     /// `s` (default), `z` or `y`.
     #[serde(default)]
@@ -933,7 +939,7 @@ async fn touchstone(
 #[utoipa::path(
     get,
     path = "/{job_id}/results/{output_id}/vtk",
-    params(OutputPath),
+    params(OutputPath, CopyQuery),
     description = "A field or scalar map as VTK XML, for ParaView, VisIt or PyVista: a snapshot \
         as one rectilinear grid (`.vtr`) with the phasor's real and imaginary parts as vectors \
         (`E_re`, `E_im`), a series as a zip of a `.pvd` collection and a `.vtr` per frame. \
@@ -948,9 +954,10 @@ async fn touchstone(
 async fn vtk(
     State(state): State<RuntimeState>,
     Path(OutputPath { job_id, output_id }): Path<OutputPath>,
+    Query(CopyQuery { copy }): Query<CopyQuery>,
 ) -> JobResult<Response> {
     let (name, content_type, bytes) = blocking(&state, move |jobs| {
-        Ok(jobs.store().vtk(job_id, output_id)?)
+        Ok(jobs.store().vtk(job_id, output_id, copy.unwrap_or(0))?)
     })
     .await?;
     Ok((

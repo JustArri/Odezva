@@ -515,3 +515,13 @@ its shape; a copy node's steps, counts and origin were left out, so a
 job with one stopped when the model read them. A node now gives every
 field of its kind, which also brings copy nodes into unit rescaling. A
 solver test runs graded loads in an array.
+
+## A joint run that asked for S-parameters
+
+A run of drives together excites no port alone, so it has no column of
+an S-matrix. The model leaves the S-parameter outputs' port checks out
+of a joint setup, yet the solvers still built every S-matrix after the
+runs, and a joint run in any project with S-parameters failed with
+"terminal … was not excited". The job now builds S-matrices only when
+each port runs alone; a joint run gives active S-parameters. A 1D test
+runs two ports together with an S-parameter output.

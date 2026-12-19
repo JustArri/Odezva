@@ -3632,6 +3632,146 @@ mod tests {
     }
 
     #[test]
+    fn copy_nodes_copy_excitations_when_asked_and_outputs_always() {
+        use crate::data::{
+            anchors::Placing,
+            copies::LatticeStep,
+            excitation::{ExcitationInput, ExcitationKind, Terminal},
+            node::{ExcitationCopies, NodeKind},
+            output::Component,
+            setup::{SetupInput, SolverSetup},
+        };
+        let mut project = project();
+        add(&mut project, "0", "40");
+        let mut row = NodeInput::new(
+            "row",
+            NodeKind::Array {
+                steps: vec![LatticeStep {
+                    count: "3".into(),
+                    step: Point::z("10".into()),
+                }],
+            },
+        );
+        row.excitations = ExcitationCopies::Copy;
+        let row = project.create_node(row).unwrap();
+        let inside = Placing {
+            parent: Some(row.into()),
+            gap: false,
+        };
+        let feed = project
+            .create_excitation(ExcitationInput {
+                placing: inside.clone(),
+                name: "feed".into(),
+                signal: None,
+                kind: ExcitationKind::discrete_port_z("5"),
+            })
+            .unwrap();
+        let mut input = probe("p", Component::X, "6");
+        input.placing = inside;
+        project.create_output(input).unwrap();
+        // Each copy driven a quarter period after the last.
+        let mut setup = SolverSetup::new("fdtd_1d").with_drives(&[(feed, 0, "1", "0")]);
+        setup.simultaneous.as_mut().unwrap().drives[0].phase = Some("90 * $i".into());
+        project
+            .create_setup(SetupInput {
+                name: "steered".into(),
+                setup,
+            })
+            .unwrap();
+
+        let model = project.update_model().clone();
+        assert!(model.is_valid(), "{:?}", model.issues);
+        assert!(model.warnings.is_empty(), "{:?}", model.warnings);
+        let names: Vec<_> = model.excitations.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["feed[0]", "feed[1]", "feed[2]"]);
+        let z = |kind: &ExcitationKind<ExpressionValue>| match kind {
+            ExcitationKind::DiscretePort { position, .. } => position.z.as_ref()?.constant(),
+            _ => None,
+        };
+        let length = Units::default().si_factor(Quantity::Length);
+        assert_eq!(z(&model.excitations[2].kind), Some(25.0 * length));
+        assert_eq!(model.excitations[2].indices.i, 2);
+        assert_eq!(
+            model.terminals(&[feed]),
+            (0..3)
+                .map(|copy| Terminal::of(feed, copy, 0))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(Terminal::of(feed, 2, 0).to_string(), format!("e{feed}c2m0"));
+        let probes: Vec<_> = model
+            .outputs
+            .iter()
+            .map(|o| (o.name.as_str(), o.copy))
+            .collect();
+        assert_eq!(probes, [("p[0]", 0), ("p[1]", 1), ("p[2]", 2)]);
+        let drives = model.setups[0].setup.drives();
+        let phases: Vec<_> = drives
+            .iter()
+            .map(|drive| (drive.copy, drive.phase.as_ref().and_then(|p| p.constant())))
+            .collect();
+        let quarter = std::f64::consts::FRAC_PI_2;
+        assert_eq!(
+            phases,
+            [
+                (Some(0), Some(0.0)),
+                (Some(1), Some(quarter)),
+                (Some(2), Some(2.0 * quarter))
+            ]
+        );
+
+        // A drive of one copy that is not there.
+        let mut setup = SolverSetup::new("fdtd_1d").with_drives(&[(feed, 0, "1", "0")]);
+        setup.simultaneous.as_mut().unwrap().drives[0].copy = Some(3);
+        let missing = project
+            .create_setup(SetupInput {
+                name: "missing".into(),
+                setup,
+            })
+            .unwrap();
+        let model = project.update_model().clone();
+        let report = model
+            .setup_issues
+            .iter()
+            .find(|report| report.setup == missing)
+            .unwrap();
+        assert!(
+            report
+                .issues
+                .iter()
+                .any(|issue| issue.code == IssueCode::OutOfRange
+                    && issue.field.as_deref() == Some("simultaneous.drives[0].copy")),
+            "{:?}",
+            report.issues
+        );
+
+        // Without `excitations: "copy"` the feed stays in copy 0, while the
+        // probe still copies.
+        project
+            .update_node(
+                row,
+                NodePatch {
+                    excitations: Some(ExcitationCopies::First),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let model = project.update_model().clone();
+        assert_eq!(model.excitations.len(), 1);
+        assert_eq!(model.excitations[0].name, "feed");
+        assert_eq!(model.outputs.len(), 3);
+        // The steered drive's $i is now 0, with a warning.
+        assert!(
+            model
+                .warnings
+                .iter()
+                .any(|w| w.code == IssueCode::InvalidReference
+                    && w.field.as_deref() == Some("simultaneous.drives[0]")),
+            "{:?}",
+            model.warnings
+        );
+    }
+
+    #[test]
     fn discrete_ports_are_checked_like_elements() {
         use crate::data::excitation::{ExcitationInput, ExcitationKind, Mode, Polarization};
         let mut project = project();
@@ -5321,7 +5461,7 @@ mod tests {
         assert_eq!(model.geometry[0].body.leaves().len(), 24);
         assert_eq!(model.elements.len(), 24);
         assert_eq!(model.elements[9].name, "load[1][1]");
-        assert_eq!(model.elements[9].copy, vec![1, 1]);
+        assert_eq!(model.elements[9].index, vec![1, 1]);
         assert_eq!(at(&project, 27.0, 5.4), Some(arm));
 
         // Counts must be whole; fields of other kinds are refused.

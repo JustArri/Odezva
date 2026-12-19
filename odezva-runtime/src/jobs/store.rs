@@ -383,6 +383,7 @@ impl JobStore {
             outputs.push(crate::jobs::results::OutputResult {
                 output: result.output,
                 name: result.name,
+                copy: result.copy,
                 terminal: result.terminal,
                 data,
             });
@@ -632,7 +633,10 @@ impl JobStore {
                 index + 1,
                 excitation.map_or_else(
                     || format!("excitation {}", terminal.excitation.0),
-                    |e| e.name.clone()
+                    |e| match terminal.copy {
+                        0 => e.name.clone(),
+                        copy => format!("{}, copy {copy}", e.name),
+                    }
                 )
             );
             let (modes, plane) = match excitation.map(|e| &e.kind) {
@@ -670,22 +674,23 @@ impl JobStore {
         ))
     }
 
-    /// Output `output`'s field or scalar map as VTK: its file name, its
-    /// content type and its bytes. A snapshot is one file with the
-    /// phasor's real and imaginary parts; a series a zip of a `.pvd` and a
-    /// file per frame. A grid's files are `.vtr`, with the points'
+    /// Output `output`'s field or scalar map, in its copy `copy`, as VTK:
+    /// its file name, its content type and its bytes. A snapshot is one
+    /// file with the phasor's real and imaginary parts; a series a zip of a
+    /// `.pvd` and a file per frame. A grid's files are `.vtr`, with the points'
     /// materials when the result has them (−1 where none); a surface's are
     /// `.vtp`, triangles with their values and conductors as cell data.
     pub fn vtk(
         &self,
         id: JobId,
         output: OutputId,
+        copy: u32,
     ) -> Result<(String, &'static str, Vec<u8>), StoreError> {
         let index = self.results(id)?;
         let result = index
             .outputs
             .into_iter()
-            .find(|result| result.output == output)
+            .find(|result| result.output == output && result.copy == copy)
             .ok_or_else(|| StoreError::Invalid(format!("job {id} has no output {output}")))?;
         let spec = self.spec(id)?;
         let field = spec

@@ -8,7 +8,7 @@ use super::packed::{Encoding, Packed};
 use crate::data::{
     domain::Face,
     element::ElementId,
-    excitation::{ExcitationId, Terminal},
+    excitation::{ExcitationCopy, Terminal},
     material::MaterialId,
     output::OutputId,
 };
@@ -789,7 +789,7 @@ pub struct EnergyBalance<A> {
     /// The ports whose stretch of the faces is measured by its flux, in
     /// the order of `other_modes`' rows.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub other_mode_ports: Vec<ExcitationId>,
+    pub other_mode_ports: Vec<ExcitationCopy>,
     /// `[ports, frequencies]`: the power each port takes away in modes it
     /// does not list, or as radiation that is not guided. Only where ports
     /// are measured by their flux (2D).
@@ -1262,16 +1262,27 @@ impl<A> OutputData<A> {
 pub struct OutputResult<A> {
     pub output: OutputId,
     pub name: String,
+    /// The output's copy, in copy nodes; 0 when it is not copied.
+    #[serde(default, skip_serializing_if = "is_zero_copy")]
+    pub copy: u32,
     /// The terminal solved alone, or `None` for results of the whole run.
     pub terminal: Option<Terminal>,
     pub data: OutputData<A>,
 }
 
+fn is_zero_copy(copy: &u32) -> bool {
+    *copy == 0
+}
+
 impl<A> OutputResult<A> {
     /// The dataset name of one of this result's arrays, unique within the
-    /// output: `values`, or `e0m1.values` for mode 1 of excitation 0.
+    /// output: `values`, `e0m1.values` for mode 1 of excitation 0, and
+    /// `c2.e0m1.values` in the output's copy 2.
     pub fn dataset(&self, array: &str) -> String {
-        dataset_name(self.terminal, array)
+        match self.copy {
+            0 => dataset_name(self.terminal, array),
+            copy => format!("c{copy}.{}", dataset_name(self.terminal, array)),
+        }
     }
 }
 

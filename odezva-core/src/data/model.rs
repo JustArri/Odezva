@@ -15,7 +15,8 @@ use crate::{
         domain::{Boundary, Dimension, Face, Faces},
         element::{Circuit, ElementId, Elements},
         excitation::{
-            ExcitationId, ExcitationKind, Excitations, Mode, PortRegion, System, Terminal,
+            ExcitationCopy, ExcitationId, ExcitationKind, Excitations, Mode, PortRegion, System,
+            Terminal,
         },
         field::{
             ExprField, FieldSet, FieldSpec, Quantity, copy_variables, field_values, field_values_at,
@@ -28,9 +29,12 @@ use crate::{
         node::{NodeId, NodeKind, Nodes, Operation},
         object::Shape,
         output::{Component, MAX_ORDER, Orders, OutputId, OutputKind, Outputs, Sampling},
-        placing::Placer,
+        placing::{Placer, move_excitation, move_spots},
         project::{FREQUENCY_END, FREQUENCY_START, ProjectDefinition},
-        setup::{Disabled, Drive, SetupId, SolverSetup, Switchable},
+        setup::{
+            DRIVE_AMPLITUDE, DRIVE_DELAY, DRIVE_PHASE, Disabled, Drive, SetupId, SolverSetup,
+            Switchable,
+        },
         shapes::{Outline, ShapeError, constant_shape},
         signal::{SignalId, SignalKind, Signals},
         touchstone_block::BlockFit,
@@ -324,6 +328,9 @@ pub struct ModelCopies {
     /// pattern, not a symmetry or lattice a solver may reduce a run by.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pattern: bool,
+    /// Its copies have their own excitations (`excitations: "copy"`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub excitations: bool,
 }
 
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -409,7 +416,7 @@ pub struct ModelElement {
     /// Which copy it is, when it sits in copy nodes: their indices, the
     /// outermost node's first. Its name ends in them, as `load[2][1,0]`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub copy: Vec<usize>,
+    pub index: Vec<usize>,
     /// The values of `$i`, `$j`, `$k` and `$n` for it, with which a solver
     /// evaluates its values that vary in time.
     #[serde(default, skip_serializing_if = "CopyIndex::is_zero")]
@@ -437,9 +444,44 @@ pub struct ModelSignal {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ModelExcitation {
     pub id: ExcitationId,
+    /// Its name; in copy nodes that copy excitations, with its copy's
+    /// indices, as `feed[2][1,0]`.
     pub name: String,
     pub signal: SignalId,
     pub kind: ExcitationKind<ExpressionValue>,
+    /// Its copy's number, as its terminals give it; 0 when not copied.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub copy: u32,
+    /// Its index in each copy node that copies it, the outermost first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub index: Vec<usize>,
+    /// The values of `$i`, `$j`, `$k` and `$n` for it, with which drives
+    /// of it were evaluated.
+    #[serde(default, skip_serializing_if = "CopyIndex::is_zero")]
+    pub indices: CopyIndex,
+}
+
+impl ModelExcitation {
+    /// Its terminal of `mode`.
+    pub fn terminal(&self, mode: usize) -> Terminal {
+        Terminal::of(self.id, self.copy, mode)
+    }
+
+    pub fn source(&self) -> ExcitationCopy {
+        ExcitationCopy {
+            excitation: self.id,
+            copy: self.copy,
+        }
+    }
+
+    /// Whether it is the excitation copy of `terminal`.
+    pub fn has(&self, terminal: Terminal) -> bool {
+        self.id == terminal.excitation && self.copy == terminal.copy
+    }
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 /// An output with its fields in SI units.
@@ -447,8 +489,15 @@ pub struct ModelExcitation {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ModelOutput {
     pub id: OutputId,
+    /// Its name; in copy nodes, with its copy's indices, as `probe[2]`.
     pub name: String,
     pub kind: OutputKind<ExpressionValue>,
+    /// Its copy's number, as its results give it; 0 when not copied.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub copy: u32,
+    /// Its index in each copy node it is in, the outermost first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub index: Vec<usize>,
 }
 
 /// A problem that makes the model unusable for a solver run.
@@ -654,19 +703,26 @@ impl Model {
     }
 
     /// The terminals of `excitations`, in order: each port mode, each plane
-    /// wave. Each is one run.
+    /// wave, of every copy. Each is one run.
     pub fn terminals(&self, excitations: &[ExcitationId]) -> Vec<Terminal> {
         excitations
             .iter()
-            .filter_map(|&id| {
+            .flat_map(|&id| {
                 self.excitations
                     .iter()
-                    .find(|excitation| excitation.id == id)
+                    .filter(move |excitation| excitation.id == id)
             })
             .flat_map(|excitation| {
-                (0..excitation.kind.terminal_count()).map(|mode| Terminal::new(excitation.id, mode))
+                (0..excitation.kind.terminal_count()).map(|mode| excitation.terminal(mode))
             })
             .collect()
+    }
+
+    /// The excitation copy of `terminal`.
+    pub fn excitation(&self, terminal: Terminal) -> Option<&ModelExcitation> {
+        self.excitations
+            .iter()
+            .find(|excitation| excitation.has(terminal))
     }
 
     /// Whether the project has no general issues. Setups have their own.
@@ -1102,11 +1158,10 @@ impl Model {
         let boundaries = domain.boundaries();
         let model_excitations = build_excitations(
             (excitations, &placer),
+            (&definition.geometry, &model_copies),
             &excluded.excitations,
-            dimension,
-            boundaries,
-            engine,
-            si,
+            (dimension, boundaries),
+            (engine, si),
             &mut issues,
         );
         let model_elements = build_elements(
@@ -1137,11 +1192,11 @@ impl Model {
         }
         let model_outputs = build_outputs(
             (outputs, &placer),
+            (&definition.geometry, &model_copies),
             &excluded,
             (excitations, &model_excitations),
             (dimension, extent.clone()),
-            engine,
-            si,
+            (engine, si),
             &mut issues,
         );
         let model_signals =
@@ -1155,51 +1210,6 @@ impl Model {
         ));
         warnings.extend(color_warnings);
         warnings.extend(geometry_warnings);
-        // Ports and outputs do not copy yet: each stays in copy 0.
-        let copied = |parent: Option<NodeId>| {
-            definition
-                .geometry
-                .ancestors(parent)
-                .into_iter()
-                .find(|&id| model_copies.iter().any(|copies| copies.id == id))
-                .map(|id| definition.geometry.path(id))
-        };
-        let once = excitations
-            .iter()
-            .filter(|(id, _)| !excluded.excitations.contains(id))
-            .filter_map(|(id, e)| {
-                let node = copied(e.placing().parent())?;
-                Some((
-                    IssueTarget::Excitation { id },
-                    format!("excitation '{}'", e.name()),
-                    node,
-                ))
-            })
-            .chain(
-                outputs
-                    .iter()
-                    .filter(|(id, _)| !excluded.outputs.contains(id))
-                    .filter_map(|(id, o)| {
-                        let node = copied(o.placing().parent())?;
-                        Some((
-                            IssueTarget::Output { id },
-                            format!("output '{}'", o.name()),
-                            node,
-                        ))
-                    }),
-            );
-        for (target, what, node) in once {
-            warnings.push(ModelIssue {
-                target,
-                field: Some("parent".into()),
-                code: IssueCode::Unsupported,
-                message: format!(
-                    "{what} is in '{node}', which copies its contents; excitations and outputs \
-                     are not copied yet, so it is only in the first copy"
-                ),
-            });
-        }
-
         let mut model_setups = Vec::new();
         let mut setup_issues = Vec::new();
         for (id, setup) in setups.iter() {
@@ -1262,11 +1272,26 @@ impl Model {
                     .copied()
                     .filter(|id| !excluded.excitations.contains(id))
                     .collect(),
-                (None, None) => model_excitations
-                    .iter()
-                    .map(|excitation| excitation.id)
-                    .collect(),
+                (None, None) => {
+                    let mut ids = Vec::new();
+                    for excitation in &model_excitations {
+                        if !ids.contains(&excitation.id) {
+                            ids.push(excitation.id);
+                        }
+                    }
+                    ids
+                }
             };
+            if values.simultaneous().is_some() {
+                let drives = drives_per_copy(
+                    (target, setup.setup()),
+                    values.drives(),
+                    &model_excitations,
+                    (engine, si),
+                    (&mut issues, &mut warnings),
+                );
+                *values.drives_mut().expect("simultaneous") = drives;
+            }
             if selected.is_empty() {
                 issues.push(ModelIssue {
                     target,
@@ -1522,6 +1547,7 @@ impl<S: Fn(Quantity) -> Real> Flattener<'_, S> {
                     })
                     .collect(),
                 pattern: false,
+                excitations: !node.excitations().is_first(),
             });
         }
         maps.into_iter()
@@ -1818,20 +1844,118 @@ fn check_drives(
                 ),
             );
         }
-        if drives[..index]
+    }
+}
+
+/// The drives of a simultaneous run, one per copy of its excitation that
+/// it drives, each naming its copy, its values evaluated there.
+fn drives_per_copy(
+    (target, stored): (IssueTarget, &SolverSetup<ExprField>),
+    drives: &[Drive<ExpressionValue>],
+    excitations: &[ModelExcitation],
+    (engine, si): (&Engine, impl Fn(Quantity) -> Real + Copy),
+    (issues, warnings): (&mut Vec<ModelIssue>, &mut Vec<ModelIssue>),
+) -> Vec<Drive<ExpressionValue>> {
+    let mut expanded: Vec<Drive<ExpressionValue>> = Vec::new();
+    for (index, drive) in drives.iter().enumerate() {
+        let path = format!("simultaneous.drives[{index}]");
+        let all: Vec<&ModelExcitation> = excitations
             .iter()
-            .any(|other| other.terminal() == drive.terminal())
+            .filter(|excitation| excitation.id == drive.excitation)
+            .collect();
+        let Some(first) = all.first() else {
+            // Left out, or not there: its own issue says so.
+            expanded.push(drive.clone());
+            continue;
+        };
+        let name = first.name.split('[').next().unwrap_or_default().to_owned();
+        let driven: Vec<&&ModelExcitation> = all
+            .iter()
+            .filter(|excitation| drive.copy.is_none_or(|copy| copy == excitation.copy))
+            .collect();
+        if let Some(copy) = drive.copy
+            && driven.is_empty()
         {
-            issue(
-                format!("simultaneous.drives[{index}]"),
-                IssueCode::Conflict,
-                format!(
-                    "'{}' mode {} is driven twice; give one drive the sum",
-                    excitation.name, drive.mode
+            issues.push(ModelIssue {
+                target,
+                field: Some(format!("{path}.copy")),
+                code: IssueCode::OutOfRange,
+                message: format!(
+                    "'{name}' has {} cop{}, numbered from 0, so copy {copy} does not exist",
+                    all.len(),
+                    if all.len() == 1 { "y" } else { "ies" }
                 ),
-            );
+            });
+        }
+        let used = stored
+            .drives()
+            .get(index)
+            .map(|drive| {
+                let fields: Vec<_> = [&drive.amplitude, &drive.delay, &drive.phase]
+                    .into_iter()
+                    .flatten()
+                    .collect();
+                fields
+                    .into_iter()
+                    .map(|field| field.copy_variables(engine))
+                    .fold(VariableDependencies::NONE, |a, b| VariableDependencies {
+                        i: a.i || b.i,
+                        j: a.j || b.j,
+                        k: a.k || b.k,
+                        n: a.n || b.n,
+                        ..a
+                    })
+            })
+            .unwrap_or(VariableDependencies::NONE);
+        if used.copies() && all.len() == 1 && first.index.is_empty() {
+            warnings.push(ModelIssue {
+                target,
+                field: Some(path.clone()),
+                code: IssueCode::InvalidReference,
+                message: format!(
+                    "drive {index} uses copy indices, but '{name}' is in no copy node that \
+                     copies excitations, so they are 0"
+                ),
+            });
+        }
+        for excitation in driven {
+            let mut each = if used.copies() {
+                let values =
+                    field_values_at(stored, engine, si, excitation.indices.restricted(used));
+                values.drives()[index].clone()
+            } else {
+                drive.clone()
+            };
+            each.copy = Some(excitation.copy);
+            for (field, spec, value) in [
+                ("amplitude", &DRIVE_AMPLITUDE, &each.amplitude),
+                ("delay", &DRIVE_DELAY, &each.delay),
+                ("phase", &DRIVE_PHASE, &each.phase),
+            ] {
+                if let Some(value) = value
+                    && used.copies()
+                {
+                    check_value(target, &format!("{path}.{field}"), spec, value, issues);
+                }
+            }
+            if expanded
+                .iter()
+                .any(|other| other.terminal() == each.terminal())
+            {
+                issues.push(ModelIssue {
+                    target,
+                    field: Some(path.clone()),
+                    code: IssueCode::Conflict,
+                    message: format!(
+                        "'{}' mode {} is driven twice; give one drive the sum",
+                        excitation.name, each.mode
+                    ),
+                });
+            }
+            expanded.push(each);
         }
     }
+    expanded
 }
 
 /// Checks every field of a group and returns their constant values, `None`
@@ -1918,287 +2042,314 @@ fn check_frequencies_of_interest(
 
 fn build_excitations(
     (excitations, placer): (&Excitations, &Placer),
+    (nodes, copies): (&Nodes, &[ModelCopies]),
     left_out: &[ExcitationId],
-    dimension: Dimension,
-    boundaries: Faces<Boundary>,
-    engine: &Engine,
-    si: impl Fn(Quantity) -> Real + Copy,
+    (dimension, boundaries): (Dimension, Faces<Boundary>),
+    (engine, si): (&Engine, impl Fn(Quantity) -> Real + Copy),
     issues: &mut Vec<ModelIssue>,
 ) -> Vec<ModelExcitation> {
     // Every port mode so far, by where it is (a face, or a discrete port
     // itself): its angle, port and mode index.
-    let mut modes: Vec<(Place, Real, &str, usize)> = Vec::new();
+    let mut modes: Vec<(Place, Real, String, usize)> = Vec::new();
     let mut model = Vec::new();
     for (id, excitation) in excitations.iter() {
         if left_out.contains(&id) {
             continue;
         }
         let target = IssueTarget::Excitation { id };
-        let mut kind = field_values(excitation.kind(), engine, si);
+        let mut placed = field_values(excitation.kind(), engine, si);
         placer.place_all(
             target,
             &format!("excitation '{}'", excitation.name()),
             excitation.placing(),
-            &mut kind,
+            &mut placed,
             issues,
         );
-        check_fields(target, "", &kind, issues);
-        let mut issue = |field: &str, code, message: String| {
-            issues.push(ModelIssue {
-                target,
-                field: Some(field.into()),
-                code,
-                message,
-            });
-        };
-
-        if let ExcitationKind::FieldSource { direction, .. } = &kind
-            && dimension == Dimension::One
-            && let Some(theta) = direction.theta.constant()
-            && theta.abs() >= ANGLE_TOLERANCE
-            && (theta - PI).abs() >= ANGLE_TOLERANCE
-        {
-            issue(
-                "direction.theta",
-                IssueCode::DimensionMismatch,
-                format!(
-                    "1D field sources launch along z: theta must be 0° or 180°, not {}°",
-                    degrees(theta)
-                ),
-            );
+        check_fields(target, "", &placed, issues);
+        let mut places = copy_places(excitation.placing().parent(), nodes, copies, true);
+        // What is nowhere in particular, a plane wave, is not copied.
+        let somewhere = !placed.clone().spots(dimension).is_empty()
+            || matches!(placed, ExcitationKind::WaveguidePort { .. });
+        if !somewhere {
+            places.truncate(1);
         }
-        if let ExcitationKind::PlaneWave { direction, .. } = &kind
-            && let Some(theta) = direction.theta.constant()
-            && let Some(phi) = direction.phi.constant()
-        {
-            let (kx, ky, kz) = (
-                theta.sin() * phi.cos(),
-                theta.sin() * phi.sin(),
-                theta.cos(),
-            );
-            let along_z = kx.abs() < ANGLE_TOLERANCE;
-            let in_plane = (theta.sin() * phi.sin()).abs() < ANGLE_TOLERANCE;
-            let allowed = match dimension {
-                Dimension::One => {
-                    if !along_z {
-                        issue(
-                            "direction.theta",
-                            IssueCode::DimensionMismatch,
-                            format!(
-                                "1D plane waves travel along z: theta must be 0° or 180°, not {}°",
-                                degrees(theta)
-                            ),
-                        );
-                    }
-                    along_z
-                }
-                Dimension::Two => {
-                    if !in_plane {
-                        issue(
-                            "direction.phi",
-                            IssueCode::DimensionMismatch,
-                            format!(
-                                "2D plane waves travel in the x–z plane: phi must be 0° or 180°, \
-                                 not {}°",
-                                degrees(phi)
-                            ),
-                        );
-                    }
-                    in_plane
-                }
-                Dimension::Three => true,
+        for (number, copy) in places.iter().enumerate() {
+            let name = format!("{}{}", excitation.name(), copy.suffix);
+            let mut kind = placed.clone();
+            if places.len() > 1
+                && let Err((field, message)) = move_excitation(&mut kind, &copy.map, dimension)
+            {
+                issues.push(ModelIssue {
+                    target,
+                    field: Some(field.clone()),
+                    code: IssueCode::Unplaceable,
+                    message: format!("excitation '{name}': {field}: {message}"),
+                });
+                break;
+            }
+            let mut issue = |field: &str, code, message: String| {
+                issues.push(ModelIssue {
+                    target,
+                    field: Some(field.into()),
+                    code,
+                    message,
+                });
             };
-            // A plane wave comes from outside the domain, through the faces
-            // it travels away from. Along a periodic axis it does not enter:
-            // the domain repeats there, with the phase of its angle.
-            let entered: Vec<(Face, Boundary)> = [
-                (kz > ANGLE_TOLERANCE, Face::ZMin),
-                (kz < -ANGLE_TOLERANCE, Face::ZMax),
-                (kx > ANGLE_TOLERANCE, Face::XMin),
-                (kx < -ANGLE_TOLERANCE, Face::XMax),
-                (ky > ANGLE_TOLERANCE, Face::YMin),
-                (ky < -ANGLE_TOLERANCE, Face::YMax),
-            ]
-            .into_iter()
-            .filter(|(enters, _)| allowed && *enters)
-            .filter_map(|(_, face)| Some((face, *boundaries.get(face)?)))
-            .filter(|(_, boundary)| *boundary != Boundary::Periodic)
-            .collect();
-            if allowed && entered.is_empty() {
+
+            if let ExcitationKind::FieldSource { direction, .. } = &kind
+                && dimension == Dimension::One
+                && let Some(theta) = direction.theta.constant()
+                && theta.abs() >= ANGLE_TOLERANCE
+                && (theta - PI).abs() >= ANGLE_TOLERANCE
+            {
                 issue(
                     "direction.theta",
-                    IssueCode::BoundaryMismatch,
+                    IssueCode::DimensionMismatch,
                     format!(
-                        "plane wave '{}' travels along periodic faces only, so it enters \
-                         through none",
-                        excitation.name()
+                        "1D field sources launch along z: theta must be 0° or 180°, not {}°",
+                        degrees(theta)
                     ),
                 );
             }
-            for (face, boundary) in entered {
-                if boundary != Boundary::Open {
+            if let ExcitationKind::PlaneWave { direction, .. } = &kind
+                && let Some(theta) = direction.theta.constant()
+                && let Some(phi) = direction.phi.constant()
+            {
+                let (kx, ky, kz) = (
+                    theta.sin() * phi.cos(),
+                    theta.sin() * phi.sin(),
+                    theta.cos(),
+                );
+                let along_z = kx.abs() < ANGLE_TOLERANCE;
+                let in_plane = (theta.sin() * phi.sin()).abs() < ANGLE_TOLERANCE;
+                let allowed = match dimension {
+                    Dimension::One => {
+                        if !along_z {
+                            issue(
+                                "direction.theta",
+                                IssueCode::DimensionMismatch,
+                                format!(
+                                    "1D plane waves travel along z: theta must be 0° or 180°, not {}°",
+                                    degrees(theta)
+                                ),
+                            );
+                        }
+                        along_z
+                    }
+                    Dimension::Two => {
+                        if !in_plane {
+                            issue(
+                                "direction.phi",
+                                IssueCode::DimensionMismatch,
+                                format!(
+                                    "2D plane waves travel in the x–z plane: phi must be 0° or 180°, \
+                                 not {}°",
+                                    degrees(phi)
+                                ),
+                            );
+                        }
+                        in_plane
+                    }
+                    Dimension::Three => true,
+                };
+                // A plane wave comes from outside the domain, through the faces
+                // it travels away from. Along a periodic axis it does not enter:
+                // the domain repeats there, with the phase of its angle.
+                let entered: Vec<(Face, Boundary)> = [
+                    (kz > ANGLE_TOLERANCE, Face::ZMin),
+                    (kz < -ANGLE_TOLERANCE, Face::ZMax),
+                    (kx > ANGLE_TOLERANCE, Face::XMin),
+                    (kx < -ANGLE_TOLERANCE, Face::XMax),
+                    (ky > ANGLE_TOLERANCE, Face::YMin),
+                    (ky < -ANGLE_TOLERANCE, Face::YMax),
+                ]
+                .into_iter()
+                .filter(|(enters, _)| allowed && *enters)
+                .filter_map(|(_, face)| Some((face, *boundaries.get(face)?)))
+                .filter(|(_, boundary)| *boundary != Boundary::Periodic)
+                .collect();
+                if allowed && entered.is_empty() {
                     issue(
                         "direction.theta",
                         IssueCode::BoundaryMismatch,
                         format!(
-                            "plane wave '{}' enters through {}, which must be open, not {}",
-                            excitation.name(),
-                            face.name(),
-                            boundary.name()
+                            "plane wave '{}' travels along periodic faces only, so it enters \
+                         through none",
+                            name
                         ),
                     );
                 }
-            }
-            // Along a wall it travels beside, a plane wave must already meet
-            // the wall's condition: E across an electric wall, H across a
-            // magnetic one. Otherwise only the total field obeys the wall,
-            // the injected and scattered fields do not, and both are wrong.
-            if let ExcitationKind::PlaneWave {
-                polarization,
-                ellipticity,
-                ..
-            } = &kind
-                && allowed
-                && let Some(psi) = polarization.angle.constant()
-            {
-                let (k, e) = super::excitation::plane_wave_vectors(theta, phi, psi);
-                let h = cross(k, e);
-                // An elliptical wave also turns E towards H.
-                let elliptical = ellipticity
-                    .as_ref()
-                    .and_then(|value| value.constant())
-                    .is_none_or(|value| value.abs() > ANGLE_TOLERANCE)
-                    && ellipticity.is_some();
-                for face in [
-                    Face::XMin,
-                    Face::XMax,
-                    Face::YMin,
-                    Face::YMax,
-                    Face::ZMin,
-                    Face::ZMax,
-                ] {
-                    let axis = face.axis() as usize;
-                    if k[axis].abs() > ANGLE_TOLERANCE {
-                        continue;
-                    }
-                    let Some(&boundary) = boundaries.get(face) else {
-                        continue;
-                    };
-                    let across = |v: [f64; 3]| (1.0_f64 - v[axis] * v[axis]).max(0.0).sqrt();
-                    let (field, along) = match boundary {
-                        Boundary::Electric => {
-                            ("E", across(e).max(if elliptical { across(h) } else { 0.0 }))
-                        }
-                        Boundary::Magnetic => {
-                            ("H", across(h).max(if elliptical { across(e) } else { 0.0 }))
-                        }
-                        Boundary::Open | Boundary::Periodic => continue,
-                    };
-                    if along > ANGLE_TOLERANCE {
+                for (face, boundary) in entered {
+                    if boundary != Boundary::Open {
                         issue(
-                            "polarization.angle",
+                            "direction.theta",
                             IssueCode::BoundaryMismatch,
                             format!(
-                                "plane wave '{}' travels along the {} face {}, with {field} \
-                                 along it, which that face holds at 0: turn the polarization \
-                                 so {field} crosses the face, or make the face open or periodic",
-                                excitation.name(),
-                                boundary.name(),
-                                face.name()
+                                "plane wave '{}' enters through {}, which must be open, not {}",
+                                name,
+                                face.name(),
+                                boundary.name()
                             ),
                         );
                     }
                 }
-            }
-        }
-        let place = match &kind {
-            ExcitationKind::WaveguidePort { face, .. } => {
-                let boundary = boundaries.get(*face).copied().unwrap_or(Boundary::Open);
-                if boundary != Boundary::Open {
-                    issue(
-                        "face",
-                        IssueCode::BoundaryMismatch,
-                        format!(
-                            "port '{}' needs an open boundary at {}, not {}",
-                            excitation.name(),
-                            face.name(),
-                            boundary.name()
-                        ),
-                    );
-                }
-                Some(Place::Face(*face))
-            }
-            ExcitationKind::DiscretePort { .. } => Some(Place::Port(id)),
-            ExcitationKind::PlaneWave { .. }
-            | ExcitationKind::VoltageSource { .. }
-            | ExcitationKind::CurrentSource { .. }
-            | ExcitationKind::CurrentDensity { .. }
-            | ExcitationKind::FieldSource { .. } => None,
-        };
-        if dimension == Dimension::Two {
-            // 2D ports are checked with the extent, in `check_ports_2d`.
-            for (index, mode) in kind.modes().iter().enumerate() {
-                if let (ExcitationKind::WaveguidePort { face, .. }, Mode::Tem { polarization, .. }) =
-                    (&kind, mode)
-                    && let Some(angle) = polarization.angle.constant()
-                    && tem_system(*face, angle).is_none()
+                // Along a wall it travels beside, a plane wave must already meet
+                // the wall's condition: E across an electric wall, H across a
+                // magnetic one. Otherwise only the total field obeys the wall,
+                // the injected and scattered fields do not, and both are wrong.
+                if let ExcitationKind::PlaneWave {
+                    polarization,
+                    ellipticity,
+                    ..
+                } = &kind
+                    && allowed
+                    && let Some(psi) = polarization.angle.constant()
                 {
-                    issue(
-                        &format!("modes[{index}].polarization.angle"),
-                        IssueCode::DimensionMismatch,
-                        format!(
-                            "mode {} of port '{}' ({}°) mixes E along y and E in the plane: \
-                             in 2D a TEM mode is at 0° or 90°; list a mode of each instead",
-                            index + 1,
-                            excitation.name(),
-                            degrees(angle)
-                        ),
-                    );
-                }
-            }
-        } else if let Some(place) = place {
-            // Modes in one place must be perpendicular, so each receives
-            // only its own wave.
-            for (index, mode) in kind.modes().iter().enumerate() {
-                let Mode::Tem { polarization, .. } = mode else {
-                    continue;
-                };
-                let Some(angle) = polarization.angle.constant() else {
-                    continue;
-                };
-                let clash = modes.iter().find(|&&(other_place, other, _, _)| {
-                    let apart = (angle - other).rem_euclid(PI);
-                    other_place == place && (apart - FRAC_PI_2).abs() > ANGLE_TOLERANCE
-                });
-                if let Some(&(_, other, port, mode)) = clash {
-                    issue(
-                        &format!("modes[{index}].polarization.angle"),
-                        IssueCode::PortConflict,
-                        format!(
-                            "mode {} of port '{}' ({}°) is not perpendicular to mode {} of \
-                             port '{port}' ({}°){}",
-                            index + 1,
-                            excitation.name(),
-                            degrees(angle),
-                            mode + 1,
-                            degrees(other),
-                            match place {
-                                Place::Face(face) => format!(" on {}", face.name()),
-                                Place::Port(_) => String::new(),
+                    let (k, e) = super::excitation::plane_wave_vectors(theta, phi, psi);
+                    let h = cross(k, e);
+                    // An elliptical wave also turns E towards H.
+                    let elliptical = ellipticity
+                        .as_ref()
+                        .and_then(|value| value.constant())
+                        .is_none_or(|value| value.abs() > ANGLE_TOLERANCE)
+                        && ellipticity.is_some();
+                    for face in [
+                        Face::XMin,
+                        Face::XMax,
+                        Face::YMin,
+                        Face::YMax,
+                        Face::ZMin,
+                        Face::ZMax,
+                    ] {
+                        let axis = face.axis() as usize;
+                        if k[axis].abs() > ANGLE_TOLERANCE {
+                            continue;
+                        }
+                        let Some(&boundary) = boundaries.get(face) else {
+                            continue;
+                        };
+                        let across = |v: [f64; 3]| (1.0_f64 - v[axis] * v[axis]).max(0.0).sqrt();
+                        let (field, along) = match boundary {
+                            Boundary::Electric => {
+                                ("E", across(e).max(if elliptical { across(h) } else { 0.0 }))
                             }
-                        ),
-                    );
+                            Boundary::Magnetic => {
+                                ("H", across(h).max(if elliptical { across(e) } else { 0.0 }))
+                            }
+                            Boundary::Open | Boundary::Periodic => continue,
+                        };
+                        if along > ANGLE_TOLERANCE {
+                            issue(
+                                "polarization.angle",
+                                IssueCode::BoundaryMismatch,
+                                format!(
+                                    "plane wave '{}' travels along the {} face {}, with {field} \
+                                 along it, which that face holds at 0: turn the polarization \
+                                 so {field} crosses the face, or make the face open or periodic",
+                                    name,
+                                    boundary.name(),
+                                    face.name()
+                                ),
+                            );
+                        }
+                    }
                 }
-                modes.push((place, angle, excitation.name(), index));
             }
-        }
+            let place = match &kind {
+                ExcitationKind::WaveguidePort { face, .. } => {
+                    let boundary = boundaries.get(*face).copied().unwrap_or(Boundary::Open);
+                    if boundary != Boundary::Open {
+                        issue(
+                            "face",
+                            IssueCode::BoundaryMismatch,
+                            format!(
+                                "port '{}' needs an open boundary at {}, not {}",
+                                name,
+                                face.name(),
+                                boundary.name()
+                            ),
+                        );
+                    }
+                    Some(Place::Face(*face))
+                }
+                ExcitationKind::DiscretePort { .. } => Some(Place::Port(id, number)),
+                ExcitationKind::PlaneWave { .. }
+                | ExcitationKind::VoltageSource { .. }
+                | ExcitationKind::CurrentSource { .. }
+                | ExcitationKind::CurrentDensity { .. }
+                | ExcitationKind::FieldSource { .. } => None,
+            };
+            if dimension == Dimension::Two {
+                // 2D ports are checked with the extent, in `check_ports_2d`.
+                for (index, mode) in kind.modes().iter().enumerate() {
+                    if let (
+                        ExcitationKind::WaveguidePort { face, .. },
+                        Mode::Tem { polarization, .. },
+                    ) = (&kind, mode)
+                        && let Some(angle) = polarization.angle.constant()
+                        && tem_system(*face, angle).is_none()
+                    {
+                        issue(
+                            &format!("modes[{index}].polarization.angle"),
+                            IssueCode::DimensionMismatch,
+                            format!(
+                                "mode {} of port '{}' ({}°) mixes E along y and E in the plane: \
+                             in 2D a TEM mode is at 0° or 90°; list a mode of each instead",
+                                index + 1,
+                                name,
+                                degrees(angle)
+                            ),
+                        );
+                    }
+                }
+            } else if let Some(place) = place {
+                // Modes in one place must be perpendicular, so each receives
+                // only its own wave.
+                for (index, mode) in kind.modes().iter().enumerate() {
+                    let Mode::Tem { polarization, .. } = mode else {
+                        continue;
+                    };
+                    let Some(angle) = polarization.angle.constant() else {
+                        continue;
+                    };
+                    let clash = modes.iter().find(|(other_place, other, _, _)| {
+                        let apart = (angle - other).rem_euclid(PI);
+                        *other_place == place && (apart - FRAC_PI_2).abs() > ANGLE_TOLERANCE
+                    });
+                    if let Some((_, other, port, mode)) = clash {
+                        let (other, mode) = (*other, *mode);
+                        issue(
+                            &format!("modes[{index}].polarization.angle"),
+                            IssueCode::PortConflict,
+                            format!(
+                                "mode {} of port '{}' ({}°) is not perpendicular to mode {} of \
+                             port '{port}' ({}°){}",
+                                index + 1,
+                                name,
+                                degrees(angle),
+                                mode + 1,
+                                degrees(other),
+                                match place {
+                                    Place::Face(face) => format!(" on {}", face.name()),
+                                    Place::Port(..) => String::new(),
+                                }
+                            ),
+                        );
+                    }
+                    modes.push((place, angle, name.clone(), index));
+                }
+            }
 
-        model.push(ModelExcitation {
-            id,
-            name: excitation.name().to_owned(),
-            signal: excitation.signal(),
-            kind,
-        });
+            model.push(ModelExcitation {
+                id,
+                name,
+                signal: excitation.signal(),
+                kind,
+                copy: number as u32,
+                index: copy.index.clone(),
+                indices: copy.binding.copy,
+            });
+        }
     }
     model
 }
@@ -2411,7 +2562,7 @@ fn port_mode_key(face: Face, mode: &Mode<ExpressionValue>) -> Option<(Option<Sys
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Place {
     Face(Face),
-    Port(ExcitationId),
+    Port(ExcitationId, usize),
 }
 
 /// The signals the excitations use, with their bands.
@@ -2625,11 +2776,11 @@ fn check_value(
 
 fn build_outputs(
     (outputs, placer): (&Outputs, &Placer),
+    (nodes, copies): (&Nodes, &[ModelCopies]),
     left_out: &Disabled,
     (defined, excitations): (&Excitations, &[ModelExcitation]),
     (dimension, extent): (Dimension, Option<Bounds>),
-    engine: &Engine,
-    si: impl Fn(Quantity) -> Real + Copy,
+    (engine, si): (&Engine, impl Fn(Quantity) -> Real + Copy),
     issues: &mut Vec<ModelIssue>,
 ) -> Vec<ModelOutput> {
     let is_port = |excitation: &ModelExcitation| excitation.kind.is_port();
@@ -2638,6 +2789,7 @@ fn build_outputs(
         if left_out.outputs.contains(&id) {
             continue;
         }
+        let start = model.len();
         let target = IssueTarget::Output { id };
         let mut kind = field_values(output.kind(), engine, si);
         placer.place_all(
@@ -2858,11 +3010,16 @@ fn build_outputs(
                         .copied()
                         .filter(|port| !left_out.excitations.contains(port))
                         .collect(),
-                    None => excitations
-                        .iter()
-                        .filter(|excitation| is_port(excitation))
-                        .map(|excitation| excitation.id)
-                        .collect(),
+                    None => {
+                        // Copies share an id.
+                        let mut ids: Vec<ExcitationId> = Vec::new();
+                        for excitation in excitations.iter().filter(|e| is_port(e)) {
+                            if !ids.contains(&excitation.id) {
+                                ids.push(excitation.id);
+                            }
+                        }
+                        ids
+                    }
                 };
                 if resolved.is_empty() {
                     issue(
@@ -2875,11 +3032,36 @@ fn build_outputs(
             }
         }
 
-        model.push(ModelOutput {
-            id,
-            name: output.name().to_owned(),
-            kind,
-        });
+        // Copies of what is somewhere: probes, voltages, currents and
+        // regions.
+        let mut places = copy_places(output.placing().parent(), nodes, copies, false);
+        if kind.clone().spots(dimension).is_empty() {
+            places.truncate(1);
+        }
+        for (number, place) in places.iter().enumerate() {
+            let name = format!("{}{}", output.name(), place.suffix);
+            let mut kind = kind.clone();
+            if places.len() > 1
+                && let Err((field, message)) =
+                    move_spots(kind.spots(dimension), &place.map, dimension)
+            {
+                issues.push(ModelIssue {
+                    target,
+                    field: Some(field.clone()),
+                    code: IssueCode::Unplaceable,
+                    message: format!("output '{name}': {field}: {message}"),
+                });
+                model.truncate(start);
+                break;
+            }
+            model.push(ModelOutput {
+                id,
+                name,
+                kind,
+                copy: number as u32,
+                index: place.index.clone(),
+            });
+        }
     }
     model
 }
@@ -3222,7 +3404,7 @@ fn build_elements(
         let target = IssueTarget::Element { id };
         let what = format!("element '{}'", element.name());
         let start = issues.len();
-        let places = copy_places(element.placing().parent(), nodes, copies);
+        let places = copy_places(element.placing().parent(), nodes, copies, false);
         let mut used = copy_variables(element.circuit(), engine);
         for point in std::iter::once(element.position()).chain(element.end()) {
             let more = copy_variables(point, engine);
@@ -3269,7 +3451,7 @@ fn build_elements(
                     .end()
                     .map(|end| field_values_at(end, engine, si, at)),
                 circuit,
-                copy: Vec::new(),
+                index: Vec::new(),
                 indices: at,
                 block_fit,
             };
@@ -3288,7 +3470,7 @@ fn build_elements(
                     name: format!("{}{}", built.name, place.suffix),
                     position,
                     end,
-                    copy: place.index.clone(),
+                    index: place.index.clone(),
                     ..built
                 }),
                 // Unplaced: once, as its issues say why.
@@ -3312,13 +3494,20 @@ struct CopyPlace {
     binding: Binding,
 }
 
-/// The copies of what has `parent`, by the copy nodes it is in; one, in
-/// place, when it is in none.
-fn copy_places(parent: Option<NodeId>, nodes: &Nodes, copies: &[ModelCopies]) -> Vec<CopyPlace> {
+/// The copies of what has `parent`, by the copy nodes it is in, only
+/// those that copy excitations for an `excitation`; one, in place, when it
+/// is in none.
+fn copy_places(
+    parent: Option<NodeId>,
+    nodes: &Nodes,
+    copies: &[ModelCopies],
+    excitation: bool,
+) -> Vec<CopyPlace> {
     let mut around: Vec<&ModelCopies> = nodes
         .ancestors(parent)
         .into_iter()
         .filter_map(|id| copies.iter().find(|copies| copies.id == id))
+        .filter(|copies| !excitation || copies.excitations)
         .collect();
     around.reverse();
     let mut places = vec![CopyPlace {

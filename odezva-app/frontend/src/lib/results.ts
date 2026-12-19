@@ -23,8 +23,9 @@ export function datasetUrl(job: JobId, owner: Owner, dataset: string): string {
 }
 
 /** An output's map as VTK, for ParaView: a `.vtr`, or a zip of a series' frames. */
-export function vtkUrl(job: JobId, output: OutputId): string {
-    return `${jobServiceUrl(job)}/api/jobs/${job}/results/${output}/vtk`;
+export function vtkUrl(job: JobId, output: OutputId, copy = 0): string {
+    const query = copy ? `?copy=${copy}` : '';
+    return `${jobServiceUrl(job)}/api/jobs/${job}/results/${output}/vtk${query}`;
 }
 
 // Results never change once written, so arrays are cached for the session,

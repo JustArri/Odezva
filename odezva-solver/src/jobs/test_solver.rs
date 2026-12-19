@@ -272,9 +272,7 @@ impl Solver for TestSolver {
         let mut columns = HashMap::new();
         for terminal in model.terminals(excitations) {
             let excitation = model
-                .excitations
-                .iter()
-                .find(|excitation| excitation.id == terminal.excitation)
+                .excitation(terminal)
                 .ok_or_else(|| failed("the excitation is not in the model".into()))?;
             let waveform =
                 Waveform::of_model(input.project, model, excitation.signal).map_err(failed)?;
@@ -404,7 +402,7 @@ impl TestMesh {
                 for mode in 0..excitation.kind.terminal_count() {
                     exits.push(Exit {
                         kind: ExitKind::Port {
-                            terminal: crate::data::excitation::Terminal::new(excitation.id, mode),
+                            terminal: excitation.terminal(mode),
                             // No media here: a port's own impedance is
                             // vacuum's.
                             reference_impedance: reference_impedance

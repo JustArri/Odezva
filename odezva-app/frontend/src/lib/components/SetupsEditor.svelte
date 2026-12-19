@@ -37,6 +37,7 @@
     import OptionalExpr from './OptionalExpr.svelte';
     import ExprInput from './ExprInput.svelte';
     import { terminalLabel } from '$lib/excitations';
+    import { copiersOf } from '$lib/copies';
     import { frequencyUnits, timeUnits } from '$lib/units';
     import TextCell from './TextCell.svelte';
     import MeshPreview from './MeshPreview.svelte';
@@ -237,6 +238,12 @@
 
     const terminalKey = (terminal: { excitation: number; mode?: number }) =>
         `${terminal.excitation}:${terminal.mode ?? 0}`;
+
+    /** Whether an excitation has copies of its own. */
+    const isCopied = (id: number) => {
+        const excitation = details.excitations.find((entry) => entry.id === id);
+        return !!excitation && copiersOf(details, excitation.parent, true).length > 0;
+    };
 
     /** Solves the setup's excitations one at a time, or all together. */
     function setTogether(target: SetupInfo, together: boolean) {
@@ -520,12 +527,17 @@
                             after its delay. A phase shifts it further by its share of a period of
                             the phase frequency, as CST's phase shift does; a negative phase by its
                             turn up to 360°. The run gives no S-parameters; spectra are divided by
-                            the reference signal's.
+                            the reference signal's. A drive of a copied excitation drives every
+                            copy, or only the copy it names; its fields may use the copy's $i, $j,
+                            $k and $n, as a phase of −90 * $i steers a row.
                         </p>
                         <table class="w-full text-sm">
                             <thead>
                                 <tr class="text-muted text-left text-xs">
                                     <th class="font-normal">Excitation</th>
+                                    {#if together.drives.some((d) => isCopied(d.excitation))}
+                                        <th class="font-normal">Copy</th>
+                                    {/if}
                                     <th class="font-normal">Amplitude</th>
                                     <th class="font-normal">
                                         Delay ({timeUnits[details.units.time]})
@@ -554,7 +566,12 @@
                                                         patchSetup(
                                                             target,
                                                             ['simultaneous', 'drives', index],
-                                                            { ...drives[index], excitation, mode }
+                                                            {
+                                                                ...drives[index],
+                                                                excitation,
+                                                                mode,
+                                                                copy: undefined
+                                                            }
                                                         )
                                                     );
                                                 }}>
@@ -566,11 +583,46 @@
                                                             'excitations',
                                                             terminal.excitation
                                                         )}>
-                                                        {terminalLabel(details, terminal)}
+                                                        {terminalLabel(details, terminal, true)}
                                                     </option>
                                                 {/each}
                                             </select>
                                         </td>
+                                        {#if together.drives.some((d) => isCopied(d.excitation))}
+                                            <td class="pr-2">
+                                                {#if isCopied(drive.excitation)}
+                                                    <input
+                                                        type="number"
+                                                        min="0"
+                                                        step="1"
+                                                        class="control w-16"
+                                                        placeholder="all"
+                                                        title="One copy by its number; empty, every copy"
+                                                        aria-label="Drive {index + 1} copy"
+                                                        value={drive.copy ?? ''}
+                                                        onchange={(event) => {
+                                                            const text = event.currentTarget.value;
+                                                            return run(() =>
+                                                                patchSetup(
+                                                                    target,
+                                                                    [
+                                                                        'simultaneous',
+                                                                        'drives',
+                                                                        index
+                                                                    ],
+                                                                    {
+                                                                        ...drives[index],
+                                                                        copy:
+                                                                            text === ''
+                                                                                ? undefined
+                                                                                : Number(text)
+                                                                    }
+                                                                )
+                                                            );
+                                                        }} />
+                                                {/if}
+                                            </td>
+                                        {/if}
                                         <td class="pr-2">
                                             <ExprInput
                                                 info={driveField(drive.amplitude, 1)}
@@ -624,7 +676,7 @@
                                     </tr>
                                     {#if issue}
                                         <tr>
-                                            <td colspan="5" class="text-danger text-xs">
+                                            <td colspan="6" class="text-danger text-xs">
                                                 {issue.message}
                                             </td>
                                         </tr>

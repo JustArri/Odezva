@@ -95,6 +95,18 @@ impl Face {
         }
     }
 
+    /// The face at the other end of its axis.
+    pub fn opposite(self) -> Face {
+        match self {
+            Face::XMin => Face::XMax,
+            Face::XMax => Face::XMin,
+            Face::YMin => Face::YMax,
+            Face::YMax => Face::YMin,
+            Face::ZMin => Face::ZMax,
+            Face::ZMax => Face::ZMin,
+        }
+    }
+
     /// Whether the face is at the low end of its axis.
     pub fn is_min(self) -> bool {
         matches!(self, Face::XMin | Face::YMin | Face::ZMin)

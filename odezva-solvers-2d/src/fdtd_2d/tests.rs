@@ -1217,6 +1217,93 @@ fn s_matrix(results: &Results<Array>) -> (Vec<f64>, usize, Vec<Complex>) {
 }
 
 #[test]
+fn a_mirror_copies_a_port_to_the_opposite_face() {
+    use odezva_core::data::{
+        anchors::Placing,
+        excitation::Terminal,
+        geometry::Axis,
+        node::{ExcitationCopies, NodeInput, NodeKind},
+        object::Shape,
+    };
+    let system = [(System::TmY, 1)];
+    let mut copied = project("10", "60", Boundary::Periodic, Boundary::Open);
+    let glass = material(&mut copied, "4", "0");
+    let mut mirror = NodeInput::new(
+        "pair",
+        NodeKind::Mirror {
+            axis: Axis::Z,
+            origin: Some(Point::z("30".into())),
+        },
+    )
+    .with_children(vec![NodeInput::object(
+        "block",
+        glass,
+        Shape::rectangle(("0", "20"), ("10", "24")),
+    )]);
+    mirror.excitations = ExcitationCopies::Copy;
+    let pair = copied.create_node(mirror).unwrap();
+    let port = copied
+        .create_excitation(ExcitationInput {
+            placing: Placing {
+                parent: Some(pair.into()),
+                gap: false,
+            },
+            name: "port".into(),
+            signal: None,
+            kind: ExcitationKind::WaveguidePort {
+                face: Face::ZMin,
+                region: None,
+                modes: vec![Mode::Eigenmode {
+                    voltage: None,
+                    current: None,
+                    system: Some(System::TmY),
+                    number: 1,
+                }],
+                reference_impedance: None,
+                reference_plane: None,
+            },
+        })
+        .unwrap();
+    s_parameters(&mut copied);
+    // The same mirrored blocks with the two ports written out.
+    let mut written = project("10", "60", Boundary::Periodic, Boundary::Open);
+    let glass = material(&mut written, "4", "0");
+    written
+        .create_node(
+            NodeInput::new(
+                "pair",
+                NodeKind::Mirror {
+                    axis: Axis::Z,
+                    origin: Some(Point::z("30".into())),
+                },
+            )
+            .with_children(vec![NodeInput::object(
+                "block",
+                glass,
+                Shape::rectangle(("0", "20"), ("10", "24")),
+            )]),
+        )
+        .unwrap();
+    eigen_port(&mut written, "in", Face::ZMin, &system, None);
+    eigen_port(&mut written, "out", Face::ZMax, &system, None);
+    s_parameters(&mut written);
+    let written = run(&mut written, "20");
+    let copied = run(&mut copied, "20");
+    assert_eq!(
+        s_matrix_data(&copied).terminals,
+        [Terminal::of(port, 0, 0), Terminal::of(port, 1, 0)]
+    );
+    let ((_, n, a), (_, _, b)) = (s_matrix(&copied), s_matrix(&written));
+    assert_eq!(n, 2);
+    let worst = a
+        .iter()
+        .zip(&b)
+        .map(|(a, b)| (*a - *b).abs())
+        .fold(0.0, f64::max);
+    assert!(worst < 1e-9, "off by {worst}");
+}
+
+#[test]
 fn a_periodic_cell_of_vacuum_passes_its_floquet_order_unchanged() {
     for system in [System::TeY, System::TmY] {
         let mut project = project("10", "60", Boundary::Periodic, Boundary::Open);

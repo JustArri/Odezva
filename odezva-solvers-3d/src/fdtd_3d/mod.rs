@@ -1161,13 +1161,11 @@ impl<'a> Problem<'a> {
 
     fn excitation(
         &self,
-        id: crate::data::excitation::ExcitationId,
+        terminal: crate::data::excitation::Terminal,
     ) -> Result<&crate::data::model::ModelExcitation, String> {
         self.model
-            .excitations
-            .iter()
-            .find(|excitation| excitation.id == id)
-            .ok_or_else(|| format!("excitation {} is not in the model", id.0))
+            .excitation(terminal)
+            .ok_or_else(|| format!("excitation {terminal} is not in the model"))
     }
 
     fn alone(&self, terminal: Terminal) -> Result<RunPlan, String> {
@@ -1178,7 +1176,7 @@ impl<'a> Problem<'a> {
                 amplitude: 1.0,
                 delay: 0.0,
             }],
-            reference: self.excitation(terminal.excitation)?.signal,
+            reference: self.excitation(terminal)?.signal,
         })
     }
 
@@ -1206,7 +1204,7 @@ impl<'a> Problem<'a> {
         let first = drives.first().ok_or("a simultaneous run needs a drive")?;
         let reference = match simultaneous.reference_signal {
             Some(signal) => signal,
-            None => self.excitation(first.terminal.excitation)?.signal,
+            None => self.excitation(first.terminal)?.signal,
         };
         Ok(Some(RunPlan {
             terminal: None,
@@ -1218,7 +1216,7 @@ impl<'a> Problem<'a> {
     /// A drive's plane wave, checked against the faces it enters through,
     /// or port mode.
     fn driver(&self, input: &SolverInput, drive: &DriveSpec) -> Result<Driver, String> {
-        let excitation = self.excitation(drive.terminal.excitation)?;
+        let excitation = self.excitation(drive.terminal)?;
         let sheet = |incident| -> Result<Driver, String> {
             let sheet = self
                 .edges
@@ -1226,7 +1224,7 @@ impl<'a> Problem<'a> {
                 .list
                 .iter()
                 .position(|element| match element.owner {
-                    Owner::Port(id) | Owner::Source(id) => id == excitation.id,
+                    Owner::Port(id) | Owner::Source(id) => id == excitation.source(),
                     _ => false,
                 })
                 .ok_or_else(|| format!("excitation '{}' has no edge", excitation.name))?;
@@ -1243,10 +1241,11 @@ impl<'a> Problem<'a> {
         };
         match &excitation.kind {
             ExcitationKind::DiscretePort { .. } => {
-                let (_, resistance) =
-                    self.edges.elements.port(excitation.id).ok_or_else(|| {
-                        format!("discrete port '{}' has no edge", excitation.name)
-                    })?;
+                let (_, resistance) = self
+                    .edges
+                    .elements
+                    .port(excitation.source())
+                    .ok_or_else(|| format!("discrete port '{}' has no edge", excitation.name))?;
                 // V_s = 2√R at the signal's peak brings in a unit power wave.
                 return sheet(recording::Incident::Wave {
                     amplitude: resistance.sqrt(),

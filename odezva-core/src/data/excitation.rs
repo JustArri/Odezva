@@ -1112,26 +1112,79 @@ impl ExcitationKind<String> {
     }
 }
 
-/// One run of an excitation: a mode of a port, or a plane wave (mode 0).
-/// Results and S-matrices are given per terminal.
+/// One run of an excitation: a mode of a port, or a plane wave (mode 0),
+/// in one copy of the copy nodes it is in. Results and S-matrices are
+/// given per terminal.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Terminal {
     pub excitation: ExcitationId,
+    /// The copy, numbered over every copy node that copies it, the
+    /// outermost first and an array's first direction slowest; 0 when it
+    /// is not copied.
+    #[serde(default, skip_serializing_if = "is_zero_copy")]
+    pub copy: u32,
     pub mode: usize,
+}
+
+fn is_zero_copy(copy: &u32) -> bool {
+    *copy == 0
 }
 
 impl Terminal {
     pub fn new(excitation: ExcitationId, mode: usize) -> Self {
-        Self { excitation, mode }
+        Self {
+            excitation,
+            copy: 0,
+            mode,
+        }
+    }
+
+    pub fn of(excitation: ExcitationId, copy: u32, mode: usize) -> Self {
+        Self {
+            excitation,
+            copy,
+            mode,
+        }
+    }
+
+    /// The excitation copy it is a mode of.
+    pub fn source(&self) -> ExcitationCopy {
+        ExcitationCopy {
+            excitation: self.excitation,
+            copy: self.copy,
+        }
     }
 }
 
 impl std::fmt::Display for Terminal {
-    /// `e0m1`: the prefix of the terminal's datasets.
+    /// `e0m1`, or `e0c5m1` in copy 5: the prefix of the terminal's
+    /// datasets.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "e{}m{}", self.excitation, self.mode)
+        match self.copy {
+            0 => write!(f, "e{}m{}", self.excitation, self.mode),
+            copy => write!(f, "e{}c{copy}m{}", self.excitation, self.mode),
+        }
     }
+}
+
+impl std::fmt::Display for ExcitationCopy {
+    /// `3`, or `3c5` in copy 5: the prefix of its diagnostics.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.copy {
+            0 => write!(f, "{}", self.excitation),
+            copy => write!(f, "{}c{copy}", self.excitation),
+        }
+    }
+}
+
+/// One copy of an excitation; copy 0 when it is not copied.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct ExcitationCopy {
+    pub excitation: ExcitationId,
+    #[serde(default, skip_serializing_if = "is_zero_copy")]
+    pub copy: u32,
 }
 
 /// The unit vectors of a plane wave from its angles in radians: the

@@ -776,3 +776,132 @@ impl ProjectDefinition {
         Ok(points)
     }
 }
+
+/// Moves placed `spots` by a copy's `map`, in world coordinates: points by
+/// any map; points on a port's face, and boxes, only by maps that keep the
+/// axes, as turns by multiples of 90° and mirrors do. A spot whose
+/// coordinates have no constant value stays, which its field's issue
+/// reports. Returns the first spot that cannot move, with why.
+pub(crate) fn move_spots(
+    spots: Vec<Spot<'_, ExpressionValue>>,
+    map: &Affine,
+    dimension: Dimension,
+) -> Result<(), (String, String)> {
+    let whole = dimension.axes().to_vec();
+    let moved = |point: &mut Point<ExpressionValue>, axes: &[Axis]| {
+        let mut at = [0.0; 3];
+        for (i, axis) in Axis::ALL.into_iter().enumerate() {
+            if let Some(field) = point.get(axis) {
+                match field.constant() {
+                    Some(v) => at[i] = v,
+                    None => return,
+                }
+            }
+        }
+        let world = map.apply(at);
+        for (i, axis) in Axis::ALL.into_iter().enumerate() {
+            if axes.contains(&axis) {
+                let field = Some(value(world[i]));
+                match axis {
+                    Axis::X => point.x = field,
+                    Axis::Y => point.y = field,
+                    Axis::Z => point.z = field,
+                }
+            }
+        }
+    };
+    for spot in spots {
+        match spot {
+            Spot::Point { path, point, axes } => {
+                if let Some(&normal) = whole.iter().find(|axis| !axes.contains(axis))
+                    && !keeps_axis(&map.matrix, normal, &whole)
+                {
+                    return Err((
+                        path,
+                        format!(
+                            "a copy turns it off its face, across {}; only turns by multiples \
+                             of 90° and mirrors keep it there",
+                            normal.name()
+                        ),
+                    ));
+                }
+                moved(point, &axes);
+            }
+            Spot::Region { path, region, axes } => {
+                if !keeps_axes(&map.matrix, &whole) {
+                    return Err((
+                        path,
+                        "a copy turns this box off the axes, as the grid needs it; only turns \
+                         by multiples of 90° and mirrors keep a box a box"
+                            .into(),
+                    ));
+                }
+                moved(&mut region.min, &axes);
+                moved(&mut region.max, &axes);
+                for axis in Axis::ALL {
+                    let low = region.min.get(axis).and_then(ExpressionValue::constant);
+                    let high = region.max.get(axis).and_then(ExpressionValue::constant);
+                    if let (Some(low), Some(high)) = (low, high)
+                        && low > high
+                    {
+                        let (min, max) = (&mut region.min, &mut region.max);
+                        match axis {
+                            Axis::X => std::mem::swap(&mut min.x, &mut max.x),
+                            Axis::Y => std::mem::swap(&mut min.y, &mut max.y),
+                            Axis::Z => std::mem::swap(&mut min.z, &mut max.z),
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// An excitation moved into a copy by `map`: its spots, a 2D port's
+/// stretch, and a waveguide port's face, which a mirror across it takes to
+/// the opposite face. Polarization angles stay, as they do under a
+/// parent's transform.
+pub(crate) fn move_excitation(
+    kind: &mut ExcitationKind<ExpressionValue>,
+    map: &Affine,
+    dimension: Dimension,
+) -> Result<(), (String, String)> {
+    if let ExcitationKind::WaveguidePort { face, region, .. } = kind {
+        let normal = face.axis();
+        if !keeps_axis(&map.matrix, normal, dimension.axes()) {
+            return Err((
+                "face".into(),
+                format!(
+                    "a copy turns the port off {}; only turns by multiples of 90° and mirrors \
+                     that keep its axis keep it on a face",
+                    face.name()
+                ),
+            ));
+        }
+        let n = normal as usize;
+        if map.matrix[n][n] < 0.0 {
+            *face = face.opposite();
+        }
+        if let Some(crate::data::excitation::PortRegion::Span(span)) = region {
+            let along = face
+                .tangents()
+                .into_iter()
+                .find(|&axis| dimension.has(axis))
+                .expect("a 2D face has a tangent in the plane");
+            let a = along as usize;
+            let mut ends = Vec::new();
+            for end in [&span.start, &span.end] {
+                let Some(v) = end.constant() else {
+                    return Ok(());
+                };
+                let mut at = [0.0; 3];
+                at[a] = v;
+                ends.push(map.apply(at)[a]);
+            }
+            span.start = value(ends[0].min(ends[1]));
+            span.end = value(ends[0].max(ends[1]));
+        }
+    }
+    move_spots(kind.spots(dimension), map, dimension)
+}

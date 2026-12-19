@@ -5,7 +5,7 @@ units, whichever solver made them.
 
 ```
 Results { job, outputs: [OutputResult], diagnostics, warnings? }
-OutputResult { output, name, terminal, data }
+OutputResult { output, name, copy?, terminal, data }
 
 data (tagged by `type`)
 ├── time_signal      a probe in a time-domain run, with its spectrum
@@ -20,8 +20,11 @@ data (tagged by `type`)
 ```
 
 Probes, monitors, energy balances, port signals and far fields have one result per terminal, with `terminal` set to the
-one solved, `{ excitation, mode }` (mode 0 for a plane wave); S-parameters
-have one result for the whole run (`terminal` is null).
+one solved, `{ excitation, mode }` (mode 0 for a plane wave), with `copy`
+for a copy of an excitation in a copy node; S-parameters have one result
+for the whole run (`terminal` is null). An output in a copy node has a
+result for each copy, named by it (`probe[2]`) and with its number in
+`copy`, absent for copy 0.
 
 | Type | Contents |
 |---|---|
@@ -90,7 +93,9 @@ grid
 Every array is a **dataset** with a shape, an SI unit and a type (`real` or
 `complex`). Results per terminal are prefixed with the excitation's id and the mode:
 `e0m0.values`, `e0m0.frequencies`, `e0m0.spectrum` for a probe in the run
-of excitation 0's first mode; S-parameters have plain `frequencies` and `values`. In the
+of excitation 0's first mode, `e0c3m0.values` in the run of its copy 3;
+S-parameters have plain `frequencies` and `values`. An output's copy
+prefixes its own: `c2.e0m0.values` for copy 2 of a probe. In the
 index, the arrays sit inside each result's `data`, each with its `dataset`
 name, `shape`, `unit` and `dtype`.
 

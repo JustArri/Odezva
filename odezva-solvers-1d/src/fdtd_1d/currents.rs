@@ -7,7 +7,7 @@
 use super::grid::Grid;
 use crate::{
     data::{
-        excitation::{ExcitationId, ExcitationKind},
+        excitation::{ExcitationCopy, ExcitationKind},
         field::Quantity,
         model::Model,
     },
@@ -20,7 +20,7 @@ use crate::{
 
 /// One current density's drive.
 pub(super) struct Density {
-    pub id: ExcitationId,
+    pub id: ExcitationCopy,
     pub name: String,
     /// Radians from +x towards +y.
     pub angle: f64,
@@ -59,7 +59,7 @@ impl Densities {
                 })
             };
             list.push(Density {
-                id: excitation.id,
+                id: excitation.source(),
                 name: excitation.name.clone(),
                 angle: constant(Some(&polarization.angle), "polarization")?,
                 start: constant(region.min.z.as_ref(), "start")?,
@@ -79,7 +79,7 @@ impl Densities {
             .collect()
     }
 
-    pub fn index(&self, id: ExcitationId) -> Option<usize> {
+    pub fn index(&self, id: ExcitationCopy) -> Option<usize> {
         self.list.iter().position(|density| density.id == id)
     }
 
@@ -98,7 +98,7 @@ impl Densities {
             let excitation = model
                 .excitations
                 .iter()
-                .find(|excitation| excitation.id == density.id)
+                .find(|excitation| excitation.source() == density.id)
                 .ok_or("a current density left the model")?;
             let ExcitationKind::CurrentDensity { density: value, .. } = &excitation.kind else {
                 return Err(format!("excitation '{}' changed its kind", density.name));
@@ -129,7 +129,7 @@ impl Densities {
             let values: Vec<f64> = match value {
                 ExpressionValue::Varying { .. } => {
                     let defined = definitions
-                        .get(density.id)
+                        .get(density.id.excitation)
                         .ok_or("a current density is not in the project")?;
                     let ExcitationKind::CurrentDensity { density: field, .. } = defined.kind()
                     else {

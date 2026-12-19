@@ -185,12 +185,19 @@ pub struct Simultaneous<F> {
 /// `amplitude` (1 when absent, negative for the opposite sign), starting
 /// `delay` later (project time unit, 0 when absent, not negative) and
 /// later still by `phase` (degrees, 0 when absent) of a period at the
-/// phase frequency.
+/// phase frequency. A drive of a copied excitation drives every copy, its
+/// values evaluated with each copy's `$i`, `$j`, `$k` and `$n`, unless
+/// `copy` picks one.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Drive<F> {
     pub excitation: ExcitationId,
+
+    /// One copy of a copied excitation, by its number; absent, every copy.
+    /// In the model, each drive names its copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy: Option<u32>,
 
     /// The port mode; 0 when absent, and for excitations without modes.
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -207,8 +214,9 @@ pub struct Drive<F> {
 }
 
 impl<F> Drive<F> {
+    /// Its terminal; in copy 0 when it names no copy.
     pub fn terminal(&self) -> Terminal {
-        Terminal::new(self.excitation, self.mode)
+        Terminal::of(self.excitation, self.copy.unwrap_or(0), self.mode)
     }
 }
 
@@ -271,9 +279,12 @@ pub enum SettingValue<F> {
 /// so values stay in project units; the job service converts them with the
 /// quantity its solver declares.
 pub static SETTING: FieldSpec = FieldSpec::constant("setting", Quantity::Dimensionless);
-pub static DRIVE_AMPLITUDE: FieldSpec = FieldSpec::constant("amplitude", Quantity::Dimensionless);
-pub static DRIVE_DELAY: FieldSpec = FieldSpec::constant("delay", Quantity::Time).non_negative();
-pub static DRIVE_PHASE: FieldSpec = FieldSpec::constant("phase", Quantity::Angle);
+pub static DRIVE_AMPLITUDE: FieldSpec =
+    FieldSpec::constant("amplitude", Quantity::Dimensionless).per_copy();
+pub static DRIVE_DELAY: FieldSpec = FieldSpec::constant("delay", Quantity::Time)
+    .non_negative()
+    .per_copy();
+pub static DRIVE_PHASE: FieldSpec = FieldSpec::constant("phase", Quantity::Angle).per_copy();
 pub static PHASE_FREQUENCY: FieldSpec =
     FieldSpec::constant("phase_frequency", Quantity::Frequency).positive();
 
@@ -349,6 +360,7 @@ impl<F> FieldSet<F> for SolverSetup<F> {
                     .into_iter()
                     .map(|drive| Drive {
                         excitation: drive.excitation,
+                        copy: drive.copy,
                         mode: drive.mode,
                         amplitude: drive.amplitude.map(|value| f(&DRIVE_AMPLITUDE, value)),
                         delay: drive.delay.map(|value| f(&DRIVE_DELAY, value)),
@@ -387,6 +399,12 @@ impl<F> SolverSetup<F> {
         self.simultaneous
             .as_ref()
             .map_or(&[], |simultaneous| &simultaneous.drives)
+    }
+
+    pub(crate) fn drives_mut(&mut self) -> Option<&mut Vec<Drive<F>>> {
+        self.simultaneous
+            .as_mut()
+            .map(|simultaneous| &mut simultaneous.drives)
     }
 
     /// Every excitation the setup names, in its list or its drives.
@@ -461,6 +479,7 @@ impl SolverSetup<String> {
                 .iter()
                 .map(|&(excitation, mode, amplitude, delay)| Drive {
                     excitation,
+                    copy: None,
                     mode,
                     amplitude: Some(amplitude.to_owned()),
                     delay: Some(delay.to_owned()),
@@ -757,6 +776,7 @@ mod tests {
     fn drive(delay: Option<f64>, phase: Option<f64>) -> Drive<ExpressionValue> {
         Drive {
             excitation: ExcitationId(0),
+            copy: None,
             mode: 0,
             amplitude: None,
             delay: delay.map(value),
