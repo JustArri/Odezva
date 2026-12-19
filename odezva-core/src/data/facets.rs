@@ -140,6 +140,27 @@ impl Outline {
             }
             return facets;
         }
+        if let Outline::Beveled { inner, cuts } = self {
+            // The boolean's facets the bevels leave, and the bevels'.
+            let point = |at: [Real; 3]| Point::new(Some(at[0]), Some(at[1]), Some(at[2]));
+            let d = step * SIDE_STEP;
+            let mut facets: Vec<Facet> = inner
+                .facets(step)
+                .into_iter()
+                .filter(|facet| {
+                    let off = |sign: Real| {
+                        point(std::array::from_fn(|i| {
+                            facet.at[i] + sign * d * facet.normal[i]
+                        }))
+                    };
+                    self.contains(&off(-1.0)) != self.contains(&off(1.0))
+                })
+                .collect();
+            for cut in cuts {
+                facets.extend(cut.facets(inner, step));
+            }
+            return facets;
+        }
         let Outline::Solid {
             solid,
             map,
@@ -1065,7 +1086,10 @@ fn boundary(profile: &Outline, step: Real) -> Vec<Segment> {
                 profile.contains(&off(1.0)) != profile.contains(&off(-1.0))
             }));
         }
-        Outline::Interval { .. } | Outline::Solid { .. } | Outline::Boolean { .. } => {}
+        Outline::Interval { .. }
+        | Outline::Solid { .. }
+        | Outline::Boolean { .. }
+        | Outline::Beveled { .. } => {}
     }
     out
 }

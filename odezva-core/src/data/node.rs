@@ -27,6 +27,7 @@ use crate::{
             constant_point,
         },
         domain::Dimension,
+        edge_bevels::BooleanBevel,
         field::{
             ExprField, ExprInfo, FieldSet, FieldSpec, Quantity, check_fields, copy_variables,
             create_fields, delete_fields, field_ids, field_infos, field_infos_at, field_specs,
@@ -132,11 +133,14 @@ pub enum NodeKind<F> {
         material: Option<MaterialId>,
         shape: Shape<F>,
     },
-    /// Its children combined by `operation`, filled with `material`.
+    /// Its children combined by `operation`, filled with `material`;
+    /// `bevels` round or cut edges where its operands' faces meet.
     Boolean {
         operation: Operation,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         material: Option<MaterialId>,
+        #[serde(default = "Vec::new", skip_serializing_if = "Vec::is_empty")]
+        bevels: Vec<BooleanBevel<F>>,
     },
     /// Its contents on a lattice: one to three directions, each a count
     /// and a step; copy (i, j, k) moves by i, j and k steps.
@@ -231,7 +235,16 @@ impl<F> FieldSet<F> for NodeKind<F> {
     fn fields(&self) -> Vec<(String, &'static FieldSpec, &F)> {
         let origin = origin_fields;
         match self {
-            NodeKind::Group | NodeKind::Boolean { .. } | NodeKind::Board { .. } => Vec::new(),
+            NodeKind::Group | NodeKind::Board { .. } => Vec::new(),
+            NodeKind::Boolean { bevels, .. } => bevels
+                .iter()
+                .enumerate()
+                .flat_map(|(k, bevel)| {
+                    bevel.fields().into_iter().map(move |(path, spec, value)| {
+                        (format!("bevels[{k}].{path}"), spec, value)
+                    })
+                })
+                .collect(),
             NodeKind::Object { shape, .. } => shape.fields(),
             NodeKind::Array { steps } => steps
                 .iter()
@@ -294,9 +307,11 @@ impl<F> FieldSet<F> for NodeKind<F> {
             NodeKind::Boolean {
                 operation,
                 material,
+                bevels,
             } => NodeKind::Boolean {
                 operation,
                 material,
+                bevels: bevels.into_iter().map(|bevel| bevel.map(f)).collect(),
             },
             NodeKind::Array { steps } => NodeKind::Array {
                 steps: steps.into_iter().map(|step| step.map(f)).collect(),
@@ -634,6 +649,7 @@ impl NodeInput {
                 NodeKind::Boolean {
                     operation,
                     material: Some(material),
+                    bevels: Vec::new(),
                 },
             )
         }
@@ -669,6 +685,8 @@ pub struct NodePatch {
     pub shape: Option<Shape<String>>,
     /// A boolean's.
     pub operation: Option<Operation>,
+    /// A boolean's; replaces them all.
+    pub bevels: Option<Vec<BooleanBevel<String>>>,
     /// An array's; replaces them all.
     pub steps: Option<Vec<LatticeStep<String>>>,
     /// A mirror's, polar's or symmetric node's.
@@ -931,6 +949,19 @@ fn check_input_kind(kind: &NodeKind<String>, dimension: Dimension) -> Result<(),
                 kind.name(),
                 dimension.label()
             )));
+        }
+        NodeKind::Boolean { bevels, .. } if !bevels.is_empty() => {
+            if dimension != Dimension::Three {
+                return Err(ProjectError::DimensionMismatch(format!(
+                    "a boolean's bevels round edges of solids, in 3D; {} has none",
+                    dimension.label()
+                )));
+            }
+            for (k, bevel) in bevels.iter().enumerate() {
+                bevel
+                    .check()
+                    .map_err(|reason| invalid(format!("bevels[{k}]: {reason}")))?;
+            }
         }
         NodeKind::Group
         | NodeKind::Boolean { .. }
@@ -1344,6 +1375,7 @@ impl Nodes {
             ),
             (patch.shape.is_some(), "shape", &["object"]),
             (patch.operation.is_some(), "operation", &["boolean"]),
+            (patch.bevels.is_some(), "bevels", &["boolean"]),
             (patch.steps.is_some(), "steps", &["array"]),
             (
                 patch.axis.is_some(),
@@ -1390,7 +1422,8 @@ impl Nodes {
         }
         let copying = (node.kind.copies()
             || conductor && !matches!(node.kind, NodeKind::Board { .. })
-            || matches!(node.kind, NodeKind::Mesh { .. }))
+            || matches!(node.kind, NodeKind::Mesh { .. })
+            || matches!(node.kind, NodeKind::Boolean { .. }) && patch.bevels.is_some())
         .then(|| {
             let mut source: NodeKind<String> =
                 field_infos(&node.kind, engine).map(&mut |_, info| info.expression);
@@ -1476,6 +1509,11 @@ impl Nodes {
                         *radius = new;
                     }
                 }
+                NodeKind::Boolean { bevels, .. } => {
+                    if let Some(new) = patch.bevels.clone() {
+                        *bevels = new;
+                    }
+                }
                 NodeKind::Mesh {
                     material, scale, ..
                 } => {
@@ -1526,6 +1564,7 @@ impl Nodes {
             NodeKind::Boolean {
                 operation,
                 material,
+                ..
             } => {
                 if let Some(new) = patch.material {
                     *material = new;

@@ -58,6 +58,7 @@
     import { formPane, workspaceCanvas } from '$lib/state/workspace';
     import ShapeFields from './ShapeFields.svelte';
     import { solidSummary } from '$lib/solids';
+    import BooleanBevels from './BooleanBevels.svelte';
     import TransformFields from './TransformFields.svelte';
     import WorkspaceCanvas from './WorkspaceCanvas.svelte';
     import { formatNumber, lengthUnits } from '$lib/units';
@@ -1442,6 +1443,13 @@
                 </div>
                 {#if error}
                     <p class="text-danger text-xs">{error}</p>
+                {/if}
+                {#if target.kind === 'boolean' && space}
+                    <BooleanBevels
+                        {details}
+                        {target}
+                        {unit}
+                        commit={(bevels) => attempt(() => patch(target.id, { bevels }))} />
                 {/if}
                 <TransformFields
                     transform={target.transform}

@@ -252,7 +252,9 @@ Left from the [conversion results](conversion.md):
   holes, layers and nets to leave out, pads as anchors, components as
   lumped elements, and re-import. Phase 7 done (2026-12-19): STL meshes,
   kept in the project, closed ones filling their material alone or in
-  booleans.
+  booleans. Phase 8 done (2026-12-19): fillets and chamfers of the edges
+  a boolean makes, named by the two operand faces that meet there,
+  computed in the point test without a geometry kernel.
 - **Geometry tags**: objects carry tags, and operations take them as
   well as single objects, such as enabling or disabling every object of
   a tag, or a setup leaving out the objects of a tag.

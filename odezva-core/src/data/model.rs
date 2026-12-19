@@ -479,6 +479,33 @@ pub enum Body {
         mesh: crate::data::mesh::MeshData,
         transform: Affine,
     },
+    /// A boolean with edges beveled where its operands' faces meet.
+    Beveled {
+        /// The boolean's node.
+        id: NodeId,
+        #[cfg_attr(feature = "openapi", schema(no_recursion))]
+        inner: Box<Body>,
+        bevels: Vec<ModelBevel>,
+    },
+}
+
+/// A bevel of a boolean's edge in meters.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ModelBevel {
+    /// The faces that meet at the edge: each an operand object's node and
+    /// one of its shape's faces. Every copy of a copied operand counts.
+    pub faces: [ModelFace; 2],
+    pub fillet: bool,
+    /// The fillet's radius or the chamfer's setback, m.
+    pub size: ExpressionValue,
+}
+
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelFace {
+    pub node: NodeId,
+    pub face: String,
 }
 
 impl Body {
@@ -491,6 +518,7 @@ impl Body {
                 transform,
             } => vec![(*id, shape, transform)],
             Body::Boolean { operands, .. } => operands.iter().flat_map(Body::leaves).collect(),
+            Body::Beveled { inner, .. } => inner.leaves(),
             Body::Mesh { .. } => Vec::new(),
         }
     }
@@ -500,12 +528,13 @@ impl Body {
         match self {
             Body::Mesh { id, .. } => vec![*id],
             Body::Boolean { operands, .. } => operands.iter().flat_map(Body::meshes).collect(),
+            Body::Beveled { inner, .. } => inner.meshes(),
             Body::Shape { .. } => Vec::new(),
         }
     }
 
     pub fn is_boolean(&self) -> bool {
-        matches!(self, Body::Boolean { .. })
+        matches!(self, Body::Boolean { .. } | Body::Beveled { .. })
     }
 
     /// Its shapes, when it is one or a union of them, as copy nodes make:
@@ -522,7 +551,7 @@ impl Body {
                 .map(Body::union_parts)
                 .collect::<Option<Vec<_>>>()
                 .map(|parts| parts.concat()),
-            Body::Boolean { .. } => None,
+            Body::Boolean { .. } | Body::Beveled { .. } => None,
         }
     }
 }
@@ -2092,6 +2121,102 @@ impl<S: Fn(Quantity) -> Real> Flattener<'_, S> {
     /// The boolean `id` of its operands; none, with a warning, when it has
     /// nothing to combine.
     fn boolean(&mut self, id: NodeId, operation: Operation, map: Option<Affine>) -> Option<Body> {
+        let body = self.plain_boolean(id, operation, map)?;
+        let NodeKind::Boolean { bevels, .. } = self.definition.geometry.get(id)?.kind() else {
+            return Some(body);
+        };
+        if bevels.is_empty() {
+            return Some(body);
+        }
+        let bevels = bevels.clone();
+        let path = self.definition.geometry.path(id);
+        let mut found = Vec::new();
+        for (k, bevel) in bevels.iter().enumerate() {
+            let issue = |message: String| ModelIssue {
+                target: IssueTarget::Node { id },
+                field: Some(format!("bevels[{k}]")),
+                code: IssueCode::InvalidShape,
+                message: format!("boolean '{path}', bevels[{k}]: {message}"),
+            };
+            let values = self.values(id, bevel);
+            let faces = bevel
+                .between
+                .clone()
+                .map(|name| self.bevel_face(id, &body, &name));
+            let [Ok(a), Ok(b)] = faces else {
+                let [a, b] = faces;
+                let reason = a.err().or(b.err()).unwrap_or_default();
+                self.issues.push(issue(reason));
+                continue;
+            };
+            let (fillet, size) = match (values.fillet, values.chamfer) {
+                (Some(size), _) => (true, size),
+                (None, Some(size)) => (false, size),
+                (None, None) => continue,
+            };
+            found.push(ModelBevel {
+                faces: [a, b],
+                fillet,
+                size,
+            });
+        }
+        if found.is_empty() {
+            return Some(body);
+        }
+        let beveled = Body::Beveled {
+            id,
+            inner: Box::new(body),
+            bevels: found,
+        };
+        // Where the outline is known now, the faces must meet in an edge
+        // of it.
+        if let Err(reason) = beveled.bevel_check() {
+            self.issues.push(ModelIssue {
+                target: IssueTarget::Node { id },
+                field: Some("bevels".into()),
+                code: IssueCode::InvalidShape,
+                message: format!("boolean '{path}': {reason}"),
+            });
+        }
+        Some(beveled)
+    }
+
+    /// The face `name` names among boolean `id`'s operands in `body`: an
+    /// object below it by path, and a face of its shape.
+    fn bevel_face(&self, id: NodeId, body: &Body, name: &str) -> Result<ModelFace, String> {
+        let nodes = &self.definition.geometry;
+        let (path, face) = crate::data::edge_bevels::split_face(name)
+            .ok_or_else(|| format!("'{name}' names no face"))?;
+        let mut node = id;
+        for part in path.split(crate::data::node::PATH_SEPARATOR).map(str::trim) {
+            node = nodes
+                .iter()
+                .find(|(_, child)| child.parent() == Some(node) && child.name() == part)
+                .map(|(child, _)| child)
+                .ok_or_else(|| format!("it has no operand '{path}'"))?;
+        }
+        let leaves = body.leaves();
+        let Some((_, shape, _)) = leaves.iter().find(|(leaf, ..)| *leaf == node) else {
+            return Err(format!(
+                "'{path}' is no object among its operands, or is disabled"
+            ));
+        };
+        if let Some(shape) = crate::data::shapes::constant_shape(shape) {
+            crate::data::edge_bevels::face_surface(&shape, face, &Affine::IDENTITY)
+                .map_err(|reason| format!("'{path}': {reason}"))?;
+        }
+        Ok(ModelFace {
+            node,
+            face: face.to_owned(),
+        })
+    }
+
+    fn plain_boolean(
+        &mut self,
+        id: NodeId,
+        operation: Operation,
+        map: Option<Affine>,
+    ) -> Option<Body> {
         let operands = self.operands(id, map);
         let path = self.definition.geometry.path(id);
         let empty = |message: String| ModelIssue {

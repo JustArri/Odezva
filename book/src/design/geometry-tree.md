@@ -93,7 +93,7 @@ Node { id, name, parent?, index?, enabled?, transform? } and one of:
 
 ├── group   { }                                    holds nodes; its transform applies to them
 ├── object  { shape, material, bevels? }           a shape filled with a material
-├── boolean { operation, material, operands }      union, subtract or intersect
+├── boolean { operation, material, bevels? }       union, subtract or intersect
 ├── sheet   { axis, at, profile, material }        a conductor of no thickness
 ├── wire    { path, radius, material }             a conductor thinner than a cell
 ├── array   { counts, steps }                      repeats its children ([arrays](arrays.md))
@@ -102,8 +102,10 @@ Node { id, name, parent?, index?, enabled?, transform? } and one of:
 ├── symmetric { group, axis, origin }              a point group's copies of one part
 ├── mesh    { source, material, scale? }           a triangle mesh (STL), closed
 ├── board   { source, ... }                        a KiCad board, its contents generated
-└── bevel   { of, edges, fillet | chamfer }        edges a boolean makes (phase 7)
 ```
+
+A boolean's `bevels` round or cut the edges its operands' faces make
+(phase 8), so there is no `bevel` node.
 
 - **One kind of id** for all nodes, replacing separate object and group
   ids, so a reference never needs to say what kind it points at. Ids
@@ -339,21 +341,34 @@ its fields change:
 Where a via meets a plate, the edge belongs to neither operand. It is
 named by where it comes from: the two faces it joins.
 
+*Built* (phase 8, 2026-12-19), on the boolean itself rather than as a
+node of its own:
+
 ```json
-{ "kind": "bevel", "of": "board_body", "fillet": "0.2",
-  "edges": { "between": ["plate.z_max", "via.side"] } }
+{ "kind": "boolean", "name": "board", "operation": "subtract", "material": 1,
+  "bevels": [ { "between": ["plate.z_max", "vias/via.side"], "fillet": "0.2" } ] }
 ```
 
 - Faces keep their origin through booleans, so `between` names the same
-  edge however the operands move.
-- Filters narrow what a name matches: `{ "along": "z" }`,
-  `{ "within": { "min": …, "max": … } }`, `"convex"`. A bevel whose
-  edges match nothing is an issue on that node, not a failed rebuild.
-- **Needs a B-rep kernel** to compute. Its result is tessellated into a
-  triangle mesh and goes the way imported meshes go, so solvers never
-  see the kernel. Which kernel (OpenCascade, or a Rust one such as
-  truck or Fornjot) is decided then; until then the node is refused
-  with that reason.
+  edge however the operands move: each face is an operand's path from
+  the boolean and a face of its shape. Every copy of a copied operand
+  counts, so one bevel rounds the rims of an array of holes.
+- A bevel whose faces are missing, parallel or meet in no edge of the
+  boolean is an issue on that node, not a failed rebuild.
+- **No kernel**: the choice fell on computing bevels in the point test
+  the solvers already use. Near the edge each face gives a signed
+  distance; a fillet takes away (or, in a hollow corner, adds) what lies
+  past the ball rolled between the faces, a chamfer what lies past the
+  plane through the points its size from the edge. Probes a hair either
+  side of the edge say which quadrant the boolean fills there, so the
+  bevel acts only where the faces really make its edge. Facets of the
+  bevel's surface come from the same geometry, so surface monitors and
+  the conformal walls see the rounded edge.
+- It covers flat faces meeting at any angle, and a cylinder's side
+  across a flat face (plates, holes, bosses). Two curved faces, a cone's
+  side, a cylinder meeting a face along its axis and a cylinder
+  stretched out of round are refused with that reason. Filters such as
+  `{ "along": "z" }` are left for later.
 
 ## Meshes
 
@@ -603,7 +618,7 @@ page has the details.
 6. **KiCad boards**: the stackup, copper, vias, overrides, re-import,
    components as lumped elements: *done*.
 7. **Meshes**: STL import: *done*.
-8. **Bevels of boolean edges**, with a kernel chosen then.
+8. **Bevels of boolean edges**, in the point test, no kernel: *done*.
 
 ## Not proposed
 

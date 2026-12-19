@@ -1691,6 +1691,79 @@ impl Project {
             .map_err(ProjectError::InvalidNode)
     }
 
+    /// A boolean's surface with its bevels, as the model has it now.
+    pub fn bevel_view(
+        &self,
+        id: NodeId,
+    ) -> Result<crate::data::edge_bevels::BevelView, ProjectError> {
+        use crate::data::model::{Body, IssueTarget};
+
+        let node = self
+            .definition
+            .geometry
+            .get(id)
+            .ok_or(ProjectError::NodeNotFound(id))?;
+        if !matches!(node.kind(), NodeKind::Boolean { bevels, .. } if !bevels.is_empty()) {
+            return Err(ProjectError::InvalidNode(
+                "only a boolean with bevels has a beveled surface".into(),
+            ));
+        }
+        fn find<'a>(body: &'a Body, id: NodeId, out: &mut Vec<&'a Body>) {
+            match body {
+                Body::Beveled { id: own, .. } if *own == id => out.push(body),
+                Body::Beveled { inner, .. } => find(inner, id, out),
+                Body::Boolean { operands, .. } => {
+                    operands.iter().for_each(|operand| find(operand, id, out))
+                }
+                Body::Shape { .. } | Body::Mesh { .. } => {}
+            }
+        }
+        let model = Model::build(0, &self.definition);
+        let issues: Vec<String> = model
+            .issues
+            .iter()
+            .filter(|issue| issue.target == IssueTarget::Node { id })
+            .map(|issue| issue.message.clone())
+            .collect();
+        // Each copy, when it is in copy nodes.
+        let mut bodies = Vec::new();
+        for object in &model.geometry {
+            find(&object.body, id, &mut bodies);
+        }
+        if bodies.is_empty() {
+            return Err(ProjectError::InvalidNode(match issues.first() {
+                Some(issue) => issue.clone(),
+                None => "the boolean is not in the model, or fills nothing".into(),
+            }));
+        }
+        let outlines = bodies
+            .iter()
+            .map(|body| body.outline(Dimension::Three))
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(|| {
+                ProjectError::InvalidNode("a field of it has no constant value yet".into())
+            })?;
+        let Body::Beveled { bevels, .. } = bodies[0] else {
+            unreachable!("found as beveled")
+        };
+        let bounds = outlines[0].bounds();
+        let corner = |p: &Point<Real>| [p.x.unwrap_or(0.0), p.y.unwrap_or(0.0), p.z.unwrap_or(0.0)];
+        let (low, high) = (corner(&bounds.min), corner(&bounds.max));
+        let diagonal = (0..3)
+            .map(|i| (high[i] - low[i]).powi(2))
+            .sum::<Real>()
+            .sqrt();
+        let smallest = bevels
+            .iter()
+            .filter_map(|bevel| bevel.size.constant())
+            .fold(Real::INFINITY, Real::min);
+        let step = (smallest / 4.0).clamp(diagonal / 400.0, diagonal / 40.0);
+        let unit = self.definition.units.si_factor(Quantity::Length);
+        Ok(crate::data::edge_bevels::view(
+            &outlines, step, unit, issues,
+        ))
+    }
+
     /// A board node's board as read from its file.
     pub fn board(
         &self,
@@ -6071,6 +6144,7 @@ mod tests {
                 NodeKind::Boolean {
                     operation: Operation::Subtract,
                     material: Some(PEC),
+                    bevels: Vec::new(),
                 },
             ))
             .unwrap();
@@ -6111,6 +6185,187 @@ mod tests {
 
         let mut flat = project_2d();
         assert!(flat.import_mesh(import("cube", None, 0)).is_err());
+    }
+
+    #[test]
+    fn booleans_bevel_edges_where_their_operands_faces_meet() {
+        use crate::data::{edge_bevels::BooleanBevel, model::Body, node::Operation};
+
+        let mut project = Project::new(
+            "bevels".into(),
+            Dimension::Three,
+            Units::default(),
+            Interval::new("1".into(), "3".into()),
+        )
+        .unwrap();
+        let p =
+            |x: &str, y: &str, z: &str| Point::new(Some(x.into()), Some(y.into()), Some(z.into()));
+        let boxed = |name: &str, min: Point<String>, max: Point<String>| {
+            NodeInput::object(
+                name,
+                VACUUM,
+                Shape::Box {
+                    min,
+                    max,
+                    bevels: Vec::new(),
+                },
+            )
+        };
+        project
+            .create_node(boxed("space", p("-5", "-5", "-5"), p("15", "15", "15")))
+            .unwrap();
+        let bevel = |a: &str, b: &str, fillet: &str| BooleanBevel {
+            between: [a.into(), b.into()],
+            fillet: Some(fillet.into()),
+            chamfer: None,
+        };
+        let board = project
+            .create_node(NodeInput::new(
+                "board",
+                NodeKind::Boolean {
+                    operation: Operation::Subtract,
+                    material: Some(PEC),
+                    bevels: vec![bevel("plate.z_max", "hole.side", "0.3")],
+                },
+            ))
+            .unwrap();
+        project
+            .create_node(NodeInput {
+                parent: Some(NodeRef::Id(board)),
+                ..boxed("plate", p("0", "0", "0"), p("10", "10", "1"))
+            })
+            .unwrap();
+        // Two holes, by an array: both rims round.
+        let holes = project
+            .create_node(NodeInput {
+                parent: Some(NodeRef::Id(board)),
+                ..NodeInput::new(
+                    "holes",
+                    NodeKind::Array {
+                        steps: vec![crate::data::copies::LatticeStep {
+                            count: "2".into(),
+                            step: Point::new(Some("4".into()), None, None),
+                        }],
+                    },
+                )
+            })
+            .unwrap();
+        project
+            .create_node(NodeInput {
+                parent: Some(NodeRef::Id(holes)),
+                ..NodeInput::object(
+                    "hole",
+                    VACUUM,
+                    Shape::Cylinder {
+                        start: p("3", "5", "-1"),
+                        end: p("3", "5", "2"),
+                        radius: "1".into(),
+                        inner_radius: None,
+                    },
+                )
+            })
+            .unwrap();
+        // An operand inside a copy node is named through it.
+        project
+            .update_node(
+                board,
+                NodePatch {
+                    bevels: Some(vec![bevel("plate.z_max", "holes/hole.side", "0.3")]),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+        let model = project.update_model().clone();
+        assert!(model.is_valid(), "{:?}", model.issues);
+        let object = model.geometry.iter().find(|o| o.name == "board").unwrap();
+        assert!(matches!(object.body, Body::Beveled { .. }));
+        let outline = object.outline(Dimension::Three).unwrap();
+        let holds = |at: [Real; 3]| {
+            outline.contains(&Point::new(
+                Some(at[0] * 1e-3),
+                Some(at[1] * 1e-3),
+                Some(at[2] * 1e-3),
+            ))
+        };
+        for x in [3.0, 7.0] {
+            assert!(!holds([x + 1.02, 5.0, 0.98]), "rim at {x} rounded");
+            assert!(holds([x + 1.2, 5.0, 0.8]));
+            assert!(holds([x + 1.02, 5.0, 0.02]), "bottom rim at {x} sharp");
+        }
+
+        // Faces that are not there, or meet in no edge, are issues.
+        for (bevels, expected) in [
+            (
+                vec![bevel("plate.side", "holes/hole.side", "0.3")],
+                "no face 'side'",
+            ),
+            (
+                vec![bevel("slab.z_max", "holes/hole.side", "0.3")],
+                "no operand 'slab'",
+            ),
+            (vec![bevel("plate.x_min", "plate.x_max", "0.3")], "parallel"),
+        ] {
+            project
+                .update_node(
+                    board,
+                    NodePatch {
+                        bevels: Some(bevels),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let model = project.update_model().clone();
+            assert!(
+                model
+                    .issues
+                    .iter()
+                    .any(|issue| issue.message.contains(expected)),
+                "{expected}: {:?}",
+                model.issues
+            );
+        }
+        let refused = project.update_node(
+            board,
+            NodePatch {
+                bevels: Some(vec![BooleanBevel {
+                    between: ["plate.z_max".into(), "plate.z_max".into()],
+                    fillet: Some("1".into()),
+                    chamfer: None,
+                }]),
+                ..Default::default()
+            },
+        );
+        assert!(refused.is_err());
+        let view = project.bevel_view(board).unwrap();
+        assert!(view.issues.iter().any(|issue| issue.contains("parallel")));
+        assert!(project.bevel_view(holes).is_err());
+        project
+            .update_node(
+                board,
+                NodePatch {
+                    bevels: Some(vec![bevel("plate.z_max", "holes/hole.side", "0.3")]),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let view = project.bevel_view(board).unwrap();
+        assert!(view.issues.is_empty(), "{:?}", view.issues);
+        assert_eq!(view.vertices.len(), view.triangles.len() * 3);
+        // In millimeters, and on the rounded rim.
+        let rim = view.vertices.chunks(3).any(|v| {
+            let rho = (v[0] as Real - 3.0).hypot(v[1] as Real - 5.0);
+            rho > 1.05 && rho < 1.25 && v[2] > 0.75 && v[2] < 0.95
+        });
+        assert!(rim);
+        let refused = project.update_node(
+            holes,
+            NodePatch {
+                bevels: Some(Vec::new()),
+                ..Default::default()
+            },
+        );
+        assert!(refused.is_err());
     }
 
     #[test]

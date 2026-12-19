@@ -74,6 +74,12 @@ pub enum Outline {
         operation: Operation,
         operands: Vec<Outline>,
     },
+    /// A 3D boolean with edges beveled: `inner` turned over where each
+    /// cut says, in order.
+    Beveled {
+        inner: Box<Outline>,
+        cuts: Vec<crate::data::edge_bevels::EdgeCut>,
+    },
 }
 
 /// A 3D shape in its own coordinates, before its transform.
@@ -1031,7 +1037,84 @@ impl Body {
                 }
                 .transformed(transform),
             ),
+            Body::Beveled { .. } => Some(self.beveled(dimension)?.0),
         }
+    }
+
+    /// Why a beveled boolean's bevels find no edge, where its fields are
+    /// constant.
+    pub fn bevel_check(&self) -> Result<(), String> {
+        match self.beveled(Dimension::Three) {
+            Some((_, errors)) if !errors.is_empty() => Err(errors.join("; ")),
+            _ => Ok(()),
+        }
+    }
+
+    /// A beveled boolean's outline with the cuts found, and why the others
+    /// were not.
+    fn beveled(&self, dimension: Dimension) -> Option<(Outline, Vec<String>)> {
+        let Body::Beveled { inner, bevels, .. } = self else {
+            return Some((self.outline(dimension)?, Vec::new()));
+        };
+        let outline = inner.outline(dimension)?;
+        let leaves = inner.leaves();
+        let mut cuts = Vec::new();
+        let mut errors = Vec::new();
+        for (k, bevel) in bevels.iter().enumerate() {
+            let size = bevel.size.constant()?;
+            let surfaces = |face: &crate::data::model::ModelFace| -> Result<Vec<_>, String> {
+                let mut out = Vec::new();
+                for (_, shape, transform) in leaves.iter().filter(|(id, ..)| *id == face.node) {
+                    let shape = constant_shape(shape).ok_or_else(String::new)?;
+                    out.push(crate::data::edge_bevels::face_surface(
+                        &shape, &face.face, transform,
+                    )?);
+                }
+                Ok(out)
+            };
+            let (a, b) = match (surfaces(&bevel.faces[0]), surfaces(&bevel.faces[1])) {
+                (Ok(a), Ok(b)) => (a, b),
+                (Err(reason), _) | (_, Err(reason)) => {
+                    if !reason.is_empty() {
+                        errors.push(format!("bevels[{k}]: {reason}"));
+                    }
+                    continue;
+                }
+            };
+            let mut first = None;
+            let before = cuts.len();
+            for a in &a {
+                for b in &b {
+                    match crate::data::edge_bevels::EdgeCut::new(
+                        &outline,
+                        *a,
+                        *b,
+                        bevel.fillet,
+                        size,
+                    ) {
+                        Ok(cut) => cuts.push(cut),
+                        Err(reason) => {
+                            first.get_or_insert(reason);
+                        }
+                    }
+                }
+            }
+            if cuts.len() == before {
+                errors.push(format!(
+                    "bevels[{k}]: {}",
+                    first.unwrap_or_else(|| "its faces meet in no edge".into())
+                ));
+            }
+        }
+        let outline = if cuts.is_empty() {
+            outline
+        } else {
+            Outline::Beveled {
+                inner: Box::new(outline),
+                cuts,
+            }
+        };
+        Some((outline, errors))
     }
 }
 
@@ -1064,6 +1147,7 @@ impl Outline {
             Outline::Boolean { operands, .. } => {
                 operands.iter().flat_map(Outline::leaves).collect()
             }
+            // Its own facets carry its bevels.
             _ => vec![self],
         }
     }
@@ -1075,6 +1159,7 @@ impl Outline {
     pub fn depth(&self, q: [Real; 2]) -> Option<Real> {
         let inside = self.contains(&Point::xz(q[0], q[1]));
         let distance = match self {
+            Outline::Beveled { .. } => return None,
             Outline::Polygon(points) => (0..points.len())
                 .map(|i| {
                     Piece::Line {
@@ -1415,6 +1500,12 @@ impl Outline {
                     .collect(),
             };
         }
+        if let Outline::Beveled { inner, cuts } = self {
+            return Outline::Beveled {
+                inner: Box::new(inner.transformed(map)),
+                cuts: cuts.iter().map(|cut| cut.mapped(map)).collect(),
+            };
+        }
         if let Outline::Solid {
             solid, map: inner, ..
         } = self
@@ -1442,7 +1533,9 @@ impl Outline {
                 }
             }
             Outline::Polygon(points) => Outline::Polygon(points.into_iter().map(point).collect()),
-            Outline::Solid { .. } | Outline::Boolean { .. } => unreachable!("moved above"),
+            Outline::Solid { .. } | Outline::Boolean { .. } | Outline::Beveled { .. } => {
+                unreachable!("moved above")
+            }
             Outline::Ellipse { center, axes } => Outline::Ellipse {
                 center: point(center),
                 axes: product(&matrix, &axes),
@@ -1489,6 +1582,7 @@ impl Outline {
     /// be larger, around what its operands allow.
     pub fn bounds(&self) -> Bounds {
         let ([x0, z0], [x1, z1]) = match self {
+            Outline::Beveled { inner, .. } => return inner.bounds(),
             Outline::Boolean {
                 operation,
                 operands,
@@ -1666,6 +1760,11 @@ impl Outline {
                 operation,
                 operands,
             } => self.boolean_contains(*operation, operands, point),
+            Outline::Beveled { inner, cuts } => {
+                let inside = inner.contains(point);
+                let p = xyz(point);
+                inside != cuts.iter().any(|cut| cut.flips(inner, p, inside))
+            }
             Outline::Solid { solid, inverse, .. } => solid.contains(inverse.apply(xyz(point))),
             Outline::Interval { start, end } => (start..=end).contains(&&z),
             Outline::Polygon(points) => {

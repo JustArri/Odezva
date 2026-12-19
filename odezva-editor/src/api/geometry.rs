@@ -16,6 +16,7 @@ use odezva_core::{
     api_error::ErrorBody,
     data::{
         board::{BoardImport, BoardImported, BoardReimport, BoardView},
+        edge_bevels::BevelView,
         element::ElementId,
         excitation::ExcitationId,
         geometry::Point,
@@ -43,6 +44,7 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(board_view, reimport_board))
         .routes(routes!(import_mesh))
         .routes(routes!(mesh_view, reimport_mesh))
+        .routes(routes!(bevel_view))
         .routes(routes!(node, update_node, delete_node))
 }
 
@@ -667,6 +669,34 @@ async fn mesh_view(
         .read()
         .await
         .mesh_view(node_id)
+        .map_err(project_error)?;
+    Ok(Json(view))
+}
+
+#[utoipa::path(
+    get,
+    path = "/{project_id}/geometry/{node_id}/bevels",
+    params(NodePath),
+    description = "A boolean's surface with its bevels, as the model would be built now, in the project's length \
+        unit: vertices as x, y, z in turn, triangles as three vertex indices each, and the issues its bevels have.",
+    responses(
+        (status = OK, body = BevelView, description = "The surface"),
+        (status = BAD_REQUEST, body = ErrorBody, description = "The node is no boolean with bevels, or is not in the model"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open or node not found"),
+    ),
+)]
+async fn bevel_view(
+    State(state): State<AppState>,
+    Path(NodePath {
+        project_id,
+        node_id,
+    }): Path<NodePath>,
+) -> ApiResult<Json<BevelView>> {
+    let project = get_project(&state, project_id).await?;
+    let view = project
+        .read()
+        .await
+        .bevel_view(node_id)
         .map_err(project_error)?;
     Ok(Json(view))
 }
