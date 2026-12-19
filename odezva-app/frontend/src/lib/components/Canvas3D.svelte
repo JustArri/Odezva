@@ -29,6 +29,9 @@
     import { conductorMaterial, nodeMaps, shownConductors } from '$lib/conductors';
     import { boardView, loadBoards } from '$lib/boards.svelte';
     import { isBoard } from '$lib/boards';
+    import { loadMeshes, meshView } from '$lib/meshes.svelte';
+    import { isMesh, meshScale } from '$lib/meshes';
+    import { isOperand } from '$lib/nodes';
     import { formatNumber, lengthUnits } from '$lib/units';
     import { select, selectGroup, selectedGroup, selectedId } from '$lib/selection';
     import { meshView3d } from '$lib/meshView';
@@ -249,6 +252,7 @@
 
         addConductors(inGeometry, accent, fg);
         addBoards(inGeometry, accent);
+        addMeshNodes(inGeometry, accent, fg);
 
         if (extent) {
             content.add(boxLines(extent.outer, line, true));
@@ -283,6 +287,65 @@
         if (section === 'elements') addElement(accent);
         if (section === 'outputs') addOutput(accent);
         render();
+    }
+
+    /** Mesh nodes as their triangles, each copy where it is; see-through in a boolean, which draws without them. */
+    function addMeshNodes(inGeometry: boolean, accent: THREE.Color, fg: THREE.Color) {
+        for (const node of details.geometry.filter(isMesh)) {
+            const view = meshView(details, node);
+            const scale = meshScale(node);
+            if (!view || scale == null || !node.enabled) continue;
+            const geometry = new THREE.BufferGeometry();
+            geometry.setAttribute(
+                'position',
+                new THREE.BufferAttribute(new Float32Array(view.vertices), 3)
+            );
+            geometry.setIndex(view.triangles);
+            geometry.computeVertexNormals();
+            const material = details.materials.find((m) => m.id === node.material);
+            const { r, g, b, a } = material?.rgba ?? { r: 160, g: 160, b: 160, a: 255 };
+            const isSelected = inGeometry && node.id === selectedNode;
+            const opacity =
+                (seeThrough || isOperand(details, node) || !view.closed ? 0.3 : 1) * (a / 255);
+            const scaling = new THREE.Matrix4().makeScale(scale, scale, scale);
+            for (const map of nodeMaps(details, node)) {
+                const world = matrixOf(map).multiply(scaling);
+                const solid = new THREE.Mesh(
+                    geometry,
+                    new THREE.MeshStandardMaterial({
+                        color: new THREE.Color(`rgb(${r}, ${g}, ${b})`),
+                        emissive: isSelected ? accent : new THREE.Color(0),
+                        emissiveIntensity: isSelected ? 0.35 : 0,
+                        transparent: opacity < 1,
+                        opacity,
+                        depthWrite: opacity >= 1,
+                        side: THREE.DoubleSide,
+                        roughness: 0.75,
+                        metalness: 0.05,
+                        polygonOffset: true,
+                        polygonOffsetFactor: 1,
+                        polygonOffsetUnits: 1
+                    })
+                );
+                const edges = new THREE.LineSegments(
+                    new THREE.EdgesGeometry(geometry, 25),
+                    new THREE.LineBasicMaterial({
+                        color: isSelected ? accent : fg,
+                        transparent: !isSelected,
+                        opacity: isSelected ? 1 : 0.25
+                    })
+                );
+                for (const drawn of [solid, edges]) {
+                    drawn.matrixAutoUpdate = false;
+                    drawn.matrix.copy(world);
+                    if (isSelected) drawn.renderOrder = 2;
+                    content.add(drawn);
+                }
+                solid.userData.id = node.id;
+                solid.userData.kind = node.kind;
+                pickable.push(solid);
+            }
+        }
     }
 
     /** Boards' dielectric layers: the outline extruded through each, see-through. */
@@ -824,10 +887,12 @@
         void [details.excitations, details.outputs, details.elements];
         void [mesh, meshNormal, planeIndex];
         void details.geometry.filter(isBoard).map((node) => boardView(details, node));
+        void details.geometry.filter(isMesh).map((node) => meshView(details, node));
         untrack(build);
     });
 
     $effect(() => loadBoards(details));
+    $effect(() => loadMeshes(details));
 
     // ---- Picking: a click, not a drag, selects the object under it.
 

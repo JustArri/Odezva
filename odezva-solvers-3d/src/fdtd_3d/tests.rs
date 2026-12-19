@@ -4079,3 +4079,84 @@ fn a_port_in_a_dielectric_with_a_loss_tangent_takes_its_band_values() {
         );
     }
 }
+
+/// S₁₁ of a dipole beside a PEC block from (24, 14, 20) to (32, 26, 40)
+/// mm, made by `block`.
+fn dipole_beside(block: impl FnOnce(&mut Project)) -> Vec<Complex> {
+    let mut project = project(("40", "40", "60"), Boundary::Open, Boundary::Open);
+    block(&mut project);
+    dipole(&mut project, "feed", ("14", "20"), ("22", "38"));
+    s_parameters(&mut project);
+    let results = run_setup(
+        &mut project,
+        SolverSetup::new("fdtd_3d")
+            .with("cells_per_wavelength", "15")
+            .with("frequency_points", "10")
+            .with_choice("stop", "energy_decay")
+            .with("level_db", "-40"),
+    )
+    .unwrap();
+    s_matrix(&results).2
+}
+
+#[test]
+fn a_mesh_block_is_the_box_it_bounds() {
+    use crate::data::mesh::{MeshContent, MeshImport};
+    let boxed = dipole_beside(|project| {
+        project
+            .create_object(ObjectInput::new(
+                "block",
+                PEC,
+                cuboid(("24", "14", "20"), ("32", "26", "40")),
+            ))
+            .unwrap();
+    });
+    // The same block, 8 × 12 × 20 mm, as two triangles a face.
+    let corner = |k: usize| {
+        [
+            if k & 1 == 0 { 24 } else { 32 },
+            if k & 2 == 0 { 14 } else { 26 },
+            if k & 4 == 0 { 20 } else { 40 },
+        ]
+    };
+    let faces = [
+        [0, 2, 3, 1],
+        [4, 5, 7, 6],
+        [0, 1, 5, 4],
+        [2, 6, 7, 3],
+        [0, 4, 6, 2],
+        [1, 3, 7, 5],
+    ];
+    let mut text = String::from("solid block\n");
+    for face in faces {
+        for t in [[0, 1, 2], [0, 2, 3]] {
+            text.push_str("facet normal 0 0 0\nouter loop\n");
+            for k in t {
+                let [x, y, z] = corner(face[k]);
+                text.push_str(&format!("vertex {x} {y} {z}\n"));
+            }
+            text.push_str("endloop\nendfacet\n");
+        }
+    }
+    text.push_str("endsolid block\n");
+    let meshed = dipole_beside(|project| {
+        let imported = project
+            .import_mesh(MeshImport {
+                name: "block".into(),
+                file_name: "block.stl".into(),
+                content: MeshContent::Text(text),
+                parent: None,
+                material: Some(PEC),
+                scale: None,
+            })
+            .unwrap();
+        assert!(imported.notes.is_empty(), "{:?}", imported.notes);
+    });
+    let worst = boxed
+        .iter()
+        .zip(&meshed)
+        .map(|(a, b)| (*a - *b).abs())
+        .fold(0.0, f64::max);
+    eprintln!("|S11(box) − S11(mesh)| up to {worst:.2e}");
+    assert!(worst < 1e-3, "{worst}");
+}

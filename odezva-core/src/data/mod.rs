@@ -17,6 +17,7 @@ pub mod kicad;
 pub mod material;
 pub mod material_map;
 pub mod material_response;
+pub mod mesh;
 pub mod model;
 pub mod netlist;
 pub mod node;

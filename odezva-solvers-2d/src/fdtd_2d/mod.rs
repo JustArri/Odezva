@@ -121,6 +121,7 @@ impl Solver for Fdtd2d {
                 booleans: true,
                 sheets: true,
                 wires: false,
+                meshes: false,
                 dispersion: true,
                 loss_tangent: true,
                 anisotropic_materials: true,

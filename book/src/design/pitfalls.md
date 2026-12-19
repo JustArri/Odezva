@@ -560,3 +560,16 @@ now take the dielectric's ε and σ at the band as a fixed update and
 leave its dispersion out, one edge each against the device's own
 update, and the run warns of it. A material that varies in time or is
 nonlinear still stops the run there.
+
+## Mesh rays that grazed every edge
+
+A point is inside a triangle mesh by how many triangles a ray from it
+crosses, and a ray along an axis through a cube's center runs along the
+diagonals that split its faces into triangles: it meets each diagonal's
+two triangles at their shared edge, where counting both, or neither,
+gets the parity wrong. Every axis ray from that point does. The test
+first measured how near a ray passes an edge against the edge's whole
+line, so a face seen edge-on, whose projected edges have no length,
+counted as grazed by every ray; it measures against the edge as a
+segment now. A grazing ray moves aside by a hair, in a few directions
+of irrational ratios, until it passes clear.

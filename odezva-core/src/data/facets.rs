@@ -221,6 +221,8 @@ impl Solid {
     fn facets(&self, step: Real) -> Vec<Facet> {
         let mut out = Vec::new();
         match self {
+            // Its own triangles, whatever the step.
+            Solid::Mesh(mesh) => out = mesh.0.facets(),
             Solid::Box { min, max, bevels } if bevels.iter().any(Option::is_some) => {
                 beveled_box_facets(&mut out, min, max, bevels, step);
             }

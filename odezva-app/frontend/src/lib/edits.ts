@@ -195,6 +195,14 @@ function nodeFields(info: NodeInfo): NodeInput {
                 leave_out: info.leave_out ?? {},
                 components: info.components ?? 'none'
             };
+        case 'mesh':
+            return {
+                ...common,
+                kind: 'mesh',
+                source: info.source,
+                material: info.material,
+                ...(info.scale ? { scale: info.scale.expression } : {})
+            };
     }
 }
 
@@ -227,6 +235,12 @@ function nodePatch(info: NodeInfo): NodePatch {
         delete board.source;
         delete board.copper;
         return { ...board, material } as NodePatch;
+    }
+    if (info.kind === 'mesh') {
+        // A mesh's triangles change by re-import only.
+        const mesh = { ...fields } as Partial<Extract<NodeInput, { kind: 'mesh' }>>;
+        delete mesh.source;
+        return { ...mesh, scale: mesh.scale ?? null } as NodePatch;
     }
     return fields as NodePatch;
 }

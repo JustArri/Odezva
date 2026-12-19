@@ -19,6 +19,7 @@ use odezva_core::{
         element::ElementId,
         excitation::ExcitationId,
         geometry::Point,
+        mesh::{MeshImport, MeshImported, MeshReimport, MeshView},
         model::ModelIssue,
         node::{GeometryEdit, NodeCopies, NodeId, NodeInfo, NodeInput, NodePatch, NodeTree},
         output::OutputId,
@@ -40,6 +41,8 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(anchor_points))
         .routes(routes!(import_board))
         .routes(routes!(board_view, reimport_board))
+        .routes(routes!(import_mesh))
+        .routes(routes!(mesh_view, reimport_mesh))
         .routes(routes!(node, update_node, delete_node))
 }
 
@@ -609,5 +612,91 @@ async fn reimport_board(
         .reimport_board(node_id, input)
         .map_err(project_error)?;
     publish_board(&state, project_id, &project, snapshot);
+    Ok(Json(imported))
+}
+
+#[utoipa::path(
+    post,
+    path = "/{project_id}/geometry/meshes",
+    params(ProjectPath),
+    request_body = MeshImport,
+    description = "Imports an STL file as a mesh node: ASCII STL as `text`, or any STL as `base64`. The project keeps its \
+        triangles, vertices shared where equal; triangles of no area are left out. Its material is PEC unless `material` \
+        names another. `scale` is the project's length units per unit of the file: STL has no units. A mesh with holes \
+        imports, with notes, but fills nothing until a closed one replaces it. 3D projects only.",
+    responses(
+        (status = CREATED, body = MeshImported, description = "The mesh node, and notes on the file"),
+        (status = BAD_REQUEST, body = ErrorBody, description = "The file does not read as STL, or the node is rejected"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open"),
+    ),
+)]
+async fn import_mesh(
+    State(state): State<AppState>,
+    Path(ProjectPath { project_id }): Path<ProjectPath>,
+    Json(input): Json<MeshImport>,
+) -> ApiResult<(StatusCode, Json<MeshImported>)> {
+    let project = get_project(&state, project_id).await?;
+    let mut project = project.write().await;
+    let snapshot = before(&project);
+    let imported = project.import_mesh(input).map_err(project_error)?;
+    publish_after(&state, project_id, &project, snapshot);
+    Ok((StatusCode::CREATED, Json(imported)))
+}
+
+#[utoipa::path(
+    get,
+    path = "/{project_id}/geometry/{node_id}/mesh",
+    params(NodePath),
+    description = "A mesh node's triangles in its file's numbers, before its scale and transform: vertices as x, y, z in \
+        turn, triangles as three vertex indices each, and whether they bound a solid.",
+    responses(
+        (status = OK, body = MeshView, description = "The mesh"),
+        (status = BAD_REQUEST, body = ErrorBody, description = "The node is not a mesh"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open or node not found"),
+    ),
+)]
+async fn mesh_view(
+    State(state): State<AppState>,
+    Path(NodePath {
+        project_id,
+        node_id,
+    }): Path<NodePath>,
+) -> ApiResult<Json<MeshView>> {
+    let project = get_project(&state, project_id).await?;
+    let view = project
+        .read()
+        .await
+        .mesh_view(node_id)
+        .map_err(project_error)?;
+    Ok(Json(view))
+}
+
+#[utoipa::path(
+    put,
+    path = "/{project_id}/geometry/{node_id}/mesh",
+    params(NodePath),
+    request_body = MeshReimport,
+    description = "Re-imports a mesh node from a new STL file, keeping its material, scale and transform.",
+    responses(
+        (status = OK, body = MeshImported, description = "The mesh node, and notes on the file"),
+        (status = BAD_REQUEST, body = ErrorBody, description = "The file does not read as STL, or the node is not a mesh"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open or node not found"),
+    ),
+)]
+async fn reimport_mesh(
+    State(state): State<AppState>,
+    Path(NodePath {
+        project_id,
+        node_id,
+    }): Path<NodePath>,
+    Json(input): Json<MeshReimport>,
+) -> ApiResult<Json<MeshImported>> {
+    let project = get_project(&state, project_id).await?;
+    let mut project = project.write().await;
+    let snapshot = before(&project);
+    let imported = project
+        .reimport_mesh(node_id, input)
+        .map_err(project_error)?;
+    publish_after(&state, project_id, &project, snapshot);
     Ok(Json(imported))
 }

@@ -131,6 +131,7 @@ impl Solver for Fdtd3d {
                 booleans: true,
                 sheets: true,
                 wires: true,
+                meshes: true,
                 dispersion: true,
                 loss_tangent: true,
                 anisotropic_materials: true,
