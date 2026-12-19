@@ -21,15 +21,16 @@ use super::{
 use crate::{
     data::{
         domain::Face,
-        excitation::{ExcitationKind, Mode, PortRegion, Terminal},
-        geometry::Point,
+        excitation::{ExcitationKind, Mode, ModeVoltage, PortRegion, Terminal},
+        geometry::{Axis, Point, Region},
         model::Model,
     },
     expressions::engine::ExpressionValue,
     jobs::results::{Array, ArrayData, DiagnosticResult},
+    recording::LineImpedance,
 };
 use odezva_fdtd::{grid::End, plane::Aux};
-use std::f64::consts::PI;
+use std::{collections::HashMap, f64::consts::PI};
 
 /// Cells from the face to the TF/SF plane: the plane waves' box face.
 const LAUNCH_CELLS: usize = 2;
@@ -133,7 +134,59 @@ pub(super) struct PortMode {
     pub scales: Vec<(f64, f64)>,
     /// The field-weighted wave impedance at the mode frequency, Ω.
     pub eta: f64,
+    /// Its line impedance, from its voltage path, current loop or both.
+    pub line_impedance: Option<LineImpedance>,
+    /// The reference impedance its port gives, Ω.
+    pub reference: Option<f64>,
     measure: Measure,
+}
+
+impl PortMode {
+    /// The impedance its S-parameters are referred to, at the mode
+    /// frequency: the port's, else its line's, else its own wave
+    /// impedance, as for a mode of unit power.
+    pub fn reference_impedance(&self) -> f64 {
+        self.reference
+            .or(self.line_impedance.as_ref().map(|line| line.at_mode))
+            .unwrap_or(self.eta)
+    }
+}
+
+/// A mode's line integrals on its port's plane, per unknown they read
+/// with its weight.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Integrals {
+    /// V = A Σ u w: E along the path's edges, w their signed lengths.
+    voltage: Option<Vec<(usize, f64)>>,
+    /// I = B Σ (K u) w: H along the loop's dual edges, w their signed
+    /// lengths, counted into the domain.
+    current: Option<Vec<(usize, f64)>>,
+}
+
+impl Integrals {
+    fn is_empty(&self) -> bool {
+        self.voltage.is_none() && self.current.is_none()
+    }
+
+    /// V and I of a profile of unit power, and its line impedance: V² from
+    /// a path alone, 1/I² from a loop alone, V/I from both.
+    fn of(&self, profile: &Profile) -> (Option<f64>, Option<f64>, f64) {
+        // e = A u and h = B K u carry 1 W: A² q / (ω̃κ) = 1.
+        let a = (profile.omega * profile.kappa / profile.q).sqrt();
+        let b = a / (profile.omega * profile.kappa);
+        let sum = |weights: &Vec<(usize, f64)>, values: &[f64]| -> f64 {
+            weights.iter().map(|&(k, w)| values[k] * w).sum()
+        };
+        let v = self.voltage.as_ref().map(|w| a * sum(w, &profile.u));
+        let i = self.current.as_ref().map(|w| b * sum(w, &profile.ku));
+        let z = match (v, i) {
+            (Some(v), Some(i)) => v / i,
+            (Some(v), None) => v * v,
+            (None, Some(i)) => 1.0 / (i * i),
+            (None, None) => f64::NAN,
+        };
+        (v, i, z)
+    }
 }
 
 /// Where a mode is measured and with what weights.
@@ -400,6 +453,199 @@ impl PortPlane {
             return Err(format!("port '{name}' lies wholly in conductors"));
         }
         Ok(port)
+    }
+
+    /// A mode's voltage path and current loop on the plane, from points
+    /// with the face's tangent axes: the path's ends on the nearest nodes,
+    /// along x, then y, then z; the loop's sides on the nearest cell
+    /// centers. Also warnings: an end off a conductor, a loop cutting one.
+    fn integrals(
+        &self,
+        space: &Space,
+        voltage: Option<&ModeVoltage<ExpressionValue>>,
+        current: Option<&Region<ExpressionValue>>,
+        what: &str,
+    ) -> Result<(Integrals, Vec<String>), String> {
+        let section = &self.section;
+        let unknown: HashMap<(usize, usize, usize), usize> = self
+            .operator
+            .unknowns
+            .iter()
+            .enumerate()
+            .map(|(k, unknown)| ((unknown.component, unknown.a, unknown.b), k))
+            .collect();
+        let line = |t: usize| &space.lines[self.axes[1 + t]];
+        let coordinate = |point: &Point<ExpressionValue>, t: usize| -> Result<f64, String> {
+            let axis = Axis::ALL[self.axes[1 + t]];
+            point
+                .get(axis)
+                .ok_or_else(|| format!("port '{}': {what} gives no {}", self.name, axis.name()))
+                .and_then(|value| constant(value, "a path or loop"))
+        };
+        let inside = |t: usize, value: f64| -> Result<(), String> {
+            let line = line(t);
+            let (low, high) = (
+                line.nodes[self.first[t]],
+                line.nodes[self.first[t] + section.nodes[t] - 1],
+            );
+            let slack = 1e-9 * (high - low).abs().max(1e-12);
+            if value < low - slack || value > high + slack {
+                return Err(format!(
+                    "port '{}': {what} leaves the port's plane, from {low:.6} to {high:.6} m                      along {}",
+                    self.name,
+                    Axis::ALL[self.axes[1 + t]].name()
+                ));
+            }
+            Ok(())
+        };
+        let mut integrals = Integrals::default();
+        let mut warnings = Vec::new();
+        if let Some(voltage) = voltage {
+            let node = |t: usize, value: f64| -> Result<usize, String> {
+                inside(t, value)?;
+                let line = line(t);
+                Ok((0..section.nodes[t])
+                    .min_by(|&a, &b| {
+                        (line.nodes[self.first[t] + a] - value)
+                            .abs()
+                            .total_cmp(&(line.nodes[self.first[t] + b] - value).abs())
+                    })
+                    .expect("a plane has nodes"))
+            };
+            let from = [
+                node(0, coordinate(&voltage.position, 0)?)?,
+                node(1, coordinate(&voltage.position, 1)?)?,
+            ];
+            let to = [
+                node(0, coordinate(&voltage.end, 0)?)?,
+                node(1, coordinate(&voltage.end, 1)?)?,
+            ];
+            if from == to {
+                return Err(format!(
+                    "port '{}': {what}'s two ends take the same node",
+                    self.name
+                ));
+            }
+            // Along x, then y, then z: the tangent of the lower axis first.
+            let order = if self.axes[1] < self.axes[2] {
+                [0, 1]
+            } else {
+                [1, 0]
+            };
+            let mut at = from;
+            let mut weights = Vec::new();
+            for t in order {
+                let sign = if to[t] > at[t] { 1.0 } else { -1.0 };
+                for c in at[t].min(to[t])..at[t].max(to[t]) {
+                    let (a, b) = if t == 0 { (c, at[1]) } else { (at[0], c) };
+                    // A held E is 0: nothing to add.
+                    if let Some(&k) = unknown.get(&(t, a, b)) {
+                        weights.push((k, sign * section.cell_length[t][c]));
+                    }
+                }
+                at[t] = to[t];
+            }
+            integrals.voltage = Some(weights);
+            // An end is on a conductor where an E edge at it is held, or
+            // on an electric edge of the plane.
+            let held = |a: usize, b: usize| -> bool {
+                let mut edges = Vec::new();
+                for c in [a.wrapping_sub(1), a] {
+                    if c < section.cells[0] {
+                        edges.push((0, c + section.cells[0] * b));
+                    }
+                }
+                for c in [b.wrapping_sub(1), b] {
+                    if c < section.cells[1] {
+                        edges.push((1, a + section.nodes[0] * c));
+                    }
+                }
+                let edge = edges
+                    .iter()
+                    .any(|&(component, point)| section.held[component][point]);
+                let wall = [(a, 0), (b, 1)].iter().any(|&(index, t)| {
+                    (index == 0 && section.closure[t][0] == Closure::Electric)
+                        || (index + 1 == section.nodes[t]
+                            && section.closure[t][1] == Closure::Electric)
+                });
+                edge || wall
+            };
+            for (node, name) in [(from, "start"), (to, "end")] {
+                if !held(node[0], node[1]) {
+                    warnings.push(format!(
+                        "port '{}': {what}'s {name} is not on a conductor, so the voltage \
+                         depends on where it stops",
+                        self.name
+                    ));
+                }
+            }
+        }
+        if let Some(region) = current {
+            let cell = |t: usize, value: f64| -> Result<usize, String> {
+                inside(t, value)?;
+                let line = line(t);
+                let center = |c: usize| {
+                    0.5 * (line.nodes[self.first[t] + c] + line.nodes[self.first[t] + c + 1])
+                };
+                Ok((0..section.cells[t])
+                    .min_by(|&a, &b| {
+                        (center(a) - value)
+                            .abs()
+                            .total_cmp(&(center(b) - value).abs())
+                    })
+                    .expect("a plane has cells"))
+            };
+            let (a0, a1) = (
+                cell(0, coordinate(&region.min, 0)?)?,
+                cell(0, coordinate(&region.max, 0)?)?,
+            );
+            let (b0, b1) = (
+                cell(1, coordinate(&region.min, 1)?)?,
+                cell(1, coordinate(&region.max, 1)?)?,
+            );
+            if a1 <= a0 || b1 <= b0 {
+                return Err(format!(
+                    "port '{}': {what} is narrower than a cell: its sides take the same cell \
+                     centers",
+                    self.name
+                ));
+            }
+            // Counterclockwise seen from +n, (u, v, n) right-handed: along
+            // u at b0, along v at a1, back along u at b1 and along v at a0.
+            // H_u across E_v is −side B (Ku)_v and H_v across E_u is
+            // side B (Ku)_u; times side, the current runs into the domain.
+            let mut weights = Vec::new();
+            let mut cut = false;
+            let mut side = |along: usize, cell: usize, (first, last): (usize, usize), sign: f64| {
+                let across = 1 - along;
+                let h_sign = if along == 0 { -1.0 } else { 1.0 };
+                for node in first + 1..=last {
+                    let (a, b) = if along == 0 {
+                        (node, cell)
+                    } else {
+                        (cell, node)
+                    };
+                    match unknown.get(&(across, a, b)) {
+                        Some(&k) => {
+                            weights.push((k, sign * h_sign * section.node_length[along][node]))
+                        }
+                        None => cut = true,
+                    }
+                }
+            };
+            side(0, b0, (a0, a1), 1.0);
+            side(1, a1, (b0, b1), 1.0);
+            side(0, b1, (a0, a1), -1.0);
+            side(1, a0, (b0, b1), -1.0);
+            if cut {
+                warnings.push(format!(
+                    "port '{}': {what} crosses a conductor, where it reads no H",
+                    self.name
+                ));
+            }
+            integrals.current = Some(weights);
+        }
+        Ok((integrals, warnings))
     }
 
     /// A tangential component: E (or H) along u (0) or v (1).
@@ -889,13 +1135,10 @@ impl Ports {
             else {
                 continue;
             };
-            if reference_impedance.is_some() {
-                return Err(format!(
-                    "port '{}' has a reference impedance, which 3D ports do not support yet: \
-                     their S-parameters are referred to modes of unit power",
-                    excitation.name
-                ));
-            }
+            let reference = reference_impedance
+                .as_ref()
+                .map(|value| constant(value, "a reference impedance"))
+                .transpose()?;
             let plane = plane_of(space, &excitation.name, *face, region, reference_plane)?;
             let index = ports.planes.len();
             let picks: Vec<(Pick, String)> = listed
@@ -905,7 +1148,7 @@ impl Ports {
                         Pick::Number((*number).max(1) as usize),
                         format!("mode {number}"),
                     )),
-                    Mode::Tem { polarization } => {
+                    Mode::Tem { polarization, .. } => {
                         let angle = constant(&polarization.angle, "a polarization")?;
                         Ok((
                             Pick::Angle(angle),
@@ -926,6 +1169,10 @@ impl Ports {
             let mut modes = PortModes::new(&plane, space.dt, count, settings);
             for (mode, (pick, label)) in picks.into_iter().enumerate() {
                 let terminal = Terminal::new(excitation.id, mode);
+                let (voltage, current) = listed[mode].line();
+                let what = format!("{label}'s path or loop");
+                let (integrals, warnings) = plane.integrals(space, voltage, current, &what)?;
+                ports.warnings.extend(warnings);
                 let mut built = modes.mode(
                     &plane,
                     index,
@@ -933,6 +1180,7 @@ impl Ports {
                     pick,
                     label,
                     settings,
+                    (&integrals, reference),
                     &mut ports.warnings,
                 )?;
                 built.place(&plane, space);
@@ -1103,6 +1351,7 @@ impl PortModes {
         pick: Pick,
         label: String,
         settings: &PortSettings,
+        (integrals, reference): (&Integrals, Option<f64>),
         warnings: &mut Vec<String>,
     ) -> Result<PortMode, String> {
         let dt = self.dt;
@@ -1113,7 +1362,7 @@ impl PortModes {
             .pick(&self.launch, pick, omega0)
             .filter(|mode| mode.kappa2 > 0.0)
             .and_then(|mode| plane.profile(&mode, frequency, dt));
-        let Some(launch) = chosen else {
+        let Some(mut launch) = chosen else {
             let count = self.launch.iter().filter(|mode| mode.kappa2 > 0.0).count();
             return Err(format!(
                 "port '{}' has no {label} at the mode frequency, {:.6} GHz: {count} \
@@ -1123,6 +1372,37 @@ impl PortModes {
                 if count == 1 { "s" } else { "" }
             ));
         };
+        // The path fixes the mode's sign, V positive; a loop alone, I.
+        if !integrals.is_empty() {
+            let (v, i, z) = integrals.of(&launch);
+            let sign = v.or(i).unwrap_or_default();
+            if sign == 0.0 || !z.is_finite() {
+                return Err(format!(
+                    "port '{}' {label}: its {} sees nothing of the mode at the mode \
+                     frequency; put it across the line's conductors",
+                    plane.name,
+                    if v.is_some() {
+                        "voltage path"
+                    } else {
+                        "current loop"
+                    }
+                ));
+            }
+            if sign < 0.0 {
+                launch.flip();
+            }
+            if let (Some(v), Some(i)) = (v, i) {
+                let (vi, pv) = (v / i, v * v);
+                if (vi - pv).abs() > 0.05 * vi.abs() {
+                    warnings.push(format!(
+                        "port '{}' {label}: V/I is {vi:.4} Ω but V²/P {pv:.4} Ω: the mode is \
+                         not TEM-like, and its line impedance depends on the definition; V/I \
+                         is used",
+                        plane.name
+                    ));
+                }
+            }
+        }
         let mut samples = self.samples(plane, &launch.u, launch.kappa2, settings);
         let cutoff = cutoff_of(&samples, frequency, dt);
         if cutoff > start {
@@ -1187,6 +1467,33 @@ impl PortModes {
             scales.push(factors.map_or((0.0, 0.0), |(_, scales)| scales));
         }
         let eta = launch.omega * launch.kappa / launch.q;
+        // Z at the basis frequencies, between them as κ² and q are.
+        let line_impedance = (!integrals.is_empty()).then(|| {
+            let at = |profile: &Profile| integrals.of(profile).2;
+            let mut points: Vec<(f64, f64)> = basis
+                .iter()
+                .map(|profile| (profile.frequency, at(profile)))
+                .filter(|(_, z)| z.is_finite())
+                .collect();
+            if points.is_empty() {
+                points.push((launch.frequency, at(&launch)));
+            }
+            LineImpedance {
+                spectrum: settings
+                    .frequencies
+                    .iter()
+                    .map(|&f| {
+                        if f > cutoff {
+                            lagrange(&points, f)
+                        } else {
+                            f64::NAN
+                        }
+                    })
+                    .collect(),
+                at_mode: at(&launch),
+                follows: reference.is_none(),
+            }
+        });
         let measure = Measure::new(plane, &basis, &launch);
         Ok(PortMode {
             terminal,
@@ -1198,8 +1505,19 @@ impl PortModes {
             phases,
             scales,
             eta,
+            line_impedance,
+            reference,
             measure,
         })
+    }
+}
+
+impl Profile {
+    /// Turns its sign.
+    fn flip(&mut self) {
+        for value in self.u.iter_mut().chain(&mut self.ku) {
+            *value = -*value;
+        }
     }
 }
 
@@ -1500,6 +1818,43 @@ pub(super) fn survey(
         let count = highest + SURVEY_EXTRA;
         let modes = PortModes::new(&plane, dt, count, settings);
         let key = excitation.id.0.to_string();
+        // Each listed mode's voltage, current and line impedance, from its
+        // path or loop.
+        for (index, mode) in listed.iter().enumerate() {
+            let (voltage, current) = mode.line();
+            if voltage.is_none() && current.is_none() {
+                continue;
+            }
+            let pick = match mode {
+                Mode::Eigenmode { number, .. } => Pick::Number((*number).max(1) as usize),
+                Mode::Tem { polarization, .. } => {
+                    Pick::Angle(constant(&polarization.angle, "a polarization")?)
+                }
+            };
+            let what = format!("mode {}'s path or loop", index + 1);
+            let (integrals, _) = plane.integrals(space, voltage, current, &what)?;
+            let omega0 = grid_omega2(frequency, dt);
+            let Some(profile) = plane
+                .pick(&modes.launch, pick, omega0)
+                .filter(|mode| mode.kappa2 > 0.0)
+                .and_then(|mode| plane.profile(&mode, frequency, dt))
+            else {
+                continue;
+            };
+            let (v, i, z) = integrals.of(&profile);
+            if let Some(v) = v {
+                result = result.number(&format!("{key}.{index}.voltage"), v.abs(), "V");
+            }
+            if let Some(i) = i {
+                let i = if v.map_or(i < 0.0, |v| v < 0.0) {
+                    -i
+                } else {
+                    i
+                };
+                result = result.number(&format!("{key}.{index}.current"), i, "A");
+            }
+            result = result.number(&format!("{key}.{index}.line_impedance"), z, "Ω");
+        }
         let section = &plane.section;
         let [nu, nv] = section.nodes;
         let nodes = |t: usize| -> Vec<f64> {

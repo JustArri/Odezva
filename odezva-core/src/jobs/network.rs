@@ -90,9 +90,25 @@ pub fn convert(
     if n == 0 {
         return Vec::new();
     }
+    let references = vec![reference.to_vec(); values.len() / (n * n)];
+    convert_each(values, &references, parameters, to)
+}
+
+/// As [`convert`], with each frequency's matrix referred to its own
+/// impedances: `references[k]` for the k-th.
+pub fn convert_each(
+    values: &[Complex],
+    references: &[Vec<f64>],
+    parameters: NetworkParameters,
+    to: Option<&[f64]>,
+) -> Vec<Complex> {
+    let Some(n) = references.first().map(Vec::len).filter(|&n| n > 0) else {
+        return Vec::new();
+    };
     values
         .chunks(n * n)
-        .flat_map(|s| match parameters {
+        .zip(references)
+        .flat_map(|(s, reference)| match parameters {
             NetworkParameters::S => match to {
                 Some(to) => renormalize(s, reference, to),
                 None => s.to_vec(),

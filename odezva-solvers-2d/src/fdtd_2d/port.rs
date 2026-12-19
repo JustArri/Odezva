@@ -23,12 +23,13 @@ use super::{
 use crate::{
     data::{
         domain::Face,
-        excitation::{ExcitationKind, PortRegion, System, Terminal},
+        excitation::{ExcitationKind, ModeVoltage, PortRegion, System, Terminal},
         geometry::Axis,
         model::{Model, mode_key},
     },
     expressions::engine::ExpressionValue,
     jobs::results::{Array, ArrayData, DiagnosticResult},
+    recording::LineImpedance,
 };
 
 /// Cells from the face to the TF/SF line: the plane waves' box edge.
@@ -125,7 +126,33 @@ pub(super) struct PortMode {
     pub scales: Vec<(f64, f64)>,
     /// The field-weighted wave impedance at the mode frequency, Ω.
     pub eta: f64,
+    /// Its line impedance, from its voltage path.
+    pub line_impedance: Option<LineImpedance>,
+    /// The reference impedance its port gives, Ω.
+    pub reference: Option<f64>,
     measure: Measure,
+}
+
+impl PortMode {
+    /// The impedance its S-parameters are referred to, at the mode
+    /// frequency: the port's, else its line's, else its own wave
+    /// impedance, as for a mode of unit power.
+    pub fn reference_impedance(&self) -> f64 {
+        self.reference
+            .or(self.line_impedance.as_ref().map(|line| line.at_mode))
+            .unwrap_or(self.eta)
+    }
+}
+
+/// A voltage path along a port's line: per cell it crosses, the cell's
+/// index among the line's TM points and its signed length, m.
+type Path = Vec<(usize, f64)>;
+
+/// V = Σ ψ dl along `path`, for a profile of unit power.
+fn voltage(path: &Path, profile: &Profile) -> f64 {
+    path.iter()
+        .map(|&(i, length)| profile.psi[i] * length)
+        .sum()
 }
 
 /// Where a mode is measured and with what weights.
@@ -593,6 +620,103 @@ impl PortLine {
     fn tangent_p(&self, px: usize, pz: usize) -> usize {
         if self.normal_z { px } else { pz }
     }
+
+    /// A voltage path along the line from `start` to `end` (tangent
+    /// positions, m): its ends on the line's nearest nodes, and the cells
+    /// between them with their signed lengths; also warnings for an end
+    /// that is not on a conductor.
+    fn path(
+        &self,
+        space: &Space,
+        start: f64,
+        end: f64,
+        what: &str,
+    ) -> Result<(Path, Vec<String>), String> {
+        let tangent = if self.normal_z { &space.x } else { &space.z };
+        let (first_node, last_node) = if self.periodic {
+            (0, tangent.len() - 1)
+        } else {
+            self.nodes
+        };
+        let (low, high) = (tangent.nodes[first_node], tangent.nodes[last_node]);
+        let slack = 1e-9 * (high - low).abs().max(1e-12);
+        for value in [start, end] {
+            if value < low - slack || value > high + slack {
+                return Err(format!(
+                    "port '{}': {what} leaves the port's stretch of its face, from {:.6} to                      {:.6} m",
+                    self.name, low, high
+                ));
+            }
+        }
+        let nearest = |value: f64| {
+            (first_node..=last_node)
+                .min_by(|&a, &b| {
+                    (tangent.nodes[a] - value)
+                        .abs()
+                        .total_cmp(&(tangent.nodes[b] - value).abs())
+                })
+                .expect("a line has nodes")
+        };
+        let (from, to) = (nearest(start), nearest(end));
+        if from == to {
+            return Err(format!(
+                "port '{}': {what}'s two ends take the same node",
+                self.name
+            ));
+        }
+        let first_cell = if self.periodic { 0 } else { self.nodes.0 };
+        let sign = if to > from { 1.0 } else { -1.0 };
+        let path = (from.min(to)..from.max(to))
+            .map(|c| (c - first_cell, sign * tangent.h[c]))
+            .collect();
+        // An end is on a conductor where the cell beyond it holds no E, or
+        // it is on an electric wall.
+        let problem = &self.tm;
+        let held = |node: usize, outward: bool| -> bool {
+            // The cell beyond the end, among the line's.
+            let beyond = if outward {
+                Some(node)
+            } else {
+                node.checked_sub(1)
+            };
+            match beyond {
+                Some(cell) if cell >= first_cell && cell - first_cell < problem.fixed.len() => {
+                    problem.fixed[cell - first_cell]
+                }
+                _ if self.periodic => false,
+                _ => {
+                    let end = usize::from(outward);
+                    self.own_walls[end] || !self.magnetic(tangent, end)
+                }
+            }
+        };
+        let mut warnings = Vec::new();
+        for (node, outward, name) in [(from, from > to, "start"), (to, to > from, "end")] {
+            if !held(node, outward) {
+                warnings.push(format!(
+                    "port '{}': {what}'s {name} is not on a conductor, so the voltage depends                      on where it stops",
+                    self.name
+                ));
+            }
+        }
+        Ok((path, warnings))
+    }
+}
+
+/// A mode's voltage path's two ends along a 2D port's face, m.
+fn path_ends(face: Face, voltage: &ModeVoltage<ExpressionValue>) -> Result<(f64, f64), String> {
+    let axis = if face.axis() == Axis::Z {
+        Axis::X
+    } else {
+        Axis::Z
+    };
+    let coordinate = |point: &crate::data::geometry::Point<ExpressionValue>| {
+        point
+            .get(axis)
+            .ok_or_else(|| format!("a voltage path on {} gives {}", face.name(), axis.name()))
+            .and_then(|value| constant(value, "a voltage path"))
+    };
+    Ok((coordinate(&voltage.position)?, coordinate(&voltage.end)?))
 }
 
 impl Profile {
@@ -618,9 +742,13 @@ impl Profile {
     fn align(&mut self, other: &Profile) {
         let dot: f64 = self.u.iter().zip(&other.u).map(|(a, b)| a * b).sum();
         if dot < 0.0 {
-            for value in self.psi.iter_mut().chain(&mut self.phi).chain(&mut self.u) {
-                *value = -*value;
-            }
+            self.flip();
+        }
+    }
+
+    fn flip(&mut self) {
+        for value in self.psi.iter_mut().chain(&mut self.phi).chain(&mut self.u) {
+            *value = -*value;
         }
     }
 
@@ -681,13 +809,10 @@ impl Ports {
             else {
                 continue;
             };
-            if reference_impedance.is_some() {
-                return Err(format!(
-                    "port '{}' has a reference impedance, which 2D ports do not support yet: \
-                     their S-parameters are referred to modes of unit power",
-                    excitation.name
-                ));
-            }
+            let reference = reference_impedance
+                .as_ref()
+                .map(|value| constant(value, "a reference impedance"))
+                .transpose()?;
             let region = match region {
                 Some(PortRegion::Span(span)) => Some((
                     constant(&span.start, "a port's region")?,
@@ -716,6 +841,24 @@ impl Ports {
                 let slot = usize::from(system == System::TmY);
                 highest[slot] = highest[slot].max(number);
                 let terminal = Terminal::new(excitation.id, mode);
+                let path = match listed_mode.line().0 {
+                    Some(voltage) => {
+                        if system == System::TeY {
+                            return Err(format!(
+                                "port '{}' mode {}: a te_y mode's E is along y, with no \
+                                 voltage in the plane",
+                                excitation.name,
+                                mode + 1
+                            ));
+                        }
+                        let (start, end) = path_ends(*face, voltage)?;
+                        let what = format!("mode {}'s voltage path", mode + 1);
+                        let (path, warnings) = line.path(space, start, end, &what)?;
+                        ports.warnings.extend(warnings);
+                        Some(path)
+                    }
+                    None => None,
+                };
                 ports.modes.push(Self::mode(
                     &line,
                     index,
@@ -725,6 +868,7 @@ impl Ports {
                     settings,
                     dt,
                     space,
+                    (path.as_ref(), reference),
                     &mut ports.warnings,
                 )?);
             }
@@ -780,12 +924,13 @@ impl Ports {
         settings: &PortSettings,
         dt: f64,
         space: &Space,
+        (path, reference): (Option<&Path>, Option<f64>),
         warnings: &mut Vec<String>,
     ) -> Result<PortMode, String> {
         let problem = line.problem(system);
         let (start, end) = settings.band;
         let frequency = settings.mode_frequency;
-        let launch = line.profile(system, number, frequency, dt).ok_or_else(|| {
+        let mut launch = line.profile(system, number, frequency, dt).ok_or_else(|| {
             let count = problem.propagating(modes::grid_omega2(frequency, dt));
             format!(
                 "port '{}' has no {} mode {number} at the mode frequency, {:.6} GHz: {count} \
@@ -796,6 +941,25 @@ impl Ports {
                 if count == 1 { "s" } else { "" }
             )
         })?;
+        // The path fixes the mode's sign: V positive.
+        let launch_voltage = match path {
+            Some(path) => {
+                let v = voltage(path, &launch);
+                if v == 0.0 || !v.is_finite() {
+                    return Err(format!(
+                        "port '{}' mode {} {number}: its voltage path sees no voltage at the \
+                         mode frequency; put it across the line's conductors",
+                        line.name,
+                        system_name(system)
+                    ));
+                }
+                if v < 0.0 {
+                    launch.flip();
+                }
+                Some(v.abs())
+            }
+            None => None,
+        };
         let limit = (2.0 / dt).powi(2) * (1.0 - 1e-12);
         // A TEM mode's cutoff, 0, comes out as rounding.
         let cutoff = problem
@@ -841,14 +1005,28 @@ impl Ports {
         let mut phases = Vec::with_capacity(settings.frequencies.len());
         let mut betas = Vec::with_capacity(settings.frequencies.len());
         let mut scales = Vec::with_capacity(settings.frequencies.len());
+        let mut impedances = Vec::with_capacity(settings.frequencies.len());
+        let mut missed = false;
         for &f in settings.frequencies {
             let sigma = line.sigma(system);
-            let beta = if f > cutoff {
+            let profile = if f > cutoff {
                 line.profile(system, number, f, dt)
-                    .map(|profile| (profile.beta, profile.factors(system, sigma)))
             } else {
                 None
             };
+            // Z = V² for a mode of unit power, where its path sees it.
+            if let (Some(path), Some(at_mode)) = (path, launch_voltage) {
+                let v = profile.as_ref().map(|profile| voltage(path, profile));
+                impedances.push(match v {
+                    Some(v) if v.abs() > 1e-3 * at_mode => v * v,
+                    Some(_) => {
+                        missed = true;
+                        f64::NAN
+                    }
+                    None => f64::NAN,
+                });
+            }
+            let beta = profile.map(|profile| (profile.beta, profile.factors(system, sigma)));
             phases.push((f, beta.map_or(0.0, |(beta, _)| beta * way)));
             betas.push(beta.map_or(0.0, |(beta, _)| beta));
             scales.push(beta.map_or((0.0, 0.0), |(_, factors)| factors));
@@ -883,6 +1061,19 @@ impl Ports {
                 .chain(std::iter::once(launch.weights(problem, sigma)))
                 .collect(),
         };
+        if missed {
+            warnings.push(format!(
+                "port '{}' mode {} {number}: its voltage path sees almost no voltage at some \
+                 frequencies, where its S-parameters stay referred to the mode",
+                line.name,
+                system_name(system)
+            ));
+        }
+        let line_impedance = launch_voltage.map(|v| LineImpedance {
+            spectrum: impedances,
+            at_mode: v * v,
+            follows: reference.is_none(),
+        });
         Ok(PortMode {
             terminal,
             line: index,
@@ -895,6 +1086,8 @@ impl Ports {
             betas,
             scales,
             eta,
+            line_impedance,
+            reference,
             measure,
         })
     }
@@ -970,6 +1163,19 @@ impl Ports {
                     ),
                     &["frequency"],
                 );
+            if let Some(line) = &mode.line_impedance {
+                result = result
+                    .number(&format!("{key}.line_impedance_at_mode"), line.at_mode, "Ω")
+                    .text(
+                        &format!("{key}.line_impedance_from"),
+                        "voltage and power".to_owned(),
+                    )
+                    .array(
+                        &format!("{key}.line_impedance"),
+                        Array::real("Ω", line.spectrum.clone()),
+                        &["frequency"],
+                    );
+            }
         }
         result
     }
@@ -1025,6 +1231,23 @@ pub(super) fn survey(
         let count = highest.max(1) + SURVEY_EXTRA;
         let key = excitation.id.0.to_string();
         result = result.text(&format!("{key}.name"), excitation.name.clone());
+        // Each listed mode's voltage and line impedance, from its path.
+        for (index, mode) in listed.iter().enumerate() {
+            let (Some(voltage_path), Some((System::TmY, number))) =
+                (mode.line().0, mode_key(*face, mode))
+            else {
+                continue;
+            };
+            let (start, end) = path_ends(*face, voltage_path)?;
+            let what = format!("mode {}'s voltage path", index + 1);
+            let (path, _) = line.path(space, start, end, &what)?;
+            if let Some(profile) = line.profile(System::TmY, number as usize, frequency, dt) {
+                let v = voltage(&path, &profile).abs();
+                result = result
+                    .number(&format!("{key}.{index}.voltage"), v, "V")
+                    .number(&format!("{key}.{index}.line_impedance"), v * v, "Ω");
+            }
+        }
         for system in [System::TeY, System::TmY] {
             let tag = format!("{key}.{}", system_tag(system));
             let problem = line.problem(system);

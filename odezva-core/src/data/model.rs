@@ -1584,7 +1584,7 @@ fn build_excitations(
         if dimension == Dimension::Two {
             // 2D ports are checked with the extent, in `check_ports_2d`.
             for (index, mode) in kind.modes().iter().enumerate() {
-                if let (ExcitationKind::WaveguidePort { face, .. }, Mode::Tem { polarization }) =
+                if let (ExcitationKind::WaveguidePort { face, .. }, Mode::Tem { polarization, .. }) =
                     (&kind, mode)
                     && let Some(angle) = polarization.angle.constant()
                     && tem_system(*face, angle).is_none()
@@ -1606,7 +1606,7 @@ fn build_excitations(
             // Modes in one place must be perpendicular, so each receives
             // only its own wave.
             for (index, mode) in kind.modes().iter().enumerate() {
-                let Mode::Tem { polarization } = mode else {
+                let Mode::Tem { polarization, .. } = mode else {
                     continue;
                 };
                 let Some(angle) = polarization.angle.constant() else {
@@ -1675,12 +1675,12 @@ pub fn tem_system(face: Face, angle: f64) -> Option<System> {
 /// The system and number of a 2D port's mode.
 pub fn mode_key(face: Face, mode: &Mode<ExpressionValue>) -> Option<(System, u32)> {
     match mode {
-        Mode::Tem { polarization } => polarization
+        Mode::Tem { polarization, .. } => polarization
             .angle
             .constant()
             .and_then(|angle| tem_system(face, angle))
             .map(|system| (system, 1)),
-        Mode::Eigenmode { system, number } => Some(((*system)?, *number)),
+        Mode::Eigenmode { system, number, .. } => Some(((*system)?, *number)),
     }
 }
 
@@ -1848,7 +1848,7 @@ fn check_port_regions(
 /// mode is its system's mode 1; a 3D one has no number.
 fn port_mode_key(face: Face, mode: &Mode<ExpressionValue>) -> Option<(Option<System>, u32)> {
     match mode {
-        Mode::Eigenmode { system, number } => Some((*system, *number)),
+        Mode::Eigenmode { system, number, .. } => Some((*system, *number)),
         Mode::Tem { .. } => mode_key(face, mode).map(|(system, number)| (Some(system), number)),
     }
 }
@@ -2965,7 +2965,7 @@ fn check_edges(
         }
         let angle = match &excitation.kind {
             ExcitationKind::DiscretePort { modes, .. } => match modes.first() {
-                Some(Mode::Tem { polarization }) => Some(&polarization.angle),
+                Some(Mode::Tem { polarization, .. }) => Some(&polarization.angle),
                 _ => None,
             },
             ExcitationKind::VoltageSource { polarization, .. }

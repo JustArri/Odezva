@@ -1178,7 +1178,7 @@ impl<'a> Problem<'a> {
                 | ExcitationKind::FieldSource { .. } => continue,
             };
             for (index, mode) in excitation.kind.modes().iter().enumerate() {
-                let Mode::Tem { polarization } = mode else {
+                let Mode::Tem { polarization, .. } = mode else {
                     return Err("1D ports have TEM modes only".into());
                 };
                 ports.push(Port {
@@ -2009,7 +2009,7 @@ impl Source {
         mode: usize,
     ) -> Result<Self, String> {
         let polarization_of = |modes: &[Mode<ExpressionValue>]| {
-            let Mode::Tem { polarization } = modes
+            let Mode::Tem { polarization, .. } = modes
                 .get(mode)
                 .ok_or_else(|| format!("the port has no mode {}", mode + 1))?
             else {

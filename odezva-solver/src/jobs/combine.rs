@@ -454,7 +454,8 @@ fn s_parameters(
         return Err("expected a complex S-matrix".into());
     };
     let count = frequencies.len();
-    let eta = &matrix.wave_impedances;
+    let own: Vec<Vec<f64>> = (0..count).map(|k| matrix.own_at(k)).collect();
+    let references: Vec<Vec<f64>> = (0..count).map(|k| matrix.references_at(k)).collect();
     let mut incident: Vec<Option<Vec<Complex>>> = vec![None; n];
     for (drive, factor) in drives.iter().zip(&factors) {
         let j = matrix
@@ -482,11 +483,7 @@ fn s_parameters(
     let mut outgoing = vec![vec![Complex::ZERO; count]; n];
     for k in 0..count {
         // Back from the reference impedances to the ports' own.
-        let s = renormalize(
-            &values[k * n * n..(k + 1) * n * n],
-            &matrix.reference_impedances,
-            eta,
-        );
+        let s = renormalize(&values[k * n * n..(k + 1) * n * n], &references[k], &own[k]);
         for (i, row) in outgoing.iter_mut().enumerate() {
             for (j, a) in incident.iter().enumerate() {
                 if let Some(a) = a {
@@ -501,8 +498,9 @@ fn s_parameters(
         .enumerate()
         .map(|(i, &terminal)| PortWaves {
             terminal,
-            eta: eta[i],
-            reference: matrix.reference_impedances[i],
+            eta: own.iter().map(|own| own[i]).collect(),
+            reference: references.iter().map(|references| references[i]).collect(),
+            reported: matrix.reference_impedances[i],
             incident: incident[i].clone(),
             outgoing: outgoing[i].clone(),
         })

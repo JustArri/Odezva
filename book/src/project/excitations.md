@@ -20,8 +20,11 @@ kind
 └── field_source    { position, direction: { theta, phi }, data }
 
 mode
-├── tem       { polarization: { angle } }    1D
-└── eigenmode { system, number }             2D
+├── tem       { polarization: { angle }, voltage?, current? }
+└── eigenmode { system?, number, voltage?, current? }
+
+voltage: { position, end }     a path in the face, 2D and 3D waveguide ports
+current: { min, max }          a loop in the face, 3D waveguide ports
 ```
 
 Angles are constant expressions in **degrees**.
@@ -116,7 +119,7 @@ defines S-parameters. It was called `port` before discrete ports came;
 | `face` | `z_min`, `z_max`; in 2D also `x_min`, `x_max`; in 3D any of the six | The domain face it sits on |
 | `modes` | at least one | The line's modes it drives and receives |
 | `region` | optional; 2D `{ "start", "end" }`, 3D `{ "min", "max" }` in the length unit | The stretch of the face it takes, along x on z faces and along z on x faces in 2D; in 3D the rectangle of the face along its two tangent axes; absent, all of it |
-| `reference_impedance` | optional, resistance unit (Ω by default), positive | The impedance S-parameters are referred to, for every mode |
+| `reference_impedance` | optional, resistance unit (Ω by default), positive | The impedance S-parameters are referred to, for every mode; in 2D and 3D every mode needs a voltage path or current loop |
 | `reference_plane` | optional, length unit | Where S-parameters are referred to: the distance out from the face, negative into the domain ([design](../design/reference-planes.md)) |
 
 ```json
@@ -162,8 +165,8 @@ defines S-parameters. It was called `port` before discrete ports came;
   `number` counts from 1 by falling effective index at the solver's mode
   frequency. Each listed mode is a terminal.
 - Each mode carries **1 W per meter of y** at the signal's peak, and its
-  S-parameters are referred to that: `reference_impedance` is refused in
-  2D until voltage paths exist.
+  S-parameters are referred to that, unless it has a voltage path: see
+  [Line impedance](#line-impedance).
 - A `region` lets several ports share a face, say the two outputs of a
   splitter. Regions run forward (`start` before `end`), lie inside the
   domain along the face, and do not overlap on one face; outside them the
@@ -202,8 +205,41 @@ defines S-parameters. It was called `port` before discrete ports came;
   `tem` mode takes the combination of mode 1's set whose E points along
   its angle, from the first tangent axis towards the second.
 - Each mode carries **1 W** at the signal's peak, and its S-parameters
-  are referred to that: `reference_impedance` is refused in 3D, as in
-  2D.
+  are referred to that, unless it has a voltage path or current loop.
+
+### Line impedance
+
+A 2D or 3D port's mode has no impedance of its own in ohms until a
+voltage path, a current loop or both say what its voltage and current
+are ([design](../design/port-line-impedance.md)):
+
+```json
+{ "type": "eigenmode", "number": 1,
+  "voltage": { "position": { "x": "15", "y": "12" }, "end": { "x": "22", "y": "12" } },
+  "current": { "min": { "x": "7", "y": "7" }, "max": { "x": "17", "y": "17" } } }
+```
+
+- Points give exactly the face's tangent axes, as a `region`: x and y on
+  z faces, y and z on x faces, z and x on y faces; in 2D x on z faces
+  and z on x faces (`dimension_mismatch` otherwise).
+- **`voltage`** runs along the face's mesh edges from `position` to
+  `end`, along x, then y, then z; the mesher puts lines through its ends.
+  Put `position` on the signal conductor and `end` on ground: V is the
+  potential of `position` over `end`, and fixes the mode's sign.
+- **`current`**, in 3D only, is a loop on the cell centers nearest its
+  rectangle's sides, around the signal conductor; I flows into the domain.
+- The **line impedance** is Z = |V|²/2P from a path alone, 2P/|I|² from a
+  loop alone and V/I from both, at each frequency of interest, from the
+  port's own mode solves; in 2D it is for 1 m of y.
+- S-parameters are referred to it, unchanged but for their sign, or to
+  `reference_impedance` if given, renormalized frequency by frequency.
+  Port signals and TDR then read in ohms of the line.
+- Refused: a path or loop in 1D, on a discrete port, a loop in 2D, a path
+  on a 2D `te_y` mode, and `reference_impedance` on a port with a mode
+  lacking both. The run refuses a path or loop off the port's plane, a
+  path whose ends take one node and a loop narrower than a cell; it warns
+  when an end is not on a conductor, a loop crosses one, or, with both,
+  V/I and |V|²/2P differ by more than 5 %.
 
 ## Discrete port
 

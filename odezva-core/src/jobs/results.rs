@@ -625,6 +625,58 @@ pub struct SMatrix<A> {
     /// S-parameters are 0. Absent means none cut off.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cutoff_frequencies: Vec<f64>,
+    /// Ω, `[frequency, terminal]`: each waveguide port mode's line
+    /// impedance from its voltage path or current loop, NaN where it has
+    /// none or it is unknown. Absent when no mode has one.
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub line_impedances: Option<A>,
+    /// Ω, `[frequency, terminal]`: the reference impedances at each
+    /// frequency, present when one follows its line's impedance;
+    /// `reference_impedances` then gives that one at the mode frequency.
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub reference_impedance_spectrum: Option<A>,
+}
+
+impl SMatrix<Array> {
+    /// The reference impedances at frequency `k`, Ω.
+    pub fn references_at(&self, k: usize) -> Vec<f64> {
+        let n = self.terminals.len();
+        match self.reference_impedance_spectrum.as_ref().map(|a| &a.data) {
+            Some(ArrayData::Real(values)) => values[k * n..(k + 1) * n].to_vec(),
+            _ => self.reference_impedances.clone(),
+        }
+    }
+
+    /// The impedances the ports' own waves are power waves against at
+    /// frequency `k`, Ω: a mode's line impedance where it has one, else
+    /// its wave impedance. Where its line impedance is unknown, the
+    /// reference itself: there S stayed referred to the mode.
+    pub fn own_at(&self, k: usize) -> Vec<f64> {
+        let n = self.terminals.len();
+        let references = self.references_at(k);
+        let lines = match self.line_impedances.as_ref().map(|a| &a.data) {
+            Some(ArrayData::Real(values)) => Some(values),
+            _ => None,
+        };
+        (0..n)
+            .map(|i| {
+                let has_line = lines.is_some_and(|values| {
+                    (0..values.len() / n.max(1)).any(|k| values[k * n + i].is_finite())
+                });
+                match lines {
+                    Some(values) if has_line => {
+                        let z = values[k * n + i];
+                        if z.is_finite() { z } else { references[i] }
+                    }
+                    _ => self
+                        .wave_impedances
+                        .get(i)
+                        .copied()
+                        .unwrap_or(references[i]),
+                }
+            })
+            .collect()
+    }
 }
 
 /// The port waves of a run that drives several terminals together, for an
@@ -930,6 +982,16 @@ impl<A> OutputData<A> {
                         .as_ref()
                         .map(|values| ("reference_phases", values)),
                 );
+                arrays.extend(
+                    data.line_impedances
+                        .as_ref()
+                        .map(|values| ("line_impedances", values)),
+                );
+                arrays.extend(
+                    data.reference_impedance_spectrum
+                        .as_ref()
+                        .map(|values| ("reference_impedance_spectrum", values)),
+                );
                 arrays
             }
             OutputData::PortSignals(data) => vec![
@@ -1089,6 +1151,14 @@ impl<A> OutputData<A> {
                     .map(|values| f("reference_phases", values))
                     .transpose()?,
                 cutoff_frequencies: data.cutoff_frequencies,
+                line_impedances: data
+                    .line_impedances
+                    .map(|values| f("line_impedances", values))
+                    .transpose()?,
+                reference_impedance_spectrum: data
+                    .reference_impedance_spectrum
+                    .map(|values| f("reference_impedance_spectrum", values))
+                    .transpose()?,
             }),
             OutputData::PortSignals(data) => OutputData::PortSignals(PortSignals {
                 terminals: data.terminals,
@@ -1407,6 +1477,8 @@ mod tests {
             wave_impedances: vec![],
             reference_phases: Some(array("reference_phases")),
             cutoff_frequencies: vec![],
+            line_impedances: Some(array("line_impedances")),
+            reference_impedance_spectrum: Some(array("reference_impedance_spectrum")),
         });
         let listed: Vec<(&str, String)> = data
             .arrays()
@@ -1419,7 +1491,7 @@ mod tests {
             Ok::<_, ()>(())
         })
         .unwrap();
-        assert_eq!(listed.len(), 6);
+        assert_eq!(listed.len(), 8);
         assert_eq!(listed, visited);
         assert!(listed.iter().all(|(name, unit)| name == unit));
     }
