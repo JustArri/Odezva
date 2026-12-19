@@ -1,7 +1,9 @@
 # Voltage and current monitors
 
-Status: designed (2026-12-19), to review. Item 4 of the
-[roadmap](roadmap.md#4-fields); the 2D FDTD's last missing output.
+Status: phase 1 built (2026-12-19): the outputs, the 2D and 3D FDTD on
+the CPU and the GPU, and the outputs form; the drawing in the canvas and
+3D view is left. Item 4 of the [roadmap](roadmap.md#4-fields); the 2D
+FDTD's last missing output.
 
 A **voltage monitor** records V = ∫E·dl along a path, a **current
 monitor** I = ∮H·dl around a loop, both over time and as spectra, like a
@@ -126,11 +128,9 @@ port's path gives the port's voltage.
 
 ## In the GUI
 
-- The outputs form gets **Voltage** and **Current** with full positions:
-  `{ x, z }` in 2D and `{ x, y, z }` in 3D, as elements take them. Today
-  output forms give positions and regions along z only in 2D and 3D;
-  this design fixes that for probes and monitors too, since the same
-  position fields serve all.
+- The outputs form has **Voltage** and **Current** (built in phase 1),
+  with positions on every axis of the project, as every output form
+  already had.
 - The 2D canvas and the 3D view draw a voltage path as its edge path
   with an arrow from `position` to `end`, and a current loop as its
   rectangle with an arrow round it; both from the mesh once it exists,
@@ -140,29 +140,40 @@ port's path gives the port's voltage.
 
 ## Tests
 
-- **A parallel-plate line** driven by a port, 2D and 3D: V between the
-  plates matches E d of the mode, and V / I the line's impedance η₀ d / w,
-  within 1 %.
-- **A coaxial line** in 3D: V from inner to outer conductor and I around
-  the inner give Z₀ = 60 ln(b/a) / √ε_r within 2 % at 20 cells across;
-  I matches the surface current integrated around the inner conductor.
-- **A wire in 2D** under a plane wave with E along it: I around the rod
-  matches the series' current, ∮ of its H, within 2 %.
-- **Ampère's law on the grid**: around a loop in vacuum with no current
-  inside, I equals ε₀ d/dt of the E flux through it to rounding.
-- **A discrete port**: a voltage monitor on its path gives the port's
-  voltage to rounding.
-- **Snapping**: ends between mesh lines move the lines, not the path;
-  a loop's sides land on cell centers.
-- **The GPU** gives the CPU's values within single precision.
+As built:
+
+- **A coaxial line** in 3D, 3 mm inside 10 mm: |V / I| is 60 ln(10/3) Ω
+  within 0.25 % at 40 cells per wavelength. The loop lies half a cell
+  along the line from the path, so I lags V by the 1.9 ps the wave takes
+  there, a phase linear in frequency, which the test checks too.
+- **A rod in 2D** under a plane wave with E along it: I around it is the
+  series' ∮H·dl along the same rectangle within 1.8 % from 2 to 9 GHz.
+  That is the rod's current and the displacement current through the
+  vacuum inside the loop, 40 % of it at 10 GHz for a loop 2 mm off the
+  rod: the total current, as decided. Below 2 GHz the spectrum ripples
+  up to 15 % about the series at any stop level, since the run ends
+  before the rod's slow 2D tail does.
+- **Ampère's law on the grid**: a loop in vacuum under a plane wave
+  carries jωε₀ ∫E_y dA over the E_y nodes inside it within 0.3 %, the
+  grid's dispersion.
+- **A discrete port** in 2D: a voltage on its path is √R (a + b) of its
+  waves to 10⁻¹⁵.
+- **The model's checks**: 1D refused, a path from a point to itself, a
+  thick loop and an end outside the domain.
+- **The GPU** gives the CPU's values within 10⁻³ in 3D and 10⁻⁴ in 2D.
+
+Planned but not written: a parallel-plate line's V / I in 2D, which has
+no loop across an in-plane current, and the integrated surface current
+against a loop's current, which the coax's surface test already ties to
+the line's current.
 
 ## Phases
 
 1. **The outputs and the FDTDs**: the two kinds in `odezva-core`, their
    checks and capabilities, the taps in the 2D and 3D FDTD on the CPU
    and the GPU, the recording, the mesher's breakpoints, tests as above.
-2. **The GUI**: full positions in the outputs form for every kind, the
-   paths and loops drawn in the 2D canvas and the 3D view, the plots.
+2. **The GUI**: the paths and loops drawn in the 2D canvas and the 3D
+   view; the plots are the probes'.
 3. **Line impedance from a path** for 2D and 3D waveguide ports, which
    `reference_impedance` and TDR refuse today
    ([ports](fdtd-2d-ports.md#impedance)): the port takes a voltage path

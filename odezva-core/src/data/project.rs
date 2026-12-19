@@ -4449,6 +4449,102 @@ mod tests {
     }
 
     #[test]
+    fn voltage_paths_and_current_loops_are_checked() {
+        use crate::data::{geometry::Region, output::OutputInput};
+        let point = |x: &str, y: &str, z: &str| Point {
+            x: Some(x.to_owned()),
+            y: Some(y.to_owned()),
+            z: Some(z.to_owned()),
+        };
+        let voltage = |position, end| OutputKind::Voltage {
+            position,
+            end,
+            band: None,
+            conversion: None,
+        };
+        let current = |min, max| OutputKind::Current {
+            region: Region { min, max },
+            band: None,
+            conversion: None,
+        };
+
+        // In 1D neither has a path or loop to take.
+        let mut project = project();
+        add(&mut project, "0", "1");
+        let flat = project
+            .create_output(OutputInput {
+                name: "V".into(),
+                kind: voltage(Point::z("0".into()), Point::z("1".into())),
+            })
+            .unwrap();
+        let model = project.update_model();
+        assert_eq!(model.issues.len(), 1, "{:?}", model.issues);
+        assert_eq!(model.issues[0].target, IssueTarget::Output { id: flat });
+        assert_eq!(model.issues[0].code, IssueCode::DimensionMismatch);
+
+        let mut project = Project::new(
+            "solid".into(),
+            Dimension::Three,
+            Units::default(),
+            Interval::new("1".into(), "2".into()),
+        )
+        .unwrap();
+        let vacuum = project.materials()[0].id;
+        project
+            .create_object(ObjectInput::new(
+                "box",
+                vacuum,
+                Shape::Box {
+                    min: point("-10", "-10", "-10"),
+                    max: point("10", "10", "10"),
+                },
+            ))
+            .unwrap();
+        let mut add_output = |name: &str, kind| {
+            project
+                .create_output(OutputInput {
+                    name: name.into(),
+                    kind,
+                })
+                .unwrap()
+        };
+        add_output(
+            "good V",
+            voltage(point("0", "0", "0"), point("5", "2", "1")),
+        );
+        add_output(
+            "good I",
+            current(point("-5", "-5", "0"), point("5", "5", "0")),
+        );
+        let same = add_output("same", voltage(point("1", "1", "1"), point("1", "1", "1")));
+        let thick = add_output(
+            "thick",
+            current(point("-5", "-5", "-5"), point("5", "5", "5")),
+        );
+        let outside = add_output(
+            "outside",
+            voltage(point("0", "0", "0"), point("20", "0", "0")),
+        );
+        let model = project.update_model();
+        let issues: Vec<_> = model
+            .issues
+            .iter()
+            .map(|issue| (issue.target, issue.code))
+            .collect();
+        assert_eq!(
+            issues,
+            [
+                (IssueTarget::Output { id: same }, IssueCode::InvalidShape),
+                (IssueTarget::Output { id: thick }, IssueCode::InvalidShape),
+                (
+                    IssueTarget::Output { id: outside },
+                    IssueCode::OutsideDomain
+                ),
+            ]
+        );
+    }
+
+    #[test]
     fn three_dimensional_ports_take_rectangles_and_numbered_modes() {
         use crate::data::{
             excitation::{Mode, PortRegion, System},

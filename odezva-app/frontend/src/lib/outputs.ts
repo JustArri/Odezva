@@ -87,6 +87,15 @@ export function outputParameters(
                 { label: 'Field', value: `${probeFields[kind.field]}${kind.component}` },
                 { label: 'Position', value: pointText(kind.position, length) }
             ];
+        case 'voltage':
+            return [
+                { label: 'From', value: pointText(kind.position, length) },
+                { label: 'To', value: pointText(kind.end, length) }
+            ];
+        case 'current':
+            return [
+                { label: 'Around', value: regionText(kind.region.min, kind.region.max, length) }
+            ];
         case 'field_monitor': {
             const at = kind.at;
             const sampling =

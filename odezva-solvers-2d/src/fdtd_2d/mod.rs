@@ -166,6 +166,8 @@ impl Solver for Fdtd2d {
                     FieldMonitorFrequency,
                     FieldMonitorTimes,
                     SurfaceMonitor,
+                    Voltage,
+                    Current,
                     SParameters,
                     PortSignals,
                     EnergyBalance,
@@ -794,12 +796,18 @@ impl<'a> Problem<'a> {
         let background = &materials.media[materials.background];
         let mut edges = Edges::new(input, model)?;
         let edge_points = edges.breakpoints();
+        let path_ends = crate::recording::path_ends(model);
         let lines = |axis: usize, (start, end): (f64, f64)| {
             let mut breakpoints = if axis == 0 {
                 edge_points.0.clone()
             } else {
                 edge_points.1.clone()
             };
+            breakpoints.extend(
+                path_ends
+                    .iter()
+                    .filter_map(|point| if axis == 0 { point.x } else { point.z }),
+            );
             let mut targets = vec![Target {
                 start,
                 end,

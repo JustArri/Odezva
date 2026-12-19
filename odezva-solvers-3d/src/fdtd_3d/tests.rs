@@ -3435,3 +3435,141 @@ fn a_lossy_plates_surface_current_takes_what_the_balance_says() {
     );
     assert!(off < 0.02, "the surface's loss off by {off}");
 }
+
+/// A coaxial line, 3 mm inside 10 mm, matched at both ends: the voltage
+/// from the inner conductor to the outer along x, and the current around
+/// the inner, as spectra between 2 and 6 GHz, with their frequencies.
+fn coax_voltage_current(solver: &dyn Solver, id: &str) -> (Vec<f64>, [Vec<Complex>; 2]) {
+    let mut project = guide(("24", "24", "30"), ("2", "6"));
+    project
+        .create_object(ObjectInput::new(
+            "outer",
+            PEC,
+            cuboid(("0", "0", "0"), ("24", "24", "30")),
+        ))
+        .unwrap();
+    let cylinder = |radius: &str| Shape::Cylinder {
+        start: point("12", "12", "0"),
+        end: point("12", "12", "30"),
+        radius: radius.into(),
+        inner_radius: None,
+    };
+    project
+        .create_object(ObjectInput::new("dielectric", VACUUM, cylinder("10")))
+        .unwrap();
+    project
+        .create_object(ObjectInput::new("inner", PEC, cylinder("3")))
+        .unwrap();
+    eigen_port(&mut project, "in", Face::ZMin, &[1]);
+    eigen_port(&mut project, "out", Face::ZMax, &[1]);
+    project
+        .create_output(OutputInput {
+            name: "V".into(),
+            kind: OutputKind::Voltage {
+                position: point("15", "12", "15"),
+                end: point("22", "12", "15"),
+                band: None,
+                conversion: None,
+            },
+        })
+        .unwrap();
+    project
+        .create_output(OutputInput {
+            name: "I".into(),
+            kind: OutputKind::Current {
+                region: Region {
+                    min: point("7", "7", "15"),
+                    max: point("17", "17", "15"),
+                },
+                band: None,
+                conversion: None,
+            },
+        })
+        .unwrap();
+    let results = run_on(
+        &mut project,
+        SolverSetup::new(id)
+            .with("cells_per_wavelength", "40")
+            .with("pml_cells", "24")
+            .with("subpixel", "4")
+            .with("min_cell_size", "0.01")
+            .with_choice("stop", "energy_decay")
+            .with("level_db", "-50"),
+        solver,
+    )
+    .unwrap();
+    let spectrum = |index: usize| {
+        let OutputData::TimeSignal(signal) = &results.outputs[index].data else {
+            panic!("time signal expected");
+        };
+        signal.spectrum.clone().expect("a spectrum")
+    };
+    let frequencies = spectrum(0)
+        .frequencies
+        .data
+        .real_values()
+        .expect("real frequencies")
+        .to_vec();
+    let values = [0, 1].map(|index| {
+        spectrum(index)
+            .values
+            .data
+            .complex_values()
+            .expect("complex values")
+            .to_vec()
+    });
+    (frequencies, values)
+}
+
+#[test]
+fn a_coaxial_lines_voltage_over_its_current_is_its_impedance() {
+    // |V / I| is Z₀ within 0.25 %. The loop lies on cell centers, half a
+    // cell along z past the path's node, so the current lags by the time
+    // the wave takes there: a phase linear in frequency, 1.9 ps.
+    let (frequencies, [voltage, current]) = coax_voltage_current(&Fdtd3d, "fdtd_3d");
+    let z0 = 60.0 * (10.0f64 / 3.0).ln();
+    let (mut size, mut delays) = (0.0f64, Vec::new());
+    for ((v, i), f) in voltage.iter().zip(&current).zip(&frequencies) {
+        let z = *v / *i;
+        size = size.max((z.abs() - z0).abs() / z0);
+        delays.push(-z.im.atan2(z.re) / (2.0 * PI * f));
+    }
+    let (low, high) = delays
+        .iter()
+        .fold((f64::INFINITY, 0.0f64), |(l, h), d| (l.min(*d), h.max(*d)));
+    eprintln!(
+        "|V / I| off Z₀ = {z0:.2} Ω by {size:.2e}; the current lags {:.3} to {:.3} ps",
+        low * 1e12,
+        high * 1e12
+    );
+    assert!(size < 0.01, "|V / I| off Z₀ by {size}");
+    assert!(
+        high - low < 0.02 * high,
+        "the lag varies: {low} to {high} s"
+    );
+    // Within the 1.2 mm cells along z.
+    assert!(
+        low > 0.0 && high * C_0 < 1.2e-3,
+        "the current lags {high} s"
+    );
+}
+
+#[test]
+fn voltages_and_currents_record_on_the_gpu_as_on_the_cpu() {
+    if let Err(why) = super::gpu::probe() {
+        eprintln!("skipped: {why}");
+        return;
+    }
+    let (_, cpu) = coax_voltage_current(&Fdtd3d, "fdtd_3d");
+    let (_, gpu) = coax_voltage_current(&Fdtd3dGpu, "fdtd_3d_gpu");
+    for (a, b) in cpu.iter().zip(&gpu) {
+        let scale = a.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+        let off = a
+            .iter()
+            .zip(b)
+            .map(|(x, y)| (*x - *y).abs())
+            .fold(0.0, f64::max)
+            / scale;
+        assert!(off < 1e-3, "GPU off by {off}");
+    }
+}

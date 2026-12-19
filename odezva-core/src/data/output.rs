@@ -225,6 +225,29 @@ pub enum OutputKind<F> {
         #[serde(default, skip_serializing_if = "is_default")]
         precision: Encoding,
     },
+    /// The voltage ∫E·dl along the grid's edges from `position` to `end`,
+    /// along x, then y, then z: the voltage of `position` over `end` in a
+    /// static field. In 2D both lie in the x–z plane. A time signal with
+    /// `band` and `conversion` as a probe's.
+    Voltage {
+        position: Point<F>,
+        end: Point<F>,
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        band: Option<Band<F>>,
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        conversion: Option<Conversion<F>>,
+    },
+    /// The total current ∮H·dl around `region`'s rectangle, along the axis
+    /// it is flat in (3D) or along y (2D), counterclockwise seen from that
+    /// axis' positive side. A time signal with `band` and `conversion` as
+    /// a probe's.
+    Current {
+        region: Region<F>,
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        band: Option<Band<F>>,
+        #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+        conversion: Option<Conversion<F>>,
+    },
     /// S-parameters between ports; `ports` absent or `null` means every
     /// port. With `conversion`, the conversion matrix of its orders too.
     SParameters {
@@ -362,6 +385,28 @@ impl<F> FieldSet<F> for OutputKind<F> {
                 }
                 fields
             }
+            OutputKind::Voltage {
+                position,
+                end,
+                band,
+                conversion,
+            } => {
+                let mut fields = position.prefixed_fields("position.");
+                fields.extend(end.prefixed_fields("end."));
+                fields.extend(band.iter().flat_map(FieldSet::fields));
+                fields.extend(conversion.iter().flat_map(FieldSet::fields));
+                fields
+            }
+            OutputKind::Current {
+                region,
+                band,
+                conversion,
+            } => {
+                let mut fields = region.prefixed_fields("region.");
+                fields.extend(band.iter().flat_map(FieldSet::fields));
+                fields.extend(conversion.iter().flat_map(FieldSet::fields));
+                fields
+            }
             OutputKind::FieldMonitor { at, region, .. } => {
                 let mut fields = at.fields();
                 if let Some(region) = region {
@@ -414,6 +459,26 @@ impl<F> FieldSet<F> for OutputKind<F> {
                 band: band.map(|band| band.map(f)),
                 conversion: conversion.map(|conversion| conversion.map(f)),
             },
+            OutputKind::Voltage {
+                position,
+                end,
+                band,
+                conversion,
+            } => OutputKind::Voltage {
+                position: position.map(f),
+                end: end.map(f),
+                band: band.map(|band| band.map(f)),
+                conversion: conversion.map(|conversion| conversion.map(f)),
+            },
+            OutputKind::Current {
+                region,
+                band,
+                conversion,
+            } => OutputKind::Current {
+                region: region.map(f),
+                band: band.map(|band| band.map(f)),
+                conversion: conversion.map(|conversion| conversion.map(f)),
+            },
             OutputKind::FieldMonitor {
                 field,
                 at,
@@ -453,6 +518,12 @@ impl<F> OutputKind<F> {
         match self {
             OutputKind::FieldProbe {
                 band, conversion, ..
+            }
+            | OutputKind::Voltage {
+                band, conversion, ..
+            }
+            | OutputKind::Current {
+                band, conversion, ..
             } => (band.as_ref(), conversion.as_ref()),
             OutputKind::SParameters { conversion, .. } => (None, conversion.as_ref()),
             OutputKind::PortSignals { band, .. } => (band.as_ref(), None),
@@ -467,6 +538,13 @@ impl<F> OutputKind<F> {
         match self {
             OutputKind::FieldProbe { position, .. } => position
                 .check_axes(dimension, "position")
+                .map_err(ProjectError::DimensionMismatch),
+            OutputKind::Voltage { position, end, .. } => position
+                .check_axes(dimension, "position")
+                .and_then(|()| end.check_axes(dimension, "end"))
+                .map_err(ProjectError::DimensionMismatch),
+            OutputKind::Current { region, .. } => region
+                .check_axes(dimension, "region")
                 .map_err(ProjectError::DimensionMismatch),
             OutputKind::FieldMonitor {
                 region: Some(region),

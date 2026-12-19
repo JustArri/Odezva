@@ -137,6 +137,47 @@ The result gives its values on a [grid](../results.md#field-grids): the
 solver's own sample points (cell centers or nodes) in meters. Results never
 expose the mesh otherwise.
 
+## Voltage and current
+
+The voltage along a path and the total current around a loop, over the
+whole run, in 2D and 3D ([design](../design/voltage-current-monitors.md)).
+Each gives a time signal and its spectrum as a probe does, and takes a
+`band` and a `conversion` as a probe does.
+
+| Field | Values |
+|---|---|
+| `type` | `voltage`: V = ∫E·dl from `position` to `end`, V |
+|  | `current`: I = ∮H·dl around `region`'s rectangle, A |
+| `position`, `end` | a voltage's ends, points of constant lengths: `{ x, z }` in 2D, `{ x, y, z }` in 3D |
+| `region` | a current's rectangle `{ min, max }`: in 3D flat along one axis (its two ends equal there), in 2D with a width along x and z |
+
+```json
+{ "name": "V gap", "kind": { "type": "voltage",
+  "position": { "x": "15", "y": "12", "z": "15" }, "end": { "x": "22", "y": "12", "z": "15" } } }
+{ "name": "I inner", "kind": { "type": "current",
+  "region": { "min": { "x": "7", "y": "7", "z": "15" }, "max": { "x": "17", "y": "17", "z": "15" } } } }
+```
+
+- **The path** runs along the mesh's edges, along x, then y, then z, as
+  an [element's](elements.md#in-3d) does; the mesh puts lines through both
+  ends. In a static field V is the potential of `position` over `end`, so
+  put `position` on the signal and `end` on ground. In 2D it lies in the
+  x–z plane.
+- **The loop** lies on the cell centers nearest the rectangle's sides,
+  where H is, and runs counterclockwise seen from the positive side of
+  the axis it is flat in, so I is the current along that axis; in 2D
+  along y. It is the **total** current, conduction and displacement:
+  around a wire it is the wire's current plus ε dE/dt through the vacuum
+  inside the loop, so keep the loop close to the wire at high
+  frequencies.
+- A voltage and a current of one line give its impedance V/I. The loop's
+  plane lies half a cell from the path's nodes along the line, so their
+  ratio carries that much delay.
+- In 1D both are `dimension_mismatch`: a probe gives the field there. A
+  path whose ends are one point, or a loop not flat along exactly one
+  axis in 3D (or flat in 2D), is `invalid_shape`; an end outside the
+  domain is `outside_domain`. A loop narrower than a cell fails the run.
+
 ## S-parameters
 
 The scattering matrix between [ports](excitations.md#port).

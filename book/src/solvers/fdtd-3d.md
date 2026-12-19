@@ -15,7 +15,8 @@ any angle, Bloch-periodic cells for plane waves crossing periodic faces
 at an angle, waveguide ports with S-parameters and port signals, lumped
 elements, diodes, Touchstone blocks, circuits, discrete ports and voltage
 and current sources on paths of edges, probes, field monitors at
-frequencies and at times, far fields, the energy balance, and the
+frequencies and at times, surface current and charge, voltages and
+currents, far fields, the energy balance, and the
 energy-decay and duration stops with extrapolation. Current densities and
 field sources are not taken yet; a run that needs them fails and names
 the excitation.
@@ -154,6 +155,17 @@ beside the surface down, or a cut edge's open field would leak into the
 nodes inside. A sample on a perfect conductor's surface belongs to the
 side outside it, where its field is; inside one, every field is 0.
 Monitors record each node's material as `grid.materials`.
+
+A **voltage** sums E on the edges of its path, along x, then y, then z,
+each times its length; a **current** sums H on the dual edges around its
+rectangle, in the plane of cell centers nearest it. Each value is read
+where Yee puts it, with nothing interpolated, so I is exactly the
+current the update's Ampère's law puts through the loop. The GPU reads
+them through the same taps. In the tests a coaxial line of 3 and 10 mm
+gives |V / I| = 60 ln(10/3) Ω within 0.25 % at 40 cells per wavelength,
+the current lagging the voltage by the 1.9 ps the wave takes over the
+half cell between the path's plane and the loop's, and the GPU the CPU's
+values within 10⁻³.
 
 ## Surface currents
 

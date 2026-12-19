@@ -11,7 +11,8 @@ tables, variation in space and time, diagonal anisotropy, χ⁽²⁾ and χ⁽³
 conformal perfect conductors and lossy metal, all four boundaries, plane waves
 at any angle in the x–z plane through open faces, Bloch-periodic cells
 for plane waves crossing periodic faces at an angle, probes, field
-monitors and surface current and charge monitors, the energy-decay and duration stops with extrapolation,
+monitors and surface current and charge monitors, voltages and currents,
+the energy-decay and duration stops with extrapolation,
 waveguide ports with their S-parameters and port signals, and the energy
 balance with cross sections, and lumped elements, diodes, Touchstone
 blocks, circuits, discrete ports and voltage and current sources on
@@ -294,6 +295,15 @@ bus's group index gives to within 10 % (the bend lengthens the path).
   always see the total field.
 - **Monitors** take the extent's nodes inside their region, x first; a
   region thinner than a cell takes the nearest line of nodes.
+- **Voltages** sum E_x and E_z on the edges of their path, each with its
+  length, and **currents** H_x and H_z on the dual edges around their
+  loop, each read where Yee puts it, with nothing interpolated; outside
+  the total-field box each adds the incident field. The CPU and the GPU
+  read them through the same taps. In the tests a path across a discrete
+  port reads its voltage √R (a + b) to 10⁻¹⁵; a loop in vacuum under a
+  plane wave carries jωε₀ ∫E_y dA over its nodes within 0.3 %, the
+  grid's dispersion; and a loop around a conducting rod the series'
+  ∮H·dl within 1.8 % from 2 to 9 GHz.
 - Frequency and time monitors, and probes' spectra, work as in the
   [1D FDTD](fdtd-1d.md#outputs). Power and energy densities are per meter
   along y (W/m, J/m).

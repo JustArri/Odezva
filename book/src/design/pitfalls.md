@@ -266,6 +266,26 @@ out; it cost a flat sheet 0.5 % and is gone. Guarded by
 `the_field_beside_a_conformal_wall_is_the_series_field` and
 `a_conducting_rod_carries_the_current_and_charge_the_series_says`.
 
+### A loop's current that is not the wire's
+
+**Seen in** the 2D current monitor's tests: a loop 2 mm around a
+conducting rod read the series' rod current within 1 % at 2.4 GHz but
+40 % below it at 10 GHz, and a coaxial line's V / I carried a phase that
+grew with frequency.
+
+**Cause:** neither was a bug. A current monitor gives the total current,
+∮H·dl, so it adds the displacement current jωε ∫E dA through the vacuum
+inside the loop, which grows as ω² near a wire and opposes its current.
+And the loop lies on cell centers, half a cell along the line from the
+voltage path's nodes, so the current lags the voltage by the time the
+wave takes over that half cell, 1.9 ps in the coax.
+
+**Fix:** the tests compare with the series' ∮H·dl along the same
+rectangle, and check |V / I| and a delay constant over frequency. The
+user page says to keep a loop close to the wire at high frequencies and
+names the half cell
+([outputs](../project/outputs.md#voltage-and-current)).
+
 ### GPU tests that passed without a GPU
 
 On WSL the GPU solvers found only llvmpipe and refused it, and their

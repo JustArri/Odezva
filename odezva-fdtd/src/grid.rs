@@ -208,6 +208,28 @@ impl Line {
         (self.nodes[c] + self.nodes[c + 1]) / 2.0
     }
 
+    /// The extent's node nearest `value`.
+    pub fn nearest_node(&self, value: f64) -> usize {
+        (self.first..=self.last)
+            .min_by(|&a, &b| {
+                (self.nodes[a] - value)
+                    .abs()
+                    .total_cmp(&(self.nodes[b] - value).abs())
+            })
+            .expect("an extent has nodes")
+    }
+
+    /// The extent's cell whose center is nearest `value`.
+    pub fn nearest_cell(&self, value: f64) -> usize {
+        (self.first..self.last)
+            .min_by(|&a, &b| {
+                (self.center(a) - value)
+                    .abs()
+                    .total_cmp(&(self.center(b) - value).abs())
+            })
+            .expect("an extent has cells")
+    }
+
     /// Where a node's dual cell starts and ends, m, inside the grid.
     pub fn dual_span(&self, i: usize) -> (f64, f64) {
         let n = self.len();
