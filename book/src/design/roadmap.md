@@ -269,6 +269,16 @@ Left from the [conversion results](conversion.md):
   move. To settle first: every part using the same mesh (the same mesher
   version and settings, see the mesh cache), and job specs that ask for
   a subset of the runs. Worth most once 3D has ports and sweeps exist.
+- **Waveguide ports for tilted lines**: done (2026-12-20); a 3D port
+  takes a `direction` up to 60° off its face's normal, solves its modes
+  across the line and launches and measures them along it
+  ([design](tilted-ports.md)). A port on a plane tilted off the axes,
+  staircased with a delay per cell, would cost about as much as the
+  waveguide port itself, and waits until a project needs it.
+- **MCP service**: proposed (2026-12-20, [design](mcp-service.md)):
+  `odezva-mcp`, a client beside the GUI whose tools are generated from
+  the services' OpenAPI documents, so that a new endpoint is a tool with
+  no MCP work, and a test catches one that can't be.
 - **Mesh cache**: a mesh stored per geometry and mesher settings, so a
   run reuses it instead of meshing again; settings that do not change
   the mesh, such as the stop, keep it.
@@ -279,14 +289,6 @@ Left from the [conversion results](conversion.md):
   ratio and polarization bases, side lobes, far fields of combined runs
   and of periodic structures.
 - **Mixed-mode S-parameters**, with multi-conductor ports.
-- **Waveguide ports for tilted lines**, after the geometry tree's
-  phases: waveguide ports stay flat across an axis, as the grid needs,
-  but take a line that crosses them at an angle. The mode is solved on
-  the line's stretched cross-section, with a phase across the port, and
-  fed in as today. That covers feed lines that turn with the
-  geometry; a port on a plane tilted off the axes, staircased with a
-  delay per cell, would cost about as much as the waveguide port
-  itself, and waits until a project needs it.
 - **Behavioral elements**, only if users need them: one element type
   whose current and charge are expressions of its voltage (`$v`), like
   SPICE's B sources. It alone would need voltage-dependent expressions:
@@ -326,4 +328,3 @@ Left from the [conversion results](conversion.md):
     updates as loops over the grid with no per-cell dynamic dispatch, so
     that they port to GPU kernels. 1D and 2D grids are mostly too small
     to pay for the transfers.
-- **MCP service** beside the GUI, over the same API.
