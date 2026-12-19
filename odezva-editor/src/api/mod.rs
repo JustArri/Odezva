@@ -362,6 +362,7 @@ mod tests {
             "/api/projects/{project_id}/materials/{material_id}",
             "/api/projects/{project_id}/geometry/{node_id}",
             "/api/projects/{project_id}/geometry/tree",
+            "/api/projects/{project_id}/geometry/copies",
             "/api/projects/{project_id}/geometry/edits",
             "/api/projects/{project_id}/geometry/at",
             "/api/projects/{project_id}/elements/{element_id}",

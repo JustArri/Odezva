@@ -987,3 +987,45 @@ fn group_generations_use_zero_only_as_the_unevaluated_sentinel() {
     assert_eq!(group.evaluated_generation, 0);
     assert!(!group.is_valid());
 }
+
+#[test]
+fn folds_copy_indices_into_constants_and_shares_what_uses_none() {
+    let mut engine = Engine::default();
+    let base = parameter(&mut engine, "base", "0.2 + 1");
+    let graded = parameter(&mut engine, "graded", "base + $i * 0.05");
+    let (constant, _) = engine.create_expression("graded * 2");
+    let (timed, _) = engine.create_expression("graded * sin($t - $i)");
+    let copy = |i| CopyIndex {
+        i,
+        n: 7,
+        ..CopyIndex::ZERO
+    };
+    let outputs = [
+        (constant, copy(0)),
+        (constant, copy(3)),
+        (timed, copy(3)),
+        // $n is not used: the same entries as copy 3.
+        (constant, CopyIndex { n: 0, ..copy(3) }),
+    ];
+    let mut runtime = ExpressionRuntime::with_copies(&engine, outputs, [(0.0, 0.0, 0.0)]).unwrap();
+
+    let entry = |k: usize| &runtime.entries()[runtime.outputs()[k].runtime_id.0];
+    assert!(matches!(entry(0), RuntimeEntry::Constant(v) if (v - 2.4).abs() < 1e-12));
+    assert!(matches!(entry(1), RuntimeEntry::Constant(v) if (v - 2.7).abs() < 1e-12));
+    assert!(
+        matches!(entry(2), RuntimeEntry::Program(p) if p.dependency_class() == DependencyClass::Time)
+    );
+    assert_eq!(
+        runtime.outputs()[1].runtime_id,
+        runtime.outputs()[3].runtime_id
+    );
+    // `base` is built once, for every copy.
+    assert_eq!(runtime.parameter_id(base), Some(RuntimeId(0)));
+    assert_eq!(runtime.parameter_id(graded), Some(RuntimeId(1)));
+
+    runtime.evaluate_time(4.0).unwrap();
+    let Some(RuntimeValues::Uniform(value)) = runtime.output(2).unwrap().values else {
+        panic!("a time-varying output is uniform");
+    };
+    assert!((value - 1.35 * 1.0f64.sin()).abs() < 1e-12);
+}

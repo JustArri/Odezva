@@ -9,6 +9,7 @@ import type {
 } from '$lib/generated/editor/models';
 import { editor } from './connection.svelte';
 import { forgetHistory } from './history.svelte';
+import { usesCopyIndices } from '$lib/copies';
 
 type Identified = { id: number };
 
@@ -88,6 +89,16 @@ export class ProjectStore {
         return this.loading;
     }
 
+    /** Fetches the graded nodes' fields per copy again. */
+    private async refreshCopies() {
+        try {
+            const copies = ok(await api.geometryCopies(this.id)).data;
+            if (this.details) this.details.graded_copies = copies;
+        } catch {
+            // The next load brings them.
+        }
+    }
+
     /** Applies one change event of this project. */
     receive(change: ProjectChange) {
         const details = this.details;
@@ -143,6 +154,9 @@ export class ProjectStore {
                     change.data.updated,
                     change.data.deleted
                 );
+                // A copy node's change changes the copies of graded nodes in it.
+                if (details.graded_copies?.length || change.data.updated.some(usesCopyIndices))
+                    void this.refreshCopies();
                 break;
             case 'Elements':
                 details.elements = apply(

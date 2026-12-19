@@ -10,8 +10,17 @@ import { bodyCopies, drawnBodies, leafWorld, treeOrder } from '$lib/tree';
 import { planeMap } from '$lib/copies';
 import { objectOf } from '$lib/nodes';
 
-export const constant = (value: ExpressionValue): number | null =>
-    value.kind === 'value' ? value.value : null;
+/**
+ * A field's value where it is drawn; `null` without one. A value that
+ * varies only by copy (`$i`, `$j`, `$k`, `$n`) is copy 0's, as the contents
+ * of a copy node are copy 0; graded copies swap in their own fields.
+ */
+export function constant(value: ExpressionValue): number | null {
+    if (value.kind === 'value') return value.value;
+    if (value.kind !== 'varying') return null;
+    const { time, x, y, z } = value.variables;
+    return time || x || y || z ? null : value.preview;
+}
 
 /** A 1D shape's ends along z. 1D shapes are boxes, which always give z. */
 export function zRange(shape: ShapeExprInfo): { start: ExprInfo; end: ExprInfo } {

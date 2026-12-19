@@ -1,3 +1,4 @@
+use ast::VarKind;
 use serde::{Deserialize, Serialize};
 
 pub mod ast;
@@ -52,4 +53,57 @@ pub struct Variables {
     pub x: Real,
     pub y: Real,
     pub z: Real,
+    /// The copy indices' previews: copy 0 unless set.
+    #[serde(default, skip_serializing_if = "CopyIndex::is_zero")]
+    pub copy: CopyIndex,
+}
+
+/// Which copy an expression is evaluated for: `$i`, `$j` and `$k` of the
+/// nearest array, `$n` of the nearest mirror, polar or symmetric node.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct CopyIndex {
+    #[serde(default)]
+    pub i: u32,
+    #[serde(default)]
+    pub j: u32,
+    #[serde(default)]
+    pub k: u32,
+    #[serde(default)]
+    pub n: u32,
+}
+
+impl CopyIndex {
+    pub const ZERO: Self = Self {
+        i: 0,
+        j: 0,
+        k: 0,
+        n: 0,
+    };
+
+    pub fn is_zero(&self) -> bool {
+        *self == Self::ZERO
+    }
+
+    /// The value of index variable `kind`; `None` for others.
+    pub fn get(&self, kind: VarKind) -> Option<u32> {
+        match kind {
+            VarKind::I => Some(self.i),
+            VarKind::J => Some(self.j),
+            VarKind::K => Some(self.k),
+            VarKind::N => Some(self.n),
+            _ => None,
+        }
+    }
+
+    /// Only the indices `used` names, the others 0: two copies whose used
+    /// indices agree evaluate alike.
+    pub fn restricted(self, used: engine::VariableDependencies) -> Self {
+        Self {
+            i: if used.i { self.i } else { 0 },
+            j: if used.j { self.j } else { 0 },
+            k: if used.k { self.k } else { 0 },
+            n: if used.n { self.n } else { 0 },
+        }
+    }
 }

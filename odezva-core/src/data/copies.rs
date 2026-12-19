@@ -9,10 +9,14 @@ use crate::{
         domain::Dimension,
         field::{FieldSet, FieldSpec, Quantity},
         geometry::{Axis, Point},
+        node::NodeId,
         object::profile_axes,
         transform::Affine,
     },
-    expressions::engine::ExpressionValue,
+    expressions::{
+        CopyIndex,
+        engine::{ExpressionValue, VariableDependencies},
+    },
 };
 use serde::{Deserialize, Serialize};
 use std::f64::consts::TAU;
@@ -247,6 +251,68 @@ impl Copying {
                     .collect())
             }
         }
+    }
+}
+
+/// The copy indices where a node is, and the copy nodes that set them: an
+/// array sets `$i`, `$j` and `$k`, the others `$n`; an inner node hides an
+/// outer one of its kind.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct Binding {
+    pub copy: CopyIndex,
+    pub array: Option<NodeId>,
+    pub turns: Option<NodeId>,
+}
+
+impl Binding {
+    /// Inside copy `index` of copy node `id`.
+    pub fn inside(self, id: NodeId, array: bool, index: &[usize]) -> Self {
+        let at = |k: usize| index.get(k).map_or(0, |&i| i as u32);
+        if array {
+            Self {
+                copy: CopyIndex {
+                    i: at(0),
+                    j: at(1),
+                    k: at(2),
+                    ..self.copy
+                },
+                array: Some(id),
+                ..self
+            }
+        } else {
+            Self {
+                copy: CopyIndex {
+                    n: at(0),
+                    ..self.copy
+                },
+                turns: Some(id),
+                ..self
+            }
+        }
+    }
+
+    /// The copy nodes whose indices `used` reads, and the indices it reads
+    /// that no node around sets (they are 0).
+    pub fn owners(self, used: VariableDependencies) -> (Vec<NodeId>, Vec<&'static str>) {
+        let mut owners = Vec::new();
+        let mut unset = Vec::new();
+        let array = [(used.i, "$i"), (used.j, "$j"), (used.k, "$k")];
+        for (read, name, owner) in array
+            .into_iter()
+            .map(|(read, name)| (read, name, self.array))
+            .chain([(used.n, "$n", self.turns)])
+        {
+            match (read, owner) {
+                (false, _) => {}
+                (true, Some(id)) => {
+                    if !owners.contains(&id) {
+                        owners.push(id);
+                    }
+                }
+                (true, None) => unset.push(name),
+            }
+        }
+        (owners, unset)
     }
 }
 

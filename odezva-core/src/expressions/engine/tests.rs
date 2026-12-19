@@ -1,5 +1,6 @@
 use super::*;
 use crate::expressions::{
+    CopyIndex,
     ast::{BinOpKind, MathFunction},
     runtime::{ExpressionRuntime, RuntimeBuildError, RuntimeBuildErrorKind},
 };
@@ -217,6 +218,7 @@ fn classifies_transitive_variable_and_parameter_dependencies() {
             x: true,
             y: true,
             z: true,
+            ..VariableDependencies::NONE
         }
     );
 
@@ -504,7 +506,8 @@ fn varying_status_reports_transitive_variables_with_a_preview_value() {
                 time: true,
                 x: false,
                 y: false,
-                z: false
+                z: false,
+                ..
             },
         }
     ));
@@ -516,7 +519,8 @@ fn varying_status_reports_transitive_variables_with_a_preview_value() {
                 time: true,
                 x: true,
                 y: false,
-                z: false
+                z: false,
+                ..
             },
         }
     ));
@@ -1170,4 +1174,37 @@ fn owned_expressions_cannot_be_deleted_directly() {
         engine.delete_expression(expression_id),
         Err(EngineError::ExpressionOwnedByParameter)
     ));
+}
+
+#[test]
+fn copy_indices_preview_copy_zero_and_evaluate_per_copy() {
+    let mut engine = Engine::default();
+    engine.create_parameter("pitch", "", "2 + $n").unwrap();
+    let (graded, _) = engine.create_expression("pitch * $i");
+    let (timed, _) = engine.create_expression("$t + $j");
+    let (plain, _) = engine.create_expression("3");
+    engine.evaluate_pending();
+
+    let preview = engine.expression_value(graded).unwrap();
+    assert!(matches!(
+        preview,
+        ExpressionValue::Varying { preview, variables }
+            if preview == 0.0 && variables.i && variables.n && !variables.time
+    ));
+    let copy = CopyIndex {
+        i: 3,
+        j: 1,
+        k: 0,
+        n: 2,
+    };
+    assert_eq!(
+        engine.value_at(graded, copy),
+        Some(ExpressionValue::Value { value: 12.0 })
+    );
+    assert!(matches!(
+        engine.value_at(timed, copy),
+        Some(ExpressionValue::Varying { preview, variables })
+            if preview == 1.0 && variables == VariableDependencies::TIME
+    ));
+    assert_eq!(engine.value_at(plain, copy), engine.expression_value(plain));
 }

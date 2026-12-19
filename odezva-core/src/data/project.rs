@@ -17,8 +17,8 @@ use crate::{
         material::{MaterialId, MaterialInfo, MaterialInput, MaterialPatch, Materials},
         model::Model,
         node::{
-            GeometryEdit, NodeId, NodeInfo, NodeInput, NodeKind, NodePatch, NodeRef, NodeTree,
-            Nodes,
+            GeometryEdit, NodeCopies, NodeId, NodeInfo, NodeInput, NodeKind, NodePatch, NodeRef,
+            NodeTree, Nodes,
         },
         object::{ObjectInput, ObjectPatch},
         order::Order,
@@ -1102,6 +1102,13 @@ impl Project {
     /// children.
     pub fn geometry_tree(&self) -> Vec<NodeTree> {
         self.subtree(None)
+    }
+
+    /// The nodes whose fields use copy indices, with their fields per copy.
+    pub fn graded_copies(&self) -> Vec<NodeCopies> {
+        self.definition
+            .geometry
+            .graded_copies(&self.definition.expressions)
     }
 
     fn subtree(&self, parent: Option<NodeId>) -> Vec<NodeTree> {
@@ -5125,6 +5132,99 @@ mod tests {
             codes(&model.warnings)
                 .contains(&(IssueTarget::Node { id: block }, IssueCode::EmptyBoolean))
         );
+    }
+
+    #[test]
+    fn copy_indices_grade_copies_in_the_model() {
+        use crate::data::{anchors::Placing, copies::LatticeStep, node::NodeKind};
+
+        let mut project = project_2d();
+        let xz = |x: &str, z: &str| Point::xz(x.to_owned(), z.to_owned());
+        // Three bars along x, each 1 mm wider than the last, and a load on
+        // each whose resistance grows with it.
+        let row = project
+            .create_node(
+                NodeInput::new(
+                    "row",
+                    NodeKind::Array {
+                        steps: vec![LatticeStep {
+                            count: "3".into(),
+                            step: Point::new(Some("10".into()), None, None),
+                        }],
+                    },
+                )
+                .with_children(vec![NodeInput::object(
+                    "bar",
+                    PEC,
+                    Shape::rectangle(("0", "0"), ("1 + $i", "1")),
+                )]),
+            )
+            .unwrap();
+        let bar = project.resolve_node(&"row/bar".into()).unwrap();
+        project
+            .create_element(ElementInput {
+                placing: Placing {
+                    parent: Some(row.into()),
+                    gap: false,
+                },
+                name: "load".into(),
+                position: xz("0.5", "0.5"),
+                end: None,
+                circuit: Circuit::resistor("50 + 10 * $i"),
+            })
+            .unwrap();
+        let model = project.update_model().clone();
+        assert!(model.is_valid(), "{:?}", model.issues);
+        assert!(model.warnings.is_empty(), "{:?}", model.warnings);
+        assert!(model.copies[0].pattern);
+        let at = |project: &Project, x: Real, z: Real| project.content_at(Point::xz(x, z)).node;
+        assert_eq!(at(&project, 22.5, 0.5), Some(bar));
+        assert_eq!(at(&project, 12.5, 0.5), None);
+        let third = &model.elements[2];
+        assert_eq!(third.name, "load[2]");
+        assert_eq!(third.indices.i, 2);
+        let Circuit::Rlc { resistance, .. } = &third.circuit else {
+            panic!("an RLC load");
+        };
+        assert_eq!(resistance.as_ref().and_then(|r| r.constant()), Some(70.0));
+
+        // The editor gives each copy's fields for drawing.
+        let graded = project.graded_copies();
+        assert_eq!(graded.len(), 1);
+        assert_eq!(graded[0].id, bar);
+        assert_eq!(graded[0].copies.len(), 3);
+        assert_eq!(graded[0].copies[2].index, vec![vec![2]]);
+
+        // $n where no mirror, polar or symmetric node sets it is 0, with a
+        // warning; a copy node's own fields may not use the indices.
+        project
+            .create_node(NodeInput::object(
+                "lone",
+                PEC,
+                Shape::rectangle(("40", "0"), ("41 + $n", "1")),
+            ))
+            .unwrap();
+        let model = project.update_model().clone();
+        assert!(model.is_valid(), "{:?}", model.issues);
+        assert!(
+            model
+                .warnings
+                .iter()
+                .any(|w| w.code == IssueCode::InvalidReference && w.message.contains("$n")),
+            "{:?}",
+            model.warnings
+        );
+        let refused = project.update_node(
+            row,
+            NodePatch {
+                steps: Some(vec![LatticeStep {
+                    count: "3".into(),
+                    step: Point::new(Some("10 + $i".into()), None, None),
+                }]),
+                ..Default::default()
+            },
+        );
+        assert!(refused.is_err());
     }
 
     #[test]

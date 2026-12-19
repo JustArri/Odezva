@@ -14,7 +14,7 @@ use odezva_core::{
         excitation::ExcitationInfo,
         field::{ExprInfo, Quantity},
         material::MaterialInfo,
-        node::NodeInfo,
+        node::{NodeCopies, NodeInfo},
         output::OutputInfo,
         project::{ParameterInfo, Project, ProjectId},
         setup::SetupInfo,
@@ -103,6 +103,10 @@ pub struct ProjectDetails {
     pub domain: DomainInfo,
     /// The geometry tree's nodes, in id order.
     pub geometry: Vec<NodeInfo>,
+    /// The nodes whose fields use copy indices, with their fields per copy,
+    /// as `GET /geometry/copies` gives them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub graded_copies: Vec<NodeCopies>,
     pub elements: Vec<ElementInfo>,
     pub signals: Vec<SignalInfo>,
     pub excitations: Vec<ExcitationInfo>,
@@ -245,6 +249,7 @@ async fn project(
         materials: project.materials(),
         domain: project.domain(),
         geometry: project.geometry(),
+        graded_copies: project.graded_copies(),
         elements: project.elements(),
         signals: project.signals(),
         excitations: project.excitations(),

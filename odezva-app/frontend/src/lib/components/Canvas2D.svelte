@@ -77,6 +77,7 @@
     import { planeMap } from '$lib/copies';
     import {
         bodyCopies,
+        leafWorld as savedLeafWorld,
         drawnBodies,
         groupContentBounds,
         isInside,
@@ -291,6 +292,8 @@
 
     /** Where a body's object is drawn: where it is, then where its copy is. */
     function leafWorld(leaf: Extract<Body, { kind: 'object' }>): Affine | null {
+        // A graded copy is drawn as saved: its fields are its own.
+        if (leaf.details) return savedLeafWorld(leaf.details, leaf);
         const world = objectWorld(leaf.object);
         return world && (leaf.copy ? compose(planeMap(leaf.copy), world) : world);
     }
@@ -365,7 +368,7 @@
             if (node.kind === 'object') {
                 // An object, or its copies each on its own.
                 return bodyCopies(body).map((leaf, k) => {
-                    const form = outline(node.shape);
+                    const form = outline((leaf.details ? leaf.object : node).shape);
                     const world = leafWorld(leaf);
                     return {
                         kind: 'object',

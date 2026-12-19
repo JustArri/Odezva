@@ -57,7 +57,11 @@ const variables: [string, string][] = [
     ['$t', 'time'],
     ['$x', 'position x'],
     ['$y', 'position y'],
-    ['$z', 'position z']
+    ['$z', 'position z'],
+    ['$i', "copy's place in an array, first direction"],
+    ['$j', "copy's place in an array, second direction"],
+    ['$k', "copy's place in an array, third direction"],
+    ['$n', "copy's number in a mirror, polar or symmetric node"]
 ];
 
 const builtins: Completion[] = [
@@ -102,8 +106,17 @@ export function describeValue(value: ExpressionValue, unit = ''): string {
 }
 
 export function variableNames(value: Extract<ExpressionValue, { kind: 'varying' }>): string[] {
-    const { time, x, y, z } = value.variables;
-    return [time && '$t', x && '$x', y && '$y', z && '$z'].filter(Boolean) as string[];
+    const { time, x, y, z, i, j, k, n } = value.variables;
+    return [
+        time && '$t',
+        x && '$x',
+        y && '$y',
+        z && '$z',
+        i && '$i',
+        j && '$j',
+        k && '$k',
+        n && '$n'
+    ].filter(Boolean) as string[];
 }
 
 /**
