@@ -38,6 +38,7 @@
 - [Jobs](jobs.md)
 - [Results](results.md)
 - [Scripting the API](scripting.md)
+- [Agents over MCP](mcp.md)
 
 # Reference
 

@@ -212,6 +212,7 @@ async fn project_schema() -> Json<serde_json::Value> {
 #[utoipa::path(
     get,
     path = "/events",
+    extensions(("x-mcp" = json!({ "skip": "a stream of events, which a tool call cannot return" }))),
     description = "Server-sent events. Each event's data is a JSON [Notification](#/components/schemas/Notification). \
         Events are not replayed; a client that falls behind is disconnected and should refetch what it shows.",
     responses(

@@ -176,6 +176,7 @@ async fn meshers(State(state): State<RuntimeState>) -> Json<Vec<MesherInfo>> {
 #[utoipa::path(
     get,
     path = "/events",
+    extensions(("x-mcp" = json!({ "skip": "a stream of events, which a tool call cannot return" }))),
     description = "Server-sent events. Each event's data is a JSON [Notification](#/components/schemas/Notification). \
         Events are not replayed; a client that falls behind is disconnected and should refetch what it shows.",
     responses(
@@ -782,8 +783,10 @@ async fn results(
         along the first axis, such as a few time steps of a field series.",
     params(DatasetPath, FramesQuery),
     responses(
-        (status = OK, body = Array, description = "The array"),
-        (status = OK, body = Vec<u8>, content_type = "application/x-npy", description = "The array as a NumPy file"),
+        (status = OK, description = "The array, as JSON or a NumPy file", content(
+            (Array = "application/json"),
+            (Vec<u8> = "application/x-npy"),
+        )),
         (status = NOT_FOUND, body = ErrorBody, description = "Job, results or dataset not found"),
     ),
 )]
@@ -855,8 +858,10 @@ async fn extent(
         `reference_impedances` when given. Entries of a singular matrix are NaN (null in JSON). \
         JSON by default; with `Accept: application/x-npy`, a NumPy file.",
     responses(
-        (status = OK, body = Array, description = "The matrix"),
-        (status = OK, body = Vec<u8>, content_type = "application/x-npy", description = "The matrix as a NumPy file"),
+        (status = OK, description = "The matrix, as JSON or a NumPy file", content(
+            (Array = "application/json"),
+            (Vec<u8> = "application/x-npy"),
+        )),
         (status = BAD_REQUEST, body = ErrorBody, description = "Invalid parameters or reference impedances"),
         (status = NOT_FOUND, body = ErrorBody, description = "Job or output not found, or the output has no S-matrix"),
     ),
@@ -939,6 +944,7 @@ async fn touchstone(
 #[utoipa::path(
     get,
     path = "/{job_id}/results/{output_id}/vtk",
+    extensions(("x-mcp" = json!({ "skip": "a binary file for ParaView, VisIt or PyVista; read the arrays instead" }))),
     params(OutputPath, CopyQuery),
     description = "A field or scalar map as VTK XML, for ParaView, VisIt or PyVista: a snapshot \
         as one rectilinear grid (`.vtr`) with the phasor's real and imaginary parts as vectors \
@@ -1017,8 +1023,10 @@ async fn resonances(
     description = "One array of a diagnostic. JSON by default; with `Accept: application/x-npy`, \
         the NumPy file as stored. With `count`, only those frames along the first axis.",
     responses(
-        (status = OK, body = Array, description = "The array"),
-        (status = OK, body = Vec<u8>, content_type = "application/x-npy", description = "The array as a NumPy file"),
+        (status = OK, description = "The array, as JSON or a NumPy file", content(
+            (Array = "application/json"),
+            (Vec<u8> = "application/x-npy"),
+        )),
         (status = NOT_FOUND, body = ErrorBody, description = "Job, results or dataset not found"),
     ),
 )]

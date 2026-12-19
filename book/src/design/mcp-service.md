@@ -1,6 +1,6 @@
 # The MCP service
 
-Status: proposed on 2026-12-20, to review.
+Status: proposed on 2026-12-20; phase 1 built the same day.
 
 Agents and scripts are Odezva's main users. The editor's and the job
 services' HTTP APIs already serve them, but an agent that speaks the Model
@@ -36,10 +36,11 @@ operation becomes one tool:
 | Name | The service's prefix and the operation id: `editor_create_excitation`, `jobs_job` |
 | Description | The operation's description, then its error responses: "400: Empty or duplicate name, unknown signal, …" |
 | Input schema | One object: the path parameters, the query parameters and the request body as `body`, its `$ref`s gathered into `$defs` |
-| Output schema | The success response's schema, where it is JSON |
 | Annotations | From the method: GET is read-only, DELETE destructive, PUT and PATCH idempotent |
 
-Calling a tool makes the request and returns the response's JSON. An
+Calling a tool makes the request and returns the response's JSON, as
+text. Tools give no output schema: MCP wants an object at its root and a
+result checked against it, and many answers are arrays. An
 error status becomes an error result with the service's own message, so
 the agent reads the same reason a script would.
 
@@ -155,8 +156,10 @@ API agrees.
   so it needs approval; the alternative is to write the JSON-RPC by hand,
   small for tools and resources over stdio, larger with HTTP.
 - **How many tools.** The editor and the job services have 109
-  operations together. Clients that load tools on demand handle that
-  well; others put every tool in the agent's context. Generated tools can
+  operations together, 106 of them tools, and their list takes 258 KiB,
+  about 66k tokens; the geometry tools' schemas, which carry every shape,
+  are the largest at up to 23 KiB each. Clients that load tools on demand
+  handle that well; others put every tool in the agent's context. Generated tools can
   also come as toolsets per OpenAPI tag (projects, geometry,
   excitations, jobs, results), chosen with `--toolsets`, at no extra
   maintenance.

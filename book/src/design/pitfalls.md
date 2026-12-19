@@ -617,3 +617,14 @@ face tangent, else pointing out from the power's centroid, else the
 peak. The first thresholds were so small that staircase noise decided
 them.
 
+## An array endpoint that lost its JSON
+
+Three job-service endpoints answer an array as JSON, or as a NumPy file
+when asked, and their handlers listed the two as two `200` responses. An
+OpenAPI document keeps one response per status, so the second replaced
+the first: the document, and the GUI's client generated from it, said
+they answered NumPy only. MCP's coverage test caught it, refusing a tool
+whose only answer was binary. One response with both content types,
+`content((Array = "application/json"), (Vec<u8> = "application/x-npy"))`,
+says what they do.
+
