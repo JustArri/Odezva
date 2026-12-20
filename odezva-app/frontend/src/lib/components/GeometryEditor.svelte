@@ -486,21 +486,52 @@
 
 {#snippet boxInfo(id: number)}
     {@const box = nodeBox(details, id)}
+    {@const open = ui.cardOpen('bounds', true)}
     {#if box}
-        <div class="grid gap-1">
-            <span class="label">Bounding box</span>
-            <div
-                class="text-muted grid w-fit grid-cols-[auto_auto_auto] gap-x-4 text-xs tabular-nums"
-                title="Where the model puts it{group
-                    ? ': around every enabled solid or shape it holds'
-                    : ''}; copies are not in it.">
-                {#each box.axes as axis, i (axis)}
-                    <span>{axis}</span>
-                    <span>{formatNumber(box.min[i])} … {formatNumber(box.max[i])} {unit}</span>
-                    <span>size {formatNumber(box.max[i] - box.min[i])}</span>
-                {/each}
-            </div>
-        </div>
+        <section class="grid gap-2">
+            <button
+                type="button"
+                class="flex items-center gap-2 text-left"
+                aria-expanded={open}
+                onclick={() => ui.setCardOpen('bounds', !open)}>
+                <span class="font-semibold">{open ? '▾' : '▸'} Bounding box</span>
+                {#if !open}
+                    <span class="text-muted text-xs tabular-nums">
+                        {box.axes.map((_, i) => formatNumber(box.max[i] - box.min[i])).join(' × ')}
+                        {unit}
+                    </span>
+                {/if}
+            </button>
+            {#if open}
+                <table class="w-fit text-xs tabular-nums">
+                    <thead>
+                        <tr class="text-muted text-left">
+                            <th class="pr-6 font-normal">Axis</th>
+                            <th class="pr-6 text-right font-normal">Min, {unit}</th>
+                            <th class="pr-6 text-right font-normal">Max, {unit}</th>
+                            <th class="text-right font-normal">Size, {unit}</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {#each box.axes as axis, i (axis)}
+                            <tr class="border-line border-t">
+                                <td class="py-1 pr-6">{axis}</td>
+                                <td class="py-1 pr-6 text-right">{formatNumber(box.min[i])}</td>
+                                <td class="py-1 pr-6 text-right">{formatNumber(box.max[i])}</td>
+                                <td class="py-1 text-right">
+                                    {formatNumber(box.max[i] - box.min[i])}
+                                </td>
+                            </tr>
+                        {/each}
+                    </tbody>
+                </table>
+                <p class="text-muted text-xs">
+                    Where the model puts it{group
+                        ? ', around every enabled solid or shape it holds'
+                        : ''}; copies are not in it.
+                </p>
+            {/if}
+        </section>
     {/if}
 {/snippet}
 
@@ -1041,7 +1072,6 @@
                 {#if error}
                     <p class="text-danger text-xs">{error}</p>
                 {/if}
-                {@render boxInfo(target.id)}
                 {#if flat || space}
                     <section class="grid gap-2">
                         <ShapeFields
@@ -1092,6 +1122,7 @@
                     {space}
                     center={space ? null : local && middle(local)}
                     commit={(transform) => patch(target.id, { transform })} />
+                {@render boxInfo(target.id)}
             </div>
         {:else if conductor}
             {@const target = conductor}
@@ -1556,7 +1587,6 @@
                 {#if error}
                     <p class="text-danger text-xs">{error}</p>
                 {/if}
-                {@render boxInfo(target.id)}
                 {#if target.kind === 'boolean' && space}
                     <BooleanBevels
                         {details}
@@ -1571,6 +1601,7 @@
                     {space}
                     center={space ? null : inside && middle(inside)}
                     commit={(transform) => patch(target.id, { transform })} />
+                {@render boxInfo(target.id)}
                 {#if target.kind !== 'group' && target.kind !== 'boolean'}
                     <CopyFields
                         node={target}

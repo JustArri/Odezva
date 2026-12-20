@@ -22,7 +22,9 @@
     import {
         axisIndex,
         extent3d,
+        objectWorld3,
         placedBodies,
+        solid,
         unionSolids,
         type Box3,
         type Vec3
@@ -329,6 +331,7 @@
                 pickable.push(mesh);
             }
         }
+        if (inGeometry) addChosenOperands(accent);
 
         addConductors(inGeometry, accent, fg);
         addBoards(inGeometry, accent);
@@ -370,6 +373,26 @@
     }
 
     /** Mesh nodes as their triangles, each copy where it is; see-through in a boolean, which draws without them. */
+    /** A selected operand, drawn only as part of its boolean: its edges
+     * in front of everything, so the selection shows where it is. */
+    function addChosenOperands(accent: THREE.Color) {
+        for (const node of details.geometry) {
+            if (node.kind !== 'object' || !node.enabled || !chosen(node.id)) continue;
+            if (!isOperand(details, node)) continue;
+            const shape = solid(node.shape);
+            const world = objectWorld3(details, node);
+            if (!shape || !world) continue;
+            const edges = new THREE.LineSegments(
+                new THREE.EdgesGeometry(geometryOf(shape), 25),
+                new THREE.LineBasicMaterial({ color: accent, depthTest: false })
+            );
+            edges.matrixAutoUpdate = false;
+            edges.matrix.copy(matrixOf(world));
+            edges.renderOrder = 3;
+            content.add(edges);
+        }
+    }
+
     function addMeshNodes(inGeometry: boolean, accent: THREE.Color, fg: THREE.Color) {
         for (const node of details.geometry.filter(isMesh)) {
             const view = meshView(details, node);
