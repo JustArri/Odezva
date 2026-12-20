@@ -14,6 +14,8 @@
     import scan from '@iconify-icons/lucide/scan';
     import locate from '@iconify-icons/lucide/locate-fixed';
     import eye from '@iconify-icons/lucide/eye';
+    import pointerBan from '@iconify-icons/lucide/mouse-pointer-ban';
+    import { ui } from '$lib/state/ui.svelte';
     import gridLinesIcon from '@iconify-icons/lucide/grid-lines';
     import type { Boundary, ExprInfo, Face, PointExprInfo } from '$lib/generated/editor/models';
     import type { ProjectStore } from '$lib/state/project.svelte';
@@ -1131,7 +1133,15 @@
         );
         const ray = new THREE.Raycaster();
         ray.setFromCamera(pointer, camera);
-        const hit = ray.intersectObjects(pickable, false)[0];
+        const through = ui.clickThrough(store.id);
+        const hit = ray
+            .intersectObjects(pickable, false)
+            .find(
+                (entry) =>
+                    !through.some((node) =>
+                        isWithin(details, entry.object.userData.id as number, node)
+                    )
+            );
         if (hit?.object.userData.kind === 'boolean')
             selectGroup(store.id, hit.object.userData.id as number);
         else select(store.id, 'geometry', hit ? (hit.object.userData.id as number) : null);
@@ -1220,6 +1230,20 @@
                 disabled={!details.setups.length}
                 onclick={meshes.toggle}>
                 <Icon icon={gridLinesIcon} class="size-3.5" />
+            </button>
+        {/if}
+        {#if section === 'geometry' && selectedNode != null}
+            {@const through = ui.clickThrough(store.id).includes(selectedNode)}
+            <button
+                type="button"
+                class={['btn btn-ghost btn-sm bg-panel/80 size-7 px-0', through && 'text-accent']}
+                title={through
+                    ? 'Clicks pass through the selection: on. Turn off to pick it in the view again'
+                    : 'Let clicks pass through the selection, to pick what lies behind it'}
+                aria-label="Clicks pass through the selection"
+                aria-pressed={through}
+                onclick={() => ui.toggleClickThrough(store.id, selectedNode!)}>
+                <Icon icon={pointerBan} class="size-3.5" />
             </button>
         {/if}
     </div>

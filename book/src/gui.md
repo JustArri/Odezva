@@ -100,6 +100,12 @@ and blue z, each lettered at its tip.
   keeping the distance and the direction.
 - *See through* (the eye) draws every solid translucent, to show what lies
   inside others.
+- *Clicks pass through* (the crossed-out pointer, in the Geometry section,
+  with a node selected) lets clicks in the 2D and 3D views pass through
+  the selected node, and all in it, to what lies behind: for a box of
+  background or a radome around the parts to pick. Pick it again in the
+  geometry list, where such nodes carry the same mark, to turn it off.
+  The browser remembers it per project; the project does not change.
 - **Mesh:** the grid-lines button (in the Geometry section only, and off
   on every load, as meshing a large model takes time) draws the mesh a setup's mesher makes
   of the updated model on one plane, normal to x, y or z (yz, xz or xy,
