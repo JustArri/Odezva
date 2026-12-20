@@ -1,4 +1,4 @@
-use odezva_core::jobs::{Job, JobId, Progress};
+use odezva_core::jobs::{Job, JobId, Progress, study::Evaluation};
 use serde::Serialize;
 use utoipa::ToSchema;
 
@@ -15,6 +15,21 @@ pub enum Notification {
 
     /// A job and its results were deleted.
     JobDeleted(JobDeleted),
+
+    /// A study's evaluation was added or changed: queued, run, scored.
+    StudyEvaluation(StudyEvaluation),
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct StudyEvaluation {
+    /// The study's job.
+    pub job_id: JobId,
+    /// Its index in the study.
+    pub index: usize,
+    pub evaluation: Evaluation,
+    /// The study's best evaluation now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub best: Option<usize>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]

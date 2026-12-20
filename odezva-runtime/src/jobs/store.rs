@@ -29,6 +29,7 @@ use crate::{
             Array, ArrayData, ArrayRef, Complex, Dtype, Grid, Location, OutputData, Results,
             SMatrix,
         },
+        study::Study,
         touchstone::{Touchstone, TouchstoneOptions, TouchstoneVersion},
         vtk::{self, PointArray, PointValues, VtkGrid, VtkMesh, VtkSurface},
     },
@@ -388,6 +389,20 @@ impl JobStore {
     /// [`JobStore::data_dir`].
     pub fn save_index(&self, id: JobId, index: &Results<ArrayRef>) -> Result<(), StoreError> {
         write_json(&self.dir(id).join("results.json"), index)
+    }
+
+    /// Writes a study's record.
+    pub fn save_study(&self, id: JobId, study: &Study) -> Result<(), StoreError> {
+        let dir = self.dir(id);
+        if !dir.is_dir() {
+            return Err(StoreError::JobNotFound(id));
+        }
+        write_json(&dir.join("study.json"), study)
+    }
+
+    /// A study's record.
+    pub fn study(&self, id: JobId) -> Result<Study, StoreError> {
+        read_json(&self.dir(id).join("study.json")).map_err(|error| not_found(error, id))
     }
 
     /// The results index of a job.

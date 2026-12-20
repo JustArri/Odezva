@@ -9,6 +9,7 @@ pub mod npy;
 pub mod packed;
 pub mod resonances;
 pub mod results;
+pub mod study;
 pub mod touchstone;
 pub mod vtk;
 
@@ -583,6 +584,11 @@ pub struct Job {
     /// For a point of a sweep: its parameters' values.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub values: Option<Vec<ParameterValue>>,
+
+    /// For a study: its points are `parts`, added as they are asked for,
+    /// and its record is the study, not results.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub study: bool,
 }
 
 /// What a split job divides among its parts.
@@ -660,6 +666,7 @@ impl Job {
             part_of: spec.part_of,
             band: spec.band,
             values: spec.values.clone(),
+            study: false,
         })
     }
 

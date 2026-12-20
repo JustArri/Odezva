@@ -78,15 +78,16 @@ operator  below | above | equal | minimize | maximize
   best so far. It is a group job, as a sweep is, so its points run on
   the services' workers and it outlives the client.
 - **Ask and tell**:
-  - `POST /api/studies` starts a study from an optimization's spec;
-  - `POST /api/studies/{id}/ask` returns the algorithm's next batch,
+  - `POST /api/jobs/study` starts a study from an optimization's spec;
+  - `POST /api/jobs/{id}/ask` returns the algorithm's next batch,
     not yet run;
-  - `POST /api/studies/{id}/evaluate` runs points, the asked ones or
+  - `POST /api/jobs/{id}/evaluate` runs points, the asked ones or
     any others, and records them with their goals and cost as they
     finish (events per point);
-  - `POST /api/studies/{id}/tell` adds `told` goal values, or a whole
+  - `POST /api/jobs/{id}/tell` adds `told` goal values, or a whole
     cost, to a point, for goals only the client can measure;
-  - `GET /api/studies/{id}` gives the record.
+  - `POST /api/jobs/{id}/close` takes no more points;
+  - `GET /api/jobs/{id}/study` gives the record.
 - **Three ways to drive it**, all on that loop:
   - **built in**: the job service asks, evaluates and tells by itself
     until the budget or a tolerance;
@@ -174,4 +175,19 @@ operator  below | above | equal | minimize | maximize
   pattern's angles), the strongest resonance's frequency or Q, and told
   values. A band takes the stored frequencies inside it and the values
   interpolated at its ends.
+- **Phase 2** (2026-12-20): the study on the job service, driven from
+  outside. `POST /api/jobs/study` takes the setup's spec, the goals
+  (none: the client tells every cost), a budget and the services; the
+  study is a job whose `parts` grow as `evaluate` runs points on the
+  services' workers in turn. Each point is a job with its `values`,
+  checked before any runs. When its job finishes it is scored: by the
+  goals, measured on the service that ran it; or it waits for the
+  client to `tell` its `told` values, or with no goals its cost. A
+  told cost stands for the goals'. A point whose job fails stays
+  without a cost, and an algorithm takes it as infinite. The study
+  finishes once it is closed or its budget is spent and every point
+  has run; cancelling it cancels its running points. `tell` still
+  works on an ended study's record. Each change to a point is a
+  `study_evaluation` event, with the best point. A study is not rerun.
+  The record is `study.json` beside the job.
 

@@ -26,6 +26,7 @@ pub enum Measure {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         output: Option<OutputId>,
         #[serde(default)]
+        #[cfg_attr(feature = "openapi", schema(inline))]
         parameters: NetworkParameters,
         row: usize,
         column: usize,

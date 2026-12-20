@@ -80,6 +80,9 @@ pub enum JobsError {
     #[error("{0}")]
     Split(String),
 
+    #[error("job {0} is not a study")]
+    NotStudy(JobId),
+
     #[error("job {part} is a part of split job {group}; delete that instead")]
     InGroup { part: JobId, group: JobId },
 
@@ -115,6 +118,8 @@ pub struct JobManager {
     worker_count: usize,
     /// The threads following split jobs' parts.
     coordinators: Mutex<Vec<JoinHandle<()>>>,
+    /// The records of running studies, by their jobs.
+    studies: Mutex<HashMap<JobId, split::study::OpenStudy>>,
     /// Bytes: a part's arrays up to this size are copied into its split
     /// job; larger ones stay where they are.
     copy_limit: AtomicU64,
@@ -157,6 +162,7 @@ impl JobManager {
             workers: Mutex::default(),
             worker_count: workers.max(1),
             coordinators: Mutex::default(),
+            studies: Mutex::default(),
             copy_limit: AtomicU64::new(split::COPY_LIMIT),
             gpus: Mutex::default(),
             peers,
@@ -282,6 +288,11 @@ impl JobManager {
     /// Queues a new job with the spec of `id`.
     pub fn rerun(&self, id: JobId) -> Result<Job, JobsError> {
         let old = self.job(id)?;
+        if old.study {
+            return Err(JobsError::Split(
+                "a study is not rerun: start another, and evaluate its points again".into(),
+            ));
+        }
         let spec = self.store.spec(id)?;
         if let Some(parts) = &old.parts
             && parts.iter().any(|part| part.values.is_some())
