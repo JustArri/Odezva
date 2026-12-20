@@ -925,13 +925,18 @@
     }
 
     function cancelDrag(event: KeyboardEvent) {
-        if (event.key === 'Escape') gridOpen = false;
+        if (event.key === 'Escape' && gridOpen) {
+            event.preventDefault();
+            gridOpen = false;
+        }
         if (event.key === 'Escape' && nudge) {
+            event.preventDefault();
             clearTimeout(nudge.timer);
             nudge = null;
             draft = null;
         }
         if (event.key === 'Escape' && drag) {
+            event.preventDefault();
             drag = null;
             snapMark = null;
             draft = null;

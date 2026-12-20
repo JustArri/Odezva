@@ -36,6 +36,7 @@
     import { beveledSurface } from '$lib/booleanBevels';
     import { isMesh, meshScale } from '$lib/meshes';
     import { isOperand, kindLabel } from '$lib/nodes';
+    import { nodeBox } from '$lib/nodeBounds';
     import { isWithin } from '$lib/tree';
     import { formatNumber, lengthUnits } from '$lib/units';
     import { select, selectGroup, selectedGroup, selectedId } from '$lib/selection';
@@ -999,6 +1000,9 @@
             const id = object.userData.id;
             if (typeof id === 'number' && chosen(id)) box.expandByObject(object);
         });
+        // An operand is drawn only as part of its boolean: its own box, then.
+        const own = box.isEmpty() ? nodeBox(details, selectedNode) : null;
+        if (own) box.set(new THREE.Vector3(...own.min), new THREE.Vector3(...own.max));
         if (box.isEmpty()) return;
         const center = box.getCenter(new THREE.Vector3());
         camera.position.add(center.clone().sub(controls.target));
@@ -1011,6 +1015,7 @@
 
     function keydown(event: KeyboardEvent) {
         if (event.key === 'Escape' && choices) {
+            event.preventDefault();
             choices = null;
             return;
         }

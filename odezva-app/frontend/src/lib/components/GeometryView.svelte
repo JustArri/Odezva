@@ -604,10 +604,12 @@
         )
             nudgeBy(event, arrow);
         if (event.key === 'Escape' && nudge) {
+            event.preventDefault();
             clearTimeout(nudge.timer);
             nudge = null;
         }
         if (event.key === 'Escape' && (drag || probeDrag || pan)) {
+            event.preventDefault();
             cancel();
             swallowClick = true;
             setTimeout(() => (swallowClick = false));

@@ -1,5 +1,6 @@
 <script lang="ts">
     import Icon from '@iconify/svelte';
+    import { nodeBox } from '$lib/nodeBounds';
     import boxIcon from '@iconify-icons/lucide/box';
     import squareIcon from '@iconify-icons/lucide/square';
     import pointerBan from '@iconify-icons/lucide/mouse-pointer-ban';
@@ -287,13 +288,22 @@
         });
 
     /** Delete or Backspace deletes the selected node, in any view; Undo brings it back. */
+    /** Delete deletes the selection; Escape clears it and the picked nodes. */
     function deleteKey(event: KeyboardEvent) {
-        if (event.key !== 'Delete' && event.key !== 'Backspace') return;
+        if (!['Delete', 'Backspace', 'Escape'].includes(event.key)) return;
         if (event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey) return;
         const editing =
             event.target instanceof Element &&
-            event.target.closest('input, textarea, select, [contenteditable]');
+            event.target.closest('input, textarea, select, [contenteditable], [role="dialog"]');
         if (editing) return;
+        if (event.key === 'Escape') {
+            if (picked.length || object || conductor || meshNode || group) {
+                event.preventDefault();
+                picked = [];
+                select(store.id, 'geometry', null);
+            }
+            return;
+        }
         const target = object ?? conductor ?? meshNode;
         if (target) {
             event.preventDefault();
@@ -473,6 +483,26 @@
         else select(store.id, 'geometry', next.item.id);
     }
 </script>
+
+{#snippet boxInfo(id: number)}
+    {@const box = nodeBox(details, id)}
+    {#if box}
+        <div class="grid gap-1">
+            <span class="label">Bounding box</span>
+            <div
+                class="text-muted grid w-fit grid-cols-[auto_auto_auto] gap-x-4 text-xs tabular-nums"
+                title="Where the model puts it{group
+                    ? ': around every enabled solid or shape it holds'
+                    : ''}; copies are not in it.">
+                {#each box.axes as axis, i (axis)}
+                    <span>{axis}</span>
+                    <span>{formatNumber(box.min[i])} … {formatNumber(box.max[i])} {unit}</span>
+                    <span>size {formatNumber(box.max[i] - box.min[i])}</span>
+                {/each}
+            </div>
+        </div>
+    {/if}
+{/snippet}
 
 {#snippet rowToggles(id: number, enabled: boolean, placed: boolean)}
     {@const through = ui.clickThrough(store.id).includes(id)}
@@ -785,6 +815,12 @@
             aria-multiselectable="true"
             tabindex="0"
             onkeydown={keydown}
+            onclick={(event) => {
+                // The empty space below the rows clears the selection and the picked nodes.
+                if (event.target !== event.currentTarget) return;
+                picked = [];
+                select(store.id, 'geometry', null);
+            }}
             ondragover={listDragOver}
             ondrop={dropOn}
             ondragleave={(event) => {
@@ -947,9 +983,7 @@
                             {@render rowToggles(entry.id, entry.enabled, !entry.enabled)}
                         </div>
                         <div class="text-muted truncate pl-5 text-xs tabular-nums">
-                            {operand ? 'operand' : (material?.name ?? 'no material')} · {bounds(
-                                entry
-                            )}
+                            {operand ? '' : `${material?.name ?? 'no material'} · `}{bounds(entry)}
                         </div>
                         {@render dropLine(row)}
                     </li>
@@ -1007,6 +1041,7 @@
                 {#if error}
                     <p class="text-danger text-xs">{error}</p>
                 {/if}
+                {@render boxInfo(target.id)}
                 {#if flat || space}
                     <section class="grid gap-2">
                         <ShapeFields
@@ -1521,6 +1556,7 @@
                 {#if error}
                     <p class="text-danger text-xs">{error}</p>
                 {/if}
+                {@render boxInfo(target.id)}
                 {#if target.kind === 'boolean' && space}
                     <BooleanBevels
                         {details}
