@@ -2743,6 +2743,15 @@ pub struct ProjectPreview {
     pub name: String,
     #[serde(default)]
     pub created: Option<chrono::DateTime<chrono::Utc>>,
+    #[serde(default)]
+    pub domain: Option<DomainPreview>,
+}
+
+/// The part of a saved project's domain its list shows.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DomainPreview {
+    pub dimension: Dimension,
 }
 
 fn check_name(name: &str) -> Result<(), ProjectError> {
@@ -3068,6 +3077,20 @@ mod tests {
             let error = spec.project().err().unwrap().to_string();
             assert!(error.contains(refused), "{error}");
         }
+    }
+
+    #[test]
+    fn a_preview_reads_the_dimension() {
+        let project = Project::new(
+            "plane".into(),
+            Dimension::Two,
+            Units::default(),
+            Interval::new("1".into(), "2".into()),
+        )
+        .unwrap();
+        let json = serde_json::to_string(&project).unwrap();
+        let preview: ProjectPreview = serde_json::from_str(&json).unwrap();
+        assert_eq!(preview.domain.unwrap().dimension, Dimension::Two);
     }
 
     #[test]
