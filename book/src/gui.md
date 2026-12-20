@@ -105,7 +105,8 @@ and blue z, each lettered at its tip.
   under the pointer, nearest first, opens to pick from (Escape closes it).
 - *Focus* (the crosshair), or **F**, turns the view about the selection:
   it moves the point the view turns about to the selection's middle,
-  keeping the distance and the direction.
+  keeping the distance and the direction. An operand, drawn only as part
+  of its boolean, is focused by its own box.
 - *See through* (the eye) draws every solid translucent, to show what lies
   inside others.
 - **Mesh:** the grid-lines button (in the Geometry section only, and off
@@ -167,6 +168,13 @@ probe's point, a monitor's region, a voltage's path or a current's loop.
   the rows puts it last at the top. Alt+↑/↓ in the list moves the
   selected entry one place. Dragging is also how a node moves into or out
   of a group: the forms have no order or group controls.
+- **Ctrl-click** (or Shift-click) rows to pick several nodes for a new
+  boolean or a repeat. **Escape**, or a click on the empty space below the
+  rows, clears the picked nodes and the selection.
+- A solid's or shape's form, and a group's or boolean's, shows its
+  **bounding box** where the model puts it: along each axis its ends and
+  size, around every enabled solid or shape a group holds (copies left
+  out). An operand's row names no material, as its boolean's fills it.
 - **Delete** (or Backspace) deletes the selected node in every view, the
   3D one included, outside a field. Deleting anything Undo can bring
   back asks nothing; deleting jobs, runs and saved files still asks.
