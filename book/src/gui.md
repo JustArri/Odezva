@@ -171,10 +171,13 @@ probe's point, a monitor's region, a voltage's path or a current's loop.
 - **Ctrl-click** (or Shift-click) rows to pick several nodes for a new
   boolean or a repeat. **Escape**, or a click on the empty space below the
   rows, clears the picked nodes and the selection.
-- A solid's or shape's form, and a group's or boolean's, shows its
-  **bounding box** where the model puts it: along each axis its ends and
-  size, around every enabled solid or shape a group holds (copies left
-  out). An operand's row names no material, as its boolean's fills it.
+- A solid's or shape's form, and a group's or boolean's, has a
+  **Bounding box** section below Transform, folded until opened (its
+  header then gives the size): a table of each axis's min, max and size
+  where the model puts it, around every enabled solid or shape a group
+  holds (copies left out). An operand's row names no material, as its
+  boolean's fills it; selected, its edges are drawn over everything in
+  the 3D view, since only its boolean is drawn as a surface.
 - **Delete** (or Backspace) deletes the selected node in every view, the
   3D one included, outside a field. Deleting anything Undo can bring
   back asks nothing; deleting jobs, runs and saved files still asks.
