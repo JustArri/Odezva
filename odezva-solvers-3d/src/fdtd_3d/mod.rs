@@ -1885,7 +1885,7 @@ impl<'a> Problem<'a> {
                       imaginary: Option<&recording::TimeRun>,
                       start: usize,
                       next_check: usize|
-         -> Result<(), SolverError> {
+         -> Result<(gpu::Prepared, Vec<f32>), SolverError> {
             // A batch ends where the extrapolation checks, so the fields
             // and their energy are there if the run stops.
             // A diode or a circuit is solved on the CPU after each step.
@@ -1963,8 +1963,13 @@ impl<'a> Problem<'a> {
             let energy: Vec<bool> = (start..start + count)
                 .map(|m| m % ENERGY_INTERVAL == 0 || m + 1 == start + count)
                 .collect();
-            gpu.submit(start, reads, &drives, &energy).map_err(failed)
+            let batch = gpu.prepare(start, reads, &energy).map_err(failed)?;
+            Ok((batch, drives))
         };
+        // In a run that solves diodes or circuits between steps, the next
+        // step prepared while the GPU takes this one, waiting only for
+        // their E.
+        let mut prepared: Option<(gpu::Prepared, Vec<f32>)> = None;
         let mut peak_energy: f64 = 0.0;
         let mut energy_db = f64::NEG_INFINITY;
         let mut last_energy = 0.0;
@@ -1994,29 +1999,32 @@ impl<'a> Problem<'a> {
                         .as_ref()
                         .map_or(Vec::new(), |edges| edges.sheets(&fields));
                     if !gpu.pending() {
-                        launch(
-                            gpu,
-                            &mut drivers,
-                            &mut general,
-                            &mut planner,
-                            &solved,
-                            &mut ahead,
-                            &run,
-                            imaginary_run.as_ref(),
-                            n,
-                            next_check,
-                        )?;
+                        let (batch, mut drives) = match prepared.take() {
+                            Some(next) => next,
+                            None => launch(
+                                gpu,
+                                &mut drivers,
+                                &mut general,
+                                &mut planner,
+                                &solved,
+                                &mut ahead,
+                                &run,
+                                imaginary_run.as_ref(),
+                                n,
+                                next_check,
+                            )?,
+                        };
+                        gpu.put_solved(&mut drives, &solved);
+                        gpu.send(batch, &drives);
                     }
                     // The next batch is queued before this one is waited
                     // for, so that the GPU steps on while this one is read
                     // back and recorded; but not past a check, which may
-                    // stop the run.
+                    // stop the run. Where the CPU solves between steps it
+                    // is only prepared, and sent with what the CPU solved.
                     let start = gpu.next_start();
-                    if start < steps
-                        && !gpu.sync()
-                        && (extrapolation.is_none() || next_check > start)
-                    {
-                        launch(
+                    if start < steps && (extrapolation.is_none() || next_check > start) {
+                        let next = launch(
                             gpu,
                             &mut drivers,
                             &mut general,
@@ -2028,6 +2036,11 @@ impl<'a> Problem<'a> {
                             start,
                             next_check,
                         )?;
+                        if gpu.sync() {
+                            prepared = Some(next);
+                        } else {
+                            gpu.send(next.0, &next.1);
+                        }
                     }
                     gpu.collect().map_err(failed)?;
                 }
