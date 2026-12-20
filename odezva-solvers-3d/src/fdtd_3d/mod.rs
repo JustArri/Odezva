@@ -840,7 +840,9 @@ impl<'a> Problem<'a> {
             &model.frequencies_of_interest.end,
             "the end of the frequencies of interest",
         )?;
-        let mut max_frequency = end;
+        // A part solving a slice of a split job's band meshes for the
+        // whole band, as every part does.
+        let mut max_frequency = end.max(model.mesh_frequency.unwrap_or(0.0));
         let mut longest_signal: f64 = 0.0;
         let selected = input.setup.setup.excitations().unwrap_or_default();
         for excitation in model
@@ -1504,7 +1506,7 @@ impl<'a> Problem<'a> {
             warnings.push(format!(
                 "the plane wave keeps its wavenumber along the periodic faces, so its angle runs \
                  from {:.1}° at {:.4} GHz to {:.1}° at {:.4} GHz, {center:.1}° at the center; \
-                 run one band per angle for a fixed one",
+                 split the job by band to hold it closer",
                 angle(start),
                 start / 1e9,
                 angle(end),

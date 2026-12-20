@@ -62,6 +62,10 @@ pub struct Model {
     pub units: Units,
     /// In Hz.
     pub frequencies_of_interest: Interval<ExpressionValue>,
+    /// Hz: for a part solving a slice of a split job's band, the highest
+    /// frequency of interest the mesh resolves, the whole job's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mesh_frequency: Option<f64>,
     pub domain: ModelDomain,
     /// Materials the domain and the objects use, in id order.
     pub materials: Vec<ModelMaterial>,
@@ -1602,6 +1606,7 @@ impl Model {
             revision,
             units: *units,
             frequencies_of_interest,
+            mesh_frequency: None,
             domain: ModelDomain {
                 dimension: domain.dimension(),
                 background: domain.background(),

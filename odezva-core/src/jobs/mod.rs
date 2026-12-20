@@ -2,6 +2,7 @@
 //! ([`JobSpec`]), what a job looks like, and its results. Running jobs is
 //! `odezva-runtime`'s. See `book/src/design/project-model.md`, "Services".
 
+pub mod bands;
 pub mod network;
 pub mod npy;
 pub mod packed;
@@ -10,12 +11,16 @@ pub mod results;
 pub mod touchstone;
 pub mod vtk;
 
-use crate::data::{
-    excitation::{ExcitationId, Terminal},
-    model::{IssueCode, IssueTarget, Model, ModelIssue},
-    project::{Project, ProjectId},
-    setup::{Drive, SetupId, SetupInput, Simultaneous, SolverSetup},
-    signal::SignalId,
+use crate::{
+    data::{
+        excitation::{ExcitationId, Terminal},
+        model::{IssueCode, IssueTarget, Model, ModelIssue},
+        project::{Project, ProjectId},
+        setup::{Drive, SettingValue, SetupId, SetupInput, Simultaneous, SolverSetup},
+        signal::SignalId,
+        units::Interval,
+    },
+    expressions::engine::ExpressionValue,
 };
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -67,6 +72,11 @@ pub struct JobSpec {
     /// service; a label, like `project_id`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub part_of: Option<JobId>,
+
+    /// For a part of a split job, the slice of its frequencies the part
+    /// solves alone. Absent, all of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub band: Option<BandSlice>,
 }
 
 impl JobSpec {
@@ -89,6 +99,7 @@ impl JobSpec {
             project_id,
             excitations: None,
             part_of: None,
+            band: None,
         })
     }
 
@@ -102,6 +113,16 @@ impl JobSpec {
             project_id: self.project_id,
             excitations: Some(excitations),
             part_of: None,
+            band: None,
+        })
+    }
+
+    /// The part of this job that runs every excitation over `band`.
+    pub fn band_part(&self, band: BandSlice) -> Result<Self, SubmitError> {
+        Ok(Self {
+            excitations: None,
+            band: Some(band),
+            ..self.part(Vec::new())?
         })
     }
 
@@ -192,6 +213,17 @@ impl JobSpec {
 
     /// Keeps of the setup's runs those of this part, in the setup's order.
     fn narrow(&self, model: &mut Model) {
+        if let Some(band) = self.band {
+            let value = |value: f64| ExpressionValue::Value { value };
+            model.frequencies_of_interest = Interval::new(value(band.start), value(band.end));
+            model.mesh_frequency = Some(band.mesh_frequency);
+            if let Some(setup) = model.setups.iter_mut().find(|entry| entry.id == self.setup) {
+                setup.setup.settings.insert(
+                    "frequency_points".into(),
+                    SettingValue::Expression(value(band.points as f64)),
+                );
+            }
+        }
         let Some(part) = &self.excitations else {
             return;
         };
@@ -399,6 +431,41 @@ pub struct Job {
     /// For a part of a split job: the split job.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub part_of: Option<JobId>,
+
+    /// For a part of a split job: the slice of its frequencies it solves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub band: Option<BandSlice>,
+}
+
+/// What a split job divides among its parts.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SplitBy {
+    /// The setup's excitations: each part runs some of them.
+    #[default]
+    Runs,
+    /// The frequencies: each part runs every excitation over a slice of
+    /// them.
+    Band,
+}
+
+/// A slice of a split job's frequencies, which one part solves as if they
+/// were the frequencies of interest: its excitations' default pulses and
+/// a Bloch-periodic run's wavenumber follow it. The mesh stays the whole
+/// job's, so that every part meshes alike.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct BandSlice {
+    /// Hz: its first and last frequency points.
+    pub start: f64,
+    pub end: f64,
+    /// Its frequency points, `start` to `end`, for a solver that takes
+    /// `frequency_points`.
+    pub points: usize,
+    /// Hz: the highest frequency of interest of the whole job, which the
+    /// mesh resolves.
+    pub mesh_frequency: f64,
 }
 
 /// A part of a split job.
@@ -409,6 +476,9 @@ pub struct Part {
     pub job: JobId,
     /// The excitations it runs.
     pub excitations: Vec<ExcitationId>,
+    /// The slice of the frequencies it solves, in a split by band.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub band: Option<BandSlice>,
     /// The job service that runs it, if not the split job's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service: Option<String>,
@@ -437,6 +507,7 @@ impl Job {
             excitations: spec.excitations.clone(),
             parts: None,
             part_of: spec.part_of,
+            band: spec.band,
         })
     }
 

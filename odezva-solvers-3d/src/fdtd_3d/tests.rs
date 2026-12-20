@@ -3056,6 +3056,106 @@ fn an_oblique_slab_in_a_bloch_cell_reflects_as_fresnel_says_at_each_frequencys_a
     }
 }
 
+#[test]
+fn a_bloch_cell_split_by_band_holds_its_angle_in_each_slice() {
+    // As the oblique slab above, in three slices of 4–9 GHz as a band
+    // split runs them: each keeps the wavenumber of its own center, so the
+    // angle spans some 7° around 20° at most, where the whole band ran
+    // from 33.8° to 14.6°.
+    let mut project = project_in(
+        ("10", "10", "100"),
+        Boundary::Periodic,
+        Boundary::Open,
+        ("4", "9"),
+    );
+    let slab = material(&mut project, "4", "0");
+    project
+        .create_object(ObjectInput::new(
+            "slab",
+            slab,
+            cuboid(("0", "0", "40"), ("10", "10", "50")),
+        ))
+        .unwrap();
+    plane_wave(&mut project, "20", "30", "90");
+    energy_balance(&mut project);
+    let setup = project
+        .create_setup(SetupInput {
+            name: "td".into(),
+            setup: SolverSetup::new("fdtd_3d")
+                .with("cells_per_wavelength", "45")
+                .with("min_cell_size", "0.01")
+                .with_choice("stop", "energy_decay")
+                .with("level_db", "-60"),
+        })
+        .unwrap();
+    let whole = JobSpec::new(&project, setup, None).unwrap();
+    let slices = [(4.0e9, 5.6e9), (5.7e9, 7.3e9), (7.4e9, 9.0e9)];
+    // Side by side, as a split runs them; the grid is too small to take
+    // every thread alone.
+    let runs: Vec<Results<Array>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = slices
+            .iter()
+            .map(|&(start, end)| {
+                let spec = whole
+                    .band_part(crate::jobs::BandSlice {
+                        start,
+                        end,
+                        points: 17,
+                        mesh_frequency: 9.0e9,
+                    })
+                    .unwrap();
+                scope.spawn(move || run_job(&spec, &Fdtd3d, &mut RunContext::detached()).unwrap())
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| handle.join().unwrap())
+            .collect()
+    });
+    for (&(start, end), results) in slices.iter().zip(runs) {
+        let center = (start + end) / 2.0;
+        let angle = |frequency: f64| {
+            (20f64.to_radians().sin() * center / frequency)
+                .asin()
+                .to_degrees()
+        };
+        assert!(
+            (angle(start) - angle(end)).abs() < 8.0,
+            "{} to {}",
+            angle(start),
+            angle(end)
+        );
+        let balance = balance_of(&results);
+        let frequencies = real(&balance.frequencies.data);
+        assert_eq!(frequencies.len(), 17);
+        assert!((frequencies[0] - start).abs() < 1.0 && (frequencies[16] - end).abs() < 1.0);
+        let incident = real(&balance.incident.data);
+        let faces = &balance.face_names;
+        let face = |name: Face| {
+            row(
+                &balance.faces,
+                faces.iter().position(|f| *f == name).unwrap(),
+            )
+        };
+        let (reflected, transmitted) = (face(Face::ZMin), face(Face::ZMax));
+        let mut worst: f64 = 0.0;
+        for (k, &frequency) in frequencies.iter().enumerate() {
+            let sine = 20f64.to_radians().sin() * center / frequency;
+            let r2 = oblique_slab(frequency, 4.0, 10e-3, sine, true);
+            let (r, t) = (reflected[k] / incident[k], transmitted[k] / incident[k]);
+            worst = worst.max((r - r2).abs()).max((t - (1.0 - r2)).abs());
+        }
+        eprintln!(
+            "{:.1}–{:.1} GHz, {:.1}° to {:.1}°: off by {worst:.4}",
+            start / 1e9,
+            end / 1e9,
+            angle(start),
+            angle(end)
+        );
+        assert!(worst < 0.015, "{start}–{end} Hz: off by {worst}");
+    }
+}
+
 /// A far field at `frequency` GHz, every `step` degrees.
 fn far_field(project: &mut Project, frequency: &str, step: &str) {
     project

@@ -30,7 +30,7 @@ use odezva_core::{
         units::{FrequencyUnit, Units},
     },
     jobs::{
-        Combination, Job, JobId, JobSpec, SubmitError,
+        Combination, Job, JobId, JobSpec, SplitBy, SubmitError,
         network::NetworkParameters,
         npy,
         resonances::Resonances,
@@ -716,6 +716,11 @@ struct SplitBody {
     /// default this one alone.
     #[serde(default)]
     services: Vec<String>,
+    /// What the parts divide: `runs` (the default), some of the setup's
+    /// excitations each; or `band`, every excitation over a slice of the
+    /// frequency points each, never fewer than two.
+    #[serde(default)]
+    by: SplitBy,
 }
 
 #[utoipa::path(
@@ -727,7 +732,12 @@ struct SplitBody {
         and returns the split job: running, with its `parts`, as long as they are. The parts \
         go to the workers of `services` in turn (`here` and other job services' addresses; by \
         default this one alone); each other service must answer, be of this version and have \
-        the setup's solver alike. Once every part has finished, the split job joins their \
+        the setup's solver alike. With `by: band` each part instead runs every excitation over \
+        a slice of the frequency points (`band` in its spec), as if it were the frequencies of \
+        interest, so its pulse and a Bloch-periodic run's angle follow the slice while the \
+        mesh stays the whole band's; the join puts every spectrum's slices one after another, \
+        takes an output at one frequency from the part whose slice holds it, and one in time \
+        from the first part. Once every part has finished, the split job joins their \
         results: the S-matrices column by column, referred to the reference impedances, and \
         each part's runs, their arrays up to 1 MB copied and larger ones left with the part \
         (`location`), served through the split job all the same: one on another service is \
@@ -746,7 +756,7 @@ async fn split_job(
     Json(body): Json<SplitBody>,
 ) -> JobResult<(StatusCode, Json<Job>)> {
     let job = blocking(&state, move |jobs| {
-        jobs.split(&body.spec, body.parts, &body.services)
+        jobs.split(&body.spec, body.parts, &body.services, body.by)
     })
     .await?;
     Ok((StatusCode::CREATED, Json(job)))
