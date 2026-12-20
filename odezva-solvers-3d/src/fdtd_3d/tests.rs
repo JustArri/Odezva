@@ -5054,3 +5054,78 @@ fn a_curved_solid_is_meshed_finer_across_its_axis() {
     assert_eq!(runs.chunks(2).map(|run| run[1]).sum::<f64>(), cells);
     assert!(runs.chunks(2).any(|run| run[0] == PEC.0 as f64));
 }
+
+#[test]
+fn global_mesh_settings_coarsen_the_padding_and_refine_metal_edges() {
+    // A conductor block in a 30 mm box, 10 mm of padding around, in 3 mm
+    // cells (10 per wavelength at 10 GHz).
+    let mesh_with = |settings: &[(&str, &str)]| {
+        let mut project = project(("30", "30", "30"), Boundary::Open, Boundary::Open);
+        project
+            .update_domain(DomainPatch {
+                padding: Some(Faces::all(Dimension::Three, "10".to_owned())),
+                ..Default::default()
+            })
+            .unwrap();
+        project
+            .create_object(ObjectInput::new(
+                "block",
+                PEC,
+                cuboid(("10", "10", "10"), ("20", "20", "20")),
+            ))
+            .unwrap();
+        plane_wave(&mut project, "0", "0", "0");
+        let mut setup = SolverSetup::new("fdtd_3d").with("cells_per_wavelength", "10");
+        for (name, value) in settings {
+            setup = setup.with(name, value);
+        }
+        let setup = project
+            .create_setup(SetupInput {
+                name: "td".into(),
+                setup,
+            })
+            .unwrap();
+        let spec = JobSpec::new(&project, setup, None).unwrap();
+        let mesh =
+            crate::jobs::solver::mesh_job(&spec, &Fdtd3d.info(), &super::Rectilinear3d).unwrap();
+        real(&mesh.arrays["x"].array.data).to_vec()
+    };
+    // The largest cell between `low` and `high` mm.
+    let largest = |nodes: &[f64], (low, high): (f64, f64)| {
+        nodes
+            .windows(2)
+            .filter(|pair| pair[0] >= low * 1e-3 - 1e-9 && pair[1] <= high * 1e-3 + 1e-9)
+            .map(|pair| pair[1] - pair[0])
+            .fold(0.0, f64::max)
+    };
+    let plain = mesh_with(&[]);
+    assert!(largest(&plain, (-10.0, -2.0)) <= 3e-3 + 1e-9);
+    // Far cells up to twice as large in the padding.
+    let far = mesh_with(&[("max_cell_far", "2")]);
+    assert!(largest(&far, (-10.0, -2.0)) > 4e-3);
+    assert!(largest(&far, (0.0, 30.0)) <= 3e-3 + 1e-9);
+    assert!(far.len() < plain.len());
+    // Metal edges in cells of 3 / 6 = 0.5 mm, three of them each side.
+    let edges = mesh_with(&[("edge_refinement", "6")]);
+    assert!(largest(&edges, (8.5, 11.5)) <= 0.5e-3 + 1e-9);
+    let within = |nodes: &[f64]| {
+        nodes
+            .iter()
+            .filter(|&&x| (8.5e-3..=11.5e-3).contains(&x))
+            .count()
+    };
+    assert!(
+        within(&plain) <= 3 && within(&edges) >= 6,
+        "{} {}",
+        within(&plain),
+        within(&edges)
+    );
+    // A relative minimum of 3 / 2 mm keeps out the 0.5 mm cells (a span
+    // divides evenly, so a cell may come a little under it).
+    let merged = mesh_with(&[("edge_refinement", "6"), ("min_cell_fraction", "2")]);
+    let smallest = merged
+        .windows(2)
+        .map(|p| p[1] - p[0])
+        .fold(f64::INFINITY, f64::min);
+    assert!(smallest > 1.2e-3, "{smallest}");
+}
