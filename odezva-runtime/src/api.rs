@@ -30,12 +30,13 @@ use odezva_core::{
         units::{FrequencyUnit, Units},
     },
     jobs::{
-        Combination, Job, JobId, JobSpec, SplitBy, SubmitError, SweepSpec,
+        Combination, Job, JobId, JobSpec, ParameterValue, SplitBy, SubmitError, SweepSpec,
         goals::{Goal, GoalReport, Told},
         network::NetworkParameters,
         npy,
         resonances::Resonances,
         results::{Array, ArrayRef, DiagnosticResult, Results},
+        study::{Evaluation, Study},
         touchstone::{TouchstoneFormat, TouchstoneOptions, TouchstoneVersion},
     },
 };
@@ -89,6 +90,11 @@ pub fn api_router() -> OpenApiRouter<RuntimeState> {
         .routes(routes!(combine_job))
         .routes(routes!(split_job))
         .routes(routes!(sweep_job))
+        .routes(routes!(start_study))
+        .routes(routes!(study))
+        .routes(routes!(evaluate))
+        .routes(routes!(tell))
+        .routes(routes!(close_study))
         .routes(routes!(snapshot))
         .routes(routes!(material_map))
         .routes(routes!(results))
@@ -310,6 +316,7 @@ impl From<JobsError> for JobApiError {
             JobsError::NoResults(_) | JobsError::Combined(_) => ErrorCode::NotCombinable,
             JobsError::Split(_) => ErrorCode::InvalidRequest,
             JobsError::InGroup { .. } => ErrorCode::InUse,
+            JobsError::NotStudy(_) => ErrorCode::InvalidRequest,
             JobsError::Submit(SubmitError::Snapshot(_)) | JobsError::Store(_) => {
                 ErrorCode::Internal
             }
@@ -797,7 +804,17 @@ struct SweepBody {
     post,
     path = "/sweep",
     request_body = SweepBody,
-    description = "Runs a parameter sweep: the spec's job once per point, each point a job of         its own with the point's parameter `values` and the sweep job in `part_of`, and         returns the sweep job: running, with its points as `parts`, as long as they are. The         points go to the workers of `services` in turn, as a split job's parts do; values a         parameter would not take are refused before any runs. A point that fails or is         cancelled fails alone, named in the sweep job's warnings. Once every point has ended,         the sweep job's results are its finished points': each output and diagnostic tagged         with its `point`, an index into the results' `points` (each point's values), its         arrays up to 1 MB copied as `p<point>.<dataset>` and larger ones left with the point         (`location`), served through the sweep job all the same. Cancelling or deleting the         sweep job does so to its points too.",
+    description = "Runs a parameter sweep: the spec's job once per point, each point a job of \
+        its own with the point's parameter `values` and the sweep job in `part_of`, and \
+        returns the sweep job: running, with its points as `parts`, as long as they are. The \
+        points go to the workers of `services` in turn, as a split job's parts do; values a \
+        parameter would not take are refused before any runs. A point that fails or is \
+        cancelled fails alone, named in the sweep job's warnings. Once every point has ended, \
+        the sweep job's results are its finished points': each output and diagnostic tagged \
+        with its `point`, an index into the results' `points` (each point's values), its \
+        arrays up to 1 MB copied as `p<point>.<dataset>` and larger ones left with the point \
+        (`location`), served through the sweep job all the same. Cancelling or deleting the \
+        sweep job does so to its points too.",
     responses(
         (status = CREATED, body = Job, description = "The sweep job, with its points queued"),
         (status = BAD_REQUEST, body = ErrorBody, description = "No points or too many, the spec has `excitations`, `band` or `values`, a point's values are not ones its parameters take, or a service cannot take points"),
@@ -812,6 +829,173 @@ async fn sweep_job(
 ) -> JobResult<(StatusCode, Json<Job>)> {
     let job = blocking(&state, move |jobs| jobs.sweep(&body.sweep, &body.services)).await?;
     Ok((StatusCode::CREATED, Json(job)))
+}
+
+//--------------------------------------------------------------------------------------------------
+
+/// A study to start.
+#[derive(Debug, Deserialize, ToSchema)]
+struct StudyBody {
+    /// The setup's job, without `excitations`, `band` or `values`: each
+    /// point runs it with its own values.
+    spec: JobSpec,
+    /// What scores each point, frequencies in Hz. With none, the client
+    /// tells every point's cost.
+    #[serde(default)]
+    goals: Vec<Goal>,
+    /// The most points it takes; it finishes once they have run.
+    #[serde(default)]
+    budget: Option<usize>,
+    /// The job services that run the points, their workers taking turns:
+    /// addresses such as `http://lab:8082`, and `here` for this one. By
+    /// default this one alone.
+    #[serde(default)]
+    services: Vec<String>,
+}
+
+#[utoipa::path(
+    post,
+    path = "/study",
+    request_body = StudyBody,
+    description = "Starts a study, the record an optimization keeps: it runs points as they \
+        are asked for (`evaluate`), each the spec's job with the point's parameter `values`, \
+        scores each by the goals once it finishes, and keeps every point with its values, \
+        job, goal values and cost, and the best (`study`). Whoever chooses the points (a \
+        script's own algorithm, a built-in one, or a person) drives it through these calls. \
+        Returns the study's job, running until it is closed or its budget has run; points \
+        are its `parts`. Cancelling it cancels its running points; deleting it deletes them.",
+    responses(
+        (status = CREATED, body = Job, description = "The study's job"),
+        (status = BAD_REQUEST, body = ErrorBody, description = "The spec has `excitations`, `band` or `values`, a weight or budget is not valid, or a service cannot take points"),
+        (status = UNPROCESSABLE_ENTITY, body = ErrorBody, description = "The spec or its project is not valid, or the project has no such setup"),
+        (status = CONFLICT, body = ErrorBody, description = "The setup cannot run; `issues` says why"),
+        (status = NOT_IMPLEMENTED, body = ErrorBody, description = "This service has no solver with the setup's solver id"),
+    ),
+)]
+async fn start_study(
+    State(state): State<RuntimeState>,
+    Json(body): Json<StudyBody>,
+) -> JobResult<(StatusCode, Json<Job>)> {
+    let job = blocking(&state, move |jobs| {
+        jobs.study(&body.spec, body.goals, body.budget, &body.services)
+    })
+    .await?;
+    Ok((StatusCode::CREATED, Json(job)))
+}
+
+#[utoipa::path(
+    get,
+    path = "/{job_id}/study",
+    params(JobPath),
+    description = "A study's record: its goals and budget, every point in the order it was \
+        asked for, with its values, job, state, goal values and cost, and the best point. A \
+        point that failed has no cost: take it as infinite.",
+    responses(
+        (status = OK, body = Study, description = "The record"),
+        (status = BAD_REQUEST, body = ErrorBody, description = "The job is not a study"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Job not found"),
+    ),
+)]
+async fn study(
+    State(state): State<RuntimeState>,
+    Path(JobPath { job_id }): Path<JobPath>,
+) -> JobResult<Json<Study>> {
+    let study = blocking(&state, move |jobs| jobs.study_record(job_id)).await?;
+    Ok(Json(study))
+}
+
+/// Points to run in a study.
+#[derive(Debug, Deserialize, ToSchema)]
+struct EvaluateBody {
+    /// Each point's parameter values, by parameter name, as expressions.
+    points: Vec<Vec<ParameterValue>>,
+}
+
+#[utoipa::path(
+    post,
+    path = "/{job_id}/evaluate",
+    params(JobPath),
+    request_body = EvaluateBody,
+    description = "Runs points in a running study, each a job with its parameter values, on \
+        the study's services in turn. Every point's values are checked before any runs. Each \
+        point is scored when its job finishes (`study_evaluation` events say so), or waits \
+        for the client to tell what its goals need. Returns the record with the new points \
+        at its end.",
+    responses(
+        (status = OK, body = Study, description = "The record"),
+        (status = BAD_REQUEST, body = ErrorBody, description = "No points or too many, values the parameters do not take, more points than the budget leaves, a closed study, or not a study"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Job not found"),
+        (status = CONFLICT, body = ErrorBody, description = "The study has ended"),
+    ),
+)]
+async fn evaluate(
+    State(state): State<RuntimeState>,
+    Path(JobPath { job_id }): Path<JobPath>,
+    Json(body): Json<EvaluateBody>,
+) -> JobResult<Json<Study>> {
+    let study = blocking(&state, move |jobs| jobs.evaluate(job_id, body.points)).await?;
+    Ok(Json(study))
+}
+
+/// What the client tells of a point.
+#[derive(Debug, Deserialize, ToSchema)]
+struct TellBody {
+    /// The point's index in the study.
+    evaluation: usize,
+    /// Values of the goals' `told` measures, by name.
+    #[serde(default)]
+    told: Told,
+    /// The point's whole cost, computed however the client likes; it
+    /// then stands for the goals'.
+    #[serde(default)]
+    cost: Option<f64>,
+}
+
+#[utoipa::path(
+    post,
+    path = "/{job_id}/tell",
+    params(JobPath),
+    request_body = TellBody,
+    description = "Tells a study about a point that has run: values its goals' `told` \
+        measures need, and or its whole cost, for a cost the goals cannot express. A point \
+        that waited for them is scored. Works after the study has ended too.",
+    responses(
+        (status = OK, body = Evaluation, description = "The point"),
+        (status = BAD_REQUEST, body = ErrorBody, description = "No such point, one that has not run or failed, a value that is not a number, or not a study"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Job not found"),
+    ),
+)]
+async fn tell(
+    State(state): State<RuntimeState>,
+    Path(JobPath { job_id }): Path<JobPath>,
+    Json(body): Json<TellBody>,
+) -> JobResult<Json<Evaluation>> {
+    let evaluation = blocking(&state, move |jobs| {
+        jobs.tell(job_id, body.evaluation, body.told, body.cost)
+    })
+    .await?;
+    Ok(Json(evaluation))
+}
+
+#[utoipa::path(
+    post,
+    path = "/{job_id}/close",
+    params(JobPath),
+    description = "Closes a running study: it takes no more points and finishes once those it \
+        has have run.",
+    responses(
+        (status = OK, body = Study, description = "The record"),
+        (status = BAD_REQUEST, body = ErrorBody, description = "Not a study"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Job not found"),
+        (status = CONFLICT, body = ErrorBody, description = "The study has ended"),
+    ),
+)]
+async fn close_study(
+    State(state): State<RuntimeState>,
+    Path(JobPath { job_id }): Path<JobPath>,
+) -> JobResult<Json<Study>> {
+    let study = blocking(&state, move |jobs| jobs.close_study(job_id)).await?;
+    Ok(Json(study))
 }
 
 //--------------------------------------------------------------------------------------------------

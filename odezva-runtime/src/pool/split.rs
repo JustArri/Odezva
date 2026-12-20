@@ -27,6 +27,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(super) mod study;
 mod sweep;
 
 /// Bytes: by default, a part's arrays up to 1 MB are copied into its split
@@ -1659,6 +1660,166 @@ mod tests {
         assert_eq!(s(&kept, Some(0)), s(&results, Some(0)));
     }
 
+    #[test]
+    fn a_study_scores_its_points_as_they_run() {
+        use crate::jobs::{
+            goals::{Goal, Measure, Operator, Part as Shown, Told},
+            network::NetworkParameters,
+            study::EvaluationState,
+        };
+        let fixture = start(Arc::new(odezva_solvers_1d::fdtd_1d::Fdtd1d), 2);
+        let manager = &fixture.manager;
+        let solver = SolverSetup::new("fdtd_1d")
+            .with("cells_per_wavelength", "30")
+            .with("min_cell_size", "0.01");
+        let project = project(solver, Some("50"));
+        let value = |value: &str| {
+            vec![ParameterValue {
+                parameter: "length".into(),
+                value: value.into(),
+            }]
+        };
+        let goals = vec![
+            Goal {
+                measure: Measure::Network {
+                    output: None,
+                    parameters: NetworkParameters::S,
+                    row: 0,
+                    column: 0,
+                    reference_impedances: Some(vec![60.0]),
+                    distance_from: None,
+                    part: Shown::Magnitude,
+                    band: None,
+                },
+                operator: Operator::Below,
+                target: 0.0,
+                weight: 1.0,
+            },
+            Goal {
+                measure: Measure::Told {
+                    name: "mass".into(),
+                },
+                operator: Operator::Below,
+                target: 1.0,
+                weight: 1.0,
+            },
+        ];
+        // Waits until every point has run, for at most twenty seconds.
+        let ran = |id: JobId| {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            loop {
+                let study = manager.study_record(id).unwrap();
+                if study.evaluations.iter().all(|e| e.state.ran()) {
+                    return study;
+                }
+                assert!(Instant::now() < deadline, "{study:?}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+
+        let job = manager
+            .study(&spec(&project), goals.clone(), Some(4), &[])
+            .unwrap();
+        assert!(job.study && matches!(job.state, JobState::Running { .. }));
+        let id = job.id;
+        assert!(
+            manager
+                .evaluate(id, vec![value("60"), value("2 *")])
+                .is_err()
+        );
+        let study = manager
+            .evaluate(id, vec![value("100"), value("60")])
+            .unwrap();
+        assert_eq!(study.evaluations.len(), 2);
+        assert_eq!(manager.job(id).unwrap().parts.unwrap().len(), 2);
+
+        // The told goal holds both points back until it is told.
+        let study = ran(id);
+        let waiting = EvaluationState::Waiting {
+            told: vec!["mass".into()],
+            cost: false,
+        };
+        assert!(study.evaluations.iter().all(|e| e.state == waiting));
+        assert!(manager.tell(id, 0, Told::new(), Some(f64::NAN)).is_err());
+        let told = Told::from([("mass".to_owned(), 2.0)]);
+        let first = manager.tell(id, 0, told.clone(), None).unwrap();
+        assert_eq!(first.state, EvaluationState::Done);
+        let report = first.report.clone().unwrap();
+        let alone = manager
+            .store()
+            .goals(first.job, None, &goals, &told)
+            .unwrap();
+        assert_eq!(report, alone);
+        assert!((report.goals[1].violation - 1.0).abs() < 1e-12);
+        assert!(report.goals[0].violation > 0.0);
+        assert_eq!(first.cost, Some(report.cost));
+        // A cost of the client's own stands for the goals'.
+        let second = manager.tell(id, 1, Told::new(), Some(0.5)).unwrap();
+        assert_eq!(
+            (second.state, second.cost, second.cost_told),
+            (EvaluationState::Done, Some(0.5), true)
+        );
+        assert_eq!(manager.study_record(id).unwrap().best, Some(1));
+
+        // A point whose model is invalid fails alone, and is told nothing.
+        manager.evaluate(id, vec![value("-5")]).unwrap();
+        let study = ran(id);
+        assert_eq!(study.evaluations[2].state, EvaluationState::Failed);
+        assert!(study.evaluations[2].error.is_some());
+        assert!(manager.tell(id, 2, Told::new(), Some(1.0)).is_err());
+
+        // The budget leaves one point; once it has run, the study is over.
+        assert!(
+            manager
+                .evaluate(id, vec![value("80"), value("90")])
+                .is_err()
+        );
+        manager.evaluate(id, vec![value("80")]).unwrap();
+        let job = finished(manager, id);
+        assert_eq!(job.parts.unwrap().len(), 4);
+        assert!(matches!(
+            manager.evaluate(id, vec![value("80")]),
+            Err(JobsError::Ended(_))
+        ));
+        // Its record still takes what the client tells.
+        let last = manager.tell(id, 3, told, None).unwrap();
+        assert_eq!(last.state, EvaluationState::Done);
+        let study = manager.study_record(id).unwrap();
+        assert_eq!(study.evaluations[3], last);
+        assert_eq!(study.best, Some(1));
+
+        // Closed or cancelled, an open-ended study ends.
+        let closed = manager
+            .study(&spec(&project), Vec::new(), None, &[])
+            .unwrap();
+        manager.close_study(closed.id).unwrap();
+        finished(manager, closed.id);
+        let cancelled = manager
+            .study(&spec(&project), Vec::new(), None, &[])
+            .unwrap();
+        manager.evaluate(cancelled.id, vec![value("100")]).unwrap();
+        manager.cancel(cancelled.id).unwrap();
+        let ended = ended(manager, cancelled.id);
+        assert!(
+            matches!(ended.state, JobState::Cancelled { .. }),
+            "{:?}",
+            ended.state
+        );
+        assert!(
+            manager.study_record(cancelled.id).unwrap().evaluations[0]
+                .state
+                .ran()
+        );
+        manager.delete(cancelled.id).unwrap();
+
+        let plain = manager.submit(&spec(&project)).unwrap();
+        assert!(matches!(
+            manager.study_record(plain.id),
+            Err(JobsError::NotStudy(_))
+        ));
+        assert!(manager.rerun(id).is_err());
+    }
+
     /// Serves `manager`'s API on a free port of this machine, on `runtime`;
     /// its address.
     fn serve(manager: Arc<JobManager>, runtime: &tokio::runtime::Runtime) -> String {
@@ -1684,6 +1845,72 @@ mod tests {
             .enable_all()
             .build()
             .unwrap()
+    }
+
+    #[test]
+    fn a_studys_points_on_other_services_are_measured_there() {
+        use crate::jobs::{
+            goals::{Goal, Measure, Operator, Part as Shown, Told},
+            network::NetworkParameters,
+            study::EvaluationState,
+        };
+        let server = runtime();
+        let (here, there) = (start(test_solver(0), 1), start(test_solver(0), 1));
+        let (address, peer) = (
+            serve(here.manager.clone(), &server),
+            serve(there.manager.clone(), &server),
+        );
+        let manager = &here.manager;
+        let project = project(SolverSetup::new("test_time_domain"), None);
+        let goals = vec![Goal {
+            measure: Measure::Network {
+                output: None,
+                parameters: NetworkParameters::Z,
+                row: 0,
+                column: 0,
+                reference_impedances: None,
+                distance_from: None,
+                part: Shown::Real,
+                band: None,
+            },
+            operator: Operator::Equal,
+            target: 10.0,
+            weight: 2.0,
+        }];
+        let study = manager
+            .study(
+                &spec(&project),
+                goals.clone(),
+                Some(2),
+                &[peer.clone(), address],
+            )
+            .unwrap();
+        let value = |value: &str| {
+            vec![ParameterValue {
+                parameter: "length".into(),
+                value: value.into(),
+            }]
+        };
+        let record = manager
+            .evaluate(study.id, vec![value("100"), value("90")])
+            .unwrap();
+        assert_eq!(
+            record.evaluations[0].service.as_deref(),
+            Some(peer.as_str())
+        );
+        assert_eq!(record.evaluations[1].service, None);
+        finished(manager, study.id);
+        let record = manager.study_record(study.id).unwrap();
+        let remote = &record.evaluations[0];
+        assert_eq!(remote.state, EvaluationState::Done, "{remote:?}");
+        let measured = there
+            .manager
+            .store()
+            .goals(remote.job, None, &goals, &Told::new())
+            .unwrap();
+        assert_eq!(remote.report.as_ref(), Some(&measured));
+        assert!(measured.cost > 0.0);
+        assert_eq!(record.evaluations[1].state, EvaluationState::Done);
     }
 
     #[test]
