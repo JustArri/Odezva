@@ -1,4 +1,6 @@
 <script lang="ts">
+    import Icon from '@iconify/svelte';
+    import trash from '@iconify-icons/lucide/trash-2';
     import type {
         ComponentExprInfo,
         ComponentString,
@@ -262,9 +264,11 @@
                     {/if}
                     <button
                         type="button"
-                        class="btn btn-ghost text-danger ml-auto"
+                        aria-label="Remove component"
+                        title="Remove component"
+                        class="text-danger hover:bg-danger-soft ml-auto rounded p-1.5 disabled:opacity-40 disabled:hover:bg-transparent"
                         onclick={() => commit(withComponent(index, null))}>
-                        Remove
+                        <Icon icon={trash} class="size-4" />
                     </button>
                 </div>
                 {#if component.type !== 'diode'}

@@ -1,4 +1,6 @@
 <script lang="ts">
+    import Icon from '@iconify/svelte';
+    import trash from '@iconify-icons/lucide/trash-2';
     import {
         mesherById,
         solverById,
@@ -481,12 +483,14 @@
                                     <code>{key}</code>
                                     <button
                                         type="button"
-                                        class="btn btn-ghost ml-auto text-xs"
+                                        aria-label="Remove setting"
+                                        title="Remove setting"
+                                        class="text-danger hover:bg-danger-soft ml-auto rounded p-1.5 disabled:opacity-40 disabled:hover:bg-transparent"
                                         onclick={() =>
                                             run(() =>
                                                 patchSetup(target, ['settings', key], undefined)
                                             )}>
-                                        Remove
+                                        <Icon icon={trash} class="size-4" />
                                     </button>
                                 </li>
                             {/each}
@@ -663,14 +667,15 @@
                                         <td>
                                             <button
                                                 type="button"
-                                                class="btn btn-ghost text-xs"
+                                                class="text-danger hover:bg-danger-soft rounded p-1.5 disabled:opacity-40 disabled:hover:bg-transparent"
                                                 aria-label="Remove drive {index + 1}"
+                                                title="Remove drive {index + 1}"
                                                 onclick={() =>
                                                     setDrives(
                                                         target,
                                                         drives.filter((_, other) => other !== index)
                                                     )}>
-                                                Remove
+                                                <Icon icon={trash} class="size-4" />
                                             </button>
                                         </td>
                                     </tr>
@@ -848,9 +853,11 @@
                                     </span>
                                     <button
                                         type="button"
-                                        class="btn btn-ghost ml-auto text-xs"
+                                        aria-label="Remove diagnostic"
+                                        title="Remove diagnostic"
+                                        class="text-danger hover:bg-danger-soft ml-auto rounded p-1.5 disabled:opacity-40 disabled:hover:bg-transparent"
                                         onclick={() => toggleDiagnostic(target, id, false)}>
-                                        Remove
+                                        <Icon icon={trash} class="size-4" />
                                     </button>
                                 </li>
                             {/each}
