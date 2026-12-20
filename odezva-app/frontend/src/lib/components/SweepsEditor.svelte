@@ -30,14 +30,21 @@
     let error = $state<string | null>(null);
     let busy = $state(false);
 
-    type Mode = 'count' | 'step' | 'list';
+    type Mode = 'count' | 'log' | 'step' | 'list';
     const modes: Record<Mode, string> = {
         count: 'From–to, count',
+        log: 'From–to, count, log',
         step: 'From–to, step',
         list: 'List'
     };
     const mode = (values: SweepValues): Mode =>
-        'list' in values ? 'list' : 'step' in values ? 'step' : 'count';
+        'list' in values
+            ? 'list'
+            : 'step' in values
+              ? 'step'
+              : values.spacing === 'log'
+                ? 'log'
+                : 'count';
 
     /** A parameter's own value, to start a range from. */
     function start(name: string): number {
@@ -54,6 +61,11 @@
                 return { list: list ?? [formatNumber(low), formatNumber(high)] };
             case 'count':
                 return { from: low, to: high, count: 5 };
+            case 'log': {
+                // Equal ratios need one sign and no zero.
+                const from = low > 0 ? low : 1;
+                return { from, to: high > from ? high : 10 * from, count: 5, spacing: 'log' };
+            }
             case 'step':
                 return { from: low, to: high, step: (high - low) / 4 || 1 };
         }

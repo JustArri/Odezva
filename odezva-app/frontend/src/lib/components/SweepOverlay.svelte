@@ -43,9 +43,13 @@
     let column = $state(0);
 
     const unit = $derived(store.details?.units.frequency ?? 'GHz');
-    let loaded = $state.raw<{ x: Float64Array; series: PlotSeries[]; skipped: number } | null>(
-        null
-    );
+    let loaded = $state.raw<{
+        x: Float64Array;
+        series: PlotSeries[];
+        /** Each drawn point's index and values, as the series. */
+        curves: { point: number; y: ArrayLike<number> }[];
+        skipped: number;
+    } | null>(null);
     let error = $state<string | null>(null);
 
     $effect(() => {
@@ -84,6 +88,7 @@
                 loaded = {
                     x,
                     series: alike.map((curve) => ({ label: label(curve.point), values: curve.y })),
+                    curves: alike,
                     skipped: found.length - alike.length
                 };
             })
@@ -92,6 +97,55 @@
             });
         return () => {
             current = false;
+        };
+    });
+
+    // Against a parameter: each point's value at one frequency over the
+    // parameter's values, a line per combination of the others.
+    const names = $derived((points[0] ?? []).map((value) => value.parameter));
+    let against = $state<string | null>(null);
+    const parameter = $derived(against ?? names[0] ?? null);
+    let at = $state<number | null>(null);
+    const frequency = $derived(
+        at ?? (loaded ? (loaded.x[0] + loaded.x[loaded.x.length - 1]) / 2 : 0)
+    );
+
+    /** `y` at `f` on the ascending `x`, linear between samples. */
+    function sample(x: ArrayLike<number>, y: ArrayLike<number>, f: number): number {
+        if (!x.length || f < x[0] || f > x[x.length - 1]) return Number.NaN;
+        let k = 0;
+        while (k < x.length - 1 && x[k + 1] < f) k++;
+        if (k === x.length - 1 || x[k + 1] === x[k]) return y[k];
+        const t = (f - x[k]) / (x[k + 1] - x[k]);
+        return y[k] + (y[k + 1] - y[k]) * t;
+    }
+
+    const parametric = $derived.by(() => {
+        if (!loaded || parameter == null) return null;
+        const valueOf = (point: number, name: string) =>
+            points[point]?.find((value) => value.parameter === name)?.value;
+        const rows = loaded.curves
+            .map((curve) => ({
+                x: Number(valueOf(curve.point, parameter)),
+                y: sample(loaded!.x, curve.y, frequency),
+                group: names
+                    .filter((name) => name !== parameter)
+                    .map((name) => `${name} = ${valueOf(curve.point, name)}`)
+                    .join(', ')
+            }))
+            .filter((row) => Number.isFinite(row.x));
+        const xs = [...new Set(rows.map((row) => row.x))].sort((a, b) => a - b);
+        if (xs.length < 2) return null;
+        const groups = [...new Set(rows.map((row) => row.group))];
+        return {
+            x: Float64Array.from(xs),
+            series: groups.map((group) => {
+                const values = new Float64Array(xs.length).fill(Number.NaN);
+                for (const row of rows.filter((row) => row.group === group)) {
+                    values[xs.indexOf(row.x)] = row.y;
+                }
+                return { label: group || 'value', values };
+            })
         };
     });
 </script>
@@ -129,6 +183,47 @@
                 <p class="text-faint text-xs">
                     {loaded.skipped} points left out: their frequencies differ from the first's.
                 </p>
+            {/if}
+            {#if names.length && parameter != null}
+                <div class="flex flex-wrap items-center gap-3 pt-2">
+                    <h3 class="eyebrow">Against a parameter</h3>
+                    <label class="flex items-center gap-1 text-xs">
+                        <select
+                            class="control"
+                            aria-label="Parameter"
+                            value={parameter}
+                            onchange={(event) => (against = event.currentTarget.value)}>
+                            {#each names as name (name)}
+                                <option value={name}>{name}</option>
+                            {/each}
+                        </select>
+                    </label>
+                    <label class="flex items-center gap-1 text-xs">
+                        <span class="text-muted">at</span>
+                        <input
+                            class="control w-24"
+                            type="number"
+                            step="any"
+                            aria-label="Frequency"
+                            value={frequency}
+                            onchange={(event) => {
+                                const next = Number(event.currentTarget.value);
+                                if (Number.isFinite(next)) at = next;
+                            }} />
+                        <span class="text-muted">{frequencyUnits[unit]}</span>
+                    </label>
+                </div>
+                {#if parametric}
+                    <Plot
+                        x={parametric.x}
+                        series={parametric.series}
+                        xLabel={parameter}
+                        yLabel="|{result.data.type === 's_matrix' ? 'S' : 'value'}| / dB" />
+                {:else}
+                    <p class="text-muted text-xs">
+                        The points give {parameter} fewer than two numeric values.
+                    </p>
+                {/if}
             {/if}
         {:else}
             <p class="text-muted text-xs">Loading…</p>

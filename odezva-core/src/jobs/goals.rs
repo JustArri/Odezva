@@ -35,6 +35,13 @@ pub enum Measure {
         /// match to that impedance.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reference_impedances: Option<Vec<f64>>,
+        /// For S: power waves referred to these complex impedances (Ω,
+        /// one per terminal or one for all, real parts above 0) instead,
+        /// such as an RFID chip's: |S11| is then the mismatch to the
+        /// chip, zero at the conjugate match, and `accepted` the share of
+        /// power it takes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        load_impedances: Option<Vec<Complex>>,
         /// When given, the measure is |x − distance_from|, such as the
         /// distance of Z11 from an impedance (Ω), and `part` is ignored.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -89,6 +96,10 @@ pub enum Part {
     Phase,
     Real,
     Imaginary,
+    /// 1 − |x|²: for a reflection coefficient, the share of the incident
+    /// power the port takes, such as an RFID tag's power transmission
+    /// coefficient.
+    Accepted,
 }
 
 impl Part {
@@ -100,6 +111,7 @@ impl Part {
             Part::Phase => value.arg().to_degrees(),
             Part::Real => value.re,
             Part::Imaginary => value.im,
+            Part::Accepted => 1.0 - value.abs().powi(2),
         }
     }
 }

@@ -3185,6 +3185,7 @@ mod tests {
                 from: 1.0,
                 to: 2.0,
                 count: 3,
+                spacing: Default::default(),
             },
         };
         let sweep = |parameter: &str| Sweep {

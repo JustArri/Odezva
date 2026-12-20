@@ -21,6 +21,7 @@
 - [Excitations](project/excitations.md)
 - [Outputs](project/outputs.md)
 - [Simulation setups](project/setups.md)
+- [Sweeps and optimizations](project/sweeps-optimizations.md)
 - [The model and its issues](project/model.md)
 
 # Solvers

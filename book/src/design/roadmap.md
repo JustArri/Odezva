@@ -271,14 +271,16 @@ Left from the [conversion results](conversion.md):
   [design](parameter-sweeps.md)): a project's sweeps name a setup and
   the parameters' values, as lists or linear ranges, every combination
   or together; a sweep job runs each point as a job on the services'
-  workers and tags every result with its point. Next: logarithmic
-  ranges, splitting a point, MDIF, a parametric plot over one
-  parameter.
-- **Optimization**: proposed (2026-12-20,
-  [design](optimization.md)): goals measured on the job service, a
-  study recording every evaluation, and one ask-and-tell loop driven by
-  a built-in algorithm (Nelder–Mead, CMA-ES), by a client's own, or
-  assisted, each batch approved before it runs.
+  workers and tags every result with its point. Logarithmic ranges and
+  a plot of every point against one parameter done (2026-12-20). Next:
+  splitting a point, MDIF.
+- **Optimization**: done (2026-12-20, [design](optimization.md),
+  [usage](../project/sweeps-optimizations.md)): goals measured on the
+  job service, a study recording every evaluation, and one
+  ask-and-tell loop driven by a built-in algorithm (Nelder–Mead,
+  CMA-ES), by a client's own, or assisted, each batch approved before
+  it runs; the GUI and MCP drive it. Network goals refer S to complex
+  loads as power waves, for conjugate matches such as RFID chips.
 - **Waveguide ports for tilted lines**: done (2026-12-20); a 3D port
   takes a `direction` up to 60° off its face's normal, solves its modes
   across the line and launches and measures them along it

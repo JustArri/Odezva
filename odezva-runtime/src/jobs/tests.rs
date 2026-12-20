@@ -499,6 +499,7 @@ fn the_store_keeps_jobs_and_results() {
             row: 0,
             column: 0,
             reference_impedances: references,
+            load_impedances: None,
             distance_from,
             part,
             band,
@@ -581,6 +582,39 @@ fn the_store_keeps_jobs_and_results() {
         ),
         &told
     ));
+
+    // Against a chip of R + j20 Ω, the power wave reflects
+    // (R − (R − j20))/(R + R + j20), and the chip takes 1 − |s|².
+    let chip = |part, load: Vec<Complex>| {
+        let mut measure = network(NetworkParameters::S, None, None, part, None);
+        if let Measure::Network {
+            load_impedances, ..
+        } = &mut measure
+        {
+            *load_impedances = Some(load);
+        }
+        goal(measure, Operator::Above, 1.0)
+    };
+    let load = Complex::new(r, 20.0);
+    let report = store
+        .goals(
+            job.id,
+            None,
+            &[
+                chip(Part::Magnitude, vec![load]),
+                chip(Part::Accepted, vec![load]),
+            ],
+            &told,
+        )
+        .unwrap();
+    let s = 20.0 / (4.0 * r * r + 400.0).sqrt();
+    assert!((report.goals[0].max - s).abs() < 1e-9, "{report:?}");
+    assert!((report.goals[1].min - (1.0 - s * s)).abs() < 1e-9);
+    assert!(refused(
+        chip(Part::Db, vec![Complex::new(-1.0, 0.0)]),
+        &told
+    ));
+    assert!(refused(chip(Part::Db, vec![load, load, load]), &told));
 
     // Diagnostics are stored apart, their datasets prefixed by the run.
     for (stored, original) in index.diagnostics.iter().zip(&results.diagnostics) {

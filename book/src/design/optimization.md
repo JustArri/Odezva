@@ -237,4 +237,15 @@ operator  below | above | equal | minimize | maximize
   values, as an edit that undo takes back; closing a study drops the
   batch it proposes. MCP's tools for `approve`, `evaluate`, `tell`,
   `close` and `study` come from the job service's API.
+- **After phase 4** (2026-12-20): network goals take `load_impedances`,
+  complex, and measure S as power waves referred to them (Kurokawa's
+  `F (Z − R*)(Z + R)⁻¹ F⁻¹`), so a goal can hold a tag antenna to an
+  RFID chip's conjugate in each band; the part `accepted` gives
+  1 − |x|², the power transmission coefficient. The GUI's goal editor
+  sets one complex impedance for all terminals. A job service that
+  restarts settles a study's record: points that had not run fail, and
+  a proposed batch is dropped; a study is not resumed. The study view
+  plots every point's cost against a parameter. The worked example,
+  a T-match tag for 866 and 915 MHz, is in
+  [Sweeps and optimizations](../project/sweeps-optimizations.md).
 

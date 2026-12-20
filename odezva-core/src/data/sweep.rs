@@ -45,10 +45,35 @@ pub struct SweptParameter {
 pub enum SweepValues {
     /// Each an expression, as the parameter would take it.
     List { list: Vec<String> },
-    /// `count` values from `from` to `to`, both included.
-    Count { from: f64, to: f64, count: usize },
+    /// `count` values from `from` to `to`, both included, evenly spaced
+    /// or, with `spacing: "log"`, in equal ratios.
+    Count {
+        from: f64,
+        to: f64,
+        count: usize,
+        #[serde(default, skip_serializing_if = "Spacing::is_linear")]
+        spacing: Spacing,
+    },
     /// From `from` on by `step` while not past `to`.
     Step { from: f64, to: f64, step: f64 },
+}
+
+/// How a range's values are spaced.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Spacing {
+    /// Equal differences.
+    #[default]
+    Linear,
+    /// Equal ratios, such as decades: `from` and `to` of one sign, not 0.
+    Log,
+}
+
+impl Spacing {
+    fn is_linear(&self) -> bool {
+        *self == Self::Linear
+    }
 }
 
 /// How the swept parameters' values make points.
@@ -91,9 +116,17 @@ impl SweepValues {
                 }
                 Ok(list.clone())
             }
-            Self::Count { from, to, count } => {
+            Self::Count {
+                from,
+                to,
+                count,
+                spacing,
+            } => {
                 if !from.is_finite() || !to.is_finite() {
                     return Err("`from` and `to` must be finite".into());
+                }
+                if spacing == Spacing::Log && from * to <= 0.0 {
+                    return Err("a log range needs `from` and `to` of one sign, not 0".into());
                 }
                 if count == 0 || count > MAX_POINTS {
                     return Err(format!("`count` must be from 1 to {MAX_POINTS}"));
@@ -103,7 +136,16 @@ impl SweepValues {
                 }
                 let last = (count - 1) as f64;
                 Ok((0..count)
-                    .map(|i| number(from + (to - from) * i as f64 / last))
+                    .map(|i| {
+                        let t = i as f64 / last;
+                        number(match spacing {
+                            Spacing::Linear => from + (to - from) * t,
+                            // Rounded, so a decade is 10 rather than 10.000000000000002.
+                            Spacing::Log => format!("{:.12e}", from * (to / from).powf(t))
+                                .parse()
+                                .expect("a formatted number parses"),
+                        })
+                    })
                     .collect())
             }
             Self::Step { from, to, step } => {
@@ -370,8 +412,20 @@ mod tests {
             from: 1.0,
             to: 2.0,
             count: 5,
+            spacing: Spacing::Linear,
         };
         assert_eq!(count.expand().unwrap(), ["1", "1.25", "1.5", "1.75", "2"]);
+        let decades: SweepValues =
+            serde_json::from_str(r#"{ "from": 1, "to": 1000, "count": 4, "spacing": "log" }"#)
+                .unwrap();
+        assert_eq!(decades.expand().unwrap(), ["1", "10", "100", "1000"]);
+        let through_zero = SweepValues::Count {
+            from: -1.0,
+            to: 1.0,
+            count: 3,
+            spacing: Spacing::Log,
+        };
+        assert!(through_zero.expand().is_err());
         // 0.1 steps land on 0.3 within rounding.
         let step = SweepValues::Step {
             from: 0.0,
@@ -431,6 +485,7 @@ mod tests {
             from: 0.0,
             to: 1.0,
             count,
+            spacing: Spacing::Linear,
         };
         let huge = sweep(vec![("a", range(1000)), ("b", range(1000))], Combine::All);
         assert!(huge.points().unwrap_err().contains("10000"));

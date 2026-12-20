@@ -77,6 +77,21 @@ pub fn admittance(s: &[Complex], reference: &[f64]) -> Vec<Complex> {
     scale(&normalized, reference, |r| 1.0 / r.sqrt())
 }
 
+/// An S-matrix referred to `reference` (Ω) as power waves referred to the
+/// complex impedances `load` (Ω, real parts above 0), as Kurokawa defines
+/// them: `S' = F (Z − R*)(Z + R)⁻¹ F⁻¹`, `R = diag(load)`,
+/// `Fᵢ = 1/(2√Re Rᵢ)`. For one port it is `(Z − R*)/(Z + R)`, zero at the
+/// conjugate match; real loads give [`renormalize`]'s matrix.
+pub fn power_waves(s: &[Complex], reference: &[f64], load: &[Complex]) -> Vec<Complex> {
+    let n = reference.len();
+    let z = impedance(s, reference);
+    let minus = combine(&z, |i, j, z| z - identity(i, j) * load[i].conj());
+    let plus = combine(&z, |i, j, z| z + identity(i, j) * load[i]);
+    let product = multiply(&minus, &inverse(&plus, n), n);
+    let f: Vec<f64> = load.iter().map(|r| 1.0 / (2.0 * r.re.sqrt())).collect();
+    combine(&product, |i, j, p| p * (f[i] / f[j]))
+}
+
 /// Each frequency's `n × n` matrix of `values` (`[frequencies, n, n]`) in
 /// the form `parameters`, the S-matrices referred to `reference`, and
 /// renormalized to `to` for S.
@@ -325,6 +340,29 @@ pub fn join_columns(parts: &[&SMatrix<Array>]) -> Result<SMatrix<Array>, String>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn power_waves_are_zero_at_the_conjugate_match() {
+        // A one-port of Z = 30 + j40 Ω, stored against 50 Ω.
+        let z = Complex::new(30.0, 40.0);
+        let s = [(z - real(50.0)) / (z + real(50.0))];
+        let matched = power_waves(&s, &[50.0], &[z.conj()]);
+        assert!(matched[0].abs() < 1e-12, "{matched:?}");
+        let load = Complex::new(10.0, -5.0);
+        let expected = (z - load.conj()) / (z + load);
+        assert!(close(power_waves(&s, &[50.0], &[load])[0], expected));
+        // Real loads renormalize.
+        let s = [
+            Complex::new(0.2, 0.1),
+            Complex::new(0.5, -0.3),
+            Complex::new(0.5, -0.3),
+            Complex::new(-0.1, 0.4),
+        ];
+        assert!(all_close(
+            &power_waves(&s, &[50.0, 75.0], &[real(20.0), real(100.0)]),
+            &renormalize(&s, &[50.0, 75.0], &[20.0, 100.0])
+        ));
+    }
 
     fn close(a: Complex, b: Complex) -> bool {
         (a - b).abs() < 1e-9 * (1.0 + b.abs())

@@ -1701,6 +1701,7 @@ mod tests {
                     row: 0,
                     column: 0,
                     reference_impedances: Some(vec![60.0]),
+                    load_impedances: None,
                     distance_from: None,
                     part: Shown::Magnitude,
                     band: None,
@@ -1982,6 +1983,65 @@ mod tests {
     }
 
     #[test]
+    fn a_restart_ends_a_study_and_fails_its_points_that_had_not_run() {
+        let fixture = start(test_solver(50), 1);
+        let project = project(SolverSetup::new("test_time_domain"), None);
+        let study = fixture
+            .manager
+            .study(&study_spec(&project, Vec::new(), None, None), &[])
+            .unwrap();
+        let point = |value: &str| {
+            vec![ParameterValue {
+                parameter: "length".into(),
+                value: value.into(),
+            }]
+        };
+        let record = fixture
+            .manager
+            .evaluate(study.id, vec![point("90"), point("110")])
+            .unwrap();
+        let first = record.evaluations[0].job;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !matches!(
+            fixture.manager.job(first).unwrap().state,
+            JobState::Running { .. }
+        ) {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        fixture.manager.stop();
+        // A crash leaves the record as it was: a point running, and a
+        // batch waiting.
+        let store = JobStore::open(&fixture.root).unwrap();
+        let mut stale = store.study(study.id).unwrap();
+        stale.evaluations[1].state = crate::jobs::study::EvaluationState::Running;
+        stale.proposal = Some(vec![point("100")]);
+        store.save_study(study.id, &stale).unwrap();
+
+        let (notifications, _) = broadcast::channel(16);
+        let manager = JobManager::start(
+            JobStore::open(&fixture.root).unwrap(),
+            vec![test_solver(0)],
+            1,
+            notifications,
+        )
+        .unwrap();
+        assert!(matches!(
+            manager.job(study.id).unwrap().state,
+            JobState::Failed { .. }
+        ));
+        let record = manager.study_record(study.id).unwrap();
+        assert!(record.proposal.is_none());
+        for evaluation in &record.evaluations {
+            assert_eq!(
+                evaluation.state,
+                crate::jobs::study::EvaluationState::Failed
+            );
+        }
+        manager.stop();
+    }
+
+    #[test]
     fn a_studys_points_on_other_services_are_measured_there() {
         use crate::jobs::{
             goals::{Goal, Measure, Operator, Part as Shown, Told},
@@ -2003,6 +2063,7 @@ mod tests {
                 row: 0,
                 column: 0,
                 reference_impedances: None,
+                load_impedances: None,
                 distance_from: None,
                 part: Shown::Real,
                 band: None,
@@ -2033,6 +2094,7 @@ mod tests {
         assert_eq!(record.evaluations[1].service, None);
         finished(manager, study.id);
         let record = manager.study_record(study.id).unwrap();
+        assert!(record.proposal.is_none());
         let remote = &record.evaluations[0];
         assert_eq!(remote.state, EvaluationState::Done, "{remote:?}");
         let measured = there
