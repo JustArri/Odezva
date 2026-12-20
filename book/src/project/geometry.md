@@ -591,7 +591,7 @@ or a box off the axes, is `unplaceable`. Polarization angles stay as
 they are, as under a parent's transform. Drives grade by copy
 ([setups](setups.md#solving-excitations-together)).
 
-In the GUI, select nodes and pick *Copy as* to put them in a new copy
+In the GUI, select nodes and pick *Repeat the selection* to put them in a new copy
 node; the views draw every copy.
 
 ## Anchors
