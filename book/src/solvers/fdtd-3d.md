@@ -30,6 +30,10 @@ The GUI draws 3D projects in a 3D view and edits them in its forms.
 | `cells_per_wavelength` | Mesh | a positive number: cells per shortest wavelength in each material | 15 |
 | `min_cell_size` | Mesh | a length: no cell is smaller; faces closer together merge | 0.01 mm |
 | `max_grading` | Mesh | 1 to 4: how much larger a cell may be than its neighbor | 1.5 |
+| `max_cell_far` | Mesh | 1 to 10: how many times larger cells may be outside the model's box (in the padding) | 1 |
+| `min_cell_fraction` | Mesh | a number ≥ 0: no cell smaller than the largest cell near the model over this; 0 off | 0 |
+| `edge_refinement` | Mesh | a number ≥ 0: cells around conductors', sheets' and wires' faces are the largest cell near the model over this; 0 off | 0 |
+| `edge_cells` | Mesh | a number ≥ 0: refined cells reaching out on each side of a metal face | 3 |
 | `cells_per_radius` | Mesh | a number ≥ 0: cells across the smallest radius of each curved solid; 0 leaves curves to the wavelength | 4 |
 | `subpixel` | Mesh | 1 to 16: samples per axis over a dual cell where materials meet; 1 staircases | 4 |
 | `pml_cells` | Boundaries | 4 to 100: cells of CPML outside each open face | 12 |
@@ -68,16 +72,23 @@ The mesher is `rectilinear_3d`, whose settings are the Mesh group's;
    merged when closer than `min_cell_size`.
 2. Each material asks for cells no longer than its shortest wavelength
    over `cells_per_wavelength` across its bounding box; the background
-   asks for it everywhere.
-3. Each curved solid (sphere, ellipsoid, cylinder, cone, torus, an
+   asks for it everywhere: inside the model's box (every object, sheet
+   and wire); outside it, in the padding, `max_cell_far` times larger.
+   `min_cell_fraction` raises `min_cell_size` to that largest cell over
+   it.
+3. With `edge_refinement`, each face of a perfect conductor (its
+   operands' too), sheet and wire asks for cells of the largest cell
+   over `edge_refinement`, `edge_cells` of them on each side: along each
+   axis, which refines its edges and corners as well.
+4. Each curved solid (sphere, ellipsoid, cylinder, cone, torus, an
    extrusion of an ellipse or ring), also inside booleans and beveled
    ones, asks for cells no longer than its smallest radius over
    `cells_per_radius` across its bounding box, along the axes it curves
    across: not along a cylinder's or a straight extrusion's axis.
-4. Cells grade by `max_grading` at most between neighbors, away from
+5. Cells grade by `max_grading` at most between neighbors, away from
    the refined regions and from cells two close breakpoints make small,
    such as a thin substrate's.
-5. Open faces add `pml_cells` cells the size of the last one.
+6. Open faces add `pml_cells` cells the size of the last one.
 
 The time step is 0.95 of the 3D Courant limit on the smallest cells of
 each axis, for the fastest material.

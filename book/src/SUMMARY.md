@@ -73,6 +73,7 @@
 - [Circuits](design/circuits.md)
 - [Sparse transforms](design/sparse-transforms.md)
 - [Meshers](design/meshers.md)
+- [Mesh refinement](design/mesh-refinement.md)
 - [Workers](design/workers.md)
 - [Solver programs](design/solver-binaries.md)
 - [Several job services](design/job-services.md)

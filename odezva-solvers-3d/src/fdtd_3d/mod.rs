@@ -559,6 +559,47 @@ fn mesh_settings() -> Vec<SettingSpec> {
                  torus, round extrusion), within its box and across its axis, so the curve is \
                  resolved. 0 leaves curves to the wavelength alone.",
         ),
+        SettingSpec::number("max_cell_far", "Far cells", Quantity::Dimensionless, 1.0)
+            .min(1.0, true)
+            .max(10.0, true)
+            .grouped("Mesh")
+            .described(
+                "How many times larger cells may be outside the model's box (the padding) than \
+                 inside it.",
+            ),
+        SettingSpec::number(
+            "min_cell_fraction",
+            "Minimum cell, relative",
+            Quantity::Dimensionless,
+            0.0,
+        )
+        .min(0.0, true)
+        .grouped("Mesh")
+        .described(
+            "No cell smaller than the largest cell near the model divided by this; thinner \
+             parts and gaps merge. 0 leaves only the minimum cell size.",
+        ),
+        SettingSpec::number(
+            "edge_refinement",
+            "Metal edge refinement",
+            Quantity::Dimensionless,
+            0.0,
+        )
+        .min(0.0, true)
+        .grouped("Mesh")
+        .described(
+            "Cells around the faces and edges of conductors, sheets and wires are the \
+                 largest cell near the model divided by this, where currents crowd. 0 is off.",
+        ),
+        SettingSpec::number(
+            "edge_cells",
+            "Cells around edges",
+            Quantity::Dimensionless,
+            3.0,
+        )
+        .min(0.0, true)
+        .grouped("Mesh")
+        .described("How many refined cells reach out on each side of a metal edge."),
         SettingSpec::integer("subpixel", "Subpixel samples", 4)
             .min(1.0, true)
             .max(16.0, true)
@@ -1000,26 +1041,126 @@ impl<'a> Problem<'a> {
         )?;
         let cells_per_wavelength = settings.number("cells_per_wavelength");
         let cells_per_radius = settings.number("cells_per_radius");
-        let line_settings = LineSettings {
-            min_cell_size: settings.number("min_cell_size"),
-            max_grading: settings.number("max_grading"),
-        };
+        let max_cell_far = settings.number("max_cell_far").max(1.0);
+        let min_cell_fraction = settings.number("min_cell_fraction");
+        let edge_refinement = settings.number("edge_refinement");
+        let edge_cells = settings.number("edge_cells").max(0.0);
         let mut edges = Edges::new(input, model)?;
         let path_ends = crate::recording::path_ends(model);
         let size_for = |index: f64| C_0 / (max_frequency * index) / cells_per_wavelength;
         let background = &materials.media[materials.background];
+        // The largest cell near the model: the background's.
+        let near = if background.pec {
+            f64::INFINITY
+        } else {
+            size_for(background.max_index)
+        };
+        let mut min_cell_size = settings.number("min_cell_size");
+        if min_cell_fraction > 0.0 && near.is_finite() {
+            min_cell_size = min_cell_size.max(near / min_cell_fraction);
+        }
+        let line_settings = LineSettings {
+            min_cell_size,
+            max_grading: settings.number("max_grading"),
+        };
+        // The model's box: every object, sheet and wire.
+        let model_box = {
+            let mut b = [
+                f64::INFINITY,
+                f64::INFINITY,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                f64::NEG_INFINITY,
+                f64::NEG_INFINITY,
+            ];
+            let mut take = |lo: [f64; 3], hi: [f64; 3]| {
+                for a in 0..3 {
+                    b[a] = b[a].min(lo[a]);
+                    b[a + 3] = b[a + 3].max(hi[a]);
+                }
+            };
+            for (_, bounds, _) in &materials.objects {
+                take(
+                    [bounds[0], bounds[1], bounds[2]],
+                    [bounds[3], bounds[4], bounds[5]],
+                );
+            }
+            for sheet in &materials.resistive {
+                let bounds = sheet.bounds;
+                take(
+                    [bounds[0], bounds[1], bounds[2]],
+                    [bounds[3], bounds[4], bounds[5]],
+                );
+            }
+            for medium::Wire { runs, .. } in &materials.wires {
+                for (_, from, to) in runs {
+                    take(*from, *to);
+                }
+            }
+            b
+        };
+        // Where metal ends along an axis: conductors', sheets' and wires'
+        // faces, which edge refinement surrounds.
+        let metal_faces = |axis: usize| {
+            let mut faces = Vec::new();
+            for (outline, bounds, material) in &materials.objects {
+                if !materials.media[*material].pec {
+                    continue;
+                }
+                faces.extend([bounds[axis], bounds[axis + 3]]);
+                for leaf in shapes_within(outline) {
+                    let b = leaf.bounds();
+                    let along = |p: &crate::data::geometry::Point<f64>| [p.x, p.y, p.z][axis];
+                    faces.extend(along(&b.min).into_iter().chain(along(&b.max)));
+                }
+            }
+            for sheet in &materials.resistive {
+                faces.extend([sheet.bounds[axis], sheet.bounds[axis + 3]]);
+            }
+            for medium::Wire { runs, .. } in &materials.wires {
+                for (_, from, to) in runs {
+                    faces.extend([from[axis], to[axis]]);
+                }
+            }
+            faces
+        };
         let lines = |axis: usize| {
             let (start, end) = ranges[axis];
             let mut breakpoints = Vec::new();
-            let mut targets = vec![Target {
-                start,
-                end,
-                size: if background.pec {
-                    f64::INFINITY
-                } else {
-                    size_for(background.max_index)
-                },
-            }];
+            let (low, high) = (model_box[axis].max(start), model_box[axis + 3].min(end));
+            let mut targets = if max_cell_far > 1.0 && high > low {
+                // Coarser outside the model's box, as fine as the
+                // background asks inside it.
+                vec![
+                    Target {
+                        start,
+                        end,
+                        size: near * max_cell_far,
+                    },
+                    Target {
+                        start: low,
+                        end: high,
+                        size: near,
+                    },
+                ]
+            } else {
+                vec![Target {
+                    start,
+                    end,
+                    size: near,
+                }]
+            };
+            if edge_refinement > 0.0 && near.is_finite() {
+                let step = near / edge_refinement;
+                let reach = edge_cells * step;
+                for face in metal_faces(axis) {
+                    targets.push(Target {
+                        start: (face - reach).max(start),
+                        end: (face + reach).min(end),
+                        size: step,
+                    });
+                }
+            }
             breakpoints.extend(edges.breakpoints(axis));
             breakpoints.extend(
                 path_ends
