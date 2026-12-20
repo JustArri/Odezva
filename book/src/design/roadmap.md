@@ -264,7 +264,10 @@ Left from the [conversion results](conversion.md):
   job's runs split into parts on several job services, a group job on
   one of them following the parts and joining their results; small
   results are joined and large ones stay where they were made, and a job
-  splits only when asked. Frequency ranges and sweep points come later.
+  splits only when asked. Since the same day also by band, each part a
+  slice of the frequency points, so that a Bloch-periodic cell holds its
+  angle per slice ([design](split-jobs.md#band-parts)); sweep points
+  wait for parameter sweeps.
 - **Waveguide ports for tilted lines**: done (2026-12-20); a 3D port
   takes a `direction` up to 60° off its face's normal, solves its modes
   across the line and launches and measures them along it

@@ -9,7 +9,8 @@ import type {
     JobId,
     JobSpec,
     Phase,
-    Progress
+    Progress,
+    SplitBy
 } from '$lib/generated/runtime/models';
 import { forgetJob, jobHome, on, setJobHome } from '$lib/api/services';
 import {
@@ -186,14 +187,16 @@ export async function runSetup(project: ProjectId, setup: SetupId, service?: str
 }
 
 /**
- * Runs a setup as a split job: its excitations divided into parts that the
- * workers of `services` run at once, joined on the least busy of them.
- * The services call each other at the addresses the GUI knows them by.
+ * Runs a setup as a split job: its excitations, or `by` band its frequency
+ * points, divided into parts that the workers of `services` run at once,
+ * joined on the least busy of them. The services call each other at the
+ * addresses the GUI knows them by.
  */
 export async function splitSetup(
     project: ProjectId,
     setup: SetupId,
-    services: string[]
+    services: string[],
+    by: SplitBy = 'runs'
 ): Promise<Job> {
     try {
         const spec = ok(await editorApi.jobSpec(project, setup)).data as JobSpec;
@@ -202,7 +205,7 @@ export async function splitSetup(
         const addresses = services.map((url) =>
             url === home ? 'here' : new URL(url, window.location.href).origin
         );
-        const job = ok(await api.splitJob({ spec, services: addresses }, on(home))).data;
+        const job = ok(await api.splitJob({ spec, services: addresses, by }, on(home))).data;
         setJobHome(job.id, home);
         return job;
     } catch (error) {

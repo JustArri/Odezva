@@ -77,7 +77,10 @@ pub fn tools(editor: bool, jobs: bool, names: Option<&[String]>) -> Vec<Tool> {
              model has issues is refused, with them. With `split`, the setup's excitations \
              are divided into parts, each a job of its own, run by the workers of several job \
              services at once and joined into one split job on the service that takes it; \
-             wait for that job. A setup that solves its excitations together cannot be split.",
+             wait for that job. A setup that solves its excitations together cannot be split \
+             by runs. With `split_by: \"band\"` each part instead runs every excitation over a \
+             slice of the frequency points, its pulse and a Bloch-periodic run's angle following \
+             the slice, and the split job joins the spectra slice after slice.",
             json!({
                 "project_id": { "type": "string", "description": "The open project's id." },
                 "setup_id": { "type": "integer", "minimum": 0, "description": "The setup's id." },
@@ -90,6 +93,14 @@ pub fn tools(editor: bool, jobs: bool, names: Option<&[String]>) -> Vec<Tool> {
                         { "type": "boolean" },
                         { "type": "array", "items": { "type": "string" }, "minItems": 1 },
                     ],
+                },
+                "split_by": {
+                    "type": "string",
+                    "enum": ["runs", "band"],
+                    "description": "What the parts divide: `runs` (the default), the setup's \
+                        excitations; or `band`, the frequency points, at least two a part, for \
+                        an oblique plane wave across periodic faces that keeps its angle per \
+                        slice, or to share one run's band among GPUs.",
                 },
             }),
             &["project_id", "setup_id"],
@@ -203,7 +214,11 @@ async fn run_setup(
                     false => bridge.services[index].backend.address().to_owned(),
                 })
                 .collect();
-            let body = json!({ "spec": spec, "services": services });
+            let by = arguments
+                .get("split_by")
+                .and_then(Value::as_str)
+                .unwrap_or("runs");
+            let body = json!({ "spec": spec, "services": services, "by": by });
             ("/api/jobs/split", body.to_string().into_bytes())
         }
     };

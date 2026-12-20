@@ -136,8 +136,14 @@ real part, and spectra and the energy balance are the complex field's.
   are periodic or walls. Plane waves driven together share their
   direction.
 - Waveguide ports, elements, discrete ports and sources and nonlinear
-  materials are not available in Bloch runs. `fdtd_3d_gpu` steps them
-  ([solver](fdtd-3d-gpu.md)).
+  materials are not available in Bloch runs. `fdtd_3d_gpu` steps Bloch
+  runs too ([solver](fdtd-3d-gpu.md)).
+- To hold the angle closer, split the job by band (the Run menu's
+  **Split by frequency**, `run_setup`'s `split_by: "band"`): each part
+  solves a slice of the frequency points with its own center, on the
+  whole band's mesh, and the split job joins the spectra
+  ([design](../design/split-jobs.md#band-parts)). Three slices of 4–9 GHz
+  at 20° each span at most 7°, where the whole band spans 19°.
 - In the tests a slab of εr 4 at 20°, φ = 30°, reflects and transmits as
   Fresnel says at each frequency's angle within 0.015 at 45 cells per
   wavelength, the same as the slab at normal incidence on that mesh;

@@ -5,7 +5,8 @@
 use super::{Active, JobManager, JobsError, PROGRESS_INTERVAL, interrupted_state};
 use crate::{
     jobs::{
-        Job, JobId, JobSpec, JobState, Part, Phase, Progress,
+        BandSlice, Job, JobId, JobSpec, JobState, Part, Phase, Progress, SplitBy,
+        bands::{join_bands, joins_by_band, single_frequency},
         network::join_columns,
         npy,
         results::{Array, ArrayRef, Dtype, Location, OutputData, OutputResult, Results, SMatrix},
@@ -70,19 +71,24 @@ impl JobManager {
     }
 
     /// Splits the job of `spec` into parts, each running some of its
-    /// setup's excitations, and starts following them. The parts go to the
+    /// setup's excitations, or by `band` every excitation over a slice of
+    /// its frequencies, and starts following them. The parts go to the
     /// workers of `services` in turn (`here`, or other job services'
     /// addresses; by default this service alone), at most `parts` of them,
-    /// and never more parts than excitations.
+    /// and never more parts than excitations, or than half the frequency
+    /// points.
     pub fn split(
         &self,
         spec: &JobSpec,
         parts: Option<usize>,
         services: &[String],
+        by: SplitBy,
     ) -> Result<Job, JobsError> {
-        if spec.excitations.is_some() {
+        if spec.excitations.is_some() || spec.band.is_some() {
             return Err(JobsError::Split(
-                "a split job runs every excitation of its setup; leave out `excitations`".into(),
+                "a split job runs every excitation of its setup over all its frequencies; leave \
+                 out `excitations` and `band`"
+                    .into(),
             ));
         }
         if parts == Some(0) {
@@ -95,20 +101,68 @@ impl JobManager {
             .iter()
             .find(|info| info.id == job.solver)
             .ok_or_else(|| JobsError::NoSolver(job.solver.clone()))?;
-        check_supported(&model, spec.setup, solver)?;
+        let settings = check_supported(&model, spec.setup, solver)?;
         let runs = spec.runs(&model);
-        if runs.is_empty() {
+        if by == SplitBy::Runs && runs.is_empty() {
             return Err(JobsError::Split(
                 "the setup solves its excitations together, in one run, so it has no runs to \
                  split"
                     .into(),
             ));
         }
+        let failed = |message: String| JobsError::Split(message);
+        // A split by band divides the frequency points: the whole job's
+        // n points from start to end, each part a run of them.
+        let points = match by {
+            SplitBy::Runs => 0,
+            SplitBy::Band => {
+                if !settings.has("frequency_points") {
+                    return Err(failed(format!(
+                        "{} takes no frequency points, so its band cannot be split",
+                        solver.name
+                    )));
+                }
+                settings.integer("frequency_points").max(0) as usize
+            }
+        };
+        let band = model
+            .frequencies_of_interest
+            .start
+            .constant()
+            .zip(model.frequencies_of_interest.end.constant());
+        if by == SplitBy::Band {
+            match band {
+                Some((start, end)) if end > start && points >= 2 => {}
+                Some(_) => {
+                    return Err(failed(
+                        "a band split needs frequencies of interest wider than one point and at \
+                         least two frequency points"
+                            .into(),
+                    ));
+                }
+                None => {
+                    return Err(failed(
+                        "a band split needs frequencies of interest that do not vary".into(),
+                    ));
+                }
+            }
+        }
         let slots = self.slots(services, solver)?;
-        let count = parts
-            .unwrap_or(slots.len())
-            .min(slots.len())
-            .clamp(1, runs.len());
+        let most = match by {
+            SplitBy::Runs => runs.len(),
+            SplitBy::Band => points / 2,
+        };
+        let count = parts.unwrap_or(slots.len()).min(slots.len()).clamp(1, most);
+        let pieces: Vec<(Vec<ExcitationId>, Option<BandSlice>)> = match (by, band) {
+            (SplitBy::Band, Some((start, end))) => slices(start, end, points, count)
+                .into_iter()
+                .map(|slice| (runs.clone(), Some(slice)))
+                .collect(),
+            _ => divide(&runs, count)
+                .into_iter()
+                .map(|excitations| (excitations, None))
+                .collect(),
+        };
         let manager = self
             .me
             .upgrade()
@@ -116,8 +170,8 @@ impl JobManager {
 
         self.store.create(&job, spec)?;
         let mut submitted: Vec<Part> = Vec::new();
-        for (excitations, service) in divide(&runs, count).into_iter().zip(slots) {
-            match self.submit_part(spec, job.id, excitations, &service) {
+        for ((excitations, band), service) in pieces.into_iter().zip(slots) {
+            match self.submit_part(spec, job.id, excitations, band, &service) {
                 Ok(part) => submitted.push(part),
                 Err(error) => {
                     self.abandon(job.id, &submitted);
@@ -232,9 +286,13 @@ impl JobManager {
         spec: &JobSpec,
         group: JobId,
         excitations: Vec<ExcitationId>,
+        band: Option<BandSlice>,
         service: &Service,
     ) -> Result<Part, JobsError> {
-        let mut part_spec = spec.part(excitations.clone())?;
+        let mut part_spec = match band {
+            Some(band) => spec.band_part(band)?,
+            None => spec.part(excitations.clone())?,
+        };
         part_spec.part_of = Some(group);
         match service {
             Service::Here => {
@@ -244,6 +302,7 @@ impl JobManager {
                     job: part.id,
                     excitations,
                     service: None,
+                    band,
                 })
             }
             Service::At(address) => {
@@ -255,6 +314,7 @@ impl JobManager {
                     job: part.id,
                     excitations,
                     service: Some(address.clone()),
+                    band,
                 })
             }
         }
@@ -505,6 +565,9 @@ impl JobManager {
     /// S-matrices, and each part's runs, their small arrays copied and
     /// large ones left with the part.
     fn join(&self, id: JobId, parts: &[Part]) -> Result<(), String> {
+        if parts.iter().any(|part| part.band.is_some()) {
+            return self.join_bands(id, parts);
+        }
         let text = |error: StoreError| error.to_string();
         let indexes: Vec<Results<ArrayRef>> = parts
             .iter()
@@ -594,6 +657,134 @@ impl JobManager {
         outputs.append(&mut index.outputs);
         index.outputs = outputs;
         index.diagnostics = diagnostics;
+        index.warnings = warnings;
+        self.store.save_index(id, &index).map_err(text)
+    }
+
+    /// Writes a split-by-band job's results from its finished parts', in
+    /// the order of their slices: each spectrum joined, an output at one
+    /// frequency from the part whose slice holds it, and an output in time
+    /// from the first part, each part having run its own pulse.
+    fn join_bands(&self, id: JobId, parts: &[Part]) -> Result<(), String> {
+        let text = |error: StoreError| error.to_string();
+        let indexes: Vec<Results<ArrayRef>> = parts
+            .iter()
+            .map(|part| self.part_results(part))
+            .collect::<Result<_, _>>()?;
+        let limit = self.copy_limit.load(Ordering::Relaxed);
+        let mut warnings: Vec<String> = Vec::new();
+        let mut joined = Vec::new();
+        let mut placed = Vec::new();
+        // Per output in the first part's order: joined, or placed, and where.
+        let mut order = Vec::new();
+        for result in &indexes[0].outputs {
+            let same: Vec<&OutputResult<ArrayRef>> = indexes
+                .iter()
+                .map(|index| {
+                    index
+                        .outputs
+                        .iter()
+                        .find(|own| {
+                            own.output == result.output
+                                && own.copy == result.copy
+                                && own.terminal == result.terminal
+                        })
+                        .ok_or_else(|| format!("a part has no '{}'", result.name))
+                })
+                .collect::<Result<_, _>>()?;
+            if joins_by_band(&result.data) {
+                let data = parts
+                    .iter()
+                    .zip(&same)
+                    .map(|(part, own)| self.load_output(part, own))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let (data, note) = join_bands(&data)?;
+                if let Some(note) = note {
+                    warnings.push(format!("'{}': {note}", result.name));
+                }
+                order.push((true, joined.len()));
+                joined.push(OutputResult {
+                    output: result.output,
+                    name: result.name.clone(),
+                    copy: result.copy,
+                    terminal: result.terminal,
+                    data,
+                });
+                continue;
+            }
+            let k = match single_frequency(&result.data) {
+                Some(frequency) => parts
+                    .iter()
+                    .position(|part| part.band.is_some_and(|band| frequency <= band.end))
+                    .unwrap_or(parts.len() - 1),
+                None => {
+                    let note = format!(
+                        "'{}' is the first part's: each part ran its own pulse",
+                        result.name
+                    );
+                    if !warnings.contains(&note) {
+                        warnings.push(note);
+                    }
+                    0
+                }
+            };
+            order.push((false, placed.len()));
+            placed.push((k, same[k].clone()));
+        }
+        // Written before any part's arrays are copied in, as `join` does.
+        let dir = self.store.data_dir(id).map_err(text)?;
+        let mut index = crate::files::write_results(
+            &dir,
+            Results {
+                outputs: joined,
+                ..Results::default()
+            },
+        )
+        .map_err(|error| error.to_string())?;
+        let placed = placed
+            .into_iter()
+            .map(|(k, own)| {
+                let owner = Owner::Output(own.output);
+                Ok(OutputResult {
+                    data: own
+                        .data
+                        .map(|_, array| self.place(id, &parts[k], &owner, array, limit))?,
+                    ..own
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let written = std::mem::take(&mut index.outputs);
+        let (mut written, mut placed) = (
+            written.into_iter().map(Some).collect::<Vec<_>>(),
+            placed.into_iter().map(Some).collect::<Vec<_>>(),
+        );
+        index.outputs = order
+            .into_iter()
+            .map(|(joined, at)| {
+                if joined {
+                    written[at].take()
+                } else {
+                    placed[at].take()
+                }
+                .expect("each output once")
+            })
+            .collect();
+        // The mesh and the other diagnostics are alike in every part.
+        let first = indexes.into_iter().next().expect("a part");
+        let mut diagnostics = Vec::new();
+        for diagnostic in first.diagnostics {
+            let owner = Owner::Diagnostic(diagnostic.id.clone());
+            diagnostics
+                .push(diagnostic.map(|_, array| self.place(id, &parts[0], &owner, array, limit))?);
+        }
+        index.diagnostics = diagnostics;
+        for index in parts.iter().map(|part| self.part_results(part)) {
+            for warning in index?.warnings {
+                if !warnings.contains(&warning) {
+                    warnings.push(warning);
+                }
+            }
+        }
         index.warnings = warnings;
         self.store.save_index(id, &index).map_err(text)
     }
@@ -688,6 +879,27 @@ impl JobManager {
             .map_err(|error| format!("writing {}: {error}", array.dataset))?;
         Ok(array)
     }
+}
+
+/// The frequency points of a band from `start` to `end` in `count` slices
+/// in order, their sizes differing by one at most, each meshed for `end`.
+fn slices(start: f64, end: f64, points: usize, count: usize) -> Vec<BandSlice> {
+    let at = |n: usize| start + (end - start) * n as f64 / (points - 1) as f64;
+    let (size, extra) = (points / count, points % count);
+    let mut first = 0;
+    (0..count)
+        .map(|index| {
+            let length = size + usize::from(index < extra);
+            let slice = BandSlice {
+                start: at(first),
+                end: at(first + length - 1),
+                points: length,
+                mesh_frequency: end,
+            };
+            first += length;
+            slice
+        })
+        .collect()
 }
 
 /// `runs` in `count` parts in order, their sizes differing by one at most.
@@ -939,7 +1151,9 @@ mod tests {
             None,
         );
         let whole = manager.submit(&spec(&project)).unwrap();
-        let group = manager.split(&spec(&project), None, &[]).unwrap();
+        let group = manager
+            .split(&spec(&project), None, &[], SplitBy::Runs)
+            .unwrap();
         let parts = group.parts.clone().unwrap();
         assert_eq!(parts.len(), 2);
         assert_eq!(parts[0].excitations, [ExcitationId(0)]);
@@ -1028,7 +1242,9 @@ mod tests {
         let manager = &fixture.manager;
         let project = project(SolverSetup::new("test_time_domain"), None);
         // One worker, but two parts asked for.
-        let group = manager.split(&spec(&project), Some(2), &[]).unwrap();
+        let group = manager
+            .split(&spec(&project), Some(2), &[], SplitBy::Runs)
+            .unwrap();
         let group = finished(manager, group.id);
         let parts = group.parts.unwrap();
         let joined = manager.store().results(group.id).unwrap();
@@ -1060,7 +1276,9 @@ mod tests {
         let manager = &fixture.manager;
         let project = project(SolverSetup::new("test_time_domain"), None);
 
-        let group = manager.split(&spec(&project), None, &[]).unwrap();
+        let group = manager
+            .split(&spec(&project), None, &[], SplitBy::Runs)
+            .unwrap();
         let parts = group.parts.unwrap();
         manager.cancel(parts[1].job).unwrap();
         let ended_group = ended(manager, group.id);
@@ -1073,7 +1291,9 @@ mod tests {
             JobState::Cancelled { .. }
         ));
 
-        let group = manager.split(&spec(&project), None, &[]).unwrap();
+        let group = manager
+            .split(&spec(&project), None, &[], SplitBy::Runs)
+            .unwrap();
         manager.cancel(group.id).unwrap();
         assert!(matches!(
             ended(manager, group.id).state,
@@ -1086,7 +1306,9 @@ mod tests {
             ));
         }
         // A split job is no solver's load: two parts, two workers.
-        let group = manager.split(&spec(&project), None, &[]).unwrap();
+        let group = manager
+            .split(&spec(&project), None, &[], SplitBy::Runs)
+            .unwrap();
         assert_eq!(manager.load().0 + manager.load().1, 2);
         manager.cancel(group.id).unwrap();
         ended(manager, group.id);
@@ -1099,15 +1321,17 @@ mod tests {
         let project = project(SolverSetup::new("test_time_domain"), None);
         let part = spec(&project).part(vec![ExcitationId(0)]).unwrap();
         assert!(matches!(
-            manager.split(&part, None, &[]),
+            manager.split(&part, None, &[], SplitBy::Runs),
             Err(JobsError::Split(_))
         ));
         assert!(matches!(
-            manager.split(&spec(&project), Some(0), &[]),
+            manager.split(&spec(&project), Some(0), &[], SplitBy::Runs),
             Err(JobsError::Split(_))
         ));
         // Never more parts than runs.
-        let group = manager.split(&spec(&project), Some(5), &[]).unwrap();
+        let group = manager
+            .split(&spec(&project), Some(5), &[], SplitBy::Runs)
+            .unwrap();
         assert_eq!(group.parts.as_ref().map(Vec::len), Some(2));
         finished(manager, group.id);
     }
@@ -1126,7 +1350,9 @@ mod tests {
             Some("50"),
         );
         let whole = manager.submit(&spec(&project)).unwrap();
-        let group = manager.split(&spec(&project), None, &[]).unwrap();
+        let group = manager
+            .split(&spec(&project), None, &[], SplitBy::Runs)
+            .unwrap();
         finished(manager, whole.id);
         finished(manager, group.id);
         let (joined, alone) = (s_values(manager, group.id), s_values(manager, whole.id));
@@ -1137,6 +1363,71 @@ mod tests {
             "off by {}",
             worst(&joined, &alone)
         );
+    }
+
+    /// A band split's parts each solve a slice of the frequency points,
+    /// meshed alike, and the joined S-matrix is the whole job's at every
+    /// point, though each part ran its own pulse.
+    #[test]
+    fn a_job_split_by_band_gives_the_whole_jobs_spectra() {
+        let fixture = start(Arc::new(odezva_solvers_1d::fdtd_1d::Fdtd1d), 2);
+        let manager = &fixture.manager;
+        let project = project(
+            SolverSetup::new("fdtd_1d")
+                .with("cells_per_wavelength", "30")
+                .with("min_cell_size", "0.01")
+                .with("frequency_points", "101")
+                .with_choice("stop", "energy_decay")
+                .with("level_db", "-100"),
+            Some("50"),
+        );
+        let whole = manager.submit(&spec(&project)).unwrap();
+        let group = manager
+            .split(&spec(&project), None, &[], SplitBy::Band)
+            .unwrap();
+        let parts = group.parts.clone().unwrap();
+        assert_eq!(parts.len(), 2);
+        let slices: Vec<BandSlice> = parts.iter().map(|part| part.band.unwrap()).collect();
+        assert_eq!(slices[0].points + slices[1].points, 101);
+        assert!(slices[0].end < slices[1].start);
+        assert_eq!(slices[0].mesh_frequency, slices[1].mesh_frequency);
+        finished(manager, whole.id);
+        let group = finished(manager, group.id);
+        assert!(group.parts.unwrap().iter().all(|part| part.band.is_some()));
+        let frequencies = |id: JobId| {
+            let results = manager.store().load_results(id).unwrap();
+            results
+                .outputs
+                .iter()
+                .find_map(|result| match &result.data {
+                    OutputData::SMatrix(matrix) => {
+                        Some(matrix.frequencies.data.real_values().unwrap().to_vec())
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let (a, b) = (frequencies(group.id), frequencies(whole.id));
+        assert_eq!(a.len(), b.len());
+        assert!(
+            a.iter()
+                .zip(&b)
+                .all(|(a, b)| (a - b).abs() < 1e-6 * b.abs())
+        );
+        let (joined, alone) = (s_values(manager, group.id), s_values(manager, whole.id));
+        // Each run stops on its own pulse's decay: deep enough, the
+        // parts agree with the whole job to their truncation.
+        assert!(
+            worst(&joined, &alone) < 1e-4,
+            "off by {}",
+            worst(&joined, &alone)
+        );
+        // Each part's mesh is the whole job's.
+        let mesh = |id: JobId| {
+            let results = manager.store().load_results(id).unwrap();
+            serde_json::to_string(&results.diagnostics).unwrap()
+        };
+        assert_eq!(mesh(parts[0].job), mesh(parts[1].job));
     }
 
     /// Serves `manager`'s API on a free port of this machine, on `runtime`;
@@ -1183,7 +1474,12 @@ mod tests {
         let whole = manager.submit(&spec(&project)).unwrap();
         // This one by its address, the other with a trailing slash.
         let group = manager
-            .split(&spec(&project), None, &[format!("{peer}/"), address])
+            .split(
+                &spec(&project),
+                None,
+                &[format!("{peer}/"), address],
+                SplitBy::Runs,
+            )
             .unwrap();
         let parts = group.parts.clone().unwrap();
         assert_eq!(parts[0].service.as_deref(), Some(peer.as_str()));
@@ -1256,7 +1552,12 @@ mod tests {
         let manager = &here.manager;
         let project = project(SolverSetup::new("test_time_domain"), None);
         let group = manager
-            .split(&spec(&project), None, &["here".into(), peer.clone()])
+            .split(
+                &spec(&project),
+                None,
+                &["here".into(), peer.clone()],
+                SplitBy::Runs,
+            )
             .unwrap();
         let parts = group.parts.unwrap();
         assert_eq!(parts[1].service.as_deref(), Some(peer.as_str()));
@@ -1284,7 +1585,12 @@ mod tests {
         let peer = serve(there.manager.clone(), &server);
         let manager = &here.manager;
         let project = project(SolverSetup::new("test_time_domain"), None);
-        let refused = |services: &[String]| match manager.split(&spec(&project), None, services) {
+        let refused = |services: &[String]| match manager.split(
+            &spec(&project),
+            None,
+            services,
+            SplitBy::Runs,
+        ) {
             Err(JobsError::Split(why)) => why,
             other => panic!("{other:?}"),
         };
@@ -1299,7 +1605,9 @@ mod tests {
         manager.allow_peers(vec!["http://127.0.0.1:1".into()]);
         assert!(refused(std::slice::from_ref(&peer)).contains("not a peer"));
         manager.allow_peers(vec![format!("{peer}/")]);
-        let group = manager.split(&spec(&project), None, &[peer]).unwrap();
+        let group = manager
+            .split(&spec(&project), None, &[peer], SplitBy::Runs)
+            .unwrap();
         assert!(
             group
                 .parts

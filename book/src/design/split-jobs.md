@@ -31,8 +31,9 @@ no new physics.
 Made on 2026-12-20:
 
 - **A part is one or more runs**: some of the setup's excitations, each
-  with all its modes. Frequency ranges and sweep points come later: the
-  FDTD solvers run the whole band in one go, and sweeps don't exist yet.
+  with all its modes. Frequency ranges came on 2026-12-20 too, as
+  [band parts](#band-parts); sweep points wait for parameter sweeps,
+  which don't exist yet.
 - **A job service coordinates.** The client submits the job once, to one
   service, with the services to use. That service keeps a **group job**,
   which sends the parts to the others and to itself, follows them, and
@@ -76,6 +77,47 @@ ever, then restricts the setup's run list to them, as the setup's own
   that solves its excitations together.
 - A part's other results, per-run probes and monitors, are exactly the
   whole job's of the same runs (tested in the 1D FDTD).
+
+## Band parts
+
+Built on 2026-12-20, after the four phases, for Bloch-periodic cells. A
+plane wave crossing periodic faces at an angle keeps one wavenumber
+along them, the one of its angle at the center frequency, so its angle
+drifts across the band: 20° at 6.5 GHz is 33.8° at 4 GHz and 14.6° at
+9 GHz. The FDTD solvers warned of it and said to run one band per angle;
+they now say to split by band. A **split by band** does that: `POST /api/jobs/split` with `by: band`,
+the GUI's **Split by frequency**, `run_setup`'s `split_by: "band"`.
+
+- **A part solves a slice** of the job's frequency points: the n points
+  from start to end divided in order among the parts, at least two each,
+  their counts differing by one at most, so together they are exactly
+  the whole job's points. Each part runs every excitation (any setup,
+  one solving its excitations together too) with `band` in its spec:
+  the slice's first and last point, its count, and the whole band's end.
+- **The slice stands in for the frequencies of interest** in the part's
+  model: excitations' default pulses cover the slice, a Bloch run's
+  wavenumber is the slice center's, and the solver's frequency points
+  are the slice's. The project snapshot is untouched.
+- **The mesh stays the whole band's** (`mesh_frequency` in the model):
+  cells per wavelength are counted at the whole band's end, so every
+  part meshes alike and the slices meet without a seam from the mesh.
+- **Only solvers with `frequency_points`** split by band; the frequencies
+  of interest must not vary.
+- **Joining**: each spectrum (S-matrices, spectra, active S-parameters,
+  energy balances) is its parts' slices one after another; an output at
+  one frequency (a monitor's phasor, a far field) comes from the part
+  whose slice holds it; an output in time (probes, port signals, series)
+  from the first part, with a warning, since each part ran its own
+  pulse. An energy balance's totals over the run and an S-matrix's
+  conversion are left out, with a warning. Powers per frequency follow
+  each part's pulse, so they may step between slices; their ratios, and
+  S, do not.
+- **Tested**: a 1D FDTD job split in two gives the whole job's S-matrix
+  to 10⁻⁴ at every point, with both runs stopping 100 dB down (at the
+  default depth each run's truncation differs by some 10⁻³); and three
+  slices of an oblique slab's Bloch cell, 4–9 GHz at 20°, each span at
+  most 7° of angle and reflect as Fresnel says at each frequency's angle
+  within 0.012.
 
 ## The group job
 

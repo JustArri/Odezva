@@ -875,7 +875,8 @@ impl<'a> Problem<'a> {
         let mut max_frequency = constant(
             &model.frequencies_of_interest.end,
             "the end of the frequencies of interest",
-        )?;
+        )?
+        .max(model.mesh_frequency.unwrap_or(0.0));
         let mut longest_signal: f64 = 0.0;
         let selected = input.setup.setup.excitations().unwrap_or_default();
         for excitation in model

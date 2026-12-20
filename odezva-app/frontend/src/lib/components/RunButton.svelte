@@ -17,6 +17,7 @@
     } from '$lib/state/jobServices.svelte';
     import { hostsSolver } from '$lib/state/solvers.svelte';
     import type { ProjectStore } from '$lib/state/project.svelte';
+    import type { SplitBy } from '$lib/generated/runtime/models';
 
     let {
         store,
@@ -69,7 +70,7 @@
     /** A menu, for a choice of services or for splitting between workers. */
     const menu = $derived(services.length > 1 || workers > 1);
 
-    async function run(service?: string, split = false) {
+    async function run(service?: string, split?: SplitBy) {
         menuOpen = false;
         if (target == null) return;
         busy = true;
@@ -78,7 +79,8 @@
                 ? await splitSetup(
                       store.id,
                       target,
-                      choices.map((choice) => choice.url)
+                      choices.map((choice) => choice.url),
+                      split
                   )
                 : await runSetup(store.id, target, service);
             ui.bottomTab = 'jobs';
@@ -171,12 +173,26 @@
                 class="hover:bg-hover grid rounded px-2 py-1.5 text-left disabled:opacity-50"
                 disabled={choices.length === 0}
                 title="Divides the setup's excitations between the workers of every service that runs it, and joins their results into one job"
-                onclick={() => run(undefined, true)}>
+                onclick={() => run(undefined, 'runs')}>
                 <span class="text-sm">Split across services</span>
                 <span class="text-muted text-xs">
                     {choices.length === 0
                         ? 'no connected service runs it'
                         : `${choices.length} ${choices.length === 1 ? 'service' : 'services'}, ${workers} ${workers === 1 ? 'worker' : 'workers'}`}
+                </span>
+            </button>
+            <button
+                type="button"
+                role="menuitem"
+                class="hover:bg-hover grid rounded px-2 py-1.5 text-left disabled:opacity-50"
+                disabled={choices.length === 0}
+                title="Divides the frequency points between the workers of every service that runs the setup, each running every excitation over its slice with the slice's own pulse, so that an oblique wave across periodic faces keeps its angle per slice; joins the spectra into one job"
+                onclick={() => run(undefined, 'band')}>
+                <span class="text-sm">Split by frequency</span>
+                <span class="text-muted text-xs">
+                    {choices.length === 0
+                        ? 'no connected service runs it'
+                        : `${workers} ${workers === 1 ? 'slice' : 'slices'} of the band`}
                 </span>
             </button>
             <div class="border-line my-0.5 border-t"></div>
