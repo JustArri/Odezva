@@ -7,6 +7,7 @@ use odezva_core::data::{
     material::{MaterialId, MaterialInfo},
     model::Model,
     node::{NodeId, NodeInfo},
+    optimization::{OptimizationId, OptimizationInfo},
     output::{OutputId, OutputInfo},
     project::{ParameterChanges, ProjectId},
     setup::{SetupId, SetupInfo},
@@ -122,6 +123,12 @@ pub enum ProjectChangeKind {
     Sweeps {
         updated: Vec<SweepInfo>,
         deleted: Vec<SweepId>,
+    },
+    /// Optimizations created or changed, with their full new state, and
+    /// deleted.
+    Optimizations {
+        updated: Vec<OptimizationInfo>,
+        deleted: Vec<OptimizationId>,
     },
     Model {
         model: Model,

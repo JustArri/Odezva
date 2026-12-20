@@ -13,14 +13,15 @@ use crate::{
     jobs::{
         Job, JobId, JobSpec, JobState, ParameterValue, Phase, Progress,
         goals::{Goal, GoalReport, Told},
+        optimize::Optimizer,
         solver::check_supported,
-        study::{Evaluation, EvaluationState, Study},
+        study::{Evaluation, EvaluationState, Study, StudySpec},
     },
 };
 use chrono::Utc;
 use serde::Serialize;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -38,6 +39,15 @@ pub(crate) struct OpenStudy {
     spec: JobSpec,
     /// The workers points go to, in turn.
     slots: Vec<Service>,
+    /// The algorithm choosing points, if one does.
+    optimizer: Option<Box<dyn Optimizer>>,
+    /// The evaluations of the algorithm's batch, running or waiting.
+    batch: Vec<usize>,
+    /// Points of the batch that were dropped before they ran: they count
+    /// as failed.
+    dropped: Vec<Vec<f64>>,
+    /// Evaluations the algorithm has learned from.
+    observed: HashSet<usize>,
 }
 
 /// The goals of a point run on another job service, measured there.
@@ -48,19 +58,44 @@ struct GoalsBody<'a> {
 }
 
 impl JobManager {
-    /// Starts a study of `spec`'s job, whose points are scored by `goals`
-    /// and run on the workers of `services` in turn (`here`, or other job
-    /// services' addresses; by default this service alone). It takes
-    /// points until `budget` or until it is closed, and returns its job,
+    /// Starts a study of its spec's job, whose points are scored by its
+    /// goals and run on the workers of `services` in turn (`here`, or
+    /// other job services' addresses; by default this service alone). It
+    /// takes points until its budget, until it is closed, or until its
+    /// algorithm, if it has one, has converged; and returns its job,
     /// running.
-    pub fn study(
-        &self,
-        spec: &JobSpec,
-        goals: Vec<Goal>,
-        budget: Option<usize>,
-        services: &[String],
-    ) -> Result<Job, JobsError> {
+    pub fn study(&self, request: &StudySpec, services: &[String]) -> Result<Job, JobsError> {
         let failed = |message: String| JobsError::Split(message);
+        let (spec, goals, budget) = (&request.spec, request.goals.clone(), request.budget);
+        if let Some(search) = &request.search {
+            if search.parameters.is_empty() {
+                return Err(failed("a search varies at least one parameter".into()));
+            }
+            for parameter in &search.parameters {
+                let name = &parameter.parameter;
+                if spec.project.expressions().parameter_id(name).is_none() {
+                    return Err(failed(format!("there is no parameter `{name}`")));
+                }
+                if !(parameter.min.is_finite() && parameter.max.is_finite())
+                    || parameter.min >= parameter.max
+                {
+                    return Err(failed(format!(
+                        "`{name}` needs finite bounds, `min` below `max`"
+                    )));
+                }
+            }
+            if !(search.tolerance.is_finite() && search.tolerance > 0.0) {
+                return Err(failed("the tolerance must be a number above 0".into()));
+            }
+            if search
+                .batch
+                .is_some_and(|batch| !(2..=MAX_BATCH).contains(&batch))
+            {
+                return Err(failed(format!(
+                    "a batch must be from 2 to {MAX_BATCH} points"
+                )));
+            }
+        }
         if spec.excitations.is_some() || spec.band.is_some() || spec.values.is_some() {
             return Err(failed(
                 "a study runs its setup's whole job at each point; leave out the spec's \
@@ -103,7 +138,12 @@ impl JobManager {
                 ..Progress::new(Phase::Solving)
             },
         };
-        let study = Study::new(goals, budget);
+        let study = Study::new(goals, budget, request.search.clone());
+        let optimizer = request.search.as_ref().map(|search| {
+            search
+                .algorithm
+                .start(search.start(), search.batch, search.tolerance, search.seed)
+        });
         self.store.create(&job, spec)?;
         self.store.save_study(job.id, &study)?;
         let cancel = Arc::new(AtomicBool::new(false));
@@ -127,6 +167,10 @@ impl JobManager {
                     study,
                     spec: spec.clone_spec(),
                     slots,
+                    optimizer,
+                    batch: Vec::new(),
+                    dropped: Vec::new(),
+                    observed: HashSet::new(),
                 },
             );
         }
@@ -142,23 +186,84 @@ impl JobManager {
 
     /// Runs `points` in study `id`, each a job with its parameter values;
     /// every point's values are checked before any runs. Returns the
-    /// study's record with them.
+    /// study's record with them. An algorithm learns from them too.
     pub fn evaluate(
         &self,
         id: JobId,
         points: Vec<Vec<ParameterValue>>,
     ) -> Result<Study, JobsError> {
+        let mut studies = self.studies.lock().unwrap();
+        let Some(open) = studies.get_mut(&id) else {
+            drop(studies);
+            return Err(self.not_open(id));
+        };
+        let first = open.study.evaluations.len();
+        let parts = self.queue_points(id, open, points, false)?;
+        let study = open.study.clone();
+        drop(studies);
+        self.queued(id, first, parts, &study);
+        Ok(study)
+    }
+
+    /// Runs the batch study `id`'s algorithm proposed, as `points` changed
+    /// it, or as proposed: points in place of proposed ones stand for them,
+    /// proposed points left out count as failed, and points beyond them
+    /// run as the client's own. Returns the record.
+    pub fn approve(
+        &self,
+        id: JobId,
+        points: Option<Vec<Vec<ParameterValue>>>,
+    ) -> Result<Study, JobsError> {
+        let failed = |message: String| JobsError::Split(message);
+        let mut studies = self.studies.lock().unwrap();
+        let Some(open) = studies.get_mut(&id) else {
+            drop(studies);
+            return Err(self.not_open(id));
+        };
+        let Some(proposal) = open.study.proposal.clone() else {
+            return Err(failed("the study proposes no batch to approve".into()));
+        };
+        let points = points.unwrap_or_else(|| proposal.clone());
+        let first = open.study.evaluations.len();
+        let parts = match points.is_empty() {
+            true => Vec::new(),
+            false => self.queue_points(id, open, points.clone(), true)?,
+        };
+        let search = open.study.search.clone().expect("a proposal has a search");
+        let kept = points.len().min(proposal.len());
+        open.batch = (first..first + kept).collect();
+        open.dropped = proposal[kept..]
+            .iter()
+            .filter_map(|values| search.point(values))
+            .collect();
+        for evaluation in &mut open.study.evaluations[first + kept..first + points.len()] {
+            evaluation.proposed = false;
+        }
+        open.study.proposal = None;
+        let study = open.study.clone();
+        drop(studies);
+        if let Err(error) = self.store.save_study(id, &study) {
+            tracing::error!("saving study {id} failed: {error}");
+        }
+        self.queued(id, first, parts, &study);
+        Ok(study)
+    }
+
+    /// Queues `points` as study `id`'s next evaluations, after checking
+    /// them all: its parts.
+    fn queue_points(
+        &self,
+        id: JobId,
+        open: &mut OpenStudy,
+        points: Vec<Vec<ParameterValue>>,
+        proposed: bool,
+    ) -> Result<Vec<Part>, JobsError> {
         let failed = |message: String| JobsError::Split(message);
         if points.is_empty() || points.len() > MAX_BATCH {
             return Err(failed(format!(
                 "evaluate from 1 to {MAX_BATCH} points at once"
             )));
         }
-        let mut studies = self.studies.lock().unwrap();
-        let Some(open) = studies.get_mut(&id) else {
-            drop(studies);
-            return Err(self.not_open(id));
-        };
         let room = open.study.room();
         if points.len() > room {
             return Err(failed(match open.study.closed {
@@ -190,6 +295,7 @@ impl JobManager {
                 told: Told::new(),
                 report: None,
                 cost: None,
+                proposed,
                 cost_told: false,
                 error: None,
             });
@@ -201,10 +307,14 @@ impl JobManager {
                 values: Some(values),
             });
         }
-        let study = open.study.clone();
-        self.store.save_study(id, &study)?;
-        drop(studies);
+        if let Err(error) = self.store.save_study(id, &open.study) {
+            tracing::error!("saving study {id} failed: {error}");
+        }
+        Ok(parts)
+    }
 
+    /// Adds newly queued points to study `id`'s job and says so.
+    fn queued(&self, id: JobId, first: usize, parts: Vec<Part>, study: &Study) {
         let job = {
             let mut queue = self.queue.lock().unwrap();
             queue.active.get_mut(&id).map(|active| {
@@ -216,9 +326,102 @@ impl JobManager {
             self.save_and_publish(&job);
         }
         for index in first..study.evaluations.len() {
-            self.publish_evaluation(id, index, &study);
+            self.publish_evaluation(id, index, study);
         }
-        Ok(study)
+    }
+
+    /// Lets study `id`'s algorithm learn from points that have been
+    /// scored or have failed, and ask for its next batch once it is told
+    /// the last: run at once, or proposed for approval. It closes the study
+    /// once it has converged, or when the budget cannot take its batch.
+    fn drive(&self, id: JobId) {
+        let mut studies = self.studies.lock().unwrap();
+        let Some(open) = studies.get_mut(&id) else {
+            return;
+        };
+        let (Some(optimizer), Some(search)) = (open.optimizer.as_mut(), open.study.search.clone())
+        else {
+            return;
+        };
+        let settled = |evaluation: &Evaluation| {
+            matches!(
+                evaluation.state,
+                EvaluationState::Done | EvaluationState::Failed
+            )
+        };
+        let cost = |evaluation: &Evaluation| evaluation.cost.unwrap_or(f64::INFINITY);
+        let evaluations = &open.study.evaluations;
+        // A batch whose points were all dropped is told at once.
+        let told = !open.batch.is_empty() || !open.dropped.is_empty();
+        if told && open.batch.iter().all(|&i| settled(&evaluations[i])) {
+            let mut told: Vec<(Vec<f64>, f64)> = Vec::new();
+            for &index in &open.batch {
+                let evaluation = &evaluations[index];
+                if let Some(point) = search.point(&evaluation.values) {
+                    told.push((point, cost(evaluation)));
+                }
+            }
+            told.extend(open.dropped.drain(..).map(|point| (point, f64::INFINITY)));
+            optimizer.tell(told);
+            open.observed.extend(open.batch.drain(..));
+        }
+        for (index, evaluation) in evaluations.iter().enumerate() {
+            if settled(evaluation)
+                && !open.batch.contains(&index)
+                && open.observed.insert(index)
+                && let Some(point) = search.point(&evaluation.values)
+            {
+                optimizer.observe(&point, cost(evaluation));
+            }
+        }
+        if !open.batch.is_empty()
+            || !open.dropped.is_empty()
+            || open.study.proposal.is_some()
+            || open.study.closed
+        {
+            return;
+        }
+        let close = |open: &mut OpenStudy, converged: bool| {
+            open.study.closed = true;
+            open.study.converged = converged;
+        };
+        if optimizer.converged() {
+            close(open, true);
+        } else {
+            let points = optimizer.ask();
+            if points.is_empty() {
+                return;
+            }
+            if points.len() > open.study.room() {
+                close(open, false);
+            } else {
+                let values: Vec<_> = points.iter().map(|point| search.values(point)).collect();
+                if search.assisted {
+                    open.study.proposal = Some(values);
+                } else {
+                    let first = open.study.evaluations.len();
+                    match self.queue_points(id, open, values, true) {
+                        Ok(parts) => {
+                            open.batch = (first..open.study.evaluations.len()).collect();
+                            let study = open.study.clone();
+                            drop(studies);
+                            self.queued(id, first, parts, &study);
+                            return;
+                        }
+                        // Points it cannot run end its search.
+                        Err(error) => {
+                            tracing::warn!("study {id}'s algorithm stopped: {error}");
+                            close(open, false);
+                        }
+                    }
+                }
+            }
+        }
+        let study = open.study.clone();
+        drop(studies);
+        if let Err(error) = self.store.save_study(id, &study) {
+            tracing::error!("saving study {id} failed: {error}");
+        }
     }
 
     /// Tells study `id` about evaluation `index`: values of its `told`
@@ -439,6 +642,9 @@ impl JobManager {
                     .collect()
             };
             let cancelled = cancel.load(Ordering::Relaxed);
+            if !cancelled {
+                self.drive(id);
+            }
             for (index, part, state) in &pending {
                 if part.service.is_some()
                     && asked
@@ -568,6 +774,15 @@ fn summary(study: &Study) -> String {
     };
     if let Some(cost) = study.best.and_then(|best| study.evaluations[best].cost) {
         message.push_str(&format!("; best cost {cost:.4}"));
+    }
+    if let Some(proposal) = &study.proposal {
+        message.push_str(&format!(
+            "; {} proposed points wait for approval",
+            proposal.len()
+        ));
+    }
+    if study.converged {
+        message.push_str("; converged");
     }
     message
 }

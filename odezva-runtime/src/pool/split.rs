@@ -1147,6 +1147,20 @@ mod tests {
         JobSpec::new(project, SetupId(0), None).unwrap()
     }
 
+    fn study_spec(
+        project: &Project,
+        goals: Vec<crate::jobs::goals::Goal>,
+        budget: Option<usize>,
+        search: Option<crate::jobs::study::Search>,
+    ) -> crate::jobs::study::StudySpec {
+        crate::jobs::study::StudySpec {
+            spec: spec(project),
+            goals,
+            budget,
+            search,
+        }
+    }
+
     struct Fixture {
         root: PathBuf,
         manager: Arc<JobManager>,
@@ -1718,7 +1732,7 @@ mod tests {
         };
 
         let job = manager
-            .study(&spec(&project), goals.clone(), Some(4), &[])
+            .study(&study_spec(&project, goals.clone(), Some(4), None), &[])
             .unwrap();
         assert!(job.study && matches!(job.state, JobState::Running { .. }));
         let id = job.id;
@@ -1790,12 +1804,12 @@ mod tests {
 
         // Closed or cancelled, an open-ended study ends.
         let closed = manager
-            .study(&spec(&project), Vec::new(), None, &[])
+            .study(&study_spec(&project, Vec::new(), None, None), &[])
             .unwrap();
         manager.close_study(closed.id).unwrap();
         finished(manager, closed.id);
         let cancelled = manager
-            .study(&spec(&project), Vec::new(), None, &[])
+            .study(&study_spec(&project, Vec::new(), None, None), &[])
             .unwrap();
         manager.evaluate(cancelled.id, vec![value("100")]).unwrap();
         manager.cancel(cancelled.id).unwrap();
@@ -1848,6 +1862,120 @@ mod tests {
     }
 
     #[test]
+    fn an_algorithm_drives_a_study_alone_or_with_approval() {
+        use crate::jobs::{
+            goals::Told,
+            optimize::Algorithm,
+            study::{EvaluationState, Search, Study},
+        };
+        use odezva_core::data::optimization::OptimizedParameter;
+        let fixture = start(test_solver(0), 4);
+        let manager = &fixture.manager;
+        let project = project(SolverSetup::new("test_time_domain"), None);
+        let search = |algorithm, assisted| Search {
+            algorithm,
+            parameters: vec![OptimizedParameter {
+                parameter: "length".into(),
+                min: 50.0,
+                max: 150.0,
+                start: Some(60.0),
+            }],
+            batch: None,
+            tolerance: 1e-4,
+            assisted,
+            seed: 1,
+        };
+        // The client scores each point: lowest at a length of 123.
+        let cost = |values: &[ParameterValue]| {
+            let length: f64 = values[0].value.parse().unwrap();
+            ((length - 123.0) / 100.0).powi(2)
+        };
+        let deadline = || Instant::now() + Duration::from_secs(60);
+        // Tells every point that waits its cost, until `done` says so.
+        let serve = |id: JobId, done: &dyn Fn(&Study) -> bool| -> Study {
+            let deadline = deadline();
+            loop {
+                let study = manager.study_record(id).unwrap();
+                if done(&study) {
+                    return study;
+                }
+                for (index, evaluation) in study.evaluations.iter().enumerate() {
+                    if let EvaluationState::Waiting { cost: true, .. } = evaluation.state {
+                        let value = cost(&evaluation.values);
+                        manager.tell(id, index, Told::new(), Some(value)).unwrap();
+                    }
+                }
+                assert!(Instant::now() < deadline, "{study:#?}");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+
+        for algorithm in [Algorithm::NelderMead, Algorithm::CmaEs] {
+            let mut alone = search(algorithm, false);
+            alone.tolerance = 1e-3;
+            let job = manager
+                .study(
+                    &study_spec(&project, Vec::new(), Some(400), Some(alone)),
+                    &[],
+                )
+                .unwrap();
+            let ended = |_: &Study| manager.job(job.id).unwrap().is_finished();
+            let study = serve(job.id, &ended);
+            finished(manager, job.id);
+            let best = &study.evaluations[study.best.unwrap()];
+            let length: f64 = best.values[0].value.parse().unwrap();
+            assert!((length - 123.0).abs() < 0.5, "{algorithm:?}: {length}");
+            assert!(
+                study.converged,
+                "{algorithm:?} used {}",
+                study.evaluations.len()
+            );
+            assert!(study.evaluations.iter().all(|e| e.proposed));
+            // The simplex runs its start first; CMA-ES samples around it.
+            if algorithm == Algorithm::NelderMead {
+                assert_eq!(study.evaluations[0].values[0].value, "60");
+            }
+        }
+
+        // Assisted: each batch waits; a changed point stands for its
+        // proposal, a rejected batch counts as failed, and the algorithm
+        // goes on.
+        let job = manager
+            .study(
+                &study_spec(
+                    &project,
+                    Vec::new(),
+                    Some(20),
+                    Some(search(Algorithm::NelderMead, true)),
+                ),
+                &[],
+            )
+            .unwrap();
+        let id = job.id;
+        let proposed = |study: &Study| study.proposal.is_some();
+        let study = serve(id, &proposed);
+        let proposal = study.proposal.clone().unwrap();
+        assert_eq!(proposal.len(), 2);
+        assert!(study.evaluations.is_empty());
+        let mut changed = proposal.clone();
+        changed[1][0].value = "123".into();
+        let study = manager.approve(id, Some(changed)).unwrap();
+        assert_eq!(study.evaluations[1].values[0].value, "123");
+        assert!(study.proposal.is_none());
+        assert!(manager.approve(id, None).is_err());
+        let study = serve(id, &proposed);
+        assert_eq!(study.evaluations.len(), 2);
+        manager.approve(id, Some(Vec::new())).unwrap();
+        let study = serve(id, &proposed);
+        assert_eq!(study.evaluations.len(), 2);
+        assert_eq!(study.best, Some(1));
+        let study = manager.approve(id, None).unwrap();
+        assert_eq!(study.evaluations.len(), 3);
+        manager.cancel(id).unwrap();
+        ended(manager, id);
+    }
+
+    #[test]
     fn a_studys_points_on_other_services_are_measured_there() {
         use crate::jobs::{
             goals::{Goal, Measure, Operator, Part as Shown, Told},
@@ -1879,9 +2007,7 @@ mod tests {
         }];
         let study = manager
             .study(
-                &spec(&project),
-                goals.clone(),
-                Some(2),
+                &study_spec(&project, goals.clone(), Some(2), None),
                 &[peer.clone(), address],
             )
             .unwrap();

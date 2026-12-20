@@ -234,9 +234,9 @@ async fn job_spec(
     };
     let message = error.to_string();
     Err(match error {
-        SubmitError::SetupNotFound(_) | SubmitError::SweepNotFound(_) => {
-            ApiError::not_found(message)
-        }
+        SubmitError::SetupNotFound(_)
+        | SubmitError::SweepNotFound(_)
+        | SubmitError::OptimizationNotFound(_) => ApiError::not_found(message),
         SubmitError::NotRunnable { issues } => ApiError(ErrorBody {
             issues: Some(issues),
             ..ErrorBody::new(ErrorCode::NotRunnable, message)

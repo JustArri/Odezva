@@ -2,11 +2,171 @@
 //! parameter values run as a job and scored by goals or by its client.
 //! See `book/src/design/optimization.md`.
 
-use crate::jobs::{
-    JobId, ParameterValue,
-    goals::{Goal, GoalReport, Measure, Told},
+use crate::{
+    data::{
+        field::Quantity,
+        optimization::{Drive, Optimization, OptimizationId, OptimizedParameter},
+        project::{Project, ProjectId},
+    },
+    jobs::{
+        JobId, JobSpec, ParameterValue, SubmitError,
+        goals::{Goal, GoalReport, Measure, ResonanceQuantity, Told},
+        optimize::Algorithm,
+    },
 };
 use serde::{Deserialize, Serialize};
+
+/// A study to start: the setup's job, the goals in SI units, and how its
+/// points are found.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Serialize, Deserialize)]
+pub struct StudySpec {
+    /// The setup's job, without `excitations`, `band` or `values`: each
+    /// point runs it with its own values.
+    pub spec: JobSpec,
+    /// What scores each point, frequencies in Hz. With none, the client
+    /// tells every point's cost.
+    #[serde(default)]
+    pub goals: Vec<Goal>,
+    /// The most points it takes; it finishes once they have run.
+    #[serde(default)]
+    pub budget: Option<usize>,
+    /// An algorithm that chooses the points; without one, the client does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search: Option<Search>,
+}
+
+/// An algorithm's search of a study.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Search {
+    pub algorithm: Algorithm,
+    /// The parameters it varies, between their bounds.
+    pub parameters: Vec<OptimizedParameter>,
+    /// CMA-ES's population; by default 4 + 3 ln n.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch: Option<usize>,
+    /// The size, as a fraction of the bounds, below which it stops.
+    pub tolerance: f64,
+    /// Each batch waits for approval, and may be changed, before it runs.
+    #[serde(default)]
+    pub assisted: bool,
+    /// Its random numbers' seed.
+    #[serde(default)]
+    pub seed: u64,
+}
+
+impl Search {
+    /// A point of the unit box as parameter values.
+    pub fn values(&self, point: &[f64]) -> Vec<ParameterValue> {
+        self.parameters
+            .iter()
+            .zip(point)
+            .map(|(parameter, u)| ParameterValue {
+                parameter: parameter.parameter.clone(),
+                value: format!("{}", parameter.min + u * (parameter.max - parameter.min)),
+            })
+            .collect()
+    }
+
+    /// Parameter values as a point of the unit box; `None` unless they give
+    /// every varied parameter a number (others they give are left out).
+    pub fn point(&self, values: &[ParameterValue]) -> Option<Vec<f64>> {
+        self.parameters
+            .iter()
+            .map(|parameter| {
+                let value = values
+                    .iter()
+                    .find(|value| value.parameter == parameter.parameter)?;
+                let number: f64 = value.value.trim().parse().ok()?;
+                Some((number - parameter.min) / (parameter.max - parameter.min))
+            })
+            .collect()
+    }
+
+    /// The start in the unit box: each parameter's own, or its middle.
+    pub fn start(&self) -> Vec<f64> {
+        self.parameters
+            .iter()
+            .map(|parameter| {
+                parameter.start.map_or(0.5, |start| {
+                    (start - parameter.min) / (parameter.max - parameter.min)
+                })
+            })
+            .collect()
+    }
+}
+
+impl StudySpec {
+    /// A snapshot of `project` for running optimization `id`, its goals'
+    /// frequencies in Hz. Rejected unless its setup can run as the
+    /// project is.
+    pub fn new(
+        project: &Project,
+        id: OptimizationId,
+        project_id: Option<ProjectId>,
+    ) -> Result<Self, SubmitError> {
+        let optimization = project
+            .definition()
+            .optimizations
+            .get(id)
+            .ok_or(SubmitError::OptimizationNotFound(id))?;
+        Ok(Self {
+            spec: JobSpec::new(project, optimization.setup, project_id)?,
+            goals: Self::goals(project, optimization),
+            budget: Some(optimization.budget),
+            search: Self::search(optimization),
+        })
+    }
+
+    /// `optimization`'s goals with their frequencies in Hz.
+    pub fn goals(project: &Project, optimization: &Optimization) -> Vec<Goal> {
+        let scale = project.units().si_factor(Quantity::Frequency);
+        optimization
+            .goals
+            .iter()
+            .map(|goal| in_hertz(goal, scale))
+            .collect()
+    }
+
+    /// How `optimization`'s algorithm searches, unless the client drives.
+    pub fn search(optimization: &Optimization) -> Option<Search> {
+        match optimization.drive {
+            Drive::External => None,
+            drive => Some(Search {
+                algorithm: optimization.algorithm,
+                parameters: optimization.parameters.clone(),
+                batch: optimization.batch,
+                tolerance: optimization.tolerance,
+                assisted: drive == Drive::Assisted,
+                seed: 0,
+            }),
+        }
+    }
+}
+
+/// `goal` with its frequencies, given in a unit `scale` Hz, in Hz.
+fn in_hertz(goal: &Goal, scale: f64) -> Goal {
+    let mut goal = goal.clone();
+    let band = match &mut goal.measure {
+        Measure::Network { band, .. }
+        | Measure::FarField { band, .. }
+        | Measure::Resonance { band, .. } => band,
+        Measure::Told { .. } => return goal,
+    };
+    if let Some(band) = band {
+        band.start *= scale;
+        band.end *= scale;
+    }
+    if let Measure::Resonance {
+        quantity: ResonanceQuantity::Frequency,
+        ..
+    } = goal.measure
+    {
+        goal.target *= scale;
+    }
+    goal
+}
 
 /// A study's evaluations, in the order they were asked for.
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -25,6 +185,16 @@ pub struct Study {
     /// The evaluation with the lowest cost so far.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub best: Option<usize>,
+    /// The algorithm choosing its points, if one does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search: Option<Search>,
+    /// In assisted search: the batch the algorithm proposes, waiting for
+    /// approval.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposal: Option<Vec<Vec<ParameterValue>>>,
+    /// The algorithm has closed in on a minimum and asks for no more.
+    #[serde(default)]
+    pub converged: bool,
 }
 
 /// One point of a study.
@@ -48,6 +218,9 @@ pub struct Evaluation {
     /// none; an algorithm takes it as infinite.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost: Option<f64>,
+    /// The algorithm proposed it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub proposed: bool,
     /// The client told the cost, which the goals no longer set.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cost_told: bool,
@@ -83,13 +256,16 @@ impl EvaluationState {
 }
 
 impl Study {
-    pub fn new(goals: Vec<Goal>, budget: Option<usize>) -> Self {
+    pub fn new(goals: Vec<Goal>, budget: Option<usize>, search: Option<Search>) -> Self {
         Self {
             goals,
             budget,
             closed: false,
             evaluations: Vec::new(),
             best: None,
+            search,
+            proposal: None,
+            converged: false,
         }
     }
 

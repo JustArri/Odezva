@@ -15,6 +15,7 @@ use odezva_core::{
         field::{ExprInfo, Quantity},
         material::MaterialInfo,
         node::{NodeCopies, NodeInfo},
+        optimization::OptimizationInfo,
         output::OutputInfo,
         project::{ParameterInfo, Project, ProjectId},
         setup::SetupInfo,
@@ -114,6 +115,7 @@ pub struct ProjectDetails {
     pub outputs: Vec<OutputInfo>,
     pub setups: Vec<SetupInfo>,
     pub sweeps: Vec<SweepInfo>,
+    pub optimizations: Vec<OptimizationInfo>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -258,6 +260,7 @@ async fn project(
         outputs: project.outputs(),
         setups: project.setups(),
         sweeps: project.sweeps(),
+        optimizations: project.optimizations(),
     }))
 }
 

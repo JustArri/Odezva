@@ -6,6 +6,7 @@ pub mod bands;
 pub mod goals;
 pub mod network;
 pub mod npy;
+pub mod optimize;
 pub mod packed;
 pub mod resonances;
 pub mod results;
@@ -526,6 +527,9 @@ pub enum SubmitError {
 
     #[error("sweep {0} not found")]
     SweepNotFound(crate::data::sweep::SweepId),
+
+    #[error("optimization {0} not found")]
+    OptimizationNotFound(crate::data::optimization::OptimizationId),
 
     /// The model has issues, in general or for this setup.
     #[error("the setup cannot run: {}", summary(issues))]
