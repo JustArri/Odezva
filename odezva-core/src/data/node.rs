@@ -52,6 +52,38 @@ entity_id!(NodeId);
 /// Separates the names of a node's path.
 pub const PATH_SEPARATOR: char = '/';
 
+/// The most characters a tag takes.
+pub const MAX_TAG: usize = 64;
+
+/// Tags as given, checked, without repeats: each is 1 to [`MAX_TAG`]
+/// characters, with no space at either end and no control characters.
+pub fn check_tags(tags: Vec<String>) -> Result<Vec<String>, ProjectError> {
+    let mut kept: Vec<String> = Vec::new();
+    for tag in tags {
+        check_tag(&tag)?;
+        if !kept.contains(&tag) {
+            kept.push(tag);
+        }
+    }
+    Ok(kept)
+}
+
+pub fn check_tag(tag: &str) -> Result<(), ProjectError> {
+    let length = tag.chars().count();
+    if length == 0 || length > MAX_TAG {
+        return Err(ProjectError::InvalidNode(format!(
+            "a tag takes 1 to {MAX_TAG} characters; '{tag}' has {length}"
+        )));
+    }
+    if tag.trim() != tag || tag.chars().any(char::is_control) {
+        return Err(ProjectError::InvalidNode(format!(
+            "the tag '{}' has a space at an end or a control character",
+            tag.escape_debug()
+        )));
+    }
+    Ok(())
+}
+
 fn enabled() -> bool {
     true
 }
@@ -574,6 +606,10 @@ pub struct NodeInput {
     /// Absent means enabled.
     #[serde(default = "enabled")]
     pub enabled: bool,
+    /// Names that group nodes across the tree, such as `radome`; a tag on
+    /// a group covers what is in it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
     /// A copy node's: `copy` gives every copy its own excitations; absent,
     /// they stay in copy 0.
     #[serde(default, skip_serializing_if = "ExcitationCopies::is_first")]
@@ -603,6 +639,7 @@ impl NodeInput {
             name: name.into(),
             kind,
             enabled: true,
+            tags: Vec::new(),
             excitations: ExcitationCopies::First,
             transform: Transform::default(),
             parent: None,
@@ -724,6 +761,8 @@ pub struct NodePatch {
     #[cfg_attr(feature = "openapi", schema(value_type = Option<String>))]
     pub scale: Option<Option<String>>,
     pub enabled: Option<bool>,
+    /// Replaces them all.
+    pub tags: Option<Vec<String>>,
     /// Replaces the whole transform; `{}` is the identity.
     pub transform: Option<Transform<String>>,
     #[serde(default, deserialize_with = "some_or_null")]
@@ -745,6 +784,8 @@ pub struct NodeInfo {
     pub kind: NodeKind<ExprInfo>,
     /// A disabled node, and all in it, is not in the model.
     pub enabled: bool,
+    /// Its own tags, not those of the groups it is in.
+    pub tags: Vec<String>,
     /// A copy node's: whether its copies have their own excitations.
     #[serde(default, skip_serializing_if = "ExcitationCopies::is_first")]
     pub excitations: ExcitationCopies,
@@ -753,6 +794,27 @@ pub struct NodeInfo {
     /// Its place among its siblings, from 0; where objects overlap, the
     /// later in the tree wins.
     pub index: usize,
+}
+
+/// A tag of the geometry, and what has it.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TagInfo {
+    pub tag: String,
+    /// The nodes that carry it themselves; what is in them has it too.
+    pub nodes: Vec<NodeId>,
+    /// The boards whose content carries it: a layer's or a net's.
+    pub boards: Vec<NodeId>,
+}
+
+impl TagInfo {
+    pub(crate) fn new(tag: &str) -> Self {
+        Self {
+            tag: tag.to_owned(),
+            nodes: Vec::new(),
+            boards: Vec::new(),
+        }
+    }
 }
 
 /// A node whose fields use copy indices, with its fields for each copy of
@@ -814,6 +876,8 @@ pub struct Node {
     kind: NodeKind<ExprField>,
     #[serde(default = "enabled")]
     enabled: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    tags: Vec<String>,
     #[serde(default, skip_serializing_if = "ExcitationCopies::is_first")]
     excitations: ExcitationCopies,
     #[serde(default, skip_serializing_if = "Transform::is_identity")]
@@ -855,6 +919,10 @@ impl Node {
             NodeKind::Object { shape, .. } => Some(shape),
             _ => None,
         }
+    }
+
+    pub fn tags(&self) -> &[String] {
+        &self.tags
     }
 
     pub fn enabled(&self) -> bool {
@@ -1096,6 +1164,33 @@ impl Nodes {
 
     /// `id` and the nodes it is in, innermost first. Stops at a missing
     /// node or a cycle, which loading and edits rule out.
+    /// The nodes of `tag`: those that carry it, and all in them.
+    pub fn tagged(&self, tag: &str) -> Vec<NodeId> {
+        self.ids()
+            .into_iter()
+            .filter(|&id| {
+                self.ancestors(Some(id)).iter().any(|&id| {
+                    self.get(id)
+                        .is_some_and(|node| node.tags.iter().any(|own| own == tag))
+                })
+            })
+            .collect()
+    }
+
+    /// Sets whether the nodes that carry `tag` themselves are enabled;
+    /// those it changed.
+    pub(crate) fn set_enabled(&mut self, tag: &str, enabled: bool) -> Vec<NodeId> {
+        let mut changed = Vec::new();
+        for id in self.ids() {
+            let node = self.items.get_mut(id).expect("listed");
+            if node.enabled != enabled && node.tags.iter().any(|own| own == tag) {
+                node.enabled = enabled;
+                changed.push(id);
+            }
+        }
+        changed
+    }
+
     pub fn ancestors(&self, id: Option<NodeId>) -> Vec<NodeId> {
         let mut chain = Vec::new();
         let mut next = id;
@@ -1225,6 +1320,7 @@ impl Nodes {
             name: node.name.clone(),
             kind: node.kind_info(engine),
             enabled: node.enabled,
+            tags: node.tags.clone(),
             excitations: node.excitations,
             transform: field_infos(&node.transform, engine),
             parent: node.parent,
@@ -1329,6 +1425,7 @@ impl Nodes {
                 input.kind.name()
             )));
         }
+        let tags = check_tags(input.tags)?;
         let (kind, mut changes) = create_fields(input.kind, engine)?;
         let (transform, transform_changes) = create_fields(input.transform, engine)?;
         changes.merge(transform_changes);
@@ -1336,6 +1433,7 @@ impl Nodes {
             name,
             kind,
             enabled: input.enabled,
+            tags,
             excitations: input.excitations,
             transform,
             parent,
@@ -1361,6 +1459,7 @@ impl Nodes {
             (None, Some(_)) => Some(self.check_name(&node.name.clone(), new_parent, Some(id))?),
             (None, None) => None,
         };
+        let tags = patch.tags.clone().map(check_tags).transpose()?;
         let refuse = |field: &str| {
             Err(ProjectError::InvalidNode(format!(
                 "a {kind} has no {field}"
@@ -1541,6 +1640,9 @@ impl Nodes {
         }
         if let Some(enabled) = patch.enabled {
             node.enabled = enabled;
+        }
+        if let Some(tags) = tags {
+            node.tags = tags;
         }
         if let Some(excitations) = patch.excitations {
             node.excitations = excitations;

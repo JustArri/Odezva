@@ -3,9 +3,11 @@ import type { ProjectDetails, SolverSetupString } from '$lib/generated/editor/mo
 import {
     leavingOutExcitation,
     leftOutByGroup,
+    leftOutByTag,
     leftOutSummary,
     setupsLeavingOut,
-    withLeftOut
+    withLeftOut,
+    withTagLeftOut
 } from './leaveOut';
 
 test('lists stay sorted and empty ones go', () => {
@@ -58,4 +60,28 @@ test('a left-out group or boolean takes what is inside it along', () => {
     expect(leftOutByGroup(details, { geometry: [0] }, null)).toBe(false);
     expect(setupsLeavingOut(details, 3, 1)).toEqual(['without outer', 'without 3']);
     expect(setupsLeavingOut(details, 2, null)).toEqual([]);
+});
+
+test('tags leave out the nodes that carry them and what is in them', () => {
+    const node = (id: number, parent: number | null, tags: string[], kind = 'group') =>
+        ({ id, parent, tags, name: `n${id}`, kind, enabled: true, index: 0 }) as never;
+    const details = {
+        geometry: [node(0, null, ['shell']), node(1, 0, [], 'object'), node(2, null, [])],
+        setups: [
+            {
+                id: 0,
+                name: 'no shell',
+                setup: { solver: 'x', settings: {}, disabled: { tags: ['shell'] } }
+            }
+        ]
+    } as unknown as ProjectDetails;
+    expect(leftOutByTag(details, { tags: ['shell'] }, 1)).toBe('shell');
+    expect(leftOutByTag(details, { tags: ['shell'] }, 2)).toBe(null);
+    expect(setupsLeavingOut(details, 1, 0)).toEqual(['no shell']);
+    expect(setupsLeavingOut(details, 2, null)).toEqual([]);
+    const one = withTagLeftOut(undefined, 'shell', true);
+    expect(one).toEqual({ tags: ['shell'] });
+    expect(withTagLeftOut(one, 'net:GND', true)).toEqual({ tags: ['net:GND', 'shell'] });
+    expect(withTagLeftOut(one, 'shell', false)).toBeUndefined();
+    expect(leftOutSummary({ geometry: [1], tags: ['a', 'b'] })).toBe('1 geometry node, 2 tags');
 });

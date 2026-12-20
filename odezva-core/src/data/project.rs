@@ -23,7 +23,7 @@ use crate::{
         model::Model,
         node::{
             GeometryEdit, NodeCopies, NodeId, NodeInfo, NodeInput, NodeKind, NodePatch, NodeRef,
-            NodeTree, Nodes,
+            NodeTree, Nodes, TagInfo, check_tag,
         },
         object::{ObjectInput, ObjectPatch},
         order::Order,
@@ -302,6 +302,90 @@ fn parents(nodes: &Nodes) -> impl Fn(NodeId) -> Option<NodeId> + '_ {
 }
 
 impl ProjectDefinition {
+    /// Each board's content tags, for the boards whose file reads.
+    fn board_tags(&self) -> Vec<(NodeId, Vec<String>)> {
+        self.geometry
+            .ids()
+            .into_iter()
+            .filter(|&id| {
+                self.geometry
+                    .get(id)
+                    .is_some_and(|node| matches!(node.kind(), NodeKind::Board { .. }))
+            })
+            .filter_map(|id| {
+                let board = self.board_of(id).ok()?;
+                Some((id, crate::data::board::tags(&board)))
+            })
+            .collect()
+    }
+
+    fn geometry_tags(&self) -> Vec<TagInfo> {
+        let mut tags: BTreeMap<String, TagInfo> = BTreeMap::new();
+        for id in self.geometry.ids() {
+            let node = self.geometry.get(id).expect("listed");
+            for tag in node.tags() {
+                tags.entry(tag.clone())
+                    .or_insert_with(|| TagInfo::new(tag))
+                    .nodes
+                    .push(id);
+            }
+        }
+        for (id, own) in self.board_tags() {
+            for tag in own {
+                tags.entry(tag.clone())
+                    .or_insert_with(|| TagInfo::new(&tag))
+                    .boards
+                    .push(id);
+            }
+        }
+        tags.into_values().collect()
+    }
+
+    /// The nodes of `tag`, and the boards whose content carries it.
+    fn tagged(&self, tag: &str) -> Vec<NodeId> {
+        let mut ids = self.geometry.tagged(tag);
+        ids.extend(
+            self.board_tags()
+                .into_iter()
+                .filter(|(_, own)| own.iter().any(|known| known == tag))
+                .map(|(id, _)| id),
+        );
+        ids.sort();
+        ids.dedup();
+        ids
+    }
+
+    fn set_tag_enabled(&mut self, tag: &str, enabled: bool) -> Result<Vec<NodeId>, ProjectError> {
+        check_tag(tag)?;
+        let boards: Vec<NodeId> = self
+            .board_tags()
+            .into_iter()
+            .filter(|(_, own)| own.iter().any(|known| known == tag))
+            .map(|(id, _)| id)
+            .collect();
+        let carried = self.geometry.ids().into_iter().any(|id| {
+            self.geometry
+                .get(id)
+                .is_some_and(|node| node.tags().iter().any(|own| own == tag))
+        });
+        if !carried && boards.is_empty() {
+            return Err(ProjectError::InvalidNode(format!(
+                "no node or board has the tag '{tag}'"
+            )));
+        }
+        let mut changed = self.geometry.set_enabled(tag, enabled);
+        for id in boards {
+            let node = self.geometry.get_mut(id).expect("listed");
+            if let NodeKind::Board { leave_out, .. } = node.kind_mut()
+                && leave_out.set(tag, !enabled)
+            {
+                changed.push(id);
+            }
+        }
+        changed.sort();
+        Ok(changed)
+    }
+
     /// The collections' counters as they stand.
     fn counted_next_ids(&self) -> NextIds {
         NextIds {
@@ -1561,6 +1645,33 @@ impl Project {
             .into_iter()
             .filter_map(|id| self.node(id))
             .collect()
+    }
+
+    /// Every tag of the geometry, in order, with the nodes that carry it
+    /// and the boards whose content does.
+    pub fn geometry_tags(&self) -> Vec<TagInfo> {
+        self.definition.geometry_tags()
+    }
+
+    /// The nodes of `tag`, with all in them, and the boards whose content
+    /// carries it, in id order.
+    pub fn tagged_nodes(&self, tag: &str) -> Vec<NodeInfo> {
+        self.definition
+            .tagged(tag)
+            .into_iter()
+            .filter_map(|id| self.node(id))
+            .collect()
+    }
+
+    /// Enables or disables the nodes that carry `tag`, and leaves out or
+    /// keeps again the layer or net it names on boards; the nodes it
+    /// changed. What is in a node follows it, as ever.
+    pub fn set_tag_enabled(
+        &mut self,
+        tag: &str,
+        enabled: bool,
+    ) -> Result<Vec<NodeId>, ProjectError> {
+        self.atomically(|definition| definition.set_tag_enabled(tag, enabled))
     }
 
     pub fn node(&self, id: NodeId) -> Option<NodeInfo> {
@@ -6446,6 +6557,83 @@ mod tests {
     }
 
     #[test]
+    fn a_boards_layers_and_nets_are_tags() {
+        use crate::data::{
+            board::{BoardImport, Components},
+            node::NodeKind,
+        };
+
+        let mut project = Project::new(
+            "board".into(),
+            Dimension::Three,
+            Units::default(),
+            Interval::new("1".into(), "3".into()),
+        )
+        .unwrap();
+        let board = project
+            .import_board(BoardImport {
+                name: "pcb".into(),
+                file_name: "sample.kicad_pcb".into(),
+                content: include_str!("kicad/sample.kicad_pcb").into(),
+                parent: None,
+                copper: None,
+                components: Components::Lumped,
+            })
+            .unwrap()
+            .node;
+        let tags = project.geometry_tags();
+        for tag in ["layer:B.Cu", "layer:F.Cu", "net:GND", "net:/RF"] {
+            let info = tags.iter().find(|info| info.tag == tag).expect(tag);
+            assert_eq!(info.boards, [board]);
+            assert!(info.nodes.is_empty());
+        }
+        let ids: Vec<NodeId> = project
+            .tagged_nodes("net:GND")
+            .iter()
+            .map(|node| node.id)
+            .collect();
+        assert_eq!(ids, [board]);
+        let gnd = |model: &Model| {
+            model
+                .sheets
+                .iter()
+                .any(|sheet| sheet.name.contains("/GND/"))
+        };
+        assert!(gnd(&project.update_model().clone()));
+
+        // A setup leaves the net out of its model alone.
+        let setup = project
+            .create_setup(leaving_out(
+                "no ground",
+                Disabled {
+                    tags: vec!["net:GND".into()],
+                    ..Disabled::default()
+                },
+            ))
+            .unwrap();
+        let left = Model::build_for(1, project.definition(), setup);
+        assert!(!gnd(&left));
+        assert!(
+            left.sheets
+                .iter()
+                .any(|sheet| sheet.name.starts_with("pcb/F.Cu/"))
+        );
+
+        // Disabling the tag leaves the net out of the board itself.
+        let leave_out =
+            |project: &Project| match project.definition.geometry.get(board).unwrap().kind() {
+                NodeKind::Board { leave_out, .. } => leave_out.clone(),
+                _ => unreachable!(),
+            };
+        assert_eq!(project.set_tag_enabled("net:GND", false).unwrap(), [board]);
+        assert_eq!(leave_out(&project).nets, ["GND"]);
+        assert!(!gnd(&project.update_model().clone()));
+        assert_eq!(project.set_tag_enabled("net:GND", true).unwrap(), [board]);
+        assert!(leave_out(&project).is_empty());
+        assert!(project.set_tag_enabled("net:VCC", false).is_err());
+    }
+
+    #[test]
     fn boards_import_model_anchor_and_reimport() {
         use crate::data::{
             board::{BoardImport, BoardReimport, Components, LeaveOut},
@@ -7767,6 +7955,92 @@ mod tests {
     }
 
     #[test]
+    fn tags_group_nodes_for_setups_and_switches() {
+        let mut project = project();
+        let first = add(&mut project, "0", "10");
+        let group = project
+            .create_node(NodeInput {
+                tags: vec!["shell".into()],
+                ..NodeInput::group("middle")
+            })
+            .unwrap();
+        let inside = project
+            .create_object(ObjectInput {
+                parent: Some(group),
+                ..ObjectInput::new("inside", VACUUM, Shape::interval("10", "20"))
+            })
+            .unwrap();
+        let last = add(&mut project, "20", "30");
+        let tag = |tags: &[&str]| NodePatch {
+            tags: Some(tags.iter().map(|&tag| tag.to_owned()).collect()),
+            ..Default::default()
+        };
+        project
+            .update_node(last, tag(&["shell", "end", "shell"]))
+            .unwrap();
+        assert_eq!(project.node(last).unwrap().tags, ["shell", "end"]);
+        let long = "x".repeat(crate::data::node::MAX_TAG + 1);
+        for bad in ["", " shell", "a\nb", long.as_str()] {
+            assert!(project.update_node(first, tag(&[bad])).is_err(), "{bad:?}");
+        }
+
+        let tags = project.geometry_tags();
+        let names: Vec<&str> = tags.iter().map(|info| info.tag.as_str()).collect();
+        assert_eq!(names, ["end", "shell"]);
+        assert_eq!(tags[1].nodes, [group, last]);
+        assert!(tags[1].boards.is_empty());
+        let ids = |nodes: Vec<NodeInfo>| -> Vec<NodeId> {
+            nodes.into_iter().map(|node| node.id).collect()
+        };
+        // A group's tag covers what is in it.
+        assert_eq!(ids(project.tagged_nodes("shell")), [group, inside, last]);
+        assert!(project.tagged_nodes("nothing").is_empty());
+
+        let variant = project
+            .create_setup(leaving_out(
+                "variant",
+                Disabled {
+                    tags: vec!["shell".into(), "unused".into()],
+                    ..Disabled::default()
+                },
+            ))
+            .unwrap();
+        let refused = project.create_setup(leaving_out(
+            "bad",
+            Disabled {
+                tags: vec![String::new()],
+                ..Disabled::default()
+            },
+        ));
+        assert!(matches!(refused, Err(ProjectError::InvalidSetup(_))));
+        let model = project.update_model().clone();
+        assert_eq!(
+            model.setups[0].setup.disabled.geometry,
+            [group, inside, last]
+        );
+        let left = Model::build_for(1, project.definition(), variant);
+        let objects: Vec<NodeId> = left.geometry.iter().map(|object| object.id).collect();
+        assert_eq!(objects, [first]);
+
+        // The nodes that carry it switch; what is in them follows.
+        assert_eq!(
+            project.set_tag_enabled("shell", false).unwrap(),
+            [group, last]
+        );
+        assert!(!project.node(group).unwrap().enabled);
+        assert!(project.node(inside).unwrap().enabled);
+        assert!(project.set_tag_enabled("shell", false).unwrap().is_empty());
+        let model = project.update_model().clone();
+        let objects: Vec<NodeId> = model.geometry.iter().map(|object| object.id).collect();
+        assert_eq!(objects, [first]);
+        assert!(project.set_tag_enabled("nothing", true).is_err());
+        assert_eq!(
+            project.set_tag_enabled("shell", true).unwrap(),
+            [group, last]
+        );
+    }
+
+    #[test]
     fn a_setup_runs_on_a_model_without_what_it_leaves_out() {
         let mut project = project();
         let first = add(&mut project, "0", "10");
@@ -7797,6 +8071,7 @@ mod tests {
                     elements: vec![screen],
                     excitations: vec![p2],
                     outputs: vec![probe],
+                    tags: Vec::new(),
                 },
             ))
             .unwrap();
@@ -8016,6 +8291,7 @@ mod tests {
             elements: vec![screen],
             excitations: vec![p2],
             outputs: vec![out],
+            tags: Vec::new(),
         };
         let id = project
             .create_setup(leaving_out("all", all.clone()))

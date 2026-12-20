@@ -295,11 +295,14 @@ async fn an_agent_builds_runs_and_reads_a_project() {
     )
     .await["id"]
         .clone();
-    let slab = NodeInput::from(ObjectInput::new(
-        "slab",
-        MaterialId(0),
-        Shape::interval("0", "5"),
-    ));
+    let slab = NodeInput {
+        tags: vec!["dielectric".into()],
+        ..NodeInput::from(ObjectInput::new(
+            "slab",
+            MaterialId(0),
+            Shape::interval("0", "5"),
+        ))
+    };
     ok(
         &client,
         "editor_create_node",
@@ -413,6 +416,29 @@ async fn an_agent_builds_runs_and_reads_a_project() {
         )
         .await;
     assert!(outside.is_err());
+
+    // Tags: listed, filtered by, and switched.
+    let tags = ok(
+        &client,
+        "editor_geometry_tags",
+        json!({ "project_id": project }),
+    )
+    .await;
+    assert_eq!(tags[0]["tag"], "dielectric", "{tags}");
+    let listed = ok(
+        &client,
+        "editor_list_geometry",
+        json!({ "project_id": project, "tag": "dielectric" }),
+    )
+    .await;
+    assert_eq!(listed.as_array().unwrap().len(), 1);
+    let changed = ok(
+        &client,
+        "editor_set_tag_enabled",
+        json!({ "project_id": project, "body": { "tag": "dielectric", "enabled": false } }),
+    )
+    .await;
+    assert_eq!(changed[0]["enabled"], false, "{changed}");
 
     // The service's own message, with its status.
     let missing = client

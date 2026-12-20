@@ -22,7 +22,9 @@ use odezva_core::{
         geometry::Point,
         mesh::{MeshImport, MeshImported, MeshReimport, MeshView},
         model::ModelIssue,
-        node::{GeometryEdit, NodeCopies, NodeId, NodeInfo, NodeInput, NodePatch, NodeTree},
+        node::{
+            GeometryEdit, NodeCopies, NodeId, NodeInfo, NodeInput, NodePatch, NodeTree, TagInfo,
+        },
         output::OutputId,
         placing::AnchorPoint,
         project::{PointContent, Project, ProjectId},
@@ -36,6 +38,8 @@ pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(list_geometry, create_node, replace_geometry))
         .routes(routes!(geometry_tree))
+        .routes(routes!(geometry_tags))
+        .routes(routes!(set_tag_enabled))
         .routes(routes!(geometry_copies))
         .routes(routes!(edit_geometry))
         .routes(routes!(content_at))
@@ -153,10 +157,17 @@ fn publish_after(state: &AppState, project_id: ProjectId, project: &Project, bef
 
 //--------------------------------------------------------------------------------------------------
 
+#[derive(Deserialize, IntoParams)]
+struct TagQuery {
+    /// Only the nodes of this tag: those that carry it, all in them, and
+    /// the boards whose content carries it.
+    tag: Option<String>,
+}
+
 #[utoipa::path(
     get,
     path = "/{project_id}/geometry",
-    params(ProjectPath),
+    params(ProjectPath, TagQuery),
     responses(
         (status = OK, body = Vec<NodeInfo>, description = "Every node in id order, each with its parent and its index among its siblings"),
         (status = NOT_FOUND, body = ErrorBody, description = "Project is not open"),
@@ -165,9 +176,78 @@ fn publish_after(state: &AppState, project_id: ProjectId, project: &Project, bef
 async fn list_geometry(
     State(state): State<AppState>,
     Path(ProjectPath { project_id }): Path<ProjectPath>,
+    Query(TagQuery { tag }): Query<TagQuery>,
 ) -> ApiResult<Json<Vec<NodeInfo>>> {
     let project = get_project(&state, project_id).await?;
-    Ok(Json(project.read().await.geometry()))
+    let project = project.read().await;
+    Ok(Json(match tag {
+        Some(tag) => project.tagged_nodes(&tag),
+        None => project.geometry(),
+    }))
+}
+
+//--------------------------------------------------------------------------------------------------
+
+#[utoipa::path(
+    get,
+    path = "/{project_id}/geometry/tags",
+    params(ProjectPath),
+    description = "The geometry's tags: those its nodes carry, and those of boards' content, `layer:` and a layer's name or `net:` and a net's. \
+        A tag on a group covers what is in it.",
+    responses(
+        (status = OK, body = Vec<TagInfo>, description = "Each tag, in order, with the nodes that carry it and the boards whose content does"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open"),
+    ),
+)]
+async fn geometry_tags(
+    State(state): State<AppState>,
+    Path(ProjectPath { project_id }): Path<ProjectPath>,
+) -> ApiResult<Json<Vec<TagInfo>>> {
+    let project = get_project(&state, project_id).await?;
+    Ok(Json(project.read().await.geometry_tags()))
+}
+
+//--------------------------------------------------------------------------------------------------
+
+#[derive(Deserialize, ToSchema)]
+struct TagEnabled {
+    tag: String,
+    enabled: bool,
+}
+
+#[utoipa::path(
+    post,
+    path = "/{project_id}/geometry/tags/enabled",
+    params(ProjectPath),
+    request_body = TagEnabled,
+    description = "Enables or disables the nodes that carry `tag`; what is in them follows, as it does any node. \
+        On a board, a `layer:` or `net:` tag leaves that layer or net out of it, or keeps it again, in its `leave_out`. \
+        To leave a tag out of one setup alone, list it in the setup's `disabled.tags` instead.",
+    responses(
+        (status = OK, body = Vec<NodeInfo>, description = "The nodes it changed, in id order"),
+        (status = BAD_REQUEST, body = ErrorBody, description = "No node or board has the tag"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Project is not open"),
+    ),
+)]
+async fn set_tag_enabled(
+    State(state): State<AppState>,
+    Path(ProjectPath { project_id }): Path<ProjectPath>,
+    Json(TagEnabled { tag, enabled }): Json<TagEnabled>,
+) -> ApiResult<Json<Vec<NodeInfo>>> {
+    let project = get_project(&state, project_id).await?;
+    let mut project = project.write().await;
+    let changed = project
+        .set_tag_enabled(&tag, enabled)
+        .map_err(project_error)?;
+    if !changed.is_empty() {
+        publish_geometry(&state, project_id, &project, Vec::new());
+    }
+    Ok(Json(
+        changed
+            .into_iter()
+            .filter_map(|id| project.node(id))
+            .collect(),
+    ))
 }
 
 //--------------------------------------------------------------------------------------------------

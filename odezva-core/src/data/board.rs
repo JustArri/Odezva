@@ -105,6 +105,73 @@ impl LeaveOut {
     pub fn is_empty(&self) -> bool {
         self.layers.is_empty() && self.nets.is_empty()
     }
+
+    /// These and the layers and nets `tags` name, as `layer:B.Cu` and
+    /// `net:GND`: what a setup leaving out those tags keeps of a board.
+    pub fn with_tags(&self, tags: &[String]) -> LeaveOut {
+        let mut leave_out = self.clone();
+        for tag in tags {
+            if let Some((list, name)) = leave_out.list(tag)
+                && !list.iter().any(|known| known == name)
+            {
+                list.push(name.to_owned());
+            }
+        }
+        leave_out
+    }
+
+    /// Leaves out the layer or net `tag` names, or keeps it again; whether
+    /// that changed anything.
+    pub fn set(&mut self, tag: &str, leave_out: bool) -> bool {
+        let Some((list, name)) = self.list(tag) else {
+            return false;
+        };
+        let there = list.iter().any(|known| known == name);
+        if leave_out && !there {
+            list.push(name.to_owned());
+        } else if !leave_out && there {
+            list.retain(|known| known != name);
+        } else {
+            return false;
+        }
+        true
+    }
+
+    fn list<'a>(&mut self, tag: &'a str) -> Option<(&mut Vec<String>, &'a str)> {
+        if let Some(name) = tag.strip_prefix(LAYER_TAG) {
+            Some((&mut self.layers, name))
+        } else {
+            tag.strip_prefix(NET_TAG).map(|name| (&mut self.nets, name))
+        }
+    }
+}
+
+/// The prefixes of the tags a board's content carries.
+pub const LAYER_TAG: &str = "layer:";
+pub const NET_TAG: &str = "net:";
+
+/// The tags a board's content carries, with nothing stored: `layer:` and
+/// each layer's name, `net:` and each net's.
+pub fn tags(board: &kicad::Board) -> Vec<String> {
+    let mut tags: Vec<String> = board
+        .stack
+        .iter()
+        .map(|layer| match layer {
+            kicad::Layer::Copper { name, .. } | kicad::Layer::Dielectric { name, .. } => {
+                format!("{LAYER_TAG}{name}")
+            }
+        })
+        .collect();
+    let mut nets: Vec<&str> = board
+        .copper
+        .iter()
+        .map(|copper| copper.net.as_str())
+        .filter(|net| !net.is_empty())
+        .collect();
+    nets.sort();
+    nets.dedup();
+    tags.extend(nets.into_iter().map(|net| format!("{NET_TAG}{net}")));
+    tags
 }
 
 /// What becomes of a board's components.

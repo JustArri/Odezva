@@ -117,6 +117,7 @@ function nodeFields(info: NodeInfo): NodeInput {
     const common = {
         name: info.name,
         enabled: info.enabled,
+        tags: info.tags ?? [],
         transform: toSource(info.transform ?? {}) as TransformString,
         parent: info.parent ?? null,
         index: info.index
@@ -308,6 +309,34 @@ export const nodes = {
         });
     }
 };
+
+/**
+ * Enables or disables the nodes that carry `tag`, and on boards leaves out
+ * or keeps the layer or net it names; undone node by node, as it was.
+ */
+export async function setTagEnabled(target: Target, tag: string, enabled: boolean) {
+    const project = target.id;
+    const before = new Map((target.details?.geometry ?? []).map((info) => [info.id, info]));
+    const changed = ok(await api.setTagEnabled(project, { tag, enabled })).data;
+    const was = changed.flatMap((info) => {
+        const old = before.get(info.id);
+        return old ? [old] : [];
+    });
+    if (!was.length) return;
+    record(project, {
+        label: `${enabled ? 'enable' : 'disable'} tag ‘${tag}’`,
+        undo: async () => {
+            for (const info of was) {
+                const patch: NodePatch = {
+                    enabled: info.enabled,
+                    ...(info.kind === 'board' ? { leave_out: info.leave_out ?? {} } : {})
+                };
+                await api.updateNode(project, resolve(project, 'nodes', info.id), patch);
+            }
+        },
+        redo: () => api.setTagEnabled(project, { tag, enabled })
+    });
+}
 
 export const elements = collection<ProjectDetails['elements'][number], ElementInput, ElementPatch>(
     'elements',

@@ -1,5 +1,6 @@
 import type { Disabled, ProjectDetails, SolverSetupString } from '$lib/generated/editor/models';
 import { isInside } from '$lib/tree';
+import { tagOver } from '$lib/tags';
 
 /** The lists of a setup's `disabled`, as the API names them. */
 export type LeftOutKind = 'geometry' | 'elements' | 'excitations' | 'outputs';
@@ -29,10 +30,36 @@ export function withLeftOut(
     const list = on
         ? [...new Set([...current, id])].sort((a, b) => a - b)
         : current.filter((entry) => entry !== id);
-    const next: Disabled = { ...disabled, [kind]: list.length ? list : undefined };
-    for (const [key] of KINDS) if (!next[key]?.length) delete next[key];
-    return Object.keys(next).length ? next : undefined;
+    return tidy({ ...disabled, [kind]: list.length ? list : undefined });
 }
+
+/** `disabled` with geometry tag `tag` added or removed, the tags sorted. */
+export function withTagLeftOut(
+    disabled: Disabled | undefined,
+    tag: string,
+    on: boolean
+): Disabled | undefined {
+    const current = disabled?.tags ?? [];
+    const tags = on
+        ? [...new Set([...current, tag])].sort()
+        : current.filter((entry) => entry !== tag);
+    return tidy({ ...disabled, tags });
+}
+
+/** Without empty lists; `undefined` when nothing is left out. */
+function tidy(disabled: Disabled): Disabled | undefined {
+    for (const key of [...KINDS.map(([key]) => key), 'tags'] as const) {
+        if (!disabled[key]?.length) delete disabled[key];
+    }
+    return Object.keys(disabled).length ? disabled : undefined;
+}
+
+/** The tag a setup leaves node `id` out with, through it or a node it is in. */
+export const leftOutByTag = (
+    details: ProjectDetails,
+    disabled: Disabled | undefined,
+    id: number
+): string | null => tagOver(details, id, disabled?.tags ?? []);
 
 /** Whether a node is left out with a group or boolean the setup lists. */
 export function leftOutByGroup(
@@ -45,10 +72,13 @@ export function leftOutByGroup(
 
 /** "2 objects, 1 output": what a setup leaves out, as listed. */
 export function leftOutSummary(disabled: Disabled | undefined): string {
+    const tags = disabled?.tags?.length ?? 0;
     return KINDS.flatMap(([key, one, many]) => {
         const count = disabled?.[key]?.length ?? 0;
         return count ? [`${count} ${count === 1 ? one : many}`] : [];
-    }).join(', ');
+    })
+        .concat(tags ? [`${tags} ${tags === 1 ? 'tag' : 'tags'}`] : [])
+        .join(', ');
 }
 
 /**
@@ -85,7 +115,8 @@ export function setupsLeavingOut(
         .filter(
             (entry) =>
                 isLeftOut(entry.setup.disabled, 'geometry', id) ||
-                leftOutByGroup(details, entry.setup.disabled, parent)
+                leftOutByGroup(details, entry.setup.disabled, parent) ||
+                leftOutByTag(details, entry.setup.disabled, id) != null
         )
         .map((entry) => entry.name);
 }
