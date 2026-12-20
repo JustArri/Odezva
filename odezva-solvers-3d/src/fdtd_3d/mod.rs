@@ -239,15 +239,11 @@ impl Solver for Fdtd3dGpu {
             through Vulkan, Metal or DirectX 12; spectra and energies are summed in double \
             precision. Materials may vary in space and time, be dispersive or nonlinear; \
             perfect conductors with conformal walls, lossy metals, plane waves, waveguide and \
-            discrete ports, sources, lumped elements and Touchstone blocks, probes and \
-            monitors."
+            discrete ports, sources, lumped elements, diodes, circuits and Touchstone \
+            blocks, probes and monitors."
             .into();
-        // It steps in single precision on the GPU, and its elements'
-        // steps are linear: diodes and circuits stay on the CPU.
+        // It steps in single precision on the GPU.
         info.settings.retain(|setting| setting.key != "precision");
-        let capabilities = &mut info.capabilities;
-        capabilities.circuits = false;
-        capabilities.diodes = false;
         info
     }
 
@@ -1841,16 +1837,7 @@ impl<'a> Problem<'a> {
                         let first = edges
                             .planner(input)
                             .and_then(|mut planner| planner.affine(dt, dt, &[]))
-                            .map_err(failed)?
-                            .into_iter()
-                            .collect::<Option<Vec<_>>>()
-                            .ok_or_else(|| {
-                                failed(
-                                    "diodes and circuits are not stepped on the GPU yet; run \
-                                     the setup with the 3D FDTD"
-                                        .into(),
-                                )
-                            })?;
+                            .map_err(failed)?;
                         let elements = &self.edges.elements;
                         gpu::Lumped {
                             sheets: edges.gpu_sheets(size),
@@ -1892,13 +1879,15 @@ impl<'a> Problem<'a> {
                       drivers: &mut [Driver],
                       general: &mut General,
                       planner: &mut Option<odezva_fdtd::elements::Run>,
+                      solved: &[f64],
                       run: &recording::TimeRun,
                       start: usize,
                       next_check: usize|
          -> Result<(), SolverError> {
             // A batch ends where the extrapolation checks, so the fields
             // and their energy are there if the run stops.
-            let mut count = gpu::BATCH.min(steps - start);
+            // A diode or a circuit is solved on the CPU after each step.
+            let mut count = if gpu.sync() { 1 } else { gpu::BATCH }.min(steps - start);
             if extrapolation.is_some() && next_check > start {
                 count = count.min(next_check - start);
             }
@@ -1950,7 +1939,7 @@ impl<'a> Problem<'a> {
                         }
                     }
                     let affines = planner.affine(dt, time, &drive).map_err(failed)?;
-                    gpu.sheet_drives(&affines, &mut drives);
+                    gpu.sheet_drives(&affines, solved, &mut drives);
                 }
             }
             let energy: Vec<bool> = (start..start + count)
@@ -1981,12 +1970,18 @@ impl<'a> Problem<'a> {
             }
             if let Some(gpu) = &mut gpu {
                 if !gpu.holds(n) {
+                    // Each diode's and circuit's sheet E as the last
+                    // replay solved it, which the next step starts from.
+                    let solved = edge_run
+                        .as_ref()
+                        .map_or(Vec::new(), |edges| edges.sheets(&fields));
                     if !gpu.pending() {
                         launch(
                             gpu,
                             &mut drivers,
                             &mut general,
                             &mut planner,
+                            &solved,
                             &run,
                             n,
                             next_check,
@@ -1997,12 +1992,16 @@ impl<'a> Problem<'a> {
                     // back and recorded; but not past a check, which may
                     // stop the run.
                     let start = gpu.next_start();
-                    if start < steps && (extrapolation.is_none() || next_check > start) {
+                    if start < steps
+                        && !gpu.sync()
+                        && (extrapolation.is_none() || next_check > start)
+                    {
                         launch(
                             gpu,
                             &mut drivers,
                             &mut general,
                             &mut planner,
+                            &solved,
                             &run,
                             start,
                             next_check,

@@ -560,7 +560,8 @@ fn a_sphere_scatters_symmetrically_about_its_planes_of_symmetry() {
 /// Steps per second on a grid of about a million points: a dielectric
 /// sphere in an open box, 2 ns. `CELLS`, `DURATION` (ns), `THREADS` and
 /// `PRECISION` change the cells per wavelength, the time, the CPU's
-/// threads and precision.
+/// threads and precision; `LOAD`, `resistor` or `diode`, puts one across
+/// a 2 mm gap beside the sphere.
 fn speed_of(solver: &dyn Solver, id: &str) {
     let mut project = project(("60", "60", "60"), Boundary::Open, Boundary::Open);
     let sphere = material(&mut project, "4", "0");
@@ -576,6 +577,24 @@ fn speed_of(solver: &dyn Solver, id: &str) {
         .unwrap();
     plane_wave(&mut project, "0", "0", "0");
     probe(&mut project, Component::X, ("30", "30", "50"));
+    let load = match std::env::var("LOAD").as_deref() {
+        Ok("resistor") => Some(crate::data::element::Circuit::resistor("50")),
+        Ok("diode") => Some(crate::data::element::Circuit::Diode(Box::new(
+            serde_json::from_value(serde_json::json!({ "angle": "0", "pitch": "1" })).unwrap(),
+        ))),
+        _ => None,
+    };
+    if let Some(circuit) = load {
+        project
+            .create_element(crate::data::element::ElementInput {
+                placing: Default::default(),
+                name: "load".into(),
+                position: point("8", "30", "30"),
+                end: Some(point("10", "30", "30")),
+                circuit,
+            })
+            .unwrap();
+    }
     let cells = std::env::var("CELLS").unwrap_or_else(|_| "20".into());
     let duration = std::env::var("DURATION").unwrap_or_else(|_| "2".into());
     let setup = SolverSetup::new(id)
@@ -4418,6 +4437,11 @@ fn a_gpu_is_chosen_by_its_index_or_name() {
 
 /// The strip line's run on the CPU and on the GPU.
 fn strip_both(project: &mut Project) -> (Results<Array>, Results<Array>) {
+    strip_both_until(project, "200")
+}
+
+/// As `strip_both`, to `max_time` ns at most.
+fn strip_both_until(project: &mut Project, max_time: &str) -> (Results<Array>, Results<Array>) {
     let setup = |id: &str| {
         SolverSetup::new(id)
             .with("cells_per_wavelength", "30")
@@ -4426,7 +4450,7 @@ fn strip_both(project: &mut Project) -> (Results<Array>, Results<Array>) {
             .with_choice("stop", "energy_decay")
             .with("level_db", "-80")
             .with_choice("time_limit", "set")
-            .with("max_time", "200")
+            .with("max_time", max_time)
     };
     let cpu = run_on(project, setup("fdtd_3d"), &Fdtd3d).unwrap();
     let gpu = run_on(project, setup("fdtd_3d_gpu"), &Fdtd3dGpu).unwrap();
@@ -4641,6 +4665,101 @@ fn lossy_metal_runs_on_the_gpu_as_on_the_cpu() {
         worst / peak
     );
     assert!(worst < 1e-4 * peak, "the probe is off by {}", worst / peak);
+    assert!(
+        balance < 1e-3,
+        "the balance on the GPU is off by up to {balance}"
+    );
+}
+
+#[test]
+fn diodes_and_circuits_run_on_the_gpu_as_on_the_cpu() {
+    use crate::data::element::{Circuit, Diode};
+    if let Err(why) = super::gpu::probe() {
+        eprintln!("skipped: {why}");
+        return;
+    }
+    // A voltage source drives a diode and a circuit of a resistor and a
+    // diode in series across the strip line, hard enough to conduct.
+    let mut project = strip_line();
+    project
+        .create_excitation(ExcitationInput {
+            placing: Default::default(),
+            name: "drive".into(),
+            signal: None,
+            kind: ExcitationKind::VoltageSource {
+                position: point("0", "0", "20"),
+                end: Some(point("1", "0", "20")),
+                polarization: Polarization { angle: "0".into() },
+                pitch: "1".into(),
+                voltage: "2".into(),
+            },
+        })
+        .unwrap();
+    across(
+        &mut project,
+        "detector",
+        Circuit::Diode(Box::new(Diode {
+            angle: "0".into(),
+            pitch: "1".into(),
+            saturation_current: Some("1e-9".into()),
+            emission_coefficient: None,
+            series_resistance: Some("2".into()),
+            junction_capacitance: Some("0.2".into()),
+            junction_potential: None,
+            grading_coefficient: None,
+            depletion_coefficient: None,
+            transit_time: None,
+            breakdown_voltage: None,
+            breakdown_current: None,
+            temperature: None,
+            shunt_conductance: None,
+            parallel_capacitance: None,
+            bias: None,
+        })),
+    );
+    project
+        .create_element(crate::data::element::ElementInput {
+            placing: Default::default(),
+            name: "clipper".into(),
+            position: point("0", "0", "40"),
+            end: Some(point("1", "0", "40")),
+            circuit: Circuit::Netlist(Box::new(
+                serde_json::from_value(serde_json::json!({
+                    "angle": "180",
+                    "pitch": "1",
+                    "components": [
+                        { "type": "resistor", "name": "R", "nodes": ["1", "2"], "value": "20" },
+                        { "type": "diode", "name": "D", "nodes": ["2", "0"] }
+                    ]
+                }))
+                .unwrap(),
+            )),
+        })
+        .unwrap();
+    probe(&mut project, Component::X, ("0.5", "0", "10"));
+    probe(&mut project, Component::X, ("0.5", "0", "50"));
+    energy_balance(&mut project);
+    // A diode's junction keeps a slow tail; 20 ns hold the pulse and its
+    // clipping.
+    let (cpu, gpu) = strip_both_until(&mut project, "20");
+    for index in 0..2 {
+        let (_, _, a) = signal(&cpu, index);
+        let (_, _, b) = signal(&gpu, index);
+        let peak = a.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+        let worst = a
+            .iter()
+            .zip(&b)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f64::max);
+        eprintln!("probe {index}: off by {:.2e} of {peak:.3e}", worst / peak);
+        assert!(
+            worst < 1e-4 * peak,
+            "probe {index}: off by {}",
+            worst / peak
+        );
+    }
+    let balance = balances_differ(&cpu, &gpu);
+    eprintln!("the balance off by {balance:.2e}");
     assert!(
         balance < 1e-3,
         "the balance on the GPU is off by up to {balance}"

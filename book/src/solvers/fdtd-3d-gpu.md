@@ -9,15 +9,14 @@ the GPU, spectra and energies are summed in f64 on the CPU. Its results
 agree with the 3D FDTD's to between 10⁻⁷ and 10⁻⁵ of their largest
 values ([design](../design/fdtd-3d.md#on-a-gpu)).
 
-It takes all that the 3D FDTD takes but diodes, circuits and
-Bloch-periodic runs: materials averaged
+It takes all that the 3D FDTD takes but Bloch-periodic runs: materials averaged
 where they meet, that may vary in space and time, be dispersive or
 nonlinear; perfect conductors with conformal walls and lossy metals,
 every boundary with
 a convolutional PML on open faces, plane waves at any angle, waveguide
 ports with port signals, discrete ports, voltage and current sources,
-lumped elements whose values may vary in time, Touchstone blocks of up
-to 15 poles, probes, field monitors at frequencies and at
+lumped elements whose values may vary in time, diodes, circuits,
+Touchstone blocks of up to 15 poles, probes, field monitors at frequencies and at
 times, extrapolated stops, and the energy balance, but for what
 dispersive materials absorb,
 whose polarizations stay on the GPU. It needs
@@ -62,7 +61,12 @@ vary in time. The GPU gathers each sheet's E as the update left it, and
 the engine replays the step from it on the CPU, in double precision, so
 the elements' books, the ports' waves and the energy balance are the
 3D FDTD's own. Diodes and circuits solve each step by Newton's method,
-which the GPU does not; a setup with one runs on the 3D FDTD. A lossy
+which stays on the CPU: with one in the setup the GPU takes one step at
+a time, the CPU solves them from the E the step left, and their E goes
+back before the next step. That costs some 0.5 ms a step on an RTX 3090
+under WSL, so a run with a diode pays on a large grid: a diode beside
+the sphere below took 2.6 s against the 3D FDTD's 3.5 s at 20 cells per
+wavelength, and 5.1 s against 35 s at 40. A lossy
 metal's walls add their surface impedance's memory in the walls' kernel,
 and a kernel after H's corrections steps the impedance's currents and
 keeps what the energy balance reads.
@@ -80,7 +84,8 @@ end a check later or sooner than on the CPU.
 A dielectric sphere in an open box, 2 ns, on an RTX 3090 against 32
 threads of a Ryzen 9 7950X3D, each run alone (`cargo test --release -p odezva-solvers-3d
 speed -- --ignored --nocapture`, `CELLS` setting the cells per
-wavelength):
+wavelength, `LOAD=diode` or `LOAD=resistor` putting one beside the
+sphere):
 
 | Cells per wavelength | Steps | `fdtd_3d` | `fdtd_3d_gpu` | Faster |
 |---|---|---|---|---|

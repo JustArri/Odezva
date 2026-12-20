@@ -40,6 +40,11 @@ const SURFACE_LIST: u32 = {SURFACE_LIST}u;
 const WALL_WORDS: u32 = 6u;
 const SHEET_WORDS: u32 = 8u;
 const SHEET_STATE: u32 = 32u;
+// A sheet's flag: stepped by its map, held at its drive, or solved on the
+// CPU.
+const MAPPED: u32 = 0u;
+const PINNED: u32 = 1u;
+const SOLVED: u32 = 2u;
 const DT: f32 = {DT};
 const NARROW: bool = {NARROW};
 
@@ -251,6 +256,18 @@ fn surfaces_h(@builtin(global_invocation_id) id: vec3<u32>) {
     lumped[s] = bitcast<u32>(after);
 }
 
+// Before a step, each diode's and circuit's E as the CPU solved it from
+// the last step's, sent as its drive.
+@compute @workgroup_size(64)
+fn solved_e(@builtin(global_invocation_id) id: vec3<u32>) {
+    let k = id.x;
+    if k >= SHEETS || lumped[SHEET_WORDS * k + 7u] != SOLVED {
+        return;
+    }
+    let h = SHEET_WORDS * k;
+    f[lumped[h]] = drives[step.k * ROW + WAVES + GV + k] / real(lumped[h + 1u]);
+}
+
 // Word `w` of a sheet's coefficients: at `coef` in `lumped`, or where they
 // vary in time, at `moving` in this step's drives.
 fn coefficient(w: u32, coef: u32, moving: u32) -> f32 {
@@ -279,13 +296,18 @@ fn sheets_e(@builtin(global_invocation_id) id: vec3<u32>) {
     let s = lumped[h + 6u];
     let free = g * f[place];
     lumped[FREE + k] = bitcast<u32>(free);
+    // A diode or a circuit: the CPU solves it from `free`, and its E comes
+    // back before the next step.
+    if lumped[h + 7u] == SOLVED {
+        return;
+    }
     let drive = drives[step.k * ROW + WAVES + GV + k];
     var beta = drive;
     for (var j = 0u; j < n; j++) {
         beta += coefficient(1u + j, coef, moving) * real(lumped[s + j]);
     }
     var e = drive;
-    if lumped[h + 7u] == 0u {
+    if lumped[h + 7u] == MAPPED {
         e = (free - cb * beta) / (1.0 + cb * coefficient(0u, coef, moving));
     }
     var next: array<f32, SHEET_STATE>;

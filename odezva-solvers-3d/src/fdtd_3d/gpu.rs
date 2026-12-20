@@ -53,10 +53,17 @@ pub(super) const SHEET_STATE: usize = 32;
 pub(super) struct Lumped {
     pub sheets: Vec<GpuSheet>,
     /// Each sheet's first step, whose map every step takes where the
-    /// sheet's values do not vary in time.
-    pub first: Vec<Affine>,
+    /// sheet's values do not vary in time; `None` for a diode or a
+    /// circuit, whose step the CPU solves between the GPU's.
+    pub first: Vec<Option<Affine>>,
     pub varies: Vec<bool>,
 }
+
+/// A sheet's flag: stepped by its map, held at its drive (a voltage
+/// source), or set by the CPU before each step (a diode or a circuit).
+const MAPPED: u32 = 0;
+const PINNED: u32 = 1;
+const SOLVED: u32 = 2;
 
 /// A sheet's map's coefficients: α, c, A and a, as the shader reads them.
 fn affine_words(affine: &Affine) -> impl Iterator<Item = f32> + '_ {
@@ -236,6 +243,9 @@ struct Pipelines {
     /// sheets after E's update, with their counts.
     surfaces_h: Option<(wgpu::ComputePipeline, usize)>,
     sheets_e: Option<(wgpu::ComputePipeline, usize)>,
+    /// Diodes' and circuits' E as the CPU solved it, put back before a
+    /// step.
+    solved_e: Option<(wgpu::ComputePipeline, usize)>,
     /// The general points' keeping before the step, with their count,
     /// and their step after each update, E's and H's with their counts.
     keep: Option<(wgpu::ComputePipeline, usize)>,
@@ -266,6 +276,9 @@ pub(super) struct Gpu {
     /// What every step gathers first beyond the fields: the sheets' E,
     /// then the surfaces' middle H and wall's E.
     extras: usize,
+    /// Whether a diode's or a circuit's step is solved on the CPU between
+    /// the GPU's, so that a batch takes one step.
+    sync: bool,
     aux: (usize, usize),
     gather_capacity: usize,
     groups: usize,
@@ -645,6 +658,19 @@ impl Gpu {
             .zip(&lumped.varies)
             .enumerate()
         {
+            let Some(first) = first else {
+                lumped_words[SHEET_WORDS * k..SHEET_WORDS * (k + 1)].copy_from_slice(&[
+                    sheet.place as u32,
+                    float(sheet.g),
+                    float(sheet.cb),
+                    0,
+                    NONE,
+                    NONE,
+                    0,
+                    SOLVED,
+                ]);
+                continue;
+            };
             let n = first.c.len();
             if n > SHEET_STATE {
                 return Err(format!(
@@ -671,7 +697,7 @@ impl Gpu {
                 coef,
                 varying,
                 state,
-                u32::from(first.pinned),
+                if first.pinned { PINNED } else { MAPPED },
             ]);
         }
         let free_at = lumped_words.len();
@@ -964,6 +990,11 @@ impl Gpu {
             surfaces_h: some(surfaces.len(), "surfaces_h")
                 .map(|pipeline| (pipeline, surfaces.len())),
             sheets_e: some(sheet_count, "sheets_e").map(|pipeline| (pipeline, sheet_count)),
+            solved_e: lumped
+                .first
+                .iter()
+                .any(Option::is_none)
+                .then(|| (pipeline("solved_e"), sheet_count)),
             keep: some(counts[0] + counts[1], "keep_all")
                 .map(|pipeline| (pipeline, counts[0] + counts[1])),
             general_e: some(counts[0], "general_e").map(|pipeline| (pipeline, counts[0])),
@@ -985,8 +1016,12 @@ impl Gpu {
                 .varies
                 .iter()
                 .zip(&lumped.first)
-                .map(|(&varies, first)| varies.then(|| 1 + first.c.len() * (first.c.len() + 2)))
+                .map(|(&varies, first)| {
+                    let first = first.as_ref().filter(|_| varies)?;
+                    Some(1 + first.c.len() * (first.c.len() + 2))
+                })
                 .collect(),
+            sync: lumped.first.iter().any(Option::is_none),
             extras: extra_count,
             aux: (ae, ah),
             gather_capacity,
@@ -1026,18 +1061,24 @@ impl Gpu {
         self.values
     }
 
+    /// Whether each batch takes one step, a diode's or a circuit's being
+    /// solved on the CPU between.
+    pub fn sync(&self) -> bool {
+        self.sync
+    }
+
     /// Appends a step's sheets' part of its drives, from their maps for
-    /// the step: each sheet's drive, then the varying ones' coefficients.
-    pub fn sheet_drives(&self, affines: &[Option<Affine>], drives: &mut Vec<f32>) {
-        let affine = |k: usize| {
-            affines[k]
-                .as_ref()
-                .expect("the GPU steps only linear sheets")
-        };
-        drives.extend((0..self.sheets).map(|k| affine(k).drive as f32));
+    /// the step: each sheet's drive, or for a diode or a circuit its
+    /// sheet's E as the CPU solved it, `solved`; then the varying ones'
+    /// coefficients.
+    pub fn sheet_drives(&self, affines: &[Option<Affine>], solved: &[f64], drives: &mut Vec<f32>) {
+        drives.extend((0..self.sheets).map(|k| match &affines[k] {
+            Some(affine) => affine.drive as f32,
+            None => solved[k] as f32,
+        }));
         for (k, varying) in self.varying.iter().enumerate() {
             if varying.is_some() {
-                drives.extend(affine_words(affine(k)));
+                drives.extend(affine_words(affines[k].as_ref().expect("a varying map")));
             }
         }
     }
@@ -1134,6 +1175,10 @@ impl Gpu {
             for (k, (step_reads, slot)) in reads.iter().zip(&slots).enumerate() {
                 let offset = [(k as u64 * STEP_STRIDE) as u32];
                 pass.set_bind_group(0, &buffers.bind_group, &offset);
+                if let Some((pipeline, count)) = &p.solved_e {
+                    pass.set_pipeline(pipeline);
+                    pass.dispatch_workgroups(linear(*count), 1, 1);
+                }
                 if let Some((pipeline, count)) = &p.keep {
                     pass.set_pipeline(pipeline);
                     pass.dispatch_workgroups(linear(*count), 1, 1);
