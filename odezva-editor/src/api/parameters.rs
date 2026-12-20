@@ -150,9 +150,39 @@ async fn update_parameter(
 ) -> ApiResult<Json<ParameterChanges>> {
     let project = get_project(&state, project_id).await?;
     let mut project = project.write().await;
+    let renamed = update.name.is_some();
     let changes = project
         .update_parameter(parameter_id, update)
         .map_err(project_error)?;
+    // Sweeps name the parameters they sweep, and follow a rename.
+    if renamed
+        && let Some(name) = changes
+            .updated
+            .iter()
+            .find(|info| info.id == parameter_id)
+            .map(|info| info.name.clone())
+    {
+        let updated: Vec<_> = project
+            .sweeps()
+            .into_iter()
+            .filter(|info| {
+                info.sweep
+                    .parameters
+                    .iter()
+                    .any(|swept| swept.parameter == name)
+            })
+            .collect();
+        if !updated.is_empty() {
+            state.publish(
+                project_id,
+                &project,
+                ProjectChangeKind::Sweeps {
+                    updated,
+                    deleted: Vec::new(),
+                },
+            );
+        }
+    }
 
     if !changes.updated.is_empty() {
         state.publish(

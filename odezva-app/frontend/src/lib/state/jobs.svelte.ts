@@ -1,7 +1,13 @@
 import * as editorApi from '$lib/generated/editor/api';
 import * as api from '$lib/generated/runtime/api';
 import { ApiError, errorMessage, ok } from '$lib/api/fetch';
-import type { ErrorBody, ModelIssue, ProjectId, SetupId } from '$lib/generated/editor/models';
+import type {
+    ErrorBody,
+    ModelIssue,
+    ProjectId,
+    SetupId,
+    SweepId
+} from '$lib/generated/editor/models';
 import type {
     CombineBody,
     DiagnosticResultArray,
@@ -10,7 +16,8 @@ import type {
     JobSpec,
     Phase,
     Progress,
-    SplitBy
+    SplitBy,
+    SweepSpec
 } from '$lib/generated/runtime/models';
 import { forgetJob, jobHome, on, setJobHome } from '$lib/api/services';
 import {
@@ -176,6 +183,38 @@ export async function runSetup(project: ProjectId, setup: SetupId, service?: str
         const url = target(spec, service);
         const job = ok(await api.submitJob(spec, on(url))).data;
         setJobHome(job.id, url);
+        return job;
+    } catch (error) {
+        if (error instanceof ApiError && error.code === 'not_runnable') {
+            const body = error.body as ErrorBody;
+            throw new RunRefused(body.message, body.issues ?? []);
+        }
+        throw error;
+    }
+}
+
+/**
+ * Runs a sweep: takes its spec from the editor and submits it to the least
+ * busy job service that hosts its solver, whose workers run the points; or,
+ * with `services`, spreads the points over theirs. Throws `RunRefused`
+ * with the issues when the setup cannot run.
+ */
+export async function runSweep(
+    project: ProjectId,
+    sweep: SweepId,
+    services: string[] = []
+): Promise<Job> {
+    try {
+        const spec = ok(await editorApi.sweepSpec(project, sweep)).data as SweepSpec;
+        const home =
+            services.length > 0
+                ? (pickJobService((url) => services.includes(url))?.url ?? services[0])
+                : target(spec.spec as JobSpec);
+        const addresses = services.map((url) =>
+            url === home ? 'here' : new URL(url, window.location.href).origin
+        );
+        const job = ok(await api.sweepJob({ sweep: spec, services: addresses }, on(home))).data;
+        setJobHome(job.id, home);
         return job;
     } catch (error) {
         if (error instanceof ApiError && error.code === 'not_runnable') {

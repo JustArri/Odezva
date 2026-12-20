@@ -11,6 +11,7 @@
     import { formatAgo, now } from '$lib/time.svelte';
     import DiagnosticView from './DiagnosticView.svelte';
     import ResultView from './ResultView.svelte';
+    import SweepOverlay from './SweepOverlay.svelte';
 
     let { store }: { store: ProjectStore } = $props();
 
@@ -28,9 +29,13 @@
         return value == null ? null : Number(value) || 0;
     });
 
-    function show(next: Job | null, index = 0, diagnostic = false) {
+    // In a sweep job, `?point=` picks the point whose results are listed.
+    const point = $derived(Number(page.url.searchParams.get('point') ?? 0) || 0);
+
+    function show(next: Job | null, index = 0, diagnostic = false, at = point) {
         const params = new URLSearchParams();
         if (next) params.set('job', next.id);
+        if (next && next.id === job?.id && at) params.set('point', String(at));
         if (diagnostic) params.set('diagnostic', String(index));
         else if (index) params.set('id', String(index));
         const query = params.size ? `?${params}` : '';
@@ -93,12 +98,24 @@
         };
     });
 
+    const points = $derived(results?.points ?? []);
+    /** Whether an entry is listed: in a sweep job, the chosen point's. */
+    const listed = (entry: { point?: number | null }) =>
+        points.length === 0 || entry.point === point;
+    const pointLabel = (index: number) =>
+        (points[index] ?? []).map((value) => `${value.parameter} = ${value.value}`).join(', ');
+    /** The first listed result or diagnostic, for a newly chosen point. */
+    function showPoint(at: number) {
+        const first = results?.outputs.findIndex((entry) => entry.point === at) ?? -1;
+        return show(job, Math.max(first, 0), false, at);
+    }
+
     const diagnostics = $derived(results?.diagnostics ?? []);
     const diagnostic = $derived(
         diagnosticIndex == null ? null : (diagnostics[diagnosticIndex] ?? null)
     );
     const result = $derived(
-        diagnostic ? null : (results?.outputs[resultIndex] ?? results?.outputs[0] ?? null)
+        diagnostic ? null : (results?.outputs[resultIndex] ?? results?.outputs.find(listed) ?? null)
     );
     const snapshotOutput = $derived(
         snapshot?.outputs.find((entry) => entry.id === result?.output) ?? null
@@ -168,6 +185,24 @@
         {/if}
     </div>
 
+    {#if points.length}
+        <div class="border-line flex flex-wrap items-center gap-3 border-b px-5 py-2 text-xs">
+            <label class="flex items-center gap-2">
+                <span class="text-muted">Sweep point</span>
+                <select
+                    class="control"
+                    value={point}
+                    onchange={(event) => showPoint(Number(event.currentTarget.value))}>
+                    {#each points.keys() as index (index)}
+                        <option value={index}>{index} · {pointLabel(index)}</option>
+                    {/each}
+                </select>
+            </label>
+            <span class="text-faint">
+                {points.length} points; a point that failed has no results.
+            </span>
+        </div>
+    {/if}
     {#if results?.warnings?.length}
         <ul
             class="border-line text-warn max-h-32 shrink-0 overflow-auto border-b px-5 py-2 text-xs"
@@ -189,44 +224,48 @@
         <div class="flex min-h-0 flex-1">
             <ul class="border-line w-56 shrink-0 overflow-auto border-r py-2" aria-label="Results">
                 {#each results.outputs as entry, index (index)}
-                    <li>
-                        <button
-                            type="button"
-                            class={[
-                                'w-full px-4 py-1.5 text-left',
-                                entry === result ? 'selected-row' : 'hover:bg-row'
-                            ]}
-                            aria-current={entry === result}
-                            onclick={() => show(job, index)}>
-                            <div class="truncate">{entry.name}</div>
-                            <div class="text-faint truncate text-xs">
-                                {entry.terminal != null
-                                    ? `${terminalLabel(store.details, entry.terminal)} · `
-                                    : ''}{kinds[entry.data.type]}
-                            </div>
-                        </button>
-                    </li>
-                {/each}
-                {#if diagnostics.length}
-                    <li class="eyebrow px-4 pt-4 pb-1">Solver data</li>
-                    {#each diagnostics as entry, index (index)}
+                    {#if listed(entry)}
                         <li>
                             <button
                                 type="button"
                                 class={[
                                     'w-full px-4 py-1.5 text-left',
-                                    entry === diagnostic ? 'selected-row' : 'hover:bg-row'
+                                    entry === result ? 'selected-row' : 'hover:bg-row'
                                 ]}
-                                aria-current={entry === diagnostic}
-                                onclick={() => show(job, index, true)}>
+                                aria-current={entry === result}
+                                onclick={() => show(job, index)}>
                                 <div class="truncate">{entry.name}</div>
                                 <div class="text-faint truncate text-xs">
                                     {entry.terminal != null
-                                        ? terminalLabel(store.details, entry.terminal)
-                                        : 'whole job'}
+                                        ? `${terminalLabel(store.details, entry.terminal)} · `
+                                        : ''}{kinds[entry.data.type]}
                                 </div>
                             </button>
                         </li>
+                    {/if}
+                {/each}
+                {#if diagnostics.length}
+                    <li class="eyebrow px-4 pt-4 pb-1">Solver data</li>
+                    {#each diagnostics as entry, index (index)}
+                        {#if listed(entry)}
+                            <li>
+                                <button
+                                    type="button"
+                                    class={[
+                                        'w-full px-4 py-1.5 text-left',
+                                        entry === diagnostic ? 'selected-row' : 'hover:bg-row'
+                                    ]}
+                                    aria-current={entry === diagnostic}
+                                    onclick={() => show(job, index, true)}>
+                                    <div class="truncate">{entry.name}</div>
+                                    <div class="text-faint truncate text-xs">
+                                        {entry.terminal != null
+                                            ? terminalLabel(store.details, entry.terminal)
+                                            : 'whole job'}
+                                    </div>
+                                </button>
+                            </li>
+                        {/if}
                     {/each}
                 {/if}
             </ul>
@@ -245,6 +284,9 @@
                             {parameters}
                             {field}
                             snapshotUnits={snapshot?.units} />
+                        {#if points.length}
+                            <SweepOverlay {store} {job} {results} {result} />
+                        {/if}
                     {/key}
                 {/if}
             </div>

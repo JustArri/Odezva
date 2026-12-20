@@ -1,5 +1,6 @@
 //! The tools no one operation covers, as they span services or wait:
-//! running a setup, waiting for a job, and listing the job services. All
+//! running a setup or a sweep, waiting for a job, and listing the job
+//! services. All
 //! else belongs in a service's API, where it becomes a tool by itself.
 
 use crate::bridge::{Bridge, compact, encode, failure, get_json, scalar, success};
@@ -107,6 +108,34 @@ pub fn tools(editor: bool, jobs: bool, names: Option<&[String]>) -> Vec<Tool> {
             false,
             service("the least busy one"),
         );
+        add(
+            "run_sweep",
+            "Runs a parameter sweep of an open project: takes its sweep spec from the \
+             editor (the setup's job spec and every point's parameter values) and submits it \
+             to a job service, the least busy unless `service` names one, as a sweep job \
+             whose points are jobs of their own. Answers the queued sweep job and its \
+             service; wait for it. A point whose values make the model invalid fails alone, \
+             named in the results' warnings. Each result of the sweep job names its `point`, \
+             an index into the results' `points`; give `point` to network, Touchstone and VTK \
+             exports.",
+            json!({
+                "project_id": { "type": "string", "description": "The open project's id." },
+                "sweep_id": { "type": "integer", "minimum": 0, "description": "The sweep's id." },
+                "spread": {
+                    "description": "Run the points on the workers of several job services: \
+                        `true` for every job service, or the names of those that run them. \
+                        By default the sweep job's own service runs them all. The sweep job \
+                        stays on `service`, by default the first named or the least busy.",
+                    "oneOf": [
+                        { "type": "boolean" },
+                        { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+                    ],
+                },
+            }),
+            &["project_id", "sweep_id"],
+            false,
+            service("the least busy one"),
+        );
     }
     add(
         "jobs_wait",
@@ -147,6 +176,7 @@ pub async fn call(
 ) -> CallToolResult {
     let outcome = match name {
         "run_setup" => run_setup(bridge, arguments).await,
+        "run_sweep" => run_sweep(bridge, arguments).await,
         "jobs_wait" => wait(bridge, arguments, waiting).await,
         "jobs_services" => Ok(services(bridge).await),
         _ => Err(format!("there is no tool {name}")),
@@ -225,6 +255,67 @@ async fn run_setup(
     let response = bridge.services[service]
         .backend
         .send(Method::POST, uri.into(), Some(body))
+        .await?;
+    bridge.remember(service, &response);
+    if !(200..300).contains(&response.status) {
+        return Ok(bridge.answer(service, uri, response));
+    }
+    let job: Value = serde_json::from_slice(&response.body).map_err(|error| error.to_string())?;
+    Ok(success(
+        json!({ "service": bridge.services[service].name, "job": job }).to_string(),
+    ))
+}
+
+async fn run_sweep(
+    bridge: &Bridge,
+    arguments: Map<String, Value>,
+) -> Result<CallToolResult, String> {
+    let editor = bridge.editor().ok_or("there is no project editor")?;
+    let project = scalar("project_id", argument(&arguments, "project_id")?)?;
+    let sweep = scalar("sweep_id", argument(&arguments, "sweep_id")?)?;
+    let uri = format!(
+        "/api/projects/{}/sweeps/{}/sweep-spec",
+        encode(&project),
+        encode(&sweep)
+    );
+    let spec = bridge.services[editor]
+        .backend
+        .send(Method::GET, uri.clone(), None)
+        .await?;
+    if spec.status != 200 {
+        return Ok(bridge.answer(editor, &uri, spec));
+    }
+    let spread: Vec<usize> = match arguments.get("spread") {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => Vec::new(),
+        Some(Value::Bool(true)) => bridge.job_services().map(|(index, _)| index).collect(),
+        Some(Value::Array(names)) if !names.is_empty() => names
+            .iter()
+            .map(|name| bridge.named(name))
+            .collect::<Result<_, _>>()?,
+        Some(_) => return Err("`spread` is true or a list of job services".into()),
+    };
+    let service = match arguments.get("service").filter(|name| !name.is_null()) {
+        Some(name) => bridge.named(name)?,
+        None if arguments.get("spread").is_some_and(Value::is_array) => spread[0],
+        None => bridge.least_busy().await?,
+    };
+    let sweep: Value = serde_json::from_slice(&spec.body).map_err(|error| error.to_string())?;
+    let services: Vec<String> = spread
+        .iter()
+        .map(|&index| match index == service {
+            true => "here".to_owned(),
+            false => bridge.services[index].backend.address().to_owned(),
+        })
+        .collect();
+    let uri = "/api/jobs/sweep";
+    let body = json!({ "sweep": sweep, "services": services });
+    let response = bridge.services[service]
+        .backend
+        .send(
+            Method::POST,
+            uri.into(),
+            Some(body.to_string().into_bytes()),
+        )
         .await?;
     bridge.remember(service, &response);
     if !(200..300).contains(&response.status) {

@@ -31,6 +31,7 @@ mod parameters;
 pub mod projects;
 mod setups;
 mod signals;
+mod sweeps;
 
 const VERSION: &str = env!("APP_VERSION");
 
@@ -133,6 +134,7 @@ pub fn api_router() -> OpenApiRouter<AppState> {
                 .merge(tagged(excitations::router(), "excitations"))
                 .merge(tagged(outputs::router(), "outputs"))
                 .merge(tagged(setups::router(), "setups"))
+                .merge(tagged(sweeps::router(), "sweeps"))
                 .merge(tagged(model::router(), "model")),
         );
 
@@ -171,6 +173,7 @@ pub fn project_error(error: ProjectError) -> ApiError {
         | ProjectError::ElementNotFound(_)
         | ProjectError::OutputNotFound(_)
         | ProjectError::SetupNotFound(_)
+        | ProjectError::SweepNotFound(_)
         | ProjectError::Engine(
             EngineError::InvalidParameterId | EngineError::InvalidExpressionId,
         ) => ErrorCode::NotFound,
@@ -347,6 +350,99 @@ mod tests {
         assert_eq!(state["model"]["revision"], 1);
     }
 
+    #[tokio::test]
+    async fn sweeps_are_edited_and_follow_a_renamed_parameter() {
+        let router = router().with_state(AppState::new(Default::default()));
+        let call = |method: &str, uri: String, body: serde_json::Value| {
+            let router = router.clone();
+            let request = axum::http::Request::builder()
+                .method(method)
+                .uri(uri)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap();
+            async move {
+                let response = router.oneshot(request).await.unwrap();
+                let status = response.status();
+                let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+                    .await
+                    .unwrap();
+                let body = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+                (status, body)
+            }
+        };
+        let (_, project) = call(
+            "POST",
+            "/api/projects".into(),
+            serde_json::json!({ "name": "swept", "frequencies_of_interest": { "start": "1", "end": "2" } }),
+        )
+        .await;
+        let base = format!("/api/projects/{}", project["id"].as_str().unwrap());
+        let (_, parameter) = call(
+            "POST",
+            format!("{base}/parameters"),
+            serde_json::json!({ "name": "w", "expression": "1" }),
+        )
+        .await;
+        call(
+            "POST",
+            format!("{base}/setups"),
+            serde_json::json!({ "name": "run", "setup": { "solver": "fdtd_1d" } }),
+        )
+        .await;
+        let sweep = serde_json::json!({
+            "name": "widths", "setup": 0,
+            "parameters": [{ "parameter": "w", "values": { "from": 1, "to": 3, "step": 0.5 } }],
+        });
+        let (status, created) = call("POST", format!("{base}/sweeps"), sweep).await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        assert_eq!(created["points"], 5);
+        assert!(created.get("combine").is_none(), "all is the default");
+
+        let id = parameter["parameter"]["id"].clone();
+        call(
+            "PATCH",
+            format!("{base}/parameters/{id}"),
+            serde_json::json!({ "name": "width" }),
+        )
+        .await;
+        let (_, sweeps) = call("GET", format!("{base}/sweeps"), serde_json::Value::Null).await;
+        assert_eq!(sweeps[0]["parameters"][0]["parameter"], "width");
+        let (status, body) = call(
+            "DELETE",
+            format!("{base}/parameters/{id}"),
+            serde_json::Value::Null,
+        )
+        .await;
+        assert_eq!(
+            (status, &body["code"]),
+            (StatusCode::CONFLICT, &"in_use".into())
+        );
+
+        let (status, body) = call(
+            "PATCH",
+            format!("{base}/sweeps/0"),
+            serde_json::json!({ "parameters": [{ "parameter": "h", "values": { "list": ["1"] } }] }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        // An empty domain cannot run, so neither can its sweep.
+        let (status, body) = call(
+            "GET",
+            format!("{base}/sweeps/0/sweep-spec"),
+            serde_json::Value::Null,
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        let (status, _) = call(
+            "DELETE",
+            format!("{base}/sweeps/0"),
+            serde_json::Value::Null,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+    }
+
     #[test]
     fn openapi_names_units_as_they_are_serialized() {
         let openapi = serde_json::to_value(api_router().into_openapi()).unwrap();
@@ -385,6 +481,8 @@ mod tests {
             "/api/projects/{project_id}/outputs/{output_id}",
             "/api/projects/{project_id}/setups/{setup_id}",
             "/api/projects/{project_id}/setups/{setup_id}/job-spec",
+            "/api/projects/{project_id}/sweeps/{sweep_id}",
+            "/api/projects/{project_id}/sweeps/{sweep_id}/sweep-spec",
             "/api/projects/{project_id}/model/update",
             "/api/saved-projects/{project_id}/open",
         ] {

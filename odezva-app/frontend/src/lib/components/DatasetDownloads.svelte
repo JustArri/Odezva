@@ -12,6 +12,7 @@
         fileName,
         vtk = null,
         copy = 0,
+        point = null,
         bare = false
     }: {
         job: JobId;
@@ -23,6 +24,8 @@
         vtk?: 'snapshot' | 'series' | null;
         /** The output's copy, in copy nodes. */
         copy?: number;
+        /** In a sweep job, the result's point. */
+        point?: number | null;
         /** Only the list, where something around it folds it, such as a side card. */
         bare?: boolean;
     } = $props();
@@ -86,7 +89,7 @@
         {#if vtk && typeof output === 'number'}
             <a
                 class="text-accent inline-flex items-center gap-1 text-xs hover:underline"
-                href={vtkUrl(job, output, copy)}
+                href={vtkUrl(job, output, copy, point)}
                 download
                 title={vtk === 'series'
                     ? 'Every frame as VTK rectilinear grids with a .pvd collection, zipped, for ParaView, VisIt or PyVista'

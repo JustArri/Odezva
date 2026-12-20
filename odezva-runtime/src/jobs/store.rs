@@ -412,6 +412,7 @@ impl JobStore {
                 name: result.name,
                 copy: result.copy,
                 terminal: result.terminal,
+                point: result.point,
                 data,
             });
         }
@@ -419,6 +420,7 @@ impl JobStore {
             outputs,
             diagnostics: Vec::new(),
             warnings: index.warnings,
+            points: index.points,
         })
     }
 
@@ -483,14 +485,21 @@ impl JobStore {
         })
     }
 
-    /// Output `output`'s S-matrix with its arrays loaded.
-    fn s_matrix(&self, id: JobId, output: OutputId) -> Result<StoredSMatrix, StoreError> {
+    /// Output `output`'s S-matrix with its arrays loaded; in a sweep job,
+    /// point `point`'s.
+    fn s_matrix(
+        &self,
+        id: JobId,
+        output: OutputId,
+        point: Option<usize>,
+    ) -> Result<StoredSMatrix, StoreError> {
         let missing = || StoreError::NoSMatrix { job: id, output };
         let index = self.results(id)?;
+        check_point(&index, point)?;
         let matrix = index
             .outputs
             .into_iter()
-            .filter(|result| result.output == output)
+            .filter(|result| result.output == output && result.point == point)
             .find_map(|result| match result.data {
                 OutputData::SMatrix(matrix) => Some(matrix),
                 _ => None,
@@ -537,6 +546,7 @@ impl JobStore {
         &self,
         id: JobId,
         output: OutputId,
+        point: Option<usize>,
         parameters: NetworkParameters,
         reference_impedances: Option<&[f64]>,
     ) -> Result<Array, StoreError> {
@@ -545,7 +555,7 @@ impl JobStore {
             values,
             frequencies,
             references,
-        } = self.s_matrix(id, output)?;
+        } = self.s_matrix(id, output, point)?;
         let count = matrix.terminals.len();
         let to = impedances(reference_impedances, count)?;
         if to.is_some() && parameters != NetworkParameters::S {
@@ -568,6 +578,7 @@ impl JobStore {
         &self,
         id: JobId,
         output: OutputId,
+        point: Option<usize>,
         options: &TouchstoneOptions,
         program: &str,
     ) -> Result<(String, String), StoreError> {
@@ -576,7 +587,20 @@ impl JobStore {
             values,
             frequencies,
             references: own,
-        } = self.s_matrix(id, output)?;
+        } = self.s_matrix(id, output, point)?;
+        let values_at = point.map(|point| {
+            let index = self
+                .results(id)
+                .map(|index| index.points)
+                .unwrap_or_default();
+            index.get(point).map_or_else(String::new, |values| {
+                values
+                    .iter()
+                    .map(|value| format!("{} = {}", value.parameter, value.value))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+        });
         let spec = self.spec(id)?;
         // A reference that follows its line's impedance over frequency is
         // fixed at its value at the mode frequency: a file has one per port.
@@ -646,6 +670,9 @@ impl JobStore {
             format!("Project: {}", spec.project.name()),
             format!("Output: {name}, job {id}"),
         ];
+        if let (Some(point), Some(values)) = (point, &values_at) {
+            comments.push(format!("Sweep point {point}: {values}"));
+        }
         if parameters == NetworkParameters::S {
             let list: Vec<String> = references.iter().map(|r| format!("{r} Ω")).collect();
             comments.push(format!("Reference impedances: {}", list.join(", ")));
@@ -700,7 +727,10 @@ impl JobStore {
             references: &references,
             comments: &comments,
         };
-        let stem = file_stem(&name, "network");
+        let stem = match point {
+            Some(point) => format!("{}_p{point}", file_stem(&name, "network")),
+            None => file_stem(&name, "network"),
+        };
         Ok((
             format!("{stem}.{}", touchstone.extension()),
             touchstone.write(),
@@ -718,12 +748,14 @@ impl JobStore {
         id: JobId,
         output: OutputId,
         copy: u32,
+        point: Option<usize>,
     ) -> Result<(String, &'static str, Vec<u8>), StoreError> {
         let index = self.results(id)?;
+        check_point(&index, point)?;
         let result = index
             .outputs
             .into_iter()
-            .find(|result| result.output == output && result.copy == copy)
+            .find(|result| result.output == output && result.copy == copy && result.point == point)
             .ok_or_else(|| StoreError::Invalid(format!("job {id} has no output {output}")))?;
         let spec = self.spec(id)?;
         let field = spec
@@ -1055,6 +1087,9 @@ impl JobStore {
 
         let spec = self.spec(id)?;
         let model = spec.build_model();
+        let project = spec
+            .project()
+            .map_err(|error| StoreError::Invalid(error.to_string()))?;
         let interest = &model.frequencies_of_interest;
         let band = Span {
             start: request
@@ -1072,7 +1107,7 @@ impl JobStore {
                 .iter()
                 .filter_map(|excitation| {
                     Some(
-                        Waveform::of_model(&spec.project, &model, excitation.signal)
+                        Waveform::of_model(&project, &model, excitation.signal)
                             .ok()?
                             .end(),
                     )
@@ -1224,6 +1259,7 @@ impl JobStore {
         let Some(Location {
             job,
             service: Some(service),
+            dataset,
         }) = &array.location
         else {
             return Ok(self.dataset_path(id, owner, array));
@@ -1240,7 +1276,12 @@ impl JobStore {
             StoreError::Remote(format!("dataset '{}' is kept by {service}", array.dataset))
         })?;
         let bytes = peers
-            .npy(&dataset_url(service, *job, owner, &array.dataset))
+            .npy(&dataset_url(
+                service,
+                *job,
+                owner,
+                dataset.as_deref().unwrap_or(&array.dataset),
+            ))
             .map_err(StoreError::Remote)?;
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir)?;
@@ -1254,16 +1295,30 @@ impl JobStore {
     /// Where an array is, with its job or with the part on this service
     /// that keeps it.
     pub(crate) fn dataset_path(&self, id: JobId, owner: &Owner, array: &ArrayRef) -> PathBuf {
-        let id = match &array.location {
-            Some(Location { job, service: None }) => *job,
-            _ => id,
+        let (id, name) = match &array.location {
+            Some(Location {
+                job,
+                service: None,
+                dataset,
+            }) => (*job, dataset.as_ref()),
+            _ => (id, None),
         };
         let data = self.dir(id).join("data");
         let dir = match owner {
             Owner::Output(output) => data.join(output.to_string()),
             Owner::Diagnostic(diagnostic) => data.join("diagnostics").join(diagnostic),
         };
-        dir.join(array.file_name())
+        match name {
+            // Kept by a part under its own name.
+            Some(name) => dir.join(
+                ArrayRef {
+                    dataset: name.clone(),
+                    ..array.clone()
+                }
+                .file_name(),
+            ),
+            None => dir.join(array.file_name()),
+        }
     }
 
     /// Deletes a job and its results.
@@ -1274,6 +1329,24 @@ impl JobStore {
         }
         fs::remove_dir_all(dir)?;
         Ok(())
+    }
+}
+
+/// That a sweep job's result is asked for by its point, and only a sweep
+/// job's.
+fn check_point(index: &Results<ArrayRef>, point: Option<usize>) -> Result<(), StoreError> {
+    match (index.points.len(), point) {
+        (0, None) => Ok(()),
+        (0, Some(_)) => Err(StoreError::Invalid(
+            "only a sweep job's results have points".into(),
+        )),
+        (_, None) => Err(StoreError::Invalid(
+            "a sweep job has one result per point; name the point".into(),
+        )),
+        (count, Some(point)) if point >= count => {
+            Err(StoreError::Invalid(format!("the sweep has {count} points")))
+        }
+        _ => Ok(()),
     }
 }
 

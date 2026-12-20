@@ -8,6 +8,7 @@ use crate::{
     events::{JobDeleted, JobProgress, Notification},
     jobs::{
         Combination, Job, JobId, JobSpec, JobState, Phase, Progress, SplitBy, SubmitError,
+        SweepSpec,
         combine::combine,
         solver::{
             JobError, Mesher, RunContext, Solver, check_supported, mesh_job, port_modes_job,
@@ -282,6 +283,15 @@ impl JobManager {
     pub fn rerun(&self, id: JobId) -> Result<Job, JobsError> {
         let old = self.job(id)?;
         let spec = self.store.spec(id)?;
+        if let Some(parts) = &old.parts
+            && parts.iter().any(|part| part.values.is_some())
+        {
+            let points = parts
+                .iter()
+                .map(|part| part.values.clone().unwrap_or_default())
+                .collect();
+            return self.sweep(&SweepSpec { spec, points }, &split::services_of(parts));
+        }
         if let Some(parts) = &old.parts {
             let by = if parts.iter().any(|part| part.band.is_some()) {
                 SplitBy::Band
@@ -321,6 +331,7 @@ impl JobManager {
             part_of: None,
             excitations: None,
             band: None,
+            values: None,
             ..source
         };
         self.enqueue(job, &spec)
@@ -776,6 +787,7 @@ mod tests {
             excitations: None,
             part_of: None,
             band: None,
+            values: None,
         }
     }
 

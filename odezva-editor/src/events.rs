@@ -11,6 +11,7 @@ use odezva_core::data::{
     project::{ParameterChanges, ProjectId},
     setup::{SetupId, SetupInfo},
     signal::{SignalId, SignalInfo},
+    sweep::{SweepId, SweepInfo},
     units::{Interval, Units},
 };
 use serde::Serialize;
@@ -116,6 +117,11 @@ pub enum ProjectChangeKind {
     Setups {
         updated: Vec<SetupInfo>,
         deleted: Vec<SetupId>,
+    },
+    /// Sweeps created or changed, with their full new state, and deleted.
+    Sweeps {
+        updated: Vec<SweepInfo>,
+        deleted: Vec<SweepId>,
     },
     Model {
         model: Model,

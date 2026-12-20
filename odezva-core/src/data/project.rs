@@ -31,6 +31,7 @@ use crate::{
         placing::{AnchorPoint, End, end_of},
         setup::{SetupId, SetupInfo, SetupInput, SetupPatch, Setups, SolverSetup, Switchable},
         signal::{SignalId, SignalInfo, SignalInput, SignalPatch, Signals},
+        sweep::{Sweep, SweepId, SweepInfo, SweepPatch, Sweeps},
         units::{Interval, Units},
     },
     expressions::{
@@ -143,6 +144,12 @@ pub enum ProjectError {
     #[error("{0}")]
     InvalidSetup(String),
 
+    #[error("sweep {0} not found")]
+    SweepNotFound(SweepId),
+
+    #[error("{0}")]
+    InvalidSweep(String),
+
     #[error("{0}")]
     DimensionMismatch(String),
 
@@ -253,6 +260,9 @@ pub struct ProjectDefinition {
     pub(crate) excitations: Excitations,
     pub(crate) outputs: Outputs,
     pub(crate) setups: Setups,
+    /// Parameter sweeps, each running a setup at several points.
+    #[serde(default, skip_serializing_if = "Sweeps::is_empty")]
+    pub(crate) sweeps: Sweeps,
     /// The KiCad board files board nodes use, by their hash.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) boards: BoardFiles,
@@ -290,6 +300,9 @@ pub struct NextIds {
 
     #[serde(skip_serializing_if = "is_zero")]
     pub setups: usize,
+
+    #[serde(skip_serializing_if = "is_zero")]
+    pub sweeps: usize,
 }
 
 fn is_zero(count: &usize) -> bool {
@@ -396,6 +409,7 @@ impl ProjectDefinition {
             excitations: self.excitations.items.next_id(),
             outputs: self.outputs.items.next_id(),
             setups: self.setups.items.next_id(),
+            sweeps: self.sweeps.items.next_id(),
         }
     }
 
@@ -409,6 +423,7 @@ impl ProjectDefinition {
         self.excitations.items.resume_from(next.excitations)?;
         self.outputs.items.resume_from(next.outputs)?;
         self.setups.items.resume_from(next.setups)?;
+        self.sweeps.items.resume_from(next.sweeps)?;
         self.next_ids = self.counted_next_ids();
         Ok(())
     }
@@ -1087,6 +1102,25 @@ impl ProjectDefinition {
         self.outputs.validate(self.domain.dimension())?;
         self.validate_places()?;
         self.setups.validate()?;
+        self.sweeps.validate()?;
+        for (_, sweep) in self.sweeps.iter() {
+            if self.setups.get(sweep.setup).is_none() {
+                return Err(format!(
+                    "sweep '{}' runs setup {}, which does not exist",
+                    sweep.name, sweep.setup
+                ));
+            }
+            if let Some(swept) = sweep
+                .parameters
+                .iter()
+                .find(|swept| self.expressions.parameter_id(&swept.parameter).is_none())
+            {
+                return Err(format!(
+                    "sweep '{}' sweeps `{}`, which is no parameter",
+                    sweep.name, swept.parameter
+                ));
+            }
+        }
         for (_, setup) in self.setups.iter() {
             if let Some(missing) = setup
                 .setup()
@@ -1281,6 +1315,7 @@ impl Project {
             excitations: Excitations::default(),
             outputs: Outputs::default(),
             setups: Setups::default(),
+            sweeps: Sweeps::default(),
             boards: BoardFiles::default(),
             meshes: MeshFiles::default(),
             next_ids: NextIds::default(),
@@ -1527,8 +1562,23 @@ impl Project {
         }
 
         // Renaming is the only step that can fail, so it goes first.
+        let old_name = self
+            .definition
+            .expressions
+            .parameter(id)
+            .map(|parameter| parameter.name().to_owned());
         let mut changes = match update.name {
-            Some(name) => self.definition.expressions.set_parameter_name(id, name)?,
+            Some(name) => {
+                let changes = self
+                    .definition
+                    .expressions
+                    .set_parameter_name(id, name.clone())?;
+                // Sweeps name the parameters they sweep.
+                if let Some(old) = old_name {
+                    self.definition.sweeps.rename_parameter(&old, &name);
+                }
+                changes
+            }
             None => ChangeSet::default(),
         };
         if let Some(description) = update.description {
@@ -1550,6 +1600,15 @@ impl Project {
     }
 
     pub fn delete_parameter(&mut self, id: ParameterId) -> Result<ParameterChanges, ProjectError> {
+        if let Some(parameter) = self.definition.expressions.parameter(id) {
+            let users = self.definition.sweeps.using_parameter(parameter.name());
+            if !users.is_empty() {
+                return Err(ProjectError::InUse {
+                    entity: format!("parameter '{}'", parameter.name()),
+                    users,
+                });
+            }
+        }
         let changes =
             self.definition
                 .expressions
@@ -2396,9 +2455,84 @@ impl Project {
     }
 
     pub fn delete_setup(&mut self, id: SetupId) -> Result<(), ProjectError> {
+        let users = self.definition.sweeps.using_setup(id);
+        if let Some(setup) = self.definition.setups.get(id)
+            && !users.is_empty()
+        {
+            return Err(ProjectError::InUse {
+                entity: format!("setup '{}'", setup.name()),
+                users,
+            });
+        }
         let definition = &mut self.definition;
         let changes = definition.setups.delete(id, &mut definition.expressions)?;
         self.finish_entity_edit(&changes);
+        Ok(())
+    }
+
+    pub fn sweeps(&self) -> Vec<SweepInfo> {
+        self.definition.sweeps.infos()
+    }
+
+    pub fn sweep(&self, id: SweepId) -> Option<SweepInfo> {
+        self.definition.sweeps.info(id)
+    }
+
+    pub fn create_sweep(&mut self, sweep: Sweep) -> Result<SweepId, ProjectError> {
+        self.check_sweep_references(&sweep)?;
+        let id = self.definition.sweeps.create(sweep)?;
+        self.record_edit();
+        Ok(id)
+    }
+
+    /// Applies a patch, all of it or nothing.
+    pub fn update_sweep(&mut self, id: SweepId, patch: SweepPatch) -> Result<(), ProjectError> {
+        let mut sweep = self
+            .definition
+            .sweeps
+            .get(id)
+            .ok_or(ProjectError::SweepNotFound(id))?
+            .clone();
+        if let Some(setup) = patch.setup {
+            sweep.setup = setup;
+        }
+        if let Some(parameters) = &patch.parameters {
+            sweep.parameters = parameters.clone();
+        }
+        self.check_sweep_references(&sweep)?;
+        self.definition.sweeps.update(id, patch)?;
+        self.record_edit();
+        Ok(())
+    }
+
+    pub fn delete_sweep(&mut self, id: SweepId) -> Result<(), ProjectError> {
+        self.definition.sweeps.delete(id)?;
+        self.record_edit();
+        Ok(())
+    }
+
+    /// A sweep's setup and parameters, which must exist. Sweeping changes
+    /// no model, so a sweep edit leaves the project clean.
+    fn check_sweep_references(&self, sweep: &Sweep) -> Result<(), ProjectError> {
+        if self.definition.setups.get(sweep.setup).is_none() {
+            return Err(ProjectError::InvalidSweep(format!(
+                "there is no setup {}",
+                sweep.setup
+            )));
+        }
+        for swept in &sweep.parameters {
+            if self
+                .definition
+                .expressions
+                .parameter_id(&swept.parameter)
+                .is_none()
+            {
+                return Err(ProjectError::InvalidSweep(format!(
+                    "there is no parameter `{}`",
+                    swept.parameter
+                )));
+            }
+        }
         Ok(())
     }
 
@@ -2568,7 +2702,7 @@ mod tests {
             units::{FrequencyUnit, LengthUnit},
         },
         expressions::engine::ExpressionValue,
-        jobs::{JobSpec, SubmitError},
+        jobs::{JobSpec, ParameterValue, SubmitError},
     };
 
     const VACUUM: MaterialId = MaterialId(0);
@@ -2770,6 +2904,152 @@ mod tests {
         assert_eq!(model.revision, 2);
         assert_eq!(model.geometry[0].id, layer);
         assert_eq!(end(&model.geometry[0]), Some(2e-3));
+    }
+
+    #[test]
+    fn a_job_specs_values_stand_in_for_its_parameters() {
+        let mut project = project();
+        let (width, _) = project
+            .create_parameter("w".into(), String::new(), "0.5".into())
+            .unwrap();
+        project
+            .create_parameter("h".into(), String::new(), "2 * w".into())
+            .unwrap();
+        add(&mut project, "0", "h");
+        let snapshot = |project: &Project| -> Project {
+            serde_json::from_value(serde_json::to_value(project).unwrap()).unwrap()
+        };
+        let value = |parameter: &str, value: &str| ParameterValue {
+            parameter: parameter.into(),
+            value: value.into(),
+        };
+        let mut spec = JobSpec {
+            project: snapshot(&project),
+            setup: crate::data::setup::SetupId(0),
+            project_id: None,
+            excitations: None,
+            part_of: None,
+            band: None,
+            values: Some(vec![value("w", "1.5")]),
+        };
+
+        // As if `w` were edited, `h` following it; the snapshot unchanged.
+        project
+            .update_parameter(
+                width,
+                ParameterUpdate {
+                    expression: Some("1.5".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let edited = project.update_model();
+        let valued = spec.build_model();
+        assert_eq!(end(&valued.geometry[0]), Some(3e-3));
+        assert_eq!(end(&valued.geometry[0]), end(&edited.geometry[0]));
+        assert_eq!(spec.project().unwrap().fingerprint(), project.fingerprint());
+        assert_ne!(spec.project.fingerprint(), project.fingerprint());
+
+        for (values, refused) in [
+            (vec![value("x", "1")], "there is no parameter `x`"),
+            (vec![value("w", "1"), value("w", "2")], "`w` is given twice"),
+            (vec![value("w", "1 +")], "`w`: "),
+        ] {
+            spec.values = Some(values);
+            let error = spec.project().err().unwrap().to_string();
+            assert!(error.contains(refused), "{error}");
+        }
+    }
+
+    #[test]
+    fn sweeps_follow_their_parameters_and_setups() {
+        use crate::data::sweep::{Combine, SweepValues, SweptParameter};
+        let mut project = project();
+        let (width, _) = project
+            .create_parameter("w".into(), String::new(), "0.5".into())
+            .unwrap();
+        let setup = project
+            .create_setup(SetupInput {
+                name: "run".into(),
+                setup: SolverSetup::new("fdtd_1d"),
+            })
+            .unwrap();
+        let swept = |parameter: &str| SweptParameter {
+            parameter: parameter.into(),
+            values: SweepValues::Count {
+                from: 1.0,
+                to: 2.0,
+                count: 3,
+            },
+        };
+        let sweep = |parameter: &str| Sweep {
+            name: "widths".into(),
+            setup,
+            parameters: vec![swept(parameter)],
+            combine: Combine::All,
+        };
+        assert!(matches!(
+            project.create_sweep(sweep("x")),
+            Err(ProjectError::InvalidSweep(_))
+        ));
+        let id = project.create_sweep(sweep("w")).unwrap();
+        assert_eq!(project.sweep(id).unwrap().points, 3);
+
+        // A rename follows into the sweep; a swept parameter and a swept
+        // setup stay.
+        project
+            .update_parameter(
+                width,
+                ParameterUpdate {
+                    name: Some("width".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            project.sweep(id).unwrap().sweep.parameters[0].parameter,
+            "width"
+        );
+        assert!(matches!(
+            project.delete_parameter(width),
+            Err(ProjectError::InUse { .. })
+        ));
+        assert!(matches!(
+            project.delete_setup(setup),
+            Err(ProjectError::InUse { .. })
+        ));
+        assert!(
+            project
+                .update_sweep(
+                    id,
+                    SweepPatch {
+                        combine: Some(Combine::Together),
+                        parameters: Some(vec![
+                            swept("width"),
+                            SweptParameter {
+                                parameter: "width".into(),
+                                values: SweepValues::List {
+                                    list: vec!["1".into()],
+                                },
+                            },
+                        ]),
+                        ..Default::default()
+                    },
+                )
+                .is_err()
+        );
+        assert_eq!(project.sweep(id).unwrap().sweep.combine, Combine::All);
+
+        // Saved and loaded alike, the id counter kept.
+        let json = serde_json::to_value(&project).unwrap();
+        assert_eq!(json["sweeps"]["0"]["parameters"][0]["values"]["count"], 3);
+        let mut loaded: Project = serde_json::from_value(json).unwrap();
+        assert_eq!(loaded.sweeps(), project.sweeps());
+        loaded.delete_sweep(id).unwrap();
+        let next = loaded.create_sweep(sweep("width")).unwrap();
+        assert_ne!(next, id);
+        loaded.delete_sweep(next).unwrap();
+        loaded.delete_setup(setup).unwrap();
     }
 
     #[test]

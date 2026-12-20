@@ -37,6 +37,8 @@ import type {
     SignalKindString,
     SignalPatch,
     SolverSetupString,
+    Sweep,
+    SweepPatch,
     TransformString,
     Units
 } from '$lib/generated/editor/models';
@@ -427,6 +429,20 @@ export const setups = collection<ProjectDetails['setups'][number], SetupInput, S
         remove: (project, id) => api.deleteSetup(project, id)
     }
 );
+
+export const sweeps = collection<ProjectDetails['sweeps'][number], Sweep, SweepPatch>('sweeps', {
+    noun: 'sweep',
+    list: (details) => details.sweeps,
+    state: (info) => ({
+        name: info.name,
+        setup: info.setup,
+        parameters: info.parameters,
+        combine: info.combine ?? 'all'
+    }),
+    create: async (project, input) => ok(await api.createSweep(project, input)).data.id,
+    update: (project, id, patch) => api.updateSweep(project, id, patch),
+    remove: (project, id) => api.deleteSweep(project, id)
+});
 
 export const parameters = collection<
     ProjectDetails['parameters'][number],
