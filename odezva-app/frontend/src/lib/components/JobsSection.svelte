@@ -20,6 +20,7 @@
         isOutdated,
         phaseLabels,
         projectJobs,
+        nestParts,
         rerunJob,
         RunRefused,
         runSetup,
@@ -36,7 +37,7 @@
 
     let { store }: { store: ProjectStore } = $props();
 
-    const jobs = $derived(projectJobs(store.id));
+    const jobs = $derived(nestParts(projectJobs(store.id)));
     const selectedJob = $derived(
         jobs.find((job) => job.id === page.url.searchParams.get('id')) ?? null
     );
@@ -364,10 +365,10 @@
                                     onclick={(event) =>
                                         tick(job, event.currentTarget.checked, event.shiftKey)} />
                             </td>
-                            <td class="px-2 py-1.5">
+                            <td class={['py-1.5 pr-2', job.part_of ? 'pl-6' : 'pl-2']}>
                                 <div class="flex min-w-0 items-center gap-2">
                                     <span class="truncate" title={job.setup_name}>
-                                        {job.setup_name}
+                                        {job.part_of ? 'Part' : job.setup_name}
                                     </span>
                                     <span
                                         class="text-faint hidden shrink-0 font-mono text-xs xl:inline"
@@ -385,8 +386,22 @@
                                 <div class="text-faint truncate text-xs">
                                     {#if job.combination}
                                         combined from {shortId(job.combination.source)}
+                                    {:else if job.part_of && job.excitations}
+                                        {job.excitations.length === 1
+                                            ? 'excitation'
+                                            : 'excitations'}
+                                        {job.excitations
+                                            .map(
+                                                (id) =>
+                                                    store.details?.excitations.find(
+                                                        (entry) => entry.id === id
+                                                    )?.name ?? id
+                                            )
+                                            .join(', ')}
                                     {:else}
-                                        {solverName(job.solver)}
+                                        {solverName(job.solver)}{job.parts
+                                            ? ` · split in ${job.parts.length}`
+                                            : ''}
                                     {/if}
                                     {#if jobServices().length > 1}
                                         · {jobServiceName(job)}

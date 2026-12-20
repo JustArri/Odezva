@@ -260,7 +260,7 @@ Left from the [conversion results](conversion.md):
   `net:` tags; setups leave tags out, a tag is enabled or disabled at
   once, and the geometry is listed by tag
   ([design](geometry-tree.md#tags)).
-- **Split jobs**: proposed (2026-12-20, [design](split-jobs.md)): one
+- **Split jobs**: done (2026-12-20, [design](split-jobs.md)): one
   job's runs split into parts on several job services, a group job on
   one of them following the parts and joining their results; small
   results are joined and large ones stay where they were made, and a job

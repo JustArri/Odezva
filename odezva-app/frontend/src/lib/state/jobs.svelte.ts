@@ -39,6 +39,25 @@ export function projectJobs(project: ProjectId): Job[] {
     return jobs.filter((job) => job.project === project);
 }
 
+/**
+ * `list` with the parts of each split job right after it, in their order;
+ * a part whose split job is not listed stays where it is.
+ */
+export function nestParts(list: Job[]): Job[] {
+    const listed = new Set(list.map((job) => job.id));
+    const byId = new Map(list.map((job) => [job.id, job]));
+    const nested: Job[] = [];
+    for (const job of list) {
+        if (job.part_of && listed.has(job.part_of)) continue;
+        nested.push(job);
+        for (const part of job.parts ?? []) {
+            const found = byId.get(part.job);
+            if (found) nested.push(found);
+        }
+    }
+    return nested;
+}
+
 /** Phases of a running job, in words. */
 export const phaseLabels: Record<Phase, string> = {
     preparing: 'Preparing',
@@ -156,6 +175,35 @@ export async function runSetup(project: ProjectId, setup: SetupId, service?: str
         const url = target(spec, service);
         const job = ok(await api.submitJob(spec, on(url))).data;
         setJobHome(job.id, url);
+        return job;
+    } catch (error) {
+        if (error instanceof ApiError && error.code === 'not_runnable') {
+            const body = error.body as ErrorBody;
+            throw new RunRefused(body.message, body.issues ?? []);
+        }
+        throw error;
+    }
+}
+
+/**
+ * Runs a setup as a split job: its excitations divided into parts that the
+ * workers of `services` run at once, joined on the least busy of them.
+ * The services call each other at the addresses the GUI knows them by.
+ */
+export async function splitSetup(
+    project: ProjectId,
+    setup: SetupId,
+    services: string[]
+): Promise<Job> {
+    try {
+        const spec = ok(await editorApi.jobSpec(project, setup)).data as JobSpec;
+        const home = pickJobService((url) => services.includes(url))?.url ?? services[0];
+        if (!home) throw new Error('No connected job service runs the setup');
+        const addresses = services.map((url) =>
+            url === home ? 'here' : new URL(url, window.location.href).origin
+        );
+        const job = ok(await api.splitJob({ spec, services: addresses }, on(home))).data;
+        setJobHome(job.id, home);
         return job;
     } catch (error) {
         if (error instanceof ApiError && error.code === 'not_runnable') {

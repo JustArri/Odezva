@@ -1,8 +1,7 @@
 # Split jobs
 
 Status: proposed on 2026-12-20; the choices below were made with the user
-that day. Phases 1 (parts), 2 (joining on one service) and 3 (parts on
-other services) are built; phase 4 (the clients) is not.
+that day, and all four phases were built the same day.
 
 A setup with several ports runs one excitation at a time, so a four-port
 3D run is four solves in a row. With several job services
@@ -179,8 +178,14 @@ call any address a request names:
    clients read every array from the service they asked, and the GUI
    needs no change to show a split job's results. Only `http://`: TLS
    would need a client the workspace does not have.
-4. **Clients**: the GUI's split run and group jobs, and `run_setup`'s
-   `split`.
+4. **Clients** (built 2026-12-20): the GUI's split run and group jobs,
+   and `run_setup`'s `split`.
+
+   As built: the GUI splits over every connected service that runs the
+   solver, the split job on the least busy, others called at the
+   addresses the GUI knows; the Run menu shows when there are several
+   services or one with several workers. `run_setup` keeps the split job
+   on `service`, else the first service named, else the least busy.
 
 ## Open questions
 

@@ -34,7 +34,11 @@ A few tools are not one operation, as they span services or wait:
 
 - `run_setup` runs a setup of an open project on the least busy job
   service, or the one its `service` names, and answers the job and the
-  service.
+  service. With `split` (`true`, or the names of job services) it runs as
+  a [split job](jobs.md#split-jobs): its excitations in parts on the
+  services' workers at once, joined into one job to wait for. The
+  services call each other at the addresses this server knows them by,
+  so give it addresses they can reach.
 - `jobs_wait` waits for a job to end, ten minutes at most by default
   (`timeout`, in seconds, up to an hour), sending progress meanwhile. If
   time runs out it answers the job as it is, with `timed_out`.

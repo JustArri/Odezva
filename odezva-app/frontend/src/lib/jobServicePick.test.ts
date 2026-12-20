@@ -12,6 +12,7 @@ function service(
     const status: ServiceStatus = {
         name,
         version: '0',
+        instance: name,
         workers,
         running,
         queued,
