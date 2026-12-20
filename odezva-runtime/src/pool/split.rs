@@ -382,8 +382,17 @@ impl JobManager {
     /// Deletes an ended part, wherever it runs.
     pub(super) fn delete_part(&self, part: &Part) {
         match &part.service {
-            None => match self.store.delete(part.job) {
-                Ok(()) => self.publish_deleted(part.job),
+            None => match self.store.job(part.job).and_then(|job| {
+                self.store.delete(part.job)?;
+                Ok(job)
+            }) {
+                Ok(job) => {
+                    self.publish_deleted(part.job);
+                    // A split sweep point's own parts.
+                    for inner in job.parts.iter().flatten() {
+                        self.delete_part(inner);
+                    }
+                }
                 Err(StoreError::JobNotFound(_)) => {}
                 Err(error) => tracing::warn!("deleting part {} failed: {error}", part.job),
             },
@@ -870,6 +879,20 @@ impl JobManager {
         limit: u64,
         renamed: Option<String>,
     ) -> Result<ArrayRef, String> {
+        // Already left with a part of the part, a split sweep point's: it
+        // stays there.
+        if let Some(location) = array.location.clone() {
+            return Ok(ArrayRef {
+                location: Some(Location {
+                    dataset: location
+                        .dataset
+                        .or_else(|| renamed.is_some().then(|| array.dataset.clone())),
+                    ..location
+                }),
+                dataset: renamed.unwrap_or(array.dataset),
+                ..array
+            });
+        }
         let Some(service) = &part.service else {
             let source = self.store.dataset_path(part.job, owner, &array);
             let size = fs::metadata(&source)
@@ -1553,11 +1576,15 @@ mod tests {
         };
 
         // Values a parameter would not take are refused before any runs.
-        let refused = manager.sweep(&sweep(&["60", "2 *"]), &[]).unwrap_err();
+        let refused = manager
+            .sweep(&sweep(&["60", "2 *"]), &[], None)
+            .unwrap_err();
         assert!(refused.to_string().contains("point 1"), "{refused}");
 
         // A line shorter than its probe's position cannot be meshed alone.
-        let group = manager.sweep(&sweep(&["100", "60", "-5"]), &[]).unwrap();
+        let group = manager
+            .sweep(&sweep(&["100", "60", "-5"]), &[], None)
+            .unwrap();
         let parts = group.parts.clone().unwrap();
         assert_eq!(parts.len(), 3);
         assert_eq!(parts[1].values, Some(value("60")));
@@ -1655,7 +1682,7 @@ mod tests {
         // Left with their points, the arrays read the same through the
         // sweep job, each from its own point under its own name there.
         manager.set_copy_limit(0);
-        let kept = manager.sweep(&sweep(&["100", "60"]), &[]).unwrap();
+        let kept = manager.sweep(&sweep(&["100", "60"]), &[], None).unwrap();
         let kept = finished(manager, kept.id);
         let index = manager.store().results(kept.id).unwrap();
         assert!(index.outputs.iter().all(|result| {
@@ -1672,6 +1699,106 @@ mod tests {
         let kept = manager.store().load_results(kept.id).unwrap();
         assert_eq!(s(&kept, Some(1)), s(&alone, None));
         assert_eq!(s(&kept, Some(0)), s(&results, Some(0)));
+    }
+
+    /// Each point of a split sweep is a split job of its own; the sweep
+    /// gives what an unsplit one does, arrays left with a point's parts
+    /// read through it, and a rerun splits its points again.
+    #[test]
+    fn a_sweep_splits_each_point_by_band() {
+        use crate::jobs::{ParameterValue, PointSplit, SweepSpec};
+
+        let fixture = start(Arc::new(odezva_solvers_1d::fdtd_1d::Fdtd1d), 2);
+        let manager = &fixture.manager;
+        let project = project(
+            SolverSetup::new("fdtd_1d")
+                .with("cells_per_wavelength", "30")
+                .with("min_cell_size", "0.01")
+                .with("frequency_points", "101")
+                .with_choice("stop", "energy_decay")
+                .with("level_db", "-100"),
+            Some("50"),
+        );
+        let sweep = SweepSpec {
+            spec: spec(&project),
+            points: ["100", "60"]
+                .iter()
+                .map(|value| {
+                    vec![ParameterValue {
+                        parameter: "length".into(),
+                        value: (*value).into(),
+                    }]
+                })
+                .collect(),
+        };
+        let split = PointSplit {
+            by: SplitBy::Band,
+            parts: None,
+        };
+        let s = |results: &Results<Array>, point: usize| {
+            results
+                .outputs
+                .iter()
+                .find_map(|result| match (&result.data, result.point == Some(point)) {
+                    (OutputData::SMatrix(matrix), true) => {
+                        Some(matrix.values.data.complex_values().unwrap().to_vec())
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+
+        let whole = manager.sweep(&sweep, &[], None).unwrap();
+        let whole = finished(manager, whole.id);
+        manager.set_copy_limit(0);
+        let group = manager.sweep(&sweep, &[], Some(split)).unwrap();
+        let points = group.parts.clone().unwrap();
+        let group = finished(manager, group.id);
+        let inner: Vec<Vec<Part>> = points
+            .iter()
+            .map(|point| manager.job(point.job).unwrap().parts.unwrap())
+            .collect();
+        assert!(
+            inner
+                .iter()
+                .all(|parts| parts.len() == 2 && parts.iter().all(|part| part.band.is_some()))
+        );
+        let index = manager.store().results(group.id).unwrap();
+        // The joined spectra stay with their points, the rest with the
+        // points' parts.
+        let (mut at_points, mut at_parts) = (0, 0);
+        for result in &index.outputs {
+            let _ = result.data.clone().map(|_, array| {
+                let at = array.location.expect("left where it was made").job;
+                if points.iter().any(|point| point.job == at) {
+                    at_points += 1;
+                } else {
+                    assert!(inner.iter().flatten().any(|part| part.job == at));
+                    at_parts += 1;
+                }
+                Ok::<_, ()>(())
+            });
+        }
+        assert!(at_points > 0 && at_parts > 0, "{at_points} {at_parts}");
+        let (a, b) = (
+            manager.store().load_results(group.id).unwrap(),
+            manager.store().load_results(whole.id).unwrap(),
+        );
+        for point in 0..2 {
+            let off = worst(&s(&a, point), &s(&b, point));
+            assert!(off < 1e-4, "point {point} off by {off}");
+        }
+
+        let again = manager.rerun(group.id).unwrap();
+        let again = finished(manager, again.id);
+        let first = &again.parts.unwrap()[0];
+        let parts = manager.job(first.job).unwrap().parts.unwrap();
+        assert!(parts.iter().all(|part| part.band.is_some()));
+
+        manager.delete(group.id).unwrap();
+        for part in points.iter().chain(inner.iter().flatten()) {
+            assert!(manager.job(part.job).is_err(), "{} kept", part.job);
+        }
     }
 
     #[test]

@@ -195,7 +195,8 @@ impl JobSpec {
         }
     }
 
-    /// A copy of this spec running only `excitations`: a part of it.
+    /// A copy of this spec running only `excitations`: a part of it, with
+    /// its parameter values.
     pub fn part(&self, excitations: Vec<ExcitationId>) -> Result<Self, SubmitError> {
         Ok(Self {
             project: serde_json::to_value(&self.project)
@@ -206,7 +207,7 @@ impl JobSpec {
             excitations: Some(excitations),
             part_of: None,
             band: None,
-            values: None,
+            values: self.values.clone(),
         })
     }
 
@@ -606,6 +607,19 @@ pub enum SplitBy {
     /// The frequencies: each part runs every excitation over a slice of
     /// them.
     Band,
+}
+
+/// How a sweep splits each of its points: every point a split job of its
+/// own, its parts on the sweep's services.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PointSplit {
+    #[serde(default)]
+    pub by: SplitBy,
+    /// How many parts a point has at most, by default one per worker of
+    /// the services.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parts: Option<usize>,
 }
 
 /// A slice of a split job's frequencies, which one part solves as if they

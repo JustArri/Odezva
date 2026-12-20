@@ -11,6 +11,7 @@
     import { ask } from '$lib/state/dialog.svelte';
     import type { ProjectStore } from '$lib/state/project.svelte';
     import { RunRefused, runSweep } from '$lib/state/jobs.svelte';
+    import type { SplitBy } from '$lib/generated/runtime/models';
     import { jobServices } from '$lib/state/jobServices.svelte';
     import { hostsSolver } from '$lib/state/solvers.svelte';
     import { ui } from '$lib/state/ui.svelte';
@@ -29,6 +30,8 @@
     const sweep = $derived(sweeps.find((entry) => entry.id === selectedId()) ?? null);
     let error = $state<string | null>(null);
     let busy = $state(false);
+    /** How each point runs: whole, or split by runs or band. */
+    let pointSplit = $state<'none' | SplitBy>('none');
 
     type Mode = 'count' | 'log' | 'step' | 'list';
     const modes: Record<Mode, string> = {
@@ -167,7 +170,8 @@
             const job = await runSweep(
                 store.id,
                 target.id,
-                spread ? services.map((service) => service.url) : []
+                spread ? services.map((service) => service.url) : [],
+                pointSplit === 'none' ? undefined : { by: pointSplit }
             );
             ui.bottomTab = 'jobs';
             await goto(`/projects/${store.id}/jobs?id=${job.id}`, { noScroll: true });
@@ -413,6 +417,17 @@
                 {/if}
 
                 <section class="flex flex-wrap items-center gap-3">
+                    <label class="flex items-center gap-2 text-xs">
+                        <span class="text-muted">Points</span>
+                        <select
+                            class="control text-xs"
+                            bind:value={pointSplit}
+                            title="Split each point into parts on the workers, as a split job is">
+                            <option value="none">run whole</option>
+                            <option value="runs">split by runs</option>
+                            <option value="band">split by band</option>
+                        </select>
+                    </label>
                     <button
                         type="button"
                         class="btn btn-primary"

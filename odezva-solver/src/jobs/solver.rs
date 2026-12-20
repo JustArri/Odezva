@@ -14,7 +14,7 @@ use crate::{
         runtime::{Coordinate, ExpressionRuntime, RuntimeBuildError},
     },
     jobs::{
-        JobSpec, Phase, Progress, SubmitError,
+        BandSlice, JobSpec, Phase, Progress, SubmitError,
         results::{Array, ArrayRef, DiagnosticResult, Results},
     },
 };
@@ -42,6 +42,9 @@ pub struct SolverInput<'a> {
     /// For a part of a split job, the excitations it runs, which the model
     /// already runs alone; for a solver program to be sent.
     pub part: Option<&'a [ExcitationId]>,
+    /// For a part of a job split by band, its slice, which the model
+    /// already solves; for a solver program to be sent.
+    pub band: Option<BandSlice>,
 }
 
 impl SolverInput<'_> {
@@ -219,6 +222,7 @@ pub fn mesh_job(
         settings: &settings,
         recording: None,
         part: spec.excitations.as_deref(),
+        band: spec.band,
     };
     Ok(mesher.mesh(&input)?)
 }
@@ -251,6 +255,7 @@ pub fn port_modes_job(
         settings: &settings,
         recording: None,
         part: spec.excitations.as_deref(),
+        band: spec.band,
     };
     Ok(solver.port_modes(&input).transpose()?)
 }
@@ -368,6 +373,7 @@ fn with_input<T>(
         settings: &settings,
         recording,
         part: spec.excitations.as_deref(),
+        band: spec.band,
     };
     Ok(run(&input, context)?)
 }

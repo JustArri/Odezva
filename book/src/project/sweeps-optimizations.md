@@ -21,6 +21,13 @@ each point as a job of its own, on the workers of one job service or
 spread over several, and tags each result with its `point`, an index
 into the results' `points`.
 
+A point may also be split as a job is, by runs or by band, with
+`"split": {"by": "band"}` in the sweep request (**Points: split by
+band** in the GUI): each point is then a split job whose parts share
+the workers. That helps when the points are few and the workers many,
+or when each point needs a band split of its own, such as a
+Bloch-periodic cell.
+
 In the GUI, a sweep job's S-parameters and spectra are drawn for every
 point at once. Below them, **Against a parameter** plots each point's
 value at one frequency over a parameter's values, with one line per

@@ -18,7 +18,7 @@
 //!   [`PortModesAnswer`].
 
 use crate::jobs::{
-    JobSpec, Progress,
+    BandSlice, JobSpec, Progress,
     results::{Array, ArrayRef, DiagnosticResult, Results},
     solver::{
         Mesher, RunContext, Solver, SolverError, SolverInput, mesh_job, port_modes_job, run_job,
@@ -89,6 +89,8 @@ struct SpecRef<'a> {
     setup: SetupId,
     #[serde(skip_serializing_if = "Option::is_none")]
     excitations: Option<&'a [ExcitationId]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    band: Option<BandSlice>,
 }
 
 /// A line that cancels a running job.
@@ -344,6 +346,7 @@ impl ProcessSolver {
             project: input.project,
             setup: input.setup.id,
             excitations: input.part,
+            band: input.band,
         };
         if let Err(error) = write_line(&mut stdin, &spec) {
             // It ended before reading the job, which its status tells.

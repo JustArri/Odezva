@@ -751,3 +751,15 @@ it past the panel, and the cost chart, which takes the width it is
 given, kept it wide after the message had gone. The panel's grids have
 one column of `minmax(0, 1fr)` (`grid-cols-1`), so text truncates and
 the chart follows the panel.
+
+## A part loses what its spec does not carry
+
+Two things a split part's spec holds never reached the solver. A part's
+spec was built without the parameter `values` of the spec it came from,
+so a split point of a sweep ran the project's own values; and the line a
+solver program reads on stdin carried the project, the setup and the
+excitations, but not the band slice, so every band part of a 2D or 3D
+job solved the whole band and the join doubled the frequencies. The 1D
+tests run their solver in process and did not see it. A part now keeps
+the values, the solver input carries the band, and a test runs a band
+part through a solver program.
