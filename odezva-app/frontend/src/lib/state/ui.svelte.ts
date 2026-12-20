@@ -11,8 +11,8 @@ import {
  * panes beside the canvas, whether the
  * geometry strip is shown, the z range it shows per project, how fast
  * field series play, how many frames a period plays in, how each kind of complex chart is viewed, how the
- * structure shows over 2D field maps, their color maps, and per project the 2D grid and the
- * mesh shown.
+ * structure shows over 2D field maps, their color maps, and per project the 2D grid, the
+ * mesh shown and the geometry clicks pass through.
  */
 type BottomTab = 'issues' | 'jobs' | 'parameters';
 
@@ -41,6 +41,8 @@ interface Layout {
     complexViews: Record<string, string>;
     canvasGrids: Record<string, CanvasGrid>;
     meshViews: Record<string, MeshSetting>;
+    /** Per project, the geometry nodes the views' clicks pass through. */
+    clickThrough: Record<string, number[]>;
     /** Side cards folded closed, by name. */
     foldedCards: Record<string, boolean>;
     /** Whether a field view shows its panel of controls. */
@@ -126,6 +128,7 @@ const defaults: Layout = {
     complexViews: {},
     canvasGrids: {},
     meshViews: {},
+    clickThrough: {},
     foldedCards: {},
     viewPanel: true
 };
@@ -145,6 +148,9 @@ function stored(): Layout {
         }
         if (!layout.meshViews || typeof layout.meshViews !== 'object') {
             layout.meshViews = {};
+        }
+        if (!layout.clickThrough || typeof layout.clickThrough !== 'object') {
+            layout.clickThrough = {};
         }
         if (!layout.foldedCards || typeof layout.foldedCards !== 'object') {
             layout.foldedCards = {};
@@ -405,6 +411,17 @@ export const ui = {
         const step = grid.step != null && grid.step > 0 ? grid.step : null;
         const minor = Math.min(20, Math.max(1, Math.round(grid.minor) || 1));
         state.canvasGrids[projectId] = { ...grid, step, minor };
+        remember();
+    },
+    /** The geometry nodes clicks in a project's views pass through. */
+    clickThrough(projectId: string): number[] {
+        return state.clickThrough[projectId] ?? [];
+    },
+    toggleClickThrough(projectId: string, node: number) {
+        const nodes = state.clickThrough[projectId] ?? [];
+        const next = nodes.includes(node) ? nodes.filter((id) => id !== node) : [...nodes, node];
+        if (next.length) state.clickThrough[projectId] = next;
+        else delete state.clickThrough[projectId];
         remember();
     },
     meshSetting(projectId: string): MeshSetting {

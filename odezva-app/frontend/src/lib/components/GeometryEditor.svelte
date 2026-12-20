@@ -1,5 +1,6 @@
 <script lang="ts">
     import Icon from '@iconify/svelte';
+    import pointerBan from '@iconify-icons/lucide/mouse-pointer-ban';
     import plus from '@iconify-icons/lucide/plus';
     import chevron from '@iconify-icons/lucide/chevron-right';
     import shapes from '@iconify-icons/lucide/shapes';
@@ -474,6 +475,14 @@
     }
 </script>
 
+{#snippet passesClicks(id: number)}
+    {#if ui.clickThrough(store.id).includes(id)}
+        <span class="text-muted shrink-0" title="Clicks in the views pass through it">
+            <Icon icon={pointerBan} class="size-3" />
+        </span>
+    {/if}
+{/snippet}
+
 {#snippet leftOut(setups: string[])}
     {#if setups.length}
         <span
@@ -832,6 +841,7 @@
                                 {entry.name}
                             </span>
                             {@render leftOut(setupsLeavingOut(details, entry.id, entry.parent))}
+                            {@render passesClicks(entry.id)}
                             {@render tagChips(entry.tags ?? [])}
                             {#if !entry.enabled}
                                 <span class="text-muted ml-auto text-xs">disabled</span>
@@ -901,6 +911,7 @@
                         {/if}
                         <span class="truncate" class:text-muted={!entry.enabled}>{entry.name}</span>
                         {@render leftOut(setupsLeavingOut(details, entry.id, entry.parent))}
+                        {@render passesClicks(entry.id)}
                         {@render tagChips(entry.tags ?? [])}
                         <span class="text-muted ml-auto text-xs">
                             {entry.enabled ? row.size : 'disabled'}
@@ -940,6 +951,7 @@
                                 {entry.name}
                             </span>
                             {@render leftOut(setupsLeavingOut(details, entry.id, entry.parent))}
+                            {@render passesClicks(entry.id)}
                             {@render tagChips(entry.tags ?? [])}
                             {#if !entry.enabled}
                                 <span class="text-muted ml-auto text-xs">disabled</span>
