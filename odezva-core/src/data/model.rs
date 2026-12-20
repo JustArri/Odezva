@@ -973,6 +973,14 @@ impl Model {
                 message: format!("{solver} does not solve excitations together"),
             });
         }
+        if !setup.setup.mesh_rules.is_empty() && !capabilities.mesh_rules {
+            issues.push(ModelIssue {
+                target: IssueTarget::Setup { id: setup.id },
+                field: Some("mesh_rules".into()),
+                code: IssueCode::Unsupported,
+                message: format!("{solver} does not take mesh rules"),
+            });
+        }
         check_capabilities(
             solver,
             capabilities,
@@ -1589,6 +1597,10 @@ impl Model {
             let resolved = resolve_disabled(definition, &values.disabled);
             if resolved == *left_out {
                 values.disabled = resolved;
+            }
+            for rule in &mut values.mesh_rules {
+                rule.nodes =
+                    selected_nodes(definition, &rule.nodes, &std::mem::take(&mut rule.tags));
             }
             model_setups.push(ModelSetup {
                 id,
@@ -2330,6 +2342,23 @@ impl<S: Fn(Quantity) -> Real> Flattener<'_, S> {
         }
         bodies
     }
+}
+
+/// The geometry nodes of `nodes` and `tags`, with every node inside them,
+/// in id order.
+fn selected_nodes(
+    definition: &ProjectDefinition,
+    nodes: &[NodeId],
+    tags: &[String],
+) -> Vec<NodeId> {
+    let tree = &definition.geometry;
+    let tagged: Vec<NodeId> = tags.iter().flat_map(|tag| tree.tagged(tag)).collect();
+    tree.ids()
+        .into_iter()
+        .filter(|&id| {
+            tagged.contains(&id) || tree.ancestors(Some(id)).iter().any(|id| nodes.contains(id))
+        })
+        .collect()
 }
 
 /// `disabled` with every geometry node inside a listed one listed too,

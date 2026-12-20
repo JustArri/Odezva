@@ -9,7 +9,9 @@ import type { BevelView, ProjectDetails } from '$lib/generated/editor/models';
 import { useBevelViews } from '$lib/booleanBevels';
 import type { BooleanInfo } from '$lib/nodes';
 
-const views = $state<Record<string, BevelView | { error: string }>>({});
+// Raw: a surface holds hundreds of thousands of numbers, which a deep
+// state would wrap one by one, freezing the page on every redraw.
+let views = $state.raw<Record<string, BevelView | { error: string }>>({});
 let generation = 0;
 let timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -28,10 +30,11 @@ export function loadBevels(details: ProjectDetails) {
             const k = key(details.id, node);
             api.bevelView(details.id, node.id)
                 .then((response) => {
-                    if (mine === generation) views[k] = ok(response).data;
+                    if (mine === generation) views = { ...views, [k]: ok(response).data };
                 })
                 .catch((error) => {
-                    if (mine === generation) views[k] = { error: String(error?.message ?? error) };
+                    if (mine === generation)
+                        views = { ...views, [k]: { error: String(error?.message ?? error) } };
                 });
         }
     }, 250);

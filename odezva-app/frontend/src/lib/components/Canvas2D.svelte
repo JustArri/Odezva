@@ -24,7 +24,7 @@
     import type { ProjectStore } from '$lib/state/project.svelte';
     import * as edits from '$lib/edits';
     import { errorMessage } from '$lib/api/fetch';
-    import { appendObject, confirmDeleteGroup, confirmDeleteObject } from '$lib/objects';
+    import { appendObject, deleteGroup, deleteObject } from '$lib/objects';
     import { cssColor } from '$lib/materials';
     import {
         holdersOf,
@@ -1132,9 +1132,9 @@
         error = null;
         try {
             const done = selectedObject
-                ? await confirmDeleteObject(store, selectedObject)
+                ? await deleteObject(store, selectedObject)
                 : selectedGroupInfo
-                  ? await confirmDeleteGroup(store, selectedGroupInfo)
+                  ? await deleteGroup(store, selectedGroupInfo)
                   : false;
             if (done) await select(store.id, 'geometry', null);
         } catch (failure) {
@@ -1740,23 +1740,25 @@
             onclick={() => setGrid({ snapObjects: !gridSettings.snapObjects })}>
             <Icon icon={magnet} class="size-3.5" />
         </button>
-        <button
-            type="button"
-            class={[
-                'btn btn-ghost btn-sm bg-panel/80 size-7 px-0',
-                meshes.setting.show && 'text-accent'
-            ]}
-            title={!details.setups.length
-                ? 'Add a setup to see the mesh its mesher makes'
-                : meshes.setting.show
-                  ? 'Hide the mesh'
-                  : 'Show the mesh a setup’s mesher makes of the model: amber cells are coarse, red ones poor'}
-            aria-label="Mesh"
-            aria-pressed={meshes.setting.show}
-            disabled={!details.setups.length}
-            onclick={meshes.toggle}>
-            <Icon icon={gridLinesIcon} class="size-3.5" />
-        </button>
+        {#if section === 'geometry'}
+            <button
+                type="button"
+                class={[
+                    'btn btn-ghost btn-sm bg-panel/80 size-7 px-0',
+                    meshes.setting.show && 'text-accent'
+                ]}
+                title={!details.setups.length
+                    ? 'Add a setup to see the mesh its mesher makes'
+                    : meshes.setting.show
+                      ? 'Hide the mesh'
+                      : 'Show the mesh a setup’s mesher makes of the model: amber cells are coarse, red ones poor'}
+                aria-label="Mesh"
+                aria-pressed={meshes.setting.show}
+                disabled={!details.setups.length}
+                onclick={meshes.toggle}>
+                <Icon icon={gridLinesIcon} class="size-3.5" />
+            </button>
+        {/if}
         {#if selectedObject || selectedGroupInfo}
             <button
                 type="button"

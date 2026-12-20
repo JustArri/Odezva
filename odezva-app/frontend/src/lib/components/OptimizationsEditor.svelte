@@ -14,7 +14,6 @@
         OptimizedParameter,
         Span
     } from '$lib/generated/editor/models';
-    import { ask } from '$lib/state/dialog.svelte';
     import type { ProjectStore } from '$lib/state/project.svelte';
     import { RunRefused, runOptimization } from '$lib/state/jobs.svelte';
     import { jobServices } from '$lib/state/jobServices.svelte';
@@ -170,10 +169,6 @@
     }
 
     async function remove(target: OptimizationInfo) {
-        const answer = await ask(`Delete optimization ‘${target.name}’?`, 'Undo brings it back.', [
-            { label: 'Delete', value: 'delete', tone: 'danger' }
-        ]);
-        if (answer !== 'delete') return;
         await run(async () => {
             await edits.optimizations.remove(store, target.id);
             await select(store.id, 'optimizations', null);

@@ -14,7 +14,6 @@
         NormalMaterialExprInfo,
         PreviewColorInput
     } from '$lib/generated/editor/models';
-    import { ask } from '$lib/state/dialog.svelte';
     import type { ProjectStore } from '$lib/state/project.svelte';
     import { select, selectedId } from '$lib/selection';
     import { toSource } from '$lib/source';
@@ -132,10 +131,6 @@
     }
 
     async function remove(target: MaterialInfo) {
-        const answer = await ask(`Delete material ‘${target.name}’?`, 'Undo brings it back.', [
-            { label: 'Delete', value: 'delete', tone: 'danger' }
-        ]);
-        if (answer !== 'delete') return;
         error = null;
         try {
             await edits.materials.remove(store, target.id);

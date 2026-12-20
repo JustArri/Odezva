@@ -19,7 +19,6 @@
     } from '$lib/generated/editor/models';
     import type { SettingSpec } from '$lib/generated/runtime/models';
     import { checkSetup } from '$lib/state/jobs.svelte';
-    import { ask } from '$lib/state/dialog.svelte';
     import type { ProjectStore } from '$lib/state/project.svelte';
     import { select, selectedId } from '$lib/selection';
     import { freshName } from '$lib/materials';
@@ -298,12 +297,6 @@
         info ?? { expression: String(fallback), value: { kind: 'value', value: fallback } };
 
     async function remove(target: SetupInfo) {
-        const answer = await ask(
-            `Delete setup ‘${target.name}’?`,
-            'Its jobs and their results stay.',
-            [{ label: 'Delete', value: 'delete', tone: 'danger' }]
-        );
-        if (answer !== 'delete') return;
         await run(async () => {
             await edits.setups.remove(store, target.id);
             await select(store.id, 'setups', null);

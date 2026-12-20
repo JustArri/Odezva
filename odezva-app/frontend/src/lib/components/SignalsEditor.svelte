@@ -8,7 +8,6 @@
         SignalKindString,
         SignalPreview
     } from '$lib/generated/editor/models';
-    import { ask } from '$lib/state/dialog.svelte';
     import type { ProjectStore } from '$lib/state/project.svelte';
     import { select, selectedId } from '$lib/selection';
     import { freshName } from '$lib/materials';
@@ -165,10 +164,6 @@
         });
 
     async function remove(target: SignalInfo) {
-        const answer = await ask(`Delete signal ‘${target.name}’?`, 'Undo brings it back.', [
-            { label: 'Delete', value: 'delete', tone: 'danger' }
-        ]);
-        if (answer !== 'delete') return;
         await run(async () => {
             await edits.signals.remove(store, target.id);
             await select(store.id, 'signals', null);

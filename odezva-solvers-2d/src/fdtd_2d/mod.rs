@@ -135,6 +135,7 @@ impl Solver for Fdtd2d {
                 lumped_elements: true,
                 diodes: true,
                 simultaneous: true,
+                mesh_rules: false,
                 boundaries: vec![
                     Boundary::Electric,
                     Boundary::Magnetic,

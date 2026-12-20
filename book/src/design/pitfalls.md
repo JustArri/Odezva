@@ -797,3 +797,20 @@ when anything drawn changes. The mesh plane's slider was one of those
 things, so each step rebuilt everything, and dragging it stalled on a
 real model. The plane is now a layer of its own, rebuilt alone by its
 own effect. Anything that moves often belongs in its own layer.
+
+## A beveled boolean's inner faces off the mesh
+
+A base with a filleted post had no mesh line at the base's top face: the
+mesher put lines at a boolean's operand faces only when the outline
+listed several shapes, and a beveled boolean's outline is one node over
+them. Its cells then straddled the face, and the cell layer under it
+sampled half vacuum. The mesher now walks into beveled booleans for
+operand faces, curvature and metal edges alike. Guarded by
+`a_beveled_booleans_operand_faces_lie_on_mesh_lines`.
+
+## Large arrays in a deep Svelte state
+
+The beveled booleans' surfaces (900 000 numbers) were kept in a deep
+`$state`, which wraps every element in a proxy: each scene rebuild read
+them through it and froze the page for 5 s. Fetched geometry and meshes
+now sit in `$state.raw`, replaced whole on change.

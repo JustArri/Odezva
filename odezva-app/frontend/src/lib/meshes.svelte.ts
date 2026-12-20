@@ -8,7 +8,8 @@ import { ok } from '$lib/api/fetch';
 import type { MeshView, ProjectDetails } from '$lib/generated/editor/models';
 import { isMesh, useMeshViews, type MeshInfo } from '$lib/meshes';
 
-const views = $state<Record<string, MeshView | 'loading' | { error: string }>>({});
+// Raw, as a mesh's triangles are too many to wrap in a deep state.
+let views = $state.raw<Record<string, MeshView | 'loading' | { error: string }>>({});
 
 const key = (projectId: string, node: MeshInfo) => `${projectId}/${node.id}/${node.source}`;
 
@@ -17,10 +18,12 @@ export function loadMeshes(details: ProjectDetails) {
     for (const node of details.geometry.filter(isMesh)) {
         const k = key(details.id, node);
         if (views[k] !== undefined) continue;
-        views[k] = 'loading';
+        views = { ...views, [k]: 'loading' };
         api.meshView(details.id, node.id)
-            .then((response) => (views[k] = ok(response).data))
-            .catch((error) => (views[k] = { error: String(error?.message ?? error) }));
+            .then((response) => (views = { ...views, [k]: ok(response).data }))
+            .catch(
+                (error) => (views = { ...views, [k]: { error: String(error?.message ?? error) } })
+            );
     }
 }
 

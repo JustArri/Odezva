@@ -72,6 +72,10 @@ export type StructureSetting = { show: boolean; opacity: number };
 /** Whether a project's view draws a setup's mesh, and which setup's (`null`: the first). */
 export type MeshSetting = { show: boolean; setup: number | null };
 
+/** Whether each project's mesh is shown: only after asking for it, and
+ * never brought back by a reload, since meshing a large model takes time. */
+const meshShown = $state<Record<string, boolean>>({});
+
 /**
  * The 2D canvas grid of a project: its spacing in project length units
  * (`null`: chosen from the zoom), how many parts minor lines divide it in
@@ -406,12 +410,13 @@ export const ui = {
     meshSetting(projectId: string): MeshSetting {
         const stored: Partial<MeshSetting> = state.meshViews[projectId] ?? {};
         return {
-            show: stored.show === true,
+            show: meshShown[projectId] === true,
             setup: typeof stored.setup === 'number' ? stored.setup : null
         };
     },
     setMeshSetting(projectId: string, setting: MeshSetting) {
-        state.meshViews[projectId] = setting;
+        meshShown[projectId] = setting.show;
+        state.meshViews[projectId] = { show: false, setup: setting.setup };
         remember();
     }
 };

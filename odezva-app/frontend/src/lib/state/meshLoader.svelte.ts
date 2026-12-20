@@ -1,3 +1,4 @@
+import { page } from '$app/state';
 import type { DiagnosticResultArray } from '$lib/generated/runtime/models';
 import { errorMessage } from '$lib/api/fetch';
 import { lengthScale } from '$lib/units';
@@ -8,23 +9,28 @@ import { ui } from './ui.svelte';
 /**
  * The mesh a setup's mesher makes of a project's last built model, as
  * `convert` condenses it, while the model is up to date and the project's
- * view shows meshes. Call it while a component initializes.
+ * view shows meshes, which it does in the Geometry section only. Call it
+ * while a component initializes.
  */
 export function loadMesh<T>(
     project: () => ProjectStore,
     convert: (mesh: DiagnosticResultArray, metersPerUnit: number) => T
 ) {
     const store = $derived(project());
-    const setting = $derived(ui.meshSetting(store.id));
+    const setting = $derived({
+        ...ui.meshSetting(store.id),
+        show: ui.meshSetting(store.id).show && page.params.section === 'geometry'
+    });
     const setups = $derived(store.details?.setups ?? []);
     const setupId = $derived(
         setups.find((entry) => entry.id === setting.setup)?.id ?? setups[0]?.id ?? null
     );
     const state = $state({
-        mesh: null as T | null,
         error: null as string | null,
         busy: false
     });
+    // Raw: a 3D mesh's cells are too many for a deep state.
+    let mesh = $state.raw<T | null>(null);
 
     $effect(() => {
         const revision = store.model?.revision;
@@ -32,7 +38,7 @@ export function loadMesh<T>(
         // Its settings decide the mesh too.
         void JSON.stringify(setups.find((entry) => entry.id === setup)?.setup);
         const units = store.details?.units.length;
-        state.mesh = null;
+        mesh = null;
         state.error = null;
         if (!setting.show || setup == null || revision == null || store.dirty || !units) return;
         const scale = lengthScale[units];
@@ -40,7 +46,7 @@ export function loadMesh<T>(
         state.busy = true;
         meshSetup(store.id, setup)
             .then((answer) => {
-                if (current) state.mesh = convert(answer, scale);
+                if (current) mesh = convert(answer, scale);
             })
             .catch((failure) => {
                 if (current) state.error = errorMessage(failure);
@@ -61,7 +67,7 @@ export function loadMesh<T>(
             return setupId;
         },
         get mesh() {
-            return state.mesh;
+            return mesh;
         },
         get error() {
             return state.error;

@@ -66,6 +66,69 @@ pub struct SolverSetup<F> {
     /// The project's entities this setup leaves out of its model.
     #[serde(default, skip_serializing_if = "Disabled::is_empty")]
     pub disabled: Disabled,
+
+    /// Local mesh refinement, for solvers whose mesher takes it: each rule
+    /// asks for cells over some geometry. Where rules overlap, the finest
+    /// wins.
+    #[serde(default = "Vec::new", skip_serializing_if = "Vec::is_empty")]
+    pub mesh_rules: Vec<MeshRule<F>>,
+}
+
+/// Mesh refinement over a selection of geometry: its nodes (with all in
+/// them) and the nodes of its tags. In the model, `nodes` lists every
+/// selected node and `tags` is empty.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MeshRule<F> {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nodes: Vec<NodeId>,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+
+    /// The largest cell over the selection's box, a length.
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub step: Option<F>,
+
+    /// At least this many cells across the selection's box along each
+    /// axis.
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub cells_across: Option<F>,
+
+    /// Cells of this length around the selection's faces.
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub edge_step: Option<F>,
+
+    /// How many refined cells reach out around the box and the faces; 3
+    /// when absent.
+    #[serde(default = "none", skip_serializing_if = "Option::is_none")]
+    pub buffer: Option<F>,
+
+    /// The selection places no mesh lines of its own: its faces and its
+    /// materials' wavelengths do not shape the mesh, which is left to the
+    /// rest of the model and the rule's steps.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub ignore: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
+}
+
+impl<F> MeshRule<F> {
+    /// An empty rule over `nodes`.
+    pub fn over(nodes: Vec<NodeId>) -> Self {
+        Self {
+            nodes,
+            tags: Vec::new(),
+            step: None,
+            cells_across: None,
+            edge_step: None,
+            buffer: None,
+            ignore: false,
+        }
+    }
 }
 
 /// Entities a setup leaves out, by kind: its model is built as if they
@@ -293,6 +356,13 @@ pub static DRIVE_DELAY: FieldSpec = FieldSpec::constant("delay", Quantity::Time)
 pub static DRIVE_PHASE: FieldSpec = FieldSpec::constant("phase", Quantity::Angle).per_copy();
 pub static PHASE_FREQUENCY: FieldSpec =
     FieldSpec::constant("phase_frequency", Quantity::Frequency).positive();
+pub static RULE_STEP: FieldSpec = FieldSpec::constant("step", Quantity::Length).positive();
+pub static RULE_CELLS_ACROSS: FieldSpec =
+    FieldSpec::constant("cells_across", Quantity::Dimensionless).positive();
+pub static RULE_EDGE_STEP: FieldSpec =
+    FieldSpec::constant("edge_step", Quantity::Length).positive();
+pub static RULE_BUFFER: FieldSpec =
+    FieldSpec::constant("buffer", Quantity::Dimensionless).non_negative();
 
 impl<F> FieldSet<F> for SolverSetup<F> {
     type With<G> = SolverSetup<G>;
@@ -340,6 +410,17 @@ impl<F> FieldSet<F> for SolverSetup<F> {
                 frequency,
             ));
         }
+        for (index, rule) in self.mesh_rules.iter().enumerate() {
+            let path = |name: &str| format!("mesh_rules[{index}].{name}");
+            for (name, spec, value) in [
+                ("step", &RULE_STEP, &rule.step),
+                ("cells_across", &RULE_CELLS_ACROSS, &rule.cells_across),
+                ("edge_step", &RULE_EDGE_STEP, &rule.edge_step),
+                ("buffer", &RULE_BUFFER, &rule.buffer),
+            ] {
+                fields.extend(value.iter().map(|value| (path(name), spec, value)));
+            }
+        }
         fields
     }
 
@@ -380,6 +461,19 @@ impl<F> FieldSet<F> for SolverSetup<F> {
             }),
             diagnostics: self.diagnostics,
             disabled: self.disabled,
+            mesh_rules: self
+                .mesh_rules
+                .into_iter()
+                .map(|rule| MeshRule {
+                    nodes: rule.nodes,
+                    tags: rule.tags,
+                    step: rule.step.map(|value| f(&RULE_STEP, value)),
+                    cells_across: rule.cells_across.map(|value| f(&RULE_CELLS_ACROSS, value)),
+                    edge_step: rule.edge_step.map(|value| f(&RULE_EDGE_STEP, value)),
+                    buffer: rule.buffer.map(|value| f(&RULE_BUFFER, value)),
+                    ignore: rule.ignore,
+                })
+                .collect(),
         }
     }
 }
@@ -443,6 +537,13 @@ impl<F> SolverSetup<F> {
             crate::data::node::check_tag(tag)
                 .map_err(|error| ProjectError::InvalidSetup(format!("disabled.tags: {error}")))?;
         }
+        for (index, rule) in self.mesh_rules.iter().enumerate() {
+            for tag in &rule.tags {
+                crate::data::node::check_tag(tag).map_err(|error| {
+                    ProjectError::InvalidSetup(format!("mesh_rules[{index}].tags: {error}"))
+                })?;
+            }
+        }
         let entities = self.disabled.entities();
         match (1..entities.len()).find(|&i| entities[..i].contains(&entities[i])) {
             Some(i) => Err(ProjectError::InvalidSetup(format!(
@@ -454,8 +555,16 @@ impl<F> SolverSetup<F> {
         }
     }
 
-    /// Checks that every entity the setup leaves out exists.
+    /// Checks that every entity the setup leaves out, and every node its
+    /// mesh rules select, exists.
     pub fn check_disabled(&self, exists: impl Fn(Switchable) -> bool) -> Result<(), ProjectError> {
+        for (index, rule) in self.mesh_rules.iter().enumerate() {
+            if let Some(missing) = rule.nodes.iter().find(|&&id| !exists(Switchable::Node(id))) {
+                return Err(ProjectError::InvalidSetup(format!(
+                    "mesh_rules[{index}] selects node {missing}, which does not exist"
+                )));
+            }
+        }
         match self.disabled.entities().into_iter().find(|&e| !exists(e)) {
             Some(missing) => Err(ProjectError::InvalidSetup(format!(
                 "disabled.{} lists {}, which does not exist",
@@ -478,6 +587,7 @@ impl SolverSetup<String> {
             simultaneous: None,
             diagnostics: Vec::new(),
             disabled: Disabled::default(),
+            mesh_rules: Vec::new(),
         }
     }
 
@@ -647,6 +757,14 @@ impl Setups {
             let setup = self.items.get_mut(id).expect("listed");
             setup.setup.disabled.forget(entity);
         }
+        if let Switchable::Node(node) = entity {
+            let ids: Vec<_> = self.items.iter().map(|(id, _)| id).collect();
+            for id in ids {
+                for rule in &mut self.items.get_mut(id).expect("listed").setup.mesh_rules {
+                    rule.nodes.retain(|&id| id != node);
+                }
+            }
+        }
     }
 
     /// Empties every setup's list of geometry nodes, as when the geometry
@@ -654,13 +772,11 @@ impl Setups {
     pub(crate) fn forget_geometry(&mut self) {
         let ids: Vec<_> = self.items.iter().map(|(id, _)| id).collect();
         for id in ids {
-            self.items
-                .get_mut(id)
-                .expect("listed")
-                .setup
-                .disabled
-                .geometry
-                .clear();
+            let setup = &mut self.items.get_mut(id).expect("listed").setup;
+            setup.disabled.geometry.clear();
+            for rule in &mut setup.mesh_rules {
+                rule.nodes.clear();
+            }
         }
     }
 

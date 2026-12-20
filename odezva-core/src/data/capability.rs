@@ -65,6 +65,9 @@ pub struct Capabilities {
     /// Setups that solve excitations together in one run.
     #[serde(default)]
     pub simultaneous: bool,
+    /// Setups' mesh rules: local refinement over selected geometry.
+    #[serde(default)]
+    pub mesh_rules: bool,
     pub boundaries: Vec<Boundary>,
     /// Booleans of the geometry tree: unions, subtractions and
     /// intersections of shapes.

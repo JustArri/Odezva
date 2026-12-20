@@ -80,6 +80,12 @@
     );
     /** Three significant digits: enough to compare meshes while tuning. */
     const short = (value: number) => formatNumber(Number(value.toPrecision(3)));
+    const planeLabel = (index: number) =>
+        `${meshNormal} = ${short(meshLines[index] ?? 0)} ${unit} · line ${index + 1} of ${meshLines.length}`;
+    /** As wide as the longest label, so the slider keeps still while it moves. */
+    const planeLabelWidth = $derived(
+        Math.max(0, ...meshLines.map((_, index) => planeLabel(index).length))
+    );
 
     /** Until the camera is turned, panned or zoomed, it follows the canvas size. */
     let placed = untrack(() => views.has(store.id));
@@ -604,8 +610,13 @@
             section,
             new THREE.MeshBasicMaterial({
                 vertexColors: true,
+                // Opaque: faces on the plane, cut in specks by float error,
+                // must not show through.
                 transparent: true,
-                opacity: 0.85,
+                opacity: 1,
+                // Faces lying on the plane would fight it for depth; with the
+                // camera's side cut away nothing kept is in front of it.
+                depthTest: false,
                 depthWrite: false,
                 side: THREE.DoubleSide
             })
@@ -1192,23 +1203,25 @@
             onclick={() => (seeThrough = !seeThrough)}>
             <Icon icon={eye} class="size-3.5" />
         </button>
-        <button
-            type="button"
-            class={[
-                'btn btn-ghost btn-sm bg-panel/80 size-7 px-0',
-                meshes.setting.show && 'text-accent'
-            ]}
-            title={!details.setups.length
-                ? 'Add a setup to see the mesh its mesher makes'
-                : meshes.setting.show
-                  ? 'Hide the mesh'
-                  : 'Show the mesh a setup’s mesher makes of the model, on a plane: amber marks coarse cells along the edges, red poor ones'}
-            aria-label="Mesh"
-            aria-pressed={meshes.setting.show}
-            disabled={!details.setups.length}
-            onclick={meshes.toggle}>
-            <Icon icon={gridLinesIcon} class="size-3.5" />
-        </button>
+        {#if section === 'geometry'}
+            <button
+                type="button"
+                class={[
+                    'btn btn-ghost btn-sm bg-panel/80 size-7 px-0',
+                    meshes.setting.show && 'text-accent'
+                ]}
+                title={!details.setups.length
+                    ? 'Add a setup to see the mesh its mesher makes'
+                    : meshes.setting.show
+                      ? 'Hide the mesh'
+                      : 'Show the mesh a setup’s mesher makes of the model, on a plane: amber marks coarse cells along the edges, red poor ones'}
+                aria-label="Mesh"
+                aria-pressed={meshes.setting.show}
+                disabled={!details.setups.length}
+                onclick={meshes.toggle}>
+                <Icon icon={gridLinesIcon} class="size-3.5" />
+            </button>
+        {/if}
     </div>
 
     {#if meshes.setting.show && meshes.setupId != null}
@@ -1246,9 +1259,8 @@
                     value={planeIndex}
                     aria-label="Mesh plane position"
                     oninput={(event) => (meshIndex = event.currentTarget.valueAsNumber)} />
-                <span class="tabular-nums">
-                    {meshNormal} = {short(meshLines[planeIndex] ?? 0)}
-                    {unit} · line {planeIndex + 1} of {meshLines.length}
+                <span class="whitespace-nowrap tabular-nums" style:min-width="{planeLabelWidth}ch">
+                    {planeLabel(planeIndex)}
                 </span>
             </div>
         {/if}
