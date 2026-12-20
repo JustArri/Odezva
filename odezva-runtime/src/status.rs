@@ -11,6 +11,9 @@ pub struct ServiceStatus {
     /// This service's name for people: `--name`, or the machine's host name.
     pub name: String,
     pub version: String,
+    /// Tells services apart, whatever address a client knows them by: new
+    /// each time the service starts.
+    pub instance: String,
     /// Jobs it runs at once.
     pub workers: usize,
     pub running: usize,

@@ -87,6 +87,7 @@ fn spec(setup: SetupId) -> JobSpec {
         setup,
         project_id: None,
         excitations: None,
+        part_of: None,
     }
 }
 

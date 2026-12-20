@@ -23,7 +23,11 @@
 #
 # GPUS, such as GPUS=0,1 or GPUS=3090,3050, is given to every job service as
 # --gpus: one worker per GPU, each stepping on its own, so two jobs, or the
-# parts of a split one, run on two GPUs at once.
+# parts of a split one, run on two GPUs at once. WORKERS sets each job
+# service's workers (default 1, or one per GPU).
+#
+# A split job (POST /api/jobs/split) may run its parts on any of the job
+# services, each calling the others at the addresses the client gives.
 
 set -uo pipefail
 
@@ -35,6 +39,9 @@ runtimes="${RUNTIMES:-2}"
 gpus=()
 if [[ -n "${GPUS:-}" ]]; then
     gpus=(--gpus "$GPUS")
+fi
+if [[ -n "${WORKERS:-}" ]]; then
+    gpus+=(--workers "$WORKERS")
 fi
 profile=()
 runtime_host="${runtime_bind%:*}"

@@ -4,6 +4,7 @@
 pub mod api;
 pub mod events;
 pub mod jobs;
+pub mod peers;
 pub mod pool;
 pub mod status;
 

@@ -56,8 +56,9 @@ shows.
 |---|---|
 | `name` | `--name`, or the machine's host name |
 | `version` | the service's version |
+| `instance` | random, new at each start: tells services apart whatever address they are known by |
 | `workers` | jobs it runs at once (`--workers`) |
-| `running`, `queued` | its jobs now |
+| `running`, `queued` | its jobs now; a split job counts not, its parts do |
 | `machine.cores` | logical CPUs |
 | `machine.load` | one-minute load average: processes running or waiting for a CPU |
 | `machine.memory_total`, `machine.memory_available` | bytes |

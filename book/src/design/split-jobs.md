@@ -1,8 +1,8 @@
 # Split jobs
 
 Status: proposed on 2026-12-20; the choices below were made with the user
-that day. Phases 1 (parts) and 2 (joining on one service) are built;
-the rest is not.
+that day. Phases 1 (parts), 2 (joining on one service) and 3 (parts on
+other services) are built; phase 4 (the clients) is not.
 
 A setup with several ports runs one excitation at a time, so a four-port
 3D run is four solves in a row. With several job services
@@ -165,8 +165,20 @@ call any address a request names:
    20 ms, needing no worker. `location` names only a job for now; phase 3
    adds the service. A part keeps the split job's large arrays, so it
    cannot be deleted alone.
-3. **Remote parts**: the HTTP client, `--peer`, the version check,
-   following, cancelling and deleting parts, and `location` in results.
+3. **Remote parts** (built 2026-12-20): the HTTP client, `--peer`, the
+   version check, following, cancelling and deleting parts, and
+   `location` in results.
+
+   As built: `services` takes addresses and `here`; a service is told
+   from the others by a random `instance` in its status, new at each
+   start. The solver must be equal in all it reports, version and
+   settings included, not only present. Remote parts are polled every
+   second; a 404 means the part is gone at once, other failures to
+   answer count after a minute. A large array of a remote part is not
+   copied at the join but at its first read through the split job, so
+   clients read every array from the service they asked, and the GUI
+   needs no change to show a split job's results. Only `http://`: TLS
+   would need a client the workspace does not have.
 4. **Clients**: the GUI's split run and group jobs, and `run_setup`'s
    `split`.
 

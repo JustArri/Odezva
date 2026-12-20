@@ -105,6 +105,12 @@ struct Args {
     #[arg(long, value_name = "COMMAND")]
     remote: Vec<String>,
 
+    /// A job service split jobs may run parts on, such as
+    /// `http://lab:8082`. Given, only these; else any a client names. May
+    /// be given more than once.
+    #[arg(long, value_name = "ADDRESS")]
+    peer: Vec<String>,
+
     /// Write the OpenAPI document to this file and exit.
     #[arg(long, value_name = "FILE")]
     openapi: Option<PathBuf>,
@@ -176,6 +182,10 @@ async fn main() {
     let workers = args.workers.unwrap_or(args.gpus.len().max(1));
     let jobs = JobManager::start(store, solvers, workers, notifications.clone())
         .expect("failed to start the job workers");
+    if !args.peer.is_empty() {
+        info!("split jobs may run parts on {}", args.peer.join(", "));
+        jobs.allow_peers(args.peer);
+    }
     if !args.gpus.is_empty() {
         for index in 0..workers {
             info!(
