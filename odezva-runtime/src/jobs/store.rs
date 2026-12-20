@@ -413,11 +413,17 @@ impl JobStore {
         let Ok(mut study) = self.study(id) else {
             return Ok(());
         };
+        let unverified = |evaluation: &crate::jobs::study::Evaluation| {
+            evaluation
+                .verified
+                .as_ref()
+                .is_some_and(|verified| !verified.state.ran())
+        };
         let unsettled = study.proposal.is_some()
             || study
                 .evaluations
                 .iter()
-                .any(|evaluation| !evaluation.state.ran());
+                .any(|evaluation| !evaluation.state.ran() || unverified(evaluation));
         if !unsettled {
             return Ok(());
         }
@@ -425,6 +431,12 @@ impl JobStore {
             if !evaluation.state.ran() {
                 evaluation.state = EvaluationState::Failed;
                 evaluation.error = Some("interrupted: the application stopped".into());
+            }
+            if let Some(verified) = &mut evaluation.verified
+                && !verified.state.ran()
+            {
+                verified.state = EvaluationState::Failed;
+                verified.error = Some("interrupted: the application stopped".into());
             }
         }
         study.proposal = None;

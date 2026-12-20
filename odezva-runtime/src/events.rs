@@ -17,7 +17,7 @@ pub enum Notification {
     JobDeleted(JobDeleted),
 
     /// A study's evaluation was added or changed: queued, run, scored.
-    StudyEvaluation(StudyEvaluation),
+    StudyEvaluation(Box<StudyEvaluation>),
 }
 
 #[derive(Debug, Serialize, ToSchema)]

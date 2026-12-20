@@ -10,7 +10,7 @@ use crate::{
     },
     jobs::{
         JobId, JobSpec, ParameterValue, SubmitError,
-        goals::{Goal, GoalReport, Measure, ResonanceQuantity, Told},
+        goals::{self, Goal, GoalReport, Measure, ResonanceQuantity, Told, targets_only},
         optimize::Algorithm,
     },
 };
@@ -34,6 +34,26 @@ pub struct StudySpec {
     /// An algorithm that chooses the points; without one, the client does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub search: Option<Search>,
+    /// A job that reruns the best points, whose results correct the
+    /// others' and alone choose the best.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verify: Option<VerifySpec>,
+}
+
+/// How a study verifies its best points.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Serialize, Deserialize)]
+pub struct VerifySpec {
+    /// The setup's job, without `excitations`, `band` or `values`.
+    pub spec: JobSpec,
+    /// The best points of each batch it reruns, if they beat the best
+    /// verified.
+    #[serde(default = "one")]
+    pub count: usize,
+}
+
+fn one() -> usize {
+    1
 }
 
 /// An algorithm's search of a study.
@@ -116,6 +136,13 @@ impl StudySpec {
             goals: Self::goals(project, optimization),
             budget: Some(optimization.budget),
             search: Self::search(optimization),
+            verify: match &optimization.verify {
+                Some(verify) => Some(VerifySpec {
+                    spec: JobSpec::new(project, verify.setup, project_id)?,
+                    count: verify.count,
+                }),
+                None => None,
+            },
         })
     }
 
@@ -195,6 +222,14 @@ pub struct Study {
     /// The algorithm has closed in on a minimum and asks for no more.
     #[serde(default)]
     pub converged: bool,
+    /// How many best points of each batch it verifies; none without
+    /// verifying.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verify: Option<usize>,
+    /// A point met every goal, verified where the study verifies, and the
+    /// study took no more.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub met: bool,
 }
 
 /// One point of a study.
@@ -225,6 +260,31 @@ pub struct Evaluation {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cost_told: bool,
     /// Why it failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// The verified point whose fine − coarse difference corrected its
+    /// goals; `cost` is then the corrected one, `report` the measured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub corrected_by: Option<usize>,
+    /// Its rerun on the verify setup.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified: Option<Verified>,
+}
+
+/// A point rerun on a study's verify setup.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Verified {
+    pub job: JobId,
+    /// The job service that runs it, if not the study's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service: Option<String>,
+    /// `queued`, `running`, `done` or `failed`.
+    pub state: EvaluationState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report: Option<GoalReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
@@ -266,6 +326,8 @@ impl Study {
             search,
             proposal: None,
             converged: false,
+            verify: None,
+            met: false,
         }
     }
 
@@ -293,23 +355,105 @@ impl Study {
         })
     }
 
-    /// Whether it is over: no more points, and every one has run.
+    /// Whether it is over: no more points, and every one has run, its
+    /// verification too.
     pub fn over(&self) -> bool {
         self.room() == 0
-            && self
-                .evaluations
-                .iter()
-                .all(|evaluation| evaluation.state.ran())
+            && self.evaluations.iter().all(|evaluation| {
+                evaluation.state.ran()
+                    && evaluation
+                        .verified
+                        .as_ref()
+                        .is_none_or(|verified| verified.state.ran())
+            })
     }
 
-    /// Finds the evaluation with the lowest cost.
+    /// A point's cost as it counts for the best: its own, or where the
+    /// study verifies, its verified one.
+    pub fn ranked_cost(&self, evaluation: &Evaluation) -> Option<f64> {
+        match self.verify {
+            Some(_) => evaluation.verified.as_ref()?.cost,
+            None => evaluation.cost,
+        }
+    }
+
+    /// Finds the evaluation with the lowest cost, verified where the study
+    /// verifies.
     pub fn rank(&mut self) {
         self.best = self
             .evaluations
             .iter()
             .enumerate()
-            .filter_map(|(index, evaluation)| Some((index, evaluation.cost?)))
+            .filter_map(|(index, evaluation)| Some((index, self.ranked_cost(evaluation)?)))
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(index, _)| index);
+    }
+
+    /// Whether its best point meets every goal, all of them targets, by
+    /// its goals and not by a told cost.
+    pub fn best_meets_goals(&self) -> bool {
+        let Some(best) = self.best.map(|best| &self.evaluations[best]) else {
+            return false;
+        };
+        targets_only(&self.goals) && !best.cost_told && self.ranked_cost(best) == Some(0.0)
+    }
+
+    /// The points verified and scored there.
+    pub fn verified(&self) -> Vec<usize> {
+        self.evaluations
+            .iter()
+            .enumerate()
+            .filter(|(_, evaluation)| {
+                evaluation.report.is_some()
+                    && evaluation
+                        .verified
+                        .as_ref()
+                        .is_some_and(|verified| verified.report.is_some())
+            })
+            .map(|(index, _)| index)
+            .collect()
+    }
+
+    /// `evaluation`'s cost corrected by the nearest verified point's
+    /// fine − coarse difference, where there is one.
+    pub fn correct(&self, evaluation: &mut Evaluation) {
+        let Some(raw) = &evaluation.report else {
+            return;
+        };
+        let Some(index) = self.nearest(&evaluation.values, &self.verified()) else {
+            return;
+        };
+        let source = &self.evaluations[index];
+        let (Some(coarse), Some(fine)) = (
+            &source.report,
+            source
+                .verified
+                .as_ref()
+                .and_then(|verified| verified.report.as_ref()),
+        ) else {
+            return;
+        };
+        if let Some(corrected) = goals::corrected(&self.goals, raw, coarse, fine) {
+            evaluation.cost = Some(corrected.cost);
+            evaluation.corrected_by = Some(index);
+        }
+    }
+
+    /// The verified point nearest `point` in `search`'s unit box, or with
+    /// no search the last verified; among `verified`.
+    pub fn nearest(&self, point: &[ParameterValue], verified: &[usize]) -> Option<usize> {
+        let Some(search) = &self.search else {
+            return verified.last().copied();
+        };
+        let here = search.point(point)?;
+        verified
+            .iter()
+            .filter_map(|&index| {
+                let there = search.point(&self.evaluations[index].values)?;
+                let distance: f64 = here.iter().zip(&there).map(|(a, b)| (a - b).powi(2)).sum();
+                Some((index, distance))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(index, _)| index)
     }
 }

@@ -192,6 +192,9 @@ pub struct GoalValue {
     pub violation: f64,
     /// This goal's share of the cost.
     pub cost: f64,
+    /// The values measured, kept where a study corrects by them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub values: Vec<f64>,
 }
 
 /// A point's goals and their cost.
@@ -245,7 +248,54 @@ pub fn score(goal: &Goal, values: &[f64]) -> Result<GoalValue, String> {
         count: values.len(),
         violation,
         cost,
+        values: values.to_vec(),
     })
+}
+
+/// `raw`, a coarse run's goals, scored again with each goal's values
+/// shifted by what a finer run measured at another point, `fine` − `coarse`:
+/// value by value where all three measured as many values, by the mean
+/// difference otherwise. `None` where a report lacks its values.
+pub fn corrected(
+    goals: &[Goal],
+    raw: &GoalReport,
+    coarse: &GoalReport,
+    fine: &GoalReport,
+) -> Option<GoalReport> {
+    let mean = |values: &[f64]| values.iter().sum::<f64>() / values.len() as f64;
+    let mut scored = Vec::with_capacity(goals.len());
+    for (index, goal) in goals.iter().enumerate() {
+        let (raw, coarse, fine) = (
+            &raw.goals.get(index)?.values,
+            &coarse.goals.get(index)?.values,
+            &fine.goals.get(index)?.values,
+        );
+        if raw.is_empty() || coarse.is_empty() || fine.is_empty() {
+            return None;
+        }
+        let values: Vec<f64> = match raw.len() == coarse.len() && raw.len() == fine.len() {
+            true => (0..raw.len())
+                .map(|i| raw[i] + fine[i] - coarse[i])
+                .collect(),
+            false => {
+                let shift = mean(fine) - mean(coarse);
+                raw.iter().map(|value| value + shift).collect()
+            }
+        };
+        scored.push(score(goal, &values).ok()?);
+    }
+    Some(report(scored))
+}
+
+/// Whether every goal holds a target, so a cost of 0 cannot be bettered.
+pub fn targets_only(goals: &[Goal]) -> bool {
+    !goals.is_empty()
+        && goals.iter().all(|goal| {
+            matches!(
+                goal.operator,
+                Operator::Below | Operator::Above | Operator::Equal
+            )
+        })
 }
 
 /// The goals' values and their cost.
@@ -381,6 +431,30 @@ mod tests {
         assert!(score(&goal(Operator::Below, 0.0, 1.0), &[]).is_err());
         assert!(score(&goal(Operator::Below, 0.0, 1.0), &[f64::NAN]).is_err());
         assert!(score(&goal(Operator::Below, 0.0, -1.0), &[1.0]).is_err());
+    }
+
+    #[test]
+    fn a_coarse_report_is_corrected_by_a_fine_one() {
+        let goals = [goal(Operator::Below, -10.0, 1.0)];
+        let measured = |values: &[f64]| report(vec![score(&goals[0], values).unwrap()]);
+        // At the verified point the coarse mesh read 2 and 1 dB low.
+        let (coarse, fine) = (measured(&[-14.0, -12.0]), measured(&[-12.0, -11.0]));
+        let raw = measured(&[-11.0, -13.0]);
+        assert_eq!(raw.cost, 0.0);
+        let corrected = corrected(&goals, &raw, &coarse, &fine).unwrap();
+        assert_eq!(corrected.goals[0].values, [-9.0, -12.0]);
+        assert!((corrected.cost - 0.5).abs() < 1e-12);
+        // Counts that differ shift by the mean: 1.5 dB.
+        let three = measured(&[-11.0, -13.0, -12.0]);
+        let corrected = super::corrected(&goals, &three, &coarse, &fine).unwrap();
+        assert_eq!(corrected.goals[0].values, [-9.5, -11.5, -10.5]);
+        let mut bare = raw.clone();
+        bare.goals[0].values.clear();
+        assert!(super::corrected(&goals, &bare, &coarse, &fine).is_none());
+
+        assert!(targets_only(&goals));
+        assert!(!targets_only(&[goal(Operator::Minimize, 0.0, 1.0)]));
+        assert!(!targets_only(&[]));
     }
 
     #[test]

@@ -778,3 +778,14 @@ Every close pair of breakpoints is now a region of its own size, and
 cells grade away from it. The tag then agrees within 0.3 % from 30 to
 120 cells per wavelength. Guarded by
 `cells_grade_away_from_close_breakpoints`.
+
+## An optimizer exploits the coarse mesh
+
+A coupled-loop RFID tag optimized on 30 cells per wavelength pushed its
+loop-to-radiator gap to the 0.2 mm bound: the coupling across a gap is
+what a coarse mesh gets least right, and a search goes wherever the
+mesh's error flatters the cost. That time the fine mesh agreed within
+1 dB, but nothing checked it. An optimization may now verify its best
+points on a setup it trusts and correct the others by the difference
+([Verified optimization](verified-optimization.md)). Guarded by
+`a_study_verifies_its_best_points_and_corrects_the_others`.

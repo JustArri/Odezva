@@ -1146,6 +1146,14 @@ impl ProjectDefinition {
                     optimization.name, optimization.setup
                 ));
             }
+            if let Some(verify) = &optimization.verify
+                && self.setups.get(verify.setup).is_none()
+            {
+                return Err(format!(
+                    "optimization '{}' verifies on setup {}, which does not exist",
+                    optimization.name, verify.setup
+                ));
+            }
             if let Some(varied) = optimization
                 .parameters
                 .iter()
@@ -2629,6 +2637,14 @@ impl Project {
                 optimization.setup
             )));
         }
+        if let Some(verify) = &optimization.verify
+            && self.definition.setups.get(verify.setup).is_none()
+        {
+            return Err(ProjectError::InvalidOptimization(format!(
+                "there is no setup {} to verify on",
+                verify.setup
+            )));
+        }
         for varied in &optimization.parameters {
             if self
                 .definition
@@ -3158,6 +3174,26 @@ mod tests {
                 .is_err()
         );
         assert_eq!(project.optimization(id).unwrap().optimization.budget, 100);
+        let fine = project
+            .create_setup(SetupInput {
+                name: "fine".into(),
+                setup: SolverSetup::new("fdtd_1d"),
+            })
+            .unwrap();
+        let verify = |setup| OptimizationPatch {
+            verify: Some(Some(crate::data::optimization::Verify { setup, count: 1 })),
+            ..Default::default()
+        };
+        assert!(
+            project
+                .update_optimization(id, verify(SetupId(99)))
+                .is_err()
+        );
+        project.update_optimization(id, verify(fine)).unwrap();
+        assert!(matches!(
+            project.delete_setup(fine),
+            Err(ProjectError::InUse { .. })
+        ));
 
         // The project's unit is GHz; a study takes Hz.
         let stored = &project.optimization(id).unwrap().optimization;

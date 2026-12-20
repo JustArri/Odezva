@@ -65,14 +65,44 @@ The `drive` sets who chooses the points:
   point's whole cost (`tell`), computed however it likes.
 
 The `algorithm` is Nelder–Mead (the default, a point or two at a time)
-or CMA-ES (a population at a time, which runs side by side). A study
-stops at its `budget` of points, when its search has shrunk below the
-`tolerance` (a fraction of the bounds), or when closed. The study's
+or CMA-ES (a population at a time, which runs side by side). An
+optimization is the definition; each run of it is a **study**, a job
+that keeps the record of its points. A study stops at its `budget` of
+points, when its search has shrunk below the `tolerance` (a fraction
+of the bounds), when closed, or when a point meets every goal: with
+goals that all hold a target (`below`, `above`, `equal`), a cost of 0
+cannot be bettered, so it takes no more points (`met` in the record). The study's
 record keeps every point with its values, goal values and cost, and
 the best. In the GUI the Jobs section shows it: the best cost per
 point, the cost against a parameter, the best point's goals, and
 **Apply to the project**, which sets the parameters to the best point
 as an edit that undo takes back.
+
+### Verifying on a fine mesh
+
+Points run on a coarse mesh to be cheap, and the mesh's error differs
+from point to point: a search goes wherever it flatters the cost, such
+as the narrowest gap its bounds allow. `verify` names a setup to trust,
+such as the same setup with more cells per wavelength:
+
+```json
+"verify": { "setup": 1, "count": 1 }
+```
+
+Once a batch is scored, its `count` best points run on that setup too,
+if they beat the best verified cost (the first batch's best always
+does), beside the next batch. At each verified point every goal was
+measured twice; the difference, fine − coarse, frequency by frequency,
+is added to the goals of the points scored after it, taken from the
+verified point nearest in the bounds, and the algorithm is told that
+corrected cost (*output space mapping*). Only a verified point can be
+the study's best, by its fine cost, and with every goal met the study
+stops once a verified point meets them. Verifications are not counted
+in the budget. Each point's record keeps its measured `report`, its
+corrected `cost` and `corrected_by`, and its `verified` run with its own
+report and cost; the GUI's study view adds a column of verified costs
+and shows the best point's goals as verified beside the coarse ones
+([design](../design/verified-optimization.md)).
 
 A study does not survive its job service stopping: it ends as
 interrupted, its record kept, and points that had not run fail.

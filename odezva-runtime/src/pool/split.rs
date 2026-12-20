@@ -1181,6 +1181,7 @@ mod tests {
             goals,
             budget,
             search,
+            verify: None,
         }
     }
 
@@ -1912,10 +1913,13 @@ mod tests {
         let first = manager.tell(id, 0, told.clone(), None).unwrap();
         assert_eq!(first.state, EvaluationState::Done);
         let report = first.report.clone().unwrap();
-        let alone = manager
+        let mut alone = manager
             .store()
             .goals(first.job, None, &goals, &told)
             .unwrap();
+        // A study that does not verify keeps no values.
+        assert!(alone.goals.iter().all(|goal| !goal.values.is_empty()));
+        alone.goals.iter_mut().for_each(|goal| goal.values.clear());
         assert_eq!(report, alone);
         assert!((report.goals[1].violation - 1.0).abs() < 1e-12);
         assert!(report.goals[0].violation > 0.0);
@@ -2012,6 +2016,128 @@ mod tests {
             .enable_all()
             .build()
             .unwrap()
+    }
+
+    #[test]
+    fn a_study_verifies_its_best_points_and_corrects_the_others() {
+        use crate::jobs::{
+            goals::{Goal, Measure, Operator, Part as Shown, corrected},
+            network::NetworkParameters,
+            study::{Study, VerifySpec},
+        };
+        use odezva_core::data::setup::SetupInput;
+        let fixture = start(Arc::new(odezva_solvers_1d::fdtd_1d::Fdtd1d), 2);
+        let manager = &fixture.manager;
+        let solver = |cells: &str| {
+            SolverSetup::new("fdtd_1d")
+                .with("cells_per_wavelength", cells)
+                .with("min_cell_size", "0.01")
+        };
+        let mut project = project(solver("10"), Some("60"));
+        let fine = project
+            .create_setup(SetupInput {
+                name: "fine".into(),
+                setup: solver("60"),
+            })
+            .unwrap();
+        let value = |value: &str| {
+            vec![ParameterValue {
+                parameter: "length".into(),
+                value: value.into(),
+            }]
+        };
+        let goals = |target: f64| {
+            vec![Goal {
+                measure: Measure::Network {
+                    output: None,
+                    parameters: NetworkParameters::S,
+                    row: 0,
+                    column: 0,
+                    reference_impedances: None,
+                    load_impedances: None,
+                    distance_from: None,
+                    part: Shown::Magnitude,
+                    band: None,
+                },
+                operator: Operator::Below,
+                target,
+                weight: 1.0,
+            }]
+        };
+        let request = |target: f64, budget: usize| {
+            let mut request = study_spec(&project, goals(target), Some(budget), None);
+            request.verify = Some(VerifySpec {
+                spec: JobSpec::new(&project, fine, None).unwrap(),
+                count: 1,
+            });
+            request
+        };
+        let until = |id: JobId, done: &dyn Fn(&Study) -> bool| -> Study {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            loop {
+                let study = manager.study_record(id).unwrap();
+                if done(&study) {
+                    return study;
+                }
+                assert!(Instant::now() < deadline, "{study:#?}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let verified = |index: usize| {
+            move |study: &Study| {
+                study.evaluations.get(index).is_some_and(|evaluation| {
+                    evaluation.state.ran()
+                        && evaluation
+                            .verified
+                            .as_ref()
+                            .is_some_and(|verified| verified.state.ran())
+                })
+            }
+        };
+
+        // A target no point meets: the first point is verified whatever
+        // its cost, and a later one corrected by it.
+        let id = manager.study(&request(0.0, 4), &[]).unwrap().id;
+        manager.evaluate(id, vec![value("100")]).unwrap();
+        let study = until(id, &verified(0));
+        let first = &study.evaluations[0];
+        let fine_run = first.verified.as_ref().unwrap();
+        assert!(fine_run.cost.is_some(), "{fine_run:?}");
+        assert_ne!(fine_run.cost, first.cost);
+        assert!(!first.report.as_ref().unwrap().goals[0].values.is_empty());
+        assert_eq!(study.best, Some(0));
+        let parts = manager.job(id).unwrap().parts.unwrap();
+        assert!(parts.iter().any(|part| part.job == fine_run.job));
+
+        manager.evaluate(id, vec![value("80")]).unwrap();
+        let study = until(id, &|study: &Study| study.evaluations[1].state.ran());
+        let second = &study.evaluations[1];
+        assert_eq!(second.corrected_by, Some(0));
+        let expected = corrected(
+            &study.goals,
+            second.report.as_ref().unwrap(),
+            first.report.as_ref().unwrap(),
+            fine_run.report.as_ref().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(second.cost, Some(expected.cost));
+        // Only a verified point is the best.
+        let best = &study.evaluations[study.best.unwrap()];
+        assert!(best.verified.as_ref().unwrap().cost.is_some());
+        manager.close_study(id).unwrap();
+        finished(manager, id);
+
+        // A target every point meets: the first, verified, ends the study.
+        let id = manager.study(&request(1.0, 10), &[]).unwrap().id;
+        manager.evaluate(id, vec![value("100")]).unwrap();
+        finished(manager, id);
+        let study = manager.study_record(id).unwrap();
+        assert!(study.met && study.closed, "{study:#?}");
+        assert_eq!(study.evaluations.len(), 1);
+        assert_eq!(
+            study.evaluations[0].verified.as_ref().unwrap().cost,
+            Some(0.0)
+        );
     }
 
     #[test]
@@ -2249,11 +2375,15 @@ mod tests {
         assert!(record.proposal.is_none());
         let remote = &record.evaluations[0];
         assert_eq!(remote.state, EvaluationState::Done, "{remote:?}");
-        let measured = there
+        let mut measured = there
             .manager
             .store()
             .goals(remote.job, None, &goals, &Told::new())
             .unwrap();
+        measured
+            .goals
+            .iter_mut()
+            .for_each(|goal| goal.values.clear());
         assert_eq!(remote.report.as_ref(), Some(&measured));
         assert!(measured.cost > 0.0);
         assert_eq!(record.evaluations[1].state, EvaluationState::Done);

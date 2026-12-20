@@ -875,6 +875,59 @@
                     </div>
                 </section>
 
+                <section class="grid gap-2">
+                    <h3 class="eyebrow">Verify</h3>
+                    <p class="text-muted text-xs">
+                        A coarse mesh flatters some points more than others, and a search goes where
+                        it flatters most. Name a setup to trust, such as a finer mesh: each batch's
+                        best points run there too, their fine − coarse difference corrects the
+                        points after them, and only verified points can be the best. Not counted in
+                        the budget.
+                    </p>
+                    <div class="flex flex-wrap items-end gap-3">
+                        <label class="flex min-w-0 flex-col gap-1">
+                            <span class="label">Verify on</span>
+                            <select
+                                class="control"
+                                value={target.verify?.setup ?? ''}
+                                onchange={(event) => {
+                                    const value = event.currentTarget.value;
+                                    update(target, {
+                                        verify:
+                                            value === ''
+                                                ? null
+                                                : {
+                                                      setup: Number(value),
+                                                      count: target.verify?.count ?? 1
+                                                  }
+                                    });
+                                }}>
+                                <option value="">Nothing: trust the setup</option>
+                                {#each details.setups.filter((s) => s.id !== target.setup) as setup (setup.id)}
+                                    <option value={setup.id}>{setup.name}</option>
+                                {/each}
+                            </select>
+                        </label>
+                        {#if target.verify}
+                            {@const verify = target.verify}
+                            <label
+                                class="flex flex-col gap-1"
+                                title="The best points of each batch it verifies, if they beat the best verified">
+                                <span class="label">Points per batch</span>
+                                <input
+                                    class="control w-24"
+                                    type="number"
+                                    min="1"
+                                    {...numberField(verify.count ?? 1, (count) =>
+                                        update(target, {
+                                            verify: { ...verify, count: Math.round(count!) }
+                                        })
+                                    )} />
+                            </label>
+                        {/if}
+                    </div>
+                </section>
+
                 {#if error}
                     <p class="text-danger text-xs">{error}</p>
                 {/if}

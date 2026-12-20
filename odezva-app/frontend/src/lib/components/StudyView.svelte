@@ -47,6 +47,8 @@
     });
 
     const best = $derived(study?.best != null ? study.evaluations[study.best] : null);
+    /** The best point's goals as verified, or as its own setup measured them. */
+    const shown = $derived(best?.verified?.report ?? best?.report);
     const costs = $derived(
         study?.evaluations.map((evaluation) => evaluation.cost ?? Number.NaN) ?? []
     );
@@ -164,7 +166,19 @@
                         : ''}{study.converged ? ' · converged' : ''}
                 </dd>
             {/if}
-            {#if study.closed && !study.converged}
+            {#if study.verify != null}
+                <dt class="text-muted">Verified</dt>
+                <dd>
+                    {study.evaluations.filter((e) => e.verified).length} points; the best of each batch{study.verify >
+                    1
+                        ? ` (up to ${study.verify})`
+                        : ''}
+                </dd>
+            {/if}
+            {#if study.met}
+                <dt class="text-muted">Goals</dt>
+                <dd class="text-ok">every goal met; it took no more points</dd>
+            {:else if study.closed && !study.converged}
                 <dt class="text-muted">Closed</dt>
                 <dd>takes no more points</dd>
             {/if}
@@ -208,21 +222,35 @@
                         <li><span class="font-mono">{value.parameter} = {value.value}</span></li>
                     {/each}
                 </ul>
-                <p class="text-xs">
-                    Cost {formatValue(best.cost ?? Number.NaN)}{best.cost_told ? ' (told)' : ''}
-                </p>
-                {#if best.report?.goals.length}
+                {#if best.verified?.report}
+                    <p class="text-xs">
+                        Cost {formatValue(best.verified.cost ?? Number.NaN)} verified, {formatValue(
+                            best.report?.cost ?? Number.NaN
+                        )} on its own setup
+                    </p>
+                {:else}
+                    <p class="text-xs">
+                        Cost {formatValue(best.cost ?? Number.NaN)}{best.cost_told ? ' (told)' : ''}
+                    </p>
+                {/if}
+                {#if shown?.goals.length}
                     <table class="text-xs">
                         <thead class="text-muted text-left">
                             <tr>
                                 <th class="font-normal">Goal</th>
                                 <th class="font-normal">Measured</th>
+                                {#if best.verified?.report}
+                                    <th class="font-normal">Coarse</th>
+                                {/if}
                                 <th class="font-normal">Miss</th>
                                 <th class="font-normal">Cost</th>
                             </tr>
                         </thead>
                         <tbody>
-                            {#each best.report.goals as goal, index (index)}
+                            {#each shown.goals as goal, index (index)}
+                                {@const coarse = best.verified?.report
+                                    ? best.report?.goals[index]
+                                    : undefined}
                                 {@const operator = study.goals[index]?.operator}
                                 <tr>
                                     <td>
@@ -239,6 +267,15 @@
                                             ? formatValue(goal.min)
                                             : `${formatValue(goal.min)} … ${formatValue(goal.max)}`}
                                     </td>
+                                    {#if best.verified?.report}
+                                        <td class="text-muted tabular-nums">
+                                            {coarse
+                                                ? coarse.min === coarse.max
+                                                    ? formatValue(coarse.min)
+                                                    : `${formatValue(coarse.min)} … ${formatValue(coarse.max)}`
+                                                : ''}
+                                        </td>
+                                    {/if}
                                     <td class="tabular-nums">{formatValue(goal.violation)}</td>
                                     <td class="tabular-nums">{formatValue(goal.cost)}</td>
                                 </tr>
@@ -329,6 +366,9 @@
                                 <th class="px-1 font-normal">{name}</th>
                             {/each}
                             <th class="font-normal">Cost</th>
+                            {#if study.verify != null}
+                                <th class="font-normal">Verified</th>
+                            {/if}
                         </tr>
                     </thead>
                     <tbody>
@@ -338,11 +378,29 @@
                                 {#each evaluation.values as value (value.parameter)}
                                     <td class="px-1 font-mono">{value.value}</td>
                                 {/each}
-                                <td class="tabular-nums" title={evaluation.error ?? undefined}>
+                                <td
+                                    class="tabular-nums"
+                                    title={evaluation.error ??
+                                        (evaluation.corrected_by != null
+                                            ? `Corrected by point ${evaluation.corrected_by + 1}; measured ${formatValue(evaluation.report?.cost ?? Number.NaN)}`
+                                            : undefined)}>
                                     {evaluation.cost != null
                                         ? formatValue(evaluation.cost)
-                                        : stateLabel(evaluation)}
+                                        : stateLabel(evaluation)}{evaluation.corrected_by != null
+                                        ? '*'
+                                        : ''}
                                 </td>
+                                {#if study.verify != null}
+                                    <td
+                                        class="tabular-nums"
+                                        title={evaluation.verified?.error ?? undefined}>
+                                        {evaluation.verified
+                                            ? evaluation.verified.cost != null
+                                                ? formatValue(evaluation.verified.cost)
+                                                : evaluation.verified.state.type
+                                            : ''}
+                                    </td>
+                                {/if}
                             </tr>
                         {/each}
                     </tbody>
