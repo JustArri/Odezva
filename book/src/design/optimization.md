@@ -1,0 +1,149 @@
+# Optimization
+
+Status: proposed on 2026-12-20; the decisions below wait for the user.
+
+An optimization looks for parameter values that meet some goals, such as
+|S11| under −10 dB over a band, by running the setup at points an
+algorithm chooses, each point chosen from the results of the ones before.
+Scripts and agents will often bring their own algorithms; others want one
+that is built in; and some want to watch and steer: approve a batch,
+change a point, stop early. All three are one loop, **ask and tell**: an
+algorithm asks which points to run next, the points run, and the
+algorithm is told how well they scored. The service keeps the loop's
+record whoever drives it.
+
+[Parameter sweeps](parameter-sweeps.md) already run any points: a job
+spec's `values` set the parameters, and a sweep job runs many points
+side by side. What is missing is goals measured from the results, a
+study that records every evaluation, and algorithms.
+
+## What others do
+
+- **CST**: the optimizer takes parameters with bounds and an initial
+  value, and goals on 1D results or result templates (`<`, `>`, `=`,
+  *move min*/*move max*), each over a range and weighted; their
+  violations sum to one cost. Algorithms: Trust Region Framework (with
+  sensitivities), Nelder–Mead simplex, CMA-ES, genetic, particle swarm,
+  interpolated quasi-Newton. Every evaluation is kept and plotted; the
+  best can be written back to the parameters. Points run in parallel on
+  DC servers where the algorithm allows.
+- **HFSS** (Optimetrics): goals as cost functions on any report
+  quantity, with weights; quasi-Newton, sequential nonlinear
+  programming, genetic and screening; a table of every evaluation.
+- **COMSOL**: an optimization study around any study, objectives and
+  constraints as expressions; gradient-free Nelder–Mead, BOBYQA,
+  COBYLA and Monte Carlo, or gradient-based SNOPT and MMA by the adjoint.
+- **Tidy3D**: adjoint gradients (`tidy3d.plugins.autograd`) for inverse
+  design, the loop in the user's Python; also a design plugin for
+  sweeps and Bayesian search.
+- **Meep, openEMS**: scripts with SciPy, NLopt or their own adjoint.
+- **Ask/tell libraries** (Optuna, Nevergrad, Ax, `cma`): the algorithm
+  only proposes and learns; who runs the points is up to the caller.
+  This is the interface others build on.
+
+Everyone keeps every evaluation and reduces the goals to one cost. Only
+the scripting tools separate the algorithm from running the points,
+which is what lets a script, a built-in algorithm and a person take
+turns.
+
+## Proposal
+
+```
+optimization {
+    name, setup,
+    parameters: [{ parameter, min, max, start? }],   start: the project's value
+    goals:      [{ measure, operator, target, weight? }],
+    algorithm:  nelder_mead | cma_es | external,
+    batch?, budget?                                  points at once, at most
+}
+
+measure   s { row, column, band }            |S| in dB over a band
+        | s_phase { … } | z | y { … }        other network forms
+        | gain { output, theta, phi, band }  far field
+        | resonance { output, band }         fitted from a time signal
+        | told { name }                      a value the client tells
+operator  below | above | equal | minimize | maximize
+```
+
+- **Goals** are measured on the job service from a point's results, so a
+  script need not fetch arrays to score a point. Each goal's violation
+  over its band (CST's sum of squares, normalized by the target) times
+  its weight adds to the point's **cost**; `minimize` and `maximize`
+  take the measure itself. A point that fails costs infinity: an
+  invalid model is the algorithm's to learn from, not an error.
+- **A study** is the record on the job service: the snapshot, every
+  evaluated point with its values, goal values, cost and job, and the
+  best so far. It is a group job, as a sweep is, so its points run on
+  the services' workers and it outlives the client.
+- **Ask and tell**:
+  - `POST /api/studies` starts a study from an optimization's spec;
+  - `POST /api/studies/{id}/ask` returns the algorithm's next batch,
+    not yet run;
+  - `POST /api/studies/{id}/evaluate` runs points, the asked ones or
+    any others, and records them with their goals and cost as they
+    finish (events per point);
+  - `POST /api/studies/{id}/tell` adds `told` goal values, or a whole
+    cost, to a point, for goals only the client can measure;
+  - `GET /api/studies/{id}` gives the record.
+- **Three ways to drive it**, all on that loop:
+  - **built in**: the job service asks, evaluates and tells by itself
+    until the budget or a tolerance;
+  - **external**: the algorithm is the client's, which evaluates the
+    points it chooses and reads their costs; the service only runs and
+    records;
+  - **assisted**: the built-in algorithm asks, and each batch waits for
+    approval; a person in the GUI or an agent over MCP may change,
+    drop or add points before it runs, and the algorithm is told what
+    actually ran. Nelder–Mead and CMA-ES both accept points they did
+    not propose (CMA-ES directly; the simplex by restarting around the
+    best).
+- **The result** is the record; applying the best point to the project's
+  parameters is a separate, explicit edit in the editor, so a project
+  changes only when asked.
+- **Batches**: CMA-ES proposes a whole population, which runs side by
+  side; Nelder–Mead is sequential, one or a few points at a time, so it
+  suits a single fast service.
+
+## Decisions
+
+1. **Where an optimization lives.** Recommended: a project entity
+   beside sweeps (`optimizations`), naming a setup, saved and run like a
+   sweep, its studies kept on the job service as jobs. Alternative: a
+   study request only, saved nowhere in the project.
+2. **Goals.** Recommended: measured on the job service from the
+   built-in measures above, plus `told` values for anything else.
+   Alternative: the client always scores the points itself, and the
+   service only runs them.
+3. **First algorithms.** Recommended: Nelder–Mead (few parameters,
+   sequential) and CMA-ES (more parameters, batches, noisy costs),
+   written here without new packages. Later: a trust region or a
+   surrogate (Gaussian-process) model for expensive 3D runs, and adjoint
+   gradients, which need solver support.
+4. **Assisted mode.** Recommended: approval per batch, with points that
+   can be changed before they run, as above. Alternative: the built-in
+   algorithm runs alone, and a client can only pause, stop, or evaluate
+   extra points.
+5. **Bounds only.** Recommended: box bounds on the parameters, and
+   constraints as goals (an `above` goal with a high weight). Hard
+   constraints later.
+
+## Clients
+
+- **GUI**: an Optimizations section (parameters with bounds, goals,
+  algorithm, budget), Run; a study view with cost per evaluation, the
+  best point, each goal's measure against its target, and in assisted
+  mode the next batch to approve or edit; and "Apply best" to the
+  project.
+- **MCP**: optimizations edited as other entities; `run_optimization`,
+  and `ask`, `evaluate`, `tell` and `study` for an agent that drives
+  the loop or approves batches.
+
+## Phases
+
+1. Goal measures on a job's results, and the cost; a test against
+   costs computed by hand.
+2. The study on the job service: `evaluate`, `tell`, the record and
+   its events, external driving only.
+3. The optimization entity in the editor and the project file; Nelder–
+   Mead and CMA-ES, driven built in and assisted.
+4. Clients: GUI and MCP.
