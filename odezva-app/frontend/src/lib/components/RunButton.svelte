@@ -3,7 +3,7 @@
     import play from '@iconify-icons/lucide/play';
     import chevronDown from '@iconify-icons/lucide/chevron-down';
     import { goto } from '$app/navigation';
-    import { RunRefused, runSetup } from '$lib/state/jobs.svelte';
+    import { RunRefused, runSetup, splitSetup } from '$lib/state/jobs.svelte';
     import { errorMessage } from '$lib/api/fetch';
     import { ask } from '$lib/state/dialog.svelte';
     import { ui } from '$lib/state/ui.svelte';
@@ -61,12 +61,26 @@
         else void run();
     }
 
-    async function run(service?: string) {
+    /** Workers of the services a split job's parts would go to. */
+    const workers = $derived(
+        choices.reduce((sum, service) => sum + (service.status?.workers ?? 1), 0)
+    );
+
+    /** A menu, for a choice of services or for splitting between workers. */
+    const menu = $derived(services.length > 1 || workers > 1);
+
+    async function run(service?: string, split = false) {
         menuOpen = false;
         if (target == null) return;
         busy = true;
         try {
-            const job = await runSetup(store.id, target, service);
+            const job = split
+                ? await splitSetup(
+                      store.id,
+                      target,
+                      choices.map((choice) => choice.url)
+                  )
+                : await runSetup(store.id, target, service);
             ui.bottomTab = 'jobs';
             await goto(`/projects/${store.id}/jobs?id=${job.id}`, { noScroll: true });
         } catch (error) {
@@ -106,11 +120,7 @@
     <span class="inline-flex">
         <button
             type="button"
-            class={[
-                'btn',
-                primary ? 'btn-primary' : 'btn-secondary',
-                services.length > 1 && 'rounded-r-none'
-            ]}
+            class={['btn', primary ? 'btn-primary' : 'btn-secondary', menu && 'rounded-r-none']}
             disabled={busy || target == null}
             title={target == null
                 ? 'Add a setup to run'
@@ -123,7 +133,7 @@
             <Icon icon={play} class="size-3.5" />
             {label}
         </button>
-        {#if services.length > 1}
+        {#if menu}
             <button
                 type="button"
                 class={[
@@ -131,7 +141,7 @@
                     primary ? 'btn-primary' : 'btn-secondary'
                 ]}
                 disabled={busy || target == null}
-                aria-label="Choose the job service to run on"
+                aria-label="Choose where to run"
                 aria-haspopup="menu"
                 aria-expanded={menuOpen}
                 onclick={() => (menuOpen = !menuOpen)}>
@@ -155,6 +165,21 @@
                     {automatic ? serviceLabel(automatic.url) : 'no connected service runs it'}
                 </span>
             </button>
+            <button
+                type="button"
+                role="menuitem"
+                class="hover:bg-hover grid rounded px-2 py-1.5 text-left disabled:opacity-50"
+                disabled={choices.length === 0}
+                title="Divides the setup's excitations between the workers of every service that runs it, and joins their results into one job"
+                onclick={() => run(undefined, true)}>
+                <span class="text-sm">Split across services</span>
+                <span class="text-muted text-xs">
+                    {choices.length === 0
+                        ? 'no connected service runs it'
+                        : `${choices.length} ${choices.length === 1 ? 'service' : 'services'}, ${workers} ${workers === 1 ? 'worker' : 'workers'}`}
+                </span>
+            </button>
+            <div class="border-line my-0.5 border-t"></div>
             {#each services as service (service.url)}
                 {@const ready = usable(service.url)}
                 <button

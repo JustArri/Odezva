@@ -364,6 +364,38 @@ async fn an_agent_builds_runs_and_reads_a_project() {
     assert_eq!(done["state"]["type"], "finished", "{done}");
     assert!(!handler.progress.lock().unwrap().is_empty());
 
+    // Split on beta alone: its parts run there, joined there.
+    let split = ok(
+        &client,
+        "run_setup",
+        json!({ "project_id": project, "setup_id": setup, "split": ["beta"] }),
+    )
+    .await;
+    assert_eq!(split["service"], "beta", "{split}");
+    assert_eq!(
+        split["job"]["parts"].as_array().unwrap().len(),
+        1,
+        "{split}"
+    );
+    let split_job = split["job"]["id"].as_str().unwrap().to_owned();
+    let done = ok(&client, "jobs_wait", json!({ "job_id": split_job })).await;
+    assert_eq!(done["state"]["type"], "finished", "{done}");
+    // Over both, beta is called at the address this server knows; here a
+    // name, not an http address, so it is refused.
+    let refused = client
+        .call_tool(call(
+            "run_setup",
+            json!({ "project_id": project, "setup_id": setup, "split": true, "service": "alpha" }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(refused.is_error, Some(true));
+    assert!(
+        text(&refused).contains("not a job service's address"),
+        "{}",
+        text(&refused)
+    );
+
     // The job's own tools find it on alpha without being told.
     let results = client
         .call_tool(call("jobs_results", json!({ "job_id": job })))

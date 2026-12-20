@@ -1400,12 +1400,17 @@ name = "odezva-runtime"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "bytes",
  "chrono",
  "clap",
  "directories",
  "futures-util",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "odezva-core",
  "odezva-solver",
+ "odezva-solvers-1d",
  "serde",
  "serde_json",
  "thiserror",

@@ -74,10 +74,23 @@ pub fn tools(editor: bool, jobs: bool, names: Option<&[String]>) -> Vec<Tool> {
             "Runs a setup of an open project: takes its job spec from the editor and \
              submits it to a job service, the least busy unless `service` names one. \
              Answers the queued job and its service. Update the model first: a setup whose \
-             model has issues is refused, with them.",
+             model has issues is refused, with them. With `split`, the setup's excitations \
+             are divided into parts, each a job of its own, run by the workers of several job \
+             services at once and joined into one split job on the service that takes it; \
+             wait for that job. A setup that solves its excitations together cannot be split.",
             json!({
                 "project_id": { "type": "string", "description": "The open project's id." },
                 "setup_id": { "type": "integer", "minimum": 0, "description": "The setup's id." },
+                "split": {
+                    "description": "Split the job: `true` over every job service, or the \
+                        names of the job services that run its parts. The split job stays on \
+                        `service`, by default the first named or the least busy; the services \
+                        call each other at the addresses this server knows them by.",
+                    "oneOf": [
+                        { "type": "boolean" },
+                        { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+                    ],
+                },
             }),
             &["project_id", "setup_id"],
             false,
@@ -156,17 +169,51 @@ async fn run_setup(
     if spec.status != 200 {
         return Ok(bridge.answer(editor, &uri, spec));
     }
-    let service = match arguments.get("service").filter(|name| !name.is_null()) {
-        Some(name) => bridge.named(name)?,
-        None => bridge.least_busy().await?,
+    // The job services that run the parts, if split.
+    let split: Option<Vec<usize>> = match arguments.get("split") {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => None,
+        Some(Value::Bool(true)) => Some(bridge.job_services().map(|(index, _)| index).collect()),
+        Some(Value::Array(names)) if !names.is_empty() => Some(
+            names
+                .iter()
+                .map(|name| bridge.named(name))
+                .collect::<Result<_, _>>()?,
+        ),
+        Some(_) => return Err("`split` is true or a list of job services".into()),
+    };
+    let service = match (
+        arguments.get("service").filter(|name| !name.is_null()),
+        &split,
+    ) {
+        (Some(name), _) => bridge.named(name)?,
+        (None, Some(services)) if arguments.get("split").is_some_and(Value::is_array) => {
+            services[0]
+        }
+        (None, _) => bridge.least_busy().await?,
+    };
+    let (uri, body) = match &split {
+        None => ("/api/jobs", spec.body.to_vec()),
+        Some(services) => {
+            let spec: Value =
+                serde_json::from_slice(&spec.body).map_err(|error| error.to_string())?;
+            let services: Vec<String> = services
+                .iter()
+                .map(|&index| match index == service {
+                    true => "here".to_owned(),
+                    false => bridge.services[index].backend.address().to_owned(),
+                })
+                .collect();
+            let body = json!({ "spec": spec, "services": services });
+            ("/api/jobs/split", body.to_string().into_bytes())
+        }
     };
     let response = bridge.services[service]
         .backend
-        .send(Method::POST, "/api/jobs".into(), Some(spec.body.to_vec()))
+        .send(Method::POST, uri.into(), Some(body))
         .await?;
     bridge.remember(service, &response);
     if !(200..300).contains(&response.status) {
-        return Ok(bridge.answer(service, "/api/jobs", response));
+        return Ok(bridge.answer(service, uri, response));
     }
     let job: Value = serde_json::from_slice(&response.body).map_err(|error| error.to_string())?;
     Ok(success(
