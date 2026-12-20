@@ -4,7 +4,7 @@
     import folderIcon from '@iconify-icons/lucide/folder';
     import folderOpenIcon from '@iconify-icons/lucide/folder-open';
     import folderPlusIcon from '@iconify-icons/lucide/folder-plus';
-    import fileIcon from '@iconify-icons/lucide/file';
+    import pencilIcon from '@iconify-icons/lucide/pencil';
     import fileXIcon from '@iconify-icons/lucide/file-x';
     import * as api from '$lib/generated/editor/api';
     import type { SavedProject } from '$lib/generated/editor/models';
@@ -36,6 +36,8 @@
      */
     let editing = $state<{ from: string | null; path: string; parent: string } | null>(null);
     /** The dragged project's id, or the dragged folder's path. */
+    /** The project being renamed, under the name typed. */
+    let renaming = $state<{ id: string; name: string } | null>(null);
     let dragged = $state<string | null>(null);
     let draggedFolder = $state<string | null>(null);
     let dropTarget = $state<string | null>(null);
@@ -135,6 +137,23 @@
             [{ label: 'Delete', value: 'delete', tone: 'danger' }]
         );
         if (answer === 'delete') await act(id, () => api.deleteSavedProject(id));
+    }
+
+    const dimensionBadges = { one: '1D', two: '2D', three: '3D' } as const;
+    const dimensionNames = {
+        one: 'One-dimensional',
+        two: 'Two-dimensional',
+        three: 'Three-dimensional'
+    } as const;
+
+    async function finishRenaming(saved: SavedProject) {
+        if (!renaming || renaming.id !== saved.id) return;
+        const name = renaming.name.trim();
+        if (!name || name === saved.name) {
+            renaming = null;
+            return;
+        }
+        if (await act(saved.id, () => api.renameSavedProject(saved.id, name))) renaming = null;
     }
 
     function move(id: string, folder: string) {
@@ -245,14 +264,54 @@
         <!-- Lined up with the folders' icons, past where their chevrons sit. -->
         <span class="flex shrink-0 items-center gap-2">
             <span class="w-3"></span>
-            <Icon
-                icon={saved.name ? fileIcon : fileXIcon}
-                class={['size-4', saved.name ? 'text-muted' : 'text-danger']} />
+            {#if saved.name && saved.dimension}
+                <span
+                    class="text-muted w-6 rounded border border-current/30 text-center text-[10px] font-medium"
+                    title="{dimensionNames[saved.dimension]} project">
+                    {dimensionBadges[saved.dimension]}
+                </span>
+            {:else}
+                <Icon icon={fileXIcon} class="text-danger size-4" />
+            {/if}
         </span>
         <div class="min-w-0 flex-1">
-            <div class={['truncate', !saved.name && 'text-danger']}>
-                {saved.name ?? 'Unreadable project file'}
-            </div>
+            {#if renaming?.id === saved.id}
+                <form
+                    class="flex items-center gap-2"
+                    onsubmit={(event) => {
+                        event.preventDefault();
+                        void finishRenaming(saved);
+                    }}>
+                    <input
+                        class="control min-w-0 flex-1"
+                        bind:value={renaming.name}
+                        use:focus
+                        aria-label="Project name"
+                        onkeydown={(event) => event.key === 'Escape' && (renaming = null)} />
+                    <button type="submit" class="btn btn-secondary" disabled={busy !== null}>
+                        Rename
+                    </button>
+                    <button type="button" class="btn btn-ghost" onclick={() => (renaming = null)}>
+                        Cancel
+                    </button>
+                </form>
+            {:else}
+                <div class="flex min-w-0 items-center gap-1">
+                    <span class={['truncate', !saved.name && 'text-danger']}>
+                        {saved.name ?? 'Unreadable project file'}
+                    </span>
+                    {#if saved.name}
+                        <button
+                            type="button"
+                            class="text-faint hover:text-fg shrink-0 rounded p-0.5"
+                            title="Rename"
+                            aria-label="Rename {saved.name}"
+                            onclick={() => (renaming = { id: saved.id, name: saved.name ?? '' })}>
+                            <Icon icon={pencilIcon} class="size-3" />
+                        </button>
+                    {/if}
+                </div>
+            {/if}
             {#if saved.error}
                 <div class="text-muted truncate text-xs" title={saved.error}>{saved.error}</div>
             {/if}

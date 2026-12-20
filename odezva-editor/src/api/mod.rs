@@ -522,6 +522,7 @@ mod tests {
             "/api/projects/{project_id}/optimizations/{optimization_id}/study-spec",
             "/api/projects/{project_id}/model/update",
             "/api/saved-projects/{project_id}/open",
+            "/api/saved-projects/{project_id}/name",
         ] {
             assert!(paths.contains_key(path), "missing {path}");
         }

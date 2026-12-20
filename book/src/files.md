@@ -36,7 +36,8 @@ or hold characters some systems refuse in file names.
 
 | Request | Does |
 |---|---|
-| `GET /api/saved-projects` | Every saved project, by name, with its `folder` (`""` at the top, else a path such as `antennas/patches`), `created` and `modified` |
+| `GET /api/saved-projects` | Every saved project, by name, with its `folder` (`""` at the top, else a path such as `antennas/patches`), `dimension`, `created` and `modified` |
+| `PUT /api/saved-projects/{id}/name` | Renames a project in its file; the body is the name as a JSON string. An open project is renamed too, its other edits left unsaved |
 | `PUT /api/saved-projects/{id}/folder` | Moves a project into a folder that exists; the body is the path as a JSON string |
 | `GET /api/project-folders` | Every folder's path, sorted |
 | `POST /api/project-folders` | Creates a folder, `{"path": …}`, and those on the way |
@@ -47,7 +48,8 @@ Each of these sends a `SavedProjects` event on `/api/events`, so clients list
 again. The GUI's project list shows the folders as a tree: a folder's
 button makes a folder inside it, and projects and folders drag into another
 folder (outlined while a drop would move them) or onto the list for the top.
-It sorts by name, last save or creation, and filters by name and folder.
+Each project shows its dimension (1D, 2D or 3D), and its pencil renames
+it. It sorts by name, last save or creation, and filters by name and folder.
 The New project form picks the folder of the first save.
 
 ## Schema

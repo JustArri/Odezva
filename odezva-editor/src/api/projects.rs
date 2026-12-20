@@ -23,7 +23,7 @@ use odezva_core::{
         sweep::SweepInfo,
         units::{Interval, Units},
     },
-    project_files::{self, FolderError},
+    project_files::{self, FolderError, ProjectFileError},
     projects::{InsertError, RemoveError},
 };
 use serde::{Deserialize, Serialize};
@@ -48,6 +48,7 @@ pub fn saved_router() -> OpenApiRouter<AppState> {
         .routes(routes!(open_saved_project))
         .routes(routes!(delete_saved_project))
         .routes(routes!(move_saved_project))
+        .routes(routes!(rename_saved_project))
 }
 
 pub fn folders_router() -> OpenApiRouter<AppState> {
@@ -149,6 +150,8 @@ pub struct SavedProject {
     pub created: Option<DateTime<Utc>>,
     /// When the file was last saved.
     pub modified: Option<DateTime<Utc>>,
+    /// `None` when the saved file could not be read as a project.
+    pub dimension: Option<Dimension>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -531,9 +534,19 @@ async fn list_saved_projects() -> ApiResult<Json<Vec<SavedProject>>> {
         saved
             .into_iter()
             .map(|file| {
-                let (name, created, error) = match file.preview {
-                    Ok(preview) => (Some(preview.name), preview.created, None),
-                    Err(error) => (None, None, Some(error)),
+                let (name, created, dimension, error) = match file.preview {
+                    Ok(preview) => (
+                        Some(preview.name),
+                        preview.created,
+                        Some(
+                            preview
+                                .domain
+                                .map(|domain| domain.dimension)
+                                .unwrap_or_default(),
+                        ),
+                        None,
+                    ),
+                    Err(error) => (None, None, None, Some(error)),
                 };
                 SavedProject {
                     id: file.id,
@@ -542,6 +555,7 @@ async fn list_saved_projects() -> ApiResult<Json<Vec<SavedProject>>> {
                     folder: file.folder,
                     created,
                     modified: file.modified,
+                    dimension,
                 }
             })
             .collect(),
@@ -625,6 +639,46 @@ async fn move_saved_project(
     project_files::move_project(project_id, &folder)
         .await
         .map_err(folder_error)?;
+    state.publish_saved();
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(
+    put,
+    path = "/{project_id}/name",
+    params(ProjectPath),
+    description = "Renames a saved project in its file. An open project is renamed too, and its \
+                   other unsaved edits stay unsaved.",
+    request_body(content = String, content_type = "application/json", description = "The new name, as a JSON string"),
+    responses(
+        (status = NO_CONTENT, description = "Project renamed"),
+        (status = BAD_REQUEST, body = ErrorBody, description = "Empty name, or the file cannot be read as a project"),
+        (status = NOT_FOUND, body = ErrorBody, description = "No saved project with this id"),
+    ),
+)]
+async fn rename_saved_project(
+    State(state): State<AppState>,
+    Path(ProjectPath { project_id }): Path<ProjectPath>,
+    Json(name): Json<String>,
+) -> ApiResult<StatusCode> {
+    let mut saved = match project_files::load(project_id).await {
+        Ok(project) => project,
+        Err(ProjectFileError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(ApiError::not_found(format!(
+                "no saved project {project_id}"
+            )));
+        }
+        Err(error) => return Err(ApiError::new(ErrorCode::InvalidRequest, error.to_string())),
+    };
+    saved.set_name(name.clone()).map_err(project_error)?;
+    if let Some(open) = state.projects.get(project_id).await {
+        let mut open = open.write().await;
+        open.set_name(name.clone()).map_err(project_error)?;
+        state.publish(project_id, &open, ProjectChangeKind::Name { name });
+    }
+    project_files::save(project_id, &saved, "")
+        .await
+        .map_err(|error| ApiError::internal(error.to_string()))?;
     state.publish_saved();
     Ok(StatusCode::NO_CONTENT)
 }
