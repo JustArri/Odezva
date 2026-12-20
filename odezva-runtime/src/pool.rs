@@ -684,6 +684,7 @@ mod tests {
             project: serde_json::from_value(serde_json::to_value(project).unwrap()).unwrap(),
             setup,
             project_id: None,
+            excitations: None,
         }
     }
 
@@ -873,6 +874,34 @@ mod tests {
             fixture.manager.submit(&spec(&broken, TD)),
             Err(JobsError::Submit(SubmitError::NotRunnable { .. }))
         ));
+    }
+
+    #[test]
+    fn a_part_of_a_split_job_runs_some_of_the_setups_excitations() {
+        use odezva_core::data::excitation::ExcitationId;
+        let fixture = start(0);
+        let project = project();
+        let part = |excitations| JobSpec {
+            excitations: Some(excitations),
+            ..spec(&project, TD)
+        };
+        assert!(matches!(
+            fixture.manager.submit(&part(vec![ExcitationId(3)])),
+            Err(JobsError::Submit(SubmitError::NotRunnable { .. }))
+        ));
+        let job = fixture
+            .manager
+            .submit(&part(vec![ExcitationId(0)]))
+            .unwrap();
+        assert_eq!(job.excitations, Some(vec![ExcitationId(0)]));
+        let job = wait(&fixture.manager, job.id, ended);
+        assert!(
+            matches!(job.state, JobState::Finished { .. }),
+            "{:?}",
+            job.state
+        );
+        let again = fixture.manager.rerun(job.id).unwrap();
+        assert_eq!(again.excitations, Some(vec![ExcitationId(0)]));
     }
 
     #[test]

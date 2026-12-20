@@ -635,6 +635,13 @@ pub struct SMatrix<A> {
     /// `reference_impedances` then gives that one at the mode frequency.
     #[serde(default = "none", skip_serializing_if = "Option::is_none")]
     pub reference_impedance_spectrum: Option<A>,
+    /// In a part of a split job, the columns it ran, by terminal index.
+    /// Its other columns are NaN, and its values are not referred to the
+    /// reference impedances, which takes every column: they stay power
+    /// waves against each port's own impedance ([`Self::own_at`]) until
+    /// the parts are joined. Absent: every column, referred.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub driven: Vec<usize>,
 }
 
 impl SMatrix<Array> {
@@ -1159,6 +1166,7 @@ impl<A> OutputData<A> {
                     .reference_impedance_spectrum
                     .map(|values| f("reference_impedance_spectrum", values))
                     .transpose()?,
+                driven: data.driven,
             }),
             OutputData::PortSignals(data) => OutputData::PortSignals(PortSignals {
                 terminals: data.terminals,
@@ -1490,6 +1498,7 @@ mod tests {
             cutoff_frequencies: vec![],
             line_impedances: Some(array("line_impedances")),
             reference_impedance_spectrum: Some(array("reference_impedance_spectrum")),
+            driven: vec![],
         });
         let listed: Vec<(&str, String)> = data
             .arrays()

@@ -20,6 +20,7 @@ JobSpec {
     project      the project's saved form, complete and self-contained
     setup        the setup to run
     project_id   the editor's id, a label only (optional)
+    excitations  the excitations this job runs, for a part of a split job (optional)
 }
 ```
 
@@ -104,6 +105,27 @@ named in the results' `warnings`. A combination of a linear structure
 equals a joint run of the same drives up to each run's truncation: runs
 stopped at −40 dB energy decay differ from a joint run by a few percent
 where the signal's spectrum is weak, at −80 dB by less than 0.1 %.
+
+## Parts of a split job
+
+A spec's `excitations` makes the job a **part**: it runs only those of
+its setup's excitations, one at a time as the setup would, and the job
+lists them in its own `excitations`. Every port stays in the model, driven
+or not, so a part's runs are exactly the whole job's runs of the same
+excitations. See [Split jobs](design/split-jobs.md).
+
+- `not_runnable` (409): `excitations` is empty, lists one twice, or names
+  one the setup does not run, or the setup solves its excitations
+  together.
+- A part's S-matrix has the full size, but only the columns it ran:
+  `driven` lists their terminal indices, and the other columns are NaN.
+  Its values are not referred to the reference impedances yet, because
+  that takes every column: they stay power waves against each port's own
+  impedance until the parts are joined. Touchstone, Z, Y and renormalized
+  views of it answer `400`, and combining its runs leaves its
+  S-parameters out with a warning.
+
+Joining parts into one job is not built yet.
 
 ## Outdated jobs
 

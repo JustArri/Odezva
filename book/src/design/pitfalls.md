@@ -638,3 +638,13 @@ passed the object's `parent`; by tag, the first version passed the
 object. `within` in `tags.ts` checks the node itself and then starts
 from its parent, and the test puts an object, not a group, in the
 tagged group.
+
+## An S-matrix column cannot be referred alone
+
+Referring S to reference impedances other than the ports' own,
+`S' = C (S − Γ)(I − Γ S)⁻¹ C⁻¹`, takes the whole matrix: each column of
+S' depends on every column of S. A part of a split job that ran one port
+would refer its one column wrongly, and quietly, wherever the reference
+differs from the port's impedance (50 Ω on a 377 Ω line). A part keeps
+its columns unreferred, marked by `driven`, and the join refers the whole
+matrix; the test refers to 50 Ω for that reason.

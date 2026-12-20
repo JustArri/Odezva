@@ -469,6 +469,12 @@ impl JobStore {
                 _ => None,
             })
             .ok_or_else(missing)?;
+        if !matrix.driven.is_empty() {
+            return Err(StoreError::Invalid(format!(
+                "job {id} is a part of a split job and ran only some of the S-matrix's columns; \
+                 its parts must be joined first"
+            )));
+        }
         let owner = Owner::Output(output);
         let values = self.dataset(id, &owner, &matrix.values.dataset)?;
         let frequencies = self.dataset(id, &owner, &matrix.frequencies.dataset)?;
