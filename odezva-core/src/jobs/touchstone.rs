@@ -1,5 +1,5 @@
-//! Touchstone files (version 1 and 2.0) of network matrices. See
-//! `book/src/design/touchstone.md`.
+//! Touchstone files (version 1 and 2.0) of network matrices, and MDIF
+//! files of a sweep's. See `book/src/design/touchstone.md`.
 
 use crate::{
     data::units::FrequencyUnit,
@@ -89,20 +89,7 @@ impl Touchstone<'_> {
         if two {
             let _ = writeln!(file, "[Version] 2.0");
         }
-        let format = match self.format {
-            TouchstoneFormat::Ma => "MA",
-            TouchstoneFormat::Db => "DB",
-            TouchstoneFormat::Ri => "RI",
-        };
-        let mut option = format!(
-            "# {} {} {format}",
-            self.unit.symbol(),
-            letter(self.parameters)
-        );
-        if !two && let Some(r) = self.references.first() {
-            let _ = write!(option, " R {}", number(*r));
-        }
-        let _ = writeln!(file, "{option}");
+        let _ = writeln!(file, "{}", self.option_line());
         if two {
             let _ = writeln!(file, "[Number of Ports] {n}");
             if n == 2 {
@@ -145,6 +132,68 @@ impl Touchstone<'_> {
         file
     }
 
+    /// `# GHz S MA`, and in version 1 the reference impedance, `R 50`.
+    fn option_line(&self) -> String {
+        let format = match self.format {
+            TouchstoneFormat::Ma => "MA",
+            TouchstoneFormat::Db => "DB",
+            TouchstoneFormat::Ri => "RI",
+        };
+        let mut option = format!(
+            "# {} {} {format}",
+            self.unit.symbol(),
+            letter(self.parameters)
+        );
+        if self.version == TouchstoneVersion::One
+            && let Some(r) = self.references.first()
+        {
+            let _ = write!(option, " R {}", number(*r));
+        }
+        option
+    }
+
+    /// The matrix as an MDIF data block, which takes version 1's option
+    /// line: a `%` line naming the columns of each matrix row, `nijx nijy`
+    /// (a two-port's on one line, S21 before S12 as in Touchstone), and
+    /// each frequency's rows below them.
+    fn mdif_block(&self, file: &mut String) {
+        let n = self.references.len();
+        let _ = writeln!(file, "BEGIN ACDATA");
+        let _ = writeln!(file, "{}", self.option_line());
+        let rows: Vec<Vec<(usize, usize)>> = if n == 2 {
+            vec![vec![(0, 0), (1, 0), (0, 1), (1, 1)]]
+        } else {
+            (0..n).map(|i| (0..n).map(|j| (i, j)).collect()).collect()
+        };
+        for (index, row) in rows.iter().enumerate() {
+            let names: Vec<String> = row
+                .iter()
+                .map(|&(i, j)| format!("n{}{}x n{}{}y", i + 1, j + 1, i + 1, j + 1))
+                .collect();
+            let lead = if index == 0 { "% F" } else { "%" };
+            let _ = writeln!(file, "{lead} {}", names.join(" "));
+        }
+        let scale = self.unit.si_factor();
+        for (k, &frequency) in self.frequencies.iter().enumerate() {
+            let matrix = &self.values[k * n * n..(k + 1) * n * n];
+            for (index, row) in rows.iter().enumerate() {
+                let pairs: Vec<String> = row
+                    .iter()
+                    .map(|&(i, j)| self.pair(self.normalized(matrix[i * n + j])))
+                    .collect();
+                match index {
+                    0 => {
+                        let _ = writeln!(file, "{} {}", number(frequency / scale), pairs.join(" "));
+                    }
+                    _ => {
+                        let _ = writeln!(file, "{}", pairs.join(" "));
+                    }
+                }
+            }
+        }
+        let _ = writeln!(file, "END");
+    }
+
     /// Z and Y of version 1 divided and multiplied by its impedance.
     fn normalized(&self, value: Complex) -> Complex {
         let r = self.references.first().copied().unwrap_or(1.0);
@@ -163,6 +212,46 @@ impl Touchstone<'_> {
             TouchstoneFormat::Ri => (value.re, value.im),
         };
         format!("{} {}", number(first), number(second))
+    }
+}
+
+/// A parameter's value in an MDIF `VAR` line.
+#[derive(Debug, Clone, PartialEq)]
+pub enum VarValue {
+    Number(f64),
+    Text(String),
+}
+
+/// A sweep's networks in one MDIF file: a block per point, each after
+/// its point's parameter values.
+pub struct Mdif<'a> {
+    /// Header lines, written as `!` comments.
+    pub comments: &'a [String],
+    /// Each point's values, and its network as version 1 Touchstone
+    /// would hold it.
+    pub blocks: Vec<(Vec<(String, VarValue)>, Touchstone<'a>)>,
+}
+
+impl Mdif<'_> {
+    pub fn write(&self) -> String {
+        let mut file = String::new();
+        for comment in self.comments {
+            for line in comment.lines() {
+                let _ = writeln!(file, "! {line}");
+            }
+        }
+        for (values, network) in &self.blocks {
+            let _ = writeln!(file);
+            for (name, value) in values {
+                let value = match value {
+                    VarValue::Number(value) => number(*value),
+                    VarValue::Text(text) => format!("\"{}\"", text.replace('"', "'")),
+                };
+                let _ = writeln!(file, "VAR {name} = {value}");
+            }
+            network.mdif_block(&mut file);
+        }
+        file
     }
 }
 
@@ -403,5 +492,86 @@ mod tests {
         assert_eq!(number(1.0 / 3.0), "0.3333333333");
         assert_eq!(number(1e-12), "1e-12");
         assert_eq!(number(f64::NAN), "NaN");
+    }
+
+    #[test]
+    fn mdif_holds_a_block_per_point_after_its_values() {
+        let values = two_port();
+        let network = |references: &'static [f64]| Touchstone {
+            parameters: NetworkParameters::S,
+            format: TouchstoneFormat::Ri,
+            version: TouchstoneVersion::One,
+            unit: FrequencyUnit::Gigahertz,
+            frequencies: &[1.5e9],
+            values: &values,
+            references,
+            comments: &[],
+        };
+        let comments = ["Odezva".to_owned()];
+        let text = Mdif {
+            comments: &comments,
+            blocks: vec![
+                (
+                    vec![
+                        ("L".into(), VarValue::Number(65.0)),
+                        ("name".into(), VarValue::Text("a \"b\"".into())),
+                    ],
+                    network(&[50.0, 50.0]),
+                ),
+                (
+                    vec![("L".into(), VarValue::Number(70.5))],
+                    network(&[75.0, 75.0]),
+                ),
+            ],
+        }
+        .write();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            lines[..9],
+            [
+                "! Odezva",
+                "",
+                "VAR L = 65",
+                "VAR name = \"a 'b'\"",
+                "BEGIN ACDATA",
+                "# GHz S RI R 50",
+                "% F n11x n11y n21x n21y n12x n12y n22x n22y",
+                "1.5 0.1 -0.2 -0.5 0.6 0.3 0.4 0 -0.7",
+                "END",
+            ]
+        );
+        assert_eq!(
+            lines[10..13],
+            ["VAR L = 70.5", "BEGIN ACDATA", "# GHz S RI R 75"]
+        );
+    }
+
+    #[test]
+    fn an_mdif_block_gives_each_matrix_row_a_line() {
+        let values: Vec<Complex> = (0..9).map(|k| Complex::new(k as f64, 0.0)).collect();
+        let network = Touchstone {
+            parameters: NetworkParameters::S,
+            format: TouchstoneFormat::Ri,
+            version: TouchstoneVersion::One,
+            unit: FrequencyUnit::Gigahertz,
+            frequencies: &[2e9],
+            values: &values,
+            references: &[50.0; 3],
+            comments: &[],
+        };
+        let mut file = String::new();
+        network.mdif_block(&mut file);
+        let lines: Vec<&str> = file.lines().collect();
+        assert_eq!(
+            lines[2..8],
+            [
+                "% F n11x n11y n12x n12y n13x n13y",
+                "% n21x n21y n22x n22y n23x n23y",
+                "% n31x n31y n32x n32y n33x n33y",
+                "2 0 0 1 0 2 0",
+                "3 0 4 0 5 0",
+                "6 0 7 0 8 0",
+            ]
+        );
     }
 }

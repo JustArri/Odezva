@@ -1679,6 +1679,31 @@ mod tests {
                 .is_err()
         );
 
+        // Every finished point in one MDIF file, its data as the point's
+        // version 1 Touchstone file has it.
+        let (name, mdif) = store.mdif(group.id, output, &options, "Odezva").unwrap();
+        assert!(name.ends_with(".mdf") && !name.contains("_p"), "{name}");
+        assert_eq!(mdif.matches("BEGIN ACDATA").count(), 2);
+        assert!(mdif.contains("VAR length = 100\n"), "{mdif}");
+        assert!(mdif.contains("VAR length = 60\n"), "{mdif}");
+        assert!(mdif.contains("! Point 2 did not finish"), "{mdif}");
+        let block = mdif.split("VAR length = 60\n").nth(1).unwrap();
+        let rows: Vec<&str> = block
+            .lines()
+            .skip_while(|line| !line.starts_with('%'))
+            .skip(1)
+            .take_while(|line| *line != "END")
+            .collect();
+        let (_, single) = store
+            .touchstone(group.id, output, Some(1), &options, "Odezva")
+            .unwrap();
+        let expected: Vec<&str> = single
+            .lines()
+            .filter(|line| !line.starts_with(['!', '#']))
+            .collect();
+        assert_eq!(rows, expected);
+        assert!(store.mdif(alone_id, output, &options, "Odezva").is_err());
+
         // Left with their points, the arrays read the same through the
         // sweep job, each from its own point under its own name there.
         manager.set_copy_limit(0);

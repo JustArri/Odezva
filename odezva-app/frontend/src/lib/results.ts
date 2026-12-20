@@ -183,8 +183,10 @@ export async function loadResonances(
     return JSON.parse(text);
 }
 
-/** Saves an S-parameters output's matrix as a Touchstone file through the browser: S
- * against `impedances` (Ω) when given, or Z or Y. */
+/**
+ * Saves an S-parameters output's matrix as a Touchstone file through the browser: S
+ * against `impedances` (Ω) when given, or Z or Y.
+ */
 export async function downloadTouchstone(
     job: JobId,
     output: OutputId,
@@ -196,7 +198,30 @@ export async function downloadTouchstone(
     const query = new URLSearchParams({ parameters, format });
     if (impedances) query.set('reference_impedances', impedances.join(','));
     if (point != null) query.set('point', String(point));
-    const url = `${jobServiceUrl(job)}/api/jobs/${job}/results/${output}/touchstone?${query}`;
+    await downloadText(
+        `${jobServiceUrl(job)}/api/jobs/${job}/results/${output}/touchstone?${query}`,
+        'network.ts'
+    );
+}
+
+/** Saves a sweep's S-parameters output, every point, as one MDIF file. */
+export async function downloadMdif(
+    job: JobId,
+    output: OutputId,
+    parameters: NetworkParameters,
+    format: TouchstoneFormat,
+    impedances?: number[]
+) {
+    const query = new URLSearchParams({ parameters, format });
+    if (impedances) query.set('reference_impedances', impedances.join(','));
+    await downloadText(
+        `${jobServiceUrl(job)}/api/jobs/${job}/results/${output}/mdif?${query}`,
+        'network.mdf'
+    );
+}
+
+/** Saves the file a job service answers through the browser, under its name. */
+async function downloadText(url: string, fallback: string) {
     let response: Response;
     try {
         response = await fetch(url);
@@ -214,7 +239,7 @@ export async function downloadTouchstone(
         throw new ApiError(response.status, message);
     }
     const disposition = response.headers.get('Content-Disposition') ?? '';
-    const name = /filename="([^"]+)"/.exec(disposition)?.[1] ?? 'network.ts';
+    const name = /filename="([^"]+)"/.exec(disposition)?.[1] ?? fallback;
     const link = document.createElement('a');
     link.href = URL.createObjectURL(await response.blob());
     link.download = name;
