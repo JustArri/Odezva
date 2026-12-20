@@ -100,7 +100,9 @@ and blue z, each lettered at its tip.
   domain again.
 - **Click** a solid to select it in the geometry section; the selected
   one is tinted and outlined, and a selected group or boolean tints all
-  that is in it. A click on empty space clears the selection.
+  that is in it. A click on empty space clears the selection. Where
+  things overlap, press and hold still for a moment: a list of every node
+  under the pointer, nearest first, opens to pick from (Escape closes it).
 - *Focus* (the crosshair), or **F**, turns the view about the selection:
   it moves the point the view turns about to the selection's middle,
   keeping the distance and the direction.
@@ -188,8 +190,10 @@ probe's point, a monitor's region, a voltage's path or a current's loop.
   the list, ↑ and ↓ select instead.
 - Gizmos edit the transform (see
   [Geometry](project/geometry.md#transforms)); its form shows the same
-  values, and *Pivot to middle* moves the pivot without moving anything.
-  A transform with expressions is edited in the form only.
+  values in its Transform section, folded until opened (the GUI
+  remembers), with "set" beside it when the transform is not none.
+  *Pivot to middle* moves the pivot without moving anything. A transform
+  with expressions is edited in the form only.
 - **Mesh:** the grid-lines button (Geometry section only) draws the mesh
   a setup's mesher makes of the updated model, as in 1D: its lines along x and z, thinned where
   they would crowd, the PML shaded around the extent, and cells with fewer

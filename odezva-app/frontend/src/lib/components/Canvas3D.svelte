@@ -35,7 +35,7 @@
     import { loadBevels, bevelView } from '$lib/booleanBevels.svelte';
     import { beveledSurface } from '$lib/booleanBevels';
     import { isMesh, meshScale } from '$lib/meshes';
-    import { isOperand } from '$lib/nodes';
+    import { isOperand, kindLabel } from '$lib/nodes';
     import { isWithin } from '$lib/tree';
     import { formatNumber, lengthUnits } from '$lib/units';
     import { select, selectGroup, selectedGroup, selectedId } from '$lib/selection';
@@ -1010,6 +1010,10 @@
     }
 
     function keydown(event: KeyboardEvent) {
+        if (event.key === 'Escape' && choices) {
+            choices = null;
+            return;
+        }
         const editing = (event.target as HTMLElement | null)?.closest(
             'input, textarea, select, [contenteditable]'
         );
@@ -1116,34 +1120,82 @@
         untrack(() => loadBevels(details));
     });
 
-    // ---- Picking: a click, not a drag, selects the object under it.
+    // ---- Picking: a click, not a drag, selects the object under it; a
+    // press held still lists everything under it, to choose from.
 
     let down: { x: number; y: number } | null = null;
+    let holdTimer: ReturnType<typeof setTimeout> | null = null;
+    /** The pick list a held press opened, where it was. */
+    let choices = $state<{
+        x: number;
+        y: number;
+        nodes: { id: number; boolean: boolean }[];
+    } | null>(null);
+
+    /** Every geometry node under a point, nearest first, each once. */
+    function nodesAt(clientX: number, clientY: number) {
+        if (!camera) return [];
+        const bounds = host.getBoundingClientRect();
+        const pointer = new THREE.Vector2(
+            ((clientX - bounds.left) / bounds.width) * 2 - 1,
+            -((clientY - bounds.top) / bounds.height) * 2 + 1
+        );
+        const ray = new THREE.Raycaster();
+        ray.setFromCamera(pointer, camera);
+        const nodes: { id: number; boolean: boolean }[] = [];
+        for (const hit of ray.intersectObjects(pickable, false)) {
+            const id = hit.object.userData.id as number;
+            if (!nodes.some((node) => node.id === id))
+                nodes.push({ id, boolean: hit.object.userData.kind === 'boolean' });
+        }
+        return nodes;
+    }
+
+    function choose(node: { id: number; boolean: boolean } | undefined) {
+        if (node?.boolean) selectGroup(store.id, node.id);
+        else select(store.id, 'geometry', node?.id ?? null);
+    }
+
+    function press(event: PointerEvent) {
+        choices = null;
+        if (event.button !== 0) return;
+        down = { x: event.clientX, y: event.clientY };
+        if (holdTimer) clearTimeout(holdTimer);
+        if (section !== 'geometry') return;
+        const at = { x: event.clientX, y: event.clientY };
+        holdTimer = setTimeout(() => {
+            holdTimer = null;
+            if (!down) return;
+            const nodes = nodesAt(at.x, at.y);
+            if (nodes.length < 2) return;
+            const bounds = host.getBoundingClientRect();
+            down = null;
+            choices = { x: at.x - bounds.left, y: at.y - bounds.top, nodes };
+        }, 450);
+    }
+
+    function moveDuringPress(event: PointerEvent) {
+        if (down && Math.hypot(event.clientX - down.x, event.clientY - down.y) > 4 && holdTimer) {
+            clearTimeout(holdTimer);
+            holdTimer = null;
+        }
+    }
 
     function pick(event: PointerEvent) {
+        if (holdTimer) {
+            clearTimeout(holdTimer);
+            holdTimer = null;
+        }
         if (!down || !camera || section !== 'geometry') return;
         const moved = Math.hypot(event.clientX - down.x, event.clientY - down.y);
         down = null;
         if (moved > 4) return;
-        const bounds = host.getBoundingClientRect();
-        const pointer = new THREE.Vector2(
-            ((event.clientX - bounds.left) / bounds.width) * 2 - 1,
-            -((event.clientY - bounds.top) / bounds.height) * 2 + 1
-        );
-        const ray = new THREE.Raycaster();
-        ray.setFromCamera(pointer, camera);
         const through = ui.clickThrough(store.id);
-        const hit = ray
-            .intersectObjects(pickable, false)
-            .find(
-                (entry) =>
-                    !through.some((node) =>
-                        isWithin(details, entry.object.userData.id as number, node)
-                    )
-            );
-        if (hit?.object.userData.kind === 'boolean')
-            selectGroup(store.id, hit.object.userData.id as number);
-        else select(store.id, 'geometry', hit ? (hit.object.userData.id as number) : null);
+        choose(
+            nodesAt(event.clientX, event.clientY).find(
+                (node) => !through.some((held) => isWithin(details, node.id, held))
+            )
+        );
     }
 </script>
 
@@ -1155,9 +1207,38 @@
         bind:this={host}
         class="absolute inset-0"
         role="presentation"
-        onpointerdown={(event) => (down = { x: event.clientX, y: event.clientY })}
+        onpointerdown={press}
+        onpointermove={moveDuringPress}
         onpointerup={pick}>
     </div>
+
+    {#if choices}
+        {@const at = choices}
+        <div
+            class="bg-panel border-line absolute z-20 grid min-w-40 rounded-md border py-1 text-xs shadow-lg"
+            style:left="{at.x + 6}px"
+            style:top="{at.y + 6}px"
+            role="menu"
+            aria-label="Pick what lies under the pointer">
+            <span class="text-muted px-2.5 py-1">Under the pointer, nearest first</span>
+            {#each at.nodes as node (node.id)}
+                {@const info = details.geometry.find((entry) => entry.id === node.id)}
+                <button
+                    type="button"
+                    role="menuitem"
+                    class="hover:bg-hover flex items-center gap-2 px-2.5 py-1 text-left"
+                    onclick={() => {
+                        choose(node);
+                        choices = null;
+                    }}>
+                    <span class="truncate">{info?.name ?? `node ${node.id}`}</span>
+                    <span class="text-muted ml-auto">
+                        {info ? kindLabel(info.kind, details.domain.dimension).toLowerCase() : ''}
+                    </span>
+                </button>
+            {/each}
+        </div>
+    {/if}
 
     {#if !extent}
         <p class="text-muted pointer-events-none absolute inset-x-0 top-1/2 text-center text-xs">
