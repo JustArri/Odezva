@@ -1,0 +1,267 @@
+//! The tools no one operation covers, as they span services or wait:
+//! running a setup, waiting for a job, and listing the job services. All
+//! else belongs in a service's API, where it becomes a tool by itself.
+
+use crate::bridge::{Bridge, compact, encode, failure, get_json, scalar, success};
+use hyper::Method;
+use rmcp::{
+    Peer, RoleServer,
+    model::{CallToolResult, ProgressNotificationParam, ProgressToken, Tool},
+};
+use serde_json::{Map, Value, json};
+use std::time::Duration;
+use tokio_util::sync::CancellationToken;
+
+/// What `jobs_wait` reports progress through, from the call's request.
+#[derive(Clone)]
+pub struct Waiting {
+    pub peer: Peer<RoleServer>,
+    pub token: Option<ProgressToken>,
+    pub cancel: CancellationToken,
+}
+
+/// How long `jobs_wait` waits by default, and at most, in seconds.
+const WAIT: u64 = 600;
+const MAX_WAIT: u64 = 3600;
+
+/// How often a waited job is asked how it is going.
+const POLL: Duration = Duration::from_millis(500);
+
+/// The tools, for the services there are: `names` lists the job services
+/// when there are several to choose from.
+pub fn tools(editor: bool, jobs: bool, names: Option<&[String]>) -> Vec<Tool> {
+    let mut tools = Vec::new();
+    if !jobs {
+        return tools;
+    }
+    let service = |default: &str| {
+        names.map(|names| {
+            json!({
+                "type": "string",
+                "enum": names,
+                "description": format!("The job service; by default {default}."),
+            })
+        })
+    };
+    let mut add = |name: &str,
+                   description: &str,
+                   properties: Value,
+                   required: &[&str],
+                   read_only: bool,
+                   service: Option<Value>| {
+        let mut properties = properties;
+        if let Some(service) = service {
+            properties["service"] = service;
+        }
+        tools.push(
+            serde_json::from_value(json!({
+                "name": name,
+                "description": description,
+                "inputSchema": { "type": "object", "properties": properties, "required": required },
+                "annotations": {
+                    "readOnlyHint": read_only,
+                    "destructiveHint": false,
+                    "idempotentHint": read_only,
+                    "openWorldHint": false,
+                },
+            }))
+            .expect("a valid tool"),
+        );
+    };
+    if editor {
+        add(
+            "run_setup",
+            "Runs a setup of an open project: takes its job spec from the editor and \
+             submits it to a job service, the least busy unless `service` names one. \
+             Answers the queued job and its service. Update the model first: a setup whose \
+             model has issues is refused, with them.",
+            json!({
+                "project_id": { "type": "string", "description": "The open project's id." },
+                "setup_id": { "type": "integer", "minimum": 0, "description": "The setup's id." },
+            }),
+            &["project_id", "setup_id"],
+            false,
+            service("the least busy one"),
+        );
+    }
+    add(
+        "jobs_wait",
+        "Waits until a job has finished, failed or been cancelled, at most `timeout` \
+         seconds, and answers the job. Progress comes as MCP progress notifications \
+         meanwhile. If time runs out it answers the job as it is, with `timed_out`; \
+         call it again to wait longer.",
+        json!({
+            "job_id": { "type": "string", "description": "The job's id." },
+            "timeout": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": MAX_WAIT,
+                "description": format!("Seconds to wait at most; {WAIT} by default."),
+            },
+        }),
+        &["job_id"],
+        true,
+        service("the job's own"),
+    );
+    add(
+        "jobs_services",
+        "Lists the job services: each one's name, address and status, with its queue and \
+         its machine's load, or why it doesn't answer.",
+        json!({}),
+        &[],
+        true,
+        None,
+    );
+    tools
+}
+
+pub async fn call(
+    bridge: &Bridge,
+    name: &str,
+    arguments: Map<String, Value>,
+    waiting: Option<Waiting>,
+) -> CallToolResult {
+    let outcome = match name {
+        "run_setup" => run_setup(bridge, arguments).await,
+        "jobs_wait" => wait(bridge, arguments, waiting).await,
+        "jobs_services" => Ok(services(bridge).await),
+        _ => Err(format!("there is no tool {name}")),
+    };
+    outcome.unwrap_or_else(failure)
+}
+
+fn argument<'a>(arguments: &'a Map<String, Value>, name: &str) -> Result<&'a Value, String> {
+    arguments
+        .get(name)
+        .filter(|value| !value.is_null())
+        .ok_or_else(|| format!("the argument `{name}` is required"))
+}
+
+async fn run_setup(
+    bridge: &Bridge,
+    arguments: Map<String, Value>,
+) -> Result<CallToolResult, String> {
+    let editor = bridge.editor().ok_or("there is no project editor")?;
+    let project = scalar("project_id", argument(&arguments, "project_id")?)?;
+    let setup = scalar("setup_id", argument(&arguments, "setup_id")?)?;
+    let uri = format!(
+        "/api/projects/{}/setups/{}/job-spec",
+        encode(&project),
+        encode(&setup)
+    );
+    let spec = bridge.services[editor]
+        .backend
+        .send(Method::GET, uri.clone(), None)
+        .await?;
+    if spec.status != 200 {
+        return Ok(bridge.answer(editor, &uri, spec));
+    }
+    let service = match arguments.get("service").filter(|name| !name.is_null()) {
+        Some(name) => bridge.named(name)?,
+        None => bridge.least_busy().await?,
+    };
+    let response = bridge.services[service]
+        .backend
+        .send(Method::POST, "/api/jobs".into(), Some(spec.body.to_vec()))
+        .await?;
+    bridge.remember(service, &response);
+    if !(200..300).contains(&response.status) {
+        return Ok(bridge.answer(service, "/api/jobs", response));
+    }
+    let job: Value = serde_json::from_slice(&response.body).map_err(|error| error.to_string())?;
+    Ok(success(
+        json!({ "service": bridge.services[service].name, "job": job }).to_string(),
+    ))
+}
+
+async fn wait(
+    bridge: &Bridge,
+    arguments: Map<String, Value>,
+    waiting: Option<Waiting>,
+) -> Result<CallToolResult, String> {
+    let job = scalar("job_id", argument(&arguments, "job_id")?)?;
+    let timeout = arguments
+        .get("timeout")
+        .and_then(Value::as_u64)
+        .unwrap_or(WAIT)
+        .clamp(1, MAX_WAIT);
+    let service = match arguments.get("service").filter(|name| !name.is_null()) {
+        Some(name) => bridge.named(name)?,
+        None => bridge.locate(&job).await?,
+    };
+    let backend = bridge.services[service].backend.as_ref();
+    let uri = format!("/api/jobs/{}", encode(&job));
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout);
+    let mut reported = 0.0;
+    loop {
+        let response = backend.send(Method::GET, uri.clone(), None).await?;
+        if response.status != 200 {
+            return Ok(bridge.answer(service, &uri, response));
+        }
+        let state: Value =
+            serde_json::from_slice(&response.body).map_err(|error| error.to_string())?;
+        let kind = state["state"]["type"].as_str().unwrap_or_default();
+        if matches!(kind, "finished" | "failed" | "cancelled") {
+            return Ok(success(compact(
+                "application/json",
+                String::from_utf8_lossy(&response.body).into_owned(),
+            )));
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Ok(success(
+                json!({ "timed_out": true, "job": state }).to_string(),
+            ));
+        }
+        if let Some(waiting) = &waiting {
+            if let Some(token) = &waiting.token {
+                let progress = &state["state"]["progress"];
+                // Progress only rises: the fraction where the solver gives
+                // one, else a count of reports.
+                let (value, total) = match progress["fraction"].as_f64() {
+                    Some(fraction) => (fraction.max(reported), Some(1.0)),
+                    None => (reported + 1.0, None),
+                };
+                reported = value;
+                let message = progress["message"]
+                    .as_str()
+                    .filter(|message| !message.is_empty())
+                    .unwrap_or(kind)
+                    .to_owned();
+                let mut params: ProgressNotificationParam = serde_json::from_value(json!({
+                    "progressToken": token,
+                    "progress": value,
+                }))
+                .expect("valid progress");
+                params.total = total;
+                params.message = Some(message);
+                let _ = waiting.peer.notify_progress(params).await;
+            }
+            tokio::select! {
+                _ = tokio::time::sleep(POLL) => {}
+                _ = waiting.cancel.cancelled() => return Err("the wait was cancelled".into()),
+            }
+        } else {
+            tokio::time::sleep(POLL).await;
+        }
+    }
+}
+
+async fn services(bridge: &Bridge) -> CallToolResult {
+    let mut list = Vec::new();
+    for (_, service) in bridge.job_services() {
+        let status = get_json(service.backend.as_ref(), "/api/status").await;
+        list.push(match status {
+            Ok(status) => json!({
+                "name": service.name,
+                "address": service.backend.address(),
+                "status": status,
+            }),
+            Err(error) => json!({
+                "name": service.name,
+                "address": service.backend.address(),
+                "error": error,
+            }),
+        });
+    }
+    success(Value::Array(list).to_string())
+}
