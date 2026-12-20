@@ -660,3 +660,33 @@ them ("parts 1 and 2 both ran terminal e0m0"). The test solver and the
 through a job service did. `SolverInput.part` now carries them to the
 program, and `a_program_runs_only_a_parts_excitations` runs a part
 through the 1D program.
+
+## Local time steps that grow in narrow bands
+
+The [FIT experiment](fit-subgridding.md)'s local time stepping (Diaz and
+Grote's LTS-LF) was stable with two substeps at 0.9 and 0.7 of the
+fine step but grew by 10⁶ every thousand steps at 0.8: the plain scheme
+has narrow bands of unstable steps, which no bound on the coarse cells
+predicts. Each candidate step is now tried first, from random fields
+for 800 steps, and the largest one that stays bounded is taken; a run
+still reports its probe's growth.
+
+## A field that swings is not one that grows
+
+That trial first called a candidate unstable when the fields' plain norm
+rose past three times its start. Near its limit an energy-conserving
+leapfrog lets the norm swing by more than that without growing, and
+voltages of fine and coarse cells differ in scale, so every candidate
+with four or more substeps failed and the cheapest stable one was
+missed. The trial now compares the largest M_ε-weighted norm over the
+second half of its steps with that over the first: an unstable mode
+grows exponentially, a stable one does not.
+
+## Fixpoints cascading through nested boxes
+
+A box's inner lines were moved onto objects' bounds (fixpoints) where one
+fell in a cell, leaving cells down to 0.4 of the step. A deeper box
+divides each such cell again, so the smallest cell shrank at every level:
+0.006 mm under 0.014 mm steps, and the time step with it. A fixpoint now
+becomes a line with the cell's other lines spread evenly on its two
+sides, as the smallest is largest, and not at all below half the step.

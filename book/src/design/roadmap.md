@@ -280,6 +280,12 @@ Left from the [conversion results](conversion.md):
   `run_setup`, `jobs_wait` with progress, links for large answers, the
   resources, and several job services. Toolsets done (2026-12-20): a
   tool's toolset is its operation's tag, by the module that routes it.
+- **FIT with subgridding**: an experiment (2026-12-20,
+  [design](fit-subgridding.md)): CST's time-domain technique with nested
+  boxes of finer cells and local time steps, on a sparse FIT core. It
+  paid only for a small feature in a large domain (1.4× there) and lost
+  to the 3D FDTD elsewhere; subgridded blocks inside the 3D FDTD wait
+  until projects need them.
 - **Mesh cache**: not needed (2026-12-20). It would have stored a mesh
   per geometry and mesher settings, but the 3D setup takes about 0.2 s
   for 2.5 M points, and the GPU opens while the grid is built.

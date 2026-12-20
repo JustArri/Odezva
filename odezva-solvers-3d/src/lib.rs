@@ -3,6 +3,7 @@
 //! processes.
 
 pub mod fdtd_3d;
+pub mod fit;
 
 use odezva_core::{data, expressions, waveform};
 use odezva_solver::{jobs, recording};
