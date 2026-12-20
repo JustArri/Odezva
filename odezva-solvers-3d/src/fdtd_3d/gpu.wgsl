@@ -28,6 +28,18 @@ const GE: u32 = {GE}u;
 const GH: u32 = {GH}u;
 // The general points' values per step after the waves' drives.
 const GV: u32 = {GV}u;
+// Elements, discrete ports and sources; a step's drives in all; where the
+// sheets' E lie in `lumped`.
+const SHEETS: u32 = {SHEETS}u;
+const ROW: u32 = {ROW}u;
+const FREE: u32 = {FREE}u;
+// Lossy metals' surfaces, and where their places lie in `lumped`.
+const SURFACES: u32 = {SURFACES}u;
+const SURFACE_LIST: u32 = {SURFACE_LIST}u;
+// Words per conductor's wall and per sheet, and the longest sheet state.
+const WALL_WORDS: u32 = 6u;
+const SHEET_WORDS: u32 = 8u;
+const SHEET_STATE: u32 = 32u;
 const DT: f32 = {DT};
 const NARROW: bool = {NARROW};
 
@@ -89,14 +101,16 @@ struct Record {
 // The plane waves' 1D grids: every E, then every H.
 @group(0) @binding(8) var<storage, read_write> aux: array<f32>;
 @group(0) @binding(9) var<storage, read> records: array<Record>;
-// Per step of the batch, each wave's source.
+// Per step of the batch, each wave's source, the general points' values
+// that change in time, each sheet's drive and the varying sheets' maps.
 @group(0) @binding(10) var<storage, read> drives: array<f32>;
 @group(0) @binding(11) var<storage, read> gather_index: array<u32>;
 @group(0) @binding(12) var<storage, read_write> gathered: array<f32>;
 @group(0) @binding(13) var<storage, read_write> partials: array<f32>;
 @group(0) @binding(14) var<uniform> step: Step;
-// Conductors' walls: WALLS headers (target, first term, count, factor),
-// then the terms (E, weight).
+// Conductors' walls: WALLS headers (target, first term, count, factor,
+// its surface's place in `lumped` or NONE, unused), then the terms (E,
+// weight).
 @group(0) @binding(15) var<storage, read> walls: array<u32>;
 // The general points, E's then H's: 12 words each (target, first term,
 // term count, nonlinear, ε or μ, dt σ/2, ε₀χ⁽²⁾, ε₀χ⁽³⁾, and where its
@@ -107,6 +121,14 @@ struct Record {
 // Per point its flux, the field before the update and E⊥²; then per term
 // its two values (P and the last P, or P's real and imaginary parts).
 @group(0) @binding(17) var<storage, read_write> state: array<f32>;
+// The sheets' headers (E's place, g, cb, state size, where the map's
+// coefficients lie here and in a step's drives, either NONE, where the
+// state lies, pinned), their maps (α, c, A, a) and states, the sheets' E
+// as the update left it; then per lossy metal's surface its target,
+// weight, term count and terms (R, the current's own share, the H
+// values'), then its state (H after the last step, the step's middle H,
+// the wall's E, the currents); last, the surfaces' places.
+@group(0) @binding(18) var<storage, read_write> lumped: array<u32>;
 
 // The place in the table of the point at `t` in `f`.
 fn place_of(t: u32) -> u32 {
@@ -176,14 +198,108 @@ fn walls_h(@builtin(global_invocation_id) id: vec3<u32>) {
     if w >= WALLS {
         return;
     }
-    let first = walls[4u * w + 1u];
-    let count = walls[4u * w + 2u];
+    let h = WALL_WORDS * w;
+    let first = walls[h + 1u];
+    let count = walls[h + 2u];
     var curl = 0.0;
     for (var t = 0u; t < count; t++) {
-        let o = 4u * WALLS + 2u * (first + t);
+        let o = WALL_WORDS * WALLS + 2u * (first + t);
         curl += bitcast<f32>(walls[o + 1u]) * f[walls[o]];
     }
-    f[walls[4u * w]] += bitcast<f32>(walls[4u * w + 3u]) * curl;
+    // A lossy metal's wall: its currents' memory, weighted.
+    let surface = walls[h + 4u];
+    if surface != NONE {
+        let terms = lumped[surface + 2u];
+        let currents = surface + 6u + 3u * terms;
+        var memory = 0.0;
+        for (var t = 0u; t < terms; t++) {
+            memory += real(lumped[surface + 3u + 3u * t]) * real(lumped[currents + t]);
+        }
+        curl += real(lumped[surface + 1u]) * memory;
+    }
+    f[walls[h]] += bitcast<f32>(walls[h + 3u]) * curl;
+}
+
+// A lossy metal's surface after H's corrections: the wall's E it met over
+// the step, for the energy balance, and its currents for the next.
+@compute @workgroup_size(64)
+fn surfaces_h(@builtin(global_invocation_id) id: vec3<u32>) {
+    if id.x >= SURFACES {
+        return;
+    }
+    let o = lumped[SURFACE_LIST + id.x];
+    let terms = lumped[o + 2u];
+    let s = o + 3u + 3u * terms;
+    let before = real(lumped[s]);
+    let after = f[lumped[o]];
+    var memory = 0.0;
+    var resistance = 0.0;
+    for (var t = 0u; t < terms; t++) {
+        let r = real(lumped[o + 3u + 3u * t]);
+        memory += r * real(lumped[s + 3u + t]);
+        resistance += r;
+    }
+    let middle = (before + after) / 2.0;
+    lumped[s + 1u] = bitcast<u32>(middle);
+    lumped[s + 2u] = bitcast<u32>(resistance * middle - memory);
+    for (var t = 0u; t < terms; t++) {
+        let current = real(lumped[s + 3u + t]);
+        let next = real(lumped[o + 4u + 3u * t]) * current
+            + real(lumped[o + 5u + 3u * t]) * (before + after);
+        lumped[s + 3u + t] = bitcast<u32>(next);
+    }
+    lumped[s] = bitcast<u32>(after);
+}
+
+// Word `w` of a sheet's coefficients: at `coef` in `lumped`, or where they
+// vary in time, at `moving` in this step's drives.
+fn coefficient(w: u32, coef: u32, moving: u32) -> f32 {
+    if moving != NONE {
+        return drives[step.k * ROW + WAVES + GV + SHEETS + moving + w];
+    }
+    return real(lumped[coef + w]);
+}
+
+// A sheet after E's update: E⁺ = (free − cb β)/(1 + cb α), β = c·x + drive
+// (or E⁺ = drive, pinned), x⁺ = A x + a E⁺, the sheet's E being g times
+// its edge's.
+@compute @workgroup_size(64)
+fn sheets_e(@builtin(global_invocation_id) id: vec3<u32>) {
+    let k = id.x;
+    if k >= SHEETS {
+        return;
+    }
+    let h = SHEET_WORDS * k;
+    let place = lumped[h];
+    let g = real(lumped[h + 1u]);
+    let cb = real(lumped[h + 2u]);
+    let n = lumped[h + 3u];
+    let coef = lumped[h + 4u];
+    let moving = lumped[h + 5u];
+    let s = lumped[h + 6u];
+    let free = g * f[place];
+    lumped[FREE + k] = bitcast<u32>(free);
+    let drive = drives[step.k * ROW + WAVES + GV + k];
+    var beta = drive;
+    for (var j = 0u; j < n; j++) {
+        beta += coefficient(1u + j, coef, moving) * real(lumped[s + j]);
+    }
+    var e = drive;
+    if lumped[h + 7u] == 0u {
+        e = (free - cb * beta) / (1.0 + cb * coefficient(0u, coef, moving));
+    }
+    var next: array<f32, SHEET_STATE>;
+    for (var i = 0u; i < n; i++) {
+        var sum = coefficient(1u + n + n * n + i, coef, moving) * e;
+        for (var j = 0u; j < n; j++) {
+            sum += coefficient(1u + n + n * i + j, coef, moving) * real(lumped[s + j]);
+        }
+        next[i] = sum;
+    }
+    for (var i = 0u; i < n; i++) {
+        lumped[s + i] = bitcast<u32>(next[i]);
+    }
+    f[place] = e / g;
 }
 
 fn real(word: u32) -> f32 {
@@ -237,7 +353,7 @@ fn advance(k: u32) {
     let slot = general[o + 8u];
     var value = real(general[o + 4u]);
     var half_loss = real(general[o + 5u]);
-    let values = step.k * (WAVES + GV) + WAVES + slot;
+    let values = step.k * ROW + WAVES + slot;
     if slot != NONE {
         value = drives[values];
         half_loss = drives[values + 1u];
@@ -401,7 +517,7 @@ fn aux_e(j: u32) {
         return;
     }
     if r.drive != NONE {
-        aux[j] = drives[step.k * (WAVES + GV) + r.drive];
+        aux[j] = drives[step.k * ROW + r.drive];
         return;
     }
     aux[j] = r.a * aux[j] - r.b * (aux[r.index + 1u] - aux[r.index]);
@@ -427,7 +543,13 @@ fn record(
     let id = (group.x - first) * 256u + local.x;
     if id < step.gather_count {
         let o = step.gather_offset + id;
-        gathered[o] = f[gather_index[o]];
+        // Past the fields, what `lumped` holds.
+        let index = gather_index[o];
+        if index >= 6u * SIZE {
+            gathered[o] = real(lumped[index - 6u * SIZE]);
+        } else {
+            gathered[o] = f[index];
+        }
     }
 }
 

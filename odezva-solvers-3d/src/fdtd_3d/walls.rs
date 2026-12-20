@@ -56,6 +56,21 @@ pub(super) struct Surface {
     terms: Vec<Term>,
 }
 
+impl Surface {
+    /// Its weight, 1/m, and each term's resistance, Ω, and the share its
+    /// inductor current keeps and takes of the step's two H values, as a
+    /// GPU steps them.
+    pub fn terms(&self) -> (f64, Vec<[f64; 3]>) {
+        (
+            self.weight,
+            self.terms
+                .iter()
+                .map(|term| [term.resistance, term.alpha, term.beta])
+                .collect(),
+        )
+    }
+}
+
 /// An H point whose update is the conformal one.
 #[derive(Debug, Clone)]
 pub(super) struct Wall {

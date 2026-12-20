@@ -346,6 +346,18 @@ impl<'a> GridMesh<'a> {
     /// The array values every step's recording reads besides taps: the
     /// ports' measuring planes, and for an energy balance the flux
     /// surfaces and the lossy points.
+    /// The lossy metals' walls whose loss the balance takes, by their
+    /// place among the walls with a surface.
+    pub fn wall_losses(&self) -> Vec<usize> {
+        self.lossy
+            .iter()
+            .filter_map(|point| match *point {
+                LossPoint::Wall(k) => Some(k),
+                _ => None,
+            })
+            .collect()
+    }
+
     pub fn step_reads(&self) -> Vec<u32> {
         let size = self.space.layout.size();
         let at = |component: Component, index: usize| (component.index() * size + index) as u32;

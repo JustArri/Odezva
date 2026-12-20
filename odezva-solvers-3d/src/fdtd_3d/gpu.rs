@@ -8,6 +8,7 @@
 
 use super::{
     Slot,
+    edges::GpuSheet,
     general::{General, coefficient_words},
     port::PortIncident,
     sampling::GridMesh,
@@ -16,7 +17,7 @@ use super::{
 };
 use crate::recording::Needs;
 use bytemuck::{Pod, Zeroable};
-use odezva_fdtd::{grid::End, point::Coefficients};
+use odezva_fdtd::{elements::Affine, grid::End, point::Coefficients};
 use std::collections::{HashMap, VecDeque};
 
 /// The most steps one batch takes.
@@ -36,6 +37,35 @@ const WORKGROUP: [usize; 3] = [64, 4, 1];
 const NEGATE: u32 = 1 << 31;
 /// A 1D grid point held where it is.
 const HELD: u32 = u32::MAX - 1;
+/// Words per conductor's wall: target, first term, terms, factor, its
+/// surface's place in `lumped` (NONE for a perfect conductor's), unused.
+const WALL_WORDS: usize = 6;
+/// Words per sheet: its E's place, g, cb, state size, where its map's
+/// coefficients lie in `lumped` and in a step's drives (NONE where they
+/// do not vary), where its state lies, and whether it is pinned.
+const SHEET_WORDS: usize = 8;
+/// The longest sheet state the GPU steps.
+pub(super) const SHEET_STATE: usize = 32;
+
+/// Elements, discrete ports and sources as a GPU steps them; the CPU
+/// replays their steps in the elements' engine, from the E the GPU
+/// gathers, for their books.
+pub(super) struct Lumped {
+    pub sheets: Vec<GpuSheet>,
+    /// Each sheet's first step, whose map every step takes where the
+    /// sheet's values do not vary in time.
+    pub first: Vec<Affine>,
+    pub varies: Vec<bool>,
+}
+
+/// A sheet's map's coefficients: α, c, A and a, as the shader reads them.
+fn affine_words(affine: &Affine) -> impl Iterator<Item = f32> + '_ {
+    std::iter::once(affine.alpha)
+        .chain(affine.c.iter().copied())
+        .chain(affine.a.iter().copied())
+        .chain(affine.a_e.iter().copied())
+        .map(|value| value as f32)
+}
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
@@ -202,6 +232,10 @@ struct Pipelines {
     correct_e: Option<wgpu::ComputePipeline>,
     /// Conductors' walls, with their count.
     walls_h: Option<(wgpu::ComputePipeline, usize)>,
+    /// Lossy metals' surfaces' state after H's corrections, and the
+    /// sheets after E's update, with their counts.
+    surfaces_h: Option<(wgpu::ComputePipeline, usize)>,
+    sheets_e: Option<(wgpu::ComputePipeline, usize)>,
     /// The general points' keeping before the step, with their count,
     /// and their step after each update, E's and H's with their counts.
     keep: Option<(wgpu::ComputePipeline, usize)>,
@@ -226,6 +260,12 @@ pub(super) struct Gpu {
     /// The general points' values per step that change in time, after the
     /// waves' drives.
     values: usize,
+    /// The sheets, and the varying ones' coefficients per step.
+    sheets: usize,
+    varying: Vec<Option<usize>>,
+    /// What every step gathers first beyond the fields: the sheets' E,
+    /// then the surfaces' middle H and wall's E.
+    extras: usize,
     aux: (usize, usize),
     gather_capacity: usize,
     groups: usize,
@@ -258,6 +298,7 @@ impl Gpu {
         slots: &[Slot],
         mesh: &GridMesh,
         general: &General,
+        lumped: &Lumped,
     ) -> Result<Self, String> {
         let Opened {
             device,
@@ -519,9 +560,10 @@ impl Gpu {
                     .into(),
             );
         }
-        let every_step = mesh.step_reads();
+        let mut every_step = mesh.step_reads();
         // A batch takes at least one step, whatever it reads.
-        let gather_capacity = (4 * (largest + every_step.len())).max(GATHER_FLOOR);
+        let extra_reads = lumped.sheets.len() + 2 * mesh.wall_losses().len();
+        let gather_capacity = (4 * (largest + every_step.len() + extra_reads)).max(GATHER_FLOOR);
         let groups = size.div_ceil(256).clamp(1, ENERGY_GROUPS);
         let waves = slots.len();
 
@@ -585,21 +627,86 @@ impl Gpu {
         let copies_buffer = storage("copies", bytemuck::cast_slice(&copies));
         let aux = storage("aux", bytemuck::cast_slice(&aux_values));
         let records = storage("records", bytemuck::cast_slice(&records));
-        // Conductors' walls: a header each (target, first term, count,
-        // factor), then the terms (E, weight).
+        // `lumped`: the sheets' headers, then per sheet its map's
+        // coefficients where they do not vary and its state, then every
+        // sheet's E as the update left it, for the CPU's books; then per
+        // lossy metal's surface its target, weight, term count and terms
+        // (R, its current's own share, the H values'), then its state (H
+        // after the last step, H at the step's middle, the wall's E, and
+        // the terms' currents); last, the surfaces' places.
+        let sheet_count = lumped.sheets.len();
+        let mut lumped_words: Vec<u32> = vec![0; SHEET_WORDS * sheet_count];
+        let mut varying_words = 0;
+        let float = |value: f64| (value as f32).to_bits();
+        for (k, ((sheet, first), &varies)) in lumped
+            .sheets
+            .iter()
+            .zip(&lumped.first)
+            .zip(&lumped.varies)
+            .enumerate()
+        {
+            let n = first.c.len();
+            if n > SHEET_STATE {
+                return Err(format!(
+                    "an element's state has {n} values, more than the GPU steps ({SHEET_STATE}): \
+                     fit its block with fewer poles, or run the setup with the 3D FDTD"
+                ));
+            }
+            let block = 1 + n * (n + 2);
+            let (coef, varying) = if varies {
+                varying_words += block;
+                (NONE, (varying_words - block) as u32)
+            } else {
+                let at = lumped_words.len() as u32;
+                lumped_words.extend(affine_words(first).map(f32::to_bits));
+                (at, NONE)
+            };
+            let state = lumped_words.len() as u32;
+            lumped_words.extend(std::iter::repeat_n(0, n));
+            lumped_words[SHEET_WORDS * k..SHEET_WORDS * (k + 1)].copy_from_slice(&[
+                sheet.place as u32,
+                float(sheet.g),
+                float(sheet.cb),
+                n as u32,
+                coef,
+                varying,
+                state,
+                u32::from(first.pinned),
+            ]);
+        }
+        let free_at = lumped_words.len();
+        lumped_words.extend(std::iter::repeat_n(0, sheet_count));
+        // Conductors' walls: a header each, then the terms (E, weight).
         let walls = &space.walls.list;
         let mut words: Vec<u32> = Vec::new();
         let mut wall_terms: Vec<u32> = Vec::new();
+        let mut surfaces: Vec<u32> = Vec::new();
         for wall in walls {
-            if wall.surface.is_some() {
-                return Err("lossy metals' walls are not stepped on the GPU yet".into());
-            }
-            words.extend([
+            let surface = match &wall.surface {
+                Some(surface) => {
+                    let (weight, list) = surface.terms();
+                    let at = lumped_words.len() as u32;
+                    lumped_words.extend([
+                        (wall.component.index() * size + wall.index) as u32,
+                        float(weight),
+                        list.len() as u32,
+                    ]);
+                    lumped_words.extend(list.iter().flatten().map(|&value| float(value)));
+                    lumped_words.extend(std::iter::repeat_n(0, 3 + list.len()));
+                    surfaces.push(at);
+                    at
+                }
+                None => NONE,
+            };
+            let header: [u32; WALL_WORDS] = [
                 (wall.component.index() * size + wall.index) as u32,
                 (wall_terms.len() / 2) as u32,
                 wall.terms.len() as u32,
                 (wall.b as f32).to_bits(),
-            ]);
+                surface,
+                0,
+            ];
+            words.extend(header);
             for &(component, index, weight) in &wall.terms {
                 wall_terms.extend([
                     (component.index() * size + index) as u32,
@@ -608,6 +715,24 @@ impl Gpu {
             }
         }
         words.extend(wall_terms);
+        let surfaces_at = lumped_words.len();
+        lumped_words.extend(&surfaces);
+        // What every step gathers beyond the fields, first: the sheets' E,
+        // then the middle H and the wall's E of each surface the energy
+        // balance takes.
+        let beyond = |at: usize| (6 * size + at) as u32;
+        let mut extras: Vec<u32> = (0..sheet_count).map(|k| beyond(free_at + k)).collect();
+        for k in mesh.wall_losses() {
+            let at = surfaces[k] as usize;
+            let state = at + 3 + 3 * lumped_words[at + 2] as usize;
+            extras.extend([beyond(state + 1), beyond(state + 2)]);
+        }
+        if 6 * size + lumped_words.len() >= NEGATE as usize {
+            return Err("the grid has too many points for the GPU's indices".into());
+        }
+        let extra_count = extras.len();
+        extras.extend(every_step);
+        every_step = extras;
         let walls_buffer = storage("walls", bytemuck::cast_slice(&words));
         // The general points, E's then H's: POINT_WORDS each (target,
         // first term, term count, nonlinear, ε or μ, dt σ/2, ε₀χ⁽²⁾,
@@ -661,6 +786,10 @@ impl Gpu {
         let general_terms = point_terms.len() / TERM_WORDS;
         points.extend(point_terms);
         let general_buffer = storage("general", bytemuck::cast_slice(&points));
+        // A step's drives: the waves', the general points' values, each
+        // sheet's drive, then the varying sheets' maps.
+        let row = waves + values + sheet_count + varying_words;
+        let lumped_buffer = storage("lumped", bytemuck::cast_slice(&lumped_words));
         let general_state = empty(
             "general state",
             4 * (4 * general_points + 2 * general_terms),
@@ -668,7 +797,7 @@ impl Gpu {
         );
         let set = || {
             (
-                empty("drives", 4 * BATCH * (waves + values), storage_usage),
+                empty("drives", 4 * BATCH * row, storage_usage),
                 empty("gather index", 4 * gather_capacity, storage_usage),
                 empty("gathered", 4 * gather_capacity, storage_usage),
                 empty("partials", 4 * BATCH * groups, storage_usage),
@@ -701,6 +830,10 @@ impl Gpu {
             walls: walls.len(),
             general: (counts[0], counts[1]),
             values,
+            sheets: sheet_count,
+            row,
+            free_at,
+            surfaces: (surfaces.len(), surfaces_at),
             dt,
             narrow,
         });
@@ -744,6 +877,7 @@ impl Gpu {
                 entry(15, read, false),
                 entry(16, read, false),
                 entry(17, write, false),
+                entry(18, write, false),
             ],
         });
         fn whole(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
@@ -783,6 +917,7 @@ impl Gpu {
                         whole(15, &walls_buffer),
                         whole(16, &general_buffer),
                         whole(17, &general_state),
+                        whole(18, &lumped_buffer),
                     ],
                 });
                 Set {
@@ -826,6 +961,9 @@ impl Gpu {
             correct_h: some(jh, "correct_h"),
             correct_e: some(je, "correct_e"),
             walls_h: some(walls.len(), "walls_h").map(|pipeline| (pipeline, walls.len())),
+            surfaces_h: some(surfaces.len(), "surfaces_h")
+                .map(|pipeline| (pipeline, surfaces.len())),
+            sheets_e: some(sheet_count, "sheets_e").map(|pipeline| (pipeline, sheet_count)),
             keep: some(counts[0] + counts[1], "keep_all")
                 .map(|pipeline| (pipeline, counts[0] + counts[1])),
             general_e: some(counts[0], "general_e").map(|pipeline| (pipeline, counts[0])),
@@ -842,6 +980,14 @@ impl Gpu {
             targets: (jh, je),
             waves,
             values,
+            sheets: sheet_count,
+            varying: lumped
+                .varies
+                .iter()
+                .zip(&lumped.first)
+                .map(|(&varies, first)| varies.then(|| 1 + first.c.len() * (first.c.len() + 2)))
+                .collect(),
+            extras: extra_count,
             aux: (ae, ah),
             gather_capacity,
             groups,
@@ -878,6 +1024,39 @@ impl Gpu {
     /// The general points' values per step that change in time.
     pub fn values(&self) -> usize {
         self.values
+    }
+
+    /// Appends a step's sheets' part of its drives, from their maps for
+    /// the step: each sheet's drive, then the varying ones' coefficients.
+    pub fn sheet_drives(&self, affines: &[Option<Affine>], drives: &mut Vec<f32>) {
+        let affine = |k: usize| {
+            affines[k]
+                .as_ref()
+                .expect("the GPU steps only linear sheets")
+        };
+        drives.extend((0..self.sheets).map(|k| affine(k).drive as f32));
+        for (k, varying) in self.varying.iter().enumerate() {
+            if varying.is_some() {
+                drives.extend(affine_words(affine(k)));
+            }
+        }
+    }
+
+    /// The sheets' E as step `n`'s update left it, before their own step.
+    pub fn sheet_free(&self, n: usize) -> &[f32] {
+        &self.step_extras(n)[..self.sheets]
+    }
+
+    /// Step `n`'s middle H and wall's E of each surface the energy balance
+    /// takes, in pairs.
+    pub fn surface_losses(&self, n: usize) -> &[f32] {
+        &self.step_extras(n)[self.sheets..]
+    }
+
+    fn step_extras(&self, n: usize) -> &[f32] {
+        let current = self.current.as_ref().expect("a batch");
+        let at = current.gathered.offsets[n - current.first];
+        &current.gathered.values[at..at + self.extras]
     }
 
     /// Starts stepping the fields from step `first`, one step per entry of
@@ -969,6 +1148,10 @@ impl Gpu {
                     pass.set_pipeline(pipeline);
                     pass.dispatch_workgroups(linear(jh), 1, 1);
                 }
+                if let Some((pipeline, count)) = &p.surfaces_h {
+                    pass.set_pipeline(pipeline);
+                    pass.dispatch_workgroups(linear(*count), 1, 1);
+                }
                 if let Some((pipeline, count)) = &p.general_h {
                     pass.set_pipeline(pipeline);
                     pass.dispatch_workgroups(linear(*count), 1, 1);
@@ -988,6 +1171,10 @@ impl Gpu {
                     pass.dispatch_workgroups(linear(*count), 1, 1);
                 }
                 for (pipeline, count) in &p.copies_e {
+                    pass.set_pipeline(pipeline);
+                    pass.dispatch_workgroups(linear(*count), 1, 1);
+                }
+                if let Some((pipeline, count)) = &p.sheets_e {
                     pass.set_pipeline(pipeline);
                     pass.dispatch_workgroups(linear(*count), 1, 1);
                 }
@@ -1120,7 +1307,11 @@ impl Gpu {
         let current = self.current.as_ref().expect("a batch");
         let k = n - current.first;
         let at = current.gathered.offsets[k];
-        for (&index, &value) in current.reads[k].iter().zip(&current.gathered.values[at..]) {
+        for (&index, &value) in current.reads[k]
+            .iter()
+            .zip(&current.gathered.values[at..])
+            .skip(self.extras)
+        {
             f[index as usize] = value as f64;
         }
     }
@@ -1152,6 +1343,13 @@ struct ShaderSpec<'a> {
     general: (usize, usize),
     /// The values per step that change in time.
     values: usize,
+    sheets: usize,
+    /// A step's drives.
+    row: usize,
+    /// Where the sheets' E lie in `lumped`.
+    free_at: usize,
+    /// The surfaces, and where their places lie in `lumped`.
+    surfaces: (usize, usize),
     dt: f64,
     /// Whether `coef` holds two places to a word.
     narrow: bool,
@@ -1277,6 +1475,11 @@ fn copy_{field}{axis}(@builtin(global_invocation_id) id: vec3<u32>) {{
         .replace("{GE}", &spec.general.0.to_string())
         .replace("{GV}", &spec.values.to_string())
         .replace("{GH}", &spec.general.1.to_string())
+        .replace("{SHEETS}", &spec.sheets.to_string())
+        .replace("{ROW}", &spec.row.to_string())
+        .replace("{FREE}", &spec.free_at.to_string())
+        .replace("{SURFACES}", &spec.surfaces.0.to_string())
+        .replace("{SURFACE_LIST}", &spec.surfaces.1.to_string())
         .replace("{DT}", &format!("{:e}", spec.dt as f32))
         .replace("{NARROW}", &spec.narrow.to_string())
         .replace("{WG}", &WORKGROUP.map(|size| size.to_string()).join(", "))

@@ -329,7 +329,21 @@ GPU ([solver](../solvers/fdtd-3d-gpu.md)), as `fdtd_2d_gpu` was but for:
   for the memory traffic that bounds the update.
 - **Conductors' walls** (phase 2): a kernel after the H update adds each
   cut face's terms, one thread a face, from a buffer of headers and
-  terms as 2D's. Lossy metal is not stepped on the GPU yet.
+  terms as 2D's. A lossy metal's face adds its currents' memory there,
+  and a kernel after H's corrections steps the currents and keeps the
+  middle H and the wall's E for the energy balance (2026-12-20).
+- **Elements, discrete ports and sources** (2026-12-20): the shared
+  elements' engine gives each linear sheet's step as an affine map,
+  `Run::affine`, held to `Run::step` by a test. A second run of the
+  engine plans a batch's maps on the CPU; the GPU steps each sheet after
+  E's update from its map, a state of up to 32 values; and the CPU
+  replays the engine from the E the GPU gathers, so its books stay the
+  only ones. Maps of sheets whose values do not vary are sent once, the
+  others' per step with the drives. Diodes and circuits, whose steps are
+  Newton solves, are refused. Against the CPU, a strip line with a
+  discrete port, a parallel RLC and a time-varying series one agrees to
+  10⁻⁶ in S₁₁ and the balance, sources and a lossy plate and sphere to
+  10⁻⁶ of the peak.
 - **General points** (phase 2): a kernel before each update keeps the
   points' fields (and E⊥² for nonlinear ones), and one after the
   corrections steps them as the shared point does, from the drive the
