@@ -29,7 +29,7 @@ use crate::{
             Array, ArrayData, ArrayRef, Complex, Dtype, Grid, Location, OutputData, Results,
             SMatrix,
         },
-        study::Study,
+        study::{EvaluationState, Study},
         touchstone::{Touchstone, TouchstoneOptions, TouchstoneVersion},
         vtk::{self, PointArray, PointValues, VtkGrid, VtkMesh, VtkSurface},
     },
@@ -351,6 +351,9 @@ impl JobStore {
     pub fn recover_interrupted(&self) -> Result<Vec<Job>, StoreError> {
         let mut recovered = Vec::new();
         for mut job in self.jobs()? {
+            if job.study {
+                self.settle_study(job.id)?;
+            }
             if job.is_finished() {
                 continue;
             }
@@ -401,6 +404,32 @@ impl JobStore {
     }
 
     /// A study's record.
+    /// Ends study `id`'s record as a stop left it: points that never ran
+    /// failed with it, and a batch waiting for approval dropped. Points
+    /// waiting for told values keep waiting.
+    fn settle_study(&self, id: JobId) -> Result<(), StoreError> {
+        let Ok(mut study) = self.study(id) else {
+            return Ok(());
+        };
+        let unsettled = study.proposal.is_some()
+            || study
+                .evaluations
+                .iter()
+                .any(|evaluation| !evaluation.state.ran());
+        if !unsettled {
+            return Ok(());
+        }
+        for evaluation in &mut study.evaluations {
+            if !evaluation.state.ran() {
+                evaluation.state = EvaluationState::Failed;
+                evaluation.error = Some("interrupted: the application stopped".into());
+            }
+        }
+        study.proposal = None;
+        study.closed = true;
+        self.save_study(id, &study)
+    }
+
     pub fn study(&self, id: JobId) -> Result<Study, StoreError> {
         read_json(&self.dir(id).join("study.json")).map_err(|error| not_found(error, id))
     }

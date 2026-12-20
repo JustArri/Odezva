@@ -1,0 +1,120 @@
+# Sweeps and optimizations
+
+Both run a setup many times with some parameters given other values.
+A sweep runs the values you list. An optimization runs values an
+algorithm chooses, to bring goals as close as it can to their targets.
+Neither changes the project: each point's job takes a snapshot with
+its own values.
+
+## Sweeps
+
+A sweep names a setup and, per parameter, its values:
+
+- a `list` of expressions;
+- `from`, `to` and a `count`, both ends included, evenly spaced or, with
+  `"spacing": "log"`, in equal ratios (1, 10, 100, 1000);
+- `from`, `to` and a `step`.
+
+`combine` is `all` (every combination, the first parameter changing
+slowest) or `together` (the n-th values together). The sweep job runs
+each point as a job of its own, on the workers of one job service or
+spread over several, and tags each result with its `point`, an index
+into the results' `points`.
+
+In the GUI, a sweep job's S-parameters and spectra are drawn for every
+point at once. Below them, **Against a parameter** plots each point's
+value at one frequency over a parameter's values, with one line per
+combination of the other parameters.
+
+## Optimizations
+
+An optimization names a setup, the parameters it varies between a
+`min` and a `max` (from a `start`, by default their middle), and
+goals. A goal holds a measure against a target:
+
+- **network:** an entry of S, Z or Y, as dB, magnitude, phase, real or
+  imaginary part, `accepted` power (1 − |x|²), or the distance from a
+  complex value. S may be referred to other real impedances
+  (`reference_impedances`), or as power waves to complex ones
+  (`load_impedances`), such as a chip's;
+- **far field:** directivity, gain or realized gain in one direction,
+  in dBi;
+- **resonance:** the strongest resonance's frequency or Q;
+- **told:** a value a script measures and tells.
+
+Each goal has a band in the project's frequency unit (a single
+frequency when its start and end are the same), an operator (`below`,
+`above`, `equal`, `minimize`, `maximize`), a target and a weight. A
+point's cost adds up each goal's weight times its squared RMS miss
+over the band. `minimize` adds the weighted largest value and
+`maximize` subtracts the smallest.
+
+The `drive` sets who chooses the points:
+
+- `auto`: the algorithm runs batch after batch by itself.
+- `assisted`: each batch waits on the study for approval, and its
+  values may be changed, or the batch rejected.
+- `external`: a script chooses the points (`evaluate`) and may tell a
+  point's whole cost (`tell`), computed however it likes.
+
+The `algorithm` is Nelder–Mead (the default, a point or two at a time)
+or CMA-ES (a population at a time, which runs side by side). A study
+stops at its `budget` of points, when its search has shrunk below the
+`tolerance` (a fraction of the bounds), or when closed. The study's
+record keeps every point with its values, goal values and cost, and
+the best. In the GUI the Jobs section shows it: the best cost per
+point, the cost against a parameter, the best point's goals, and
+**Apply to the project**, which sets the parameters to the best point
+as an edit that undo takes back.
+
+A study does not survive its job service stopping: it ends as
+interrupted, its record kept, and points that had not run fail.
+
+## Example: an RFID tag in two bands
+
+A UHF RFID tag's antenna must match its chip, whose impedance is
+capacitive and changes with frequency. A tag sold worldwide should
+work at 866 MHz (Europe) and 915 MHz (the US). The match is the power
+wave reflected at the chip, `s = (Za − Zc*)/(Za + Zc)`, which is zero
+at the conjugate match. 1 − |s|² is the share of power the chip takes.
+
+The model is a thin-wire dipole of half-length `L`, fed through a
+T-match: two wires at `z = ±a` lead out to `x = w`, where a discrete
+port stands for the chip. The chip is taken as 15 Ω in series with
+1.3 pF, so it is 15 − j141 Ω at 866 MHz and 15 − j134 Ω at 915 MHz.
+Each band gets a goal of its own, with that band's chip impedance:
+
+```json
+{
+  "name": "EU and US bands", "setup": 0,
+  "parameters": [
+    { "parameter": "L", "min": 50, "max": 110 },
+    { "parameter": "a", "min": 5, "max": 40 },
+    { "parameter": "w", "min": 3, "max": 20 }
+  ],
+  "goals": [
+    { "measure": { "type": "network", "row": 0, "column": 0, "part": "db",
+                   "load_impedances": [{ "re": 15, "im": -141.37 }],
+                   "band": { "start": 0.866, "end": 0.866 } },
+      "operator": "below", "target": -15 },
+    { "measure": { "type": "network", "row": 0, "column": 0, "part": "db",
+                   "load_impedances": [{ "re": 15, "im": -133.80 }],
+                   "band": { "start": 0.915, "end": 0.915 } },
+      "operator": "below", "target": -15 }
+  ]
+}
+```
+
+With each run taking 2 s on a GPU, Nelder–Mead converged in 90 points
+(under 3 minutes) at L = 92, a = 10 and w = 11 mm, with |s| of −7.3 dB
+and −11.9 dB. CMA-ES, given 240 points, found nearly the same design
+(−7.6 and −12.4 dB), so this geometry can do no better. The chip takes
+83 % and 94 % of the power in the two bands. Reaching −15 dB in both
+would take another degree of freedom, such as a meander or a wider
+conductor.
+
+Use `below` with a target for goals that must all be met. The first
+attempt used `minimize` on both dB values instead. Their sum rewards
+one deep notch more than two moderate matches, so it found −56 dB at
+915 MHz and only −4.9 dB at 866 MHz. With `below`, the squared misses
+pull both bands down together.

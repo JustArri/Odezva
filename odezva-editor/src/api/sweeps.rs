@@ -72,7 +72,8 @@ async fn list_sweeps(
     request_body = Sweep,
     description = "Creates a parameter sweep: a setup run once per point, each point giving the \
         swept parameters other values. A parameter's values are a `list` of expressions, or \
-        `from` and `to` with a `count` (both ends included) or a `step`. `combine` is `all` \
+        `from` and `to` with a `count` (both ends included; `spacing: \"log\"` for equal \
+        ratios) or a `step`. `combine` is `all` \
         (every combination, the first parameter changing slowest; the default) or `together` \
         (the n-th values together, lists of one length). At most 10000 points. A sweep \
         changes no model.",

@@ -9,8 +9,8 @@ use crate::jobs::{
         Goal, GoalReport, Measure, Pattern, ResonanceQuantity, Told, in_band, pattern_at, report,
         score,
     },
-    network::{NetworkParameters, convert_each},
-    results::{ArrayData, OutputData},
+    network::{NetworkParameters, convert_each, power_waves},
+    results::{ArrayData, Complex, OutputData},
 };
 
 impl JobStore {
@@ -57,6 +57,7 @@ impl JobStore {
                 row,
                 column,
                 reference_impedances,
+                load_impedances,
                 distance_from,
                 part,
                 band,
@@ -80,12 +81,25 @@ impl JobStore {
                     )));
                 }
                 let to = impedances(reference_impedances.as_deref(), n)?;
-                if to.is_some() && *parameters != NetworkParameters::S {
+                let load = loads(load_impedances.as_deref(), n)?;
+                if (to.is_some() || load.is_some()) && *parameters != NetworkParameters::S {
                     return Err(StoreError::Invalid(
-                        "reference impedances apply to S-parameters only".into(),
+                        "reference and load impedances apply to S-parameters only".into(),
                     ));
                 }
-                let converted = convert_each(&values, &references, *parameters, to.as_deref());
+                if to.is_some() && load.is_some() {
+                    return Err(StoreError::Invalid(
+                        "give reference impedances or load impedances, not both".into(),
+                    ));
+                }
+                let converted = match &load {
+                    Some(load) => values
+                        .chunks(n * n)
+                        .zip(&references)
+                        .flat_map(|(s, reference)| power_waves(s, reference, load))
+                        .collect(),
+                    None => convert_each(&values, &references, *parameters, to.as_deref()),
+                };
                 let samples: Vec<(f64, f64)> = frequencies
                     .iter()
                     .enumerate()
@@ -216,4 +230,31 @@ impl JobStore {
             )),
         }
     }
+}
+
+/// The complex impedances `given` for `count` terminals: one per terminal,
+/// or one for all, each with a positive real part.
+fn loads(given: Option<&[Complex]>, count: usize) -> Result<Option<Vec<Complex>>, StoreError> {
+    let Some(given) = given else {
+        return Ok(None);
+    };
+    let loads = match given.len() {
+        1 => vec![given[0]; count],
+        n if n == count => given.to_vec(),
+        n => {
+            return Err(StoreError::Invalid(format!(
+                "{n} load impedances for {count} terminals; give one per terminal or one for all"
+            )));
+        }
+    };
+    if let Some(bad) = loads
+        .iter()
+        .find(|z| !(z.re.is_finite() && z.im.is_finite() && z.re > 0.0))
+    {
+        return Err(StoreError::Invalid(format!(
+            "load impedance {} {:+} j Ω needs a positive real part",
+            bad.re, bad.im
+        )));
+    }
+    Ok(Some(loads))
 }

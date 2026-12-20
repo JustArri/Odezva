@@ -62,7 +62,8 @@
         magnitude: 'magnitude',
         phase: 'phase (°)',
         real: 'real part',
-        imaginary: 'imaginary part'
+        imaginary: 'imaginary part',
+        accepted: 'power accepted (1 − |x|²)'
     } as const;
     const patterns = {
         directivity: 'directivity',
@@ -509,29 +510,63 @@
                                         </label>
                                     {/if}
                                     {#if (m.parameters ?? 's') === 's'}
+                                        {@const load =
+                                            m.load_impedances?.[0] ??
+                                            (m.reference_impedances?.[0] != null
+                                                ? { re: m.reference_impedances[0], im: 0 }
+                                                : null)}
                                         <label
                                             class="flex flex-col gap-1"
-                                            title="Refers S to this impedance on every terminal, rather than the ports' own">
-                                            <span class="label">Referred to (Ω)</span>
-                                            <input
-                                                class="control w-20"
-                                                type="number"
-                                                placeholder="ports'"
-                                                {...numberField(
-                                                    m.reference_impedances?.[0],
-                                                    (impedance) =>
+                                            title="Refers S, as power waves, to this impedance on every terminal rather than the ports' own: a chip's, say, so that |S11| is zero at the conjugate match">
+                                            <span class="label">Referred to (Ω): Re, Im</span>
+                                            <span class="flex gap-1">
+                                                <input
+                                                    class="control w-20"
+                                                    type="number"
+                                                    aria-label="Reference resistance"
+                                                    placeholder="ports'"
+                                                    {...numberField(
+                                                        load?.re,
+                                                        (re) =>
+                                                            setGoal(target, index, {
+                                                                ...goal,
+                                                                measure: {
+                                                                    ...m,
+                                                                    reference_impedances: null,
+                                                                    load_impedances:
+                                                                        re == null
+                                                                            ? null
+                                                                            : [
+                                                                                  {
+                                                                                      re,
+                                                                                      im:
+                                                                                          load?.im ??
+                                                                                          0
+                                                                                  }
+                                                                              ]
+                                                                }
+                                                            }),
+                                                        null
+                                                    )} />
+                                                <input
+                                                    class="control w-20"
+                                                    type="number"
+                                                    aria-label="Reference reactance"
+                                                    placeholder="0"
+                                                    disabled={load == null}
+                                                    {...numberField(load?.im ?? null, (im) =>
                                                         setGoal(target, index, {
                                                             ...goal,
                                                             measure: {
                                                                 ...m,
-                                                                reference_impedances:
-                                                                    impedance == null
-                                                                        ? null
-                                                                        : [impedance]
+                                                                reference_impedances: null,
+                                                                load_impedances: [
+                                                                    { re: load!.re, im: im ?? 0 }
+                                                                ]
                                                             }
-                                                        }),
-                                                    null
-                                                )} />
+                                                        })
+                                                    )} />
+                                            </span>
                                         </label>
                                     {/if}
                                 {:else if m.type === 'far_field' || m.type === 'resonance'}

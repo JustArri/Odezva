@@ -7,6 +7,7 @@
     import { ask } from '$lib/state/dialog.svelte';
     import { formatValue } from '$lib/units';
     import LineChart from './LineChart.svelte';
+    import Plot from './Plot.svelte';
 
     let { job, store }: { job: Job; store: ProjectStore } = $props();
 
@@ -61,6 +62,27 @@
             study?.evaluations[0]?.values.map((v) => v.parameter) ??
             []
     );
+
+    // Each scored point's cost against one parameter.
+    let against = $state<string | null>(null);
+    const parameter = $derived(against ?? names[0] ?? null);
+    const scatter = $derived.by(() => {
+        if (!study || parameter == null) return null;
+        const rows = study.evaluations
+            .map((evaluation) => ({
+                x: Number(evaluation.values.find((v) => v.parameter === parameter)?.value),
+                y: evaluation.cost ?? Number.NaN
+            }))
+            .filter((row) => Number.isFinite(row.x) && Number.isFinite(row.y))
+            .sort((a, b) => a.x - b.x || a.y - b.y)
+            // A value run twice shows its lowest cost.
+            .filter((row, index, sorted) => index === 0 || sorted[index - 1].x !== row.x);
+        if (rows.length < 2) return null;
+        return {
+            x: Float64Array.from(rows, (row) => row.x),
+            y: Float64Array.from(rows, (row) => row.y)
+        };
+    });
 
     async function act(work: () => Promise<Study | void>) {
         error = null;
@@ -154,6 +176,28 @@
                 ys={bestSoFar}
                 xLabel="point"
                 yLabel="best cost" />
+        {/if}
+
+        {#if scatter && parameter != null}
+            <div class="grid gap-1">
+                {#if names.length > 1}
+                    <select
+                        class="control justify-self-start text-xs"
+                        aria-label="Cost against"
+                        value={parameter}
+                        onchange={(event) => (against = event.currentTarget.value)}>
+                        {#each names as name (name)}
+                            <option value={name}>{name}</option>
+                        {/each}
+                    </select>
+                {/if}
+                <Plot
+                    x={scatter.x}
+                    series={[{ label: 'cost', values: scatter.y, markers: true }]}
+                    xLabel={parameter}
+                    yLabel="cost"
+                    height={180} />
+            </div>
         {/if}
 
         {#if best}
