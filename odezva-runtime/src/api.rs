@@ -31,6 +31,7 @@ use odezva_core::{
     },
     jobs::{
         Combination, Job, JobId, JobSpec, SplitBy, SubmitError, SweepSpec,
+        goals::{Goal, GoalReport, Told},
         network::NetworkParameters,
         npy,
         resonances::Resonances,
@@ -95,6 +96,7 @@ pub fn api_router() -> OpenApiRouter<RuntimeState> {
         .routes(routes!(touchstone))
         .routes(routes!(vtk))
         .routes(routes!(resonances))
+        .routes(routes!(goals))
         .routes(routes!(extent))
         .routes(routes!(dataset))
         .routes(routes!(diagnostic_dataset));
@@ -412,6 +414,8 @@ struct ResonanceQuery {
     band_end: Option<f64>,
     /// s, where the fit starts; absent: when the last drive has ended.
     window_start: Option<f64>,
+    /// In a sweep job, the point whose signal is fitted.
+    point: Option<usize>,
 }
 
 #[derive(Deserialize, IntoParams)]
@@ -1128,12 +1132,56 @@ async fn resonances(
         band_start: query.band_start,
         band_end: query.band_end,
         window_start: query.window_start,
+        point: query.point,
     };
     let resonances = blocking(&state, move |jobs| {
         Ok(jobs.store().resonances(job_id, output_id, &request)?)
     })
     .await?;
     Ok(Json(resonances))
+}
+
+//--------------------------------------------------------------------------------------------------
+
+/// Goals to measure on a job's results.
+#[derive(Debug, Deserialize, ToSchema)]
+struct GoalsBody {
+    goals: Vec<Goal>,
+    /// In a sweep job, the point whose results are measured.
+    #[serde(default)]
+    point: Option<usize>,
+    /// The values of `told` measures, by name.
+    #[serde(default)]
+    told: Told,
+}
+
+#[utoipa::path(
+    post,
+    path = "/{job_id}/goals",
+    params(JobPath),
+    request_body = GoalsBody,
+    description = "Measures goals on a finished job's results, as an optimization scores a \
+        point: each goal's measure (a network entry, a far-field direction, a resonance, or a \
+        told value) over its band, held against its target, and the cost they add up to. \
+        Frequencies are in Hz. Changes nothing.",
+    responses(
+        (status = OK, body = GoalReport, description = "Each goal's values and share, and the cost"),
+        (status = BAD_REQUEST, body = ErrorBody, description = "A goal that cannot be measured on these results, named by its index"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Job, output or dataset not found"),
+    ),
+)]
+async fn goals(
+    State(state): State<RuntimeState>,
+    Path(JobPath { job_id }): Path<JobPath>,
+    Json(body): Json<GoalsBody>,
+) -> JobResult<Json<GoalReport>> {
+    let report = blocking(&state, move |jobs| {
+        Ok(jobs
+            .store()
+            .goals(job_id, body.point, &body.goals, &body.told)?)
+    })
+    .await?;
+    Ok(Json(report))
 }
 
 //--------------------------------------------------------------------------------------------------
