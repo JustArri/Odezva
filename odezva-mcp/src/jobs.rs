@@ -117,7 +117,8 @@ pub fn tools(editor: bool, jobs: bool, names: Option<&[String]>) -> Vec<Tool> {
              service; wait for it. A point whose values make the model invalid fails alone, \
              named in the results' warnings. Each result of the sweep job names its `point`, \
              an index into the results' `points`; give `point` to network, Touchstone and VTK \
-             exports.",
+             exports. With `split_points`, each point is a split job of its own whose parts \
+             go to the workers `spread` names.",
             json!({
                 "project_id": { "type": "string", "description": "The open project's id." },
                 "sweep_id": { "type": "integer", "minimum": 0, "description": "The sweep's id." },
@@ -130,6 +131,16 @@ pub fn tools(editor: bool, jobs: bool, names: Option<&[String]>) -> Vec<Tool> {
                         { "type": "boolean" },
                         { "type": "array", "items": { "type": "string" }, "minItems": 1 },
                     ],
+                },
+                "split_points": {
+                    "type": "object",
+                    "description": "Split each point as `run_setup`'s `split` does: by `runs` \
+                        (the default) or `band`, into at most `parts` parts (by default one per \
+                        worker).",
+                    "properties": {
+                        "by": { "type": "string", "enum": ["runs", "band"] },
+                        "parts": { "type": "integer", "minimum": 1 },
+                    },
                 },
             }),
             &["project_id", "sweep_id"],
@@ -377,7 +388,13 @@ async fn run_spread(
         })
         .collect();
     let uri = kind.runs;
-    let body = json!({ kind.field: spec, "services": services });
+    let mut body = json!({ kind.field: spec, "services": services });
+    if let Some(split) = arguments
+        .get("split_points")
+        .filter(|split| kind.id == SWEEP.id && !split.is_null())
+    {
+        body["split"] = split.clone();
+    }
     let response = bridge.services[service]
         .backend
         .send(

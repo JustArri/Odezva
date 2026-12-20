@@ -4,7 +4,7 @@
 
 use super::{JobManager, JobsError, Part};
 use crate::jobs::{
-    Job, ParameterValue, SweepSpec,
+    Job, ParameterValue, PointSplit, SweepSpec,
     results::{OutputResult, Results},
     solver::check_supported,
     store::Owner,
@@ -25,9 +25,15 @@ impl JobManager {
     /// Runs `sweep`'s job once per point, each point a job of its own on
     /// the workers of `services` in turn (`here`, or other job services'
     /// addresses; by default this service alone), and starts following
-    /// them. The sweep job's results are its points', each tagged with its
-    /// point.
-    pub fn sweep(&self, sweep: &SweepSpec, services: &[String]) -> Result<Job, JobsError> {
+    /// them. With `split`, each point is instead a split job here whose
+    /// parts go to those workers. The sweep job's results are its points',
+    /// each tagged with its point.
+    pub fn sweep(
+        &self,
+        sweep: &SweepSpec,
+        services: &[String],
+        split: Option<PointSplit>,
+    ) -> Result<Job, JobsError> {
         let spec = &sweep.spec;
         let failed = |message: String| JobsError::Split(message);
         if spec.excitations.is_some() || spec.band.is_some() || spec.values.is_some() {
@@ -68,7 +74,14 @@ impl JobManager {
         for (index, service) in (0..sweep.points.len()).zip(slots.iter().cycle()) {
             let mut point = sweep.point(index);
             point.part_of = Some(job.id);
-            match self.queue_part(&point, service) {
+            // A point whose model cannot be built runs whole, to fail alone.
+            let queued = match split {
+                Some(split) if point.model().is_ok() => self
+                    .split(&point, split.parts, services, split.by)
+                    .map(|part| (part.id, None)),
+                _ => self.queue_part(&point, service),
+            };
+            match queued {
                 Ok((id, service)) => submitted.push(Part {
                     job: id,
                     excitations: runs.clone(),

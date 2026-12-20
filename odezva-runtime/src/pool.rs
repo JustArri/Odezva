@@ -7,8 +7,8 @@
 use crate::{
     events::{JobDeleted, JobProgress, Notification},
     jobs::{
-        Combination, Job, JobId, JobSpec, JobState, Phase, Progress, SplitBy, SubmitError,
-        SweepSpec,
+        Combination, Job, JobId, JobSpec, JobState, Phase, PointSplit, Progress, SplitBy,
+        SubmitError, SweepSpec,
         combine::combine,
         solver::{
             JobError, Mesher, RunContext, Solver, check_supported, mesh_job, port_modes_job,
@@ -301,7 +301,30 @@ impl JobManager {
                 .iter()
                 .map(|part| part.values.clone().unwrap_or_default())
                 .collect();
-            return self.sweep(&SweepSpec { spec, points }, &split::services_of(parts));
+            // Split points again as the first point that was.
+            let inner = parts
+                .iter()
+                .filter(|part| part.service.is_none())
+                .find_map(|part| self.job(part.job).ok()?.parts);
+            return match inner {
+                Some(inner) => self.sweep(
+                    &SweepSpec { spec, points },
+                    &split::services_of(&inner),
+                    Some(PointSplit {
+                        by: if inner.iter().any(|part| part.band.is_some()) {
+                            SplitBy::Band
+                        } else {
+                            SplitBy::Runs
+                        },
+                        parts: Some(inner.len()),
+                    }),
+                ),
+                None => self.sweep(
+                    &SweepSpec { spec, points },
+                    &split::services_of(parts),
+                    None,
+                ),
+            };
         }
         if let Some(parts) = &old.parts {
             let by = if parts.iter().any(|part| part.band.is_some()) {

@@ -30,7 +30,8 @@ use odezva_core::{
         units::{FrequencyUnit, Units},
     },
     jobs::{
-        Combination, Job, JobId, JobSpec, ParameterValue, SplitBy, SubmitError, SweepSpec,
+        Combination, Job, JobId, JobSpec, ParameterValue, PointSplit, SplitBy, SubmitError,
+        SweepSpec,
         goals::{Goal, GoalReport, Told},
         network::NetworkParameters,
         npy,
@@ -800,6 +801,10 @@ struct SweepBody {
     /// default this one alone.
     #[serde(default)]
     services: Vec<String>,
+    /// Splits each point by runs or band, as a split job of its own on this
+    /// service whose parts go to the workers of `services`.
+    #[serde(default)]
+    split: Option<PointSplit>,
 }
 
 #[utoipa::path(
@@ -815,8 +820,11 @@ struct SweepBody {
         the sweep job's results are its finished points': each output and diagnostic tagged \
         with its `point`, an index into the results' `points` (each point's values), its \
         arrays up to 1 MB copied as `p<point>.<dataset>` and larger ones left with the point \
-        (`location`), served through the sweep job all the same. Cancelling or deleting the \
-        sweep job does so to its points too.",
+        (`location`), served through the sweep job all the same. With `split`, each point \
+        is a split job here (by `runs` or `band`, at most `parts` parts) whose parts go to \
+        those workers in turn, and its results are joined as a split job's before the sweep \
+        joins the points; arrays left with a point's parts stay there. Cancelling or \
+        deleting the sweep job does so to its points too.",
     responses(
         (status = CREATED, body = Job, description = "The sweep job, with its points queued"),
         (status = BAD_REQUEST, body = ErrorBody, description = "No points or too many, the spec has `excitations`, `band` or `values`, a point's values are not ones its parameters take, or a service cannot take points"),
@@ -829,7 +837,10 @@ async fn sweep_job(
     State(state): State<RuntimeState>,
     Json(body): Json<SweepBody>,
 ) -> JobResult<(StatusCode, Json<Job>)> {
-    let job = blocking(&state, move |jobs| jobs.sweep(&body.sweep, &body.services)).await?;
+    let job = blocking(&state, move |jobs| {
+        jobs.sweep(&body.sweep, &body.services, body.split)
+    })
+    .await?;
     Ok((StatusCode::CREATED, Json(job)))
 }
 

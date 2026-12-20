@@ -16,6 +16,7 @@ import type {
     JobId,
     JobSpec,
     Phase,
+    PointSplit,
     Progress,
     SplitBy,
     Study,
@@ -199,13 +200,15 @@ export async function runSetup(project: ProjectId, setup: SetupId, service?: str
 /**
  * Runs a sweep: takes its spec from the editor and submits it to the least
  * busy job service that hosts its solver, whose workers run the points; or,
- * with `services`, spreads the points over theirs. Throws `RunRefused`
+ * with `services`, spreads the points over theirs. With `split`, each
+ * point is a split job whose parts go to those workers. Throws `RunRefused`
  * with the issues when the setup cannot run.
  */
 export async function runSweep(
     project: ProjectId,
     sweep: SweepId,
-    services: string[] = []
+    services: string[] = [],
+    split?: PointSplit
 ): Promise<Job> {
     try {
         const spec = ok(await editorApi.sweepSpec(project, sweep)).data as SweepSpec;
@@ -216,7 +219,9 @@ export async function runSweep(
         const addresses = services.map((url) =>
             url === home ? 'here' : new URL(url, window.location.href).origin
         );
-        const job = ok(await api.sweepJob({ sweep: spec, services: addresses }, on(home))).data;
+        const job = ok(
+            await api.sweepJob({ sweep: spec, services: addresses, split }, on(home))
+        ).data;
         setJobHome(job.id, home);
         return job;
     } catch (error) {

@@ -249,3 +249,47 @@ fn a_program_runs_only_a_parts_excitations() {
         .collect();
     assert_eq!(runs, [1]);
 }
+
+#[test]
+fn a_program_runs_only_a_parts_band() {
+    let mut whole = spec(FDTD);
+    whole
+        .project
+        .create_output(OutputInput {
+            placing: Default::default(),
+            name: "S".into(),
+            kind: OutputKind::SParameters {
+                ports: None,
+                conversion: None,
+            },
+        })
+        .unwrap();
+    let part = whole
+        .band_part(odezva_core::jobs::BandSlice {
+            start: 2e9,
+            end: 4e9,
+            points: 11,
+            mesh_frequency: 10e9,
+        })
+        .unwrap();
+    let remote = run_job(
+        &part,
+        fdtd(Arrays::Inline).as_ref(),
+        &mut RunContext::detached(),
+    )
+    .unwrap();
+    let here = run_job(&part, &Fdtd1d, &mut RunContext::detached()).unwrap();
+    assert_eq!(remote, here);
+    let frequencies = remote
+        .outputs
+        .iter()
+        .find_map(|result| match &result.data {
+            odezva_solver::jobs::results::OutputData::SMatrix(matrix) => {
+                Some(matrix.frequencies.data.real_values().unwrap().to_vec())
+            }
+            _ => None,
+        })
+        .expect("an S-matrix");
+    assert_eq!(frequencies.len(), 11);
+    assert!((frequencies[0] - 2e9).abs() < 1.0 && (frequencies[10] - 4e9).abs() < 1.0);
+}

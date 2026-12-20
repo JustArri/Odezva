@@ -121,8 +121,15 @@ Done on 2026-12-20, all four phases. Where it differs from the proposal:
 - **Exports by point.** Touchstone, network parameters and VTK take
   `point`: a Touchstone file is named `<output>_p<point>` and says the
   point's values in a comment. MDIF waits.
-- **A point is not split** by runs or band yet; the sweep spreads its
-  points over the services' workers instead.
+- **A point may be split** (2026-12-20) by runs or band: `split` in the
+  sweep request (`{"by": "band", "parts": 2}`), `run_sweep`'s
+  `split_points`, the GUI's **Points: split by …**. Each point is then a
+  split job on the sweep's own service, whose parts go to the services'
+  workers; the sweep follows the points as before and joins their
+  joined results. Arrays a point's join left with its parts stay
+  there, the sweep's results pointing at them. A point whose model
+  cannot be built runs whole, to fail alone. Rerunning the sweep splits
+  its points again as the first one was.
 - **Overrides in a job spec.** `values` in any job spec sets parameters
   by name before the model is built, so a script can run one point of
   its own without a sweep.
