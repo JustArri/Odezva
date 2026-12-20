@@ -1686,8 +1686,9 @@ impl<'a> Problem<'a> {
                         "{what} are not stepped on the GPU yet; run the setup with the 2D FDTD"
                     )));
                 }
-                let gpu = gpu::GpuRun::new(space, &fields, &corrections, &launches, mesh)
-                    .map_err(failed)?;
+                let gpu =
+                    gpu::GpuRun::new(space, &fields, &corrections, &launches, mesh, context.gpu())
+                        .map_err(failed)?;
                 tracing::info!("stepping on the GPU {}", gpu.adapter());
                 Some(gpu)
             }

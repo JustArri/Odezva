@@ -648,3 +648,15 @@ would refer its one column wrongly, and quietly, wherever the reference
 differs from the port's impedance (50 Ω on a 377 Ω line). A part keeps
 its columns unreferred, marked by `driven`, and the join refers the whole
 matrix; the test refers to 50 Ω for that reason.
+
+## A part that ran every excitation
+
+A part of a split job ran only its excitations in process, but each part
+run by a solver program ran them all: the job service sends the program
+the project and the setup, and the part's `excitations` were not among
+them. Both parts then had every S-matrix column and the join refused
+them ("parts 1 and 2 both ran terminal e0m0"). The test solver and the
+1D tests ran in process and could not see it; only a split 3D GPU job
+through a job service did. `SolverInput.part` now carries them to the
+program, and `a_program_runs_only_a_parts_excitations` runs a part
+through the 1D program.

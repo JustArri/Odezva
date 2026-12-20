@@ -78,9 +78,10 @@ struct Record {
     drive: u32,
 }
 
-/// The GPU the solver steps on: a discrete one first, never a CPU's
-/// software one.
-fn adapter(instance: &wgpu::Instance) -> Result<wgpu::Adapter, String> {
+/// The GPU the solver steps on: the one `choice` names among those of
+/// its backend (see [`odezva_solver::gpu::choose`]), else a discrete one
+/// first; never a CPU's software one.
+fn adapter(instance: &wgpu::Instance, choice: Option<&str>) -> Result<wgpu::Adapter, String> {
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::HighPerformance,
         force_fallback_adapter: false,
@@ -94,7 +95,17 @@ fn adapter(instance: &wgpu::Instance) -> Result<wgpu::Adapter, String> {
             adapter.get_info().name
         ));
     }
-    Ok(adapter)
+    let Some(choice) = choice else {
+        return Ok(adapter);
+    };
+    let backend = wgpu::Backends::from(adapter.get_info().backend);
+    let gpus: Vec<wgpu::Adapter> = pollster::block_on(instance.enumerate_adapters(backend))
+        .into_iter()
+        .filter(|gpu| gpu.get_info().device_type != wgpu::DeviceType::Cpu)
+        .collect();
+    let names: Vec<String> = gpus.iter().map(|gpu| gpu.get_info().name).collect();
+    let index = odezva_solver::gpu::choose(&names, choice)?;
+    Ok(gpus.into_iter().nth(index).expect("chosen among them"))
 }
 
 /// A GPU opened for a solve, which its runs share: opening one takes
@@ -107,11 +118,11 @@ pub(super) struct Opened {
     name: String,
 }
 
-/// Opens the GPU the solver steps on.
-pub(super) fn open() -> Result<Opened, String> {
+/// Opens the GPU the solver steps on, the one `choice` names if any.
+pub(super) fn open(choice: Option<&str>) -> Result<Opened, String> {
     let instance =
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
-    let adapter = adapter(&instance)?;
+    let adapter = adapter(&instance, choice)?;
     let name = adapter.get_info().name;
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("fdtd_3d_gpu"),
@@ -134,7 +145,15 @@ pub(super) fn open() -> Result<Opened, String> {
 pub(super) fn probe() -> Result<String, String> {
     let instance =
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
-    adapter(&instance).map(|adapter| adapter.get_info().name)
+    adapter(&instance, None).map(|adapter| adapter.get_info().name)
+}
+
+/// The name of the adapter `choice` picks, without opening a device.
+#[cfg(test)]
+pub(super) fn probe_choice(choice: &str) -> Result<String, String> {
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    adapter(&instance, Some(choice)).map(|adapter| adapter.get_info().name)
 }
 
 /// What a batch brought back: per step, its gathered values, and its

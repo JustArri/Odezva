@@ -4,6 +4,7 @@
 //! `book/src/design/solver-binaries.md`.
 
 pub mod files;
+pub mod gpu;
 pub mod jobs;
 pub mod recording;
 pub mod serve;

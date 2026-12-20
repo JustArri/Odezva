@@ -27,6 +27,7 @@ use crate::jobs::{
 };
 use odezva_core::data::{
     capability::{MesherInfo, SolverInfo},
+    excitation::ExcitationId,
     project::Project,
     setup::SetupId,
 };
@@ -86,6 +87,8 @@ pub enum PortModesAnswer {
 struct SpecRef<'a> {
     project: &'a Project,
     setup: SetupId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    excitations: Option<&'a [ExcitationId]>,
 }
 
 /// A line that cancels a running job.
@@ -151,7 +154,8 @@ fn run_spec(
         let run = scope.spawn(|| {
             let mut context = RunContext::new(cancelled, move |progress: &Progress| {
                 let _ = sender.send(progress.clone());
-            });
+            })
+            .with_gpu(std::env::var(crate::gpu::ENV).ok());
             let finished = |results| WorkerEvent::Finished {
                 results: Box::new(results),
             };
@@ -317,8 +321,19 @@ const CANCEL_POLL: Duration = Duration::from_millis(50);
 const CANCEL_GRACE: Duration = Duration::from_secs(10);
 
 impl ProcessSolver {
-    fn start(&self, subcommand: &str, input: &SolverInput) -> Result<Child, SolverError> {
-        let mut child = shell(&self.command, subcommand)
+    /// Starts the program on `input`, stepping on the GPU `gpu` names, if
+    /// any.
+    fn start(
+        &self,
+        subcommand: &str,
+        input: &SolverInput,
+        gpu: Option<&str>,
+    ) -> Result<Child, SolverError> {
+        let mut command = shell(&self.command, subcommand);
+        if let Some(gpu) = gpu {
+            command.env(crate::gpu::ENV, gpu);
+        }
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -328,6 +343,7 @@ impl ProcessSolver {
         let spec = SpecRef {
             project: input.project,
             setup: input.setup.id,
+            excitations: input.part,
         };
         if let Err(error) = write_line(&mut stdin, &spec) {
             // It ended before reading the job, which its status tells.
@@ -427,7 +443,8 @@ impl Solver for ProcessSolver {
         input: &SolverInput,
         context: &mut RunContext,
     ) -> Result<Results<Array>, SolverError> {
-        match self.follow(self.start("run", input)?, context)? {
+        let child = self.start("run", input, context.gpu())?;
+        match self.follow(child, context)? {
             Done::Inline(results) => Ok(results),
             Done::Stored(_) => Err(failed(
                 "the solver stored results it was not asked to".into(),
@@ -447,7 +464,8 @@ impl Solver for ProcessSolver {
                 .map_err(|error| failed(format!("writing the results failed: {error}")));
         }
         let subcommand = format!("run --data {}", quote(dir));
-        match self.follow(self.start(&subcommand, input)?, context)? {
+        let child = self.start(&subcommand, input, context.gpu())?;
+        match self.follow(child, context)? {
             Done::Stored(index) => Ok(index),
             Done::Inline(results) => crate::files::write_results(dir, results)
                 .map_err(|error| failed(format!("writing the results failed: {error}"))),
@@ -459,7 +477,7 @@ impl Solver for ProcessSolver {
         input: &SolverInput,
     ) -> Option<Result<DiagnosticResult<Array>, SolverError>> {
         let answer = (|| {
-            let mut child = self.start("port-modes", input)?;
+            let mut child = self.start("port-modes", input, None)?;
             drop(child.stdin.take());
             let output = child
                 .wait_with_output()
@@ -504,7 +522,7 @@ impl Mesher for ProcessMesher {
             mesher: None,
             arrays: Arrays::Inline,
         };
-        let mut child = solver.start("mesh", input)?;
+        let mut child = solver.start("mesh", input, None)?;
         drop(child.stdin.take());
         let output = child
             .wait_with_output()

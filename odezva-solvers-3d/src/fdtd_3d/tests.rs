@@ -4388,3 +4388,30 @@ fn a_mesh_block_is_the_box_it_bounds() {
     eprintln!("|S11(box) − S11(mesh)| up to {worst:.2e}");
     assert!(worst < 1e-3, "{worst}");
 }
+
+#[test]
+fn a_gpu_is_chosen_by_its_index_or_name() {
+    let preferred = match super::gpu::probe() {
+        Ok(name) => name,
+        Err(why) => {
+            eprintln!("skipped: {why}");
+            return;
+        }
+    };
+    // The GPU it prefers is among those it lists, by index and by name.
+    let error = super::gpu::probe_choice("no such GPU").unwrap_err();
+    assert!(error.contains(&format!(": {preferred}")), "{error}");
+    let index = (0..8)
+        .find(|index| super::gpu::probe_choice(&index.to_string()).as_ref() == Ok(&preferred))
+        .expect("the preferred GPU by its index");
+    eprintln!("GPU {index}: {preferred}; {error}");
+    assert_eq!(
+        super::gpu::probe_choice(&preferred.to_lowercase()),
+        Ok(preferred.clone())
+    );
+    assert!(
+        super::gpu::probe_choice("99")
+            .unwrap_err()
+            .contains("no GPU 99")
+    );
+}

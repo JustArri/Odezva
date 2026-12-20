@@ -214,3 +214,35 @@ fn a_program_without_the_solver_fails_the_job() {
     .unwrap_err();
     assert!(error.to_string().contains("nowhere"), "{error}");
 }
+
+#[test]
+fn a_program_runs_only_a_parts_excitations() {
+    let mut whole = spec(FDTD);
+    whole
+        .project
+        .create_excitation(ExcitationInput {
+            placing: Default::default(),
+            name: "p2".into(),
+            signal: None,
+            kind: ExcitationKind::port(Face::ZMax),
+        })
+        .unwrap();
+    let part = whole
+        .part(vec![odezva_core::data::excitation::ExcitationId(1)])
+        .unwrap();
+    let remote = run_job(
+        &part,
+        fdtd(Arrays::Inline).as_ref(),
+        &mut RunContext::detached(),
+    )
+    .unwrap();
+    let here = run_job(&part, &Fdtd1d, &mut RunContext::detached()).unwrap();
+    assert_eq!(remote, here);
+    let runs: Vec<_> = remote
+        .outputs
+        .iter()
+        .filter_map(|result| result.terminal)
+        .map(|terminal| terminal.excitation.0)
+        .collect();
+    assert_eq!(runs, [1]);
+}
