@@ -66,8 +66,10 @@ The `drive` sets who chooses the points:
 
 The `algorithm` is Nelder–Mead (the default, a point or two at a time)
 or CMA-ES (a population at a time, which runs side by side). An
-optimization is the definition; each run of it is a **study**, a job
-that keeps the record of its points. A study stops at its `budget` of
+optimization is the definition; each run of it is an **optimization
+run**, a job that keeps the record of its points. The job service's API
+and MCP call a run a **study** (`POST /api/jobs/study`, its `study`
+record). A study stops at its `budget` of
 points, when its search has shrunk below the `tolerance` (a fraction
 of the bounds), when closed, or when a point meets every goal: with
 goals that all hold a target (`below`, `above`, `equal`), a cost of 0
@@ -100,7 +102,7 @@ the study's best, by its fine cost, and with every goal met the study
 stops once a verified point meets them. Verifications are not counted
 in the budget. Each point's record keeps its measured `report`, its
 corrected `cost` and `corrected_by`, and its `verified` run with its own
-report and cost; the GUI's study view adds a column of verified costs
+report and cost; the GUI's view of a run adds a column of verified costs
 and shows the best point's goals as verified beside the coarse ones
 ([design](../design/verified-optimization.md)).
 

@@ -938,7 +938,7 @@
                         class="btn btn-primary"
                         disabled={busy || services.length === 0}
                         onclick={() => start(target, false)}>
-                        Start the study
+                        Run the optimization
                     </button>
                     {#if services.length > 1}
                         <button
