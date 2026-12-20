@@ -79,7 +79,14 @@ naming it after the output: `S.s2p`, `S.z2p`, or `S.ts` for version 2.0.
   S-matrix's, set by the setup's frequency points; CST's narrower export
   exists because its sampling is fixed by the solver. A narrower range is
   a setup change here.
-- **No MDIF**, and no parametric multi-file export until sweeps exist.
+- **MDIF for sweeps** (2026-12-20): CST exports a parameter sweep's
+  S-parameters as one MDIF file, and so does a sweep job here: a block
+  per finished point after its `VAR` lines (each parameter's value in
+  project units), each block version 1 data with the AWR-style column
+  names (`n11x n11y …`, one `%` line per matrix row, a two-port's on one
+  line in Touchstone's 21-before-12 order), which ADS, AWR and scikit-rf
+  read. Its own tests check the layout, and a sweep's export against its
+  points' Touchstone files.
 - **Version chosen from the data** when not given, so a file never
   carries a reference impedance that differs from what S is referred to.
   CST's version 1 "Off" option writes R 0 when ports differ, which no

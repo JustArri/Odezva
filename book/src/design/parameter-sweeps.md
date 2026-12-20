@@ -120,7 +120,8 @@ Done on 2026-12-20, all four phases. Where it differs from the proposal:
   warnings; the sweep job fails only if no point finished.
 - **Exports by point.** Touchstone, network parameters and VTK take
   `point`: a Touchstone file is named `<output>_p<point>` and says the
-  point's values in a comment. MDIF waits.
+  point's values in a comment. MDIF holds every point in one file
+  (2026-12-20, [Touchstone design](touchstone.md)).
 - **A point may be split** (2026-12-20) by runs or band: `split` in the
   sweep request (`{"by": "band", "parts": 2}`), `run_sweep`'s
   `split_points`, the GUI's **Points: split by …**. Each point is then a

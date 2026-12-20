@@ -172,6 +172,46 @@ Numbers have ten significant digits; a NaN entry is written `NaN`.
   impedances for Z or Y in version 2.0, different impedances for Z or Y
   in version 1, `THz`, or impedances that do not fit.
 
+A sweep job's S-matrices also export as one MDIF file (`.mdf`), which
+ADS, AWR and scikit-rf read as data swept over parameters:
+
+```
+GET /api/jobs/{id}/results/{output_id}/mdif?format=ri
+```
+
+It takes `parameters`, `format`, `reference_impedances` and
+`frequency_unit` as Touchstone does. Each finished point is a block: its
+parameters' values in project units as `VAR` lines, then `BEGIN ACDATA`,
+version 1's option line, a `%` line naming the columns of each matrix
+row (`n11x n11y n21x n21y n12x n12y n22x n22y` for a two-port), the
+data and `END`. A block has one reference impedance for every port, and
+the columns are named by port digits, so a file holds at most 9 ports.
+Points that did not finish are named in the comments. In the GUI, a
+sweep point's S-parameters view has an **MDIF** button beside
+**Touchstone**.
+
+```
+! Project: RFID tag, dual band (Claude)
+! Output: S, job b6f07ca0-509e-4909-a914-0080772834b2
+! Reference impedances: 50 Ω
+! Port 1: chip
+
+VAR L = 60
+VAR a = 5
+BEGIN ACDATA
+# GHz S RI R 50
+% F n11x n11y
+0.7 0.01615842825 0.9973849203
+0.702 0.01978371321 0.9972650233
+…
+END
+
+VAR L = 60
+VAR a = 10
+BEGIN ACDATA
+…
+```
+
 See the [design](design/touchstone.md).
 
 ## VTK files

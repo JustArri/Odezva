@@ -273,7 +273,7 @@ Left from the [conversion results](conversion.md):
   or together; a sweep job runs each point as a job on the services'
   workers and tags every result with its point. Logarithmic ranges and
   a plot of every point against one parameter done (2026-12-20), and
-  each point split by runs or band (2026-12-20). Next: MDIF.
+  each point split by runs or band, and MDIF export (2026-12-20).
 - **Optimization**: done (2026-12-20, [design](optimization.md),
   [usage](../project/sweeps-optimizations.md)): goals measured on the
   job service, a study recording every evaluation, and one

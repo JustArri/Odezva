@@ -102,6 +102,7 @@ pub fn api_router() -> OpenApiRouter<RuntimeState> {
         .routes(routes!(results))
         .routes(routes!(network))
         .routes(routes!(touchstone))
+        .routes(routes!(mdif))
         .routes(routes!(vtk))
         .routes(routes!(resonances))
         .routes(routes!(goals))
@@ -448,6 +449,26 @@ struct TouchstoneQuery {
     /// Ω, comma-separated, one per terminal or one for all. For S, what it
     /// is renormalized to (absent: the result's own); for Z and Y in
     /// version 1, the one impedance they are normalized by (absent: 50).
+    reference_impedances: Option<String>,
+    /// `Hz`, `kHz`, `MHz` or `GHz`. Absent: the project's, GHz for THz.
+    #[param(value_type = Option<String>)]
+    frequency_unit: Option<FrequencyUnit>,
+}
+
+#[derive(Deserialize, IntoParams)]
+struct MdifQuery {
+    /// `s` (default), `z` or `y`.
+    #[serde(default)]
+    #[param(inline)]
+    parameters: NetworkParameters,
+    /// `ma` (default, magnitude and angle), `db` or `ri`.
+    #[serde(default)]
+    #[param(inline)]
+    format: TouchstoneFormat,
+    /// Ω, comma-separated, one per terminal or one for all, but one value
+    /// in the end: each block has one. For S, what it is renormalized to
+    /// (absent: the result's own); for Z and Y, the impedance they are
+    /// normalized by (absent: 50).
     reference_impedances: Option<String>,
     /// `Hz`, `kHz`, `MHz` or `GHz`. Absent: the project's, GHz for THz.
     #[param(value_type = Option<String>)]
@@ -1271,6 +1292,53 @@ async fn touchstone(
         Ok(jobs
             .store()
             .touchstone(job_id, output_id, query.point, &options, &program)?)
+    })
+    .await?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "text/plain; charset=utf-8".to_owned()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{name}\""),
+            ),
+        ],
+        text,
+    )
+        .into_response())
+}
+
+//--------------------------------------------------------------------------------------------------
+
+#[utoipa::path(
+    get,
+    path = "/{job_id}/results/{output_id}/mdif",
+    params(OutputPath, MdifQuery),
+    description = "A sweep job's S-parameters output as one MDIF file (`.mdf`), for ADS, AWR \
+        and other tools that read parametric data: for each finished point, its parameters' \
+        values in project units as `VAR` lines, then a block of S, Z or Y as version 1 \
+        Touchstone data (one reference impedance for every port, at most 9 ports). Points \
+        that did not finish are named in the comments.",
+    responses(
+        (status = OK, body = String, content_type = "text/plain", description = "The file, with a Content-Disposition naming it"),
+        (status = BAD_REQUEST, body = ErrorBody, description = "Not a sweep job, invalid options, or ports with different reference impedances"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Job or output not found, or no point has an S-matrix"),
+    ),
+)]
+async fn mdif(
+    State(state): State<RuntimeState>,
+    Path(OutputPath { job_id, output_id }): Path<OutputPath>,
+    Query(query): Query<MdifQuery>,
+) -> JobResult<Response> {
+    let options = TouchstoneOptions {
+        parameters: query.parameters,
+        format: query.format,
+        version: None,
+        reference_impedances: impedance_list(query.reference_impedances)?,
+        frequency_unit: query.frequency_unit,
+    };
+    let program = format!("Odezva {VERSION}");
+    let (name, text) = blocking(&state, move |jobs| {
+        Ok(jobs.store().mdif(job_id, output_id, &options, &program)?)
     })
     .await?;
     Ok((

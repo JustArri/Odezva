@@ -30,7 +30,9 @@ use crate::{
             SMatrix,
         },
         study::{EvaluationState, Study},
-        touchstone::{Touchstone, TouchstoneOptions, TouchstoneVersion},
+        touchstone::{
+            Mdif, Touchstone, TouchstoneFormat, TouchstoneOptions, TouchstoneVersion, VarValue,
+        },
         vtk::{self, PointArray, PointValues, VtkGrid, VtkMesh, VtkSurface},
     },
     peers::Peers,
@@ -628,6 +630,93 @@ impl JobStore {
         options: &TouchstoneOptions,
         program: &str,
     ) -> Result<(String, String), StoreError> {
+        let file = self.network_file(id, output, point, options, program)?;
+        let touchstone = file.touchstone();
+        Ok((
+            format!("{}.{}", file.stem, touchstone.extension()),
+            touchstone.write(),
+        ))
+    }
+
+    /// A sweep job's S-matrices of output `output` as one MDIF file: its
+    /// file name and its text. Each finished point is a block after its
+    /// parameters' values in project units; a point that did not finish is
+    /// named in a comment. The blocks are version 1 data, so S has one
+    /// reference impedance for every port.
+    pub fn mdif(
+        &self,
+        id: JobId,
+        output: OutputId,
+        options: &TouchstoneOptions,
+        program: &str,
+    ) -> Result<(String, String), StoreError> {
+        if options.version == Some(TouchstoneVersion::Two) {
+            return Err(StoreError::Invalid(
+                "MDIF blocks are version 1 data; leave out version".to_owned(),
+            ));
+        }
+        let options = TouchstoneOptions {
+            version: Some(TouchstoneVersion::One),
+            ..options.clone()
+        };
+        let index = self.results(id)?;
+        if index.points.is_empty() {
+            return Err(StoreError::Invalid(format!(
+                "job {id} is not a sweep: MDIF holds a sweep's points; export Touchstone instead"
+            )));
+        }
+        let spec = self.spec(id)?;
+        let mut files = Vec::new();
+        let mut missing = Vec::new();
+        for (point, values) in index.points.iter().enumerate() {
+            match self.network_file(id, output, Some(point), &options, program) {
+                Ok(file) => {
+                    if file.references.len() > 9 {
+                        return Err(StoreError::Invalid(
+                            "MDIF names its columns by port digits, so it holds at most 9 ports"
+                                .to_owned(),
+                        ));
+                    }
+                    files.push((point_vars(&spec, values), file));
+                }
+                Err(StoreError::NoSMatrix { .. }) => missing.push(point),
+                Err(error) => return Err(error),
+            }
+        }
+        let Some((_, first)) = files.first() else {
+            return Err(StoreError::NoSMatrix { job: id, output });
+        };
+        let mut comments: Vec<String> = first
+            .comments
+            .iter()
+            .filter(|line| !line.starts_with("Sweep point"))
+            .cloned()
+            .collect();
+        for point in missing {
+            comments.push(format!("Point {point} did not finish and has no block"));
+        }
+        let suffix = format!("_p{}", first.point.unwrap_or_default());
+        let stem = first.stem.strip_suffix(&suffix).unwrap_or(&first.stem);
+        let text = Mdif {
+            comments: &comments,
+            blocks: files
+                .iter()
+                .map(|(vars, file)| (vars.clone(), file.touchstone()))
+                .collect(),
+        }
+        .write();
+        Ok((format!("{stem}.mdf"), text))
+    }
+
+    /// What a Touchstone file of output `output`'s S-matrix holds.
+    fn network_file(
+        &self,
+        id: JobId,
+        output: OutputId,
+        point: Option<usize>,
+        options: &TouchstoneOptions,
+        program: &str,
+    ) -> Result<NetworkFile, StoreError> {
         let StoredSMatrix {
             matrix,
             values,
@@ -763,24 +852,22 @@ impl JobStore {
             comments.push(line);
         }
 
-        let touchstone = Touchstone {
-            parameters,
-            format: options.format,
-            version,
-            unit,
-            frequencies: &frequencies,
-            values: &values,
-            references: &references,
-            comments: &comments,
-        };
         let stem = match point {
             Some(point) => format!("{}_p{point}", file_stem(&name, "network")),
             None => file_stem(&name, "network"),
         };
-        Ok((
-            format!("{stem}.{}", touchstone.extension()),
-            touchstone.write(),
-        ))
+        Ok(NetworkFile {
+            parameters,
+            format: options.format,
+            version,
+            unit,
+            frequencies: frequencies.to_vec(),
+            values,
+            references,
+            comments,
+            stem,
+            point,
+        })
     }
 
     /// Output `output`'s field or scalar map, in its copy `copy`, as VTK:
@@ -1487,6 +1574,62 @@ fn impedances(given: Option<&[f64]>, count: usize) -> Result<Option<Vec<f64>>, S
 
 /// `name` as a file name's stem, characters other systems may refuse made
 /// `_`; `fallback` when nothing is left.
+/// What a Touchstone file or an MDIF block of one S-matrix holds.
+struct NetworkFile {
+    parameters: NetworkParameters,
+    format: TouchstoneFormat,
+    version: TouchstoneVersion,
+    unit: FrequencyUnit,
+    frequencies: Vec<f64>,
+    values: Vec<Complex>,
+    references: Vec<f64>,
+    comments: Vec<String>,
+    /// The file name without its extension, `S_p3` for a sweep's point 3.
+    stem: String,
+    point: Option<usize>,
+}
+
+impl NetworkFile {
+    fn touchstone(&self) -> Touchstone<'_> {
+        Touchstone {
+            parameters: self.parameters,
+            format: self.format,
+            version: self.version,
+            unit: self.unit,
+            frequencies: &self.frequencies,
+            values: &self.values,
+            references: &self.references,
+            comments: &self.comments,
+        }
+    }
+}
+
+/// A sweep point's parameter values for MDIF: each as the point's project
+/// evaluates it, in project units, else as written.
+fn point_vars(spec: &JobSpec, values: &[crate::jobs::ParameterValue]) -> Vec<(String, VarValue)> {
+    let mut point = spec.clone_spec();
+    point.values = Some(values.to_vec());
+    let project = point.project().ok();
+    values
+        .iter()
+        .map(|value| {
+            let evaluated = project.as_ref().and_then(|project| {
+                let engine = project.expressions();
+                let parameter = engine.parameter(engine.parameter_id(&value.parameter)?)?;
+                engine
+                    .expression(parameter.expression_id())?
+                    .evaluation()?
+                    .ok()
+            });
+            let var = match evaluated {
+                Some(number) => VarValue::Number(number),
+                None => VarValue::Text(value.value.clone()),
+            };
+            (value.parameter.clone(), var)
+        })
+        .collect()
+}
+
 fn file_stem(name: &str, fallback: &str) -> String {
     let stem: String = name
         .chars()

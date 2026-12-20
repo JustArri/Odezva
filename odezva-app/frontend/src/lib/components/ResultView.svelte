@@ -23,6 +23,7 @@
     import { cssColor } from '$lib/materials';
     import {
         complexPart,
+        downloadMdif,
         downloadTouchstone,
         loadArray,
         loadExtent,
@@ -1132,6 +1133,21 @@
         }
     }
 
+    async function exportMdif() {
+        exportError = null;
+        try {
+            await downloadMdif(
+                job.id,
+                result.output,
+                network,
+                touchstoneFormat,
+                target ?? undefined
+            );
+        } catch (error) {
+            exportError = errorMessage(error);
+        }
+    }
+
     function setImpedance(defaults: number[], index: number, text: string) {
         const value = Number(text);
         if (!(Number.isFinite(value) && value > 0)) return;
@@ -1658,6 +1674,15 @@
                         onclick={exportTouchstone}>
                         Touchstone
                     </button>
+                    {#if result.point != null}
+                        <button
+                            type="button"
+                            class="btn btn-secondary btn-sm"
+                            title="Download every point of the sweep as one MDIF file (.mdf), each block after its parameters' values, for ADS or AWR"
+                            onclick={exportMdif}>
+                            MDIF
+                        </button>
+                    {/if}
                 </div>
             </div>
             {#if exportError}
