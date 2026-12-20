@@ -339,9 +339,12 @@ pub struct ArrayRef {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Location {
-    /// The part, a job on the same job service; its dataset has the same
-    /// name there.
+    /// The part; its dataset has the same name there.
     pub job: super::JobId,
+    /// The job service that has the part, if not this one. Its arrays are
+    /// fetched from there when first read, and kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service: Option<String>,
 }
 
 impl ArrayRef {

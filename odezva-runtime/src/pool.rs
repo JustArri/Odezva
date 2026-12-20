@@ -15,6 +15,7 @@ use crate::{
         },
         store::{JobStore, StoreError},
     },
+    peers::Peers,
 };
 use chrono::Utc;
 use odezva_core::{
@@ -36,6 +37,8 @@ use std::{
 use tokio::sync::broadcast;
 
 mod split;
+
+const VERSION: &str = env!("APP_VERSION");
 
 /// The shortest time between two progress events of one job. Phase changes
 /// are always sent.
@@ -116,6 +119,11 @@ pub struct JobManager {
     copy_limit: AtomicU64,
     /// The GPU each worker steps on, by its index modulo their number.
     gpus: Mutex<Vec<String>>,
+    /// Other job services, which run parts of split jobs.
+    peers: Arc<Peers>,
+    /// Tells this service from others in their status, whatever address
+    /// a client knows it by.
+    instance: String,
     me: Weak<Self>,
 }
 
@@ -132,6 +140,8 @@ impl JobManager {
             tracing::warn!("job {} was interrupted by a stop", job.id);
         }
         let infos: Vec<SolverInfo> = solvers.iter().map(|solver| solver.info()).collect();
+        let peers = Arc::new(Peers::default());
+        let store = store.with_peers(peers.clone());
         let manager = Arc::new_cyclic(|me| Self {
             store,
             solvers: infos
@@ -148,6 +158,8 @@ impl JobManager {
             coordinators: Mutex::default(),
             copy_limit: AtomicU64::new(split::COPY_LIMIT),
             gpus: Mutex::default(),
+            peers,
+            instance: uuid::Uuid::new_v4().to_string(),
             me: me.clone(),
         });
         let handles = (0..workers.max(1))
@@ -271,7 +283,7 @@ impl JobManager {
         let old = self.job(id)?;
         let spec = self.store.spec(id)?;
         if let Some(parts) = &old.parts {
-            return self.split(&spec, Some(parts.len()));
+            return self.split(&spec, Some(parts.len()), &split::services_of(parts));
         }
         let job = Job {
             id: JobId::random(),
@@ -404,11 +416,7 @@ impl JobManager {
         }
         self.store.delete(id)?;
         for part in job.parts.iter().flatten() {
-            match self.store.delete(part.job) {
-                Ok(()) => self.publish_deleted(part.job),
-                Err(StoreError::JobNotFound(_)) => {}
-                Err(error) => tracing::warn!("deleting part {} failed: {error}", part.job),
-            }
+            self.delete_part(part);
         }
         self.publish_deleted(id);
         Ok(())
@@ -451,6 +459,17 @@ impl JobManager {
         for handle in coordinators {
             let _ = handle.join();
         }
+    }
+
+    /// This service's instance, as its status gives it.
+    pub fn instance(&self) -> &str {
+        &self.instance
+    }
+
+    /// Lets split jobs call only the job services `peers`; empty, any a
+    /// client names.
+    pub fn allow_peers(&self, peers: Vec<String>) {
+        self.peers.allow(peers);
     }
 
     /// Sets the GPUs the workers step on: worker `i` on `gpus[i % len]`,
@@ -749,6 +768,7 @@ mod tests {
             setup,
             project_id: None,
             excitations: None,
+            part_of: None,
         }
     }
 

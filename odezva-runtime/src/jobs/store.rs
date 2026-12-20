@@ -25,10 +25,14 @@ use crate::{
         npy,
         packed::Footer,
         resonances::{Resonances, Span, fit_time_signal},
-        results::{Array, ArrayData, ArrayRef, Complex, Dtype, Grid, OutputData, Results, SMatrix},
+        results::{
+            Array, ArrayData, ArrayRef, Complex, Dtype, Grid, Location, OutputData, Results,
+            SMatrix,
+        },
         touchstone::{Touchstone, TouchstoneOptions, TouchstoneVersion},
         vtk::{self, PointArray, PointValues, VtkGrid, VtkMesh, VtkSurface},
     },
+    peers::Peers,
 };
 use chrono::Utc;
 use directories::ProjectDirs;
@@ -38,6 +42,7 @@ use std::{
     fs::{self, File},
     io::{self, BufReader, BufWriter, Read, Write},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 /// The smallest and largest value of a stored array.
@@ -234,6 +239,11 @@ pub enum StoreError {
     #[error("output {output} of job {job} has no S-matrix")]
     NoSMatrix { job: JobId, output: OutputId },
 
+    /// An array kept by a part on another job service that could not be
+    /// fetched.
+    #[error("{0}")]
+    Remote(String),
+
     /// A request the result cannot answer, such as reference impedances
     /// that do not fit it.
     #[error("{0}")]
@@ -246,9 +256,19 @@ pub enum StoreError {
     Io(#[from] io::Error),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct JobStore {
     root: PathBuf,
+    /// For the arrays of parts on other job services.
+    peers: Option<Arc<Peers>>,
+}
+
+impl fmt::Debug for JobStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("JobStore")
+            .field("root", &self.root)
+            .finish()
+    }
 }
 
 impl JobStore {
@@ -266,7 +286,14 @@ impl JobStore {
     pub fn open(root: impl Into<PathBuf>) -> io::Result<Self> {
         let root = root.into();
         fs::create_dir_all(&root)?;
-        Ok(Self { root })
+        Ok(Self { root, peers: None })
+    }
+
+    /// The store, fetching the arrays of parts on other job services
+    /// through `peers`.
+    pub fn with_peers(mut self, peers: Arc<Peers>) -> Self {
+        self.peers = Some(peers);
+        self
     }
 
     fn dir(&self, id: JobId) -> PathBuf {
@@ -439,7 +466,7 @@ impl JobStore {
     /// One stored array.
     pub fn dataset(&self, id: JobId, owner: &Owner, dataset: &str) -> Result<Array, StoreError> {
         let array = self.dataset_ref(id, owner, dataset)?;
-        let path = self.dataset_path(id, owner, &array);
+        let path = self.local(id, owner, &array)?;
         let mut file = BufReader::new(File::open(path)?);
         let (shape, data) = match array.encoding {
             Some(_) => {
@@ -1071,7 +1098,7 @@ impl JobStore {
     ) -> Result<Vec<u8>, StoreError> {
         let array = self.dataset_ref(id, owner, dataset)?;
         if array.encoding.is_none() {
-            return Ok(fs::read(self.dataset_path(id, owner, &array))?);
+            return Ok(fs::read(self.local(id, owner, &array)?)?);
         }
         let stored = self.dataset(id, owner, dataset)?;
         let mut bytes = Vec::new();
@@ -1107,7 +1134,7 @@ impl JobStore {
             Dtype::Complex => 16,
         };
         let frame = frame_shape.iter().product::<usize>();
-        let mut source = Source::open(&self.dataset_path(id, owner, &array), &array)?;
+        let mut source = Source::open(&self.local(id, owner, &array)?, &array)?;
         source.skip(start * frame)?;
         let shape: Vec<usize> = std::iter::once(end - start)
             .chain(frame_shape.iter().copied())
@@ -1139,10 +1166,10 @@ impl JobStore {
             .map(|dataset| self.dataset_ref(id, owner, dataset))
             .collect::<Result<Vec<_>, _>>()?;
         let shared = arrays.windows(2).all(|pair| pair[0].shape == pair[1].shape);
-        let mut files = arrays
-            .iter()
-            .map(|array| Source::open(&self.dataset_path(id, owner, array), array))
-            .collect::<io::Result<Vec<_>>>()?;
+        let mut files = Vec::with_capacity(arrays.len());
+        for array in &arrays {
+            files.push(Source::open(&self.local(id, owner, array)?, array)?);
+        }
         let mut ranges = vec![
             Range {
                 min: f64::INFINITY,
@@ -1190,9 +1217,47 @@ impl JobStore {
     }
 
     /// Only for owners and datasets found in the index.
-    /// Where an array is, with its job or with the part that keeps it.
+    /// Where an array's file is here: with its job, with the part that
+    /// keeps it, or, for a part on another job service, a copy fetched from
+    /// there when first read.
+    fn local(&self, id: JobId, owner: &Owner, array: &ArrayRef) -> Result<PathBuf, StoreError> {
+        let Some(Location {
+            job,
+            service: Some(service),
+        }) = &array.location
+        else {
+            return Ok(self.dataset_path(id, owner, array));
+        };
+        let here = ArrayRef {
+            location: None,
+            ..array.clone()
+        };
+        let path = self.dataset_path(id, owner, &here);
+        if path.is_file() {
+            return Ok(path);
+        }
+        let peers = self.peers.as_ref().ok_or_else(|| {
+            StoreError::Remote(format!("dataset '{}' is kept by {service}", array.dataset))
+        })?;
+        let bytes = peers
+            .npy(&dataset_url(service, *job, owner, &array.dataset))
+            .map_err(StoreError::Remote)?;
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        let temporary = path.with_extension("part");
+        fs::write(&temporary, &bytes)?;
+        fs::rename(&temporary, &path)?;
+        Ok(path)
+    }
+
+    /// Where an array is, with its job or with the part on this service
+    /// that keeps it.
     pub(crate) fn dataset_path(&self, id: JobId, owner: &Owner, array: &ArrayRef) -> PathBuf {
-        let id = array.location.as_ref().map_or(id, |location| location.job);
+        let id = match &array.location {
+            Some(Location { job, service: None }) => *job,
+            _ => id,
+        };
         let data = self.dir(id).join("data");
         let dir = match owner {
             Owner::Output(output) => data.join(output.to_string()),
@@ -1209,6 +1274,16 @@ impl JobStore {
         }
         fs::remove_dir_all(dir)?;
         Ok(())
+    }
+}
+
+/// Where a job service serves a dataset as an `.npy` file.
+pub fn dataset_url(service: &str, job: JobId, owner: &Owner, dataset: &str) -> String {
+    match owner {
+        Owner::Output(output) => format!("{service}/api/jobs/{job}/results/{output}/{dataset}"),
+        Owner::Diagnostic(diagnostic) => {
+            format!("{service}/api/jobs/{job}/diagnostics/{diagnostic}/{dataset}")
+        }
     }
 }
 

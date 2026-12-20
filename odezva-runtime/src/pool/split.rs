@@ -1,17 +1,22 @@
-//! Split jobs: one job's runs divided into parts, each a job of its own,
-//! followed by a thread that joins their results once all have finished.
-//! See `book/src/design/split-jobs.md`.
+//! Split jobs: one job's runs divided into parts, each a job of its own
+//! on this job service or another, followed by a thread that joins their
+//! results once all have finished. See `book/src/design/split-jobs.md`.
 
 use super::{Active, JobManager, JobsError, PROGRESS_INTERVAL, interrupted_state};
-use crate::jobs::{
-    Job, JobId, JobSpec, JobState, Part, Phase, Progress,
-    network::join_columns,
-    results::{Array, ArrayRef, Location, OutputData, OutputResult, Results, SMatrix},
-    solver::check_supported,
-    store::{Owner, StoreError},
+use crate::{
+    jobs::{
+        Job, JobId, JobSpec, JobState, Part, Phase, Progress,
+        network::join_columns,
+        npy,
+        results::{Array, ArrayRef, Dtype, Location, OutputData, OutputResult, Results, SMatrix},
+        solver::check_supported,
+        store::{Owner, StoreError, dataset_url},
+    },
+    peers::base,
 };
 use chrono::Utc;
-use odezva_core::data::excitation::ExcitationId;
+use odezva_core::data::{capability::SolverInfo, excitation::ExcitationId};
+use serde::Deserialize;
 use std::{
     fs,
     sync::{
@@ -25,8 +30,37 @@ use std::{
 /// job.
 pub(super) const COPY_LIMIT: u64 = 1 << 20;
 
-/// How often a split job looks at its parts.
+/// How often a split job looks at its parts here.
 const FOLLOW_INTERVAL: Duration = Duration::from_millis(20);
+
+/// How often it asks another job service about a part there.
+const REMOTE_INTERVAL: Duration = Duration::from_secs(1);
+
+/// How long another job service may not answer before its part counts as
+/// failed.
+const UNREACHABLE: Duration = Duration::from_secs(60);
+
+/// What a split job needs of another job service's status.
+#[derive(Deserialize)]
+struct PeerStatus {
+    version: String,
+    instance: String,
+    workers: usize,
+}
+
+/// Where a part runs: here, or on the job service at an address.
+#[derive(Clone, PartialEq)]
+enum Service {
+    Here,
+    At(String),
+}
+
+/// What a split job knows of a part.
+enum Seen {
+    Job(Box<Job>),
+    /// Gone, or not answering for too long: why.
+    Lost(String),
+}
 
 impl JobManager {
     /// Sets the size up to which a part's arrays are copied into its split
@@ -35,10 +69,17 @@ impl JobManager {
         self.copy_limit.store(bytes, Ordering::Relaxed);
     }
 
-    /// Splits the job of `spec` into `parts` parts, by default one per
-    /// worker, each running some of its setup's excitations, and starts
-    /// following them. Never more parts than excitations.
-    pub fn split(&self, spec: &JobSpec, parts: Option<usize>) -> Result<Job, JobsError> {
+    /// Splits the job of `spec` into parts, each running some of its
+    /// setup's excitations, and starts following them. The parts go to the
+    /// workers of `services` in turn (`here`, or other job services'
+    /// addresses; by default this service alone), at most `parts` of them,
+    /// and never more parts than excitations.
+    pub fn split(
+        &self,
+        spec: &JobSpec,
+        parts: Option<usize>,
+        services: &[String],
+    ) -> Result<Job, JobsError> {
         if spec.excitations.is_some() {
             return Err(JobsError::Split(
                 "a split job runs every excitation of its setup; leave out `excitations`".into(),
@@ -63,7 +104,11 @@ impl JobManager {
                     .into(),
             ));
         }
-        let count = parts.unwrap_or(self.worker_count).clamp(1, runs.len());
+        let slots = self.slots(services, solver)?;
+        let count = parts
+            .unwrap_or(slots.len())
+            .min(slots.len())
+            .clamp(1, runs.len());
         let manager = self
             .me
             .upgrade()
@@ -71,20 +116,9 @@ impl JobManager {
 
         self.store.create(&job, spec)?;
         let mut submitted: Vec<Part> = Vec::new();
-        for excitations in divide(&runs, count) {
-            let queued = spec
-                .part(excitations.clone())
-                .map_err(JobsError::from)
-                .and_then(|part_spec| {
-                    let mut part = Job::queued(&part_spec)?;
-                    part.part_of = Some(job.id);
-                    self.enqueue(part, &part_spec)
-                });
-            match queued {
-                Ok(part) => submitted.push(Part {
-                    job: part.id,
-                    excitations,
-                }),
+        for (excitations, service) in divide(&runs, count).into_iter().zip(slots) {
+            match self.submit_part(spec, job.id, excitations, &service) {
+                Ok(part) => submitted.push(part),
                 Err(error) => {
                     self.abandon(job.id, &submitted);
                     return Err(error);
@@ -122,18 +156,191 @@ impl JobManager {
         Ok(job)
     }
 
+    /// The workers parts go to, one slot each, the services taking turns:
+    /// first every service's first worker, then their second, and so on.
+    /// Each other service must answer, be of this version and have the
+    /// setup's solver as this one has it, so its parts mesh alike.
+    fn slots(&self, services: &[String], solver: &SolverInfo) -> Result<Vec<Service>, JobsError> {
+        let failed = JobsError::Split;
+        let mut found: Vec<(Service, usize)> = Vec::new();
+        let mut seen: Vec<String> = Vec::new();
+        let here = |found: &mut Vec<(Service, usize)>| {
+            if found.iter().all(|(service, _)| *service != Service::Here) {
+                found.push((Service::Here, self.worker_count));
+            }
+        };
+        for service in services {
+            if service.trim() == "here" {
+                here(&mut found);
+                continue;
+            }
+            let address = self.peers.check(service).map_err(failed)?;
+            let status: PeerStatus = self
+                .peers
+                .get(&format!("{address}/api/status"))
+                .map_err(failed)?;
+            if status.instance == self.instance {
+                here(&mut found);
+                continue;
+            }
+            if seen.contains(&status.instance) {
+                continue;
+            }
+            seen.push(status.instance);
+            if status.version != super::VERSION {
+                return Err(failed(format!(
+                    "{address} is version {}, this one {}: its parts might mesh otherwise",
+                    status.version,
+                    super::VERSION
+                )));
+            }
+            let solvers: Vec<SolverInfo> = self
+                .peers
+                .get(&format!("{address}/api/solvers"))
+                .map_err(failed)?;
+            match solvers.iter().find(|other| other.id == solver.id) {
+                Some(other) if other == solver => {}
+                Some(other) => {
+                    return Err(failed(format!(
+                        "{address} has {} {}, this one {}: its parts might mesh otherwise",
+                        other.name, other.version, solver.version
+                    )));
+                }
+                None => {
+                    return Err(failed(format!("{address} has no solver '{}'", solver.id)));
+                }
+            }
+            found.push((Service::At(address), status.workers.max(1)));
+        }
+        if found.is_empty() {
+            here(&mut found);
+        }
+        let most = found.iter().map(|(_, workers)| *workers).max().unwrap_or(1);
+        Ok((0..most)
+            .flat_map(|turn| {
+                found
+                    .iter()
+                    .filter(move |(_, workers)| turn < *workers)
+                    .map(|(service, _)| service.clone())
+            })
+            .collect())
+    }
+
+    /// Queues a part of split job `group` here or on another service.
+    fn submit_part(
+        &self,
+        spec: &JobSpec,
+        group: JobId,
+        excitations: Vec<ExcitationId>,
+        service: &Service,
+    ) -> Result<Part, JobsError> {
+        let mut part_spec = spec.part(excitations.clone())?;
+        part_spec.part_of = Some(group);
+        match service {
+            Service::Here => {
+                let part = Job::queued(&part_spec)?;
+                let part = self.enqueue(part, &part_spec)?;
+                Ok(Part {
+                    job: part.id,
+                    excitations,
+                    service: None,
+                })
+            }
+            Service::At(address) => {
+                let part: Job = self
+                    .peers
+                    .post(&format!("{address}/api/jobs"), &part_spec, 201)
+                    .map_err(JobsError::Split)?;
+                Ok(Part {
+                    job: part.id,
+                    excitations,
+                    service: Some(address.clone()),
+                })
+            }
+        }
+    }
+
+    /// A part's job, from here or from its service; `None` when it is
+    /// gone.
+    fn part_job(&self, part: &Part) -> Result<Option<Job>, String> {
+        match &part.service {
+            None => Ok(self.job(part.job).ok()),
+            Some(service) => {
+                let url = format!("{service}/api/jobs/{}", part.job);
+                match self
+                    .peers
+                    .send(hyper::Method::GET, &url, None, "application/json")?
+                {
+                    (404, _) => Ok(None),
+                    (200, body) => serde_json::from_slice(&body)
+                        .map(Some)
+                        .map_err(|error| format!("{url}: {error}")),
+                    (status, body) => Err(format!(
+                        "{url}: HTTP {status}: {}",
+                        String::from_utf8_lossy(&body)
+                    )),
+                }
+            }
+        }
+    }
+
+    /// Cancels a part that has not ended, wherever it runs.
+    fn cancel_part(&self, part: &Part) {
+        match &part.service {
+            None => {
+                let _ = self.cancel(part.job);
+            }
+            Some(service) => {
+                let url = format!("{service}/api/jobs/{}/cancel", part.job);
+                let _ = self
+                    .peers
+                    .send(hyper::Method::POST, &url, None, "application/json");
+            }
+        }
+    }
+
+    /// Deletes an ended part, wherever it runs.
+    pub(super) fn delete_part(&self, part: &Part) {
+        match &part.service {
+            None => match self.store.delete(part.job) {
+                Ok(()) => self.publish_deleted(part.job),
+                Err(StoreError::JobNotFound(_)) => {}
+                Err(error) => tracing::warn!("deleting part {} failed: {error}", part.job),
+            },
+            Some(service) => {
+                let url = format!("{service}/api/jobs/{}", part.job);
+                match self
+                    .peers
+                    .send(hyper::Method::DELETE, &url, None, "application/json")
+                {
+                    Ok((204 | 404, _)) => {}
+                    Ok((status, body)) => tracing::warn!(
+                        "deleting part {} on {service} failed: HTTP {status}: {}",
+                        part.job,
+                        String::from_utf8_lossy(&body)
+                    ),
+                    Err(error) => tracing::warn!("deleting part {}: {error}", part.job),
+                }
+            }
+        }
+    }
+
     /// Cancels and removes the parts of a split job that could not start,
     /// and the job itself.
     fn abandon(&self, id: JobId, parts: &[Part]) {
         for part in parts {
-            let _ = self.cancel(part.job);
+            self.cancel_part(part);
         }
         for part in parts {
-            while self.queue.lock().unwrap().active.contains_key(&part.job) {
+            let deadline = Instant::now() + UNREACHABLE;
+            while Instant::now() < deadline
+                && self
+                    .part_job(part)
+                    .is_ok_and(|job| job.is_some_and(|job| !job.is_finished()))
+            {
                 std::thread::sleep(FOLLOW_INTERVAL);
             }
-            let _ = self.store.delete(part.job);
-            self.publish_deleted(part.job);
+            self.delete_part(part);
         }
         let _ = self.store.delete(id);
     }
@@ -151,38 +358,73 @@ impl JobManager {
         let mut published: Option<(Instant, Progress)> = None;
         // The first part to end unfinished, before the others are cancelled.
         let mut failed: Option<String> = None;
+        // Each part's state, when last asked, and when it last answered.
+        let mut seen: Vec<Option<(Instant, Seen)>> = parts.iter().map(|_| None).collect();
+        let mut answered: Vec<Instant> = parts.iter().map(|_| Instant::now()).collect();
         job.state = loop {
-            let states: Vec<Result<Job, JobsError>> =
-                parts.iter().map(|part| self.job(part.job)).collect();
+            for (index, part) in parts.iter().enumerate() {
+                let due = match (&part.service, &seen[index]) {
+                    (_, None) | (None, _) => true,
+                    (Some(_), Some((at, Seen::Job(job)))) => {
+                        !job.is_finished() && at.elapsed() >= REMOTE_INTERVAL
+                    }
+                    (Some(_), Some((_, Seen::Lost(_)))) => false,
+                };
+                if !due {
+                    continue;
+                }
+                let now = match self.part_job(part) {
+                    Ok(Some(job)) => {
+                        answered[index] = Instant::now();
+                        Seen::Job(Box::new(job))
+                    }
+                    Ok(None) => Seen::Lost("was deleted".into()),
+                    Err(error) if answered[index].elapsed() >= UNREACHABLE => {
+                        Seen::Lost(format!("could not be followed for a minute: {error}"))
+                    }
+                    // Not answering for a while: as last seen.
+                    Err(_) => match seen[index].take() {
+                        Some((_, last)) => last,
+                        None => Seen::Job(Box::new(Job {
+                            state: JobState::Queued,
+                            ..job.clone()
+                        })),
+                    },
+                };
+                seen[index] = Some((Instant::now(), now));
+            }
+            let states: Vec<&Seen> = seen.iter().flatten().map(|(_, seen)| seen).collect();
             let cancelled = cancel.load(Ordering::Relaxed);
             let found = states.iter().zip(&parts).find_map(|(state, part)| {
                 let why = match state {
-                    Err(_) => "was deleted".to_owned(),
-                    Ok(Job {
-                        state: JobState::Failed { error, .. },
-                        ..
-                    }) => format!("failed: {error}"),
-                    Ok(Job {
-                        state: JobState::Cancelled { .. },
-                        ..
-                    }) => "was cancelled".to_owned(),
-                    Ok(_) => return None,
+                    Seen::Lost(why) => why.clone(),
+                    Seen::Job(job) => match &job.state {
+                        JobState::Failed { error, .. } => format!("failed: {error}"),
+                        JobState::Cancelled { .. } => "was cancelled".to_owned(),
+                        _ => return None,
+                    },
                 };
+                let place = part
+                    .service
+                    .as_ref()
+                    .map(|service| format!(" on {service}"))
+                    .unwrap_or_default();
                 Some(format!(
-                    "the part running excitations {} {why}",
+                    "the part running excitations {}{place} {why}",
                     list(&part.excitations)
                 ))
             });
             if failed.is_none() && !cancelled {
                 failed = found;
             }
-            let ended = |state: &Result<Job, JobsError>| {
-                state.as_ref().is_ok_and(Job::is_finished) || state.is_err()
+            let ended = |state: &&Seen| match state {
+                Seen::Lost(_) => true,
+                Seen::Job(job) => job.is_finished(),
             };
             if cancelled || failed.is_some() {
-                for state in states.iter().flatten() {
-                    if !state.is_finished() {
-                        let _ = self.cancel(state.id);
+                for (state, part) in states.iter().zip(&parts) {
+                    if !ended(state) {
+                        self.cancel_part(part);
                     }
                 }
                 if states.iter().all(ended) {
@@ -201,13 +443,7 @@ impl JobManager {
                     };
                 }
             } else if states.iter().all(|state| {
-                matches!(
-                    state,
-                    Ok(Job {
-                        state: JobState::Finished { .. },
-                        ..
-                    })
-                )
+                matches!(state, Seen::Job(job) if matches!(job.state, JobState::Finished { .. }))
             }) {
                 self.progress(id, &Progress::new(Phase::PostProcessing));
                 break match self.join(id, &parts) {
@@ -225,15 +461,12 @@ impl JobManager {
                 let fraction = states
                     .iter()
                     .map(|state| match state {
-                        Ok(Job {
-                            state: JobState::Running { progress, .. },
-                            ..
-                        }) => progress.fraction.unwrap_or(0.0),
-                        Ok(Job {
-                            state: JobState::Queued,
-                            ..
-                        }) => 0.0,
-                        _ => 1.0,
+                        Seen::Job(job) => match &job.state {
+                            JobState::Running { progress, .. } => progress.fraction.unwrap_or(0.0),
+                            JobState::Queued => 0.0,
+                            _ => 1.0,
+                        },
+                        Seen::Lost(_) => 1.0,
                     })
                     .sum::<f64>()
                     / parts.len() as f64;
@@ -255,6 +488,19 @@ impl JobManager {
         self.publish_job(&job);
     }
 
+    /// A part's results index, from here or from its service.
+    fn part_results(&self, part: &Part) -> Result<Results<ArrayRef>, String> {
+        match &part.service {
+            None => self
+                .store
+                .results(part.job)
+                .map_err(|error| error.to_string()),
+            Some(service) => self
+                .peers
+                .get(&format!("{service}/api/jobs/{}/results", part.job)),
+        }
+    }
+
     /// Writes a split job's results from its finished parts': the joined
     /// S-matrices, and each part's runs, their small arrays copied and
     /// large ones left with the part.
@@ -262,9 +508,8 @@ impl JobManager {
         let text = |error: StoreError| error.to_string();
         let indexes: Vec<Results<ArrayRef>> = parts
             .iter()
-            .map(|part| self.store.results(part.job))
-            .collect::<Result<_, _>>()
-            .map_err(text)?;
+            .map(|part| self.part_results(part))
+            .collect::<Result<_, _>>()?;
         let mut warnings: Vec<String> = Vec::new();
         let mut whole = Vec::new();
         for result in indexes[0]
@@ -284,7 +529,7 @@ impl JobManager {
                                 && own.terminal.is_none()
                         })
                         .ok_or_else(|| format!("a part has no '{}'", result.name))?;
-                    match self.load_output(part.job, own).map_err(text)? {
+                    match self.load_output(part, own)? {
                         OutputData::SMatrix(matrix) => matrices.push(matrix),
                         _ => return Err(format!("a part's '{}' is not an S-matrix", result.name)),
                     }
@@ -296,7 +541,7 @@ impl JobManager {
                     "'{}' comes from the first part alone: only S-matrices are joined",
                     result.name
                 ));
-                self.load_output(parts[0].job, result).map_err(text)?
+                self.load_output(&parts[0], result)?
             };
             whole.push(OutputResult {
                 output: result.output,
@@ -320,8 +565,7 @@ impl JobManager {
         let mut outputs = Vec::new();
         let mut diagnostics = Vec::new();
         for (number, (part, results)) in parts.iter().zip(indexes).enumerate() {
-            let place =
-                |owner: &Owner, array: ArrayRef| self.place(id, part.job, owner, array, limit);
+            let place = |owner: &Owner, array: ArrayRef| self.place(id, part, owner, array, limit);
             for result in results.outputs {
                 if result.terminal.is_none() {
                     continue;
@@ -354,17 +598,33 @@ impl JobManager {
         self.store.save_index(id, &index).map_err(text)
     }
 
-    /// One output of a job with its arrays loaded.
+    /// One output of a part with its arrays loaded.
     fn load_output(
         &self,
-        job: JobId,
+        part: &Part,
         result: &OutputResult<ArrayRef>,
-    ) -> Result<OutputData<Array>, StoreError> {
+    ) -> Result<OutputData<Array>, String> {
         let owner = Owner::Output(result.output);
         result
             .data
             .clone()
-            .map(|_, array: ArrayRef| self.store.dataset(job, &owner, &array.dataset))
+            .map(|_, array: ArrayRef| match &part.service {
+                None => self
+                    .store
+                    .dataset(part.job, &owner, &array.dataset)
+                    .map_err(|error| error.to_string()),
+                Some(service) => {
+                    let url = dataset_url(service, part.job, &owner, &array.dataset);
+                    let bytes = self.peers.npy(&url)?;
+                    let (shape, data) =
+                        npy::read(&bytes[..]).map_err(|error| format!("{url}: {error}"))?;
+                    Ok(Array {
+                        shape,
+                        unit: array.unit,
+                        data,
+                    })
+                }
+            })
     }
 
     /// A part's array in its split job: copied there when small, else
@@ -372,27 +632,60 @@ impl JobManager {
     fn place(
         &self,
         group: JobId,
-        part: JobId,
+        part: &Part,
         owner: &Owner,
         array: ArrayRef,
         limit: u64,
     ) -> Result<ArrayRef, String> {
-        let source = self.store.dataset_path(part, owner, &array);
-        let size = fs::metadata(&source)
-            .map_err(|error| format!("reading {}: {error}", array.dataset))?
-            .len();
+        let Some(service) = &part.service else {
+            let source = self.store.dataset_path(part.job, owner, &array);
+            let size = fs::metadata(&source)
+                .map_err(|error| format!("reading {}: {error}", array.dataset))?
+                .len();
+            if size > limit {
+                return Ok(ArrayRef {
+                    location: Some(Location {
+                        job: part.job,
+                        service: None,
+                    }),
+                    ..array
+                });
+            }
+            let target = self.store.dataset_path(group, owner, &array);
+            if let Some(dir) = target.parent() {
+                fs::create_dir_all(dir).map_err(|error| error.to_string())?;
+            }
+            fs::copy(&source, &target)
+                .map_err(|error| format!("copying {}: {error}", array.dataset))?;
+            return Ok(array);
+        };
+        // Served as a plain f64 `.npy` file, packed or not.
+        let array = ArrayRef {
+            encoding: None,
+            ..array
+        };
+        let width = match array.dtype {
+            Dtype::Real => 8,
+            Dtype::Complex => 16,
+        };
+        let size = array.shape.iter().product::<usize>() as u64 * width;
         if size > limit {
             return Ok(ArrayRef {
-                location: Some(Location { job: part }),
+                location: Some(Location {
+                    job: part.job,
+                    service: Some(service.clone()),
+                }),
                 ..array
             });
         }
+        let url = dataset_url(service, part.job, owner, &array.dataset);
+        let bytes = self.peers.npy(&url)?;
         let target = self.store.dataset_path(group, owner, &array);
         if let Some(dir) = target.parent() {
             fs::create_dir_all(dir).map_err(|error| error.to_string())?;
         }
-        fs::copy(&source, &target)
-            .map_err(|error| format!("copying {}: {error}", array.dataset))?;
+        fs::write(&target, &bytes)
+            .map_err(|error| format!("writing {}: {error}", array.dataset))?;
         Ok(array)
     }
 }
@@ -424,6 +717,22 @@ fn list(excitations: &[ExcitationId]) -> String {
         .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// The services of a split job's parts, as [`JobManager::split`] takes
+/// them, each once.
+pub(super) fn services_of(parts: &[Part]) -> Vec<String> {
+    let mut services: Vec<String> = Vec::new();
+    for part in parts {
+        let service = part
+            .service
+            .as_deref()
+            .map_or_else(|| "here".to_owned(), base);
+        if !services.contains(&service) {
+            services.push(service);
+        }
+    }
+    services
 }
 
 #[cfg(test)]
@@ -630,7 +939,7 @@ mod tests {
             None,
         );
         let whole = manager.submit(&spec(&project)).unwrap();
-        let group = manager.split(&spec(&project), None).unwrap();
+        let group = manager.split(&spec(&project), None, &[]).unwrap();
         let parts = group.parts.clone().unwrap();
         assert_eq!(parts.len(), 2);
         assert_eq!(parts[0].excitations, [ExcitationId(0)]);
@@ -719,7 +1028,7 @@ mod tests {
         let manager = &fixture.manager;
         let project = project(SolverSetup::new("test_time_domain"), None);
         // One worker, but two parts asked for.
-        let group = manager.split(&spec(&project), Some(2)).unwrap();
+        let group = manager.split(&spec(&project), Some(2), &[]).unwrap();
         let group = finished(manager, group.id);
         let parts = group.parts.unwrap();
         let joined = manager.store().results(group.id).unwrap();
@@ -751,7 +1060,7 @@ mod tests {
         let manager = &fixture.manager;
         let project = project(SolverSetup::new("test_time_domain"), None);
 
-        let group = manager.split(&spec(&project), None).unwrap();
+        let group = manager.split(&spec(&project), None, &[]).unwrap();
         let parts = group.parts.unwrap();
         manager.cancel(parts[1].job).unwrap();
         let ended_group = ended(manager, group.id);
@@ -764,7 +1073,7 @@ mod tests {
             JobState::Cancelled { .. }
         ));
 
-        let group = manager.split(&spec(&project), None).unwrap();
+        let group = manager.split(&spec(&project), None, &[]).unwrap();
         manager.cancel(group.id).unwrap();
         assert!(matches!(
             ended(manager, group.id).state,
@@ -777,7 +1086,7 @@ mod tests {
             ));
         }
         // A split job is no solver's load: two parts, two workers.
-        let group = manager.split(&spec(&project), None).unwrap();
+        let group = manager.split(&spec(&project), None, &[]).unwrap();
         assert_eq!(manager.load().0 + manager.load().1, 2);
         manager.cancel(group.id).unwrap();
         ended(manager, group.id);
@@ -790,15 +1099,15 @@ mod tests {
         let project = project(SolverSetup::new("test_time_domain"), None);
         let part = spec(&project).part(vec![ExcitationId(0)]).unwrap();
         assert!(matches!(
-            manager.split(&part, None),
+            manager.split(&part, None, &[]),
             Err(JobsError::Split(_))
         ));
         assert!(matches!(
-            manager.split(&spec(&project), Some(0)),
+            manager.split(&spec(&project), Some(0), &[]),
             Err(JobsError::Split(_))
         ));
         // Never more parts than runs.
-        let group = manager.split(&spec(&project), Some(5)).unwrap();
+        let group = manager.split(&spec(&project), Some(5), &[]).unwrap();
         assert_eq!(group.parts.as_ref().map(Vec::len), Some(2));
         finished(manager, group.id);
     }
@@ -817,7 +1126,7 @@ mod tests {
             Some("50"),
         );
         let whole = manager.submit(&spec(&project)).unwrap();
-        let group = manager.split(&spec(&project), None).unwrap();
+        let group = manager.split(&spec(&project), None, &[]).unwrap();
         finished(manager, whole.id);
         finished(manager, group.id);
         let (joined, alone) = (s_values(manager, group.id), s_values(manager, whole.id));
@@ -827,6 +1136,176 @@ mod tests {
             worst(&joined, &alone) < 1e-9,
             "off by {}",
             worst(&joined, &alone)
+        );
+    }
+
+    /// Serves `manager`'s API on a free port of this machine, on `runtime`;
+    /// its address.
+    fn serve(manager: Arc<JobManager>, runtime: &tokio::runtime::Runtime) -> String {
+        let listener = runtime
+            .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+            .unwrap();
+        let address = listener.local_addr().unwrap();
+        let (notifications, _) = broadcast::channel(16);
+        let state = crate::api::RuntimeState {
+            stop: tokio_util::sync::CancellationToken::new(),
+            notifications,
+            jobs: manager,
+            name: "peer".into(),
+        };
+        let router = crate::api::router().with_state(state);
+        runtime.spawn(async move { axum::serve(listener, router).await.unwrap() });
+        format!("http://{address}")
+    }
+
+    fn runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap()
+    }
+
+    #[test]
+    fn parts_run_on_other_job_services_and_join_here() {
+        let server = runtime();
+        let (here, there) = (start(test_solver(0), 1), start(test_solver(0), 1));
+        let (address, peer) = (
+            serve(here.manager.clone(), &server),
+            serve(there.manager.clone(), &server),
+        );
+        let manager = &here.manager;
+        manager.set_copy_limit(0);
+        let project = project(
+            SolverSetup::new("test_time_domain").with_diagnostic("steps"),
+            None,
+        );
+        let whole = manager.submit(&spec(&project)).unwrap();
+        // This one by its address, the other with a trailing slash.
+        let group = manager
+            .split(&spec(&project), None, &[format!("{peer}/"), address])
+            .unwrap();
+        let parts = group.parts.clone().unwrap();
+        assert_eq!(parts[0].service.as_deref(), Some(peer.as_str()));
+        assert_eq!(parts[1].service, None);
+        let remote = there.manager.job(parts[0].job).unwrap();
+        assert_eq!(remote.part_of, Some(group.id));
+        assert_eq!(remote.excitations, Some(vec![ExcitationId(0)]));
+        finished(manager, whole.id);
+        let group = finished(manager, group.id);
+        assert!(worst(&s_values(manager, group.id), &s_values(manager, whole.id)) < 1e-12);
+
+        // The other service's arrays stay there until read through this one.
+        let store = manager.store();
+        let (joined, alone) = (
+            store.results(group.id).unwrap(),
+            store.results(whole.id).unwrap(),
+        );
+        let mut fetched = 0;
+        for result in joined
+            .outputs
+            .iter()
+            .filter(|result| result.terminal.is_some())
+        {
+            let owner = Owner::Output(result.output);
+            let same = alone
+                .outputs
+                .iter()
+                .find(|own| own.output == result.output && own.terminal == result.terminal)
+                .unwrap();
+            for ((_, array), (_, own)) in result.data.arrays().into_iter().zip(same.data.arrays()) {
+                let location = array.location.as_ref().unwrap();
+                if location.service.is_some() {
+                    fetched += 1;
+                }
+                let read = store.dataset(group.id, &owner, &array.dataset).unwrap();
+                let original = store.dataset(whole.id, &owner, &own.dataset).unwrap();
+                assert_eq!(read.shape, original.shape);
+                assert_eq!(read.data.real_values(), original.data.real_values());
+                assert_eq!(read.data.complex_values(), original.data.complex_values());
+            }
+        }
+        assert!(fetched > 0);
+        // Once fetched, kept: read again with the other service gone.
+        there.manager.delete(parts[0].job).unwrap();
+        for result in joined
+            .outputs
+            .iter()
+            .filter(|result| result.terminal.is_some())
+        {
+            let owner = Owner::Output(result.output);
+            for (_, array) in result.data.arrays() {
+                store.dataset(group.id, &owner, &array.dataset).unwrap();
+            }
+        }
+
+        // Rerun on the same services; deleting it deletes the part there.
+        let again = manager.rerun(group.id).unwrap();
+        let again = finished(manager, again.id);
+        let remote = again.parts.as_ref().unwrap()[0].clone();
+        assert_eq!(remote.service.as_deref(), Some(peer.as_str()));
+        manager.delete(again.id).unwrap();
+        assert!(there.manager.job(remote.job).is_err());
+    }
+
+    #[test]
+    fn a_part_cancelled_on_its_service_fails_the_split_job() {
+        let server = runtime();
+        let (here, there) = (start(test_solver(20), 1), start(test_solver(20), 1));
+        let peer = serve(there.manager.clone(), &server);
+        let manager = &here.manager;
+        let project = project(SolverSetup::new("test_time_domain"), None);
+        let group = manager
+            .split(&spec(&project), None, &["here".into(), peer.clone()])
+            .unwrap();
+        let parts = group.parts.unwrap();
+        assert_eq!(parts[1].service.as_deref(), Some(peer.as_str()));
+        there.manager.cancel(parts[1].job).unwrap();
+        let ended_group = ended(manager, group.id);
+        let JobState::Failed { error, .. } = &ended_group.state else {
+            panic!("{:?}", ended_group.state);
+        };
+        assert!(
+            error.contains(&format!("excitations 1 on {peer} was cancelled")),
+            "{error}"
+        );
+        // Cancelled, unless it finished before the other was seen cancelled:
+        // that one is asked about every second.
+        assert!(matches!(
+            manager.job(parts[0].job).unwrap().state,
+            JobState::Cancelled { .. } | JobState::Finished { .. }
+        ));
+    }
+
+    #[test]
+    fn a_split_job_calls_only_job_services_it_may() {
+        let server = runtime();
+        let (here, there) = (start(test_solver(0), 1), start(test_solver(0), 1));
+        let peer = serve(there.manager.clone(), &server);
+        let manager = &here.manager;
+        let project = project(SolverSetup::new("test_time_domain"), None);
+        let refused = |services: &[String]| match manager.split(&spec(&project), None, services) {
+            Err(JobsError::Split(why)) => why,
+            other => panic!("{other:?}"),
+        };
+        assert!(refused(&["https://lab:8082".into()]).contains("plain http"));
+        assert!(refused(&["lab:8082".into()]).contains("not a job service's address"));
+        // A port nothing listens on any more.
+        let closed = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        assert!(refused(&[format!("http://{closed}")]).contains(&closed.to_string()));
+        manager.allow_peers(vec!["http://127.0.0.1:1".into()]);
+        assert!(refused(std::slice::from_ref(&peer)).contains("not a peer"));
+        manager.allow_peers(vec![format!("{peer}/")]);
+        let group = manager.split(&spec(&project), None, &[peer]).unwrap();
+        assert!(
+            group
+                .parts
+                .unwrap()
+                .iter()
+                .all(|part| part.service.is_some())
         );
     }
 }

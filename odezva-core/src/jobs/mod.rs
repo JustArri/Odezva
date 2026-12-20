@@ -62,6 +62,11 @@ pub struct JobSpec {
     /// or not. Absent, all the setup runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub excitations: Option<Vec<ExcitationId>>,
+
+    /// For a part, the split job it is a part of, perhaps on another job
+    /// service; a label, like `project_id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part_of: Option<JobId>,
 }
 
 impl JobSpec {
@@ -83,6 +88,7 @@ impl JobSpec {
             setup,
             project_id,
             excitations: None,
+            part_of: None,
         })
     }
 
@@ -95,6 +101,7 @@ impl JobSpec {
             setup: self.setup,
             project_id: self.project_id,
             excitations: Some(excitations),
+            part_of: None,
         })
     }
 
@@ -398,10 +405,13 @@ pub struct Job {
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Part {
-    /// The part's job, on the same job service.
+    /// The part's job.
     pub job: JobId,
     /// The excitations it runs.
     pub excitations: Vec<ExcitationId>,
+    /// The job service that runs it, if not the split job's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service: Option<String>,
 }
 
 impl Job {
@@ -426,7 +436,7 @@ impl Job {
             combination: None,
             excitations: spec.excitations.clone(),
             parts: None,
-            part_of: None,
+            part_of: spec.part_of,
         })
     }
 

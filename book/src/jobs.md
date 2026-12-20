@@ -127,19 +127,31 @@ excitations. See [Split jobs](design/split-jobs.md).
 
 ## Split jobs
 
-`POST /api/jobs/split` splits a job into parts on the same job service,
-each running some of its setup's excitations, so several workers solve
-one job's runs at once:
+`POST /api/jobs/split` splits a job into parts, each running some of its
+setup's excitations, so several workers, GPUs or machines solve one
+job's runs at once:
 
 ```
-POST /api/jobs/split  { spec: JobSpec, parts? }
+POST /api/jobs/split  { spec: JobSpec, parts?, services? }
 
-Job { …, parts: [{ job, excitations }] }      the split job
-Job { …, excitations, part_of }               each part
+Job { …, parts: [{ job, excitations, service? }] }   the split job
+Job { …, excitations, part_of }                      each part
 ```
 
-- `parts` defaults to one per worker, and is never more than the setup's
-  excitations, which go to the parts in order, as evenly as they divide.
+- `services` lists the job services that run the parts: addresses such
+  as `http://lab:8082`, and `here` for the one asked. By default it alone.
+  The one asked is found by its status's `instance` whatever address it
+  is listed under, and keeps the split job either way.
+- The parts go to the services' workers in turn: every service's first
+  worker, then their second, and so on. `parts` caps them; there are never
+  more parts than the setup's excitations, which go to the parts in
+  order, as evenly as they divide.
+- Every other service must answer, be of the same version, and have the
+  setup's solver exactly as the one asked has it, so that every part
+  meshes alike; else `400` names what differs. Services are called over
+  plain `http://` only, and with `--peer` given, only those listed.
+- A part on another service is asked about every second; one whose
+  service has not answered for a minute fails the split job.
 - The split job runs no solver. It is running while its parts are, its
   progress the parts' together ("1 of 2 parts ended"), and does not count
   in the service's load; its parts do.
@@ -147,20 +159,23 @@ Job { …, excitations, part_of }               each part
   each S-matrix column by column, then referred to the reference
   impedances; each part's runs as they are. A run's arrays up to 1 MB are
   copied into the split job; larger ones, such as field monitors, stay
-  with their part and are listed with a `location` (`{ job }`). Every
-  array is served through the split job all the same.
+  with their part and are listed with a `location` (`{ job, service? }`).
+  Every array is served through the split job all the same: one kept on
+  another service is fetched from there when first read, and kept.
 - Other outputs of the whole job, which no solver makes one at a time yet,
   come from the first part, with a warning.
 - A part that fails or is cancelled fails the split job, naming it, and
   the other parts are cancelled. Cancelling the split job cancels its
   parts.
-- Deleting the split job deletes its parts. A part alone cannot be
-  deleted while its split job exists (`in_use`, 409), since it may keep
-  the split job's arrays.
-- Rerunning a split job splits it again into as many parts; rerunning a
-  part runs it as a job of its own.
-- `400` when the spec has `excitations`, `parts` is 0, or the setup
-  solves its excitations together.
+- Deleting the split job deletes its parts, on other services too. A
+  part alone cannot be deleted while its split job exists on the same
+  service (`in_use`, 409), since it may keep the split job's arrays; a
+  part on another service can, and its large arrays not read yet are
+  lost with it.
+- Rerunning a split job splits it again over the same services into as
+  many parts; rerunning a part runs it as a job of its own.
+- `400` when the spec has `excitations`, `parts` is 0, the setup solves
+  its excitations together, or a service cannot take parts.
 
 Splitting pays for runs that take long, 3D ones above all. A 1D or small
 2D run takes less time than following its parts.

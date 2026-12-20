@@ -144,6 +144,7 @@ async fn status(State(state): State<RuntimeState>) -> Json<ServiceStatus> {
     Json(ServiceStatus {
         name: state.name.to_string(),
         version: VERSION.to_owned(),
+        instance: state.jobs.instance().to_owned(),
         workers,
         running,
         queued,
@@ -291,6 +292,7 @@ impl From<JobsError> for JobApiError {
                 | StoreError::NoSMatrix { .. },
             ) => ErrorCode::NotFound,
             JobsError::Store(StoreError::Invalid(_)) => ErrorCode::InvalidRequest,
+            JobsError::Store(StoreError::Remote(_)) => ErrorCode::Internal,
             JobsError::NoSolver(_) => ErrorCode::NoSolver,
             JobsError::NoMesher(_) => ErrorCode::Unsupported,
             JobsError::Meshing(_) => ErrorCode::NotRunnable,
@@ -705,10 +707,15 @@ struct SplitBody {
     /// The job, without `excitations`: the parts run every excitation of
     /// its setup between them.
     spec: JobSpec,
-    /// How many parts, by default one per worker of this service; never
-    /// more than the setup's excitations.
+    /// How many parts at most, by default one per worker of the services;
+    /// never more than the setup's excitations.
     #[serde(default)]
     parts: Option<usize>,
+    /// The job services that run the parts, their workers taking turns:
+    /// addresses such as `http://lab:8082`, and `here` for this one. By
+    /// default this one alone.
+    #[serde(default)]
+    services: Vec<String>,
 }
 
 #[utoipa::path(
@@ -716,16 +723,19 @@ struct SplitBody {
     path = "/split",
     request_body = SplitBody,
     description = "Splits a job into parts that run its setup's excitations between them, \
-        each a job of its own on this service listing them in `excitations` and the split job \
-        in `part_of`, and returns the split job: running, with its `parts`, as long as they \
-        are. Once every part has finished it joins their results: the S-matrices column by \
-        column, referred to the reference impedances, and each part's runs, their arrays up \
-        to 1 MB copied and larger ones left with the part (`location`), served all the same. \
-        A part that fails or is cancelled fails the split job and cancels the others; \
-        cancelling or deleting the split job does so to its parts too.",
+        each a job of its own listing them in `excitations` and the split job in `part_of`, \
+        and returns the split job: running, with its `parts`, as long as they are. The parts \
+        go to the workers of `services` in turn (`here` and other job services' addresses; by \
+        default this one alone); each other service must answer, be of this version and have \
+        the setup's solver alike. Once every part has finished, the split job joins their \
+        results: the S-matrices column by column, referred to the reference impedances, and \
+        each part's runs, their arrays up to 1 MB copied and larger ones left with the part \
+        (`location`), served through the split job all the same: one on another service is \
+        fetched when first read. A part that fails or is cancelled fails the split job and \
+        cancels the others; cancelling or deleting the split job does so to its parts too.",
     responses(
         (status = CREATED, body = Job, description = "The split job, with its parts queued"),
-        (status = BAD_REQUEST, body = ErrorBody, description = "The spec has `excitations`, `parts` is 0, or its setup solves its excitations together"),
+        (status = BAD_REQUEST, body = ErrorBody, description = "The spec has `excitations`, `parts` is 0, the setup solves its excitations together, or a service cannot take parts"),
         (status = UNPROCESSABLE_ENTITY, body = ErrorBody, description = "The spec or its project is not valid, or the project has no such setup"),
         (status = CONFLICT, body = ErrorBody, description = "The setup cannot run; `issues` says why"),
         (status = NOT_IMPLEMENTED, body = ErrorBody, description = "This service has no solver with the setup's solver id"),
@@ -735,7 +745,10 @@ async fn split_job(
     State(state): State<RuntimeState>,
     Json(body): Json<SplitBody>,
 ) -> JobResult<(StatusCode, Json<Job>)> {
-    let job = blocking(&state, move |jobs| jobs.split(&body.spec, body.parts)).await?;
+    let job = blocking(&state, move |jobs| {
+        jobs.split(&body.spec, body.parts, &body.services)
+    })
+    .await?;
     Ok((StatusCode::CREATED, Json(job)))
 }
 
