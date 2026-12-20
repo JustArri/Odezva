@@ -86,6 +86,7 @@ fn spec(setup: SetupId) -> JobSpec {
         project: serde_json::from_value(serde_json::to_value(&project).unwrap()).unwrap(),
         setup,
         project_id: None,
+        excitations: None,
     }
 }
 

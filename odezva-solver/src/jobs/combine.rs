@@ -429,6 +429,11 @@ fn s_parameters(
     model: &Model,
 ) -> Combined {
     let n = matrix.terminals.len();
+    if !matrix.driven.is_empty() {
+        return Ok(Err(
+            "the job is a part of a split job, with only some of the S-matrix's columns".into(),
+        ));
+    }
     if matrix.wave_impedances.len() != n {
         return Ok(Err(
             "the job's S-matrix lacks the ports' wave impedances; rerun it".into(),

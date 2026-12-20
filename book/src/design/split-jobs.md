@@ -1,7 +1,7 @@
 # Split jobs
 
 Status: proposed on 2026-12-20; the choices below were made with the user
-that day. Nothing is built yet.
+that day. Phase 1 (parts) is built; the rest is not.
 
 A setup with several ports runs one excitation at a time, so a four-port
 3D run is four solves in a row. With several job services
@@ -60,12 +60,22 @@ ever, then restricts the setup's run list to them, as the setup's own
 - Every port is in every part's model, driven or not, so an undriven port
   absorbs and measures in each part as it would in the whole job.
 - A part's S-matrix holds the columns of the terminals it ran. The
-  others are not zeros but missing: `driven` lists the columns it has.
+  others are NaN, not zeros: `driven` lists the columns it has.
+- Referring S to the reference impedances (`S' = C (S − Γ)(I − Γ S)⁻¹
+  C⁻¹`) mixes the columns, so a part cannot do it alone. Its columns stay
+  power waves against each port's own impedance, which the matrix's
+  fields already give (`own_at`, `references_at`), and joining
+  renormalizes the whole matrix. Until then the job service refuses
+  network views of it (400), and combining its runs leaves S out.
 - Parts must be meshed alike. A part runs the same project snapshot and
   setup, so the mesh is the same when the solvers are: the group job
   refuses to split unless every service has the setup's solver at the
   same version (`GET /api/solvers`).
-- `excitations` naming one the setup does not run is refused (400).
+- `excitations` that is empty, lists one twice, or names one the setup
+  does not run is refused (`not_runnable`, 409), as is a part of a setup
+  that solves its excitations together.
+- A part's other results, per-run probes and monitors, are exactly the
+  whole job's of the same runs (tested in the 1D FDTD).
 
 ## The group job
 
@@ -141,9 +151,9 @@ call any address a request names:
 
 ## Phases
 
-1. **Parts**: `excitations` in a job spec, refused when it names an
-   excitation the setup doesn't run; a test that two parts' S-matrix
-   columns equal those of the whole job.
+1. **Parts** (built 2026-12-20): `excitations` in a job spec, refused
+   when it names an excitation the setup doesn't run; a test that two
+   parts' S-matrix columns, renormalized together, equal the whole job's.
 2. **Joining**, in process: a group job whose parts all run on its own
    service, and the join, with large arrays left in place. Tested with
    the test solver and the 1D FDTD.

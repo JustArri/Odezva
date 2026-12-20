@@ -1361,15 +1361,30 @@ pub(super) fn s_matrix(
         .any(|(_, _, exit)| exit.line.as_ref().is_some_and(|line| line.follows));
     let mut lines = Vec::with_capacity(if lined { count * n } else { 0 });
     let mut spectrum = Vec::with_capacity(if follows { count * n } else { 0 });
+    // A part of a split job ran only some columns, and cannot refer them to
+    // the reference impedances without the others.
+    let driven: Vec<usize> = ports
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, port, _))| columns.contains_key(port))
+        .map(|(j, _)| j)
+        .collect();
+    if driven.is_empty() {
+        return Err("no port of the S-parameters was excited".into());
+    }
+    let part = driven.len() < n;
     let mut values = Vec::with_capacity(count * n * n);
     for (k, &f) in plan.frequencies.iter().enumerate() {
         // Along the port's own line the waves only turn in phase, so the
         // planes move before the impedances change.
         let mut s = vec![Complex::ZERO; n * n];
         for (j, (_, port_j, _)) in ports.iter().enumerate() {
-            let column = columns
-                .get(port_j)
-                .ok_or_else(|| format!("terminal {port_j} was not excited"))?;
+            let Some(column) = columns.get(port_j) else {
+                for i in 0..n {
+                    s[i * n + j] = Complex::new(f64::NAN, f64::NAN);
+                }
+                continue;
+            };
             for (i, (_, port_i, _)) in ports.iter().enumerate() {
                 if f < cutoffs[i] || f < cutoffs[j] {
                     continue;
@@ -1379,7 +1394,11 @@ pub(super) fn s_matrix(
         }
         let (from, to): (Vec<f64>, Vec<f64>) =
             ports.iter().map(|(_, _, exit)| exit.impedances(k)).unzip();
-        values.extend(renormalize(&s, &from, &to));
+        if part {
+            values.extend(s);
+        } else {
+            values.extend(renormalize(&s, &from, &to));
+        }
         for (_, _, exit) in &ports {
             if lined {
                 lines.push(exit.line.as_ref().map_or(f64::NAN, |line| line.spectrum[k]));
@@ -1395,7 +1414,15 @@ pub(super) fn s_matrix(
             let orders = shifted.orders.len();
             let mut values = vec![Complex::ZERO; orders * count * n * n];
             for (j, (_, port_j, _)) in ports.iter().enumerate() {
-                let column = &columns[port_j].conversions[index];
+                let Some(column) = columns.get(port_j) else {
+                    for at in 0..orders * count {
+                        for i in 0..n {
+                            values[(at * n + i) * n + j] = Complex::new(f64::NAN, f64::NAN);
+                        }
+                    }
+                    continue;
+                };
+                let column = &column.conversions[index];
                 for (i, (_, port_i, _)) in ports.iter().enumerate() {
                     for (at, &value) in column[port_i].iter().enumerate() {
                         // The outgoing wave at its own shifted frequency.
@@ -1435,5 +1462,6 @@ pub(super) fn s_matrix(
         } else {
             Vec::new()
         },
+        driven: if part { driven } else { Vec::new() },
     }))
 }

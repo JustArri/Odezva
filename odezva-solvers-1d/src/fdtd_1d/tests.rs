@@ -7227,3 +7227,107 @@ fn the_mesh_diagnostic_estimates_what_time_monitors_take() {
     };
     assert_eq!(series.times.data.len(), 11);
 }
+
+fn s_output(
+    results: &Results<crate::jobs::results::Array>,
+) -> &crate::jobs::results::SMatrix<crate::jobs::results::Array> {
+    results
+        .outputs
+        .iter()
+        .find_map(|output| match &output.data {
+            OutputData::SMatrix(matrix) => Some(matrix),
+            _ => None,
+        })
+        .expect("an S-matrix")
+}
+
+#[test]
+fn parts_of_a_split_job_run_the_columns_of_the_whole_job() {
+    let mut project = project("100");
+    let slab = material(&mut project, "slab", normal("4"));
+    layers(
+        &mut project,
+        &[("slab", slab, "40", "60"), ("behind", VACUUM, "60", "100")],
+    );
+    // Referred to 50 Ω, so joining the columns must renormalize them.
+    port(&mut project, "p1", Face::ZMin, Some(50.0));
+    port(&mut project, "p2", Face::ZMax, Some(50.0));
+    s_parameters(&mut project);
+    probe(&mut project, ProbeField::E, Component::X, "50");
+    let setup = project
+        .create_setup(SetupInput {
+            name: "td".into(),
+            setup: SolverSetup::new("fdtd_1d")
+                .with("cells_per_wavelength", "30")
+                .with("min_cell_size", "0.01"),
+        })
+        .unwrap();
+    let part = |excitations: Option<Vec<ExcitationId>>| JobSpec {
+        excitations,
+        ..JobSpec::new(&project, setup, None).unwrap()
+    };
+    for (wrong, why) in [
+        (vec![], "at least one"),
+        (vec![ExcitationId(0), ExcitationId(0)], "twice"),
+        (vec![ExcitationId(7)], "does not run excitation 7"),
+    ] {
+        let error = part(Some(wrong)).model().unwrap_err().to_string();
+        assert!(error.contains(why), "{error}");
+    }
+    let spec = part(Some(vec![ExcitationId(1)]));
+    assert_eq!(
+        Job::queued(&spec).unwrap().excitations,
+        Some(vec![ExcitationId(1)])
+    );
+
+    let run =
+        |excitations| run_job(&part(excitations), &Fdtd1d, &mut RunContext::detached()).unwrap();
+    let whole = run(None);
+    let parts = [
+        run(Some(vec![ExcitationId(0)])),
+        run(Some(vec![ExcitationId(1)])),
+    ];
+    let joined = s_output(&whole);
+    assert!(joined.driven.is_empty());
+    let columns: Vec<_> = parts.iter().map(s_output).collect();
+    assert_eq!(columns[0].driven, [0]);
+    assert_eq!(columns[1].driven, [1]);
+    let values = |matrix: &crate::jobs::results::SMatrix<crate::jobs::results::Array>| {
+        complex(&matrix.values.data).to_vec()
+    };
+    let (whole_values, part_values) = (values(joined), [values(columns[0]), values(columns[1])]);
+    assert!(part_values[0][1].re.is_nan() && part_values[1][0].re.is_nan());
+    let mut worst: f64 = 0.0;
+    for k in 0..whole_values.len() / 4 {
+        // Each column from the part that ran it, then referred to 50 Ω.
+        let s: Vec<Complex> = (0..4).map(|at| part_values[at % 2][k * 4 + at]).collect();
+        let referred = crate::jobs::network::renormalize(
+            &s,
+            &columns[0].own_at(k),
+            &columns[0].references_at(k),
+        );
+        for (a, b) in referred.iter().zip(&whole_values[k * 4..k * 4 + 4]) {
+            worst = worst.max((*a - *b).abs());
+        }
+    }
+    assert!(worst < 1e-9, "off by {worst}");
+
+    // A run's own results are the same run's in the whole job.
+    for (index, part) in parts.iter().enumerate() {
+        let probes: Vec<_> = part
+            .outputs
+            .iter()
+            .filter(|output| output.terminal.is_some())
+            .collect();
+        assert!(!probes.is_empty());
+        for probe in probes {
+            assert_eq!(probe.terminal.unwrap().excitation, ExcitationId(index));
+            let same = whole
+                .outputs
+                .iter()
+                .find(|output| output.output == probe.output && output.terminal == probe.terminal)
+                .expect("the same run in the whole job");
+            assert_eq!(same.data, probe.data);
+        }
+    }
+}

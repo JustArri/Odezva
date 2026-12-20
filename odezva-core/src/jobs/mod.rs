@@ -11,7 +11,7 @@ pub mod touchstone;
 pub mod vtk;
 
 use crate::data::{
-    excitation::Terminal,
+    excitation::{ExcitationId, Terminal},
     model::{IssueCode, IssueTarget, Model, ModelIssue},
     project::{Project, ProjectId},
     setup::{Drive, SetupId, SetupInput, Simultaneous, SolverSetup},
@@ -56,6 +56,12 @@ pub struct JobSpec {
     /// only a label to the job service.
     #[serde(default)]
     pub project_id: Option<ProjectId>,
+
+    /// The excitations this job runs, some of those its setup runs one at
+    /// a time: a part of a split job. Every port stays in the model, driven
+    /// or not. Absent, all the setup runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub excitations: Option<Vec<ExcitationId>>,
 }
 
 impl JobSpec {
@@ -76,20 +82,93 @@ impl JobSpec {
             project: snapshot,
             setup,
             project_id,
+            excitations: None,
         })
     }
 
     /// Builds the model the setup runs on, unchecked: without what it
-    /// leaves out.
+    /// leaves out, and running only this part's excitations.
     pub fn build_model(&self) -> Model {
-        Model::build_for(1, self.project.definition(), self.setup)
+        let mut model = Model::build_for(1, self.project.definition(), self.setup);
+        self.narrow(&mut model);
+        model
     }
 
-    /// Builds the model the setup runs on and checks the setup again.
+    /// Builds the model the setup runs on and checks the setup again, and
+    /// that a part's excitations are some the setup runs.
     pub fn model(&self) -> Result<Model, SubmitError> {
-        let model = self.build_model();
+        let mut model = Model::build_for(1, self.project.definition(), self.setup);
         check_runnable(&model, self.setup)?;
+        let issues = self.part_issues(&model);
+        if !issues.is_empty() {
+            return Err(SubmitError::NotRunnable { issues });
+        }
+        self.narrow(&mut model);
         Ok(model)
+    }
+
+    /// What is wrong with a part's excitations: none, or listed twice, or
+    /// not run by the setup, or a setup that solves them together.
+    fn part_issues(&self, model: &Model) -> Vec<ModelIssue> {
+        let Some(part) = &self.excitations else {
+            return Vec::new();
+        };
+        let issue = |field: String, code, message: String| ModelIssue {
+            target: IssueTarget::Setup { id: self.setup },
+            field: Some(field),
+            code,
+            message,
+        };
+        let Some(setup) = model.setups.iter().find(|entry| entry.id == self.setup) else {
+            return Vec::new();
+        };
+        if setup.setup.simultaneous().is_some() {
+            return vec![issue(
+                "excitations".into(),
+                IssueCode::Conflict,
+                "the setup solves its excitations together, in one run, so it has no runs to \
+                 split"
+                    .into(),
+            )];
+        }
+        if part.is_empty() {
+            return vec![issue(
+                "excitations".into(),
+                IssueCode::InvalidReference,
+                "a part runs at least one excitation".into(),
+            )];
+        }
+        let runs = setup.setup.excitations().unwrap_or_default();
+        let mut issues = Vec::new();
+        for (index, id) in part.iter().enumerate() {
+            if part[..index].contains(id) {
+                issues.push(issue(
+                    format!("excitations[{index}]"),
+                    IssueCode::Conflict,
+                    format!("excitation {id} is listed twice"),
+                ));
+            } else if !runs.contains(id) {
+                issues.push(issue(
+                    format!("excitations[{index}]"),
+                    IssueCode::InvalidReference,
+                    format!("the setup does not run excitation {id}"),
+                ));
+            }
+        }
+        issues
+    }
+
+    /// Keeps of the setup's runs those of this part, in the setup's order.
+    fn narrow(&self, model: &mut Model) {
+        let Some(part) = &self.excitations else {
+            return;
+        };
+        if let Some(setup) = model.setups.iter_mut().find(|entry| entry.id == self.setup)
+            && setup.setup.simultaneous().is_none()
+            && let Some(runs) = setup.setup.excitations_mut()
+        {
+            runs.retain(|id| part.contains(id));
+        }
     }
 
     /// The model of the snapshot with `combination`'s drives as a joint
@@ -167,7 +246,16 @@ impl JobSpec {
             .find(|entry| entry.id == self.setup)
             .and_then(|entry| entry.setup.excitations())
             .unwrap_or_default();
-        let solved = model.terminals(selected);
+        let selected: Vec<ExcitationId> = selected
+            .iter()
+            .copied()
+            .filter(|id| {
+                self.excitations
+                    .as_ref()
+                    .is_none_or(|part| part.contains(id))
+            })
+            .collect();
+        let solved = model.terminals(&selected);
         for (index, drive) in combination.drives.iter().enumerate() {
             if !solved.contains(&drive.terminal()) {
                 issues.push(issue(
@@ -269,6 +357,9 @@ pub struct Job {
     /// For a job that combines another's runs instead of solving.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub combination: Option<Combination>,
+    /// For a part of a split job: the excitations it runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub excitations: Option<Vec<ExcitationId>>,
 }
 
 impl Job {
@@ -291,6 +382,7 @@ impl Job {
             submitted_at: Utc::now(),
             state: JobState::Queued,
             combination: None,
+            excitations: spec.excitations.clone(),
         })
     }
 
