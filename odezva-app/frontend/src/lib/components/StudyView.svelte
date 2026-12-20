@@ -148,7 +148,7 @@
 </script>
 
 <div class="grid grid-cols-1 gap-3">
-    <h4 class="eyebrow">Study</h4>
+    <h4 class="eyebrow">Optimization run</h4>
     {#if study}
         <dl class="grid grid-cols-[8rem_1fr] gap-y-1 text-xs">
             <dt class="text-muted">Points</dt>
@@ -348,9 +348,9 @@
                 <button
                     type="button"
                     class="btn btn-secondary btn-sm"
-                    title="Takes no more points; the study ends once those running have"
+                    title="Takes no more points; the run ends once those running have"
                     onclick={close}>
-                    Close the study
+                    Close the run
                 </button>
             </div>
         {/if}

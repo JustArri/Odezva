@@ -401,7 +401,7 @@
                                             .join(', ')}
                                     {:else}
                                         {solverName(job.solver)}{job.study
-                                            ? ` · study of ${job.parts?.length ?? 0} points`
+                                            ? ` · optimization run, ${job.parts?.length ?? 0} points`
                                             : job.parts
                                               ? ` · split in ${job.parts.length}`
                                               : ''}
