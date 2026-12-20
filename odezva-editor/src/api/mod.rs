@@ -107,30 +107,42 @@ pub fn api_router() -> OpenApiRouter<AppState> {
     )]
     struct Api;
 
-    let api = OpenApiRouter::new()
+    let service = OpenApiRouter::new()
         .routes(routes!(health))
         .routes(routes!(version))
         .routes(routes!(events))
-        .routes(routes!(project_schema))
-        .nest("/saved-projects", projects::saved_router())
-        .nest("/project-folders", projects::folders_router())
+        .routes(routes!(project_schema));
+    let api = tagged(service, "service")
+        .nest(
+            "/saved-projects",
+            tagged(projects::saved_router(), "projects"),
+        )
+        .nest(
+            "/project-folders",
+            tagged(projects::folders_router(), "projects"),
+        )
         .nest(
             "/projects",
-            projects::router()
-                .merge(parameters::router())
-                .merge(materials::router())
-                .merge(domain::router())
-                .merge(geometry::router())
-                .merge(elements::router())
-                .merge(signals::router())
-                .merge(excitations::router())
-                .merge(outputs::router())
-                .merge(setups::router())
-                .merge(model::router()),
+            tagged(projects::router(), "projects")
+                .merge(tagged(parameters::router(), "parameters"))
+                .merge(tagged(materials::router(), "materials"))
+                .merge(tagged(domain::router(), "domain"))
+                .merge(tagged(geometry::router(), "geometry"))
+                .merge(tagged(elements::router(), "elements"))
+                .merge(tagged(signals::router(), "signals"))
+                .merge(tagged(excitations::router(), "excitations"))
+                .merge(tagged(outputs::router(), "outputs"))
+                .merge(tagged(setups::router(), "setups"))
+                .merge(tagged(model::router(), "model")),
         );
 
     let mut router = OpenApiRouter::with_openapi(Api::openapi()).nest("/api", api);
     router.get_openapi_mut().info.version = VERSION.to_owned();
+    router
+}
+
+fn tagged(mut router: OpenApiRouter<AppState>, tag: &str) -> OpenApiRouter<AppState> {
+    odezva_core::api_tags::tag(router.get_openapi_mut(), tag);
     router
 }
 

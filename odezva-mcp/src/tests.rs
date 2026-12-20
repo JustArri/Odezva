@@ -445,3 +445,49 @@ async fn an_agent_builds_runs_and_reads_a_project() {
         let _ = std::fs::remove_dir_all(root);
     }
 }
+
+/// Toolsets are the operations' tags: choosing some keeps their tools
+/// alone, and a name that isn't one lists those there are.
+#[test]
+fn toolsets_keep_their_tools_alone() {
+    let documents = [editor_document(), runtime_document()];
+    let services = || {
+        vec![
+            Service::editor(Arc::new(Nowhere)),
+            Service::jobs(Arc::new(Nowhere)),
+        ]
+    };
+    let mut bridge = Bridge::new(services(), &documents, None).unwrap();
+    let all = bridge.tools().len();
+    let error = bridge.select(&["geometri".into()]).unwrap_err();
+    assert!(
+        error.contains("geometry") && error.contains("jobs"),
+        "{error}"
+    );
+    bridge
+        .select(&["model".into(), "setups".into(), "jobs".into()])
+        .unwrap();
+    let names: Vec<String> = bridge
+        .tools()
+        .iter()
+        .map(|tool| tool.name.to_string())
+        .collect();
+    assert!(names.len() < all);
+    for name in [
+        "editor_update_model",
+        "editor_job_spec",
+        "run_setup",
+        "jobs_wait",
+    ] {
+        assert!(names.iter().any(|known| known == name), "{name}");
+    }
+    assert!(!names.iter().any(|name| name == "editor_edit_geometry"));
+    let mut bridge = Bridge::new(services(), &documents, None).unwrap();
+    bridge.select(&["geometry".into()]).unwrap();
+    assert!(
+        bridge
+            .tools()
+            .iter()
+            .all(|tool| tool.name.starts_with("editor_"))
+    );
+}

@@ -282,7 +282,8 @@ Left from the [conversion results](conversion.md):
   (2026-12-20): the tools over stdio, errors as tool errors, and the
   coverage test ([usage](../mcp.md)). Phase 2 done (2026-12-20):
   `run_setup`, `jobs_wait` with progress, links for large answers, the
-  resources, and several job services.
+  resources, and several job services. Toolsets done (2026-12-20): a
+  tool's toolset is its operation's tag, by the module that routes it.
 - **Mesh cache**: a mesh stored per geometry and mesher settings, so a
   run reuses it instead of meshing again; settings that do not change
   the mesh, such as the stop, keep it.

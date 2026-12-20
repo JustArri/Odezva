@@ -12,6 +12,8 @@ pub const MAX_NAME: usize = 64;
 #[derive(Debug, Clone)]
 pub struct Operation {
     pub name: String,
+    /// Its toolset: its operation's tag.
+    pub toolset: String,
     pub description: String,
     pub method: Method,
     /// The path, with `{name}` for each path parameter.
@@ -112,6 +114,13 @@ fn operation_tool(
     {
         return Err("the tool name takes letters, digits, `_` and `-` only".into());
     }
+    let toolset = operation
+        .get("tags")
+        .and_then(Value::as_array)
+        .and_then(|tags| tags.first())
+        .and_then(Value::as_str)
+        .ok_or("it has no tag, which makes its toolset")?
+        .to_owned();
     let description = describe(operation, method, path)?;
     let mut properties = Map::new();
     let mut required = Vec::new();
@@ -203,6 +212,7 @@ fn operation_tool(
     };
     Ok(Operation {
         name: name.to_owned(),
+        toolset,
         description,
         method: method.clone(),
         path: path.to_owned(),
