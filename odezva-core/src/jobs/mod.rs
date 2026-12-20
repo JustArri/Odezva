@@ -86,6 +86,31 @@ impl JobSpec {
         })
     }
 
+    /// A copy of this spec running only `excitations`: a part of it.
+    pub fn part(&self, excitations: Vec<ExcitationId>) -> Result<Self, SubmitError> {
+        Ok(Self {
+            project: serde_json::to_value(&self.project)
+                .and_then(serde_json::from_value)
+                .map_err(|error| SubmitError::Snapshot(error.to_string()))?,
+            setup: self.setup,
+            project_id: self.project_id,
+            excitations: Some(excitations),
+        })
+    }
+
+    /// The excitations the job runs one at a time, in order; none when its
+    /// setup solves them together.
+    pub fn runs(&self, model: &Model) -> Vec<ExcitationId> {
+        model
+            .setups
+            .iter()
+            .find(|entry| entry.id == self.setup)
+            .filter(|entry| entry.setup.simultaneous().is_none())
+            .and_then(|entry| entry.setup.excitations())
+            .unwrap_or_default()
+            .to_vec()
+    }
+
     /// Builds the model the setup runs on, unchecked: without what it
     /// leaves out, and running only this part's excitations.
     pub fn build_model(&self) -> Model {
@@ -360,6 +385,23 @@ pub struct Job {
     /// For a part of a split job: the excitations it runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub excitations: Option<Vec<ExcitationId>>,
+    /// For a split job: its parts, which run its excitations between them
+    /// and whose results it joins. It runs no solver itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parts: Option<Vec<Part>>,
+    /// For a part of a split job: the split job.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part_of: Option<JobId>,
+}
+
+/// A part of a split job.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Part {
+    /// The part's job, on the same job service.
+    pub job: JobId,
+    /// The excitations it runs.
+    pub excitations: Vec<ExcitationId>,
 }
 
 impl Job {
@@ -383,6 +425,8 @@ impl Job {
             state: JobState::Queued,
             combination: None,
             excitations: spec.excitations.clone(),
+            parts: None,
+            part_of: None,
         })
     }
 

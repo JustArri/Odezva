@@ -26,3 +26,4 @@ odezva-solver = { path = "../odezva-solver" }
 
 [dev-dependencies]
 odezva-solver = { path = "../odezva-solver", features = ["testing"] }
+odezva-solvers-1d = { path = "../odezva-solvers-1d" }

@@ -76,6 +76,7 @@ fn write_array(dir: &Path, dataset: String, array: Array) -> io::Result<ArrayRef
         },
         shape: array.shape,
         unit: array.unit,
+        location: None,
     };
     let path = dir.join(entry.file_name());
     match array.data {

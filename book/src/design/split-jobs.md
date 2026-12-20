@@ -1,7 +1,8 @@
 # Split jobs
 
 Status: proposed on 2026-12-20; the choices below were made with the user
-that day. Phase 1 (parts) is built; the rest is not.
+that day. Phases 1 (parts) and 2 (joining on one service) are built;
+the rest is not.
 
 A setup with several ports runs one excitation at a time, so a four-port
 3D run is four solves in a row. With several job services
@@ -154,9 +155,16 @@ call any address a request names:
 1. **Parts** (built 2026-12-20): `excitations` in a job spec, refused
    when it names an excitation the setup doesn't run; a test that two
    parts' S-matrix columns, renormalized together, equal the whole job's.
-2. **Joining**, in process: a group job whose parts all run on its own
-   service, and the join, with large arrays left in place. Tested with
-   the test solver and the 1D FDTD.
+2. **Joining** (built 2026-12-20), in process: a group job whose parts
+   all run on its own service, and the join, with large arrays left in
+   place. Tested with the test solver and the 1D FDTD.
+
+   As built: `POST /api/jobs/split { spec, parts? }`, one part per worker
+   by default, so a service with several workers (or GPUs) runs one job's
+   runs side by side. A thread per split job follows its parts every
+   20 ms, needing no worker. `location` names only a job for now; phase 3
+   adds the service. A part keeps the split job's large arrays, so it
+   cannot be deleted alone.
 3. **Remote parts**: the HTTP client, `--peer`, the version check,
    following, cancelling and deleting parts, and `location` in results.
 4. **Clients**: the GUI's split run and group jobs, and `run_setup`'s
