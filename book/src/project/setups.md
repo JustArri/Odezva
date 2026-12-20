@@ -9,7 +9,7 @@ so a study is reproducible.
 ```
 Setup { name, setup }
 
-setup { solver, settings?, excitations?, simultaneous?, diagnostics?, disabled? }
+setup { solver, settings?, excitations?, simultaneous?, diagnostics?, disabled?, mesh_rules? }
 ```
 
 | Field | Meaning |
@@ -20,6 +20,7 @@ setup { solver, settings?, excitations?, simultaneous?, diagnostics?, disabled? 
 | `simultaneous` | Drives to solve [together](#solving-excitations-together) in one run, instead of one run per terminal |
 | `diagnostics` | The solver's [diagnostics](#diagnostics) to produce, by id; none when absent |
 | `disabled` | What the setup [leaves out](#leaving-entities-out) of its model: `geometry` (node ids), `elements`, `excitations`, `outputs`, lists of ids, and geometry `tags` |
+| `mesh_rules` | [Local mesh refinement](#mesh-rules) over selected geometry, for solvers that take it |
 
 ## Settings belong to the solver
 
@@ -147,6 +148,30 @@ entry in the model's `setup_issues` carries `model_issues`, the general
 issues of that model, which replace the project's `issues` for it (see
 [The model](model.md#setups-that-leave-entities-out)). A broken object the
 setup leaves out does not stop it.
+
+## Mesh rules
+
+A rule asks the setup's mesher for finer cells over some geometry: its
+`nodes` (ids, with everything in them) and the nodes of its `tags`.
+
+```text
+rule { nodes?, tags?, step?, cells_across?, edge_step?, buffer?, ignore? }
+```
+
+| Field | Meaning |
+|---|---|
+| `step` | The largest cell over each selected part's box, a length |
+| `cells_across` | At least this many cells across each box, along each axis |
+| `edge_step` | Cells of this length around each box's faces |
+| `buffer` | How many refined cells reach out around the box and the faces; 3 when absent |
+| `ignore` | The selection places no mesh lines of its own: its faces and its materials' wavelengths do not shape the mesh |
+
+Where rules and the global settings overlap, the finest cell wins, and
+cells still grade by `max_grading`. Rules live in the setup, not on the
+nodes, so a coarse setup and its verify setup can mesh the same geometry
+differently. A deleted node leaves every rule. A solver without the
+`mesh_rules` capability (today all but the 3D FDTD) reports a setup with
+rules as unsupported. Design: [Mesh refinement](../design/mesh-refinement.md).
 
 ## Diagnostics
 

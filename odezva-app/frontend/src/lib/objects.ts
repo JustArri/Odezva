@@ -21,8 +21,7 @@ import { freshName } from '$lib/materials';
 import { outline, outlineBounds, placed, shapeIn } from '$lib/shapes';
 import { objectWorld3, placedBounds, solid, solidBounds, type Box3, type Vec3 } from '$lib/solids';
 import { objectWorld } from '$lib/transform';
-import { children, descendants, groupContentBounds } from '$lib/tree';
-import { ask } from '$lib/state/dialog.svelte';
+import { children, groupContentBounds } from '$lib/tree';
 import { formatNumber } from '$lib/units';
 import { newConductor, type ConductorInfo } from '$lib/conductors';
 import type { MeshInfo } from '$lib/meshes';
@@ -125,14 +124,10 @@ function nextName(name: string, taken: { name: string }[]): string {
     }
 }
 
-export async function confirmDeleteObject(
+export async function deleteObject(
     project: Target,
     target: ObjectInfo | ConductorInfo | MeshInfo
 ): Promise<boolean> {
-    const answer = await ask(`Delete ${target.kind} ‘${target.name}’?`, 'Undo brings it back.', [
-        { label: 'Delete', value: 'delete', tone: 'danger' }
-    ]);
-    if (answer !== 'delete') return false;
     await nodes.remove(project, target.id);
     return true;
 }
@@ -150,20 +145,8 @@ export function appendGroup(
     });
 }
 
-/** Deletes a group or boolean, after asking; with what is in it when it holds anything. */
-export async function confirmDeleteGroup(project: Target, target: HolderInfo): Promise<boolean> {
-    const details = project.details!;
-    const inside = descendants(details, target.id);
-    const count = inside.objects.length + inside.holders.length;
-    const noun = target.kind;
-    const answer = await ask(
-        `Delete ${noun} ‘${target.name}’${count ? ' and what is in it' : ''}?`,
-        count
-            ? `${inside.objects.length} objects and ${inside.holders.length} groups or booleans go with it. Undo brings them back.`
-            : 'Undo brings it back.',
-        [{ label: 'Delete', value: 'delete', tone: 'danger' }]
-    );
-    if (answer !== 'delete') return false;
+/** Deletes a group or boolean with what is in it; Undo brings them back. */
+export async function deleteGroup(project: Target, target: HolderInfo): Promise<boolean> {
     await nodes.remove(project, target.id);
     return true;
 }

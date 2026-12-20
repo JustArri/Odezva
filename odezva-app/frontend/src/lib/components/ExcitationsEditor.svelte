@@ -39,7 +39,6 @@
         regionText
     } from '$lib/points';
     import { formatNumber, lengthUnits, unitOf } from '$lib/units';
-    import { ask } from '$lib/state/dialog.svelte';
     import type { ProjectStore } from '$lib/state/project.svelte';
     import { select, selectedId } from '$lib/selection';
     import { freshName } from '$lib/materials';
@@ -399,12 +398,6 @@
     }
 
     async function remove(target: ExcitationInfo) {
-        const answer = await ask(
-            `Delete excitation ‘${target.name}’?`,
-            'Setups and S-parameters that name it will report it as missing.',
-            [{ label: 'Delete', value: 'delete', tone: 'danger' }]
-        );
-        if (answer !== 'delete') return;
         await run(async () => {
             await edits.excitations.remove(store, target.id);
             await select(store.id, 'excitations', null);

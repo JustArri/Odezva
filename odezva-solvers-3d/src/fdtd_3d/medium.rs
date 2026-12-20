@@ -45,6 +45,9 @@ pub(super) struct Materials {
     /// (x0, y0, z0, x1, y1, z1) and its material. Opaque sheets come last,
     /// in front of all on their planes.
     pub objects: Vec<(Outline, [f64; 6], usize)>,
+    /// Per object, the geometry nodes it is made of: its own and its
+    /// operands'.
+    pub object_nodes: Vec<Vec<crate::data::node::NodeId>>,
     /// Sheets thinner than their skin depth, which let fields through.
     pub resistive: Vec<Resistive>,
     /// Thin wires.
@@ -53,6 +56,7 @@ pub(super) struct Materials {
 
 /// A thin wire on the grid.
 pub(super) struct Wire {
+    pub id: crate::data::node::NodeId,
     pub name: String,
     /// m.
     pub radius: f64,
@@ -63,6 +67,7 @@ pub(super) struct Wire {
 /// A sheet that lets fields through: its edges in its plane take its
 /// conductance.
 pub(super) struct Resistive {
+    pub id: crate::data::node::NodeId,
     pub outline: Outline,
     /// (x0, y0, z0, x1, y1, z1).
     pub bounds: [f64; 6],
@@ -113,7 +118,12 @@ impl Materials {
         let index = |id| axes[0].index(id);
         let background = index(model.domain.background)?;
         let mut objects = Vec::with_capacity(model.geometry.len());
+        let mut object_nodes = Vec::with_capacity(model.geometry.len());
         for object in &model.geometry {
+            let mut nodes = vec![object.id];
+            nodes.extend(object.body.leaves().into_iter().map(|(id, _, _)| id));
+            nodes.extend(object.body.meshes());
+            object_nodes.push(nodes);
             let outline = object
                 .outline(Dimension::Three)
                 .ok_or_else(|| format!("object '{}' has no constant shape", object.name))?;
@@ -149,13 +159,17 @@ impl Materials {
             let material = index(sheet.material)?;
             match sheet.conductance(axes[0].list[material].metal, max_frequency) {
                 Some(conductance) => resistive.push(Resistive {
+                    id: sheet.id,
                     outline,
                     bounds,
                     axis: axis.index(),
                     at,
                     conductance,
                 }),
-                None => objects.push((outline, bounds, material)),
+                None => {
+                    objects.push((outline, bounds, material));
+                    object_nodes.push(vec![sheet.id]);
+                }
             }
         }
         let mut materials = Self {
@@ -165,6 +179,7 @@ impl Materials {
             media: Vec::new(),
             background,
             objects,
+            object_nodes,
             resistive,
             wires: model
                 .wires
@@ -176,6 +191,7 @@ impl Materials {
                         .map(|(axis, from, to)| (axis.index(), from, to))
                         .collect();
                     Wire {
+                        id: wire.id,
                         name: wire.name.clone(),
                         radius: wire.radius,
                         runs,

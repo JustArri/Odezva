@@ -487,6 +487,7 @@ mod tests {
                 simultaneous: None,
                 diagnostics: Vec::new(),
                 disabled: Default::default(),
+                mesh_rules: Vec::new(),
             },
         }
     }

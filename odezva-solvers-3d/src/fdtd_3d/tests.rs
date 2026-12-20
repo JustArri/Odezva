@@ -5129,3 +5129,124 @@ fn global_mesh_settings_coarsen_the_padding_and_refine_metal_edges() {
         .fold(f64::INFINITY, f64::min);
     assert!(smallest > 1.2e-3, "{smallest}");
 }
+
+#[test]
+fn a_mesh_rule_refines_its_selection_and_can_ignore_it() {
+    // Two dielectric blocks in 3 mm cells; a rule over the first.
+    let mesh_with = |rule: Option<crate::data::setup::MeshRule<String>>| {
+        let mut project = project(("40", "10", "10"), Boundary::Open, Boundary::Open);
+        let first = project
+            .create_object(ObjectInput::new(
+                "first",
+                VACUUM,
+                cuboid(("5", "2", "2"), ("12", "8", "8")),
+            ))
+            .unwrap();
+        project
+            .create_object(ObjectInput::new(
+                "second",
+                VACUUM,
+                cuboid(("25", "2", "2"), ("32", "8", "8")),
+            ))
+            .unwrap();
+        plane_wave(&mut project, "0", "0", "0");
+        let mut setup = SolverSetup::new("fdtd_3d").with("cells_per_wavelength", "10");
+        if let Some(mut rule) = rule {
+            rule.nodes = vec![first];
+            setup.mesh_rules.push(rule);
+        }
+        let setup = project
+            .create_setup(SetupInput {
+                name: "td".into(),
+                setup,
+            })
+            .unwrap();
+        let spec = JobSpec::new(&project, setup, None).unwrap();
+        let mesh =
+            crate::jobs::solver::mesh_job(&spec, &Fdtd3d.info(), &super::Rectilinear3d).unwrap();
+        real(&mesh.arrays["x"].array.data).to_vec()
+    };
+    let largest = |nodes: &[f64], (low, high): (f64, f64)| {
+        nodes
+            .windows(2)
+            .filter(|pair| pair[0] >= low * 1e-3 - 1e-9 && pair[1] <= high * 1e-3 + 1e-9)
+            .map(|pair| pair[1] - pair[0])
+            .fold(0.0, f64::max)
+    };
+    let has = |nodes: &[f64], at: f64| nodes.iter().any(|x| (x - at * 1e-3).abs() < 1e-9);
+    let plain = mesh_with(None);
+    assert!(has(&plain, 5.0) && has(&plain, 12.0));
+    assert!(largest(&plain, (5.0, 12.0)) > 1e-3);
+    // Cells of 0.5 mm over the first block (mm in the project's units),
+    // the second untouched.
+    let mut rule = crate::data::setup::MeshRule::over(Vec::new());
+    rule.step = Some("0.5".to_owned());
+    let refined = mesh_with(Some(rule.clone()));
+    assert!(largest(&refined, (5.0, 12.0)) <= 0.5e-3 + 1e-9);
+    assert!(largest(&refined, (25.0, 32.0)) > 1e-3);
+    // Ten cells across it instead.
+    let mut across = crate::data::setup::MeshRule::over(Vec::new());
+    across.cells_across = Some("10".to_owned());
+    let across = mesh_with(Some(across));
+    assert!(largest(&across, (5.0, 12.0)) <= 0.7e-3 + 1e-9);
+    // Ignored, it places no lines of its own.
+    let mut ignored = crate::data::setup::MeshRule::over(Vec::new());
+    ignored.ignore = true;
+    let ignored = mesh_with(Some(ignored));
+    assert!(!has(&ignored, 5.0) && !has(&ignored, 12.0));
+    assert!(has(&ignored, 25.0) && has(&ignored, 32.0));
+}
+
+#[test]
+fn a_beveled_booleans_operand_faces_lie_on_mesh_lines() {
+    // A base with a post on it, filleted where they meet: the base's top
+    // face is inside the union's box, and must still be a mesh line.
+    use crate::data::{
+        edge_bevels::BooleanBevel,
+        node::{NodeInput, NodePatch, Operation},
+    };
+    let mut project = project(("40", "40", "40"), Boundary::Open, Boundary::Open);
+    let stand = project
+        .create_node(NodeInput::boolean(
+            "stand",
+            Operation::Union,
+            PEC,
+            vec![
+                NodeInput::operand("base", cuboid(("10", "10", "5"), ("30", "30", "11"))),
+                NodeInput::operand(
+                    "post",
+                    Shape::Cylinder {
+                        start: point("20", "20", "5"),
+                        end: point("20", "20", "30"),
+                        radius: "3".into(),
+                        inner_radius: None,
+                    },
+                ),
+            ],
+        ))
+        .unwrap();
+    project
+        .update_node(
+            stand,
+            NodePatch {
+                bevels: Some(vec![BooleanBevel {
+                    between: ["base.z_max".into(), "post.side".into()],
+                    fillet: Some("2".into()),
+                    chamfer: None,
+                }]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    plane_wave(&mut project, "0", "0", "0");
+    let setup = project
+        .create_setup(SetupInput {
+            name: "td".into(),
+            setup: SolverSetup::new("fdtd_3d").with("cells_per_wavelength", "10"),
+        })
+        .unwrap();
+    let spec = JobSpec::new(&project, setup, None).unwrap();
+    let mesh = crate::jobs::solver::mesh_job(&spec, &Fdtd3d.info(), &super::Rectilinear3d).unwrap();
+    let z = real(&mesh.arrays["z"].array.data).to_vec();
+    assert!(z.iter().any(|z| (z - 11e-3).abs() < 1e-9), "{z:?}");
+}

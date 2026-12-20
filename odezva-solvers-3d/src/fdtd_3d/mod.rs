@@ -146,6 +146,7 @@ impl Solver for Fdtd3d {
                 lumped_elements: true,
                 diodes: true,
                 simultaneous: true,
+                mesh_rules: true,
                 boundaries: vec![
                     Boundary::Electric,
                     Boundary::Magnetic,
@@ -432,6 +433,146 @@ fn mesh_spec() -> DiagnosticSpec {
         "small",
         "The mesh lines along x, y and z, cell sizes and the time step.",
     )
+}
+
+/// What each kind of model part a mesh rule ignores, in the materials'
+/// order.
+#[derive(Default)]
+struct Ignored {
+    objects: Vec<bool>,
+    sheets: Vec<bool>,
+    wires: Vec<bool>,
+}
+
+/// One mesh rule over the model's parts, in meters.
+struct Rule {
+    /// The boxes (x0, y0, z0, x1, y1, z1) it selects.
+    boxes: Vec<[f64; 6]>,
+    step: f64,
+    /// Cells across each box; 0 for none.
+    across: f64,
+    edge: Option<f64>,
+    buffer: f64,
+}
+
+/// A setup's mesh rules over the model's parts.
+struct MeshRules {
+    rules: Vec<Rule>,
+    ignored: Ignored,
+}
+
+impl MeshRules {
+    fn new(
+        rules: &[crate::data::setup::MeshRule<crate::expressions::engine::ExpressionValue>],
+        materials: &medium::Materials,
+    ) -> Result<Self, String> {
+        let mut ignored = Ignored {
+            objects: vec![false; materials.objects.len()],
+            sheets: vec![false; materials.resistive.len()],
+            wires: vec![false; materials.wires.len()],
+        };
+        let mut list = Vec::new();
+        for (index, rule) in rules.iter().enumerate() {
+            let value = |field: &Option<crate::expressions::engine::ExpressionValue>,
+                         name: &str| {
+                field
+                    .as_ref()
+                    .map(|value| {
+                        value.constant().ok_or_else(|| {
+                            format!("mesh rule {}'s {name} is not constant", index + 1)
+                        })
+                    })
+                    .transpose()
+            };
+            let step = value(&rule.step, "step")?.unwrap_or(f64::INFINITY);
+            let across = value(&rule.cells_across, "cells across")?.unwrap_or(0.0);
+            let edge = value(&rule.edge_step, "edge step")?;
+            let buffer = value(&rule.buffer, "buffer")?.unwrap_or(3.0);
+            let mut boxes = Vec::new();
+            for (object, nodes) in materials
+                .objects
+                .iter()
+                .zip(&materials.object_nodes)
+                .enumerate()
+            {
+                if nodes.1.iter().any(|id| rule.nodes.contains(id)) {
+                    boxes.push(nodes.0.1);
+                    ignored.objects[object] |= rule.ignore;
+                }
+            }
+            for (sheet, sheet_ignored) in materials.resistive.iter().zip(&mut ignored.sheets) {
+                if rule.nodes.contains(&sheet.id) {
+                    boxes.push(sheet.bounds);
+                    *sheet_ignored |= rule.ignore;
+                }
+            }
+            for (wire, wire_ignored) in materials.wires.iter().zip(&mut ignored.wires) {
+                if rule.nodes.contains(&wire.id) {
+                    for (_, from, to) in &wire.runs {
+                        boxes.push([
+                            from[0].min(to[0]),
+                            from[1].min(to[1]),
+                            from[2].min(to[2]),
+                            from[0].max(to[0]),
+                            from[1].max(to[1]),
+                            from[2].max(to[2]),
+                        ]);
+                    }
+                    *wire_ignored |= rule.ignore;
+                }
+            }
+            list.push(Rule {
+                boxes,
+                step,
+                across,
+                edge,
+                buffer: buffer.max(0.0),
+            });
+        }
+        Ok(Self {
+            rules: list,
+            ignored,
+        })
+    }
+
+    /// The cells the rules ask for along `axis` within `range`: over each
+    /// box, and around its faces.
+    fn targets(&self, axis: usize, (start, end): (f64, f64)) -> Vec<Target> {
+        let mut targets = Vec::new();
+        let mut push = |low: f64, high: f64, size: f64| {
+            let (low, high) = (low.max(start), high.min(end));
+            if size.is_finite() && size > 0.0 && high >= low {
+                targets.push(Target {
+                    start: low,
+                    end: high,
+                    size,
+                });
+            }
+        };
+        for Rule {
+            boxes,
+            step,
+            across,
+            edge,
+            buffer,
+        } in &self.rules
+        {
+            for bounds in boxes {
+                let (low, high) = (bounds[axis], bounds[axis + 3]);
+                let mut size = *step;
+                if *across > 0.0 && high > low {
+                    size = size.min((high - low) / across);
+                }
+                push(low - buffer * size, high + buffer * size, size);
+                if let Some(edge) = edge {
+                    for face in [low, high] {
+                        push(face - buffer * edge, face + buffer * edge, *edge);
+                    }
+                }
+            }
+        }
+        targets
+    }
 }
 
 /// The shapes an outline is made of, inside booleans and beveled ones.
@@ -1099,12 +1240,13 @@ impl<'a> Problem<'a> {
             }
             b
         };
+        let rules = MeshRules::new(&input.setup.setup.mesh_rules, &materials)?;
         // Where metal ends along an axis: conductors', sheets' and wires'
         // faces, which edge refinement surrounds.
         let metal_faces = |axis: usize| {
             let mut faces = Vec::new();
-            for (outline, bounds, material) in &materials.objects {
-                if !materials.media[*material].pec {
+            for (index, (outline, bounds, material)) in materials.objects.iter().enumerate() {
+                if !materials.media[*material].pec || rules.ignored.objects[index] {
                     continue;
                 }
                 faces.extend([bounds[axis], bounds[axis + 3]]);
@@ -1114,11 +1256,13 @@ impl<'a> Problem<'a> {
                     faces.extend(along(&b.min).into_iter().chain(along(&b.max)));
                 }
             }
-            for sheet in &materials.resistive {
-                faces.extend([sheet.bounds[axis], sheet.bounds[axis + 3]]);
+            for (sheet, &ignored) in materials.resistive.iter().zip(&rules.ignored.sheets) {
+                if !ignored {
+                    faces.extend([sheet.bounds[axis], sheet.bounds[axis + 3]]);
+                }
             }
-            for medium::Wire { runs, .. } in &materials.wires {
-                for (_, from, to) in runs {
+            for (wire, &ignored) in materials.wires.iter().zip(&rules.ignored.wires) {
+                for (_, from, to) in wire.runs.iter().filter(|_| !ignored) {
                     faces.extend([from[axis], to[axis]]);
                 }
             }
@@ -1161,28 +1305,35 @@ impl<'a> Problem<'a> {
                     });
                 }
             }
+            targets.extend(rules.targets(axis, (start, end)));
             breakpoints.extend(edges.breakpoints(axis));
             breakpoints.extend(
                 path_ends
                     .iter()
                     .filter_map(|point| [point.x, point.y, point.z][axis]),
             );
-            for sheet in &materials.resistive {
-                breakpoints.push(sheet.bounds[axis]);
-                breakpoints.push(sheet.bounds[axis + 3]);
+            for (sheet, &ignored) in materials.resistive.iter().zip(&rules.ignored.sheets) {
+                if !ignored {
+                    breakpoints.push(sheet.bounds[axis]);
+                    breakpoints.push(sheet.bounds[axis + 3]);
+                }
             }
-            for medium::Wire { runs, .. } in &materials.wires {
-                for (_, from, to) in runs {
+            for (wire, &ignored) in materials.wires.iter().zip(&rules.ignored.wires) {
+                for (_, from, to) in wire.runs.iter().filter(|_| !ignored) {
                     breakpoints.push(from[axis]);
                     breakpoints.push(to[axis]);
                 }
             }
-            for (outline, bounds, material) in &materials.objects {
+            for (index, (outline, bounds, material)) in materials.objects.iter().enumerate() {
+                if rules.ignored.objects[index] {
+                    continue;
+                }
                 breakpoints.push(bounds[axis]);
                 breakpoints.push(bounds[axis + 3]);
-                // A boolean's shapes' own faces, too.
-                if outline.leaves().len() > 1 {
-                    for leaf in outline.leaves() {
+                // A boolean's shapes' own faces, too, beveled or not.
+                let shapes = shapes_within(outline);
+                if shapes.len() > 1 {
+                    for leaf in shapes {
                         let b = leaf.bounds();
                         let along = |p: &crate::data::geometry::Point<f64>| [p.x, p.y, p.z][axis];
                         breakpoints.extend(along(&b.min).into_iter().chain(along(&b.max)));

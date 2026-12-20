@@ -18,12 +18,16 @@
         planeShapeLabels,
         shapeIn,
         shapeLabels,
+        solidIn,
+        solidTypes,
+        type SolidType,
         shapeSource,
         withField,
         formatPoints,
         parsePoints,
         type PlaneShapeType
     } from '$lib/shapes';
+    import { solid, solidBounds } from '$lib/solids';
     import ExprInput from './ExprInput.svelte';
 
     let {
@@ -55,6 +59,19 @@
         const form = outline(shape);
         const bounds = form ? outlineBounds(form) : { x: [0, 10], z: [0, 10] };
         return commit(shapeIn(type, bounds.x as [number, number], bounds.z as [number, number]));
+    }
+
+    /** Another solid keeps the box of the current one, its axis along z. */
+    function changeSolid(type: SolidType) {
+        const form = solid(shape);
+        const bounds = form ? solidBounds(form) : { min: [0, 0, 0], max: [10, 10, 10] };
+        return commit(
+            solidIn(
+                type,
+                bounds.min as [number, number, number],
+                bounds.max as [number, number, number]
+            )
+        );
     }
 
     const num = (info: ExprInfo | undefined) =>
@@ -321,10 +338,26 @@
 {/snippet}
 
 <div class="grid gap-3">
-    {#if space || isSolid(shape.type)}
+    {#if space}
+        <label class="flex w-48 flex-col gap-1">
+            <span class="label">Shape</span>
+            <select
+                class="control"
+                value={shape.type}
+                title="Another shape keeps this one's box, its axis along z"
+                onchange={(event) => changeSolid(event.currentTarget.value as SolidType)}>
+                {#each solidTypes as type (type)}
+                    <option value={type}>{type === 'box' ? 'Box' : shapeLabels[type]}</option>
+                {/each}
+                {#if !(solidTypes as readonly string[]).includes(shape.type)}
+                    <option value={shape.type} disabled>{shapeLabels[shape.type]}</option>
+                {/if}
+            </select>
+        </label>
+    {:else if isSolid(shape.type)}
         <div class="flex w-48 flex-col gap-1">
             <span class="label">Shape</span>
-            <span>{space && shape.type === 'box' ? 'Box' : shapeLabels[shape.type]}</span>
+            <span>{shapeLabels[shape.type]}</span>
         </div>
     {:else}
         <label class="flex w-48 flex-col gap-1">

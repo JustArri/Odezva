@@ -58,7 +58,8 @@
   selected object.
 - Only plain numbers move. An end written as `30 + d` cannot be dragged; edit
   the expression instead.
-- **Mesh:** the mesh button draws the mesh a setup's mesher makes of the
+- **Mesh:** the mesh button, in the Geometry section only and off on
+  every load, draws the mesh a setup's mesher makes of the
   updated model: a line at every node, the PMLs shaded outside the
   domain, and a strip under the objects coloring each cell by its cells
   per wavelength (green 20 or more, amber 10 to 20, red fewer). Above the
@@ -99,7 +100,8 @@ and blue z, each lettered at its tip.
   keeping the distance and the direction.
 - *See through* (the eye) draws every solid translucent, to show what lies
   inside others.
-- **Mesh:** the grid-lines button draws the mesh a setup's mesher makes
+- **Mesh:** the grid-lines button (in the Geometry section only, and off
+  on every load, as meshing a large model takes time) draws the mesh a setup's mesher makes
   of the updated model on one plane, normal to x, y or z (yz, xz or xy,
   moved line by line with the slider): its lines, with the PML tinted
   around the extent, whose box is drawn. Along the extent's edges, bands
@@ -117,11 +119,13 @@ and blue z, each lettered at its tip.
   face; in the outputs section a probe shows as a dot, a monitor as its
   region's box, a voltage as its path, a dot at its start and an arrow at
   its end, and a current as its loop with an arrow the way it runs. Paths
-  and loops lie where the solver takes them once the mesh is shown: a
-  path's ends on the nearest mesh lines, a loop's sides and plane on the
-  nearest cell centers.
+  and loops are drawn as given; the solver takes a path's ends to the
+  nearest mesh lines and a loop's sides and plane to the nearest cell
+  centers.
 - Shapes and transforms are edited in the form: x, y and z, and the axis a
-  rotation turns about.
+  rotation turns about. *Shape* turns an object into a box, sphere,
+  ellipsoid, cylinder, cone, torus or extrusion filling the same box,
+  its axis along z; a revolve is written in the API.
 
 ## Points and regions
 
@@ -145,8 +149,7 @@ the domain with its padding, the objects' bounding box (dashed), the
 objects in their material colors in the list's order (the last in front),
 each face's boundary, ports on their faces and plane waves as arrows. In
 the outputs section it draws the selected output as the 3D view does: a
-probe's point, a monitor's region, a voltage's path or a current's loop,
-snapped to the mesh while it is shown.
+probe's point, a monitor's region, a voltage's path or a current's loop.
 
 - **The list's order is the drawing order**: the last entry is in front
   and wins where objects overlap. Drag rows to reorder them: the dragged
@@ -155,6 +158,9 @@ snapped to the mesh while it is shown.
   middle of a group, outlined, puts it last inside. The empty space below
   the rows puts it last at the top. Alt+↑/↓ in the list and the Order
   buttons in the form move the selected entry one place.
+- **Delete** (or Backspace) deletes the selected node in every view, the
+  3D one included, outside a field. Deleting anything Undo can bring
+  back asks nothing; deleting jobs, runs and saved files still asks.
 - **Geometry is a tree**: groups (the shapes icon) hold objects and
   groups, and can be collapsed. *New* and the shapes button add an object
   or a group to the selected group. *In group* in a form moves an entry to
@@ -174,8 +180,8 @@ snapped to the mesh while it is shown.
   [Geometry](project/geometry.md#transforms)); its form shows the same
   values, and *Pivot to middle* moves the pivot without moving anything.
   A transform with expressions is edited in the form only.
-- **Mesh:** the grid-lines button draws the mesh a setup's mesher makes
-  of the updated model, as in 1D: its lines along x and z, thinned where
+- **Mesh:** the grid-lines button (Geometry section only) draws the mesh
+  a setup's mesher makes of the updated model, as in 1D: its lines along x and z, thinned where
   they would crowd, the PML shaded around the extent, and cells with fewer
   than 20 cells per wavelength in amber, fewer than 10 in red. Above the
   canvas it names the setup (a picker when there are several) and gives

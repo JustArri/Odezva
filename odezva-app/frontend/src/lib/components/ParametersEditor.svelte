@@ -57,13 +57,7 @@
         }
     }
 
-    async function remove(id: number, parameterName: string) {
-        const answer = await ask(
-            `Delete parameter ‘${parameterName}’?`,
-            'Expressions that use it will report it as unresolved until it is defined again.',
-            [{ label: 'Delete', value: 'delete', tone: 'danger' }]
-        );
-        if (answer !== 'delete') return;
+    async function remove(id: number) {
         try {
             await edits.parameters.remove(store, id);
         } catch (failure) {
@@ -148,7 +142,7 @@
                             class="text-faint hover:bg-danger-soft hover:text-danger rounded p-1.5 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100"
                             aria-label="Delete {parameter.name}"
                             title="Delete"
-                            onclick={() => remove(parameter.id, parameter.name)}>
+                            onclick={() => remove(parameter.id)}>
                             <Icon icon={trash} class="size-4" />
                         </button>
                     </td>

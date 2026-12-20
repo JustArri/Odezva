@@ -2,7 +2,9 @@
 
 Status: proposed on 2026-12-20; the user chose the recommendations
 below, to be built in the order of the proposal. Phase 1 (global
-settings) built on 2026-12-20.
+settings) and phase 2's format and 3D mesher (mesh rules) built on
+2026-12-20; per CST, a rule's volume step applies over each selected
+part's box, not over the selection's union.
 
 The rectilinear meshers size cells by the wavelength in each material,
 put lines at objects' boxes and, since 2026-12-20, refine across curved

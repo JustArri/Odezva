@@ -10,7 +10,6 @@
         SweepValues,
         SweptParameter
     } from '$lib/generated/editor/models';
-    import { ask } from '$lib/state/dialog.svelte';
     import type { ProjectStore } from '$lib/state/project.svelte';
     import { RunRefused, runSweep } from '$lib/state/jobs.svelte';
     import type { SplitBy } from '$lib/generated/runtime/models';
@@ -143,10 +142,6 @@
     }
 
     async function remove(target: SweepInfo) {
-        const answer = await ask(`Delete sweep ‘${target.name}’?`, 'Undo brings it back.', [
-            { label: 'Delete', value: 'delete', tone: 'danger' }
-        ]);
-        if (answer !== 'delete') return;
         await run(async () => {
             await edits.sweeps.remove(store, target.id);
             await select(store.id, 'sweeps', null);

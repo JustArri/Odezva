@@ -475,7 +475,10 @@ impl<'a> Geometry<'a> {
         let size = space.layout.size();
         let mut grid = WireGrid::default();
         let mut seen = HashSet::new();
-        for super::medium::Wire { name, radius, runs } in &self.materials.wires {
+        for super::medium::Wire {
+            name, radius, runs, ..
+        } in &self.materials.wires
+        {
             let node = |axis: usize, value: f64| -> Result<usize, String> {
                 let line = &space.lines[axis];
                 let k = (line.first..=line.last)

@@ -733,3 +733,67 @@ export function parsePoints(text: string): PointString[] {
         throw new Error(`a polygon needs at least 3 points, not ${points.length}`);
     return points;
 }
+
+/** The solids a 3D object can be turned into from the form. */
+export const solidTypes = [
+    'box',
+    'sphere',
+    'ellipsoid',
+    'cylinder',
+    'cone',
+    'torus',
+    'extrusion'
+] as const satisfies ShapeType[];
+export type SolidType = (typeof solidTypes)[number];
+
+/** A solid of `type` filling the box from `min` to `max`, its axis along z. */
+export function solidIn(
+    type: SolidType,
+    [x0, y0, z0]: [number, number, number],
+    [x1, y1, z1]: [number, number, number]
+): ShapeString {
+    const [cx, cy, cz] = [(x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2];
+    const [hx, hy, hz] = [(x1 - x0) / 2, (y1 - y0) / 2, (z1 - z0) / 2];
+    const across = Math.min(hx, hy);
+    const at = (x: number, y: number, z: number) => ({ x: fmt(x), y: fmt(y), z: fmt(z) });
+    switch (type) {
+        case 'box':
+            return { type, min: at(x0, y0, z0), max: at(x1, y1, z1) };
+        case 'sphere':
+            return { type, center: at(cx, cy, cz), radius: fmt(Math.min(hx, hy, hz)) };
+        case 'ellipsoid':
+            return { type, center: at(cx, cy, cz), radii: { x: fmt(hx), y: fmt(hy), z: fmt(hz) } };
+        case 'cylinder':
+            return { type, start: at(cx, cy, z0), end: at(cx, cy, z1), radius: fmt(across) };
+        case 'cone':
+            return {
+                type,
+                start: at(cx, cy, z0),
+                end: at(cx, cy, z1),
+                radius: fmt(across),
+                end_radius: fmt(across / 2)
+            };
+        case 'torus': {
+            const tube = Math.min(across / 3, hz);
+            return {
+                type,
+                center: at(cx, cy, cz),
+                axis: 'z',
+                radius: fmt(across - tube),
+                tube_radius: fmt(tube)
+            };
+        }
+        case 'extrusion':
+            return {
+                type,
+                axis: 'z',
+                from: fmt(z0),
+                to: fmt(z1),
+                profile: {
+                    type: 'box',
+                    min: { x: fmt(x0), y: fmt(y0) },
+                    max: { x: fmt(x1), y: fmt(y1) }
+                }
+            };
+    }
+}

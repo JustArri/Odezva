@@ -5258,6 +5258,7 @@ mod tests {
             lumped_elements: false,
             diodes: false,
             simultaneous: false,
+            mesh_rules: false,
             boundaries: vec![crate::data::domain::Boundary::Open],
             shapes: vec![crate::data::object::ShapeKind::Box],
             excitations: vec![
@@ -6040,6 +6041,7 @@ mod tests {
                 simultaneous: None,
                 diagnostics: Vec::new(),
                 disabled: Disabled::default(),
+                mesh_rules: Vec::new(),
             },
         }
     }
@@ -8583,6 +8585,52 @@ mod tests {
             project.set_tag_enabled("shell", true).unwrap(),
             [group, last]
         );
+    }
+
+    #[test]
+    fn mesh_rules_select_nodes_and_tags_and_forget_deleted_nodes() {
+        use crate::data::setup::MeshRule;
+        let mut project = project();
+        let first = add(&mut project, "0", "10");
+        let group = project
+            .create_node(NodeInput {
+                tags: vec!["fine".into()],
+                ..NodeInput::group("middle")
+            })
+            .unwrap();
+        let inside = project
+            .create_object(ObjectInput {
+                parent: Some(group),
+                ..ObjectInput::new("inside", VACUUM, Shape::interval("10", "20"))
+            })
+            .unwrap();
+        let mut input = setup("rules", &[], None);
+        let mut by_node = MeshRule::over(vec![first]);
+        by_node.step = Some("0.5".into());
+        let mut by_tag = MeshRule::over(Vec::new());
+        by_tag.tags = vec!["fine".into()];
+        input.setup.mesh_rules = vec![by_node, by_tag];
+        let id = project.create_setup(input.clone()).unwrap();
+        let model = project.update_model().clone();
+        let rules = &model.setups[0].setup.mesh_rules;
+        assert_eq!(rules[0].nodes, [first]);
+        // Units: a length in meters.
+        assert_eq!(rules[0].step.as_ref().unwrap().constant(), Some(0.5e-3));
+        assert_eq!(rules[1].nodes, [group, inside]);
+        assert!(rules[1].tags.is_empty());
+
+        input.setup.mesh_rules[0].nodes = vec![NodeId(999)];
+        assert!(matches!(
+            project.create_setup(input.clone()),
+            Err(ProjectError::InvalidSetup(_))
+        ));
+        input.setup.mesh_rules[0].nodes.clear();
+        input.setup.mesh_rules[0].tags = vec![" bad".into()];
+        assert!(project.create_setup(input).is_err());
+
+        project.delete_node(first, false).unwrap();
+        let stored = &project.setup(id).unwrap().setup.mesh_rules;
+        assert!(stored[0].nodes.is_empty());
     }
 
     #[test]

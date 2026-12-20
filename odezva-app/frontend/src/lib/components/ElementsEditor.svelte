@@ -16,7 +16,6 @@
     import { middlePoint, pathEnd, pointText } from '$lib/points';
     import { parseTouchstone } from '$lib/touchstoneImport';
     import { freshName } from '$lib/materials';
-    import { ask } from '$lib/state/dialog.svelte';
     import type { ProjectStore } from '$lib/state/project.svelte';
     import { select, selectedId } from '$lib/selection';
     import { toSource } from '$lib/source';
@@ -284,10 +283,6 @@
     }
 
     async function remove(target: ElementInfo) {
-        const answer = await ask(`Delete element ‘${target.name}’?`, 'Undo brings it back.', [
-            { label: 'Delete', value: 'delete', tone: 'danger' }
-        ]);
-        if (answer !== 'delete') return;
         await attempt(async () => {
             await edits.elements.remove(store, target.id);
             await select(store.id, 'elements', null);

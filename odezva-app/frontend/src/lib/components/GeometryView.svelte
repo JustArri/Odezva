@@ -27,7 +27,7 @@
         ticks,
         type Endpoint
     } from '$lib/geometry';
-    import { appendObject, confirmDeleteObject, splitObject } from '$lib/objects';
+    import { appendObject, deleteObject, splitObject } from '$lib/objects';
     import { cssColor } from '$lib/materials';
     import { waveFace } from '$lib/excitations';
     import { formatNumber, lengthUnits, timeScale, timeUnits } from '$lib/units';
@@ -662,7 +662,7 @@
     const removeObject = (id: number) =>
         act(async () => {
             const target = objectOf(details, id);
-            if (target && (await confirmDeleteObject(store, target))) {
+            if (target && (await deleteObject(store, target))) {
                 await select(store.id, 'geometry', null);
             }
         });
@@ -1364,20 +1364,22 @@
             onclick={() => (ui.sampledColors = !ui.sampledColors)}>
             <Icon icon={palette} class="size-3.5" />
         </button>
-        <button
-            type="button"
-            class={['btn btn-ghost btn-sm size-6 px-0', meshes.setting.show && 'text-accent']}
-            title={!details.setups.length
-                ? 'Add a setup to see the mesh its mesher makes'
-                : meshes.setting.show
-                  ? 'Hide the mesh'
-                  : 'Show the mesh a setup’s mesher makes of the model'}
-            aria-label="Mesh"
-            aria-pressed={meshes.setting.show}
-            disabled={!details.setups.length}
-            onclick={meshes.toggle}>
-            <Icon icon={gridLines} class="size-3.5" />
-        </button>
+        {#if section === 'geometry'}
+            <button
+                type="button"
+                class={['btn btn-ghost btn-sm size-6 px-0', meshes.setting.show && 'text-accent']}
+                title={!details.setups.length
+                    ? 'Add a setup to see the mesh its mesher makes'
+                    : meshes.setting.show
+                      ? 'Hide the mesh'
+                      : 'Show the mesh a setup’s mesher makes of the model'}
+                aria-label="Mesh"
+                aria-pressed={meshes.setting.show}
+                disabled={!details.setups.length}
+                onclick={meshes.toggle}>
+                <Icon icon={gridLines} class="size-3.5" />
+            </button>
+        {/if}
         <button
             type="button"
             class="btn btn-ghost btn-sm size-6 px-0"

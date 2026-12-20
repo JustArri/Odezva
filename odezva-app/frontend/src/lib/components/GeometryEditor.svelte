@@ -24,8 +24,8 @@
         appendGroup,
         appendObject,
         combine,
-        confirmDeleteGroup,
-        confirmDeleteObject,
+        deleteGroup,
+        deleteObject,
         wrapInCopies,
         type CopyKind
     } from '$lib/objects';
@@ -272,12 +272,30 @@
 
     const removeObject = (target: ObjectInfo | ConductorInfo | MeshInfo) =>
         attempt(async () => {
-            if (await confirmDeleteObject(store, target)) await select(store.id, 'geometry', null);
+            if (await deleteObject(store, target)) await select(store.id, 'geometry', null);
         });
     const removeGroup = (target: HolderInfo) =>
         attempt(async () => {
-            if (await confirmDeleteGroup(store, target)) await select(store.id, 'geometry', null);
+            if (await deleteGroup(store, target)) await select(store.id, 'geometry', null);
         });
+
+    /** Delete or Backspace deletes the selected node, in any view; Undo brings it back. */
+    function deleteKey(event: KeyboardEvent) {
+        if (event.key !== 'Delete' && event.key !== 'Backspace') return;
+        if (event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey) return;
+        const editing =
+            event.target instanceof Element &&
+            event.target.closest('input, textarea, select, [contenteditable]');
+        if (editing) return;
+        const target = object ?? conductor ?? meshNode;
+        if (target) {
+            event.preventDefault();
+            removeObject(target);
+        } else if (group) {
+            event.preventDefault();
+            removeGroup(group);
+        }
+    }
 
     /** A sheet's profile on the plane across `axis`, its box's values kept in order. */
     function reaxis(sheet: Extract<ConductorInfo, { kind: 'sheet' }>, axis: Axis): ShapeString {
@@ -1566,3 +1584,5 @@
         {/if}
     </div>
 </div>
+
+<svelte:window onkeydown={deleteKey} />
