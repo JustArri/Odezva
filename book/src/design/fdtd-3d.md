@@ -344,7 +344,11 @@ GPU ([solver](../solvers/fdtd-3d-gpu.md)), as `fdtd_2d_gpu` was but for:
   and the next batch first puts their E as the replay solved it back
   (`solved_e`). Porting the diode's model to f32 shaders would have
   doubled the engine and its convergence; the round trip costs some
-  0.5 ms a step instead. Against the CPU, a strip line with a
+  0.5 ms a step instead. Since the same day the next step is encoded
+  while the GPU takes this one, its drives written only once the CPU
+  has solved (`prepare`, then `send`): 5–7% faster, the rest being the
+  submission's and the read-back's own latency, which only solving the
+  diodes on the GPU would remove. Against the CPU, a strip line with a
   discrete port, a parallel RLC and a time-varying series one agrees to
   10⁻⁶ in S₁₁ and the balance, sources and a lossy plate and sphere to
   10⁻⁶ of the peak, and a diode and a resistor–diode circuit driven into

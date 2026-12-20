@@ -64,10 +64,12 @@ the elements' books, the ports' waves and the energy balance are the
 3D FDTD's own. Diodes and circuits solve each step by Newton's method,
 which stays on the CPU: with one in the setup the GPU takes one step at
 a time, the CPU solves them from the E the step left, and their E goes
-back before the next step. That costs some 0.5 ms a step on an RTX 3090
-under WSL, so a run with a diode pays on a large grid: a diode beside
-the sphere below took 2.6 s against the 3D FDTD's 3.5 s at 20 cells per
-wavelength, and 5.1 s against 35 s at 40. A lossy
+back before the next step, which the CPU encodes while the GPU takes the
+one before. Submitting it and reading it back still cost some 0.5 ms a
+step on an RTX 3090 under WSL, so a run with a diode pays on a large
+grid: a diode beside the sphere below took 2.5 s against the 3D FDTD's
+3.5 s at 20 cells per wavelength, and 4.9 s against 35 s at 40 (607
+steps a second, against 875 without the diode). A lossy
 metal's walls add their surface impedance's memory in the walls' kernel,
 and a kernel after H's corrections steps the impedance's currents and
 keeps what the energy balance reads.

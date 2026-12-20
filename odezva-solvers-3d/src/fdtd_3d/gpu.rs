@@ -218,6 +218,18 @@ struct Set {
     bind_groups: Vec<wgpu::BindGroup>,
 }
 
+/// A batch encoded, its drives not yet written.
+pub(super) struct Prepared {
+    commands: wgpu::CommandBuffer,
+    first: usize,
+    reads: Vec<Vec<u32>>,
+    set: usize,
+    offsets: Vec<usize>,
+    slots: Vec<Option<usize>>,
+    gathered: u64,
+    partials: u64,
+}
+
 /// A batch on its way.
 struct Pending {
     first: usize,
@@ -287,8 +299,9 @@ pub(super) struct Gpu {
     /// then the surfaces' middle H and wall's E.
     extras: usize,
     /// Whether a diode's or a circuit's step is solved on the CPU between
-    /// the GPU's, so that a batch takes one step.
+    /// the GPU's, so that a batch takes one step; and those sheets.
     sync: bool,
+    solved: Vec<usize>,
     /// The field sets: 2 for a Bloch-periodic run, its real and imaginary
     /// parts, each in its own range of the buffers that hold state.
     parts: usize,
@@ -1153,6 +1166,9 @@ impl Gpu {
                 })
                 .collect(),
             sync: lumped.first.iter().any(Option::is_none),
+            solved: (0..sheet_count)
+                .filter(|&k| lumped.first[k].is_none())
+                .collect(),
             parts,
             samples,
             extras: extra_count,
@@ -1249,29 +1265,24 @@ impl Gpu {
         &current.gathered.values[at..at + self.extras]
     }
 
-    /// Starts stepping the fields from step `first`, one step per entry of
-    /// `reads` and field set, which says what to gather after it (step by
-    /// step, each set's in turn); `drives` holds each step's sources, a
-    /// row of every wave's, and `energy` whether to sum the energy after
-    /// it.
-    pub fn submit(
+    /// Encodes stepping the fields from step `first`, one step per entry
+    /// of `reads` and field set, which says what to gather after it (step
+    /// by step, each set's in turn), and `energy` whether to sum the
+    /// energy after it. [`Gpu::send`] submits it with its drives, so that
+    /// a batch is encoded while the GPU steps the one before and only the
+    /// drives wait for what the CPU solves between steps.
+    pub fn prepare(
         &mut self,
         first: usize,
         reads: Vec<Vec<u32>>,
-        drives: &[f32],
         energy: &[bool],
-    ) -> Result<(), String> {
-        assert!(self.pending.len() < 2, "two batches at most are pending");
+    ) -> Result<Prepared, String> {
         let parts = self.parts;
         let steps = reads.len() / parts;
         assert!(steps <= BATCH);
         let set = self.next_set;
         self.next_set = 1 - set;
         let buffers = &self.sets[set];
-        if !drives.is_empty() {
-            self.queue
-                .write_buffer(&buffers.drives, 0, bytemuck::cast_slice(drives));
-        }
         let mut offsets = Vec::with_capacity(reads.len() + 1);
         let mut indices: Vec<u32> = Vec::new();
         let mut uniforms = vec![0u8; STEP_STRIDE as usize * reads.len()];
@@ -1431,18 +1442,47 @@ impl Gpu {
                 partials,
             );
         }
-        let index = self.queue.submit([encoder.finish()]);
-        self.pending.push_back(Pending {
+        Ok(Prepared {
+            commands: encoder.finish(),
             first,
             reads,
             set,
-            index,
             offsets,
             slots,
             gathered,
             partials,
+        })
+    }
+
+    /// Writes a prepared batch's drives and submits it.
+    pub fn send(&mut self, batch: Prepared, drives: &[f32]) {
+        assert!(self.pending.len() < 2, "two batches at most are pending");
+        if !drives.is_empty() {
+            self.queue.write_buffer(
+                &self.sets[batch.set].drives,
+                0,
+                bytemuck::cast_slice(drives),
+            );
+        }
+        let index = self.queue.submit([batch.commands]);
+        self.pending.push_back(Pending {
+            first: batch.first,
+            reads: batch.reads,
+            set: batch.set,
+            index,
+            offsets: batch.offsets,
+            slots: batch.slots,
+            gathered: batch.gathered,
+            partials: batch.partials,
         });
-        Ok(())
+    }
+
+    /// Puts each diode's and circuit's sheet E as the CPU solved it,
+    /// `solved`, into a prepared one-step batch's `drives`.
+    pub fn put_solved(&self, drives: &mut [f32], solved: &[f64]) {
+        for &k in &self.solved {
+            drives[self.waves + self.values + k] = solved[k] as f32;
+        }
     }
 
     /// Where the partial sums sit in the staging buffer, bytes.
