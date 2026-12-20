@@ -491,8 +491,8 @@ impl JobManager {
         Ok(scored)
     }
 
-    /// Closes study `id`: it takes no more points, and finishes once those
-    /// it has have run.
+    /// Closes study `id`: it takes no more points, drops a batch waiting
+    /// for approval, and finishes once those it has have run.
     pub fn close_study(&self, id: JobId) -> Result<Study, JobsError> {
         let mut studies = self.studies.lock().unwrap();
         let Some(open) = studies.get_mut(&id) else {
@@ -500,6 +500,7 @@ impl JobManager {
             return Err(self.not_open(id));
         };
         open.study.closed = true;
+        open.study.proposal = None;
         self.store.save_study(id, &open.study)?;
         Ok(open.study.clone())
     }

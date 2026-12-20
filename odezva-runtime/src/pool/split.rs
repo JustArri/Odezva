@@ -1971,6 +1971,12 @@ mod tests {
         assert_eq!(study.best, Some(1));
         let study = manager.approve(id, None).unwrap();
         assert_eq!(study.evaluations.len(), 3);
+        let study = serve(id, &proposed);
+        assert!(study.proposal.is_some());
+        // Closing drops what it proposes.
+        let study = manager.close_study(id).unwrap();
+        assert!(study.proposal.is_none());
+        assert!(manager.approve(id, None).is_err());
         manager.cancel(id).unwrap();
         ended(manager, id);
     }

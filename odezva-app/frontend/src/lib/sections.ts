@@ -9,6 +9,7 @@ import radio from '@iconify-icons/lucide/radio-tower';
 import scan from '@iconify-icons/lucide/scan-line';
 import sliders from '@iconify-icons/lucide/sliders-horizontal';
 import repeat from '@iconify-icons/lucide/repeat';
+import target from '@iconify-icons/lucide/target';
 import play from '@iconify-icons/lucide/play';
 import chart from '@iconify-icons/lucide/chart-line';
 
@@ -28,6 +29,7 @@ export const sections = [
     { id: 'outputs', geometry: true, label: 'Outputs', icon: scan },
     { id: 'setups', label: 'Setups', icon: sliders },
     { id: 'sweeps', label: 'Sweeps', icon: repeat },
+    { id: 'optimizations', label: 'Optimizations', icon: target },
     { id: 'jobs', label: 'Jobs', icon: play },
     { id: 'results', label: 'Results', icon: chart }
 ] as const satisfies readonly {

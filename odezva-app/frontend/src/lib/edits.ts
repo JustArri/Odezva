@@ -37,6 +37,8 @@ import type {
     SignalKindString,
     SignalPatch,
     SolverSetupString,
+    Optimization,
+    OptimizationPatch,
     Sweep,
     SweepPatch,
     TransformString,
@@ -442,6 +444,29 @@ export const sweeps = collection<ProjectDetails['sweeps'][number], Sweep, SweepP
     create: async (project, input) => ok(await api.createSweep(project, input)).data.id,
     update: (project, id, patch) => api.updateSweep(project, id, patch),
     remove: (project, id) => api.deleteSweep(project, id)
+});
+
+export const optimizations = collection<
+    ProjectDetails['optimizations'][number],
+    Optimization,
+    OptimizationPatch
+>('optimizations', {
+    noun: 'optimization',
+    list: (details) => details.optimizations,
+    state: (info) => ({
+        name: info.name,
+        setup: info.setup,
+        parameters: info.parameters,
+        goals: info.goals ?? [],
+        algorithm: info.algorithm ?? 'nelder_mead',
+        drive: info.drive ?? 'auto',
+        batch: info.batch ?? null,
+        budget: info.budget ?? 100,
+        tolerance: info.tolerance ?? 1e-3
+    }),
+    create: async (project, input) => ok(await api.createOptimization(project, input)).data.id,
+    update: (project, id, patch) => api.updateOptimization(project, id, patch),
+    remove: (project, id) => api.deleteOptimization(project, id)
 });
 
 export const parameters = collection<

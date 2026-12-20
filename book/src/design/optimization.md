@@ -223,3 +223,18 @@ operator  below | above | equal | minimize | maximize
   (`converged` in the record) or the next batch does not fit the
   budget. `run_optimization` on MCP runs an optimization as
   `run_sweep` runs a sweep.
+- **Phase 4** (2026-12-20): the GUI. An Optimizations section edits
+  the parameters' bounds and start, the goals (network entry with its
+  form, far-field direction, the strongest resonance, or a told value;
+  band, operator, target, weight), the drive, the algorithm with
+  CMA-ES's population, the tolerance and the budget, and starts the
+  study on a job service, or spreads its points over several. The Jobs
+  section shows a study's record beside its job: the best cost so far
+  per point, the best point with each goal's measured range, miss and
+  share of the cost, every point, and in assisted search the proposed
+  batch, whose values may be changed before it runs, or rejected.
+  "Apply to the project" sets the parameters to the best point's
+  values, as an edit that undo takes back; closing a study drops the
+  batch it proposes. MCP's tools for `approve`, `evaluate`, `tell`,
+  `close` and `study` come from the job service's API.
+

@@ -1,0 +1,314 @@
+<script lang="ts">
+    import * as edits from '$lib/edits';
+    import { errorMessage } from '$lib/api/fetch';
+    import type { Job, Study } from '$lib/generated/runtime/models';
+    import type { ProjectStore } from '$lib/state/project.svelte';
+    import { approveBatch, closeStudy, isActive, studyRecord } from '$lib/state/jobs.svelte';
+    import { ask } from '$lib/state/dialog.svelte';
+    import { formatValue } from '$lib/units';
+    import LineChart from './LineChart.svelte';
+
+    let { job, store }: { job: Job; store: ProjectStore } = $props();
+
+    let study = $state<Study | null>(null);
+    let error = $state<string | null>(null);
+    /** The proposed batch as edited, value by value. */
+    let draft = $state<string[][] | null>(null);
+    /** The draft has been changed, so a refetch keeps it. */
+    let editing = $state(false);
+
+    // The record changes as points are scored, which the job's progress
+    // message says; refetched then.
+    const version = $derived(
+        `${job.id} ${job.state.type} ${job.state.type === 'running' ? job.state.progress.message : ''}`
+    );
+    $effect(() => {
+        void version;
+        const id = job.id;
+        let current = true;
+        studyRecord(id)
+            .then((record) => {
+                if (!current) return;
+                study = record;
+                const proposal = record.proposal;
+                const proposed = JSON.stringify(proposal?.map((p) => p.map((v) => v.value)));
+                if (!proposal) draft = null;
+                else if (JSON.stringify(draft) !== proposed && !editing) {
+                    draft = proposal.map((point) => point.map((value) => value.value));
+                }
+            })
+            .catch((failure) => {
+                if (current) error = errorMessage(failure);
+            });
+        return () => {
+            current = false;
+        };
+    });
+
+    const best = $derived(study?.best != null ? study.evaluations[study.best] : null);
+    const costs = $derived(
+        study?.evaluations.map((evaluation) => evaluation.cost ?? Number.NaN) ?? []
+    );
+    const bestSoFar = $derived.by(() => {
+        let lowest = Infinity;
+        return costs.map((cost) => {
+            if (Number.isFinite(cost)) lowest = Math.min(lowest, cost);
+            return Number.isFinite(lowest) ? lowest : Number.NaN;
+        });
+    });
+    const names = $derived(
+        study?.search?.parameters.map((p) => p.parameter) ??
+            study?.evaluations[0]?.values.map((v) => v.parameter) ??
+            []
+    );
+
+    async function act(work: () => Promise<Study | void>) {
+        error = null;
+        try {
+            const record = await work();
+            if (record) study = record;
+        } catch (failure) {
+            error = errorMessage(failure);
+        }
+    }
+
+    const approve = (edited: boolean) =>
+        act(async () => {
+            const points =
+                edited && draft && study?.proposal
+                    ? draft.map((point, index) =>
+                          point.map((value, at) => ({
+                              parameter: study!.proposal![index][at].parameter,
+                              value: value.trim()
+                          }))
+                      )
+                    : undefined;
+            editing = false;
+            return approveBatch(job.id, points);
+        });
+
+    const reject = () =>
+        act(async () => {
+            editing = false;
+            return approveBatch(job.id, []);
+        });
+
+    const close = () => act(() => closeStudy(job.id));
+
+    async function applyBest() {
+        if (!best) return;
+        const list = best.values.map((v) => `${v.parameter} = ${v.value}`).join(', ');
+        const answer = await ask(
+            'Apply the best point?',
+            `The project's parameters become ${list}. Undo brings them back.`,
+            [{ label: 'Apply', value: 'apply' }]
+        );
+        if (answer !== 'apply') return;
+        await act(async () => {
+            for (const value of best.values) {
+                const parameter = store.details?.parameters.find((p) => p.name === value.parameter);
+                if (!parameter)
+                    throw new Error(`The project has no parameter ‘${value.parameter}’`);
+                await edits.parameters.update(store, parameter.id, { expression: value.value });
+            }
+        });
+    }
+
+    const stateLabel = (evaluation: Study['evaluations'][number]) => {
+        const state = evaluation.state;
+        if (state.type === 'waiting') {
+            return state.cost ? 'waits for its cost' : `waits for ${state.told.join(', ')}`;
+        }
+        return state.type;
+    };
+</script>
+
+<div class="grid grid-cols-1 gap-3">
+    <h4 class="eyebrow">Study</h4>
+    {#if study}
+        <dl class="grid grid-cols-[8rem_1fr] gap-y-1 text-xs">
+            <dt class="text-muted">Points</dt>
+            <dd>
+                {study.evaluations.length}{study.budget != null
+                    ? ` of at most ${study.budget}`
+                    : ''}
+            </dd>
+            {#if study.search}
+                <dt class="text-muted">Search</dt>
+                <dd>
+                    {study.search.algorithm === 'cma_es' ? 'CMA-ES' : 'Nelder–Mead'}{study.search
+                        .assisted
+                        ? ', assisted'
+                        : ''}{study.converged ? ' · converged' : ''}
+                </dd>
+            {/if}
+            {#if study.closed && !study.converged}
+                <dt class="text-muted">Closed</dt>
+                <dd>takes no more points</dd>
+            {/if}
+        </dl>
+
+        {#if costs.some(Number.isFinite)}
+            <LineChart
+                xs={costs.map((_, index) => index + 1)}
+                ys={bestSoFar}
+                xLabel="point"
+                yLabel="best cost" />
+        {/if}
+
+        {#if best}
+            <div class="grid gap-1">
+                <h4 class="eyebrow">Best point (#{study.best! + 1})</h4>
+                <ul class="text-xs">
+                    {#each best.values as value (value.parameter)}
+                        <li><span class="font-mono">{value.parameter} = {value.value}</span></li>
+                    {/each}
+                </ul>
+                <p class="text-xs">
+                    Cost {formatValue(best.cost ?? Number.NaN)}{best.cost_told ? ' (told)' : ''}
+                </p>
+                {#if best.report?.goals.length}
+                    <table class="text-xs">
+                        <thead class="text-muted text-left">
+                            <tr>
+                                <th class="font-normal">Goal</th>
+                                <th class="font-normal">Measured</th>
+                                <th class="font-normal">Miss</th>
+                                <th class="font-normal">Cost</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {#each best.report.goals as goal, index (index)}
+                                {@const operator = study.goals[index]?.operator}
+                                <tr>
+                                    <td>
+                                        {index + 1}
+                                        <span class="text-muted">
+                                            {operator}{operator !== 'minimize' &&
+                                            operator !== 'maximize'
+                                                ? ` ${formatValue(study.goals[index]?.target ?? 0)}`
+                                                : ''}
+                                        </span>
+                                    </td>
+                                    <td class="tabular-nums">
+                                        {goal.min === goal.max
+                                            ? formatValue(goal.min)
+                                            : `${formatValue(goal.min)} … ${formatValue(goal.max)}`}
+                                    </td>
+                                    <td class="tabular-nums">{formatValue(goal.violation)}</td>
+                                    <td class="tabular-nums">{formatValue(goal.cost)}</td>
+                                </tr>
+                            {/each}
+                        </tbody>
+                    </table>
+                {/if}
+                <div>
+                    <button type="button" class="btn btn-secondary btn-sm" onclick={applyBest}>
+                        Apply to the project
+                    </button>
+                </div>
+            </div>
+        {/if}
+
+        {#if study.proposal && draft && isActive(job)}
+            <form
+                class="border-accent/50 grid gap-2 rounded border p-3"
+                aria-label="Proposed batch"
+                onsubmit={(event) => {
+                    event.preventDefault();
+                    approve(true);
+                }}>
+                <h4 class="eyebrow">Proposed batch</h4>
+                <p class="text-muted text-xs">
+                    The algorithm waits for approval. Change values to run other points in their
+                    place.
+                </p>
+                <table class="text-xs">
+                    <thead class="text-muted text-left">
+                        <tr>
+                            <th class="font-normal">#</th>
+                            {#each names as name (name)}
+                                <th class="px-1 font-normal">{name}</th>
+                            {/each}
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {#each draft as point, index (index)}
+                            <tr>
+                                <td class="text-muted">{index + 1}</td>
+                                {#each point.keys() as at (at)}
+                                    <td class="px-1 py-0.5">
+                                        <input
+                                            class="control w-full px-1.5 py-0.5 font-mono"
+                                            aria-label="{names[at]} of point {index + 1}"
+                                            bind:value={draft[index][at]}
+                                            oninput={() => (editing = true)} />
+                                    </td>
+                                {/each}
+                            </tr>
+                        {/each}
+                    </tbody>
+                </table>
+                <div class="flex flex-wrap gap-2">
+                    <button type="submit" class="btn btn-primary btn-sm">Run the batch</button>
+                    <button
+                        type="button"
+                        class="btn btn-secondary btn-sm"
+                        title="Counts the proposed points as failed; the algorithm proposes others"
+                        onclick={reject}>
+                        Reject
+                    </button>
+                </div>
+            </form>
+        {/if}
+
+        {#if isActive(job) && !study.closed}
+            <div>
+                <button
+                    type="button"
+                    class="btn btn-secondary btn-sm"
+                    title="Takes no more points; the study ends once those running have"
+                    onclick={close}>
+                    Close the study
+                </button>
+            </div>
+        {/if}
+
+        {#if study.evaluations.length}
+            <details class="text-xs">
+                <summary class="cursor-pointer">Every point</summary>
+                <table class="mt-1 w-full">
+                    <thead class="text-muted text-left">
+                        <tr>
+                            <th class="font-normal">#</th>
+                            {#each names as name (name)}
+                                <th class="px-1 font-normal">{name}</th>
+                            {/each}
+                            <th class="font-normal">Cost</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {#each study.evaluations as evaluation, index (index)}
+                            <tr class={index === study.best ? 'text-accent' : ''}>
+                                <td>{index + 1}</td>
+                                {#each evaluation.values as value (value.parameter)}
+                                    <td class="px-1 font-mono">{value.value}</td>
+                                {/each}
+                                <td class="tabular-nums" title={evaluation.error ?? undefined}>
+                                    {evaluation.cost != null
+                                        ? formatValue(evaluation.cost)
+                                        : stateLabel(evaluation)}
+                                </td>
+                            </tr>
+                        {/each}
+                    </tbody>
+                </table>
+            </details>
+        {/if}
+    {:else if !error}
+        <p class="text-muted text-xs">Loading the record…</p>
+    {/if}
+    {#if error}
+        <p class="text-danger text-xs">{error}</p>
+    {/if}
+</div>
