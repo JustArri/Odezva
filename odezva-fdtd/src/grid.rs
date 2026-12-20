@@ -81,7 +81,7 @@ pub fn mesh_lines(
     let floor = settings.min_cell_size;
     // The largest cell allowed at x: every target's size, growing with the
     // distance from it.
-    let size = |x: f64| {
+    let allowed = |targets: &[Target], x: f64| {
         targets
             .iter()
             .map(|target| {
@@ -97,6 +97,20 @@ pub fn mesh_lines(
             .fold(f64::INFINITY, f64::min)
             .max(floor)
     };
+    // Two breakpoints closer than the targets allow make a cell that small,
+    // so its neighbors must grade from it as from a target's.
+    let mut targets = targets.to_vec();
+    let forced: Vec<Target> = merged
+        .windows(2)
+        .filter(|pair| pair[1] - pair[0] < allowed(&targets, (pair[0] + pair[1]) / 2.0))
+        .map(|pair| Target {
+            start: pair[0],
+            end: pair[1],
+            size: pair[1] - pair[0],
+        })
+        .collect();
+    targets.extend(forced);
+    let size = |x: f64| allowed(&targets, x);
 
     let mut lines = vec![start];
     for pair in merged.windows(2) {
@@ -317,6 +331,25 @@ mod tests {
         assert!(worst <= 1.5 * 1.1, "grading {worst}");
         assert!(h.iter().all(|&size| size <= 1.0 + 1e-9));
         assert!(h.iter().any(|&size| size <= 0.0101));
+    }
+
+    #[test]
+    fn cells_grade_away_from_close_breakpoints() {
+        // A thin layer the targets would not refine: its one small cell
+        // must still grade into the coarse cells around it.
+        let targets = [Target {
+            start: 0.0,
+            end: 10.0,
+            size: 1.0,
+        }];
+        let lines = mesh_lines((0.0, 10.0), &[5.0, 5.02], &targets, &settings()).unwrap();
+        let h: Vec<f64> = lines.windows(2).map(|pair| pair[1] - pair[0]).collect();
+        let worst = h
+            .windows(2)
+            .map(|pair| (pair[1] / pair[0]).max(pair[0] / pair[1]))
+            .fold(0.0, f64::max);
+        assert!(worst <= 1.5 * 1.1, "grading {worst}");
+        assert!(h.iter().all(|&size| size <= 1.0 + 1e-9));
     }
 
     #[test]
