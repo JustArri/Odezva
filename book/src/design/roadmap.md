@@ -260,17 +260,11 @@ Left from the [conversion results](conversion.md):
   `net:` tags; setups leave tags out, a tag is enabled or disabled at
   once, and the geometry is listed by tag
   ([design](geometry-tree.md#tags)).
-- **Split jobs**: one job split into smaller parts, such as one port's
-  excitation, a frequency range or a sweep point, each sent to a
-  different machine's job service and combined afterwards. Results stay
-  on the job service that ran each part, as in
-  [Several job services](job-services.md): a group job lists its parts
-  and their services, clients fetch each part's results from where it
-  ran, and the combination pulls only the small arrays it needs (such as
-  port waves for S-parameters) to one service; large field results never
-  move. To settle first: every part using the same mesh (the same mesher
-  version and settings, see the mesh cache), and job specs that ask for
-  a subset of the runs. Worth most once 3D has ports and sweeps exist.
+- **Split jobs**: proposed (2026-12-20, [design](split-jobs.md)): one
+  job's runs split into parts on several job services, a group job on
+  one of them following the parts and joining their results; small
+  results are joined and large ones stay where they were made, and a job
+  splits only when asked. Frequency ranges and sweep points come later.
 - **Waveguide ports for tilted lines**: done (2026-12-20); a 3D port
   takes a `direction` up to 60° off its face's normal, solves its modes
   across the line and launches and measures them along it
@@ -286,9 +280,9 @@ Left from the [conversion results](conversion.md):
   `run_setup`, `jobs_wait` with progress, links for large answers, the
   resources, and several job services. Toolsets done (2026-12-20): a
   tool's toolset is its operation's tag, by the module that routes it.
-- **Mesh cache**: a mesh stored per geometry and mesher settings, so a
-  run reuses it instead of meshing again; settings that do not change
-  the mesh, such as the stop, keep it.
+- **Mesh cache**: not needed (2026-12-20). It would have stored a mesh
+  per geometry and mesher settings, but the 3D setup takes about 0.2 s
+  for 2.5 M points, and the GPU opens while the grid is built.
 
 ## 8. Later, with 2D and 3D
 

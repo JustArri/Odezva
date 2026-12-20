@@ -75,6 +75,7 @@
 - [Workers](design/workers.md)
 - [Solver programs](design/solver-binaries.md)
 - [Several job services](design/job-services.md)
+- [Split jobs](design/split-jobs.md)
 - [Acceleration](design/acceleration.md)
 - [2D projects](design/project-2d.md)
 - [3D projects](design/project-3d.md)
