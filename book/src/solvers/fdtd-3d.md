@@ -135,8 +135,9 @@ real part, and spectra and the energy balance are the complex field's.
 - The wave enters through the one pair of open faces; the other faces
   are periodic or walls. Plane waves driven together share their
   direction.
-- Waveguide ports, elements, discrete ports and sources, nonlinear
-  materials and the GPU are not available in Bloch runs.
+- Waveguide ports, elements, discrete ports and sources and nonlinear
+  materials are not available in Bloch runs. `fdtd_3d_gpu` steps them
+  ([solver](fdtd-3d-gpu.md)).
 - In the tests a slab of εr 4 at 20°, φ = 30°, reflects and transmits as
   Fresnel says at each frequency's angle within 0.015 at 45 cells per
   wavelength, the same as the slab at normal incidence on that mesh;

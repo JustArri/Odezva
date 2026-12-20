@@ -9,11 +9,12 @@ the GPU, spectra and energies are summed in f64 on the CPU. Its results
 agree with the 3D FDTD's to between 10⁻⁷ and 10⁻⁵ of their largest
 values ([design](../design/fdtd-3d.md#on-a-gpu)).
 
-It takes all that the 3D FDTD takes but Bloch-periodic runs: materials averaged
+It takes all that the 3D FDTD takes: materials averaged
 where they meet, that may vary in space and time, be dispersive or
 nonlinear; perfect conductors with conformal walls and lossy metals,
 every boundary with
-a convolutional PML on open faces, plane waves at any angle, waveguide
+a convolutional PML on open faces, plane waves at any angle, Bloch-periodic
+cells for plane waves across periodic faces among them, waveguide
 ports with port signals, discrete ports, voltage and current sources,
 lumped elements whose values may vary in time, diodes, circuits,
 Touchstone blocks of up to 15 poles, probes, field monitors at frequencies and at
@@ -70,6 +71,17 @@ wavelength, and 5.1 s against 35 s at 40. A lossy
 metal's walls add their surface impedance's memory in the walls' kernel,
 and a kernel after H's corrections steps the impedance's currents and
 keeps what the energy balance reads.
+
+A Bloch-periodic run's two field sets, the complex field's real and
+imaginary parts, each take their own range of the buffers that hold
+state, and step in turn; after each half step a kernel turns the far
+side's values into the periodic faces' ghosts and last nodes, reading
+and writing both sets. The plane wave's 1D grid along the normal steps
+on the CPU a batch ahead, and each step sends the few values of it the
+corrections read. A 20 mm square cell with a dielectric disc and a wave
+at 30°, 2 ns, took 3.1 s against the 3D FDTD's 43 s at 60 cells per
+wavelength, and 2.2 s against 9.5 s at 40; at 20 the GPU's opening
+outweighs the steps, 2.0 s against 1.5 s (`speed_bloch`, as below).
 
 Points in materials that vary in time, are dispersive or are nonlinear
 step on the GPU too, after the fixed update, as on the CPU. Their values

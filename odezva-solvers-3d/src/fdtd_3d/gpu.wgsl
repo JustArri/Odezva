@@ -47,6 +47,10 @@ const PINNED: u32 = 1u;
 const SOLVED: u32 = 2u;
 const DT: f32 = {DT};
 const NARROW: bool = {NARROW};
+// Whether the corrections read a Bloch-periodic run's feed samples, from
+// SAMPLES_AT in a step's drives, rather than the 1D grids.
+const BLOCH: bool = {BLOCH};
+const SAMPLES_AT: u32 = {SAMPLES_AT}u;
 
 const NONE: u32 = 0xffffffffu;
 const HELD: u32 = 0xfffffffeu;
@@ -57,6 +61,11 @@ struct Step {
     gather_offset: u32,
     gather_count: u32,
     energy_slot: u32,
+    // The field set: 1 for a Bloch-periodic run's imaginary part.
+    part: u32,
+    pad0: u32,
+    pad1: u32,
+    pad2: u32,
 }
 
 // Per point along x, then y, then z: 1 / length, the CPML's b and c and
@@ -134,6 +143,8 @@ struct Record {
 // values'), then its state (H after the last step, the step's middle H,
 // the wall's E, the currents); last, the surfaces' places.
 @group(0) @binding(18) var<storage, read_write> lumped: array<u32>;
+// A Bloch-periodic run's other field set, which its wraps turn into `f`'s.
+@group(0) @binding(19) var<storage, read_write> other: array<f32>;
 
 // The place in the table of the point at `t` in `f`.
 fn place_of(t: u32) -> u32 {
@@ -487,6 +498,10 @@ fn incident(place: vec4<u32>) -> f32 {
     var sum = 0.0;
     for (var t = place.y; t < place.y + place.z; t++) {
         let term = terms[t];
+        if BLOCH {
+            sum += term.factor * drives[step.k * ROW + SAMPLES_AT + term.index];
+            continue;
+        }
         sum += term.factor * ((1.0 - term.weight) * aux[term.index] + term.weight * aux[term.index + 1u]);
     }
     return sum;
@@ -497,7 +512,7 @@ fn correct_h(@builtin(global_invocation_id) id: vec3<u32>) {
     if id.x >= JH {
         return;
     }
-    let place = targets[id.x];
+    let place = targets[step.part * (JH + JE) + id.x];
     f[place.x] += incident(place);
 }
 
@@ -506,7 +521,7 @@ fn correct_e(@builtin(global_invocation_id) id: vec3<u32>) {
     if id.x >= JE {
         return;
     }
-    let place = targets[JH + id.x];
+    let place = targets[step.part * (JH + JE) + JH + id.x];
     f[place.x] += incident(place);
 }
 
@@ -517,6 +532,16 @@ fn copy(o: u32) {
         value = -value;
     }
     f[pair.x & ~NEGATE] = value;
+}
+
+// A Bloch-periodic run's wrap: `f` (the real part) and `other` take
+// their source's values turned by e^{∓jφ}, as (cos φ, ∓ sin φ).
+fn wrap(o: u32, c: f32, s: f32) {
+    let pair = copies[o];
+    let a = f[pair.y];
+    let b = other[pair.y];
+    f[pair.x] = a * c + b * s;
+    other[pair.x] = b * c - a * s;
 }
 
 {COPIES}

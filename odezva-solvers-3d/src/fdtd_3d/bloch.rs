@@ -46,6 +46,11 @@ impl Bloch {
         }
     }
 
+    /// Each axis' turn, (cos φ, sin φ), `None` where it does not wrap.
+    pub fn turns(&self) -> [Option<(f64, f64)>; 3] {
+        self.turns
+    }
+
     /// H's ghost cells on periodic axes, the last cell a period back, as
     /// the update left them in both sets.
     pub fn wrap_h(&self, space: &Space, re: &mut Fields, im: &mut Fields) {
@@ -176,36 +181,50 @@ impl BlochWave {
 
     /// Component `component`'s incident value at `at`, of part `part`.
     pub fn at(&self, component: Component, at: [f64; 3], part: Part) -> f64 {
+        self.terms(component, at, part)
+            .map(|(field, n, weight)| weight * self.feed.value(field, n))
+            .sum()
+    }
+
+    /// What [`BlochWave::at`] sums: the feed's fields at points along the
+    /// normal, each with its weight, so that a GPU can take the feed's
+    /// values alone per step.
+    pub fn terms(
+        &self,
+        component: Component,
+        at: [f64; 3],
+        part: Part,
+    ) -> impl Iterator<Item = (Field, f64, f64)> {
         let axis = component.axis();
         let flip = self.feed.side();
         let n = at[self.normal];
         // The real field along u, v or n, and whether it is j times it.
-        let (value, imaginary) = match (component.electric(), axis == self.normal) {
-            (true, true) => (flip * self.feed.value(Field::TmThird, n), true),
-            (false, true) => (self.feed.value(Field::TeThird, n), true),
+        let (list, imaginary) = match (component.electric(), axis == self.normal) {
+            (true, true) => ([(Field::TmThird, flip), (Field::TmThird, 0.0)], true),
+            (false, true) => ([(Field::TeThird, 1.0), (Field::TeThird, 0.0)], true),
             (true, false) => (
-                self.u[axis] * self.feed.value(Field::TmE, n)
-                    + self.v[axis] * self.feed.value(Field::TeE, n),
+                [(Field::TmE, self.u[axis]), (Field::TeE, self.v[axis])],
                 false,
             ),
             (false, false) => (
-                flip * (self.u[axis] * self.feed.value(Field::TeH, n)
-                    + self.v[axis] * self.feed.value(Field::TmH, n)),
+                [
+                    (Field::TeH, flip * self.u[axis]),
+                    (Field::TmH, flip * self.v[axis]),
+                ],
                 false,
             ),
         };
-        if value == 0.0 {
-            return 0.0;
-        }
         // value e^{−jk·t}, or j value e^{−jk·t}.
         let phase: f64 = (0..3).map(|a| self.k[a] * at[a]).sum();
         let (cos, sin) = (phase.cos(), phase.sin());
         let (re, im) = if imaginary { (sin, cos) } else { (cos, -sin) };
-        self.scale
-            * value
+        let factor = self.scale
             * match part {
                 Part::Real => re,
                 Part::Imaginary => im,
-            }
+            };
+        list.into_iter()
+            .filter(|&(_, weight)| weight != 0.0)
+            .map(move |(field, weight)| (field, n, weight * factor))
     }
 }
