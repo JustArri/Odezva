@@ -4,6 +4,8 @@
 
 pub mod backend;
 pub mod bridge;
+pub mod jobs;
+pub mod resources;
 pub mod tools;
 
 #[cfg(test)]

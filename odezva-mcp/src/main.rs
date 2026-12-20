@@ -4,9 +4,9 @@ use odezva_mcp::{
     bridge::{Bridge, Service},
 };
 use rmcp::{ServiceExt, transport::stdio};
-use std::sync::Arc;
+use std::{path::PathBuf, sync::Arc};
 
-/// Serves the project editor's and a job service's operations as MCP
+/// Serves the project editor's and the job services' operations as MCP
 /// tools, over stdio.
 #[derive(Parser)]
 #[command(version)]
@@ -15,9 +15,14 @@ struct Args {
     #[arg(long, default_value = "http://127.0.0.1:8081")]
     editor: String,
 
-    /// The job service's address.
+    /// A job service's address; give it once per job service.
     #[arg(long, default_value = "http://127.0.0.1:8082")]
-    runtime: String,
+    runtime: Vec<String>,
+
+    /// The book's `src` folder, whose pages become resources; by default
+    /// the one this program was built beside, if it is there.
+    #[arg(long, value_name = "DIR")]
+    book: Option<PathBuf>,
 
     /// List the tools, and the operations left out and why, then exit.
     #[arg(long)]
@@ -35,17 +40,17 @@ async fn main() {
                 .unwrap_or_else(|_| "odezva_mcp=info".into()),
         )
         .init();
-    let services = vec![
-        Service {
-            prefix: "editor_".into(),
-            backend: Arc::new(Http::new(&args.editor)),
-        },
-        Service {
-            prefix: "jobs_".into(),
-            backend: Arc::new(Http::new(&args.runtime)),
-        },
-    ];
-    let bridge = match Bridge::connect(services).await {
+    let book = args.book.or_else(|| {
+        let built = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../book/src"));
+        built.is_dir().then_some(built)
+    });
+    let mut services = vec![Service::editor(Arc::new(Http::new(&args.editor)))];
+    services.extend(
+        args.runtime
+            .iter()
+            .map(|address| Service::jobs(Arc::new(Http::new(address)))),
+    );
+    let bridge = match Bridge::connect(services, book).await {
         Ok(bridge) => bridge,
         Err(error) => {
             eprintln!("odezva-mcp: {error}");

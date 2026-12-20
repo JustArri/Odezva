@@ -280,7 +280,9 @@ Left from the [conversion results](conversion.md):
   the services' OpenAPI documents, so that a new endpoint is a tool with
   no MCP work, and a test catches one that can't be. Phase 1 done
   (2026-12-20): the tools over stdio, errors as tool errors, and the
-  coverage test ([usage](../mcp.md)).
+  coverage test ([usage](../mcp.md)). Phase 2 done (2026-12-20):
+  `run_setup`, `jobs_wait` with progress, links for large answers, the
+  resources, and several job services.
 - **Mesh cache**: a mesh stored per geometry and mesher settings, so a
   run reuses it instead of meshing again; settings that do not change
   the mesh, such as the stop, keep it.

@@ -1,6 +1,6 @@
 # The MCP service
 
-Status: proposed on 2026-12-20; phase 1 built the same day.
+Status: proposed on 2026-12-20; phases 1 and 2 built the same day.
 
 Agents and scripts are Odezva's main users. The editor's and the job
 services' HTTP APIs already serve them, but an agent that speaks the Model
@@ -97,9 +97,15 @@ free:
   it to a job service, the least busy one by the same rule as the GUI or
   one the agent names. The editor and the job services stay apart, so
   this belongs in a client.
-- **`jobs_wait`**: waits for a job to finish, up to a timeout, following
-  the job service's events, and returns its state with the last progress.
-  MCP progress notifications carry the progress meanwhile.
+- **`jobs_wait`**: waits for a job to finish, up to a timeout, and
+  returns the job; past the timeout it returns the job as it is, marked
+  `timed_out`, and the agent calls again. It asks for the job twice a
+  second rather than following the event stream: a running job's state
+  carries its progress, and one request at a time is simpler than a
+  stream to parse and reconnect. MCP progress notifications carry the
+  progress meanwhile, when the call asks for them with a progress token.
+- **`jobs_services`**: each job service's name, address and status, or
+  why it doesn't answer.
 
 The S-parameters at a few frequencies, a field at a point, or a
 Touchstone file are results the GUI wants too. They go into the job
@@ -108,22 +114,26 @@ service's API as endpoints or query parameters, not into `odezva-mcp`.
 ## Large results
 
 A field result can be gigabytes, and an agent's context is small. A
-response over a limit (64 KiB by default), or one marked `large`, is not
-returned inline. The tool returns a resource link,
-`odezva://jobs/{service}/{job}/results/{output}/{dataset}`, with its size
-and shape. The agent reads it as a resource, or more usually calls the
-same tool again with the query parameters that cut it down, such as
-`frames`. Arrays in NumPy form are never inline.
+response over 64 KiB is not returned inline. The tool returns a short
+text with its size and a resource link to the same request,
+`odezva://{service}/{path}` for the API's `/api/{path}` and query, such
+as `odezva://alpha/jobs/{job}/results/{output}/{dataset}?start=0`. The
+agent reads it as a resource, or more usually calls the same tool again
+with the query parameters that cut it down, such as `start` and `count`.
+Reading a link repeats the request, so nothing is kept in `odezva-mcp`.
+Arrays in NumPy form are never inline.
 
 ## Resources
 
 Read-only context, so an agent learns the format without trial and error:
 
-- `odezva://project-schema`: the project file's JSON Schema, from the
-  editor.
-- `odezva://solvers`: each job service's solvers and their capabilities.
-- `odezva://book/{page}`: the book's pages, read from the book's directory
-  at startup, so that they stay current with no copy to keep.
+- `odezva://editor/project-schema`: the project file's JSON Schema.
+- `odezva://{service}/solvers`: each job service's solvers, with their
+  settings and capabilities.
+- `odezva://book/{page}`: the book's pages, read from the book's `src`
+  folder (`--book`, by default the one `odezva-mcp` was built beside), so
+  that they stay current with no copy to keep. A page outside it is
+  refused.
 
 ## Several job services
 
@@ -136,11 +146,14 @@ odezva-mcp --editor http://127.0.0.1:8081 \
 ```
 
 The job services share one set of `jobs_` tools, generated from the first
-service's document. Each takes an optional `service` argument, a name from
-`jobs_services`, which defaults to the service the job is on, or to the
-least busy one for a new job. Services of another version than the first
-are listed with their version, and calls to them still work while their
-API agrees.
+service's document. A service's name is its own, from its status, made
+fit for a link (`Alpha` → `alpha`; a second `alpha` becomes `alpha-2`).
+With more than one service each `jobs_` tool takes an optional `service`
+argument, one of the names, which defaults to the service the job is on
+(asked of each the first time, then remembered), to the least busy one
+for a new job, and else to the first. `jobs_services` lists them with
+their status, versions included; calls to a service of another version
+work while its API agrees.
 
 ## Transport
 
@@ -151,10 +164,7 @@ API agrees.
 
 ## Open questions
 
-- **The MCP library.** The official Rust SDK, `rmcp`, implements the
-  protocol, both transports and the schema types. It's a new dependency,
-  so it needs approval; the alternative is to write the JSON-RPC by hand,
-  small for tools and resources over stdio, larger with HTTP.
+- **The MCP library.** Settled: the official Rust SDK, `rmcp`.
 - **How many tools.** The editor and the job services have 109
   operations together, 106 of them tools, and their list takes 258 KiB,
   about 66k tokens; the geometry tools' schemas, which carry every shape,
