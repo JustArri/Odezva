@@ -534,7 +534,7 @@
         // inside out halfway.
         const shapes = shiftedShapes(details, moving, offset, exact ? EXACT : precision);
         const names = [...shapes.keys()].map((id) => objectOf(details, id)?.name);
-        const label = names.length === 1 ? `move ‘${names[0]}’` : 'move objects';
+        const label = names.length === 1 ? `move ‘${names[0]}’` : 'move shapes';
         try {
             await grouped(store.id, label, async () => {
                 for (const [id, shape] of shapes) {
@@ -944,7 +944,7 @@
                     <g
                         role="button"
                         tabindex="-1"
-                        aria-label="Object {object.name}"
+                        aria-label="Shape {object.name}"
                         class={['outline-none', !drag?.active && 'cursor-grab']}
                         onpointerdown={(event) => pressObject(event, object.id)}
                         onclick={() => {
@@ -1383,8 +1383,8 @@
         <button
             type="button"
             class="btn btn-ghost btn-sm size-6 px-0"
-            title="Add an object after the last one"
-            aria-label="Add an object"
+            title="Add a shape after the last one"
+            aria-label="Add a shape"
             onclick={addObject}>
             <Icon icon={plus} class="size-3.5" />
         </button>

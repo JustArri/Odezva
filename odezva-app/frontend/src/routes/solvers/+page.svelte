@@ -174,8 +174,8 @@
             cellLabels[capabilities.cells] ?? capabilities.cells,
             capabilities.graded ? 'Graded: each region as fine as its material needs' : 'Uniform',
             capabilities.conforming
-                ? 'Object edges on mesh nodes'
-                : 'Object edges may fall inside cells'
+                ? 'Geometry edges on mesh nodes'
+                : 'Geometry edges may fall inside cells'
         ];
     }
 

@@ -183,8 +183,8 @@
                 ? 'the first other axis (x about z or y, y about x)'
                 : 'x'}. Cₛ is that mirror alone.
         {/if}
-        Copies of an object fill one union of its material. Fields inside may use the copy's index to
-        make copies differ: {node.kind === 'array'
+        Copies of a solid or shape fill one union of its material. Fields inside may use the copy's index
+        to make copies differ: {node.kind === 'array'
             ? '$i, $j and $k, its place along each step'
             : '$n, its number'}, as in 1 + 0.2 * {node.kind === 'array' ? '$i' : '$n'}. Elements and
         outputs in it copy with it, named by their copy as load[2]. Excitations copy only with Copy
