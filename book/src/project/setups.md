@@ -231,6 +231,11 @@ out with it, and ticking a tag its nodes ("with radome"); ticking an
 excitation also takes it off the excitations run or driven. The geometry
 tree marks what some setup leaves out ("off in 2 setups").
 
+**Mesh rules**, for solvers that take them, lists the setup's rules: each
+its chosen nodes and tags (added from *Add geometry…*, removed by their
+×), its step, cells across, edge step and buffer (empty leaves one out)
+and *Ignore*. *Add a rule* adds an empty one.
+
 **Diagnostics** lists the solver's diagnostics as checkboxes, each with what
 it holds, whether it comes per run or once per job, and what it costs. The
 solver's settings for them (the 1D FDTD's material sampling step) sit

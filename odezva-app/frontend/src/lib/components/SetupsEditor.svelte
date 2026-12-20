@@ -42,6 +42,8 @@
     import { frequencyUnits, timeUnits } from '$lib/units';
     import TextCell from './TextCell.svelte';
     import MeshPreview from './MeshPreview.svelte';
+    import MeshRules from './MeshRules.svelte';
+    import { lengthUnits } from '$lib/units';
     import PortModesView from './PortModesView.svelte';
     import LeaveOut from './LeaveOut.svelte';
     import { isLeftOut, leftOutSummary } from '$lib/leaveOut';
@@ -191,6 +193,7 @@
                     excitations: current.excitations,
                     simultaneous: current.simultaneous,
                     disabled: current.disabled,
+                    mesh_rules: current.mesh_rules,
                     diagnostics: current.diagnostics?.filter((id) =>
                         solverById(solver)?.diagnostics?.some((spec) => spec.id === id)
                     )
@@ -796,6 +799,15 @@
                     setup={source(target)}
                     commit={(next) =>
                         run(() => edits.setups.update(store, target.id, { setup: next }))} />
+                {#if runner?.capabilities.mesh_rules || settings.mesh_rules?.length}
+                    <MeshRules
+                        {details}
+                        setup={source(target)}
+                        rules={settings.mesh_rules ?? []}
+                        unit={lengthUnits[details.units.length]}
+                        commit={(next) =>
+                            run(() => edits.setups.update(store, target.id, { setup: next }))} />
+                {/if}
                 {#if runner?.diagnostics?.length || unknownDiagnostics.length}
                     {@const wanted = settings.diagnostics ?? []}
                     {@const diagnosticSettings = (runner?.settings ?? []).filter(
