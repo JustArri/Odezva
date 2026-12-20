@@ -15,7 +15,7 @@ use crate::{
         goals::{Goal, GoalReport, Told},
         optimize::Optimizer,
         solver::check_supported,
-        study::{Evaluation, EvaluationState, Study, StudySpec},
+        study::{Evaluation, EvaluationState, Study, StudySpec, Verified},
     },
 };
 use chrono::Utc;
@@ -48,6 +48,38 @@ pub(crate) struct OpenStudy {
     dropped: Vec<Vec<f64>>,
     /// Evaluations the algorithm has learned from.
     observed: HashSet<usize>,
+    /// The verify setup's job spec and the workers its runs go to.
+    verify: Option<(JobSpec, Vec<Service>)>,
+    /// Scored evaluations weighed for verifying.
+    considered: HashSet<usize>,
+}
+
+impl OpenStudy {
+    /// Whether it is over: its record is, and where it verifies, every
+    /// scored point has been weighed for verifying.
+    fn over(&self) -> bool {
+        self.study.over()
+            && (self.verify.is_none()
+                || self.study.met
+                || self
+                    .study
+                    .evaluations
+                    .iter()
+                    .enumerate()
+                    .all(|(index, evaluation)| {
+                        evaluation.state != EvaluationState::Done
+                            || evaluation.cost_told
+                            || evaluation.verified.is_some()
+                            || self.considered.contains(&index)
+                    }))
+    }
+}
+
+/// Which run of a point.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Run {
+    Point,
+    Verify,
 }
 
 /// The goals of a point run on another job service, measured there.
@@ -106,6 +138,35 @@ impl JobManager {
         if budget == Some(0) {
             return Err(failed("a budget of 0 points runs nothing".into()));
         }
+        let verify = match &request.verify {
+            None => None,
+            Some(verify) => {
+                let fine = &verify.spec;
+                if fine.excitations.is_some() || fine.band.is_some() || fine.values.is_some() {
+                    return Err(failed(
+                        "the verify spec runs its setup's whole job; leave out its \
+                         `excitations`, `band` and `values`"
+                            .into(),
+                    ));
+                }
+                if !(1..=MAX_BATCH).contains(&verify.count) {
+                    return Err(failed(format!(
+                        "it verifies from 1 to {MAX_BATCH} points of a batch"
+                    )));
+                }
+                if goals.is_empty() {
+                    return Err(failed("a study verifies by its goals; it has none".into()));
+                }
+                let job = Job::queued(fine)?;
+                let solver = self
+                    .infos
+                    .iter()
+                    .find(|info| info.id == job.solver)
+                    .ok_or_else(|| JobsError::NoSolver(job.solver.clone()))?;
+                check_supported(&fine.model()?, fine.setup, solver)?;
+                Some((fine.clone_spec(), self.slots(services, solver)?))
+            }
+        };
         if let Some(goal) = goals
             .iter()
             .find(|goal| !goal.weight.is_finite() || goal.weight < 0.0)
@@ -138,7 +199,8 @@ impl JobManager {
                 ..Progress::new(Phase::Solving)
             },
         };
-        let study = Study::new(goals, budget, request.search.clone());
+        let mut study = Study::new(goals, budget, request.search.clone());
+        study.verify = request.verify.as_ref().map(|verify| verify.count);
         let optimizer = request.search.as_ref().map(|search| {
             search
                 .algorithm
@@ -171,6 +233,8 @@ impl JobManager {
                     batch: Vec::new(),
                     dropped: Vec::new(),
                     observed: HashSet::new(),
+                    verify,
+                    considered: HashSet::new(),
                 },
             );
         }
@@ -298,6 +362,8 @@ impl JobManager {
                 proposed,
                 cost_told: false,
                 error: None,
+                corrected_by: None,
+                verified: None,
             });
             parts.push(Part {
                 job,
@@ -476,14 +542,14 @@ impl JobManager {
         };
         if let Some((evaluation, goals)) = open {
             let scored = self.score(&goals, evaluation);
-            self.update(id, index, |entry| *entry = scored.clone());
-            return Ok(scored);
+            return Ok(self.put_scored(id, index, scored));
         }
         // An ended study: its record alone.
         self.study_job(id)?;
         let mut study = self.store.study(id)?;
         let evaluation = change(&mut study)?;
-        let scored = self.score(&study.goals, evaluation);
+        let mut scored = self.score(&study.goals, evaluation);
+        settle_values(&study, &mut scored, false);
         study.evaluations[index] = scored.clone();
         study.rank();
         self.store.save_study(id, &study)?;
@@ -577,12 +643,31 @@ impl JobManager {
     /// Changes evaluation `index` of open study `id`, then saves and
     /// publishes the record.
     fn update(&self, id: JobId, index: usize, change: impl FnOnce(&mut Evaluation)) {
+        self.update_study(id, index, |study| change(&mut study.evaluations[index]));
+    }
+
+    /// Puts evaluation `index` of open study `id` as scored, its goals
+    /// corrected by the nearest verified point where the study verifies.
+    /// Returns it.
+    fn put_scored(&self, id: JobId, index: usize, mut scored: Evaluation) -> Evaluation {
+        let mut put = scored.clone();
+        self.update_study(id, index, |study| {
+            settle_values(study, &mut scored, true);
+            study.evaluations[index] = scored;
+            put = study.evaluations[index].clone();
+        });
+        put
+    }
+
+    /// Changes open study `id` about its evaluation `index`, then saves
+    /// and publishes the record.
+    fn update_study(&self, id: JobId, index: usize, change: impl FnOnce(&mut Study)) {
         let study = {
             let mut studies = self.studies.lock().unwrap();
             let Some(open) = studies.get_mut(&id) else {
                 return;
             };
-            change(&mut open.study.evaluations[index]);
+            change(&mut open.study);
             open.study.rank();
             open.study.clone()
         };
@@ -592,15 +677,200 @@ impl JobManager {
         self.publish_evaluation(id, index, &study);
     }
 
+    /// Scores evaluation `index` of open study `id`, whose `run` has
+    /// finished: the point, or its verification.
+    fn scored(&self, id: JobId, index: usize, run: Run) {
+        let found = {
+            let studies = self.studies.lock().unwrap();
+            studies.get(&id).map(|open| {
+                (
+                    open.study.goals.clone(),
+                    open.study.evaluations[index].clone(),
+                )
+            })
+        };
+        let Some((goals, evaluation)) = found else {
+            return;
+        };
+        match run {
+            Run::Point => {
+                self.put_scored(id, index, self.score(&goals, evaluation));
+            }
+            Run::Verify => {
+                let Some(verified) = evaluation.verified.clone() else {
+                    return;
+                };
+                let fine = self.score(
+                    &goals,
+                    Evaluation {
+                        job: verified.job,
+                        service: verified.service,
+                        cost: None,
+                        cost_told: false,
+                        report: None,
+                        error: None,
+                        ..evaluation
+                    },
+                );
+                self.update(id, index, |evaluation| {
+                    if let Some(verified) = &mut evaluation.verified {
+                        verified.state = fine.state;
+                        verified.report = fine.report;
+                        verified.cost = fine.cost;
+                        verified.error = fine.error;
+                    }
+                });
+            }
+        }
+    }
+
+    /// Closes open study `id` once its best point meets every goal: a
+    /// cost of 0 that nothing can better.
+    fn close_if_met(&self, id: JobId) {
+        let study = {
+            let mut studies = self.studies.lock().unwrap();
+            let Some(open) = studies.get_mut(&id) else {
+                return;
+            };
+            if open.study.met || !open.study.best_meets_goals() {
+                return;
+            }
+            open.study.met = true;
+            open.study.closed = true;
+            open.study.proposal = None;
+            open.study.clone()
+        };
+        if let Err(error) = self.store.save_study(id, &study) {
+            tracing::error!("saving study {id} failed: {error}");
+        }
+    }
+
+    /// Reruns on the verify setup the best points of open study `id` that
+    /// have been scored since it last looked, up to its count, if they
+    /// beat the best verified (the first, whatever its cost). Points not
+    /// chosen drop their goals' values.
+    fn verify_best(&self, id: JobId) {
+        let mut studies = self.studies.lock().unwrap();
+        let Some(open) = studies.get_mut(&id) else {
+            return;
+        };
+        let Some((spec, slots)) = &open.verify else {
+            return;
+        };
+        if open.study.met {
+            return;
+        }
+        let evaluations = &open.study.evaluations;
+        let mut candidates: Vec<usize> = (0..evaluations.len())
+            .filter(|index| {
+                let evaluation = &evaluations[*index];
+                evaluation.state == EvaluationState::Done
+                    && evaluation.cost.is_some()
+                    && !evaluation.cost_told
+                    && evaluation.verified.is_none()
+                    && !open.batch.contains(index)
+                    && !open.considered.contains(index)
+            })
+            .collect();
+        if candidates.is_empty() {
+            return;
+        }
+        let cost = |index: &usize| evaluations[*index].cost.unwrap_or(f64::INFINITY);
+        candidates.sort_by(|a, b| cost(a).total_cmp(&cost(b)));
+        let started = evaluations
+            .iter()
+            .any(|evaluation| evaluation.verified.is_some());
+        let bar = evaluations
+            .iter()
+            .filter_map(|evaluation| evaluation.verified.as_ref()?.cost)
+            .fold(f64::INFINITY, f64::min);
+        let chosen: Vec<usize> = candidates
+            .iter()
+            .copied()
+            .filter(|index| !started || cost(index) < bar)
+            .take(open.study.verify.unwrap_or(1))
+            .collect();
+        let runs = match chosen.is_empty() {
+            true => Vec::new(),
+            false => match spec.model() {
+                Ok(model) => spec.runs(&model),
+                Err(error) => {
+                    tracing::warn!("study {id} cannot verify: {error}");
+                    return;
+                }
+            },
+        };
+        let mut verifications = evaluations
+            .iter()
+            .filter(|evaluation| evaluation.verified.is_some())
+            .count();
+        let mut parts = Vec::new();
+        for &index in &chosen {
+            let values = open.study.evaluations[index].values.clone();
+            let mut fine = spec.clone_spec();
+            fine.values = Some(values.clone());
+            fine.part_of = Some(id);
+            match self.queue_part(&fine, &slots[verifications % slots.len()]) {
+                Ok((job, service)) => {
+                    verifications += 1;
+                    open.study.evaluations[index].verified = Some(Verified {
+                        job,
+                        service: service.clone(),
+                        state: EvaluationState::Queued,
+                        report: None,
+                        cost: None,
+                        error: None,
+                    });
+                    parts.push(Part {
+                        job,
+                        excitations: runs.clone(),
+                        band: None,
+                        service,
+                        values: Some(values),
+                    });
+                }
+                Err(error) => tracing::warn!("study {id} could not verify point {index}: {error}"),
+            }
+        }
+        for &index in &candidates {
+            open.considered.insert(index);
+            if open.study.evaluations[index].verified.is_none() {
+                strip(open.study.evaluations[index].report.as_mut());
+            }
+        }
+        let study = open.study.clone();
+        drop(studies);
+        if let Err(error) = self.store.save_study(id, &study) {
+            tracing::error!("saving study {id} failed: {error}");
+        }
+        if !parts.is_empty() {
+            let job = {
+                let mut queue = self.queue.lock().unwrap();
+                queue.active.get_mut(&id).map(|active| {
+                    active.job.parts.get_or_insert_default().extend(parts);
+                    active.job.clone()
+                })
+            };
+            if let Some(job) = job {
+                self.save_and_publish(&job);
+            }
+        }
+        for index in chosen {
+            self.publish_evaluation(id, index, &study);
+        }
+    }
+
     fn publish_evaluation(&self, id: JobId, index: usize, study: &Study) {
         let _ = self
             .notifications
-            .send(Arc::new(Notification::StudyEvaluation(StudyEvaluation {
-                job_id: id,
-                index,
-                evaluation: study.evaluations[index].clone(),
-                best: study.best,
-            })));
+            .send(Arc::new(Notification::StudyEvaluation(Box::new(
+                StudyEvaluation {
+                    job_id: id,
+                    index,
+                    evaluation: study.evaluations[index].clone(),
+                    best: study.best,
+                },
+            ))));
     }
 
     /// Follows a study's points as they are added: scores each once its
@@ -614,87 +884,88 @@ impl JobManager {
         let JobState::Running { started_at, .. } = job.state else {
             return;
         };
-        // When each point on another service was last asked about, and
-        // last answered.
-        let mut asked: HashMap<usize, Instant> = HashMap::new();
-        let mut answered: HashMap<usize, Instant> = HashMap::new();
+        // When each run on another service was last asked about, and last
+        // answered.
+        let mut asked: HashMap<(usize, Run), Instant> = HashMap::new();
+        let mut answered: HashMap<(usize, Run), Instant> = HashMap::new();
         let mut published = String::new();
         let state = loop {
-            let pending: Vec<(usize, Part, EvaluationState)> = {
+            let pending: Vec<(usize, Run, Part, EvaluationState)> = {
                 let studies = self.studies.lock().unwrap();
                 let Some(open) = studies.get(&id) else {
                     return;
                 };
-                open.study
-                    .evaluations
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, evaluation)| !evaluation.state.ran())
-                    .map(|(index, evaluation)| {
-                        let part = Part {
-                            job: evaluation.job,
-                            excitations: Vec::new(),
-                            band: None,
-                            service: evaluation.service.clone(),
-                            values: None,
-                        };
-                        (index, part, evaluation.state.clone())
-                    })
-                    .collect()
+                let part = |job, service: &Option<String>| Part {
+                    job,
+                    excitations: Vec::new(),
+                    band: None,
+                    service: service.clone(),
+                    values: None,
+                };
+                let mut pending = Vec::new();
+                for (index, evaluation) in open.study.evaluations.iter().enumerate() {
+                    if !evaluation.state.ran() {
+                        let run = part(evaluation.job, &evaluation.service);
+                        pending.push((index, Run::Point, run, evaluation.state.clone()));
+                    }
+                    if let Some(verified) = &evaluation.verified
+                        && !verified.state.ran()
+                    {
+                        let run = part(verified.job, &verified.service);
+                        pending.push((index, Run::Verify, run, verified.state.clone()));
+                    }
+                }
+                pending
             };
             let cancelled = cancel.load(Ordering::Relaxed);
             if !cancelled {
+                self.close_if_met(id);
                 self.drive(id);
+                self.verify_best(id);
             }
-            for (index, part, state) in &pending {
+            for (index, run, part, state) in &pending {
+                let key = (*index, *run);
                 if part.service.is_some()
                     && asked
-                        .get(index)
+                        .get(&key)
                         .is_some_and(|at| at.elapsed() < REMOTE_INTERVAL)
                 {
                     continue;
                 }
-                asked.insert(*index, Instant::now());
-                let fail = |why: String| {
-                    self.update(id, *index, |evaluation| {
-                        evaluation.state = EvaluationState::Failed;
-                        evaluation.error = Some(why);
+                asked.insert(key, Instant::now());
+                let set_state = |state: EvaluationState, why: Option<String>| {
+                    self.update(id, *index, |evaluation| match run {
+                        Run::Point => {
+                            evaluation.state = state;
+                            evaluation.error = why;
+                        }
+                        Run::Verify => {
+                            if let Some(verified) = &mut evaluation.verified {
+                                verified.state = state;
+                                verified.error = why;
+                            }
+                        }
                     })
                 };
+                let fail = |why: String| set_state(EvaluationState::Failed, Some(why));
                 match self.part_job(part) {
-                    Ok(Some(point)) => {
-                        answered.insert(*index, Instant::now());
-                        match point.state {
+                    Ok(Some(job)) => {
+                        answered.insert(key, Instant::now());
+                        match job.state {
                             JobState::Queued => {}
                             JobState::Running { .. } => {
                                 if *state == EvaluationState::Queued {
-                                    self.update(id, *index, |evaluation| {
-                                        evaluation.state = EvaluationState::Running;
-                                    });
+                                    set_state(EvaluationState::Running, None);
                                 }
                             }
-                            JobState::Finished { .. } => {
-                                let found = {
-                                    let studies = self.studies.lock().unwrap();
-                                    studies.get(&id).map(|open| {
-                                        (
-                                            open.study.goals.clone(),
-                                            open.study.evaluations[*index].clone(),
-                                        )
-                                    })
-                                };
-                                if let Some((goals, evaluation)) = found {
-                                    let scored = self.score(&goals, evaluation);
-                                    self.update(id, *index, |evaluation| *evaluation = scored);
-                                }
-                            }
+                            JobState::Finished { .. } => self.scored(id, *index, *run),
                             JobState::Failed { error, .. } => fail(format!("failed: {error}")),
                             JobState::Cancelled { .. } => fail("was cancelled".into()),
                         }
                     }
                     Ok(None) => fail("was deleted".into()),
                     Err(error) => {
-                        let since = *answered.entry(*index).or_insert_with(Instant::now);
+                        let since = *answered.entry(key).or_insert_with(Instant::now);
                         if since.elapsed() >= UNREACHABLE {
                             fail(format!("could not be followed for a minute: {error}"));
                         }
@@ -703,7 +974,7 @@ impl JobManager {
             }
 
             if cancelled {
-                for (_, part, _) in &pending {
+                for (_, _, part, _) in &pending {
                     self.cancel_part(part);
                 }
                 if pending.is_empty() {
@@ -720,7 +991,7 @@ impl JobManager {
                     let Some(open) = studies.get(&id) else {
                         return;
                     };
-                    (open.study.over(), summary(&open.study))
+                    (open.over(), summary(&open.study))
                 };
                 if over {
                     break JobState::Finished {
@@ -758,6 +1029,26 @@ impl JobManager {
     }
 }
 
+/// `scored`'s goals as the study keeps them: where it verifies, its cost
+/// corrected (when `correct`); where it does not, without their values.
+fn settle_values(study: &Study, scored: &mut Evaluation, correct: bool) {
+    match study.verify {
+        None => strip(scored.report.as_mut()),
+        Some(_) => {
+            if correct && scored.state == EvaluationState::Done && !scored.cost_told {
+                study.correct(scored);
+            }
+        }
+    }
+}
+
+/// `report` without its goals' values.
+fn strip(report: Option<&mut GoalReport>) {
+    for goal in report.into_iter().flat_map(|report| &mut report.goals) {
+        goal.values = Vec::new();
+    }
+}
+
 /// A study's progress: its points by state, and the best cost.
 fn summary(study: &Study) -> String {
     let count = |wanted: fn(&EvaluationState) -> bool| {
@@ -773,8 +1064,27 @@ fn summary(study: &Study) -> String {
         0 => "waiting for points".to_owned(),
         n => format!("{scored} of {n} points scored, {running} running"),
     };
-    if let Some(cost) = study.best.and_then(|best| study.evaluations[best].cost) {
-        message.push_str(&format!("; best cost {cost:.4}"));
+    let verified = study
+        .evaluations
+        .iter()
+        .filter(|evaluation| evaluation.verified.is_some())
+        .count();
+    if verified > 0 {
+        message.push_str(&format!("; {verified} verified"));
+    }
+    if let Some(cost) = study
+        .best
+        .and_then(|best| study.ranked_cost(&study.evaluations[best]))
+    {
+        let verified = if study.verify.is_some() {
+            " verified"
+        } else {
+            ""
+        };
+        message.push_str(&format!(";{verified} best cost {cost:.4}"));
+    }
+    if study.met {
+        message.push_str("; every goal met");
     }
     if let Some(proposal) = &study.proposal {
         message.push_str(&format!(

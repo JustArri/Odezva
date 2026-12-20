@@ -2,6 +2,8 @@
     import type { Snippet } from 'svelte';
     import Icon from '@iconify/svelte';
     import plus from '@iconify-icons/lucide/plus';
+    import { ui } from '$lib/state/ui.svelte';
+    import PaneResizer from './PaneResizer.svelte';
 
     let {
         title,
@@ -37,7 +39,7 @@
     }
 </script>
 
-<div class="border-line flex min-h-0 w-72 shrink-0 flex-col border-r">
+<div class="border-line flex min-h-0 shrink-0 flex-col border-r" style:width="{ui.listWidth}px">
     <div class="border-line flex h-9 shrink-0 items-center gap-2 border-b px-3">
         <h2 class="font-semibold">{title}</h2>
         <span class="label">{items.length}</span>
@@ -77,3 +79,4 @@
         <div class="border-line flex shrink-0 flex-wrap gap-1 border-t p-2">{@render footer()}</div>
     {/if}
 </div>
+<PaneResizer pane="list" />

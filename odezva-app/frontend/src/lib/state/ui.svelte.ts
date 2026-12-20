@@ -7,7 +7,8 @@ import {
 
 /**
  * Layout choices shared across the app and remembered between visits: the
- * bottom panel's tab, whether it is open and its height, whether the
+ * bottom panel's tab, whether it is open and its height, the widths of the
+ * panes beside the canvas, whether the
  * geometry strip is shown, the z range it shows per project, how fast
  * field series play, how many frames a period plays in, how each kind of complex chart is viewed, how the
  * structure shows over 2D field maps, their color maps, and per project the 2D grid and the
@@ -19,6 +20,8 @@ interface Layout {
     bottomTab: BottomTab;
     bottomOpen: boolean;
     bottomHeight: number;
+    listWidth: number;
+    formWidth: number;
     geometryRanges: Record<string, ViewRange>;
     playbackFps: number;
     playbackSmooth: boolean;
@@ -98,6 +101,8 @@ const defaults: Layout = {
     bottomTab: 'jobs',
     bottomOpen: true,
     bottomHeight: 176,
+    listWidth: 288,
+    formWidth: 416,
     geometryRanges: {},
     playbackFps: 15,
     playbackSmooth: true,
@@ -157,6 +162,9 @@ function remember() {
 }
 
 export const BOTTOM_MIN = 96;
+/** The narrowest a pane beside the canvas gets, and the widest. */
+export const PANE_MIN = 200;
+export const PANE_MAX = 900;
 
 export const ui = {
     get bottomTab() {
@@ -180,6 +188,20 @@ export const ui = {
     },
     set bottomHeight(height: number) {
         state.bottomHeight = Math.max(BOTTOM_MIN, Math.round(height));
+        remember();
+    },
+    get listWidth() {
+        return state.listWidth;
+    },
+    set listWidth(width: number) {
+        state.listWidth = Math.min(PANE_MAX, Math.max(PANE_MIN, Math.round(width)));
+        remember();
+    },
+    get formWidth() {
+        return state.formWidth;
+    },
+    set formWidth(width: number) {
+        state.formWidth = Math.min(PANE_MAX, Math.max(PANE_MIN, Math.round(width)));
         remember();
     },
     geometryRange(projectId: string): ViewRange | null {

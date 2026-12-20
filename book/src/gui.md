@@ -92,7 +92,11 @@ and blue z, each lettered at its tip.
   Until you move it, the view follows the canvas's size; *Fit* frames the
   domain again.
 - **Click** a solid to select it in the geometry section; the selected
-  one is tinted and outlined. A click on empty space clears the selection.
+  one is tinted and outlined, and a selected group or boolean tints all
+  that is in it. A click on empty space clears the selection.
+- *Focus* (the crosshair), or **F**, turns the view about the selection:
+  it moves the point the view turns about to the selection's middle,
+  keeping the distance and the direction.
 - *See through* (the eye) draws every solid translucent, to show what lies
   inside others.
 - **Mesh:** the grid-lines button draws the mesh a setup's mesher makes
@@ -129,7 +133,9 @@ middle along each axis. List summaries give points as `z = 3` in 1D and
 2D projects edit on a canvas instead of the strip: the section's list
 on the left, the x–z plane in the middle (x to the right, z up, equal
 scales), the selected entry's form on the right. Geometry, materials,
-domain, elements, excitations and outputs all show it. The canvas draws
+domain, elements, excitations and outputs all show it. Drag the border
+of the list or the form to resize it (double-click it for the default
+width); the widths are remembered, and 3D projects share them. The canvas draws
 the domain with its padding, the objects' bounding box (dashed), the
 objects in their material colors in the list's order (the last in front),
 each face's boundary, ports on their faces and plane waves as arrows. In

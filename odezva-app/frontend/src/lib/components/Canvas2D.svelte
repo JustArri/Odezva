@@ -82,6 +82,7 @@
         drawnBodies,
         groupContentBounds,
         isInside,
+        isWithin,
         middle,
         shapeBounds,
         type Body
@@ -107,6 +108,11 @@
             ? (holdersOf(details).find((holder) => holder.id === selectedGroup()) ?? null)
             : null
     );
+    /** Whether a node is the selected one or inside the selected group. */
+    const chosen = (id: number) =>
+        inGeometry &&
+        (id === selectedId() ||
+            (selectedGroupInfo != null && isWithin(details, id, selectedGroupInfo.id)));
     const selectedExcitation = $derived(section === 'excitations' ? selectedId() : null);
     const selectedOutput = $derived(
         section === 'outputs' ? (details.outputs.find((o) => o.id === selectedId()) ?? null) : null
@@ -1324,11 +1330,9 @@
                         class={[
                             'outline-none',
                             inGeometry ? 'cursor-move' : 'cursor-pointer',
-                            object.id === selectedObject?.id
-                                ? 'stroke-accent'
-                                : 'stroke-line-strong'
+                            chosen(object.id) ? 'stroke-accent' : 'stroke-line-strong'
                         ]}
-                        stroke-width={drawn.edges ? 0 : object.id === selectedObject?.id ? 2 : 1}
+                        stroke-width={drawn.edges ? 0 : chosen(object.id) ? 2 : 1}
                         onpointerdown={(event) => {
                             if (inGeometry) pressObject(event, object);
                             else if (event.button === 0) {
@@ -1347,13 +1351,11 @@
                             fill="none"
                             vector-effect="non-scaling-stroke"
                             pointer-events="none"
-                            class={object.id === selectedObject?.id
-                                ? 'stroke-accent'
-                                : 'stroke-line-strong'}
-                            stroke-width={object.id === selectedObject?.id ? 2 : 1} />
+                            class={chosen(object.id) ? 'stroke-accent' : 'stroke-line-strong'}
+                            stroke-width={chosen(object.id) ? 2 : 1} />
                     {/if}
                 {:else if drawn.kind === 'boolean' && drawn.mask && drawn.region}
-                    {@const selected = drawn.id === selectedGroupInfo?.id}
+                    {@const selected = chosen(drawn.id)}
                     <defs>{@render maskDefs(drawn.mask, drawn.region)}</defs>
                     <g
                         role="button"
@@ -1386,7 +1388,7 @@
             <!-- Sheets: segments on the plane, drawn over the objects. -->
             {#each shownConductors(details) as { node, pieces } (node.id)}
                 {@const fill = details.materials.find((m) => m.id === conductorMaterial(node))}
-                {@const selected = inGeometry && node.id === selectedId()}
+                {@const selected = inGeometry && chosen(node.id)}
                 {#each pieces as [a, b], index (index)}
                     <line
                         role="button"

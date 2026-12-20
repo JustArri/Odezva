@@ -1,6 +1,7 @@
 <script lang="ts">
     import WorkspaceCanvas from './WorkspaceCanvas.svelte';
-    import { formPane, workspaceCanvas } from '$lib/state/workspace';
+    import { formPane, formWidth, workspaceCanvas } from '$lib/state/workspace';
+    import PaneResizer from './PaneResizer.svelte';
     import * as edits from '$lib/edits';
     import { errorMessage } from '$lib/api/fetch';
     import type { Boundary, DomainPatch, FacesBoundary } from '$lib/generated/editor/models';
@@ -89,7 +90,10 @@
 
 <div class="flex h-full min-h-0">
     <WorkspaceCanvas />
-    <div class={formPane(canvas())}>
+    {#if canvas()}
+        <PaneResizer pane="form" />
+    {/if}
+    <div class={formPane(canvas())} style:width={formWidth(canvas())}>
         <div class="grid max-w-3xl gap-8 p-6">
             <section>
                 <h2 class="text-base font-semibold">Domain</h2>

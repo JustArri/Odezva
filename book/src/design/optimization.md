@@ -249,4 +249,8 @@ operator  below | above | equal | minimize | maximize
   plots every point's cost against a parameter. The worked example,
   a T-match tag for 866 and 915 MHz, is in
   [Sweeps and optimizations](../project/sweeps-optimizations.md).
+- **Verifying** (2026-12-20): an optimization may verify its best points
+  on a setup it trusts and correct the others' goals by the difference,
+  and a study whose goals are all targets stops once one is met; see
+  [Verified optimization](verified-optimization.md).
 

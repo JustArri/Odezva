@@ -44,6 +44,30 @@ pub struct Optimization {
     /// has converged and stops.
     #[serde(default = "default_tolerance")]
     pub tolerance: f64,
+    /// A setup that reruns the best points, whose results correct the
+    /// others' and alone choose the best.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verify: Option<Verify>,
+}
+
+/// How an optimization verifies its best points on a setup it trusts
+/// more, such as a finer mesh.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Verify {
+    pub setup: SetupId,
+    /// The best points of each batch it reruns, if they beat the best
+    /// verified.
+    #[serde(default = "default_verify_count")]
+    pub count: usize,
+}
+
+/// The most points of a batch an optimization verifies.
+pub const MAX_VERIFY_COUNT: usize = 100;
+
+fn default_verify_count() -> usize {
+    1
 }
 
 fn default_budget() -> usize {
@@ -128,6 +152,16 @@ impl Optimization {
         if !(self.tolerance.is_finite() && self.tolerance > 0.0) {
             return Err("the tolerance must be a number above 0".into());
         }
+        if let Some(verify) = &self.verify {
+            if !(1..=MAX_VERIFY_COUNT).contains(&verify.count) {
+                return Err(format!(
+                    "it verifies from 1 to {MAX_VERIFY_COUNT} points of a batch"
+                ));
+            }
+            if verify.setup == self.setup {
+                return Err("it verifies on a setup other than its own".into());
+            }
+        }
         if let Some(goal) = self
             .goals
             .iter()
@@ -168,6 +202,10 @@ pub struct OptimizationPatch {
     pub batch: Option<Option<usize>>,
     pub budget: Option<usize>,
     pub tolerance: Option<f64>,
+    /// `null` stops verifying.
+    #[serde(default, with = "patch_option")]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<Verify>))]
+    pub verify: Option<Option<Verify>>,
 }
 
 /// An optional field of a patch: absent keeps it, `null` clears it.
@@ -234,7 +272,13 @@ impl Optimizations {
     /// Names of the optimizations that run `setup`.
     pub fn using_setup(&self, setup: SetupId) -> Vec<String> {
         self.iter()
-            .filter(|(_, optimization)| optimization.setup == setup)
+            .filter(|(_, optimization)| {
+                optimization.setup == setup
+                    || optimization
+                        .verify
+                        .as_ref()
+                        .is_some_and(|verify| verify.setup == setup)
+            })
             .map(|(_, optimization)| format!("optimization '{}'", optimization.name))
             .collect()
     }
@@ -313,6 +357,9 @@ impl Optimizations {
         if let Some(tolerance) = patch.tolerance {
             optimization.tolerance = tolerance;
         }
+        if let Some(verify) = patch.verify {
+            optimization.verify = verify;
+        }
         optimization
             .check()
             .map_err(ProjectError::InvalidOptimization)?;
@@ -376,6 +423,18 @@ mod tests {
         assert!(broken(|o| o.budget = 0));
         assert!(broken(|o| o.batch = Some(1)));
         assert!(broken(|o| o.tolerance = 0.0));
+        assert!(broken(|o| {
+            o.verify = Some(Verify {
+                setup: o.setup,
+                count: 1,
+            })
+        }));
+        assert!(broken(|o| {
+            o.verify = Some(Verify {
+                setup: SetupId(1),
+                count: 0,
+            })
+        }));
     }
 
     #[test]

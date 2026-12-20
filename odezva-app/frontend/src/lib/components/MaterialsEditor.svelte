@@ -1,7 +1,8 @@
 <script lang="ts">
     import { materialOf } from '$lib/nodes';
     import WorkspaceCanvas from './WorkspaceCanvas.svelte';
-    import { formPane, workspaceCanvas } from '$lib/state/workspace';
+    import { formPane, formWidth, workspaceCanvas } from '$lib/state/workspace';
+    import PaneResizer from './PaneResizer.svelte';
     import * as edits from '$lib/edits';
     import { errorMessage } from '$lib/api/fetch';
     import type {
@@ -277,7 +278,11 @@
 
     <WorkspaceCanvas />
 
-    <div class={formPane(canvas())}>
+    {#if canvas()}
+        <PaneResizer pane="form" />
+    {/if}
+
+    <div class={formPane(canvas())} style:width={formWidth(canvas())}>
         {#if material}
             {@const target = material}
             <div class="grid max-w-3xl gap-5 p-5">

@@ -284,8 +284,8 @@ other addresses). `bun run check` and
   turns any `…ExprInfo` into its request form; `withValue` replaces one
   field. Changing a type sends that type's defaults.
 - **Optional fields** (a port's reference impedance, a solver setting left
-  at its default) show their default in words, with *Set a value* / *Use
-  default*.
+  at its default) show their default in words, with *Set* beside the
+  label, or × to drop the value.
 - **Lists of ports or excitations** (S-parameters, setups) are a checkbox
   *every …* (absent in the API) or an explicit list.
 - **The geometry view** also draws excitations at the faces they enter
