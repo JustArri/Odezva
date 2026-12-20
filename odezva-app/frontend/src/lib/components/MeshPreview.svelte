@@ -90,11 +90,16 @@
 
     /** The smallest and largest cell, in the project's length unit. */
     const sizes = $derived.by(() => {
-        const array = mesh?.arrays['cell_size'];
-        if (!array || array.dtype !== 'real' || !array.values.length) return null;
+        // One array in 1D, one per axis in 2D and 3D.
+        const values = ['cell_size', 'cell_size_x', 'cell_size_y', 'cell_size_z'].flatMap(
+            (name) => {
+                const array = mesh?.arrays[name];
+                return array && array.dtype === 'real' ? (array.values as number[]) : [];
+            }
+        );
+        if (!values.length) return null;
         const scale = lengthScale[units.length];
         const unit = lengthUnits[units.length];
-        const values = array.values as number[];
         const low = Math.min(...values) / scale;
         const high = Math.max(...values) / scale;
         return `${formatNumber(low)} to ${formatNumber(high)} ${unit}`;
