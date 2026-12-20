@@ -153,9 +153,10 @@ pub(super) fn global(size: usize, component: Component, index: usize) -> u32 {
     (component.index() * size + index) as u32
 }
 
-/// The GPU the solver steps on: a discrete one first, never a CPU's
-/// software one.
-fn adapter(instance: &wgpu::Instance) -> Result<wgpu::Adapter, String> {
+/// The GPU the solver steps on: the one `choice` names among those of
+/// its backend (see [`odezva_solver::gpu::choose`]), else a discrete one
+/// first; never a CPU's software one.
+fn adapter(instance: &wgpu::Instance, choice: Option<&str>) -> Result<wgpu::Adapter, String> {
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::HighPerformance,
         force_fallback_adapter: false,
@@ -169,7 +170,17 @@ fn adapter(instance: &wgpu::Instance) -> Result<wgpu::Adapter, String> {
             adapter.get_info().name
         ));
     }
-    Ok(adapter)
+    let Some(choice) = choice else {
+        return Ok(adapter);
+    };
+    let backend = wgpu::Backends::from(adapter.get_info().backend);
+    let gpus: Vec<wgpu::Adapter> = pollster::block_on(instance.enumerate_adapters(backend))
+        .into_iter()
+        .filter(|gpu| gpu.get_info().device_type != wgpu::DeviceType::Cpu)
+        .collect();
+    let names: Vec<String> = gpus.iter().map(|gpu| gpu.get_info().name).collect();
+    let index = odezva_solver::gpu::choose(&names, choice)?;
+    Ok(gpus.into_iter().nth(index).expect("chosen among them"))
 }
 
 /// The adapter's name, or why there is none, without opening a device.
@@ -177,22 +188,24 @@ fn adapter(instance: &wgpu::Instance) -> Result<wgpu::Adapter, String> {
 pub(super) fn probe() -> Result<String, String> {
     let instance =
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
-    adapter(&instance).map(|adapter| adapter.get_info().name)
+    adapter(&instance, None).map(|adapter| adapter.get_info().name)
 }
 
 impl Engine {
     /// The fields of `space` for the systems `fields` steps, at 0, with
     /// the corrections' targets `targets_h` and `targets_e` (global
-    /// indices), and room to gather `largest` values in one step.
+    /// indices), and room to gather `largest` values in one step, on the
+    /// GPU `gpu` names if any.
     pub fn new(
         space: &Space,
         fields: &Fields,
         (targets_h, targets_e): (&[u32], &[u32]),
         largest: usize,
+        gpu: Option<&str>,
     ) -> Result<Self, String> {
         let instance =
             wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
-        let adapter = adapter(&instance)?;
+        let adapter = adapter(&instance, gpu)?;
         let name = adapter.get_info().name;
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("fdtd_2d_gpu"),
@@ -765,6 +778,7 @@ impl GpuRun {
         corrections: &Corrections,
         launches: &[Corrections],
         mesh: &GridMesh,
+        gpu: Option<&str>,
     ) -> Result<Self, String> {
         let size = space.layout.sx * space.layout.sz;
         let (mut h, mut e) = (Slots::default(), Slots::default());
@@ -803,7 +817,7 @@ impl GpuRun {
                 taps.insert((tap, needs), reads(mesh.tap_reads(tap, needs)));
             }
         }
-        let engine = Engine::new(space, fields, (&h.targets, &e.targets), largest)?;
+        let engine = Engine::new(space, fields, (&h.targets, &e.targets), largest, gpu)?;
         Ok(Self {
             engine,
             main,
@@ -959,7 +973,7 @@ mod bandwidth {
     fn copy_bandwidth() {
         let instance =
             wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
-        let Ok(adapter) = super::adapter(&instance) else {
+        let Ok(adapter) = super::adapter(&instance, None) else {
             return;
         };
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {

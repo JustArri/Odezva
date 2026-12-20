@@ -31,6 +31,10 @@ CPU threads that sample monitors.
 
 ## On the GPU
 
+The solver steps on the GPU wgpu prefers, a discrete one first, or the one
+its job service's worker was given: see
+[Choosing a GPU](../services.md#choosing-a-gpu).
+
 The fields, ψ of the PML and the plane waves' and launched port modes'
 1D grids all stay on the GPU, so a step sends only each source's value
 and reads back only what the recording samples. Steps run in batches of

@@ -20,6 +20,10 @@
 # own, ~/.local/share/odezva-dev/runtime-<n>. Other addresses: EDITOR_BIND,
 # RUNTIME_BIND and GUI_PORT. The dev GUI finds the editor on its host's port
 # 8081 and the job services on theirs.
+#
+# GPUS, such as GPUS=0,1 or GPUS=3090,3050, is given to every job service as
+# --gpus: one worker per GPU, each stepping on its own, so two jobs, or the
+# parts of a split one, run on two GPUs at once.
 
 set -uo pipefail
 
@@ -28,6 +32,10 @@ editor_bind="${EDITOR_BIND:-0.0.0.0:8081}"
 runtime_bind="${RUNTIME_BIND:-0.0.0.0:8082}"
 gui_port="${GUI_PORT:-5173}"
 runtimes="${RUNTIMES:-2}"
+gpus=()
+if [[ -n "${GPUS:-}" ]]; then
+    gpus=(--gpus "$GPUS")
+fi
 profile=()
 runtime_host="${runtime_bind%:*}"
 runtime_port="${runtime_bind##*:}"
@@ -57,6 +65,7 @@ cargo build "${profile[@]}" -p odezva-editor -p odezva-runtime -p odezva-solver 
 bin="${CARGO_TARGET_DIR:-$root/target}/$([[ ${#profile[@]} -gt 0 ]] && echo release || echo debug)"
 editor=("$bin/odezva-editor")
 runtime=("$bin/odezva-runtime")
+runtime_options=("${gpus[@]}")
 
 echo "generating the GUI's API clients…"
 frontend="$root/odezva-app/frontend"
@@ -91,13 +100,14 @@ for ((n = 1; n <= runtimes; n++)); do
     port=$((runtime_port + n - 1))
     ports+=("$port")
     if ((runtimes == 1)); then
-        start runtime "${runtime[@]}" --bind "$runtime_bind"
+        start runtime "${runtime[@]}" --bind "$runtime_bind" "${runtime_options[@]}"
     elif ((n == 1)); then
         # The first keeps the usual jobs folder.
-        start runtime-1 "${runtime[@]}" --bind "$runtime_host:$port" --name "runtime 1"
+        start runtime-1 "${runtime[@]}" --bind "$runtime_host:$port" --name "runtime 1" \
+            "${runtime_options[@]}"
     else
         start "runtime-$n" env XDG_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}/odezva-dev/runtime-$n" \
-            "${runtime[@]}" --bind "$runtime_host:$port" --name "runtime $n"
+            "${runtime[@]}" --bind "$runtime_host:$port" --name "runtime $n" "${runtime_options[@]}"
     fi
 done
 runtime_ports="$(IFS=,; echo "${ports[*]}")"

@@ -77,13 +77,42 @@ figures. See the [design](design/job-services.md).
 |---|---|---|
 | `--bind <addr>` | all | Address and port to listen on |
 | `--openapi <file>` | editor, runtime | Write the OpenAPI document and exit |
-| `--workers <n>` | runtime | Jobs that run at once (default 1; solvers parallelise internally) |
+| `--workers <n>` | runtime | Jobs that run at once (default 1, or one per GPU given with `--gpus`; solvers parallelise internally) |
+| `--gpus <gpu,…>` | runtime | The GPUs the workers step on, one per worker in turn: each an index among the GPUs (from 0) or a part of a name, such as `--gpus 3090,3050`; see [Choosing a GPU](#choosing-a-gpu) |
 | `--name <name>` | runtime | Its name in `/api/status` (default: the host name) |
 | `--no-default-solvers` | runtime | Host only the solvers given with `--solver` and `--remote` |
 | `--solver <command>` | runtime | Host a [solver program](#solver-programs)'s solvers, its arrays written into the job's directory; repeatable |
 | `--remote <command>` | runtime | The same for a command that runs elsewhere, its arrays sent back inline; repeatable |
 | `--editor <url>` | app | Where the GUI finds the project editor |
 | `--runtime <url>` | app | A job service the GUI uses; repeatable |
+
+## Choosing a GPU
+
+The GPU solvers step on the GPU wgpu prefers, a discrete one first. On a
+machine with several, each worker of a job service can step on one of
+its own:
+
+```
+odezva-runtime --gpus 0,1           # worker 0 on GPU 0, worker 1 on GPU 1
+odezva-runtime --gpus 3090,3050     # the same, by part of their names
+odezva-runtime --gpus 0,0,1 --workers 3
+```
+
+- A GPU is an index among those the solver finds on its preferred
+  backend, CPU renderers left out, or a part of one name, case ignored. A
+  number at or past their count is a name: `3090` finds an RTX 3090.
+- Workers take the list in turn; `--workers` defaults to its length.
+- Jobs run on whichever worker is free, so two jobs at once step on two
+  GPUs. One job's runs spread over them as a
+  [split job](jobs.md#split-jobs): `POST /api/jobs/split`.
+- The job service sets `ODEZVA_GPU` for the solver program of each job;
+  a program run by hand takes it too. CPU solvers ignore it.
+- A GPU that does not exist fails the job, naming the GPUs there are:
+  `there is no GPU 2; the GPUs are 0: … RTX 3090, 1: … Radeon`.
+
+Measured on two GPUs of one machine (an RTX 3090 and an AMD iGPU, under
+WSL), a two-port 3D guide split in two finished in 1.4 s against 1.8 s
+for the whole job on the 3090, the S-matrices agreeing to 4·10⁻⁸.
 
 ## Solver programs
 

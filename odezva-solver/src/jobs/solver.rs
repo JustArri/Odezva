@@ -3,6 +3,7 @@
 use crate::{
     data::{
         capability::{MesherInfo, SolverInfo},
+        excitation::ExcitationId,
         model::{Model, ModelSetup},
         project::Project,
         setting::{Settings, check_diagnostics, resolve},
@@ -38,6 +39,9 @@ pub struct SolverInput<'a> {
     /// they hold no memory; `None`: they keep them in memory, up to
     /// [`crate::recording::outputs::MAX_SERIES_BYTES`].
     pub recording: Option<&'a Path>,
+    /// For a part of a split job, the excitations it runs, which the model
+    /// already runs alone; for a solver program to be sent.
+    pub part: Option<&'a [ExcitationId]>,
 }
 
 impl SolverInput<'_> {
@@ -76,6 +80,7 @@ impl SolverInput<'_> {
 pub struct RunContext<'a> {
     cancelled: Arc<AtomicBool>,
     on_progress: Box<dyn FnMut(&Progress) + Send + 'a>,
+    gpu: Option<String>,
 }
 
 impl<'a> RunContext<'a> {
@@ -83,7 +88,20 @@ impl<'a> RunContext<'a> {
         Self {
             cancelled,
             on_progress: Box::new(on_progress),
+            gpu: None,
         }
+    }
+
+    /// The context with the GPU to step on, as [`crate::gpu::choose`]
+    /// takes it; `None`: the solver's own choice.
+    pub fn with_gpu(mut self, gpu: Option<String>) -> Self {
+        self.gpu = gpu.filter(|gpu| !gpu.trim().is_empty());
+        self
+    }
+
+    /// The GPU to step on, if one was chosen.
+    pub fn gpu(&self) -> Option<&str> {
+        self.gpu.as_deref()
     }
 
     /// A context that is never cancelled and ignores progress.
@@ -199,6 +217,7 @@ pub fn mesh_job(
         setup,
         settings: &settings,
         recording: None,
+        part: spec.excitations.as_deref(),
     };
     Ok(mesher.mesh(&input)?)
 }
@@ -229,6 +248,7 @@ pub fn port_modes_job(
         setup,
         settings: &settings,
         recording: None,
+        part: spec.excitations.as_deref(),
     };
     Ok(solver.port_modes(&input).transpose()?)
 }
@@ -344,6 +364,7 @@ fn with_input<T>(
         setup,
         settings: &settings,
         recording,
+        part: spec.excitations.as_deref(),
     };
     Ok(run(&input, context)?)
 }

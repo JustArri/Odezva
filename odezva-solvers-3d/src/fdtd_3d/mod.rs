@@ -303,7 +303,9 @@ fn solve(
 ) -> Result<Results<Array>, SolverError> {
     context.report(Progress::new(Phase::Meshing));
     // The GPU opens while the grid is built.
-    let opening = matches!(device, Device::Gpu).then(|| std::thread::spawn(gpu::open));
+    let choice = context.gpu().map(str::to_owned);
+    let opening = matches!(device, Device::Gpu)
+        .then(|| std::thread::spawn(move || gpu::open(choice.as_deref())));
     let problem = Problem::new(input, true);
     let opened = opening.map(|opening| {
         opening

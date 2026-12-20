@@ -114,6 +114,8 @@ pub struct JobManager {
     /// Bytes: a part's arrays up to this size are copied into its split
     /// job; larger ones stay where they are.
     copy_limit: AtomicU64,
+    /// The GPU each worker steps on, by its index modulo their number.
+    gpus: Mutex<Vec<String>>,
     me: Weak<Self>,
 }
 
@@ -145,6 +147,7 @@ impl JobManager {
             worker_count: workers.max(1),
             coordinators: Mutex::default(),
             copy_limit: AtomicU64::new(split::COPY_LIMIT),
+            gpus: Mutex::default(),
             me: me.clone(),
         });
         let handles = (0..workers.max(1))
@@ -152,7 +155,7 @@ impl JobManager {
                 let manager = manager.clone();
                 std::thread::Builder::new()
                     .name(format!("job-worker-{index}"))
-                    .spawn(move || manager.work())
+                    .spawn(move || manager.work(index))
                     .expect("failed to start a job worker thread")
             })
             .collect();
@@ -450,9 +453,22 @@ impl JobManager {
         }
     }
 
-    fn work(&self) {
+    /// Sets the GPUs the workers step on: worker `i` on `gpus[i % len]`,
+    /// as [`odezva_solver::gpu::choose`] takes them. Empty: each solver's
+    /// own choice.
+    pub fn set_gpus(&self, gpus: Vec<String>) {
+        *self.gpus.lock().unwrap() = gpus;
+    }
+
+    /// The GPU worker `index` steps on, if one was set.
+    fn gpu(&self, index: usize) -> Option<String> {
+        let gpus = self.gpus.lock().unwrap();
+        (!gpus.is_empty()).then(|| gpus[index % gpus.len()].clone())
+    }
+
+    fn work(&self, index: usize) {
         while let Some((job, cancel)) = self.next_job() {
-            self.run(job, cancel);
+            self.run(job, cancel, index);
         }
     }
 
@@ -476,13 +492,13 @@ impl JobManager {
         }
     }
 
-    fn run(&self, mut job: Job, cancel: Arc<AtomicBool>) {
+    fn run(&self, mut job: Job, cancel: Arc<AtomicBool>, worker: usize) {
         self.save_and_publish(&job);
         let JobState::Running { started_at, .. } = job.state else {
             unreachable!("next_job marks jobs running");
         };
 
-        job.state = match self.execute(&job, cancel) {
+        job.state = match self.execute(&job, cancel, worker) {
             Outcome::Finished => JobState::Finished {
                 started_at,
                 finished_at: Utc::now(),
@@ -504,7 +520,7 @@ impl JobManager {
     }
 
     /// Loads the spec, runs the solver and saves the results.
-    fn execute(&self, job: &Job, cancel: Arc<AtomicBool>) -> Outcome {
+    fn execute(&self, job: &Job, cancel: Arc<AtomicBool>, worker: usize) -> Outcome {
         let spec = match self.store.spec(job.id) {
             Ok(spec) => spec,
             Err(error) => return Outcome::Failed(format!("loading the job failed: {error}")),
@@ -521,7 +537,8 @@ impl JobManager {
             }
             last = Some((now, progress.phase));
             self.progress(job.id, progress);
-        });
+        })
+        .with_gpu(self.gpu(worker));
         let outcome = match &job.combination {
             Some(combination) => match self.store.load_results(combination.source) {
                 Ok(source) => combine(&spec, combination, source, &mut context),
@@ -949,6 +966,72 @@ mod tests {
         );
         let again = fixture.manager.rerun(job.id).unwrap();
         assert_eq!(again.excitations, Some(vec![ExcitationId(0)]));
+    }
+
+    /// The test solver, noting the GPU each run was given.
+    struct Noting {
+        solver: TestSolver,
+        gpus: Arc<Mutex<Vec<Option<String>>>>,
+    }
+
+    impl Solver for Noting {
+        fn info(&self) -> SolverInfo {
+            self.solver.info()
+        }
+
+        fn run(
+            &self,
+            input: &odezva_solver::jobs::solver::SolverInput,
+            context: &mut RunContext,
+        ) -> Result<
+            odezva_core::jobs::results::Results<Array>,
+            odezva_solver::jobs::solver::SolverError,
+        > {
+            self.gpus
+                .lock()
+                .unwrap()
+                .push(context.gpu().map(str::to_owned));
+            self.solver.run(input, context)
+        }
+    }
+
+    #[test]
+    fn each_worker_steps_on_its_own_gpu() {
+        let root = std::env::temp_dir().join(format!("odezva-app-jobs-{}", uuid::Uuid::new_v4()));
+        let gpus = Arc::new(Mutex::new(Vec::new()));
+        let solver = Noting {
+            solver: TestSolver::new(TestKind::TimeDomain).with_step_delay(Duration::from_millis(5)),
+            gpus: gpus.clone(),
+        };
+        let (notifications, events) = broadcast::channel(1024);
+        let manager = JobManager::start(
+            JobStore::open(&root).unwrap(),
+            vec![Arc::new(solver)],
+            2,
+            notifications,
+        )
+        .unwrap();
+        let fixture = Fixture {
+            root,
+            manager,
+            events,
+        };
+        let manager = &fixture.manager;
+        manager.set_gpus(vec!["0".into(), "3090".into()]);
+        let project = project();
+        // Both workers busy at once.
+        let jobs: Vec<Job> = (0..2).map(|_| submit(manager, &project)).collect();
+        for job in jobs {
+            wait(manager, job.id, ended);
+        }
+        let mut seen = gpus.lock().unwrap().clone();
+        seen.sort();
+        assert_eq!(seen, [Some("0".to_owned()), Some("3090".to_owned())]);
+
+        manager.set_gpus(Vec::new());
+        let job = submit(manager, &project);
+        wait(manager, job.id, ended);
+        assert_eq!(gpus.lock().unwrap().last(), Some(&None));
     }
 
     #[test]

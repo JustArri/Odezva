@@ -74,9 +74,18 @@ struct Args {
     #[arg(long)]
     name: Option<String>,
 
-    /// Jobs running at once.
-    #[arg(long, default_value_t = 1)]
-    workers: usize,
+    /// Jobs running at once; by default one per GPU given with `--gpus`,
+    /// else 1.
+    #[arg(long)]
+    workers: Option<usize>,
+
+    /// The GPUs the workers step on, one per worker in turn: each an index
+    /// among the GPUs a solver finds (from 0), or a part of its name, such
+    /// as `--gpus 0,1` or `--gpus 3090,3050`. By default every worker
+    /// steps on the GPU its solver prefers. A run splits its excitations
+    /// across workers, and so GPUs, with `POST /api/jobs/split`.
+    #[arg(long, value_name = "GPU,…", value_delimiter = ',')]
+    gpus: Vec<String>,
 
     /// Host only the solvers given with `--solver` and `--remote`, not the
     /// solver programs beside this one.
@@ -164,8 +173,18 @@ async fn main() {
 
     let stop = CancellationToken::new();
     let (notifications, _) = broadcast::channel(256);
-    let jobs = JobManager::start(store, solvers, args.workers, notifications.clone())
+    let workers = args.workers.unwrap_or(args.gpus.len().max(1));
+    let jobs = JobManager::start(store, solvers, workers, notifications.clone())
         .expect("failed to start the job workers");
+    if !args.gpus.is_empty() {
+        for index in 0..workers {
+            info!(
+                "worker {index} steps on GPU '{}'",
+                args.gpus[index % args.gpus.len()]
+            );
+        }
+        jobs.set_gpus(args.gpus);
+    }
     let state = RuntimeState {
         stop: stop.clone(),
         notifications,
