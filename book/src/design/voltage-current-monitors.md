@@ -3,7 +3,7 @@
 Status: phases 1 and 2 built (2026-12-19): the outputs, the 2D and 3D
 FDTD on the CPU and the GPU, the outputs form, and the drawing in the 2D
 canvas and the 3D view. Phase 3, line impedance for waveguide ports, is
-[designed](port-line-impedance.md). Item 4 of the [roadmap](roadmap.md#4-fields); the 2D
+built too ([design](port-line-impedance.md)). Item 4 of the [roadmap](roadmap.md#4-fields); the 2D
 FDTD's last missing output.
 
 A **voltage monitor** records V = ∫E·dl along a path, a **current

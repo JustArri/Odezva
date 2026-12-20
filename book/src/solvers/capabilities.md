@@ -7,7 +7,7 @@ Solvers live in the job service. Each describes itself:
   "id": "fdtd_1d",
   "name": "1D FDTD",
   "version": "0.0.0",
-  "description": "Finite differences in the time domain on a non-uniform grid along z, one terminal at a time.",
+  "description": "Finite differences in the time domain on a non-uniform grid along z, one excitation at a time.",
   "capabilities": { … },
   "settings": [ … ],
   "diagnostics": [
@@ -68,12 +68,13 @@ memory.
 
 | Capability | Meaning |
 |---|---|
-| `dimensions` | Project dimensions it handles (`one`, `two`; later `three`) |
-| `boundaries` | Boundary conditions it implements |
-| `shapes` | Shape types it fills (`box`, `polygon`, `path`, `circle`, `ellipse`, `ring`); boxes only when absent |
+| `dimensions` | Project dimensions it handles (`one`, `two`, `three`) |
+| `boundaries` | Boundary conditions it implements (`electric`, `magnetic`, `open`, `periodic`) |
+| `shapes` | Shape types it fills (`box`, `polygon`, `path`, `circle`, `ellipse`, `ring` in 2D; `sphere`, `ellipsoid`, `cylinder`, `cone`, `torus`, `extrusion`, `revolve` in 3D); boxes only when absent |
 | `booleans` | Booleans of shapes ([geometry](../project/geometry.md#booleans)) that subtract or intersect; unions of shapes, as [copy nodes](../project/geometry.md#copies) make, every solver takes |
 | `sheets` | [Sheets](../project/geometry.md#sheets-and-wires): conductors of no thickness |
 | `wires` | [Thin wires](../project/geometry.md#sheets-and-wires), by their radius |
+| `meshes` | [Triangle meshes](../project/geometry.md#triangle-meshes), such as imported STL files |
 | `time_varying_materials` | Material properties that use `$t` |
 | `space_varying_materials` | Material properties that use `$x`, `$y` or `$z` |
 | `dispersion` | Debye, Lorentz and Drude terms |
@@ -91,7 +92,7 @@ memory.
 | `conversion` | [Conversion](../project/outputs.md#conversion) functions and matrices |
 | `excitations` | Excitation types (`plane_wave`, `waveguide_port`, `discrete_port`, `voltage_source`, `current_source`, `current_density`, `field_source`) |
 | `signals` | Signal types (`gaussian`, `modulated_gaussian`, `gaussian_pulse`, `ricker`, `tone_burst`, `sine`, `expression`) |
-| `outputs` | Output types (`field_probe`, `field_monitor_frequency`, `field_monitor_times`, `s_parameters`, `energy_balance`, `port_signals`, `far_field`) |
+| `outputs` | Output types (`field_probe`, `field_monitor_frequency`, `field_monitor_times`, `s_parameters`, `energy_balance`, `port_signals`, `far_field`, `surface_monitor`, `voltage`, `current`) |
 
 ## Settings
 

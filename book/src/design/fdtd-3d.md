@@ -1,9 +1,11 @@
 # The 3D FDTD
 
 Status: proposed on 2026-12-17, designed and started autonomously at the
-user's request; to review. Phases 1 to 3 are built: phase 3 with
+user's request; to review. All five phases are built: phase 3 with
 waveguide ports, S-parameters, port signals and the energy balance
-([ports](fdtd-3d-ports.md), [solver](../solvers/fdtd-3d.md)); see [phase 1 as built](#phase-1-as-built)
+([ports](fdtd-3d-ports.md), [solver](../solvers/fdtd-3d.md)), phase 4
+with elements, discrete ports and sources on paths of edges, phase 5
+with Bloch-periodic cells; see [phase 1 as built](#phase-1-as-built)
 for where it differs from what follows, and [on a GPU](#on-a-gpu) for
 `fdtd_3d_gpu`.
 

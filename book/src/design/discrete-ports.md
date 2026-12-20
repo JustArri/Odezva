@@ -1,6 +1,6 @@
 # Discrete ports
 
-Status: implemented in the 1D FDTD (2026-12-15).
+Status: implemented in the 1D FDTD (2026-12-15); since in the 2D and 3D FDTD and on the 3D GPU too (see each solver's [capabilities](../solvers/capabilities.md)).
 
 A discrete port is a lumped element with a source: a resistor of the
 port's impedance in series with a voltage source, at one place in the

@@ -386,7 +386,7 @@ Implemented:
 - The model includes and checks only the signals excitations use, with their
   band in Hz.
 - Deleting a signal an excitation uses is rejected (409) and lists the users.
-- `GET /projects/{id}/signals/{signal_id}/preview?points=` samples a signal
+- `GET /api/projects/{id}/signals/{signal_id}/preview?points=` samples a signal
   as solvers run it (`odezva_core::waveform`, shared with the 1D FDTD) from
   the current definition, without building the model: the waveform over its
   duration in project time units, and its spectrum's magnitude in dB from
@@ -940,7 +940,7 @@ Each section follows the pattern parameters, materials and objects use:
 - PATCH is atomic: if any field is rejected, nothing changes.
 - Each section has an event, `{ updated: [...], deleted: [ids] }`, carrying
   the full new entities.
-- `GET /projects/{id}` returns every section, so a client can load a project
+- `GET /api/projects/{id}` returns every section, so a client can load a project
   in one request.
 
 ## Dimensions: one format for 1D, 2D and 3D

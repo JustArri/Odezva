@@ -1,7 +1,9 @@
 # Acceleration
 
 Status: proposed on 2026-12-16; the 2D GPU solver built on 2026-12-17
-([design](fdtd-2d-gpu.md)), the rest not built; open questions at the end.
+([design](fdtd-2d-gpu.md)), and the 3D GPU solver since
+([solver](../solvers/fdtd-3d-gpu.md)), the 3D one taking everything the
+3D FDTD does; the rest not built; open questions at the end.
 
 The user asked for acceleration methods, possibly as different solvers
 for different kinds of acceleration, with an RTX 3050 (4 GB, laptop) to

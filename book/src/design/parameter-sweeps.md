@@ -1,7 +1,8 @@
 # Parameter sweeps
 
 Status: proposed on 2026-12-20, and the four decisions below taken as
-recommended by the user that day.
+recommended by the user that day. Built the same day
+([usage](../project/sweeps-optimizations.md#sweeps)).
 
 A script can already sweep: set a parameter, update the model, run, read
 the results, repeat. A built-in sweep adds what a script has to rebuild

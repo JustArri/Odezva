@@ -1,6 +1,6 @@
 # Efficiencies
 
-Status: implemented in the 1D FDTD (2026-12-15).
+Status: implemented in the 1D FDTD (2026-12-15); since in the 2D and 3D FDTD and on the 3D GPU too (see each solver's [capabilities](../solvers/capabilities.md)).
 
 How much of what a port brings in leaves as radiation, as CST reports for
 each excited port: the **radiation efficiency** (radiated / accepted) and

@@ -75,7 +75,10 @@ E points along cos ψ θ̂ + sin ψ φ̂, where θ̂ and φ̂ are the spherical 
 vectors of the direction, and H along k̂ × E. In 1D the wave travels along z,
 so θ is 0 (along +z, entering through z-min) or 180 (along −z, through
 z-max); anything else is a `dimension_mismatch`. Any ψ works, so a 1D wave
-can be polarized at 45°.
+can be polarized at 45°. In 2D the wave travels in the x–z plane, at any θ
+with φ 0° or 180° (otherwise `dimension_mismatch`); in 3D, in any
+direction. An oblique wave enters through every face it travels away
+from, except periodic ones, as in a Bloch cell under oblique incidence.
 
 | Wave | θ | φ | ψ |
 |---|---|---|---|
@@ -92,8 +95,10 @@ Along −z, θ̂ points along −x, so ψ = 0 gives E along −x.
             "polarization": { "angle": "0" }, "amplitude": "1" } }
 ```
 
-The face it enters through must be `open` (otherwise `boundary_mismatch`):
+Every face it enters through must be `open` (otherwise `boundary_mismatch`):
 a wave cannot come from behind a wall, and a periodic domain has no outside.
+A wave that travels along periodic faces only enters through none, which is
+a `boundary_mismatch` too.
 
 A wall the wave travels beside must already suit it, also
 `boundary_mismatch` on `polarization.angle`: E must cross an `electric`
@@ -424,8 +429,3 @@ they carry along its direction.
   and isotropic.
 
 See [the design](../design/field-sources.md).
-
-## Later
-
-Diodes take their bias themselves ([Diodes](elements.md#bias)). In 2D and 3D, plane waves at any angle, waveguide ports
-on a region of a face (`region`) and modes found by a mode solver.

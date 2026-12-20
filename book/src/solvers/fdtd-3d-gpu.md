@@ -29,8 +29,9 @@ Vulkan driver (Mesa's Dozen) is not conformant and is hidden by default,
 
 ## Settings
 
-The [3D FDTD's](fdtd-3d.md#settings), all of them; `threads` sets the
-CPU threads that sample monitors.
+The [3D FDTD's](fdtd-3d.md#settings), all but `precision`: the fields
+are always single precision. `threads` sets the CPU threads that sample
+monitors.
 
 ## On the GPU
 

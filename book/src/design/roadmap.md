@@ -100,9 +100,10 @@ Left from the [conversion results](conversion.md):
 
 - More monitor quantities: power loss density, electric and magnetic
   energy density: done (2026-12-16), see
-  [monitor quantities](monitor-quantities.md). Surface current on metals
-  comes with 2D: in 1D it is the H beside the conductor, which H monitors
-  show already.
+  [monitor quantities](monitor-quantities.md). Surface current and charge
+  on conductors: done (2026-12-18) in 2D and 3D
+  ([design](surface-currents.md)); in 1D it is the H beside the
+  conductor, which H monitors show already.
 - **Voltage and current monitors** (E along a path, H around a loop), in
   2D and 3D: built (2026-12-19, [design](voltage-current-monitors.md))
   in both FDTDs, the outputs form, the 2D canvas and the 3D view.
@@ -130,8 +131,8 @@ Left from the [conversion results](conversion.md):
 - **Excitations**: elliptical polarization
   ([design](two-polarizations.md)), current densities
   ([design](current-densities.md)) and imported fields
-  ([design](field-sources.md)) are done. In 2D and 3D, plane waves at any angle,
-  ports on a region of a face, and modes from a mode solver.
+  ([design](field-sources.md)) are done, and in 2D and 3D plane waves at
+  any angle, ports on a region of a face, and modes from a mode solver.
 - **Materials**: tabulated dispersion data
   ([design](dispersion-tables.md)), diagonal anisotropy
   ([design](anisotropic-materials.md)), lossy metal
@@ -147,8 +148,8 @@ Left from the [conversion results](conversion.md):
   terminals, come with 2D; a SPICE importer can map onto the netlist.
 - **Geometry**: 2D shapes done (box, polygon, circle, ellipse, ring and
   arc, with rotation), and overlaps resolve by the list's order
-  ([design](project-2d.md)); cylinders, spheres, extrusions, Booleans and
-  imports in 3D.
+  ([design](project-2d.md)); 3D solids, booleans and imported boards and
+  meshes done with the [geometry tree](geometry-tree.md).
 - **Units**: done, as a rescale action that rewrites every field to keep its
   value ([design](units-rescale.md)).
 - **Colors**: done, as property variables in color expressions (`$eps_r`,
@@ -226,7 +227,7 @@ Left from the [conversion results](conversion.md):
   folders, which are directories of the projects directory, and the list
   shows when each was created and last saved, sorted by either
   ([project files](../files.md#folders)).
-- **Geometry tree**: proposed (2026-12-19, [design](geometry-tree.md)):
+- **Geometry tree**: done (2026-12-19, [design](geometry-tree.md)):
   one tree of nodes with booleans, more shapes, bevels of named edges,
   sheets for thin copper, KiCad boards imported with their stackup and
   nets, anchors that put ports and loads on the geometry, symmetry
@@ -287,7 +288,7 @@ Left from the [conversion results](conversion.md):
   ([design](tilted-ports.md)). A port on a plane tilted off the axes,
   staircased with a delay per cell, would cost about as much as the
   waveguide port itself, and waits until a project needs it.
-- **MCP service**: proposed (2026-12-20, [design](mcp-service.md)):
+- **MCP service**: done (2026-12-20, [design](mcp-service.md)):
   `odezva-mcp`, a client beside the GUI whose tools are generated from
   the services' OpenAPI documents, so that a new endpoint is a tool with
   no MCP work, and a test catches one that can't be. Phase 1 done
@@ -322,18 +323,20 @@ Left from the [conversion results](conversion.md):
 - **SAR**, thermal coupling, equivalent circuits from S-parameters, eye
   diagrams.
 - **Symmetries**, beyond CST's mirror planes: stated by the
-  [geometry tree](geometry-tree.md#symmetry)'s symmetry nodes or detected from the
-  structure, run by superposition of even and odd parts so that any
+  [geometry tree](geometry-tree.md#symmetry)'s symmetry nodes (built) or
+  detected from the structure, run by superposition of even and odd parts so that any
   excitation runs reduced, quarter and half turns, glide and screw
   symmetry, space–time symmetry of traveling-wave modulations, and
   bodies of revolution as a 2D solver of their own
   ([2D FDTD](fdtd-2d.md#symmetries-later)).
-- **Arrays** of a repeated group with index variables (`$i`, `$j`) in
-  its expressions, for graded and space–time-coded metasurfaces and
-  phased arrays, solved whole, as a unit cell, by element factor × array
-  factor or by the array scanning method ([design](arrays.md)).
+- **Arrays**: lattices of a repeated group with index variables (`$i`,
+  `$j`) in its expressions are built, as the geometry tree's array nodes,
+  solved whole. Still to come for graded and space–time-coded
+  metasurfaces and phased arrays: solving them as a unit cell, by
+  element factor × array factor or by the array scanning method
+  ([design](arrays.md)).
 - **Adaptive mesh refinement** and convergence curves.
-- **GPU acceleration** for 3D. Proposed since: one solver program per
+- **GPU acceleration** for 2D and 3D: done. Proposed as one solver program per
   kind of acceleration, `fdtd_3d_gpu` beside `fdtd_3d`
   ([design](acceleration.md)); `fdtd_2d_gpu` is built
   ([design](fdtd-2d-gpu.md)), and `fdtd_3d_gpu` for all the 3D FDTD
@@ -341,15 +344,11 @@ Left from the [conversion results](conversion.md):
   circuits and Bloch-periodic runs since 2026-12-20; diodes and circuits
   solved on the CPU between steps)
   ([solver](../solvers/fdtd-3d-gpu.md)), with two batches in flight and
-  fused dispatches. Before that, inside each solver program: a
-  solver that can use a GPU says so as a setting of its own, such as the
-  device. The project,
-  job specs, results and the solver protocol stay as they are. Around it:
-  - the job service treats a GPU as a resource, so that jobs needing one
-    wait for it as they wait for a worker;
-  - `/api/status` reports the machine's GPUs and their memory, and the
-    automatic pick prefers a free GPU when a setup asks for one;
-  - the 3D FDTD keeps its fields as flat arrays per component and its
-    updates as loops over the grid with no per-cell dynamic dispatch, so
-    that they port to GPU kernels. 1D and 2D grids are mostly too small
-    to pay for the transfers.
+  fused dispatches. The project, job specs, results and the solver
+  protocol stayed as they were, the 3D FDTD keeps its fields as flat
+  arrays per component for the kernels, and each worker of a job service
+  can be given a GPU of its own (`--gpus`,
+  [Choosing a GPU](../services.md#choosing-a-gpu)). Still to come:
+  `/api/status` reporting the machine's GPUs and their memory, and the
+  automatic pick preferring a service with a free GPU when a setup asks
+  for one.

@@ -46,7 +46,7 @@ one, so 1D is the special case of 3D:
 |---|---|---|---|
 | 1D | z | x, y | `z_min`, `z_max` |
 | 2D | x, z | y | adds `x_min`, `x_max` |
-| 3D (later) | x, y, z | — | adds `y_min`, `y_max` |
+| 3D | x, y, z | — | adds `y_min`, `y_max` |
 
 Points, such as a probe's position or a box's corners, give exactly the
 project's axes: `{ "z": "20" }` in 1D. A material that uses the variable of

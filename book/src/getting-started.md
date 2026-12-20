@@ -10,12 +10,24 @@ all of them:
 scripts/dev.sh
 ```
 
-It builds and runs the editor on port 8081 and the job service on port
-8082, and starts the GUI's development server on port 5173. Open
-<http://localhost:5173>. Ctrl+C stops all three.
+It builds and runs the editor on port 8081 and two job services on ports
+8082 and 8083, and starts the GUI's development server on port 5173. Open
+<http://localhost:5173>. Ctrl+C stops them all.
 
-The script builds the solver programs too, and the job service hosts
-them from beside itself (see [solver programs](services.md#solver-programs)).
+The script builds the solver programs too, and the job services host
+them from beside themselves (see [solver programs](services.md#solver-programs)).
+`scripts/dev.sh --release` builds everything optimized: slower to build,
+much faster to run. Environment variables change the rest:
+
+| Variable | Default | |
+|---|---|---|
+| `RUNTIMES` | 2 | how many job services run, on ports counting up from the first's |
+| `GPUS` | none | `--gpus` for every job service, such as `0,1` or `3090,3050`: one worker per GPU |
+| `WORKERS` | 1, or one per GPU | workers per job service |
+| `EDITOR_BIND`, `RUNTIME_BIND` | `0.0.0.0:8081`, `0.0.0.0:8082` | the addresses the editor and the first job service listen on |
+| `GUI_PORT` | 5173 | the development server's port |
+
+`scripts/dev.sh --help` sums them up.
 
 Without the script, run each yourself:
 
