@@ -1321,7 +1321,7 @@
                     <path
                         role="button"
                         tabindex="-1"
-                        aria-label="Object {drawn.name}"
+                        aria-label="Shape {drawn.name}"
                         d={drawn.path}
                         transform={drawn.matrix}
                         fill-rule="nonzero"
@@ -1689,8 +1689,8 @@
         <button
             type="button"
             class="btn btn-ghost btn-sm bg-panel/80 size-7 px-0"
-            title="Add an object"
-            aria-label="Add an object"
+            title="Add a shape"
+            aria-label="Add a shape"
             onclick={addObject}>
             <Icon icon={plus} class="size-3.5" />
         </button>
@@ -1732,10 +1732,10 @@
                 'btn btn-ghost btn-sm bg-panel/80 size-7 px-0',
                 gridSettings.snapObjects ? 'text-accent' : 'text-faint'
             ]}
-            title="Ctrl snaps to other objects' corners and edges: {gridSettings.snapObjects
+            title="Ctrl snaps to other shapes' corners and edges: {gridSettings.snapObjects
                 ? 'on'
                 : 'off'}"
-            aria-label="Snap to objects"
+            aria-label="Snap to shapes"
             aria-pressed={gridSettings.snapObjects}
             onclick={() => setGrid({ snapObjects: !gridSettings.snapObjects })}>
             <Icon icon={magnet} class="size-3.5" />

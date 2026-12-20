@@ -104,7 +104,7 @@
                         ? '3D in x, y and z.'
                         : flat
                           ? '2D in the x–z plane, uniform along y.'
-                          : '1D along z.'} The domain spans the objects plus the padding on each side;
+                          : '1D along z.'} The domain spans the geometry plus the padding on each side;
                     the background fills everything the objects leave.
                 </p>
                 <p class="mt-3">

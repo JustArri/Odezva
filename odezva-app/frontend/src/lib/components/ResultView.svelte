@@ -2710,7 +2710,7 @@
                         ]}
                         aria-pressed={ui.field3d === three}
                         title={three
-                            ? 'The field on planes normal to each axis, inside the volume with the objects'
+                            ? 'The field on planes normal to each axis, inside the volume with the solids'
                             : 'The field on one cutting plane, flat'}
                         onclick={() => (ui.field3d = three)}>
                         {three ? '3D' : 'Cut'}
@@ -3076,7 +3076,7 @@
 
 {#snippet structureControls()}
     <div class="flex items-center gap-3">
-        <label class="flex items-center gap-1.5" title="Draw the project's objects over the field">
+        <label class="flex items-center gap-1.5" title="Draw the project's geometry over the field">
             <input
                 type="checkbox"
                 class="accent-(--c-accent)"
@@ -3087,7 +3087,7 @@
         </label>
         <label
             class={['flex items-center gap-1.5', !ui.structure.show && 'opacity-40']}
-            title="How opaque the objects' fill is; their outlines always show">
+            title="How opaque the geometry's fill is; its outlines always show">
             Fill
             <input
                 type="range"

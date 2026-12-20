@@ -1153,8 +1153,8 @@
     {#if !extent}
         <p class="text-muted pointer-events-none absolute inset-x-0 top-1/2 text-center text-xs">
             {details.geometry.length
-                ? 'An object has a field without a value yet.'
-                : 'No objects yet: add one to see the domain.'}
+                ? 'A solid has a field without a value yet.'
+                : 'No solids yet: add one to see the domain.'}
         </p>
     {/if}
 
@@ -1197,8 +1197,8 @@
         <button
             type="button"
             class={['btn btn-ghost btn-sm bg-panel/80 size-7 px-0', seeThrough && 'text-accent']}
-            title="See through objects: {seeThrough ? 'on' : 'off'}"
-            aria-label="See through objects"
+            title="See through solids: {seeThrough ? 'on' : 'off'}"
+            aria-label="See through solids"
             aria-pressed={seeThrough}
             onclick={() => (seeThrough = !seeThrough)}>
             <Icon icon={eye} class="size-3.5" />

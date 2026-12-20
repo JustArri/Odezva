@@ -13,7 +13,8 @@ import {
     nodeOf,
     operationLabels,
     type HolderInfo,
-    type ObjectInfo
+    type ObjectInfo,
+    objectNoun
 } from '$lib/nodes';
 import { grouped } from '$lib/state/history.svelte';
 import { interval, objectSpans, zRange } from '$lib/geometry';
@@ -57,7 +58,7 @@ export async function appendObject(
     parent: number | null = null
 ): Promise<number> {
     const box = groupContentBounds(details, parent);
-    const name = freshName('object', children(details, parent));
+    const name = freshName(objectNoun(details.domain.dimension), children(details, parent));
     // An operand takes its boolean's material.
     const material = isOperand(details, { parent }) ? null : defaultMaterial(details);
     const create = (shape: ShapeString) =>

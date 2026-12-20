@@ -74,6 +74,14 @@ export const kindLabels: Record<NodeInfo['kind'], string> = {
     mesh: 'Mesh'
 };
 
+/** What the GUI calls an object node: a solid in 3D, a shape in 1D and 2D. */
+export const objectNoun = (dimension: string): 'solid' | 'shape' =>
+    dimension === 'three' ? 'solid' : 'shape';
+
+/** A node kind's label, an object's by the project's dimension. */
+export const kindLabel = (kind: NodeInfo['kind'], dimension: string) =>
+    kind === 'object' ? (dimension === 'three' ? 'Solid' : 'Shape') : kindLabels[kind];
+
 export const operationLabels = {
     union: 'Union',
     subtract: 'Subtract',

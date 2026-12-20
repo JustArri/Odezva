@@ -18,7 +18,7 @@
     import minus from '@iconify-icons/lucide/minus';
     import * as edits from '$lib/edits';
     import { errorMessage } from '$lib/api/fetch';
-    import type { NodePatch, Operation } from '$lib/generated/editor/models';
+    import type { NodeInfo, NodePatch, Operation } from '$lib/generated/editor/models';
     import {
         appendConductor,
         appendGroup,
@@ -34,7 +34,8 @@
         booleanAround,
         holdersOf,
         isOperand,
-        kindLabels,
+        kindLabel,
+        objectNoun,
         objectOf,
         operationLabels,
         type HolderInfo,
@@ -106,6 +107,8 @@
     const space = $derived(details.domain.dimension === 'three');
     // 1D models have no booleans.
     const booleans = $derived(flat || space);
+    const noun = $derived(objectNoun(details.domain.dimension));
+    const label = (kind: NodeInfo['kind']) => kindLabel(kind, details.domain.dimension);
     const materialOf = (id: number | null | undefined) =>
         details.materials.find((material) => material.id === id);
     const operationIcons = { union: unite, subtract, intersect };
@@ -634,7 +637,7 @@
             <button
                 type="button"
                 class="btn btn-sm text-accent hover:bg-hover ml-auto gap-1"
-                title={parent == null ? 'Add an object' : 'Add an object inside'}
+                title={parent == null ? `Add a ${noun}` : `Add a ${noun} inside`}
                 onclick={addObject}>
                 <Icon icon={plus} class="size-3.5" />
                 New
@@ -767,10 +770,10 @@
                     <button
                         type="button"
                         class="btn btn-ghost btn-sm text-accent size-7 px-0"
-                        title="{kindLabels[kind]}: put {combining.length === 1
+                        title="{label(kind)}: put {combining.length === 1
                             ? 'the selected node'
                             : 'the selected nodes'} in a new {kind} node, which copies it"
-                        aria-label={kindLabels[kind]}
+                        aria-label={label(kind)}
                         onclick={() => copyInto(kind)}>
                         <Icon icon={copyIcons[kind]} class="size-4" />
                     </button>
@@ -817,7 +820,7 @@
                         <div class="flex items-center gap-2">
                             <span
                                 class="shrink-0"
-                                title={kindLabels[entry.kind]}
+                                title={label(entry.kind)}
                                 style:color={material ? cssColor(material) : undefined}>
                                 <Icon
                                     icon={entry.kind === 'mesh'
@@ -835,8 +838,8 @@
                             {/if}
                         </div>
                         <div class="text-muted truncate pl-5 text-xs tabular-nums">
-                            {kindLabels[entry.kind].toLowerCase()} · {material?.name ??
-                                'no material'} · {entry.kind === 'mesh'
+                            {label(entry.kind).toLowerCase()} · {material?.name ?? 'no material'} · {entry.kind ===
+                            'mesh'
                                 ? meshSummary(meshView(details, entry), entry, unit)
                                 : conductorSummary(details, entry, unit)}
                         </div>
@@ -890,7 +893,7 @@
                                     class={['size-3.5', !fill && 'text-muted']} />
                             </span>
                         {:else if entry.kind !== 'group'}
-                            <span class="shrink-0" title={kindLabels[entry.kind]}>
+                            <span class="shrink-0" title={label(entry.kind)}>
                                 <Icon icon={copyIcons[entry.kind]} class="text-accent size-3.5" />
                             </span>
                         {:else}
@@ -965,7 +968,7 @@
                     {/each}
                 {/if}
             {:else}
-                <li class="text-muted px-3 py-2">No objects: the domain has no size yet.</li>
+                <li class="text-muted px-3 py-2">No {noun}s: the domain has no size yet.</li>
             {/each}
         </ul>
     </div>
@@ -987,7 +990,7 @@
                         <span class="label">Name</span>
                         <TextCell
                             boxed
-                            label="Object name"
+                            label="{label('object')} name"
                             value={target.name}
                             commit={(name) => patch(target.id, { name: name.trim() })} />
                     </div>
@@ -1019,9 +1022,9 @@
                             commit={(shape) => patch(target.id, { shape })} />
                         <p class="text-muted text-xs">
                             Values must be constant, but for copy indices ($i, $j, $k, $n) in copy
-                            nodes. Where objects overlap, the one later in the list wins: drag rows
-                            to reorder them, or use Alt+↑/↓. A disabled object stays in the project
-                            but not in the model or the view.
+                            nodes. Where {noun}s overlap, the one later in the list wins: drag rows
+                            to reorder them, or use Alt+↑/↓. A disabled {noun} stays in the project but
+                            not in the model or the view.
                         </p>
                     </section>
                 {:else}
@@ -1047,8 +1050,8 @@
                                     })} />
                         </div>
                         <p class="text-muted text-xs">
-                            Bounds must be constant. Where objects overlap, the one later in the
-                            list wins: drag rows to reorder them, or use Alt+↑/↓. A disabled object
+                            Bounds must be constant. Where {noun}s overlap, the one later in the
+                            list wins: drag rows to reorder them, or use Alt+↑/↓. A disabled {noun}
                             stays in the project but not in the model or the view.
                         </p>
                     </section>
@@ -1069,7 +1072,7 @@
                         <span class="label">Name</span>
                         <TextCell
                             boxed
-                            label="{kindLabels[target.kind]} name"
+                            label="{label(target.kind)} name"
                             value={target.name}
                             commit={(name) => patch(target.id, { name: name.trim() })} />
                     </div>
@@ -1497,14 +1500,14 @@
         {:else if group}
             {@const target = group}
             {@const inside = groupContentBounds(details, target.id)}
-            {@const noun = kindLabels[target.kind]}
+            {@const kindName = label(target.kind)}
             <div class="grid max-w-2xl gap-5 p-5">
                 <div class="flex flex-wrap items-end gap-3">
                     <div class="flex min-w-48 flex-1 flex-col gap-1">
-                        <span class="label">{noun} name</span>
+                        <span class="label">{kindName} name</span>
                         <TextCell
                             boxed
-                            label="{noun} name"
+                            label="{kindName} name"
                             value={target.name}
                             commit={(name) => patch(target.id, { name: name.trim() })} />
                     </div>
@@ -1580,7 +1583,7 @@
                 {/if}
             </div>
         {:else}
-            <p class="text-muted p-5">Select an object, a group or a boolean, or create one.</p>
+            <p class="text-muted p-5">Select a {noun}, a group or a boolean, or create one.</p>
         {/if}
     </div>
 </div>

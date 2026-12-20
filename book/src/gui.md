@@ -161,6 +161,8 @@ probe's point, a monitor's region, a voltage's path or a current's loop.
 - **Delete** (or Backspace) deletes the selected node in every view, the
   3D one included, outside a field. Deleting anything Undo can bring
   back asks nothing; deleting jobs, runs and saved files still asks.
+- **Solids and shapes**: the GUI calls an object node a *solid* in 3D
+  and a *shape* in 1D and 2D; the API's kind stays `object`.
 - **Geometry is a tree**: groups (the shapes icon) hold objects and
   groups, and can be collapsed. *New* and the shapes button add an object
   or a group to the selected group. *In group* in a form moves an entry to
