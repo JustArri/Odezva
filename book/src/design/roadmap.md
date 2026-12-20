@@ -320,9 +320,10 @@ Left from the [conversion results](conversion.md):
 - **GPU acceleration** for 3D. Proposed since: one solver program per
   kind of acceleration, `fdtd_3d_gpu` beside `fdtd_3d`
   ([design](acceleration.md)); `fdtd_2d_gpu` is built
-  ([design](fdtd-2d-gpu.md)), and `fdtd_3d_gpu` for all but diodes,
-  circuits and Bloch-periodic runs (lossy metal, elements, discrete
-  ports and sources since 2026-12-20)
+  ([design](fdtd-2d-gpu.md)), and `fdtd_3d_gpu` for all but
+  Bloch-periodic runs (lossy metal, elements, discrete ports, sources,
+  diodes and circuits since 2026-12-20; diodes and circuits solved on
+  the CPU between steps)
   ([solver](../solvers/fdtd-3d-gpu.md)), with two batches in flight and
   fused dispatches. Before that, inside each solver program: a
   solver that can use a GPU says so as a setting of its own, such as the

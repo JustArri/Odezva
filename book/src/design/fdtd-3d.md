@@ -340,10 +340,15 @@ GPU ([solver](../solvers/fdtd-3d-gpu.md)), as `fdtd_2d_gpu` was but for:
   replays the engine from the E the GPU gathers, so its books stay the
   only ones. Maps of sheets whose values do not vary are sent once, the
   others' per step with the drives. Diodes and circuits, whose steps are
-  Newton solves, are refused. Against the CPU, a strip line with a
+  Newton solves, stay on the CPU: the GPU then takes one step a batch,
+  and the next batch first puts their E as the replay solved it back
+  (`solved_e`). Porting the diode's model to f32 shaders would have
+  doubled the engine and its convergence; the round trip costs some
+  0.5 ms a step instead. Against the CPU, a strip line with a
   discrete port, a parallel RLC and a time-varying series one agrees to
   10⁻⁶ in S₁₁ and the balance, sources and a lossy plate and sphere to
-  10⁻⁶ of the peak.
+  10⁻⁶ of the peak, and a diode and a resistor–diode circuit driven into
+  conduction to 4·10⁻⁷.
 - **General points** (phase 2): a kernel before each update keeps the
   points' fields (and E⊥² for nonlinear ones), and one after the
   corrections steps them as the shared point does, from the drive the
