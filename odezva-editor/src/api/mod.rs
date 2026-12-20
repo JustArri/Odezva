@@ -26,6 +26,7 @@ mod excitations;
 mod geometry;
 mod materials;
 mod model;
+mod optimizations;
 mod outputs;
 mod parameters;
 pub mod projects;
@@ -135,6 +136,7 @@ pub fn api_router() -> OpenApiRouter<AppState> {
                 .merge(tagged(outputs::router(), "outputs"))
                 .merge(tagged(setups::router(), "setups"))
                 .merge(tagged(sweeps::router(), "sweeps"))
+                .merge(tagged(optimizations::router(), "optimizations"))
                 .merge(tagged(model::router(), "model")),
         );
 
@@ -174,6 +176,7 @@ pub fn project_error(error: ProjectError) -> ApiError {
         | ProjectError::OutputNotFound(_)
         | ProjectError::SetupNotFound(_)
         | ProjectError::SweepNotFound(_)
+        | ProjectError::OptimizationNotFound(_)
         | ProjectError::Engine(
             EngineError::InvalidParameterId | EngineError::InvalidExpressionId,
         ) => ErrorCode::NotFound,
@@ -351,7 +354,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sweeps_are_edited_and_follow_a_renamed_parameter() {
+    async fn sweeps_and_optimizations_are_edited_and_follow_a_renamed_parameter() {
         let router = router().with_state(AppState::new(Default::default()));
         let call = |method: &str, uri: String, body: serde_json::Value| {
             let router = router.clone();
@@ -399,6 +402,18 @@ mod tests {
         assert_eq!(created["points"], 5);
         assert!(created.get("combine").is_none(), "all is the default");
 
+        let optimization = serde_json::json!({
+            "name": "match", "setup": 0,
+            "parameters": [{ "parameter": "w", "min": 0.5, "max": 4 }],
+            "goals": [{ "measure": { "type": "told", "name": "loss" }, "operator": "minimize" }],
+        });
+        let (status, created) = call("POST", format!("{base}/optimizations"), optimization).await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        assert_eq!(created["budget"], 100);
+        let bad = serde_json::json!({ "parameters": [{ "parameter": "w", "min": 2, "max": 1 }] });
+        let (status, body) = call("PATCH", format!("{base}/optimizations/0"), bad).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
         let id = parameter["parameter"]["id"].clone();
         call(
             "PATCH",
@@ -408,6 +423,26 @@ mod tests {
         .await;
         let (_, sweeps) = call("GET", format!("{base}/sweeps"), serde_json::Value::Null).await;
         assert_eq!(sweeps[0]["parameters"][0]["parameter"], "width");
+        let (_, optimizations) = call(
+            "GET",
+            format!("{base}/optimizations"),
+            serde_json::Value::Null,
+        )
+        .await;
+        assert_eq!(optimizations[0]["parameters"][0]["parameter"], "width");
+        let (status, body) = call(
+            "GET",
+            format!("{base}/optimizations/0/study-spec"),
+            serde_json::Value::Null,
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        call(
+            "DELETE",
+            format!("{base}/optimizations/0"),
+            serde_json::Value::Null,
+        )
+        .await;
         let (status, body) = call(
             "DELETE",
             format!("{base}/parameters/{id}"),
@@ -483,6 +518,8 @@ mod tests {
             "/api/projects/{project_id}/setups/{setup_id}/job-spec",
             "/api/projects/{project_id}/sweeps/{sweep_id}",
             "/api/projects/{project_id}/sweeps/{sweep_id}/sweep-spec",
+            "/api/projects/{project_id}/optimizations/{optimization_id}",
+            "/api/projects/{project_id}/optimizations/{optimization_id}/study-spec",
             "/api/projects/{project_id}/model/update",
             "/api/saved-projects/{project_id}/open",
         ] {

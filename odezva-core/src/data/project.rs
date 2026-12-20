@@ -26,6 +26,9 @@ use crate::{
             NodeTree, Nodes, TagInfo, check_tag,
         },
         object::{ObjectInput, ObjectPatch},
+        optimization::{
+            Optimization, OptimizationId, OptimizationInfo, OptimizationPatch, Optimizations,
+        },
         order::Order,
         output::{OutputId, OutputInfo, OutputInput, OutputKind, OutputPatch, Outputs},
         placing::{AnchorPoint, End, end_of},
@@ -150,6 +153,12 @@ pub enum ProjectError {
     #[error("{0}")]
     InvalidSweep(String),
 
+    #[error("optimization {0} not found")]
+    OptimizationNotFound(OptimizationId),
+
+    #[error("{0}")]
+    InvalidOptimization(String),
+
     #[error("{0}")]
     DimensionMismatch(String),
 
@@ -263,6 +272,9 @@ pub struct ProjectDefinition {
     /// Parameter sweeps, each running a setup at several points.
     #[serde(default, skip_serializing_if = "Sweeps::is_empty")]
     pub(crate) sweeps: Sweeps,
+    /// Optimizations, each seeking parameter values that meet goals.
+    #[serde(default, skip_serializing_if = "Optimizations::is_empty")]
+    pub(crate) optimizations: Optimizations,
     /// The KiCad board files board nodes use, by their hash.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) boards: BoardFiles,
@@ -303,6 +315,9 @@ pub struct NextIds {
 
     #[serde(skip_serializing_if = "is_zero")]
     pub sweeps: usize,
+
+    #[serde(skip_serializing_if = "is_zero")]
+    pub optimizations: usize,
 }
 
 fn is_zero(count: &usize) -> bool {
@@ -410,6 +425,7 @@ impl ProjectDefinition {
             outputs: self.outputs.items.next_id(),
             setups: self.setups.items.next_id(),
             sweeps: self.sweeps.items.next_id(),
+            optimizations: self.optimizations.items.next_id(),
         }
     }
 
@@ -424,6 +440,7 @@ impl ProjectDefinition {
         self.outputs.items.resume_from(next.outputs)?;
         self.setups.items.resume_from(next.setups)?;
         self.sweeps.items.resume_from(next.sweeps)?;
+        self.optimizations.items.resume_from(next.optimizations)?;
         self.next_ids = self.counted_next_ids();
         Ok(())
     }
@@ -1121,6 +1138,25 @@ impl ProjectDefinition {
                 ));
             }
         }
+        self.optimizations.validate()?;
+        for (_, optimization) in self.optimizations.iter() {
+            if self.setups.get(optimization.setup).is_none() {
+                return Err(format!(
+                    "optimization '{}' runs setup {}, which does not exist",
+                    optimization.name, optimization.setup
+                ));
+            }
+            if let Some(varied) = optimization
+                .parameters
+                .iter()
+                .find(|varied| self.expressions.parameter_id(&varied.parameter).is_none())
+            {
+                return Err(format!(
+                    "optimization '{}' varies `{}`, which is no parameter",
+                    optimization.name, varied.parameter
+                ));
+            }
+        }
         for (_, setup) in self.setups.iter() {
             if let Some(missing) = setup
                 .setup()
@@ -1316,6 +1352,7 @@ impl Project {
             outputs: Outputs::default(),
             setups: Setups::default(),
             sweeps: Sweeps::default(),
+            optimizations: Optimizations::default(),
             boards: BoardFiles::default(),
             meshes: MeshFiles::default(),
             next_ids: NextIds::default(),
@@ -1576,6 +1613,7 @@ impl Project {
                 // Sweeps name the parameters they sweep.
                 if let Some(old) = old_name {
                     self.definition.sweeps.rename_parameter(&old, &name);
+                    self.definition.optimizations.rename_parameter(&old, &name);
                 }
                 changes
             }
@@ -1601,7 +1639,12 @@ impl Project {
 
     pub fn delete_parameter(&mut self, id: ParameterId) -> Result<ParameterChanges, ProjectError> {
         if let Some(parameter) = self.definition.expressions.parameter(id) {
-            let users = self.definition.sweeps.using_parameter(parameter.name());
+            let mut users = self.definition.sweeps.using_parameter(parameter.name());
+            users.extend(
+                self.definition
+                    .optimizations
+                    .using_parameter(parameter.name()),
+            );
             if !users.is_empty() {
                 return Err(ProjectError::InUse {
                     entity: format!("parameter '{}'", parameter.name()),
@@ -2455,7 +2498,8 @@ impl Project {
     }
 
     pub fn delete_setup(&mut self, id: SetupId) -> Result<(), ProjectError> {
-        let users = self.definition.sweeps.using_setup(id);
+        let mut users = self.definition.sweeps.using_setup(id);
+        users.extend(self.definition.optimizations.using_setup(id));
         if let Some(setup) = self.definition.setups.get(id)
             && !users.is_empty()
         {
@@ -2530,6 +2574,71 @@ impl Project {
                 return Err(ProjectError::InvalidSweep(format!(
                     "there is no parameter `{}`",
                     swept.parameter
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn optimizations(&self) -> Vec<OptimizationInfo> {
+        self.definition.optimizations.infos()
+    }
+
+    pub fn optimization(&self, id: OptimizationId) -> Option<OptimizationInfo> {
+        self.definition.optimizations.info(id)
+    }
+
+    pub fn create_optimization(
+        &mut self,
+        optimization: Optimization,
+    ) -> Result<OptimizationId, ProjectError> {
+        self.check_optimization_references(&optimization)?;
+        let id = self.definition.optimizations.create(optimization)?;
+        self.record_edit();
+        Ok(id)
+    }
+
+    /// Applies a patch, all of it or nothing.
+    pub fn update_optimization(
+        &mut self,
+        id: OptimizationId,
+        patch: OptimizationPatch,
+    ) -> Result<(), ProjectError> {
+        let optimization = self.definition.optimizations.patched(id, patch)?;
+        self.check_optimization_references(&optimization)?;
+        self.definition.optimizations.replace(id, optimization);
+        self.record_edit();
+        Ok(())
+    }
+
+    pub fn delete_optimization(&mut self, id: OptimizationId) -> Result<(), ProjectError> {
+        self.definition.optimizations.delete(id)?;
+        self.record_edit();
+        Ok(())
+    }
+
+    /// An optimization's setup and parameters, which must exist. Like a
+    /// sweep, it changes no model.
+    fn check_optimization_references(
+        &self,
+        optimization: &Optimization,
+    ) -> Result<(), ProjectError> {
+        if self.definition.setups.get(optimization.setup).is_none() {
+            return Err(ProjectError::InvalidOptimization(format!(
+                "there is no setup {}",
+                optimization.setup
+            )));
+        }
+        for varied in &optimization.parameters {
+            if self
+                .definition
+                .expressions
+                .parameter_id(&varied.parameter)
+                .is_none()
+            {
+                return Err(ProjectError::InvalidOptimization(format!(
+                    "there is no parameter `{}`",
+                    varied.parameter
                 )));
             }
         }
@@ -2959,6 +3068,102 @@ mod tests {
             let error = spec.project().err().unwrap().to_string();
             assert!(error.contains(refused), "{error}");
         }
+    }
+
+    #[test]
+    fn optimizations_follow_their_parameters_and_give_goals_in_hertz() {
+        use crate::jobs::{goals::Measure, study::StudySpec};
+        let mut project = project();
+        let (width, _) = project
+            .create_parameter("w".into(), String::new(), "0.5".into())
+            .unwrap();
+        let setup = project
+            .create_setup(SetupInput {
+                name: "run".into(),
+                setup: SolverSetup::new("fdtd_1d"),
+            })
+            .unwrap();
+        let optimization = |parameter: &str| -> Optimization {
+            serde_json::from_value(serde_json::json!({
+                "name": "match",
+                "setup": setup,
+                "parameters": [{"parameter": parameter, "min": 0.1, "max": 1, "start": 0.5}],
+                "goals": [
+                    {"measure": {"type": "network", "row": 0, "column": 0,
+                                 "band": {"start": 2, "end": 3}},
+                     "operator": "below", "target": -10},
+                    {"measure": {"type": "resonance", "output": 0},
+                     "operator": "equal", "target": 2.4}
+                ],
+                "drive": "assisted"
+            }))
+            .unwrap()
+        };
+        assert!(matches!(
+            project.create_optimization(optimization("x")),
+            Err(ProjectError::InvalidOptimization(_))
+        ));
+        let id = project.create_optimization(optimization("w")).unwrap();
+        project
+            .update_parameter(
+                width,
+                ParameterUpdate {
+                    name: Some("width".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let info = project.optimization(id).unwrap();
+        assert_eq!(info.optimization.parameters[0].parameter, "width");
+        assert!(matches!(
+            project.delete_parameter(width),
+            Err(ProjectError::InUse { .. })
+        ));
+        assert!(matches!(
+            project.delete_setup(setup),
+            Err(ProjectError::InUse { .. })
+        ));
+        assert!(
+            project
+                .update_optimization(
+                    id,
+                    OptimizationPatch {
+                        budget: Some(0),
+                        ..Default::default()
+                    },
+                )
+                .is_err()
+        );
+        assert_eq!(project.optimization(id).unwrap().optimization.budget, 100);
+
+        // The project's unit is GHz; a study takes Hz.
+        let stored = &project.optimization(id).unwrap().optimization;
+        let goals = StudySpec::goals(&project, stored);
+        let Measure::Network {
+            band: Some(band), ..
+        } = &goals[0].measure
+        else {
+            panic!("{:?}", goals[0]);
+        };
+        assert_eq!((band.start, band.end), (2e9, 3e9));
+        assert_eq!(goals[0].target, -10.0);
+        assert_eq!(goals[1].target, 2.4e9);
+        let search = StudySpec::search(stored).unwrap();
+        assert!(search.assisted);
+        assert_eq!(search.start(), vec![(0.5 - 0.1) / 0.9]);
+        let values = search.values(&[1.0]);
+        assert_eq!(
+            (values[0].parameter.as_str(), values[0].value.as_str()),
+            ("width", "1")
+        );
+        assert_eq!(search.point(&values), Some(vec![1.0]));
+
+        // Saved and loaded with the project.
+        let saved = serde_json::to_string(&project).unwrap();
+        let loaded: Project = serde_json::from_str(&saved).unwrap();
+        assert_eq!(loaded.optimizations(), project.optimizations());
+        project.delete_optimization(id).unwrap();
+        project.delete_setup(setup).unwrap();
     }
 
     #[test]

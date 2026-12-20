@@ -154,7 +154,7 @@ async fn update_parameter(
     let changes = project
         .update_parameter(parameter_id, update)
         .map_err(project_error)?;
-    // Sweeps name the parameters they sweep, and follow a rename.
+    // Sweeps and optimizations name their parameters, and follow a rename.
     if renamed
         && let Some(name) = changes
             .updated
@@ -177,6 +177,26 @@ async fn update_parameter(
                 project_id,
                 &project,
                 ProjectChangeKind::Sweeps {
+                    updated,
+                    deleted: Vec::new(),
+                },
+            );
+        }
+        let updated: Vec<_> = project
+            .optimizations()
+            .into_iter()
+            .filter(|info| {
+                info.optimization
+                    .parameters
+                    .iter()
+                    .any(|varied| varied.parameter == name)
+            })
+            .collect();
+        if !updated.is_empty() {
+            state.publish(
+                project_id,
+                &project,
+                ProjectChangeKind::Optimizations {
                     updated,
                     deleted: Vec::new(),
                 },

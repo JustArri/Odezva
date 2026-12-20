@@ -23,6 +23,7 @@ pub mod model;
 pub mod netlist;
 pub mod node;
 pub mod object;
+pub mod optimization;
 pub mod order;
 pub mod output;
 pub mod placing;

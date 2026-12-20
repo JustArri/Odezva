@@ -136,6 +136,40 @@ pub fn tools(editor: bool, jobs: bool, names: Option<&[String]>) -> Vec<Tool> {
             false,
             service("the least busy one"),
         );
+        add(
+            "run_optimization",
+            "Runs an optimization of an open project: takes its study spec from the editor \
+             (the setup's job spec, its goals in Hz, its budget and search) and starts a study \
+             on a job service, the least busy unless `service` names one. Answers the study's \
+             job and its service. With drive `auto` its algorithm runs the points by itself; \
+             wait for the job, then read the record with the study tool (`best`, every point's \
+             values, goal values and cost). With `assisted`, each batch the algorithm proposes \
+             (`proposal` in the record) waits for the approve tool, as it is or changed; with \
+             `external`, choose the points with the evaluate tool. Points whose goals need \
+             `told` values, or with no goals their cost, wait for the tell tool. The study \
+             finishes once its budget is spent or its algorithm has converged, or when closed.",
+            json!({
+                "project_id": { "type": "string", "description": "The open project's id." },
+                "optimization_id": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "The optimization's id.",
+                },
+                "spread": {
+                    "description": "Run the points on the workers of several job services: \
+                        `true` for every job service, or the names of those that run them. \
+                        By default the study's own service runs them all. The study stays on \
+                        `service`, by default the first named or the least busy.",
+                    "oneOf": [
+                        { "type": "boolean" },
+                        { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+                    ],
+                },
+            }),
+            &["project_id", "optimization_id"],
+            false,
+            service("the least busy one"),
+        );
     }
     add(
         "jobs_wait",
@@ -176,7 +210,8 @@ pub async fn call(
 ) -> CallToolResult {
     let outcome = match name {
         "run_setup" => run_setup(bridge, arguments).await,
-        "run_sweep" => run_sweep(bridge, arguments).await,
+        "run_sweep" => run_spread(bridge, arguments, &SWEEP).await,
+        "run_optimization" => run_spread(bridge, arguments, &OPTIMIZATION).await,
         "jobs_wait" => wait(bridge, arguments, waiting).await,
         "jobs_services" => Ok(services(bridge).await),
         _ => Err(format!("there is no tool {name}")),
@@ -266,17 +301,51 @@ async fn run_setup(
     ))
 }
 
-async fn run_sweep(
+/// A run whose points may spread over job services: where the editor
+/// gives its spec and where a job service takes it.
+struct Spread {
+    /// The argument naming the entity.
+    id: &'static str,
+    /// The entity's collection in the editor's paths.
+    collection: &'static str,
+    /// The editor's path below the entity that gives the spec.
+    spec: &'static str,
+    /// The spec's field in the job service's request.
+    field: &'static str,
+    /// The job service's path that takes the request.
+    runs: &'static str,
+}
+
+const SWEEP: Spread = Spread {
+    id: "sweep_id",
+    collection: "sweeps",
+    spec: "sweep-spec",
+    field: "sweep",
+    runs: "/api/jobs/sweep",
+};
+
+const OPTIMIZATION: Spread = Spread {
+    id: "optimization_id",
+    collection: "optimizations",
+    spec: "study-spec",
+    field: "study",
+    runs: "/api/jobs/study",
+};
+
+async fn run_spread(
     bridge: &Bridge,
     arguments: Map<String, Value>,
+    kind: &Spread,
 ) -> Result<CallToolResult, String> {
     let editor = bridge.editor().ok_or("there is no project editor")?;
     let project = scalar("project_id", argument(&arguments, "project_id")?)?;
-    let sweep = scalar("sweep_id", argument(&arguments, "sweep_id")?)?;
+    let entity = scalar(kind.id, argument(&arguments, kind.id)?)?;
     let uri = format!(
-        "/api/projects/{}/sweeps/{}/sweep-spec",
+        "/api/projects/{}/{}/{}/{}",
         encode(&project),
-        encode(&sweep)
+        kind.collection,
+        encode(&entity),
+        kind.spec
     );
     let spec = bridge.services[editor]
         .backend
@@ -299,7 +368,7 @@ async fn run_sweep(
         None if arguments.get("spread").is_some_and(Value::is_array) => spread[0],
         None => bridge.least_busy().await?,
     };
-    let sweep: Value = serde_json::from_slice(&spec.body).map_err(|error| error.to_string())?;
+    let spec: Value = serde_json::from_slice(&spec.body).map_err(|error| error.to_string())?;
     let services: Vec<String> = spread
         .iter()
         .map(|&index| match index == service {
@@ -307,8 +376,8 @@ async fn run_sweep(
             false => bridge.services[index].backend.address().to_owned(),
         })
         .collect();
-    let uri = "/api/jobs/sweep";
-    let body = json!({ "sweep": sweep, "services": services });
+    let uri = kind.runs;
+    let body = json!({ kind.field: spec, "services": services });
     let response = bridge.services[service]
         .backend
         .send(

@@ -79,8 +79,9 @@ operator  below | above | equal | minimize | maximize
   the services' workers and it outlives the client.
 - **Ask and tell**:
   - `POST /api/jobs/study` starts a study from an optimization's spec;
-  - `POST /api/jobs/{id}/ask` returns the algorithm's next batch,
-    not yet run;
+  - the algorithm's next batch, not yet run, is `proposal` in the
+    record, and `POST /api/jobs/{id}/approve` runs it (as built, in
+    place of an `ask` route);
   - `POST /api/jobs/{id}/evaluate` runs points, the asked ones or
     any others, and records them with their goals and cost as they
     finish (events per point);
@@ -138,8 +139,8 @@ operator  below | above | equal | minimize | maximize
   mode the next batch to approve or edit; and "Apply best" to the
   project.
 - **MCP**: optimizations edited as other entities; `run_optimization`,
-  and `ask`, `evaluate`, `tell` and `study` for an agent that drives
-  the loop or approves batches.
+  and `approve`, `evaluate`, `tell` and `study` for an agent that
+  drives the loop or approves batches.
 
 ## Phases
 
@@ -190,4 +191,35 @@ operator  below | above | equal | minimize | maximize
   works on an ended study's record. Each change to a point is a
   `study_evaluation` event, with the best point. A study is not rerun.
   The record is `study.json` beside the job.
+- **Phase 3** (2026-12-20): the `optimizations` entity beside sweeps:
+  a setup, the varied parameters with `min`, `max` and an optional
+  `start` (the middle by default), goals with frequencies in the
+  project's unit, the algorithm, the drive (`auto`, `assisted`,
+  `external`), a batch, a budget (100) and a tolerance (0.001 of the
+  bounds). It follows renamed parameters, and a parameter or setup it
+  names cannot be deleted. The editor's `study-spec` gives the job
+  spec, the goals in Hz and the search; `POST /api/jobs/study` takes
+  it. The algorithms, in `odezva_core::jobs::optimize`, work in the
+  unit box of the bounds:
+  - **Nelder–Mead** runs its start and a step of 0.15 of the box along
+    each axis as its first batch, then one or two points at a time. It
+    moves freely in its own coordinates, which are folded into the box
+    (see pitfalls), and has converged when every vertex is within the
+    tolerance of the best.
+  - **CMA-ES** samples a population (by default 4 + 3 ln n, at least
+    two; `batch` sets it) around its start with a step of 0.3, clamped
+    into the box, and has converged when its step has shrunk below the
+    tolerance. Points it did not propose are taken in with their step
+    limited.
 
+  The thread that follows the study asks the algorithm for a batch,
+  runs it (`auto`) or keeps it as the record's `proposal` until
+  `approve` (`assisted`), and tells the algorithm the batch's costs
+  once every point is scored; a failed point costs infinity. Approved
+  points may be changed: one in place of a proposed point stands for
+  it, proposed points left out count as failed, extra points run as the
+  client's. Points the client evaluates on its own are told the
+  algorithm too. The study closes when the algorithm has converged
+  (`converged` in the record) or the next batch does not fit the
+  budget. `run_optimization` on MCP runs an optimization as
+  `run_sweep` runs a sweep.

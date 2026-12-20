@@ -725,3 +725,20 @@ overwrite the last point's. Copied arrays are renamed `p<point>.<name>`;
 an array left on its point's job keeps its name there, and its location
 records it in `dataset`, so reading it asks the point's job for the
 original name.
+
+## A simplex clamped to its bounds collapses
+
+Nelder–Mead clamped into its parameters' bounds lost a dimension
+whenever a reflection crossed one: several vertices landed on the same
+face, the simplex went flat, and it stopped at the edge far from the
+minimum (Rosenbrock from a corner). The simplex now moves freely in
+coordinates of its own, which are folded back into the box as a
+triangle wave before a point runs; a point told back that matches the
+folded one keeps its unfolded coordinates.
+
+## One schema for two types of one name
+
+Goals take `parameters` of the network's `NetworkParameters`, and the
+generated GUI client got two schemas of that name, from two crates'
+derives. The field's schema is written inline instead.
+

@@ -36,7 +36,7 @@ use odezva_core::{
         npy,
         resonances::Resonances,
         results::{Array, ArrayRef, DiagnosticResult, Results},
-        study::{Evaluation, Study},
+        study::{Evaluation, Study, StudySpec},
         touchstone::{TouchstoneFormat, TouchstoneOptions, TouchstoneVersion},
     },
 };
@@ -95,6 +95,7 @@ pub fn api_router() -> OpenApiRouter<RuntimeState> {
         .routes(routes!(evaluate))
         .routes(routes!(tell))
         .routes(routes!(close_study))
+        .routes(routes!(approve))
         .routes(routes!(snapshot))
         .routes(routes!(material_map))
         .routes(routes!(results))
@@ -296,6 +297,7 @@ impl From<JobsError> for JobApiError {
             JobsError::Submit(
                 SubmitError::SetupNotFound(_)
                 | SubmitError::SweepNotFound(_)
+                | SubmitError::OptimizationNotFound(_)
                 | SubmitError::Value { .. },
             ) => ErrorCode::InvalidRequest,
             JobsError::Store(
@@ -836,16 +838,9 @@ async fn sweep_job(
 /// A study to start.
 #[derive(Debug, Deserialize, ToSchema)]
 struct StudyBody {
-    /// The setup's job, without `excitations`, `band` or `values`: each
-    /// point runs it with its own values.
-    spec: JobSpec,
-    /// What scores each point, frequencies in Hz. With none, the client
-    /// tells every point's cost.
-    #[serde(default)]
-    goals: Vec<Goal>,
-    /// The most points it takes; it finishes once they have run.
-    #[serde(default)]
-    budget: Option<usize>,
+    /// The setup's job spec, the goals in SI units, the budget and the
+    /// search, as the editor's `study-spec` gives them.
+    study: StudySpec,
     /// The job services that run the points, their workers taking turns:
     /// addresses such as `http://lab:8082`, and `here` for this one. By
     /// default this one alone.
@@ -862,7 +857,9 @@ struct StudyBody {
         scores each by the goals once it finishes, and keeps every point with its values, \
         job, goal values and cost, and the best (`study`). Whoever chooses the points (a \
         script's own algorithm, a built-in one, or a person) drives it through these calls. \
-        Returns the study's job, running until it is closed or its budget has run; points \
+        With a `search`, its algorithm runs batches by itself, or in assisted search proposes \
+        each (`proposal` in the record) and waits for `approve`; it learns from points the \
+        client evaluates too, and closes the study once it has converged. Returns the study's job, running until it is closed or its budget has run; points \
         are its `parts`. Cancelling it cancels its running points; deleting it deletes them.",
     responses(
         (status = CREATED, body = Job, description = "The study's job"),
@@ -876,10 +873,7 @@ async fn start_study(
     State(state): State<RuntimeState>,
     Json(body): Json<StudyBody>,
 ) -> JobResult<(StatusCode, Json<Job>)> {
-    let job = blocking(&state, move |jobs| {
-        jobs.study(&body.spec, body.goals, body.budget, &body.services)
-    })
-    .await?;
+    let job = blocking(&state, move |jobs| jobs.study(&body.study, &body.services)).await?;
     Ok((StatusCode::CREATED, Json(job)))
 }
 
@@ -995,6 +989,40 @@ async fn close_study(
     Path(JobPath { job_id }): Path<JobPath>,
 ) -> JobResult<Json<Study>> {
     let study = blocking(&state, move |jobs| jobs.close_study(job_id)).await?;
+    Ok(Json(study))
+}
+
+/// The batch to run of those an algorithm proposed.
+#[derive(Debug, Default, Deserialize, ToSchema)]
+struct ApproveBody {
+    /// The points to run, by default the proposal as it is. A point in
+    /// the place of a proposed one stands for it; proposed points left out
+    /// count as failed; points beyond the proposal's run as the client's.
+    /// None at all rejects the batch.
+    #[serde(default)]
+    points: Option<Vec<Vec<ParameterValue>>>,
+}
+
+#[utoipa::path(
+    post,
+    path = "/{job_id}/approve",
+    params(JobPath),
+    request_body = ApproveBody,
+    description = "Runs the batch an assisted study's algorithm proposes (`proposal` in the \
+        record), as it is or changed, and lets the algorithm go on once its points are scored.",
+    responses(
+        (status = OK, body = Study, description = "The record"),
+        (status = BAD_REQUEST, body = ErrorBody, description = "No batch is proposed, values the parameters do not take, more points than the budget leaves, or not a study"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Job not found"),
+        (status = CONFLICT, body = ErrorBody, description = "The study has ended"),
+    ),
+)]
+async fn approve(
+    State(state): State<RuntimeState>,
+    Path(JobPath { job_id }): Path<JobPath>,
+    Json(body): Json<ApproveBody>,
+) -> JobResult<Json<Study>> {
+    let study = blocking(&state, move |jobs| jobs.approve(job_id, body.points)).await?;
     Ok(Json(study))
 }
 
