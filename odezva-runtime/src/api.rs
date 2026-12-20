@@ -30,7 +30,7 @@ use odezva_core::{
         units::{FrequencyUnit, Units},
     },
     jobs::{
-        Combination, Job, JobId, JobSpec, SplitBy, SubmitError,
+        Combination, Job, JobId, JobSpec, SplitBy, SubmitError, SweepSpec,
         network::NetworkParameters,
         npy,
         resonances::Resonances,
@@ -87,6 +87,7 @@ pub fn api_router() -> OpenApiRouter<RuntimeState> {
         .routes(routes!(rerun_job))
         .routes(routes!(combine_job))
         .routes(routes!(split_job))
+        .routes(routes!(sweep_job))
         .routes(routes!(snapshot))
         .routes(routes!(material_map))
         .routes(routes!(results))
@@ -284,7 +285,11 @@ impl From<JobsError> for JobApiError {
                     ..ErrorBody::new(ErrorCode::NotRunnable, message)
                 });
             }
-            JobsError::Submit(SubmitError::SetupNotFound(_)) => ErrorCode::InvalidRequest,
+            JobsError::Submit(
+                SubmitError::SetupNotFound(_)
+                | SubmitError::SweepNotFound(_)
+                | SubmitError::Value { .. },
+            ) => ErrorCode::InvalidRequest,
             JobsError::Store(
                 StoreError::JobNotFound(_)
                 | StoreError::NoResults(_)
@@ -375,6 +380,8 @@ struct OutputPath {
 struct CopyQuery {
     /// The output's copy, in copy nodes; absent, copy 0.
     copy: Option<u32>,
+    /// In a sweep job, the point whose result it is; required there.
+    point: Option<usize>,
 }
 
 #[derive(Deserialize, IntoParams)]
@@ -386,6 +393,8 @@ struct NetworkQuery {
     /// For `s` only: Ω, one per terminal in the S-matrix's order or one
     /// for all, comma-separated, such as `50,75`. Absent: the result's own.
     reference_impedances: Option<String>,
+    /// In a sweep job, the point whose S-matrix it is; required there.
+    point: Option<usize>,
 }
 
 #[derive(Deserialize, IntoParams)]
@@ -419,6 +428,9 @@ struct TouchstoneQuery {
     /// port, else 2 (always 2 for Z and Y).
     #[param(inline)]
     version: Option<TouchstoneVersion>,
+    /// In a sweep job, the point whose S-matrix it is; required there. Its
+    /// values head the comments, and the file is named after it.
+    point: Option<usize>,
     /// Ω, comma-separated, one per terminal or one for all. For S, what it
     /// is renormalized to (absent: the result's own); for Z and Y in
     /// version 1, the one impedance they are normalized by (absent: 50).
@@ -764,6 +776,42 @@ async fn split_job(
 
 //--------------------------------------------------------------------------------------------------
 
+/// A sweep to run.
+#[derive(Debug, Deserialize, ToSchema)]
+struct SweepBody {
+    /// The setup's job spec and every point's parameter values, as the
+    /// editor's `sweep-spec` gives them.
+    sweep: SweepSpec,
+    /// The job services that run the points, their workers taking turns:
+    /// addresses such as `http://lab:8082`, and `here` for this one. By
+    /// default this one alone.
+    #[serde(default)]
+    services: Vec<String>,
+}
+
+#[utoipa::path(
+    post,
+    path = "/sweep",
+    request_body = SweepBody,
+    description = "Runs a parameter sweep: the spec's job once per point, each point a job of         its own with the point's parameter `values` and the sweep job in `part_of`, and         returns the sweep job: running, with its points as `parts`, as long as they are. The         points go to the workers of `services` in turn, as a split job's parts do; values a         parameter would not take are refused before any runs. A point that fails or is         cancelled fails alone, named in the sweep job's warnings. Once every point has ended,         the sweep job's results are its finished points': each output and diagnostic tagged         with its `point`, an index into the results' `points` (each point's values), its         arrays up to 1 MB copied as `p<point>.<dataset>` and larger ones left with the point         (`location`), served through the sweep job all the same. Cancelling or deleting the         sweep job does so to its points too.",
+    responses(
+        (status = CREATED, body = Job, description = "The sweep job, with its points queued"),
+        (status = BAD_REQUEST, body = ErrorBody, description = "No points or too many, the spec has `excitations`, `band` or `values`, a point's values are not ones its parameters take, or a service cannot take points"),
+        (status = UNPROCESSABLE_ENTITY, body = ErrorBody, description = "The spec or its project is not valid, or the project has no such setup"),
+        (status = CONFLICT, body = ErrorBody, description = "The setup cannot run; `issues` says why"),
+        (status = NOT_IMPLEMENTED, body = ErrorBody, description = "This service has no solver with the setup's solver id"),
+    ),
+)]
+async fn sweep_job(
+    State(state): State<RuntimeState>,
+    Json(body): Json<SweepBody>,
+) -> JobResult<(StatusCode, Json<Job>)> {
+    let job = blocking(&state, move |jobs| jobs.sweep(&body.sweep, &body.services)).await?;
+    Ok((StatusCode::CREATED, Json(job)))
+}
+
+//--------------------------------------------------------------------------------------------------
+
 #[utoipa::path(
     get,
     path = "/{job_id}/snapshot",
@@ -943,6 +991,7 @@ async fn network(
     Query(NetworkQuery {
         parameters,
         reference_impedances,
+        point,
     }): Query<NetworkQuery>,
     headers: HeaderMap,
 ) -> JobResult<Response> {
@@ -950,7 +999,7 @@ async fn network(
     let array = blocking(&state, move |jobs| {
         Ok(jobs
             .store()
-            .network(job_id, output_id, parameters, impedances.as_deref())?)
+            .network(job_id, output_id, point, parameters, impedances.as_deref())?)
     })
     .await?;
     if accepts_npy(&headers) {
@@ -994,7 +1043,7 @@ async fn touchstone(
     let (name, text) = blocking(&state, move |jobs| {
         Ok(jobs
             .store()
-            .touchstone(job_id, output_id, &options, &program)?)
+            .touchstone(job_id, output_id, query.point, &options, &program)?)
     })
     .await?;
     Ok((
@@ -1031,10 +1080,12 @@ async fn touchstone(
 async fn vtk(
     State(state): State<RuntimeState>,
     Path(OutputPath { job_id, output_id }): Path<OutputPath>,
-    Query(CopyQuery { copy }): Query<CopyQuery>,
+    Query(CopyQuery { copy, point }): Query<CopyQuery>,
 ) -> JobResult<Response> {
     let (name, content_type, bytes) = blocking(&state, move |jobs| {
-        Ok(jobs.store().vtk(job_id, output_id, copy.unwrap_or(0))?)
+        Ok(jobs
+            .store()
+            .vtk(job_id, output_id, copy.unwrap_or(0), point)?)
     })
     .await?;
     Ok((

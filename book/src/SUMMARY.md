@@ -76,6 +76,7 @@
 - [Solver programs](design/solver-binaries.md)
 - [Several job services](design/job-services.md)
 - [Split jobs](design/split-jobs.md)
+- [Parameter sweeps](design/parameter-sweeps.md)
 - [Acceleration](design/acceleration.md)
 - [2D projects](design/project-2d.md)
 - [3D projects](design/project-3d.md)

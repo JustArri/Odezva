@@ -111,7 +111,7 @@ fn operation_count(document: &Value) -> usize {
         .sum()
 }
 
-const HANDMADE: [&str; 3] = ["run_setup", "jobs_wait", "jobs_services"];
+const HANDMADE: [&str; 4] = ["run_setup", "run_sweep", "jobs_wait", "jobs_services"];
 
 /// Every operation of both services is a tool, or its handler says why
 /// not: an endpoint added without thought for agents fails here.

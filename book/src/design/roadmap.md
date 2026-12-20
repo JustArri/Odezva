@@ -266,8 +266,14 @@ Left from the [conversion results](conversion.md):
   results are joined and large ones stay where they were made, and a job
   splits only when asked. Since the same day also by band, each part a
   slice of the frequency points, so that a Bloch-periodic cell holds its
-  angle per slice ([design](split-jobs.md#band-parts)); sweep points
-  wait for parameter sweeps.
+  angle per slice ([design](split-jobs.md#band-parts)).
+- **Parameter sweeps**: done (2026-12-20,
+  [design](parameter-sweeps.md)): a project's sweeps name a setup and
+  the parameters' values, as lists or linear ranges, every combination
+  or together; a sweep job runs each point as a job on the services'
+  workers and tags every result with its point. Next: logarithmic
+  ranges, splitting a point, MDIF, a parametric plot over one
+  parameter.
 - **Waveguide ports for tilted lines**: done (2026-12-20); a 3D port
   takes a `direction` up to 60° off its face's normal, solves its modes
   across the line and launches and measures them along it

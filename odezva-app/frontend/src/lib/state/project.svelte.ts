@@ -181,6 +181,9 @@ export class ProjectStore {
             case 'Setups':
                 details.setups = apply(details.setups, change.data.updated, change.data.deleted);
                 break;
+            case 'Sweeps':
+                details.sweeps = apply(details.sweeps, change.data.updated, change.data.deleted);
+                break;
             case 'Model':
                 this.model = change.data.model;
                 details.model_revision = change.data.model.revision;

@@ -1100,7 +1100,7 @@
         networkError = null;
         if (data.type !== 's_matrix' || (parameters === 's' && !impedances)) return;
         let current = true;
-        loadNetwork(job.id, result.output, parameters, impedances ?? undefined)
+        loadNetwork(job.id, result.output, parameters, impedances ?? undefined, result.point)
             .then((loaded) => {
                 if (current) networkArray = loaded;
             })
@@ -1124,7 +1124,8 @@
                 result.output,
                 network,
                 touchstoneFormat,
-                target ?? undefined
+                target ?? undefined,
+                result.point
             );
         } catch (error) {
             exportError = errorMessage(error);
@@ -2313,6 +2314,7 @@
         job={job.id}
         output={result.output}
         copy={result.copy ?? 0}
+        point={result.point}
         arrays={refs}
         {fileName}
         vtk={vtkKind}

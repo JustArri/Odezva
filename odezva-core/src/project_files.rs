@@ -450,6 +450,7 @@ mod tests {
         keys.push("order".into());
         keys.push("boards".into());
         keys.push("meshes".into());
+        keys.push("sweeps".into());
         let mut properties: Vec<_> = schema["properties"]
             .as_object()
             .unwrap()

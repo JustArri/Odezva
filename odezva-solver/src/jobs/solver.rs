@@ -198,6 +198,7 @@ pub fn mesh_job(
     solver: &SolverInfo,
     mesher: &dyn Mesher,
 ) -> Result<DiagnosticResult<Array>, JobError> {
+    let project = spec.project()?;
     let model = spec.model()?;
     let setup = model
         .setups
@@ -212,7 +213,7 @@ pub fn mesh_job(
     }
     let settings = check_supported(&model, spec.setup, solver)?;
     let input = SolverInput {
-        project: &spec.project,
+        project: &project,
         model: &model,
         setup,
         settings: &settings,
@@ -229,6 +230,7 @@ pub fn port_modes_job(
     solver: &dyn Solver,
 ) -> Result<Option<DiagnosticResult<Array>>, JobError> {
     let info = solver.info();
+    let project = spec.project()?;
     let model = spec.model()?;
     let setup = model
         .setups
@@ -243,7 +245,7 @@ pub fn port_modes_job(
     }
     let settings = check_supported(&model, spec.setup, &info)?;
     let input = SolverInput {
-        project: &spec.project,
+        project: &project,
         model: &model,
         setup,
         settings: &settings,
@@ -343,6 +345,7 @@ fn with_input<T>(
     run: impl FnOnce(&SolverInput, &mut RunContext) -> Result<T, SolverError>,
 ) -> Result<T, JobError> {
     context.report(Progress::new(Phase::Preparing));
+    let project = spec.project()?;
     let model = spec.model()?;
     let setup = model
         .setups
@@ -359,7 +362,7 @@ fn with_input<T>(
     let settings = check_supported(&model, spec.setup, &info)?;
     context.check()?;
     let input = SolverInput {
-        project: &spec.project,
+        project: &project,
         model: &model,
         setup,
         settings: &settings,

@@ -32,6 +32,7 @@ pub mod setting;
 pub mod setup;
 pub mod shapes;
 pub mod signal;
+pub mod sweep;
 pub mod touchstone_block;
 pub mod transform;
 pub mod units;

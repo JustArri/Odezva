@@ -136,6 +136,7 @@ pub fn combine(
             name: output.name.clone(),
             copy: output.copy,
             terminal: None,
+            point: None,
             data,
         });
     }

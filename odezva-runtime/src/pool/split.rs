@@ -27,6 +27,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod sweep;
+
 /// Bytes: by default, a part's arrays up to 1 MB are copied into its split
 /// job.
 pub(super) const COPY_LIMIT: u64 = 1 << 20;
@@ -95,7 +97,7 @@ impl JobManager {
             return Err(JobsError::Split("a split job has at least one part".into()));
         }
         let model = spec.model()?;
-        let mut job = Job::queued(spec)?;
+        let job = Job::queued(spec)?;
         let solver = self
             .infos
             .iter()
@@ -179,10 +181,21 @@ impl JobManager {
                 }
             }
         }
+        self.start_group(job, submitted, manager)
+    }
+
+    /// Starts following a group job's submitted parts on a thread of its
+    /// own.
+    fn start_group(
+        &self,
+        mut job: Job,
+        submitted: Vec<Part>,
+        manager: Arc<JobManager>,
+    ) -> Result<Job, JobsError> {
         job.parts = Some(submitted.clone());
         job.state = JobState::Running {
             started_at: Utc::now(),
-            progress: progress(0, submitted.len(), 0.0),
+            progress: progress(0, &submitted, 0.0),
         };
         let cancel = Arc::new(AtomicBool::new(false));
         {
@@ -294,28 +307,34 @@ impl JobManager {
             None => spec.part(excitations.clone())?,
         };
         part_spec.part_of = Some(group);
+        let (job, service) = self.queue_part(&part_spec, service)?;
+        Ok(Part {
+            job,
+            excitations,
+            service,
+            band,
+            values: None,
+        })
+    }
+
+    /// Queues a part's spec here or on another service: its job, and the
+    /// service if not this one.
+    fn queue_part(
+        &self,
+        spec: &JobSpec,
+        service: &Service,
+    ) -> Result<(JobId, Option<String>), JobsError> {
         match service {
             Service::Here => {
-                let part = Job::queued(&part_spec)?;
-                let part = self.enqueue(part, &part_spec)?;
-                Ok(Part {
-                    job: part.id,
-                    excitations,
-                    service: None,
-                    band,
-                })
+                let part = Job::queued(spec)?;
+                Ok((self.enqueue(part, spec)?.id, None))
             }
             Service::At(address) => {
                 let part: Job = self
                     .peers
-                    .post(&format!("{address}/api/jobs"), &part_spec, 201)
+                    .post(&format!("{address}/api/jobs"), spec, 201)
                     .map_err(JobsError::Split)?;
-                Ok(Part {
-                    job: part.id,
-                    excitations,
-                    service: Some(address.clone()),
-                    band,
-                })
+                Ok((part.id, Some(address.clone())))
             }
         }
     }
@@ -412,6 +431,7 @@ impl JobManager {
             return;
         };
         let parts = job.parts.clone().unwrap_or_default();
+        let sweep = parts.iter().any(|part| part.values.is_some());
         let JobState::Running { started_at, .. } = job.state else {
             return;
         };
@@ -464,17 +484,10 @@ impl JobManager {
                         _ => return None,
                     },
                 };
-                let place = part
-                    .service
-                    .as_ref()
-                    .map(|service| format!(" on {service}"))
-                    .unwrap_or_default();
-                Some(format!(
-                    "the part running excitations {}{place} {why}",
-                    list(&part.excitations)
-                ))
+                Some(format!("{} {why}", describe(part, &parts)))
             });
-            if failed.is_none() && !cancelled {
+            // A sweep's point fails alone.
+            if failed.is_none() && !cancelled && !sweep {
                 failed = found;
             }
             let ended = |state: &&Seen| match state {
@@ -502,6 +515,29 @@ impl JobManager {
                         None => unreachable!("failed or cancelled"),
                     };
                 }
+            } else if sweep && states.len() == parts.len() && states.iter().all(ended) {
+                self.progress(id, &Progress::new(Phase::PostProcessing));
+                let outcomes: Vec<Option<String>> = states
+                    .iter()
+                    .map(|state| match state {
+                        Seen::Lost(why) => Some(why.clone()),
+                        Seen::Job(job) => match &job.state {
+                            JobState::Finished { .. } => None,
+                            JobState::Failed { error, .. } => Some(format!("failed: {error}")),
+                            _ => Some("was cancelled".to_owned()),
+                        },
+                    })
+                    .collect();
+                break match self.join_sweep(id, &parts, &outcomes) {
+                    Ok(()) => JobState::Finished {
+                        started_at,
+                        finished_at: Utc::now(),
+                    },
+                    Err(error) => JobState::Failed {
+                        finished_at: Utc::now(),
+                        error,
+                    },
+                };
             } else if states.iter().all(|state| {
                 matches!(state, Seen::Job(job) if matches!(job.state, JobState::Finished { .. }))
             }) {
@@ -530,7 +566,7 @@ impl JobManager {
                     })
                     .sum::<f64>()
                     / parts.len() as f64;
-                let now = progress(done, parts.len(), fraction);
+                let now = progress(done, &parts, fraction);
                 let due = published.as_ref().is_none_or(|(time, last)| {
                     last.message != now.message
                         || (last.fraction != now.fraction && time.elapsed() >= PROGRESS_INTERVAL)
@@ -611,6 +647,7 @@ impl JobManager {
                 name: result.name.clone(),
                 copy: result.copy,
                 terminal: None,
+                point: None,
                 data,
             });
         }
@@ -628,7 +665,8 @@ impl JobManager {
         let mut outputs = Vec::new();
         let mut diagnostics = Vec::new();
         for (number, (part, results)) in parts.iter().zip(indexes).enumerate() {
-            let place = |owner: &Owner, array: ArrayRef| self.place(id, part, owner, array, limit);
+            let place =
+                |owner: &Owner, array: ArrayRef| self.place(id, part, owner, array, limit, None);
             for result in results.outputs {
                 if result.terminal.is_none() {
                     continue;
@@ -708,6 +746,7 @@ impl JobManager {
                     name: result.name.clone(),
                     copy: result.copy,
                     terminal: result.terminal,
+                    point: None,
                     data,
                 });
                 continue;
@@ -748,7 +787,7 @@ impl JobManager {
                 Ok(OutputResult {
                     data: own
                         .data
-                        .map(|_, array| self.place(id, &parts[k], &owner, array, limit))?,
+                        .map(|_, array| self.place(id, &parts[k], &owner, array, limit, None))?,
                     ..own
                 })
             })
@@ -774,8 +813,9 @@ impl JobManager {
         let mut diagnostics = Vec::new();
         for diagnostic in first.diagnostics {
             let owner = Owner::Diagnostic(diagnostic.id.clone());
-            diagnostics
-                .push(diagnostic.map(|_, array| self.place(id, &parts[0], &owner, array, limit))?);
+            diagnostics.push(
+                diagnostic.map(|_, array| self.place(id, &parts[0], &owner, array, limit, None))?,
+            );
         }
         index.diagnostics = diagnostics;
         for index in parts.iter().map(|part| self.part_results(part)) {
@@ -819,7 +859,7 @@ impl JobManager {
     }
 
     /// A part's array in its split job: copied there when small, else
-    /// left with the part.
+    /// left with the part; under the name `renamed`, if given.
     fn place(
         &self,
         group: JobId,
@@ -827,6 +867,7 @@ impl JobManager {
         owner: &Owner,
         array: ArrayRef,
         limit: u64,
+        renamed: Option<String>,
     ) -> Result<ArrayRef, String> {
         let Some(service) = &part.service else {
             let source = self.store.dataset_path(part.job, owner, &array);
@@ -838,10 +879,16 @@ impl JobManager {
                     location: Some(Location {
                         job: part.job,
                         service: None,
+                        dataset: renamed.is_some().then(|| array.dataset.clone()),
                     }),
+                    dataset: renamed.unwrap_or(array.dataset),
                     ..array
                 });
             }
+            let array = ArrayRef {
+                dataset: renamed.unwrap_or_else(|| array.dataset.clone()),
+                ..array
+            };
             let target = self.store.dataset_path(group, owner, &array);
             if let Some(dir) = target.parent() {
                 fs::create_dir_all(dir).map_err(|error| error.to_string())?;
@@ -865,12 +912,18 @@ impl JobManager {
                 location: Some(Location {
                     job: part.job,
                     service: Some(service.clone()),
+                    dataset: renamed.is_some().then(|| array.dataset.clone()),
                 }),
+                dataset: renamed.unwrap_or(array.dataset),
                 ..array
             });
         }
         let url = dataset_url(service, part.job, owner, &array.dataset);
         let bytes = self.peers.npy(&url)?;
+        let array = ArrayRef {
+            dataset: renamed.unwrap_or_else(|| array.dataset.clone()),
+            ..array
+        };
         let target = self.store.dataset_path(group, owner, &array);
         if let Some(dir) = target.parent() {
             fs::create_dir_all(dir).map_err(|error| error.to_string())?;
@@ -915,11 +968,38 @@ fn divide(runs: &[ExcitationId], count: usize) -> Vec<Vec<ExcitationId>> {
         .collect()
 }
 
-fn progress(done: usize, count: usize, fraction: f64) -> Progress {
+fn progress(done: usize, parts: &[Part], fraction: f64) -> Progress {
+    let what = match parts.iter().any(|part| part.values.is_some()) {
+        true => "points",
+        false => "parts",
+    };
     Progress {
         fraction: Some(fraction),
-        message: format!("{done} of {count} parts ended"),
+        message: format!("{done} of {} {what} ended", parts.len()),
         ..Progress::new(Phase::Solving)
+    }
+}
+
+/// A part as messages name it: a sweep's point by its index and values,
+/// a split job's part by its excitations, and where it runs.
+fn describe(part: &Part, parts: &[Part]) -> String {
+    let place = part
+        .service
+        .as_ref()
+        .map(|service| format!(" on {service}"))
+        .unwrap_or_default();
+    match &part.values {
+        Some(values) => {
+            let index = parts
+                .iter()
+                .position(|other| other.job == part.job)
+                .unwrap_or(0);
+            format!("point {index} ({}){place}", sweep::describe_values(values))
+        }
+        None => format!(
+            "the part running excitations {}{place}",
+            list(&part.excitations)
+        ),
     }
 }
 
@@ -952,6 +1032,7 @@ mod tests {
     use super::*;
     use crate::{
         jobs::{
+            ParameterValue, SweepSpec,
             results::{ArrayData, Complex},
             solver::Solver,
             store::JobStore,
@@ -983,11 +1064,15 @@ mod tests {
             Interval::new("1".into(), "10".into()),
         )
         .unwrap();
+        // A sweep varies the line's length.
+        project
+            .create_parameter("length".into(), String::new(), "100".into())
+            .unwrap();
         project
             .create_object(ObjectInput::new(
                 "line",
                 MaterialId(0),
-                Shape::interval("0", "100"),
+                Shape::interval("0", "length"),
             ))
             .unwrap();
         for (name, face) in [("p1", Face::ZMin), ("p2", Face::ZMax)] {
@@ -1428,6 +1513,150 @@ mod tests {
             serde_json::to_string(&results.diagnostics).unwrap()
         };
         assert_eq!(mesh(parts[0].job), mesh(parts[1].job));
+    }
+
+    /// Each point of a sweep runs as if its values were the project's, a
+    /// point whose model cannot be fails alone, and the sweep job's results
+    /// are the points', tagged and renamed.
+    #[test]
+    fn a_sweep_runs_its_points_and_keeps_their_results_apart() {
+        let fixture = start(Arc::new(odezva_solvers_1d::fdtd_1d::Fdtd1d), 2);
+        let manager = &fixture.manager;
+        let solver = SolverSetup::new("fdtd_1d")
+            .with("cells_per_wavelength", "30")
+            .with("min_cell_size", "0.01");
+        let project = project(solver, Some("50"));
+        let value = |value: &str| {
+            vec![ParameterValue {
+                parameter: "length".into(),
+                value: value.into(),
+            }]
+        };
+        let sweep = |values: &[&str]| SweepSpec {
+            spec: spec(&project),
+            points: values.iter().map(|text| value(text)).collect(),
+        };
+
+        // Values a parameter would not take are refused before any runs.
+        let refused = manager.sweep(&sweep(&["60", "2 *"]), &[]).unwrap_err();
+        assert!(refused.to_string().contains("point 1"), "{refused}");
+
+        // A line shorter than its probe's position cannot be meshed alone.
+        let group = manager.sweep(&sweep(&["100", "60", "-5"]), &[]).unwrap();
+        let parts = group.parts.clone().unwrap();
+        assert_eq!(parts.len(), 3);
+        assert_eq!(parts[1].values, Some(value("60")));
+        let group = finished(manager, group.id);
+        let results = manager.store().load_results(group.id).unwrap();
+        assert_eq!(results.points, vec![value("100"), value("60"), value("-5")]);
+        assert!(
+            results
+                .warnings
+                .iter()
+                .any(|warning| warning.starts_with("point 2 (length = -5)")),
+            "{:?}",
+            results.warnings
+        );
+        assert!(results.outputs.iter().all(|result| result.point.is_some()));
+        let index = manager.store().results(group.id).unwrap();
+        let mut datasets: Vec<String> = Vec::new();
+        for result in index
+            .outputs
+            .iter()
+            .filter(|result| result.point == Some(1))
+        {
+            let _ = result.data.clone().map(|_, array| {
+                datasets.push(array.dataset);
+                Ok::<_, ()>(())
+            });
+        }
+        assert!(!datasets.is_empty());
+        assert!(
+            datasets.iter().all(|name| name.starts_with("p1.")),
+            "{datasets:?}"
+        );
+
+        // Point 1 equals the project with the length edited.
+        let mut shorter = self::project(
+            SolverSetup::new("fdtd_1d")
+                .with("cells_per_wavelength", "30")
+                .with("min_cell_size", "0.01"),
+            Some("50"),
+        );
+        let length = shorter.expressions().parameter_id("length").unwrap();
+        shorter
+            .update_parameter(
+                length,
+                odezva_core::data::project::ParameterUpdate {
+                    expression: Some("60".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let alone = manager.submit(&spec(&shorter)).unwrap();
+        finished(manager, alone.id);
+        let s = |results: &Results<Array>, point: Option<usize>| {
+            results
+                .outputs
+                .iter()
+                .find_map(|result| match (&result.data, result.point == point) {
+                    (OutputData::SMatrix(matrix), true) => {
+                        Some(matrix.values.data.complex_values().unwrap().to_vec())
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let alone_id = alone.id;
+        let alone = manager.store().load_results(alone.id).unwrap();
+        assert_eq!(s(&results, Some(1)), s(&alone, None));
+        assert_ne!(s(&results, Some(0)), s(&alone, None));
+
+        // A point's S-matrix as a Touchstone file of its own.
+        let output = results
+            .outputs
+            .iter()
+            .find(|result| matches!(result.data, OutputData::SMatrix(_)))
+            .unwrap()
+            .output;
+        let options = odezva_core::jobs::touchstone::TouchstoneOptions::default();
+        let store = manager.store();
+        let (name, text) = store
+            .touchstone(group.id, output, Some(1), &options, "Odezva")
+            .unwrap();
+        assert!(name.contains("_p1."), "{name}");
+        assert!(text.contains("Sweep point 1: length = 60"), "{text}");
+        assert!(
+            store
+                .touchstone(group.id, output, None, &options, "Odezva")
+                .is_err()
+        );
+        assert!(
+            store
+                .touchstone(alone_id, output, Some(0), &options, "Odezva")
+                .is_err()
+        );
+
+        // Left with their points, the arrays read the same through the
+        // sweep job, each from its own point under its own name there.
+        manager.set_copy_limit(0);
+        let kept = manager.sweep(&sweep(&["100", "60"]), &[]).unwrap();
+        let kept = finished(manager, kept.id);
+        let index = manager.store().results(kept.id).unwrap();
+        assert!(index.outputs.iter().all(|result| {
+            let mut located = true;
+            let _ = result.data.clone().map(|_, array| {
+                located &= array
+                    .location
+                    .as_ref()
+                    .is_some_and(|at| at.dataset.is_some());
+                Ok::<_, ()>(())
+            });
+            located
+        }));
+        let kept = manager.store().load_results(kept.id).unwrap();
+        assert_eq!(s(&kept, Some(1)), s(&alone, None));
+        assert_eq!(s(&kept, Some(0)), s(&results, Some(0)));
     }
 
     /// Serves `manager`'s API on a free port of this machine, on `runtime`;

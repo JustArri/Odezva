@@ -45,6 +45,7 @@ pub fn write_results(dir: &Path, results: Results<Array>) -> io::Result<Results<
             name: result.name,
             copy: result.copy,
             terminal: result.terminal,
+            point: result.point,
             data,
         });
     }
@@ -61,6 +62,7 @@ pub fn write_results(dir: &Path, results: Results<Array>) -> io::Result<Results<
         outputs,
         diagnostics,
         warnings: results.warnings,
+        points: results.points,
     })
 }
 

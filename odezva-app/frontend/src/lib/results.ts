@@ -22,10 +22,14 @@ export function datasetUrl(job: JobId, owner: Owner, dataset: string): string {
     return `${jobServiceUrl(job)}/api/jobs/${job}/${path}/${encodeURIComponent(dataset)}`;
 }
 
-/** An output's map as VTK, for ParaView: a `.vtr`, or a zip of a series' frames. */
-export function vtkUrl(job: JobId, output: OutputId, copy = 0): string {
-    const query = copy ? `?copy=${copy}` : '';
-    return `${jobServiceUrl(job)}/api/jobs/${job}/results/${output}/vtk${query}`;
+/** An output's map as VTK, for ParaView: a `.vtr`, or a zip of a series' frames; in a
+ * sweep job, point `point`'s. */
+export function vtkUrl(job: JobId, output: OutputId, copy = 0, point?: number | null): string {
+    const query = new URLSearchParams();
+    if (copy) query.set('copy', String(copy));
+    if (point != null) query.set('point', String(point));
+    const suffix = query.size ? `?${query}` : '';
+    return `${jobServiceUrl(job)}/api/jobs/${job}/results/${output}/vtk${suffix}`;
 }
 
 // Results never change once written, so arrays are cached for the session,
@@ -112,15 +116,18 @@ async function fetchJson<T>(url: string): Promise<T> {
 }
 
 /** An S-parameters output's matrix in the form `parameters`, `[frequency, i, j]`; for S,
- * renormalized to `impedances` (Ω, one per terminal) when given. */
+ * renormalized to `impedances` (Ω, one per terminal) when given; in a sweep job, point
+ * `point`'s. */
 export function loadNetwork(
     job: JobId,
     output: OutputId,
     parameters: NetworkParameters,
-    impedances?: number[]
+    impedances?: number[],
+    point?: number | null
 ): Promise<NpyArray> {
     const query = new URLSearchParams({ parameters });
     if (impedances) query.set('reference_impedances', impedances.join(','));
+    if (point != null) query.set('point', String(point));
     return cached(`${jobServiceUrl(job)}/api/jobs/${job}/results/${output}/network?${query}`);
 }
 
@@ -183,10 +190,12 @@ export async function downloadTouchstone(
     output: OutputId,
     parameters: NetworkParameters,
     format: TouchstoneFormat,
-    impedances?: number[]
+    impedances?: number[],
+    point?: number | null
 ) {
     const query = new URLSearchParams({ parameters, format });
     if (impedances) query.set('reference_impedances', impedances.join(','));
+    if (point != null) query.set('point', String(point));
     const url = `${jobServiceUrl(job)}/api/jobs/${job}/results/${output}/touchstone?${query}`;
     let response: Response;
     try {

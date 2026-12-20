@@ -19,6 +19,7 @@ use odezva_core::{
         project::{ParameterInfo, Project, ProjectId},
         setup::SetupInfo,
         signal::SignalInfo,
+        sweep::SweepInfo,
         units::{Interval, Units},
     },
     project_files::{self, FolderError},
@@ -112,6 +113,7 @@ pub struct ProjectDetails {
     pub excitations: Vec<ExcitationInfo>,
     pub outputs: Vec<OutputInfo>,
     pub setups: Vec<SetupInfo>,
+    pub sweeps: Vec<SweepInfo>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -255,6 +257,7 @@ async fn project(
         excitations: project.excitations(),
         outputs: project.outputs(),
         setups: project.setups(),
+        sweeps: project.sweeps(),
     }))
 }
 

@@ -716,3 +716,12 @@ one sum would be lost now and then, which no test at a single angle
 need catch. The GPU's corrections are grouped per target point, as the
 plain plane waves' always were, so each point has one invocation that
 adds all its terms.
+
+## Every point's datasets share their names
+
+A sweep's points run the same outputs, so their arrays have the same
+dataset names. Copied into the sweep job one after another, each would
+overwrite the last point's. Copied arrays are renamed `p<point>.<name>`;
+an array left on its point's job keeps its name there, and its location
+records it in `dataset`, so reading it asks the point's job for the
+original name.

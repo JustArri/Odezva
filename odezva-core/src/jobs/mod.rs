@@ -15,7 +15,7 @@ use crate::{
     data::{
         excitation::{ExcitationId, Terminal},
         model::{IssueCode, IssueTarget, Model, ModelIssue},
-        project::{Project, ProjectId},
+        project::{ParameterUpdate, Project, ProjectId},
         setup::{Drive, SettingValue, SetupId, SetupInput, Simultaneous, SolverSetup},
         signal::SignalId,
         units::Interval,
@@ -77,6 +77,79 @@ pub struct JobSpec {
     /// solves alone. Absent, all of them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub band: Option<BandSlice>,
+
+    /// Parameters given other values than the project's: a point of a
+    /// sweep. The snapshot keeps the project as the editor had it; every
+    /// model of the job is built with these instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub values: Option<Vec<ParameterValue>>,
+}
+
+/// The project a job runs: its snapshot, or a copy with other values.
+pub enum JobProject<'a> {
+    Snapshot(&'a Project),
+    Valued(Box<Project>),
+}
+
+impl std::ops::Deref for JobProject<'_> {
+    type Target = Project;
+
+    fn deref(&self) -> &Project {
+        match self {
+            Self::Snapshot(project) => project,
+            Self::Valued(project) => project,
+        }
+    }
+}
+
+/// What a sweep runs: one job spec, and the points that give its
+/// parameters other values, each point a job.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Serialize, Deserialize)]
+pub struct SweepSpec {
+    pub spec: JobSpec,
+    /// Each point's values, at least one point.
+    pub points: Vec<Vec<ParameterValue>>,
+}
+
+impl SweepSpec {
+    /// A snapshot of `project` for running sweep `id`. Rejected unless the
+    /// sweep's setup can run as the project is.
+    pub fn new(
+        project: &Project,
+        id: crate::data::sweep::SweepId,
+        project_id: Option<ProjectId>,
+    ) -> Result<Self, SubmitError> {
+        let sweep = project
+            .definition()
+            .sweeps
+            .get(id)
+            .ok_or(SubmitError::SweepNotFound(id))?;
+        let points = sweep
+            .points()
+            .map_err(|message| SubmitError::Value { index: 0, message })?;
+        Ok(Self {
+            spec: JobSpec::new(project, sweep.setup, project_id)?,
+            points,
+        })
+    }
+
+    /// Point `index`'s job spec.
+    pub fn point(&self, index: usize) -> JobSpec {
+        let mut spec = self.spec.clone_spec();
+        spec.values = Some(self.points[index].clone());
+        spec
+    }
+}
+
+/// A parameter's value at a point of a sweep.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ParameterValue {
+    /// The parameter's name.
+    pub parameter: String,
+    /// Its expression there, as the parameter would take it.
+    pub value: String,
 }
 
 impl JobSpec {
@@ -100,7 +173,23 @@ impl JobSpec {
             excitations: None,
             part_of: None,
             band: None,
+            values: None,
         })
+    }
+
+    /// A copy of this spec.
+    pub fn clone_spec(&self) -> Self {
+        Self {
+            project: serde_json::to_value(&self.project)
+                .and_then(serde_json::from_value)
+                .expect("a snapshot copies"),
+            setup: self.setup,
+            project_id: self.project_id,
+            excitations: self.excitations.clone(),
+            part_of: self.part_of,
+            band: self.band,
+            values: self.values.clone(),
+        }
     }
 
     /// A copy of this spec running only `excitations`: a part of it.
@@ -114,6 +203,7 @@ impl JobSpec {
             excitations: Some(excitations),
             part_of: None,
             band: None,
+            values: None,
         })
     }
 
@@ -124,6 +214,47 @@ impl JobSpec {
             band: Some(band),
             ..self.part(Vec::new())?
         })
+    }
+
+    /// The project the job runs: the snapshot with `values` put in. A
+    /// parameter it does not have, or a value it would not take, is
+    /// refused.
+    pub fn project(&self) -> Result<JobProject<'_>, SubmitError> {
+        let Some(values) = &self.values else {
+            return Ok(JobProject::Snapshot(&self.project));
+        };
+        let mut project: Project = serde_json::to_value(&self.project)
+            .and_then(serde_json::from_value)
+            .map_err(|error| SubmitError::Snapshot(error.to_string()))?;
+        for (index, entry) in values.iter().enumerate() {
+            let refuse = |message: String| SubmitError::Value { index, message };
+            if values[..index]
+                .iter()
+                .any(|other| other.parameter == entry.parameter)
+            {
+                return Err(refuse(format!("`{}` is given twice", entry.parameter)));
+            }
+            let id = project
+                .definition()
+                .expressions
+                .parameter_id(&entry.parameter)
+                .ok_or_else(|| refuse(format!("there is no parameter `{}`", entry.parameter)))?;
+            project
+                .update_parameter(
+                    id,
+                    ParameterUpdate {
+                        expression: Some(entry.value.clone()),
+                        ..Default::default()
+                    },
+                )
+                .map_err(|error| refuse(format!("`{}`: {error}", entry.parameter)))?;
+            if let Some(ExpressionValue::Error { message, .. }) =
+                project.parameter_info(id).map(|info| info.value)
+            {
+                return Err(refuse(format!("`{}`: {message}", entry.parameter)));
+            }
+        }
+        Ok(JobProject::Valued(Box::new(project)))
     }
 
     /// The excitations the job runs one at a time, in order; none when its
@@ -142,7 +273,11 @@ impl JobSpec {
     /// Builds the model the setup runs on, unchecked: without what it
     /// leaves out, and running only this part's excitations.
     pub fn build_model(&self) -> Model {
-        let mut model = Model::build_for(1, self.project.definition(), self.setup);
+        // `model` refuses values that cannot be put in.
+        let project = self
+            .project()
+            .unwrap_or(JobProject::Snapshot(&self.project));
+        let mut model = Model::build_for(1, project.definition(), self.setup);
         self.narrow(&mut model);
         model
     }
@@ -150,7 +285,8 @@ impl JobSpec {
     /// Builds the model the setup runs on and checks the setup again, and
     /// that a part's excitations are some the setup runs.
     pub fn model(&self) -> Result<Model, SubmitError> {
-        let mut model = Model::build_for(1, self.project.definition(), self.setup);
+        let project = self.project()?;
+        let mut model = Model::build_for(1, project.definition(), self.setup);
         check_runnable(&model, self.setup)?;
         let issues = self.part_issues(&model);
         if !issues.is_empty() {
@@ -386,12 +522,19 @@ pub enum SubmitError {
     #[error("setup {0} not found")]
     SetupNotFound(SetupId),
 
+    #[error("sweep {0} not found")]
+    SweepNotFound(crate::data::sweep::SweepId),
+
     /// The model has issues, in general or for this setup.
     #[error("the setup cannot run: {}", summary(issues))]
     NotRunnable { issues: Vec<ModelIssue> },
 
     #[error("the project could not be copied: {0}")]
     Snapshot(String),
+
+    /// A parameter value of the spec that cannot be put in.
+    #[error("parameter value {index}: {message}")]
+    Value { index: usize, message: String },
 }
 
 fn summary(issues: &[ModelIssue]) -> String {
@@ -435,6 +578,10 @@ pub struct Job {
     /// For a part of a split job: the slice of its frequencies it solves.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub band: Option<BandSlice>,
+
+    /// For a point of a sweep: its parameters' values.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub values: Option<Vec<ParameterValue>>,
 }
 
 /// What a split job divides among its parts.
@@ -482,6 +629,9 @@ pub struct Part {
     /// The job service that runs it, if not the split job's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service: Option<String>,
+    /// In a sweep, the point's parameter values.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub values: Option<Vec<ParameterValue>>,
 }
 
 impl Job {
@@ -508,6 +658,7 @@ impl Job {
             parts: None,
             part_of: spec.part_of,
             band: spec.band,
+            values: spec.values.clone(),
         })
     }
 

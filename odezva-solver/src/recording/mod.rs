@@ -998,6 +998,7 @@ impl<'a> Plan<'a> {
                     name: output.name.clone(),
                     copy: output.copy,
                     terminal: None,
+                    point: None,
                     data: waves::s_matrix(self, ports, columns, index)?,
                 });
             }
@@ -1317,6 +1318,7 @@ impl TimeRun<'_> {
                     name: output.name.clone(),
                     copy: output.copy,
                     terminal: self.terminal,
+                    point: None,
                     data,
                 });
             }
@@ -1336,6 +1338,7 @@ impl TimeRun<'_> {
                         name: output.name.clone(),
                         copy: output.copy,
                         terminal: None,
+                        point: None,
                         data,
                     }),
                     Err(error) => tracing::warn!("S-parameters '{}': {error}", output.name),
@@ -1446,6 +1449,7 @@ impl FrequencyRun<'_> {
                     name: output.name.clone(),
                     copy: output.copy,
                     terminal: Some(self.terminal),
+                    point: None,
                     data,
                 });
             }

@@ -430,7 +430,7 @@ fn the_store_keeps_jobs_and_results() {
     };
     let reference = matrix.reference_impedances.clone();
     let z = store
-        .network(job.id, s.output, NetworkParameters::Z, None)
+        .network(job.id, s.output, None, NetworkParameters::Z, None)
         .unwrap();
     assert_eq!(
         (z.shape.as_slice(), z.unit.as_str()),
@@ -452,7 +452,7 @@ fn the_store_keeps_jobs_and_results() {
     }
     let to = [50.0, 75.0];
     let renormalized = store
-        .network(job.id, s.output, NetworkParameters::S, Some(&to))
+        .network(job.id, s.output, None, NetworkParameters::S, Some(&to))
         .unwrap();
     let ArrayData::Complex(renormalized) = renormalized.data else {
         panic!("complex values expected");
@@ -467,12 +467,12 @@ fn the_store_keeps_jobs_and_results() {
         (NetworkParameters::Z, &to[..]),
     ] {
         assert!(matches!(
-            store.network(job.id, s.output, parameters, Some(impedances)),
+            store.network(job.id, s.output, None, parameters, Some(impedances)),
             Err(StoreError::Invalid(_))
         ));
     }
     assert!(matches!(
-        store.network(job.id, probe.output, NetworkParameters::Z, None),
+        store.network(job.id, probe.output, None, NetworkParameters::Z, None),
         Err(StoreError::NoSMatrix { .. })
     ));
 
@@ -600,7 +600,7 @@ fn s_matrices_export_as_touchstone_files() {
     };
     let eta = matrix.reference_impedances[0];
     let export =
-        |options: TouchstoneOptions| store.touchstone(job.id, s.output, &options, "Odezva");
+        |options: TouchstoneOptions| store.touchstone(job.id, s.output, None, &options, "Odezva");
     let data = |text: &str| -> Vec<Vec<f64>> {
         text.lines()
             .filter(|line| !line.starts_with(['!', '#', '[']))
@@ -694,6 +694,7 @@ fn s_matrices_export_as_touchstone_files() {
         store.touchstone(
             job.id,
             probe.output,
+            None,
             &TouchstoneOptions::default(),
             "Odezva"
         ),

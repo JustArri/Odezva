@@ -10,6 +10,7 @@
     import ExcitationsEditor from '$lib/components/ExcitationsEditor.svelte';
     import OutputsEditor from '$lib/components/OutputsEditor.svelte';
     import SetupsEditor from '$lib/components/SetupsEditor.svelte';
+    import SweepsEditor from '$lib/components/SweepsEditor.svelte';
     import JobsSection from '$lib/components/JobsSection.svelte';
     import ResultsSection from '$lib/components/ResultsSection.svelte';
 
@@ -36,6 +37,8 @@
     <OutputsEditor {store} />
 {:else if data.section.id === 'setups'}
     <SetupsEditor {store} />
+{:else if data.section.id === 'sweeps'}
+    <SweepsEditor {store} />
 {:else if data.section.id === 'jobs'}
     <JobsSection {store} />
 {:else if data.section.id === 'results'}

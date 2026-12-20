@@ -89,6 +89,7 @@ fn spec(setup: SetupId) -> JobSpec {
         excitations: None,
         part_of: None,
         band: None,
+        values: None,
     }
 }
 

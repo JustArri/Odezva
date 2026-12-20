@@ -345,6 +345,10 @@ pub struct Location {
     /// fetched from there when first read, and kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service: Option<String>,
+    /// The dataset's name at the part, where it differs: a sweep's points
+    /// share names, which the sweep job prefixes with `p<point>.`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dataset: Option<String>,
 }
 
 impl ArrayRef {
@@ -1291,6 +1295,10 @@ pub struct OutputResult<A> {
     pub copy: u32,
     /// The terminal solved alone, or `None` for results of the whole run.
     pub terminal: Option<Terminal>,
+    /// In a sweep, the point whose job made it, an index into the
+    /// results' `points`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub point: Option<usize>,
     pub data: OutputData<A>,
 }
 
@@ -1334,6 +1342,11 @@ pub struct Results<A> {
     /// cannot form.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+
+    /// In a sweep, each point's parameter values, in order; results name
+    /// theirs by index. A point that did not finish has none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub points: Vec<Vec<super::ParameterValue>>,
 }
 
 impl<A> Default for Results<A> {
@@ -1342,6 +1355,7 @@ impl<A> Default for Results<A> {
             outputs: Vec::new(),
             diagnostics: Vec::new(),
             warnings: Vec::new(),
+            points: Vec::new(),
         }
     }
 }
@@ -1358,6 +1372,9 @@ pub struct DiagnosticResult<A> {
 
     /// The terminal of its run, or `None` for one of the whole job.
     pub terminal: Option<Terminal>,
+    /// In a sweep, the point whose job made it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub point: Option<usize>,
     pub values: BTreeMap<String, DiagnosticValue>,
     pub arrays: BTreeMap<String, DiagnosticArray<A>>,
 }
@@ -1368,6 +1385,7 @@ impl<A> DiagnosticResult<A> {
             id: id.into(),
             name: name.into(),
             terminal,
+            point: None,
             values: BTreeMap::new(),
             arrays: BTreeMap::new(),
         }
@@ -1429,6 +1447,7 @@ impl<A> DiagnosticResult<A> {
             id: self.id,
             name: self.name,
             terminal: self.terminal,
+            point: self.point,
             values: self.values,
             arrays,
         })

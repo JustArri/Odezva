@@ -32,8 +32,9 @@ Made on 2026-12-20:
 
 - **A part is one or more runs**: some of the setup's excitations, each
   with all its modes. Frequency ranges came on 2026-12-20 too, as
-  [band parts](#band-parts); sweep points wait for parameter sweeps,
-  which don't exist yet.
+  [band parts](#band-parts). A [parameter sweep](parameter-sweeps.md)
+  follows its points as a group job follows its parts, each point a
+  whole job.
 - **A job service coordinates.** The client submits the job once, to one
   service, with the services to use. That service keeps a **group job**,
   which sends the parts to the others and to itself, follows them, and
