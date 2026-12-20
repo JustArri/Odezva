@@ -2261,6 +2261,81 @@ mod tests {
     }
 
     #[test]
+    fn a_cancelled_study_continues_from_its_best_point() {
+        use crate::jobs::{
+            goals::Told,
+            optimize::Algorithm,
+            study::{EvaluationState, Search, Study},
+        };
+        use odezva_core::data::optimization::OptimizedParameter;
+        let fixture = start(test_solver(5), 2);
+        let manager = &fixture.manager;
+        let project = project(SolverSetup::new("test_time_domain"), None);
+        let search = Search {
+            algorithm: Algorithm::NelderMead,
+            parameters: vec![OptimizedParameter {
+                parameter: "length".into(),
+                min: 50.0,
+                max: 150.0,
+                start: Some(60.0),
+            }],
+            batch: None,
+            tolerance: 1e-3,
+            assisted: false,
+            seed: 1,
+        };
+        let job = manager
+            .study(
+                &study_spec(&project, Vec::new(), Some(400), Some(search)),
+                &[],
+            )
+            .unwrap();
+        let id = job.id;
+        // Tells every waiting point its cost, lowest at a length of 123,
+        // until `done`.
+        let serve = |done: &dyn Fn(&Study) -> bool| -> Study {
+            let deadline = Instant::now() + Duration::from_secs(60);
+            loop {
+                let study = manager.study_record(id).unwrap();
+                if done(&study) {
+                    return study;
+                }
+                for (index, evaluation) in study.evaluations.iter().enumerate() {
+                    if let EvaluationState::Waiting { cost: true, .. } = evaluation.state {
+                        let length: f64 = evaluation.values[0].value.parse().unwrap();
+                        let cost = ((length - 123.0) / 100.0).powi(2);
+                        manager.tell(id, index, Told::new(), Some(cost)).unwrap();
+                    }
+                }
+                assert!(Instant::now() < deadline, "{study:#?}");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        assert!(manager.continue_study(id, &[]).is_err());
+        serve(&|study| study.evaluations.len() >= 6);
+        manager.cancel(id).unwrap();
+        ended(manager, id);
+        let study = manager.study_record(id).unwrap();
+        let before = study.evaluations.len();
+        assert!(study.evaluations.iter().all(|evaluation| matches!(
+            evaluation.state,
+            EvaluationState::Done | EvaluationState::Cancelled | EvaluationState::Waiting { .. }
+        )));
+
+        let job = manager.continue_study(id, &[]).unwrap();
+        assert!(matches!(job.state, JobState::Running { .. }));
+        assert!(manager.continue_study(id, &[]).is_err());
+        let study = serve(&|_| manager.job(id).unwrap().is_finished());
+        finished(manager, id);
+        assert!(study.evaluations.len() > before);
+        assert!(study.converged);
+        let best = &study.evaluations[study.best.unwrap()];
+        let length: f64 = best.values[0].value.parse().unwrap();
+        assert!((length - 123.0).abs() < 0.5, "{length}");
+        assert!(manager.continue_study(id, &[]).is_err());
+    }
+
+    #[test]
     fn a_restart_ends_a_study_and_fails_its_points_that_had_not_run() {
         let fixture = start(test_solver(50), 1);
         let project = project(SolverSetup::new("test_time_domain"), None);

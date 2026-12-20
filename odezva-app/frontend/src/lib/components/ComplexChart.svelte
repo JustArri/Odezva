@@ -25,6 +25,7 @@
     let {
         title,
         kind,
+        initial,
         frequencies,
         curves,
         unit,
@@ -40,6 +41,8 @@
         title: string;
         /** The kind of chart, such as `spectrum`: each remembers its view. */
         kind: string;
+        /** The view shown until another is chosen; by default the first. */
+        initial?: ComplexView;
         /** Hz, one per value. */
         frequencies: NpyArray;
         curves: ComplexCurve[];
@@ -60,7 +63,7 @@
 
     const remembered = $derived(ui.complexView(kind) as ComplexView | null);
     const view = $derived<ComplexView>(
-        remembered && views.includes(remembered) ? remembered : views[0]
+        remembered && views.includes(remembered) ? remembered : (initial ?? views[0])
     );
 
     const x = $derived(scaled(frequencies, frequencyScale));

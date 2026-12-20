@@ -173,7 +173,24 @@ export type MeshView3d = {
     sizes: [number, number];
     fewest: number;
     runs: [CellRun[], CellRun[], CellRun[]];
+    /** Each cell's material id, x fastest, then y, then z; null if the
+     * mesher gives none. */
+    materials: Int32Array | null;
 };
+
+/** Each cell's material from runs of `[id, count, …]`, or null without them. */
+function cellMaterials(mesh: DiagnosticResultArray, cells: number): Int32Array | null {
+    const array = mesh.arrays['cell_materials'];
+    if (!array || array.dtype !== 'real') return null;
+    const runs = array.values as number[];
+    const out = new Int32Array(cells);
+    let at = 0;
+    for (let r = 0; r + 1 < runs.length; r += 2) {
+        out.fill(runs[r], at, Math.min(at + runs[r + 1], cells));
+        at += runs[r + 1];
+    }
+    return at === cells ? out : null;
+}
 
 /** Condenses a 3D mesher's answer, in meters, to what the view draws. */
 export function meshView3d(mesh: DiagnosticResultArray, metersPerUnit: number): MeshView3d {
@@ -194,6 +211,7 @@ export function meshView3d(mesh: DiagnosticResultArray, metersPerUnit: number): 
         cells: sizes.map((h) => h.length) as [number, number, number],
         sizes: [Math.min(...all), Math.max(...all)],
         fewest: number(mesh, 'fewest_cells_per_wavelength'),
-        runs: runs as MeshView3d['runs']
+        runs: runs as MeshView3d['runs'],
+        materials: cellMaterials(mesh, sizes[0].length * sizes[1].length * sizes[2].length)
     };
 }

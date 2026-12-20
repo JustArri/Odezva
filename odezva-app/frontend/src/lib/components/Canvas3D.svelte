@@ -89,13 +89,56 @@
     let controls: OrbitControls | null = null;
     const scene = new THREE.Scene();
     let content = new THREE.Group();
+    /** The mesh plane, apart from `content`, so moving it redraws only it. */
+    let meshLayer = new THREE.Group();
+    /** The side of the mesh plane the cut keeps: −1 below it, 1 above. */
+    let meshSide = 1;
     scene.add(content);
     scene.add(new THREE.HemisphereLight(0xffffff, 0x666677, 2.2));
     const sun = new THREE.DirectionalLight(0xffffff, 1.4);
     sun.position.set(0.6, -1, 1.4);
     scene.add(sun);
 
-    const render = () => renderer && camera && renderer.render(scene, camera);
+    const render = () => {
+        if (!renderer || !camera) return;
+        const planes = slice();
+        // The cells shown are those on the kept side, which turns with the camera.
+        const side = planes.length
+            ? Math.sign(planes[0].normal.getComponent(axisIndex[meshNormal]))
+            : 0;
+        if (side && side !== meshSide) {
+            meshSide = side;
+            buildMesh();
+        }
+        renderer.clippingPlanes = planes;
+        if (!planes.length) {
+            renderer.render(scene, camera);
+            return;
+        }
+        // The mesh plane lies on the cut, where float error would clip its
+        // lines here and there: it is drawn after, uncut.
+        meshLayer.visible = false;
+        renderer.render(scene, camera);
+        meshLayer.visible = true;
+        renderer.clippingPlanes = [];
+        renderer.autoClear = false;
+        renderer.render(meshLayer, camera);
+        renderer.autoClear = true;
+    };
+
+    /** With the mesh shown, the half on the camera's side of its plane is cut
+     * away, to show the geometry where the mesh cuts it. */
+    function slice(): THREE.Plane[] {
+        if (!mesh || !camera || !meshes.setting.show) return [];
+        const n = axisIndex[meshNormal];
+        const at = mesh.lines[n][planeIndex];
+        if (at == null) return [];
+        // Kept: the side away from the camera, and the plane itself.
+        const side = camera.position.getComponent(n) >= at ? -1 : 1;
+        const normal = new THREE.Vector3().setComponent(n, side);
+        const slack = 1e-6 * Math.max(1, Math.abs(at));
+        return [new THREE.Plane(normal, -side * at + slack)];
+    }
 
     // ---- Building the scene from the project.
 
@@ -187,6 +230,15 @@
 
     /** Object meshes by object id, for picking. */
     let pickable: THREE.Mesh[] = [];
+
+    function buildMesh() {
+        if (!host) return;
+        scene.remove(meshLayer);
+        dispose(meshLayer);
+        meshLayer = new THREE.Group();
+        scene.add(meshLayer);
+        if (mesh) addMesh(meshLayer);
+    }
 
     function build() {
         if (!host) return;
@@ -302,7 +354,7 @@
             content.add(axes);
         }
 
-        if (mesh) addMesh(fg);
+        buildMesh();
         if (section === 'excitations') addExcitation(accent);
         if (section === 'elements') addElement(accent);
         if (section === 'outputs') addOutput(accent);
@@ -480,7 +532,89 @@
      * and along each axis, beside the domain's edge, the slabs of cells
      * too coarse to be fine (amber) or poor (red).
      */
-    function addMesh(fg: THREE.Color) {
+    /** The layer of cells beside the mesh plane on the kept side, filled with
+     * their materials' colors as the solver samples them; the background
+     * left clear. */
+    function addSection(n: number, u: number, v: number) {
+        const cells = mesh?.materials;
+        if (!mesh || !cells) return;
+        const lines = mesh.lines;
+        const counts = [0, 1, 2].map((i) => lines[i].length - 1);
+        const layerAt = Math.min(
+            Math.max(meshSide < 0 ? planeIndex - 1 : planeIndex, 0),
+            counts[n] - 1
+        );
+        const at = lines[n][planeIndex];
+        const colors = new Map(
+            details.materials.map((m) => [
+                m.id,
+                new THREE.Color(`rgb(${m.rgba.r}, ${m.rgba.g}, ${m.rgba.b})`)
+            ])
+        );
+        const cell: number[] = [0, 0, 0];
+        const idAt = (a: number, b: number) => {
+            cell[n] = layerAt;
+            cell[u] = a;
+            cell[v] = b;
+            return cells[cell[0] + counts[0] * (cell[1] + counts[1] * cell[2])];
+        };
+        const corner = (a: number, b: number) => {
+            const p = [0, 0, 0];
+            p[n] = at;
+            p[u] = a;
+            p[v] = b;
+            return p;
+        };
+        const positions: number[] = [];
+        const tints: number[] = [];
+        for (let b = 0; b < counts[v]; b++) {
+            let a = 0;
+            while (a < counts[u]) {
+                const id = idAt(a, b);
+                let end = a + 1;
+                while (end < counts[u] && idAt(end, b) === id) end++;
+                const color = colors.get(id);
+                if (color && id !== details.domain.background) {
+                    const [a0, a1, b0, b1] = [
+                        lines[u][a],
+                        lines[u][end],
+                        lines[v][b],
+                        lines[v][b + 1]
+                    ];
+                    for (const [p, q] of [
+                        [a0, b0],
+                        [a1, b0],
+                        [a1, b1],
+                        [a0, b0],
+                        [a1, b1],
+                        [a0, b1]
+                    ]) {
+                        positions.push(...corner(p, q));
+                        tints.push(color.r, color.g, color.b);
+                    }
+                }
+                a = end;
+            }
+        }
+        if (!positions.length) return;
+        const section = new THREE.BufferGeometry();
+        section.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+        section.setAttribute('color', new THREE.Float32BufferAttribute(tints, 3));
+        const filled = new THREE.Mesh(
+            section,
+            new THREE.MeshBasicMaterial({
+                vertexColors: true,
+                transparent: true,
+                opacity: 0.85,
+                depthWrite: false,
+                side: THREE.DoubleSide
+            })
+        );
+        filled.renderOrder = 5;
+        meshLayer.add(filled);
+    }
+
+    function addMesh(layer: THREE.Group) {
         if (!mesh) return;
         const warn = themeColor('--color-warn');
         const danger = themeColor('--color-danger');
@@ -502,12 +636,19 @@
         for (const b of lines[v]) positions.push(...point(low(u), b), ...point(high(u), b));
         const grid = new THREE.BufferGeometry();
         grid.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-        content.add(
-            new THREE.LineSegments(
-                grid,
-                new THREE.LineBasicMaterial({ color: fg, transparent: true, opacity: 0.4 })
-            )
+        // Over everything, in a color that shows on bodies and background.
+        const gridLines = new THREE.LineSegments(
+            grid,
+            new THREE.LineBasicMaterial({
+                color: themeColor('--color-accent'),
+                transparent: true,
+                opacity: 0.75,
+                depthTest: false
+            })
         );
+        gridLines.renderOrder = 10;
+        layer.add(gridLines);
+        addSection(n, u, v);
         // The plane's PML, around the extent, tinted as in 2D.
         const inner = mesh.extent;
         const tint = (color: THREE.Color, opacity: number) =>
@@ -529,9 +670,9 @@
             const strip: Box3 = { min: [0, 0, 0], max: [0, 0, 0] };
             strip.min[n] = strip.max[n] = at;
             [strip.min[u], strip.max[u], strip.min[v], strip.max[v]] = [a0, a1, b0, b1];
-            content.add(faceQuad(strip, `${AXES[n]}_min` as Face, tint(warn, 0.1)));
+            layer.add(faceQuad(strip, `${AXES[n]}_min` as Face, tint(warn, 0.1)));
         }
-        content.add(boxLines({ min: mesh.extent.min, max: mesh.extent.max }, warn));
+        layer.add(boxLines({ min: mesh.extent.min, max: mesh.extent.max }, warn));
         const span = Math.max(...[0, 1, 2].map((i) => inner.max[i] - inner.min[i]));
         const thick = span * 0.012;
         for (const axis of [0, 1, 2]) {
@@ -554,7 +695,7 @@
                     })
                 );
                 band.position.set(...center);
-                content.add(band);
+                layer.add(band);
             }
         }
     }
@@ -888,6 +1029,7 @@
         camera = new THREE.PerspectiveCamera(35, 1, 0.01, 1e6);
         camera.up.set(0, 0, 1);
         controls = new OrbitControls(camera, renderer.domElement);
+        controls.zoomToCursor = true;
         controls.addEventListener('start', () => (placed = true));
         controls.addEventListener('change', () => {
             remember();
@@ -941,11 +1083,18 @@
             details.geometry
         ];
         void [details.excitations, details.outputs, details.elements];
-        void [mesh, meshNormal, planeIndex];
         void details.geometry.filter(isBoard).map((node) => boardView(details, node));
         void details.geometry.filter(isMesh).map((node) => meshView(details, node));
         void details.geometry.map((node) => node.kind === 'boolean' && bevelView(details, node));
         untrack(build);
+    });
+
+    $effect(() => {
+        void [mesh, meshNormal, planeIndex];
+        untrack(() => {
+            buildMesh();
+            render();
+        });
     });
 
     $effect(() => loadBoards(details));

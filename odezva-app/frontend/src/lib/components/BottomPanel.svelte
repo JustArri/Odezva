@@ -5,7 +5,15 @@
     import Icon from '@iconify/svelte';
     import alert from '@iconify-icons/lucide/circle-alert';
     import warning from '@iconify-icons/lucide/triangle-alert';
-    import { allJobs, isOutdated, shortId } from '$lib/state/jobs.svelte';
+    import {
+        allJobs,
+        isOutdated,
+        nestParts,
+        partLabels,
+        shortId,
+        shownJobs
+    } from '$lib/state/jobs.svelte';
+    import ExpandJob from './ExpandJob.svelte';
     import { ui } from '$lib/state/ui.svelte';
     import chevronDown from '@iconify-icons/lucide/chevron-down';
     import chevronUp from '@iconify-icons/lucide/chevron-up';
@@ -18,6 +26,13 @@
 
     const projectId = $derived(store.id);
     const jobs = $derived(allJobs().filter((job) => job.project === projectId));
+    const shown = $derived(
+        shownJobs(
+            nestParts(jobs),
+            page.url.pathname.endsWith('/jobs') ? page.url.searchParams.get('id') : null
+        )
+    );
+    const parts = $derived(partLabels(jobs));
     const issues = $derived(store.issues);
     const errors = $derived(issues.filter((issue) => !issue.warning).length);
     /** Whether an issue needs no setup prefix: a model issue, or about its setup. */
@@ -189,7 +204,7 @@
                         <col class="w-40" />
                     </colgroup>
                     <tbody>
-                        {#each jobs as job (job.id)}
+                        {#each shown as job (job.id)}
                             {@const href = `/projects/${projectId}/jobs?id=${job.id}`}
                             <!-- The whole row opens the job; the link serves the keyboard. -->
                             <tr
@@ -205,9 +220,16 @@
                                         void goto(href, { noScroll: true });
                                     }
                                 }}>
-                                <td class="truncate py-1 pr-4 pl-2">
+                                <td class={['truncate py-1 pr-4', job.part_of ? 'pl-8' : 'pl-2']}>
+                                    {#if job.parts?.length}
+                                        <span class="inline-block align-middle">
+                                            <ExpandJob {job} />
+                                        </span>
+                                    {/if}
                                     <a {href} class="hover:underline">
-                                        {job.setup_name}
+                                        {job.part_of
+                                            ? (parts.get(job.id) ?? 'Part')
+                                            : job.setup_name}
                                     </a>
                                     <span class="text-faint ml-1 font-mono text-xs" title={job.id}>
                                         {shortId(job.id)}

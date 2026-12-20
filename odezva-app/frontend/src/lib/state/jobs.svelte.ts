@@ -1,3 +1,4 @@
+import { SvelteSet } from 'svelte/reactivity';
 import * as editorApi from '$lib/generated/editor/api';
 import * as api from '$lib/generated/runtime/api';
 import { ApiError, errorMessage, ok } from '$lib/api/fetch';
@@ -68,6 +69,51 @@ export function nestParts(list: Job[]): Job[] {
         }
     }
     return nested;
+}
+
+/** Group jobs whose parts are listed, in every list; the others are collapsed. */
+export const expandedJobs = new SvelteSet<JobId>();
+
+/** `nested` (from `nestParts`) without the parts of collapsed jobs, but for
+ * `keep`, such as the selected one. */
+export function shownJobs(nested: Job[], keep?: string | null): Job[] {
+    const listed = new Set(nested.map((job) => job.id));
+    return nested.filter(
+        (job) =>
+            !job.part_of ||
+            !listed.has(job.part_of) ||
+            expandedJobs.has(job.part_of) ||
+            job.id === keep
+    );
+}
+
+/**
+ * What each part of a group job is, by its id: in an optimization run a
+ * point (in the order they were asked for) or the verification of one,
+ * which runs another setup with the same values; in a sweep a numbered
+ * point; elsewhere a numbered part.
+ */
+export function partLabels(list: Job[]): Map<JobId, string> {
+    const byId = new Map(list.map((job) => [job.id, job]));
+    const labels = new Map<JobId, string>();
+    for (const job of list) {
+        if (!job.parts?.length) continue;
+        const points = new Map<string, number>();
+        let count = 0;
+        job.parts.forEach((part, index) => {
+            if (!job.study) {
+                labels.set(part.job, `${part.values ? 'Point' : 'Part'} ${index + 1}`);
+                return;
+            }
+            const key = JSON.stringify(part.values ?? []);
+            if (byId.get(part.job)?.setup === job.setup || !points.has(key)) {
+                count += 1;
+                points.set(key, count);
+                labels.set(part.job, `Point ${count}`);
+            } else labels.set(part.job, `Verification of point ${points.get(key)}`);
+        });
+    }
+    return labels;
 }
 
 /** Phases of a running job, in words. */
@@ -281,6 +327,11 @@ export async function approveBatch(job: JobId, points?: Study['proposal']): Prom
 /** Takes no more points into a study. */
 export async function closeStudy(job: JobId): Promise<Study> {
     return ok(await api.closeStudy(job)).data;
+}
+
+/** Continues a cancelled study on the job services it ran on. */
+export async function continueStudy(job: JobId): Promise<Job> {
+    return ok(await api.continueStudy(job, { services: [] })).data;
 }
 
 /**

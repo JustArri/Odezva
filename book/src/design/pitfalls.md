@@ -789,3 +789,11 @@ mesh's error flatters the cost. That time the fine mesh agreed within
 points on a setup it trusts and correct the others by the difference
 ([Verified optimization](verified-optimization.md)). Guarded by
 `a_study_verifies_its_best_points_and_corrects_the_others`.
+
+## A slider that rebuilds the whole 3D scene
+
+The 3D view rebuilds its scene (every body, board and imported mesh)
+when anything drawn changes. The mesh plane's slider was one of those
+things, so each step rebuilt everything, and dragging it stalled on a
+real model. The plane is now a layer of its own, rebuilt alone by its
+own effect. Anything that moves often belongs in its own layer.

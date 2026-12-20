@@ -330,6 +330,34 @@ impl JobStore {
         read_json(&self.dir(id).join("spec.json")).map_err(|error| not_found(error, id))
     }
 
+    /// Keeps the spec a study verifies its points on.
+    pub fn save_verify_spec(&self, id: JobId, spec: &JobSpec) -> Result<(), StoreError> {
+        write_json(&self.dir(id).join("verify-spec.json"), spec)
+    }
+
+    /// Keeps the job services a study runs its points on.
+    pub fn save_services(&self, id: JobId, services: &[String]) -> Result<(), StoreError> {
+        write_json(&self.dir(id).join("services.json"), &services)
+    }
+
+    /// The job services study `id` runs its points on, as it was asked.
+    pub fn services(&self, id: JobId) -> Result<Vec<String>, StoreError> {
+        let path = self.dir(id).join("services.json");
+        if !path.exists() {
+            return Ok(Vec::new());
+        }
+        read_json(&path)
+    }
+
+    /// The spec study `id` verifies its points on, if it does.
+    pub fn verify_spec(&self, id: JobId) -> Result<Option<JobSpec>, StoreError> {
+        let path = self.dir(id).join("verify-spec.json");
+        if !path.exists() {
+            return Ok(None);
+        }
+        read_json(&path).map(Some)
+    }
+
     /// Every stored job, newest first. Directories that are not jobs are
     /// skipped.
     pub fn jobs(&self) -> Result<Vec<Job>, StoreError> {

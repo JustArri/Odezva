@@ -4997,3 +4997,60 @@ fn speed_bloch_gpu() {
     }
     speed_bloch_of(&Fdtd3dGpu, "fdtd_3d_gpu");
 }
+
+#[test]
+fn a_curved_solid_is_meshed_finer_across_its_axis() {
+    // A rod of radius 2 mm along z in 3 mm cells: across it the cells
+    // shrink to a quarter of its radius; along it they do not.
+    let mesh_with = |cells_per_radius: &str| {
+        let mut project = project(("30", "30", "30"), Boundary::Open, Boundary::Open);
+        project
+            .create_object(ObjectInput::new(
+                "rod",
+                PEC,
+                Shape::Cylinder {
+                    start: point("15", "15", "5"),
+                    end: point("15", "15", "25"),
+                    radius: "2".into(),
+                    inner_radius: None,
+                },
+            ))
+            .unwrap();
+        plane_wave(&mut project, "0", "0", "0");
+        let setup = project
+            .create_setup(SetupInput {
+                name: "td".into(),
+                setup: SolverSetup::new("fdtd_3d")
+                    .with("cells_per_wavelength", "10")
+                    .with("cells_per_radius", cells_per_radius),
+            })
+            .unwrap();
+        let spec = JobSpec::new(&project, setup, None).unwrap();
+        crate::jobs::solver::mesh_job(&spec, &Fdtd3d.info(), &super::Rectilinear3d).unwrap()
+    };
+    // The largest cell between `low` and `high` mm along an axis.
+    let largest = |mesh: &crate::jobs::results::DiagnosticResult<Array>,
+                   axis: &str,
+                   (low, high): (f64, f64)| {
+        let nodes = real(&mesh.arrays[axis].array.data).to_vec();
+        nodes
+            .windows(2)
+            .filter(|pair| pair[0] >= low * 1e-3 - 1e-9 && pair[1] <= high * 1e-3 + 1e-9)
+            .map(|pair| pair[1] - pair[0])
+            .fold(0.0, f64::max)
+    };
+    let refined = mesh_with("4");
+    assert!(largest(&refined, "x", (13.0, 17.0)) <= 0.5e-3 + 1e-9);
+    assert!(largest(&refined, "y", (13.0, 17.0)) <= 0.5e-3 + 1e-9);
+    assert!(largest(&refined, "z", (8.0, 22.0)) > 1e-3);
+    let plain = mesh_with("0");
+    assert!(largest(&plain, "x", (13.0, 17.0)) > 1e-3);
+    // Each cell's material comes too, in runs that cover every cell.
+    let runs = real(&refined.arrays["cell_materials"].array.data).to_vec();
+    let cells: f64 = ["x", "y", "z"]
+        .map(|axis| (real(&refined.arrays[axis].array.data).len() - 1) as f64)
+        .iter()
+        .product();
+    assert_eq!(runs.chunks(2).map(|run| run[1]).sum::<f64>(), cells);
+    assert!(runs.chunks(2).any(|run| run[0] == PEC.0 as f64));
+}
