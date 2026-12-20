@@ -329,6 +329,19 @@ pub struct ArrayRef {
     /// f64 `.npy` either way.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub encoding: Option<Encoding>,
+    /// Where the array is kept when not with the job that lists it: in a
+    /// split job, a large array of a part. Served from there all the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<Location>,
+}
+
+/// Where an array of a split job's part is kept.
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Location {
+    /// The part, a job on the same job service; its dataset has the same
+    /// name there.
+    pub job: super::JobId,
 }
 
 impl ArrayRef {

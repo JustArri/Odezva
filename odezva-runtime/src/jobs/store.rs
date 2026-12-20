@@ -1190,7 +1190,9 @@ impl JobStore {
     }
 
     /// Only for owners and datasets found in the index.
-    fn dataset_path(&self, id: JobId, owner: &Owner, array: &ArrayRef) -> PathBuf {
+    /// Where an array is, with its job or with the part that keeps it.
+    pub(crate) fn dataset_path(&self, id: JobId, owner: &Owner, array: &ArrayRef) -> PathBuf {
+        let id = array.location.as_ref().map_or(id, |location| location.job);
         let data = self.dir(id).join("data");
         let dir = match owner {
             Owner::Output(output) => data.join(output.to_string()),

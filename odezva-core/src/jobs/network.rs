@@ -3,7 +3,7 @@
 //! power waves and real reference impedances. See
 //! `book/src/design/network-parameters.md`.
 
-use crate::jobs::results::Complex;
+use crate::jobs::results::{Array, ArrayData, Complex, SMatrix};
 use serde::{Deserialize, Serialize};
 
 /// The form of a network matrix.
@@ -215,6 +215,111 @@ fn inverse(matrix: &[Complex], n: usize) -> Vec<Complex> {
         }
     }
     inverse
+}
+
+/// The S-matrix of a split job, from its parts' S-matrices (see
+/// [`SMatrix::driven`]): each column from the part that ran it, then the
+/// whole matrix referred to the reference impedances. The parts must agree
+/// on everything but their columns, and run each column once.
+pub fn join_columns(parts: &[&SMatrix<Array>]) -> Result<SMatrix<Array>, String> {
+    let Some(&first) = parts.first() else {
+        return Err("there are no parts to join".into());
+    };
+    let n = first.terminals.len();
+    let complex = |array: &Array| match &array.data {
+        ArrayData::Complex(values) => Ok(values.clone()),
+        _ => Err("an S-matrix's values are complex".to_owned()),
+    };
+    let mut owner: Vec<Option<usize>> = vec![None; n];
+    for (index, part) in parts.iter().enumerate() {
+        if part.terminals != first.terminals
+            || part.frequencies != first.frequencies
+            || part.reference_impedances != first.reference_impedances
+            || part.wave_impedances != first.wave_impedances
+            || part.line_impedances != first.line_impedances
+            || part.reference_impedance_spectrum != first.reference_impedance_spectrum
+            || part.values.shape != first.values.shape
+        {
+            return Err(format!(
+                "part {} has another S-matrix than part 1: its ports, frequencies or impedances \
+                 differ",
+                index + 1
+            ));
+        }
+        let driven: Vec<usize> = if part.driven.is_empty() {
+            (0..n).collect()
+        } else {
+            part.driven.clone()
+        };
+        for j in driven {
+            if j >= n {
+                return Err(format!("part {} ran column {j} of {n}", index + 1));
+            }
+            if let Some(other) = owner[j].replace(index) {
+                return Err(format!(
+                    "parts {} and {} both ran terminal {}",
+                    other + 1,
+                    index + 1,
+                    first.terminals[j]
+                ));
+            }
+        }
+    }
+    if let Some(j) = owner.iter().position(Option::is_none) {
+        return Err(format!("no part ran terminal {}", first.terminals[j]));
+    }
+    let owner: Vec<usize> = owner.into_iter().map(|index| index.unwrap_or(0)).collect();
+    let values: Vec<Vec<Complex>> = parts
+        .iter()
+        .map(|part| complex(&part.values))
+        .collect::<Result<_, _>>()?;
+    let count = values[0].len() / (n * n).max(1);
+    let mut joined = Vec::with_capacity(values[0].len());
+    for k in 0..count {
+        let mut s = vec![Complex::ZERO; n * n];
+        for i in 0..n {
+            for j in 0..n {
+                s[i * n + j] = values[owner[j]][(k * n + i) * n + j];
+            }
+        }
+        // A part's columns are unreferred; a whole job's already are.
+        if parts.iter().any(|part| !part.driven.is_empty()) {
+            s = renormalize(&s, &first.own_at(k), &first.references_at(k));
+        }
+        joined.extend(s);
+    }
+    let conversion = match &first.conversion {
+        Some(conversion) => {
+            let mut sources = Vec::with_capacity(parts.len());
+            for part in parts {
+                let Some(own) = &part.conversion else {
+                    return Err("only some parts have the conversion matrix".into());
+                };
+                sources.push(complex(&own.values)?);
+            }
+            let mut values = sources[0].clone();
+            for (at, value) in values.iter_mut().enumerate() {
+                *value = sources[owner[at % n]][at];
+            }
+            Some(super::results::ConversionData {
+                values: Array {
+                    data: ArrayData::Complex(values),
+                    ..conversion.values.clone()
+                },
+                ..conversion.clone()
+            })
+        }
+        None => None,
+    };
+    Ok(SMatrix {
+        values: Array {
+            data: ArrayData::Complex(joined),
+            ..first.values.clone()
+        },
+        conversion,
+        driven: Vec::new(),
+        ..first.clone()
+    })
 }
 
 #[cfg(test)]

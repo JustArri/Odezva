@@ -86,6 +86,7 @@ pub fn api_router() -> OpenApiRouter<RuntimeState> {
         .routes(routes!(cancel_job))
         .routes(routes!(rerun_job))
         .routes(routes!(combine_job))
+        .routes(routes!(split_job))
         .routes(routes!(snapshot))
         .routes(routes!(material_map))
         .routes(routes!(results))
@@ -298,6 +299,8 @@ impl From<JobsError> for JobApiError {
             JobsError::NotEnded(_) => ErrorCode::JobNotEnded,
             JobsError::Ended(_) => ErrorCode::JobEnded,
             JobsError::NoResults(_) | JobsError::Combined(_) => ErrorCode::NotCombinable,
+            JobsError::Split(_) => ErrorCode::InvalidRequest,
+            JobsError::InGroup { .. } => ErrorCode::InUse,
             JobsError::Submit(SubmitError::Snapshot(_)) | JobsError::Store(_) => {
                 ErrorCode::Internal
             }
@@ -587,11 +590,11 @@ async fn job(
     delete,
     path = "/{job_id}",
     params(JobPath),
-    description = "Deletes an ended job and its results.",
+    description = "Deletes an ended job and its results; a split job with its parts.",
     responses(
         (status = NO_CONTENT, description = "Job deleted"),
         (status = NOT_FOUND, body = ErrorBody, description = "Job not found"),
-        (status = CONFLICT, body = ErrorBody, description = "The job is queued or running; cancel it first"),
+        (status = CONFLICT, body = ErrorBody, description = "The job is queued or running; cancel it first (`job_not_ended`). Or it is a part of a split job, which keeps its large arrays there (`in_use`)"),
     ),
 )]
 async fn delete_job(
@@ -691,6 +694,48 @@ async fn combine_job(
         phase_frequency: body.phase_frequency,
     };
     let job = blocking(&state, move |jobs| jobs.combine(combination)).await?;
+    Ok((StatusCode::CREATED, Json(job)))
+}
+
+//--------------------------------------------------------------------------------------------------
+
+/// A job to split into parts.
+#[derive(Debug, Deserialize, ToSchema)]
+struct SplitBody {
+    /// The job, without `excitations`: the parts run every excitation of
+    /// its setup between them.
+    spec: JobSpec,
+    /// How many parts, by default one per worker of this service; never
+    /// more than the setup's excitations.
+    #[serde(default)]
+    parts: Option<usize>,
+}
+
+#[utoipa::path(
+    post,
+    path = "/split",
+    request_body = SplitBody,
+    description = "Splits a job into parts that run its setup's excitations between them, \
+        each a job of its own on this service listing them in `excitations` and the split job \
+        in `part_of`, and returns the split job: running, with its `parts`, as long as they \
+        are. Once every part has finished it joins their results: the S-matrices column by \
+        column, referred to the reference impedances, and each part's runs, their arrays up \
+        to 1 MB copied and larger ones left with the part (`location`), served all the same. \
+        A part that fails or is cancelled fails the split job and cancels the others; \
+        cancelling or deleting the split job does so to its parts too.",
+    responses(
+        (status = CREATED, body = Job, description = "The split job, with its parts queued"),
+        (status = BAD_REQUEST, body = ErrorBody, description = "The spec has `excitations`, `parts` is 0, or its setup solves its excitations together"),
+        (status = UNPROCESSABLE_ENTITY, body = ErrorBody, description = "The spec or its project is not valid, or the project has no such setup"),
+        (status = CONFLICT, body = ErrorBody, description = "The setup cannot run; `issues` says why"),
+        (status = NOT_IMPLEMENTED, body = ErrorBody, description = "This service has no solver with the setup's solver id"),
+    ),
+)]
+async fn split_job(
+    State(state): State<RuntimeState>,
+    Json(body): Json<SplitBody>,
+) -> JobResult<(StatusCode, Json<Job>)> {
+    let job = blocking(&state, move |jobs| jobs.split(&body.spec, body.parts)).await?;
     Ok((StatusCode::CREATED, Json(job)))
 }
 

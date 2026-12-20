@@ -125,7 +125,45 @@ excitations. See [Split jobs](design/split-jobs.md).
   views of it answer `400`, and combining its runs leaves its
   S-parameters out with a warning.
 
-Joining parts into one job is not built yet.
+## Split jobs
+
+`POST /api/jobs/split` splits a job into parts on the same job service,
+each running some of its setup's excitations, so several workers solve
+one job's runs at once:
+
+```
+POST /api/jobs/split  { spec: JobSpec, parts? }
+
+Job { …, parts: [{ job, excitations }] }      the split job
+Job { …, excitations, part_of }               each part
+```
+
+- `parts` defaults to one per worker, and is never more than the setup's
+  excitations, which go to the parts in order, as evenly as they divide.
+- The split job runs no solver. It is running while its parts are, its
+  progress the parts' together ("1 of 2 parts ended"), and does not count
+  in the service's load; its parts do.
+- Once every part has finished, it **joins** their results into its own:
+  each S-matrix column by column, then referred to the reference
+  impedances; each part's runs as they are. A run's arrays up to 1 MB are
+  copied into the split job; larger ones, such as field monitors, stay
+  with their part and are listed with a `location` (`{ job }`). Every
+  array is served through the split job all the same.
+- Other outputs of the whole job, which no solver makes one at a time yet,
+  come from the first part, with a warning.
+- A part that fails or is cancelled fails the split job, naming it, and
+  the other parts are cancelled. Cancelling the split job cancels its
+  parts.
+- Deleting the split job deletes its parts. A part alone cannot be
+  deleted while its split job exists (`in_use`, 409), since it may keep
+  the split job's arrays.
+- Rerunning a split job splits it again into as many parts; rerunning a
+  part runs it as a job of its own.
+- `400` when the spec has `excitations`, `parts` is 0, or the setup
+  solves its excitations together.
+
+Splitting pays for runs that take long, 3D ones above all. A 1D or small
+2D run takes less time than following its parts.
 
 ## Outdated jobs
 

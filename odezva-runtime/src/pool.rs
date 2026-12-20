@@ -27,13 +27,15 @@ use odezva_core::{
 use std::{
     collections::{HashMap, VecDeque},
     sync::{
-        Arc, Condvar, Mutex,
-        atomic::{AtomicBool, Ordering},
+        Arc, Condvar, Mutex, Weak,
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread::JoinHandle,
     time::{Duration, Instant},
 };
 use tokio::sync::broadcast;
+
+mod split;
 
 /// The shortest time between two progress events of one job. Phase changes
 /// are always sent.
@@ -71,6 +73,12 @@ pub enum JobsError {
     #[error("job {0} is a combination; combine the job it combines instead")]
     Combined(JobId),
 
+    #[error("{0}")]
+    Split(String),
+
+    #[error("job {part} is a part of split job {group}; delete that instead")]
+    InGroup { part: JobId, group: JobId },
+
     #[error(transparent)]
     Store(#[from] StoreError),
 }
@@ -101,6 +109,12 @@ pub struct JobManager {
     notifications: broadcast::Sender<Arc<Notification>>,
     workers: Mutex<Vec<JoinHandle<()>>>,
     worker_count: usize,
+    /// The threads following split jobs' parts.
+    coordinators: Mutex<Vec<JoinHandle<()>>>,
+    /// Bytes: a part's arrays up to this size are copied into its split
+    /// job; larger ones stay where they are.
+    copy_limit: AtomicU64,
+    me: Weak<Self>,
 }
 
 impl JobManager {
@@ -116,7 +130,7 @@ impl JobManager {
             tracing::warn!("job {} was interrupted by a stop", job.id);
         }
         let infos: Vec<SolverInfo> = solvers.iter().map(|solver| solver.info()).collect();
-        let manager = Arc::new(Self {
+        let manager = Arc::new_cyclic(|me| Self {
             store,
             solvers: infos
                 .iter()
@@ -129,6 +143,9 @@ impl JobManager {
             notifications,
             workers: Mutex::default(),
             worker_count: workers.max(1),
+            coordinators: Mutex::default(),
+            copy_limit: AtomicU64::new(split::COPY_LIMIT),
+            me: me.clone(),
         });
         let handles = (0..workers.max(1))
             .map(|index| {
@@ -250,10 +267,14 @@ impl JobManager {
     pub fn rerun(&self, id: JobId) -> Result<Job, JobsError> {
         let old = self.job(id)?;
         let spec = self.store.spec(id)?;
+        if let Some(parts) = &old.parts {
+            return self.split(&spec, Some(parts.len()));
+        }
         let job = Job {
             id: JobId::random(),
             submitted_at: Utc::now(),
             state: JobState::Queued,
+            part_of: None,
             ..old
         };
         self.enqueue(job, &spec)
@@ -276,6 +297,9 @@ impl JobManager {
             submitted_at: Utc::now(),
             state: JobState::Queued,
             combination: Some(combination),
+            parts: None,
+            part_of: None,
+            excitations: None,
             ..source
         };
         self.enqueue(job, &spec)
@@ -316,9 +340,11 @@ impl JobManager {
     /// Jobs running, jobs waiting, and how many can run at once.
     pub fn load(&self) -> (usize, usize, usize) {
         let queue = self.queue.lock().unwrap();
+        // A split job runs no solver; its parts count.
         let running = queue
             .active
             .values()
+            .filter(|active| active.job.parts.is_none())
             .filter(|active| matches!(active.job.state, JobState::Running { .. }))
             .count();
         (running, queue.waiting.len(), self.worker_count)
@@ -362,18 +388,35 @@ impl JobManager {
         Ok(job)
     }
 
-    /// Deletes an ended job and its results.
+    /// Deletes an ended job and its results; a split job with its parts.
     pub fn delete(&self, id: JobId) -> Result<(), JobsError> {
         if self.queue.lock().unwrap().active.contains_key(&id) {
             return Err(JobsError::NotEnded(id));
         }
+        let job = self.store.job(id)?;
+        if let Some(group) = job.part_of
+            && self.store.job(group).is_ok()
+        {
+            return Err(JobsError::InGroup { part: id, group });
+        }
         self.store.delete(id)?;
+        for part in job.parts.iter().flatten() {
+            match self.store.delete(part.job) {
+                Ok(()) => self.publish_deleted(part.job),
+                Err(StoreError::JobNotFound(_)) => {}
+                Err(error) => tracing::warn!("deleting part {} failed: {error}", part.job),
+            }
+        }
+        self.publish_deleted(id);
+        Ok(())
+    }
+
+    fn publish_deleted(&self, id: JobId) {
         let _ = self
             .notifications
             .send(Arc::new(Notification::JobDeleted(JobDeleted {
                 job_id: id,
             })));
-        Ok(())
     }
 
     /// Stops the workers: queued jobs and running ones fail as interrupted.
@@ -399,6 +442,10 @@ impl JobManager {
             self.save_and_publish(&job);
         }
         for handle in self.workers.lock().unwrap().drain(..) {
+            let _ = handle.join();
+        }
+        let coordinators: Vec<_> = self.coordinators.lock().unwrap().drain(..).collect();
+        for handle in coordinators {
             let _ = handle.join();
         }
     }
