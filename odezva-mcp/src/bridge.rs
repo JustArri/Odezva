@@ -83,6 +83,9 @@ struct Entry {
     kind: Kind,
 }
 
+/// The toolset of the tools written by hand.
+pub const HAND_TOOLSET: &str = "jobs";
+
 pub struct Bridge {
     pub(crate) services: Vec<Service>,
     entries: Vec<Entry>,
@@ -214,6 +217,48 @@ impl Bridge {
             .map(|entry| entry.tool.clone())
             .chain(self.extra.iter().cloned())
             .collect()
+    }
+
+    /// Each tool's name and toolset.
+    pub fn toolsets(&self) -> Vec<(String, String)> {
+        self.entries
+            .iter()
+            .map(|entry| {
+                (
+                    entry.operation.name.clone(),
+                    entry.operation.toolset.clone(),
+                )
+            })
+            .chain(
+                self.extra
+                    .iter()
+                    .map(|tool| (tool.name.to_string(), HAND_TOOLSET.to_owned())),
+            )
+            .collect()
+    }
+
+    /// Keeps only the tools of `toolsets`; a name there is no toolset of
+    /// is an error that lists them.
+    pub fn select(&mut self, toolsets: &[String]) -> Result<(), String> {
+        let known: std::collections::BTreeSet<String> = self
+            .toolsets()
+            .into_iter()
+            .map(|(_, toolset)| toolset)
+            .collect();
+        if let Some(unknown) = toolsets.iter().find(|toolset| !known.contains(*toolset)) {
+            let known: Vec<_> = known.into_iter().collect();
+            return Err(format!(
+                "there is no toolset {unknown}; there are {}",
+                known.join(", ")
+            ));
+        }
+        let chosen = |toolset: &str| toolsets.iter().any(|chosen| chosen == toolset);
+        self.entries
+            .retain(|entry| chosen(&entry.operation.toolset));
+        if !chosen(HAND_TOOLSET) {
+            self.extra.clear();
+        }
+        Ok(())
     }
 
     pub fn skipped(&self) -> &[Skipped] {

@@ -1,6 +1,6 @@
 # The MCP service
 
-Status: proposed on 2026-12-20; phases 1 and 2 built the same day.
+Status: proposed on 2026-12-20; phases 1 and 2, and toolsets, built the same day.
 
 Agents and scripts are Odezva's main users. The editor's and the job
 services' HTTP APIs already serve them, but an agent that speaks the Model
@@ -165,14 +165,24 @@ work while its API agrees.
 ## Open questions
 
 - **The MCP library.** Settled: the official Rust SDK, `rmcp`.
-- **How many tools.** The editor and the job services have 109
-  operations together, 106 of them tools, and their list takes 258 KiB,
-  about 66k tokens; the geometry tools' schemas, which carry every shape,
-  are the largest at up to 23 KiB each. Clients that load tools on demand
-  handle that well; others put every tool in the agent's context. Generated tools can
-  also come as toolsets per OpenAPI tag (projects, geometry,
-  excitations, jobs, results), chosen with `--toolsets`, at no extra
-  maintenance.
+- **How many tools.** Settled by toolsets. The editor and the job
+  services have 109 operations together, 106 of them tools, and their
+  list takes about 250 KiB, some 64k tokens: each tool carries its own
+  copy of the schemas it takes, three quarters of the list, and the
+  geometry tools, which carry every shape, take up to 23 KiB each. The
+  schemas' descriptions are what tell an agent what a field means, so
+  they stay. Clients that load tools on demand handle the list well; for
+  others `--toolsets` serves some of them.
+
+## Toolsets
+
+A tool's toolset is its operation's OpenAPI tag, and a service tags each
+module's router with the module's name (`odezva_core::api_tags::tag`), so
+an endpoint is tagged by the file it is routed from, with nothing to
+remember; the tags also make the sections of `/api/docs`. An operation
+without one fails the coverage test. The hand-written tools are in
+`jobs`. `--toolsets` takes a list of names, and an unknown one is an
+error that lists those there are.
 
 ## Phases
 
@@ -181,7 +191,8 @@ work while its API agrees.
    over stdio.
 2. **Running.** `run_setup`, `jobs_wait` with progress, resource links
    for large results, the resources, and several job services.
-3. **Reach.** Streamable HTTP, and toolsets if needed.
+3. **Reach.** Toolsets (done); streamable HTTP when an agent on another
+   machine needs it.
 
 ## Tests
 

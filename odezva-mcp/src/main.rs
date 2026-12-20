@@ -24,7 +24,13 @@ struct Args {
     #[arg(long, value_name = "DIR")]
     book: Option<PathBuf>,
 
-    /// List the tools, and the operations left out and why, then exit.
+    /// Serve only these toolsets, such as `projects,model,setups,jobs`;
+    /// all of them by default. `--list-tools` lists them.
+    #[arg(long, value_delimiter = ',')]
+    toolsets: Vec<String>,
+
+    /// List the tools by toolset, with the size of each set's list, and
+    /// the operations left out and why, then exit.
     #[arg(long)]
     list_tools: bool,
 }
@@ -50,16 +56,33 @@ async fn main() {
             .iter()
             .map(|address| Service::jobs(Arc::new(Http::new(address)))),
     );
-    let bridge = match Bridge::connect(services, book).await {
+    let mut bridge = match Bridge::connect(services, book).await {
         Ok(bridge) => bridge,
         Err(error) => {
             eprintln!("odezva-mcp: {error}");
             std::process::exit(1);
         }
     };
+    if !args.toolsets.is_empty()
+        && let Err(error) = bridge.select(&args.toolsets)
+    {
+        eprintln!("odezva-mcp: {error}");
+        std::process::exit(1);
+    }
     if args.list_tools {
-        for tool in bridge.tools() {
-            println!("{}", tool.name);
+        let tools = bridge.tools();
+        let mut sets: std::collections::BTreeMap<String, (usize, Vec<String>)> = Default::default();
+        for ((name, toolset), tool) in bridge.toolsets().into_iter().zip(&tools) {
+            let set = sets.entry(toolset).or_default();
+            set.0 += serde_json::to_string(tool).map_or(0, |text| text.len());
+            set.1.push(name);
+        }
+        for (toolset, (size, names)) in sets {
+            println!(
+                "{toolset} ({} KiB): {}",
+                size.div_ceil(1024),
+                names.join(", ")
+            );
         }
         for skipped in bridge.skipped() {
             println!("{} (left out: {})", skipped.name, skipped.reason);

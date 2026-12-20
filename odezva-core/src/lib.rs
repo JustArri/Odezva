@@ -1,4 +1,6 @@
 pub mod api_error;
+#[cfg(feature = "openapi")]
+pub mod api_tags;
 pub mod data;
 pub mod expressions;
 pub mod jobs;

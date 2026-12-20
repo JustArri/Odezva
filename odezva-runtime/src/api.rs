@@ -96,14 +96,17 @@ pub fn api_router() -> OpenApiRouter<RuntimeState> {
         .routes(routes!(extent))
         .routes(routes!(dataset))
         .routes(routes!(diagnostic_dataset));
-    let api = OpenApiRouter::new()
+    let mut service = OpenApiRouter::new()
         .routes(routes!(health))
         .routes(routes!(version))
         .routes(routes!(status))
         .routes(routes!(events))
         .routes(routes!(solvers))
-        .routes(routes!(meshers))
-        .nest("/jobs", jobs);
+        .routes(routes!(meshers));
+    let mut jobs = jobs;
+    odezva_core::api_tags::tag(service.get_openapi_mut(), "service");
+    odezva_core::api_tags::tag(jobs.get_openapi_mut(), "jobs");
+    let api = service.nest("/jobs", jobs);
 
     let mut router = OpenApiRouter::with_openapi(Api::openapi()).nest("/api", api);
     router.get_openapi_mut().info.version = VERSION.to_owned();

@@ -72,6 +72,34 @@ goes to the service its job is on, a new job to the least busy one.
 - A service that doesn't answer when `odezva-mcp` starts is left out, with
   a warning on stderr; restart `odezva-mcp` once it runs.
 
-The tool list is large, about 260 KiB: geometry's schemas alone take a
-third of it. Agents that load tools when they need them, as Claude Code
-does when there are many, handle that well.
+## Toolsets
+
+The tool list is large, about 250 KiB, as each tool carries the schemas of
+what it takes: geometry's alone take a third of it. Agents that load
+tools when they need them, as Claude Code does when there are many,
+handle that well. For others, `--toolsets` serves only some, by the
+section of the API docs their operations are in:
+
+| Toolset | Size | What |
+|---|---|---|
+| `projects` | 19 KiB | open, save, name and rescale projects; folders |
+| `parameters` | 4 KiB | parameters |
+| `materials` | 20 KiB | materials |
+| `domain` | 3 KiB | the domain |
+| `geometry` | 88 KiB | the geometry tree, imports |
+| `elements` | 25 KiB | lumped elements and wires |
+| `signals` | 8 KiB | signals |
+| `excitations` | 26 KiB | ports and sources |
+| `outputs` | 20 KiB | outputs |
+| `setups` | 12 KiB | setups and job specs |
+| `model` | 3 KiB | the model and its issues |
+| `jobs` | 21 KiB | jobs and results, with `run_setup`, `jobs_wait` and `jobs_services` |
+| `service` | 3 KiB | versions, solvers, meshers, the project schema |
+
+To run and read projects an agent has built elsewhere, 55 KiB do:
+
+```
+odezva-mcp --toolsets projects,model,setups,jobs
+```
+
+`odezva-mcp --list-tools` lists the toolsets with their tools and sizes.
