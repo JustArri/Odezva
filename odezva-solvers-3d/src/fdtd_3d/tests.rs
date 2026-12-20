@@ -655,6 +655,8 @@ fn flat(results: &Results<Array>) -> Vec<Vec<f64>> {
                 .into_iter()
                 .flat_map(|array| values(&array.data))
                 .collect(),
+            // Compared on its own.
+            OutputData::EnergyBalance(_) => Vec::new(),
             other => panic!("unexpected output {other:?}"),
         })
         .collect()
@@ -4764,4 +4766,134 @@ fn diodes_and_circuits_run_on_the_gpu_as_on_the_cpu() {
         balance < 1e-3,
         "the balance on the GPU is off by up to {balance}"
     );
+}
+
+#[test]
+fn bloch_periodic_runs_on_the_gpu_as_on_the_cpu() {
+    if let Err(why) = super::gpu::probe() {
+        eprintln!("skipped: {why}");
+        return;
+    }
+    // An oblique wave across both periodic axes onto a slab and a lossy
+    // sphere, in each polarization.
+    for psi in ["90", "0"] {
+        let mut project = project_in(
+            ("10", "10", "60"),
+            Boundary::Periodic,
+            Boundary::Open,
+            ("4", "9"),
+        );
+        let slab = material(&mut project, "4", "0");
+        project
+            .create_object(ObjectInput::new(
+                "slab",
+                slab,
+                cuboid(("0", "0", "20"), ("10", "10", "26")),
+            ))
+            .unwrap();
+        let metal = lossy_metal(&mut project, "100");
+        project
+            .create_object(ObjectInput::new(
+                "sphere",
+                metal,
+                Shape::Sphere {
+                    center: point("5", "5", "38"),
+                    radius: "2.6".into(),
+                },
+            ))
+            .unwrap();
+        plane_wave(&mut project, "20", "30", psi);
+        probe(&mut project, Component::X, ("3", "4", "12"));
+        probe(&mut project, Component::Z, ("6", "2", "48"));
+        energy_balance(&mut project);
+        let setup = |id: &str| {
+            SolverSetup::new(id)
+                .with("cells_per_wavelength", "30")
+                .with("min_cell_size", "0.01")
+                .with_choice("stop", "energy_decay")
+                .with("level_db", "-60")
+        };
+        let cpu = run_on(&mut project, setup("fdtd_3d"), &Fdtd3d).unwrap();
+        let gpu = run_on(&mut project, setup("fdtd_3d_gpu"), &Fdtd3dGpu).unwrap();
+        for (index, (a, b)) in flat(&cpu).iter().zip(flat(&gpu)).enumerate() {
+            if a.is_empty() {
+                continue;
+            }
+            let peak = a.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+            let worst = a
+                .iter()
+                .zip(&b)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0, f64::max);
+            eprintln!(
+                "ψ {psi}, output {index}: off by {:.2e} of {peak:.3e}",
+                worst / peak
+            );
+            assert_eq!(a.len(), b.len());
+            assert!(
+                worst < 1e-4 * peak,
+                "ψ {psi}, output {index}: off by {}",
+                worst / peak
+            );
+        }
+        let balance = balances_differ(&cpu, &gpu);
+        eprintln!("ψ {psi}: the balance off by {balance:.2e}");
+        assert!(balance < 1e-3, "ψ {psi}: the balance off by {balance}");
+    }
+}
+
+/// Steps per second of a Bloch-periodic cell: a dielectric disc on a
+/// 20 mm square cell, a wave at 30°, 2 ns. `CELLS` changes the cells per
+/// wavelength.
+fn speed_bloch_of(solver: &dyn Solver, id: &str) {
+    let mut project = project_in(
+        ("20", "20", "80"),
+        Boundary::Periodic,
+        Boundary::Open,
+        ("4", "9"),
+    );
+    let disc = material(&mut project, "4", "0");
+    project
+        .create_object(ObjectInput::new(
+            "disc",
+            disc,
+            Shape::Cylinder {
+                start: point("10", "10", "38"),
+                end: point("10", "10", "42"),
+                radius: "7".into(),
+                inner_radius: None,
+            },
+        ))
+        .unwrap();
+    plane_wave(&mut project, "30", "0", "90");
+    probe(&mut project, Component::Y, ("10", "10", "60"));
+    let cells = std::env::var("CELLS").unwrap_or_else(|_| "20".into());
+    let setup = SolverSetup::new(id)
+        .with("cells_per_wavelength", &cells)
+        .with("min_cell_size", "0.01")
+        .with_choice("stop", "duration")
+        .with("duration", "2");
+    let started = std::time::Instant::now();
+    let results = run_on(&mut project, setup, solver).unwrap();
+    let elapsed = started.elapsed().as_secs_f64();
+    let steps = flat(&results)[0].len() / 2;
+    eprintln!(
+        "{id}, Bloch, {cells} cells per wavelength: {steps} steps in {elapsed:.2} s: {:.1} steps/s",
+        steps as f64 / elapsed
+    );
+}
+
+#[test]
+#[ignore = "a benchmark: cargo test --release -p odezva-solvers-3d speed -- --ignored --nocapture"]
+fn speed_bloch() {
+    speed_bloch_of(&Fdtd3d, "fdtd_3d");
+}
+
+#[test]
+#[ignore = "a benchmark: cargo test --release -p odezva-solvers-3d speed -- --ignored --nocapture"]
+fn speed_bloch_gpu() {
+    if super::gpu::probe().is_err() {
+        return;
+    }
+    speed_bloch_of(&Fdtd3dGpu, "fdtd_3d_gpu");
 }

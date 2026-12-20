@@ -706,3 +706,13 @@ what the last replay left.
 A shader parameter named `varying` failed the GPU's pipeline at
 creation, for every 3D GPU run, not only those with elements: WGSL
 reserves many words it does not use yet. The parameter is `moving`.
+
+## Corrections that share a point, on a GPU
+
+The CPU adds a Bloch-periodic run's corrections one after another, and
+the list may name one point more than once. Run one invocation a
+correction on the GPU and two would add to the same point at once, and
+one sum would be lost now and then, which no test at a single angle
+need catch. The GPU's corrections are grouped per target point, as the
+plain plane waves' always were, so each point has one invocation that
+adds all its terms.

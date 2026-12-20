@@ -238,7 +238,8 @@ impl Solver for Fdtd3dGpu {
         info.description = "The 3D FDTD with its fields stepped on a GPU in single precision, \
             through Vulkan, Metal or DirectX 12; spectra and energies are summed in double \
             precision. Materials may vary in space and time, be dispersive or nonlinear; \
-            perfect conductors with conformal walls, lossy metals, plane waves, waveguide and \
+            perfect conductors with conformal walls, lossy metals, plane waves at any angle, \
+            Bloch-periodic cells among them, waveguide and \
             discrete ports, sources, lumped elements, diodes, circuits and Touchstone \
             blocks, probes and monitors."
             .into();
@@ -1816,13 +1817,6 @@ impl<'a> Problem<'a> {
 
         let mut gpu = match opened {
             None => None,
-            Some(_) if bloch.is_some() => {
-                return Err(failed(
-                    "Bloch-periodic runs are not stepped on the GPU yet; run the setup with the \
-                     3D FDTD"
-                        .into(),
-                ));
-            }
             Some(opened) => {
                 let opened = opened.as_ref().map_err(|error| failed(error.clone()))?;
                 // The sheets' maps at the first step, which hold for every
@@ -1856,6 +1850,7 @@ impl<'a> Problem<'a> {
                     mesh,
                     &general,
                     &lumped,
+                    bloch.as_ref().map(|(bloch, ..)| (bloch, &bloch_waves[..])),
                 )
                 .map_err(failed)?;
                 tracing::info!("stepping on the GPU {}", gpu.adapter);
@@ -1875,12 +1870,17 @@ impl<'a> Problem<'a> {
             (Some(_), Some(edges)) => Some(edges.planner(input).map_err(failed)?),
             _ => None,
         };
+        // On a GPU, a Bloch-periodic run's feeds stepped ahead, batch by
+        // batch, for the samples its corrections read.
+        let mut ahead = bloch_waves.clone();
         let launch = |gpu: &mut gpu::Gpu,
                       drivers: &mut [Driver],
                       general: &mut General,
                       planner: &mut Option<odezva_fdtd::elements::Run>,
                       solved: &[f64],
+                      ahead: &mut [BlochWave],
                       run: &recording::TimeRun,
+                      imaginary: Option<&recording::TimeRun>,
                       start: usize,
                       next_check: usize|
          -> Result<(), SolverError> {
@@ -1895,16 +1895,22 @@ impl<'a> Problem<'a> {
             let mut gathered = 0;
             let mut taps = Vec::new();
             for k in 0..count {
-                taps.clear();
-                run.reads(start + k + 1, &times_of, &mut taps);
-                let step_reads = gpu.reads(&taps);
-                if k > 0 && gathered + step_reads.len() > gpu.capacity() {
+                // Per field set, the real part's run's reads, then the
+                // imaginary part's.
+                let mut step_reads = Vec::new();
+                for part in std::iter::once(run).chain(imaginary) {
+                    taps.clear();
+                    part.reads(start + k + 1, &times_of, &mut taps);
+                    step_reads.push(gpu.reads(&taps));
+                }
+                let size: usize = step_reads.iter().map(Vec::len).sum();
+                if k > 0 && gathered + size > gpu.capacity() {
                     break;
                 }
-                gathered += step_reads.len();
-                reads.push(step_reads);
+                gathered += size;
+                reads.extend(step_reads);
             }
-            let count = reads.len();
+            let count = reads.len() / gpu.parts();
             // Per step the waves' drives, then the general points' values
             // that change in time, evaluated as the CPU's step does: H's
             // half a step before E's.
@@ -1912,7 +1918,7 @@ impl<'a> Problem<'a> {
             for k in 0..count {
                 let time = (start + k + 1) as f64 * dt;
                 let next = values(drivers, time, true).map_err(failed)?;
-                drives.extend(next.into_iter().map(|value| value as f32));
+                drives.extend(next.iter().map(|&value| value as f32));
                 if gpu.values() > 0 {
                     general
                         .half_step(space, materials, time - dt / 2.0)
@@ -1940,6 +1946,16 @@ impl<'a> Problem<'a> {
                     }
                     let affines = planner.affine(dt, time, &drive).map_err(failed)?;
                     gpu.sheet_drives(&affines, solved, &mut drives);
+                }
+                if gpu.parts() > 1 {
+                    // The feeds as the H corrections read them, then as
+                    // the E corrections do, after their H step.
+                    gpu.bloch_samples(ahead, false, &mut drives);
+                    for wave in ahead.iter_mut() {
+                        wave.feed.step_h();
+                    }
+                    gpu.bloch_samples(ahead, true, &mut drives);
+                    step_e(&mut [], &mut [], ahead, &next);
                 }
             }
             let energy: Vec<bool> = (start..start + count)
@@ -1982,7 +1998,9 @@ impl<'a> Problem<'a> {
                             &mut general,
                             &mut planner,
                             &solved,
+                            &mut ahead,
                             &run,
+                            imaginary_run.as_ref(),
                             n,
                             next_check,
                         )?;
@@ -2002,7 +2020,9 @@ impl<'a> Problem<'a> {
                             &mut general,
                             &mut planner,
                             &solved,
+                            &mut ahead,
                             &run,
+                            imaginary_run.as_ref(),
                             start,
                             next_check,
                         )?;
@@ -2020,10 +2040,20 @@ impl<'a> Problem<'a> {
                 if let Some(edges) = &mut edge_run {
                     edges.keep(&fields);
                 }
-                gpu.refresh(n, fields.doubles_mut());
-                for (pair, &k) in gpu.surface_losses(n).chunks(2).zip(&wall_losses) {
+                for wave in &mut bloch_waves {
+                    wave.feed.step_h();
+                }
+                gpu.refresh(n, 0, fields.doubles_mut());
+                for (pair, &k) in gpu.surface_losses(n, 0).chunks(2).zip(&wall_losses) {
                     wall_state.middle[k] = pair[0] as f64;
                     wall_state.field[k] = pair[1] as f64;
+                }
+                if let Some(part) = &mut imaginary {
+                    gpu.refresh(n, 1, part.fields.doubles_mut());
+                    for (pair, &k) in gpu.surface_losses(n, 1).chunks(2).zip(&wall_losses) {
+                        part.walls.middle[k] = pair[0] as f64;
+                        part.walls.field[k] = pair[1] as f64;
+                    }
                 }
                 // The elements' engine replays the GPU's step from the E
                 // the update left, for their books and the recording.
@@ -2176,8 +2206,10 @@ impl<'a> Problem<'a> {
                         .expect("a batch sums the energy at each check"),
                     None => fields.energy(space, &general),
                 } + edge_run.as_ref().map_or(0.0, |edges| edges.energy(&fields))
+                    // The GPU's energy holds both parts.
                     + imaginary
                         .as_ref()
+                        .filter(|_| gpu.is_none())
                         .map_or(0.0, |part| part.fields.energy(space, &part.general));
                 if !energy.is_finite() {
                     return Err(failed(format!(

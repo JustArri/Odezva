@@ -349,6 +349,19 @@ GPU ([solver](../solvers/fdtd-3d-gpu.md)), as `fdtd_2d_gpu` was but for:
   10⁻⁶ in S₁₁ and the balance, sources and a lossy plate and sphere to
   10⁻⁶ of the peak, and a diode and a resistor–diode circuit driven into
   conduction to 4·10⁻⁷.
+- **Bloch-periodic cells** (2026-12-20): both field sets in one buffer
+  each, every set's range bound in a bind group of its own (offsets
+  aligned as the GPU asks), so every kernel is the one-set kernel. A
+  step runs H's kernels per set, then a wrap kernel per periodic axis,
+  bound as the real set with the imaginary one as `other`, then E's per
+  set and its wraps. The wraps are the CPU's `Bloch` copies in the same
+  order, after the plain copies. The feed's values do not go to the GPU:
+  every correction reads the feed at one place along the normal, so the
+  places are few, and the CPU steps a copy of the feed a batch ahead and
+  sends their values with each step's drives; each correction's terms
+  carry its phase per set. An oblique wave onto a slab and a lossy
+  sphere agrees with the CPU to 4·10⁻⁷ of the peak and 2·10⁻⁷ in the
+  balance.
 - **General points** (phase 2): a kernel before each update keeps the
   points' fields (and E⊥² for nonlinear ones), and one after the
   corrections steps them as the shared point does, from the drive the

@@ -8,6 +8,7 @@
 
 use super::{
     Slot,
+    bloch::{Bloch, BlochWave, Part},
     edges::GpuSheet,
     general::{General, coefficient_words},
     port::PortIncident,
@@ -17,7 +18,7 @@ use super::{
 };
 use crate::recording::Needs;
 use bytemuck::{Pod, Zeroable};
-use odezva_fdtd::{elements::Affine, grid::End, point::Coefficients};
+use odezva_fdtd::{bloch::Field, elements::Affine, grid::End, point::Coefficients};
 use std::collections::{HashMap, VecDeque};
 
 /// The most steps one batch takes.
@@ -96,6 +97,10 @@ struct Step {
     gather_offset: u32,
     gather_count: u32,
     energy_slot: u32,
+    /// The field set it steps: 1 for a Bloch-periodic run's imaginary
+    /// part.
+    part: u32,
+    pad: [u32; 3],
 }
 
 #[repr(C)]
@@ -209,7 +214,8 @@ struct Set {
     partials: wgpu::Buffer,
     staging: wgpu::Buffer,
     steps: wgpu::Buffer,
-    bind_group: wgpu::BindGroup,
+    /// Per field set, its buffers bound.
+    bind_groups: Vec<wgpu::BindGroup>,
 }
 
 /// A batch on its way.
@@ -254,6 +260,10 @@ struct Pipelines {
     /// Per axis, H's ghosts' copies and E's periodic ones, with their count.
     copies_h: Vec<(wgpu::ComputePipeline, usize)>,
     copies_e: Vec<(wgpu::ComputePipeline, usize)>,
+    /// Per periodic axis of a Bloch-periodic run, H's ghosts and E's last
+    /// nodes turned by the phase across the period, with their count.
+    wraps_h: Vec<(wgpu::ComputePipeline, usize)>,
+    wraps_e: Vec<(wgpu::ComputePipeline, usize)>,
     record: wgpu::ComputePipeline,
 }
 
@@ -279,6 +289,12 @@ pub(super) struct Gpu {
     /// Whether a diode's or a circuit's step is solved on the CPU between
     /// the GPU's, so that a batch takes one step.
     sync: bool,
+    /// The field sets: 2 for a Bloch-periodic run, its real and imaginary
+    /// parts, each in its own range of the buffers that hold state.
+    parts: usize,
+    /// A Bloch-periodic run's feed samples that its H corrections read,
+    /// then its E corrections: per sample its wave, field and place.
+    samples: [Vec<(usize, Field, f64)>; 2],
     aux: (usize, usize),
     gather_capacity: usize,
     groups: usize,
@@ -312,7 +328,9 @@ impl Gpu {
         mesh: &GridMesh,
         general: &General,
         lumped: &Lumped,
+        bloch: Option<(&Bloch, &[BlochWave])>,
     ) -> Result<Self, String> {
+        let parts = if bloch.is_some() { 2 } else { 1 };
         let Opened {
             device,
             queue,
@@ -496,15 +514,28 @@ impl Gpu {
             }
             targets.len() - first
         };
-        let jh = gather_terms(&corrections.h, false);
-        let je = gather_terms(&corrections.e, true);
+        let (jh, je, samples) = match bloch {
+            None => {
+                let jh = gather_terms(&corrections.h, false);
+                let je = gather_terms(&corrections.e, true);
+                (jh, je, Default::default())
+            }
+            Some((_, waves)) => {
+                let (list, sums, (jh, je), samples) = bloch_corrections(corrections, waves);
+                (targets, terms) = (list, sums);
+                (jh, je, samples)
+            }
+        };
         // The 1D grids step with the grid's updates, between the
         // corrections: the H corrections read only their E, the E
         // corrections only their H.
-        debug_assert!(targets.iter().enumerate().all(|(t, place)| {
-            (place[1]..place[1] + place[2])
-                .all(|k| ((terms[k as usize].index as usize) < ae) == (t < jh))
-        }));
+        debug_assert!(
+            bloch.is_some()
+                || targets.iter().enumerate().all(|(t, place)| {
+                    (place[1]..place[1] + place[2])
+                        .all(|k| ((terms[k as usize].index as usize) < ae) == (t < jh))
+                })
+        );
 
         // H's ghosts and E's periodic copies, per axis in order, as the CPU
         // makes them.
@@ -553,6 +584,44 @@ impl Gpu {
             }
             ranges_e.push(start..copies.len());
         }
+        // A Bloch-periodic run's periodic axes, after the copies: H's
+        // ghosts take the last cell a period back turned by e^{jφ}, E's last
+        // nodes the first a period on turned by e^{−jφ}, as `Bloch` makes
+        // them; each as (cos φ, ∓ sin φ).
+        let mut wraps_h = Vec::new();
+        let mut wraps_e = Vec::new();
+        if let Some((bloch, _)) = bloch {
+            for (axis, turn) in bloch.turns().into_iter().enumerate() {
+                let Some((cos, sin)) = turn else {
+                    continue;
+                };
+                let count = space.lines[axis].len();
+                let stride = layout.strides()[axis];
+                for (list, components, lattice, (from, to), ahead) in [
+                    (
+                        &mut wraps_h,
+                        Component::H,
+                        Lattice::Cell,
+                        (count - 1, 0),
+                        -1.0,
+                    ),
+                    (&mut wraps_e, Component::E, Lattice::Node, (1, count), 1.0),
+                ] {
+                    let start = copies.len();
+                    for component in components {
+                        if component.lattice()[axis] != lattice {
+                            continue;
+                        }
+                        let base = component.index() * size;
+                        for index in plane_indices(&layout, axis, to) {
+                            let source = index - to * stride + from * stride;
+                            copies.push([(base + index) as u32, (base + source) as u32]);
+                        }
+                    }
+                    list.push((axis, start..copies.len(), cos, ahead * sin));
+                }
+            }
+        }
 
         // The recording's reads, per tap.
         let mut taps = HashMap::new();
@@ -576,7 +645,8 @@ impl Gpu {
         let mut every_step = mesh.step_reads();
         // A batch takes at least one step, whatever it reads.
         let extra_reads = lumped.sheets.len() + 2 * mesh.wall_losses().len();
-        let gather_capacity = (4 * (largest + every_step.len() + extra_reads)).max(GATHER_FLOOR);
+        let gather_capacity =
+            (4 * parts * (largest + every_step.len() + extra_reads)).max(GATHER_FLOOR);
         let groups = size.div_ceil(256).clamp(1, ENERGY_GROUPS);
         let waves = slots.len();
 
@@ -587,7 +657,12 @@ impl Gpu {
         let most = limits
             .max_storage_buffer_binding_size
             .min(limits.max_buffer_size);
-        if largest_binding > most {
+        // Each field set's range of a buffer starts where a binding may.
+        let align = limits.min_storage_buffer_offset_alignment as usize;
+        let stride = |bytes: usize| bytes.max(16).next_multiple_of(align);
+        if largest_binding > most
+            || (parts * stride(4 * 6 * size.max(psi_len))) as u64 > limits.max_buffer_size
+        {
             return Err(format!(
                 "the grid needs {} MB in one buffer, more than the GPU {name} takes ({} MB); \
                  run the setup with the 3D FDTD",
@@ -618,8 +693,8 @@ impl Gpu {
         let storage_usage = wgpu::BufferUsages::STORAGE
             | wgpu::BufferUsages::COPY_DST
             | wgpu::BufferUsages::COPY_SRC;
-        let fields_buffer = empty("fields", 4 * 6 * size, storage_usage);
-        let psi = empty("psi", 4 * psi_len, storage_usage);
+        let fields_buffer = empty("fields", parts * stride(4 * 6 * size), storage_usage);
+        let psi = empty("psi", parts * stride(4 * psi_len), storage_usage);
         // Two places to a word where they fit in 16 bits, which saves a
         // quarter of what the update reads and writes.
         let narrow = space.table.len() <= 1 << 16;
@@ -814,27 +889,36 @@ impl Gpu {
         let general_buffer = storage("general", bytemuck::cast_slice(&points));
         // A step's drives: the waves', the general points' values, each
         // sheet's drive, then the varying sheets' maps.
-        let row = waves + values + sheet_count + varying_words;
-        let lumped_buffer = storage("lumped", bytemuck::cast_slice(&lumped_words));
-        let general_state = empty(
-            "general state",
-            4 * (4 * general_points + 2 * general_terms),
-            storage_usage,
-        );
+        // A step's drives: the waves', the general points' values, each
+        // sheet's drive, the varying sheets' maps, then a Bloch-periodic
+        // run's feed samples.
+        let sample_count = samples[0].len() + samples[1].len();
+        let row = waves + values + sheet_count + varying_words + sample_count;
+        // Each field set's `lumped` starts as the first's.
+        let lumped_bytes = 4 * lumped_words.len();
+        let mut lumped_parts = vec![0u8; parts * stride(lumped_bytes)];
+        for part in 0..parts {
+            let at = part * stride(lumped_bytes);
+            lumped_parts[at..at + lumped_bytes]
+                .copy_from_slice(bytemuck::cast_slice(&lumped_words));
+        }
+        let lumped_buffer = storage("lumped", &lumped_parts);
+        let state_bytes = 4 * (4 * general_points + 2 * general_terms);
+        let general_state = empty("general state", parts * stride(state_bytes), storage_usage);
         let set = || {
             (
                 empty("drives", 4 * BATCH * row, storage_usage),
                 empty("gather index", 4 * gather_capacity, storage_usage),
                 empty("gathered", 4 * gather_capacity, storage_usage),
-                empty("partials", 4 * BATCH * groups, storage_usage),
+                empty("partials", 4 * parts * BATCH * groups, storage_usage),
                 empty(
                     "staging",
-                    4 * (gather_capacity + BATCH * groups),
+                    4 * (gather_capacity + parts * BATCH * groups),
                     wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
                 ),
                 empty(
                     "steps",
-                    STEP_STRIDE as usize * BATCH,
+                    STEP_STRIDE as usize * parts * BATCH,
                     wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                 ),
             )
@@ -853,6 +937,9 @@ impl Gpu {
             psi_base,
             psi_count,
             copies: (&ranges_h, &ranges_e),
+            wraps: (&wraps_h, &wraps_e),
+            bloch: bloch.is_some(),
+            samples_at: row - sample_count,
             walls: walls.len(),
             general: (counts[0], counts[1]),
             values,
@@ -904,6 +991,7 @@ impl Gpu {
                 entry(16, read, false),
                 entry(17, write, false),
                 entry(18, write, false),
+                entry(19, write, false),
             ],
         });
         fn whole(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
@@ -912,40 +1000,75 @@ impl Gpu {
                 resource: buffer.as_entire_binding(),
             }
         }
+        // Field set `part`'s range of a buffer of `bytes` per set, where
+        // there are two.
+        fn ranged(
+            binding: u32,
+            buffer: &wgpu::Buffer,
+            span: Option<(u64, u64)>,
+        ) -> wgpu::BindGroupEntry<'_> {
+            let Some((offset, size)) = span else {
+                return whole(binding, buffer);
+            };
+            wgpu::BindGroupEntry {
+                binding,
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer,
+                    offset,
+                    size: wgpu::BufferSize::new(size),
+                }),
+            }
+        }
+        let span = |bytes: usize, part: usize| {
+            (parts > 1).then(|| ((part * stride(bytes)) as u64, bytes.max(16) as u64))
+        };
+        // `other`, the other set's fields where the wraps read them.
+        let unused = empty("unused", 16, storage_usage);
         let sets = buffers.map(
             |(drives, gather_index, gathered, partials, staging, steps)| {
-                let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("fdtd_3d"),
-                    layout: &bind_layout,
-                    entries: &[
-                        whole(0, &fields_buffer),
-                        whole(1, &psi),
-                        whole(2, &coef),
-                        whole(3, &table),
-                        whole(4, &axes),
-                        whole(5, &targets_buffer),
-                        whole(6, &terms),
-                        whole(7, &copies_buffer),
-                        whole(8, &aux),
-                        whole(9, &records),
-                        whole(10, &drives),
-                        whole(11, &gather_index),
-                        whole(12, &gathered),
-                        whole(13, &partials),
-                        wgpu::BindGroupEntry {
-                            binding: 14,
-                            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                                buffer: &steps,
-                                offset: 0,
-                                size: wgpu::BufferSize::new(std::mem::size_of::<Step>() as u64),
-                            }),
-                        },
-                        whole(15, &walls_buffer),
-                        whole(16, &general_buffer),
-                        whole(17, &general_state),
-                        whole(18, &lumped_buffer),
-                    ],
-                });
+                let bind_groups = (0..parts)
+                    .map(|part| {
+                        let other = match parts {
+                            1 => whole(19, &unused),
+                            _ => ranged(19, &fields_buffer, span(4 * 6 * size, 1 - part)),
+                        };
+                        device.create_bind_group(&wgpu::BindGroupDescriptor {
+                            label: Some("fdtd_3d"),
+                            layout: &bind_layout,
+                            entries: &[
+                                ranged(0, &fields_buffer, span(4 * 6 * size, part)),
+                                ranged(1, &psi, span(4 * psi_len, part)),
+                                whole(2, &coef),
+                                whole(3, &table),
+                                whole(4, &axes),
+                                whole(5, &targets_buffer),
+                                whole(6, &terms),
+                                whole(7, &copies_buffer),
+                                whole(8, &aux),
+                                whole(9, &records),
+                                whole(10, &drives),
+                                whole(11, &gather_index),
+                                whole(12, &gathered),
+                                whole(13, &partials),
+                                wgpu::BindGroupEntry {
+                                    binding: 14,
+                                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                                        buffer: &steps,
+                                        offset: 0,
+                                        size: wgpu::BufferSize::new(
+                                            std::mem::size_of::<Step>() as u64
+                                        ),
+                                    }),
+                                },
+                                whole(15, &walls_buffer),
+                                whole(16, &general_buffer),
+                                ranged(17, &general_state, span(state_bytes, part)),
+                                ranged(18, &lumped_buffer, span(lumped_bytes, part)),
+                                other,
+                            ],
+                        })
+                    })
+                    .collect();
                 Set {
                     drives,
                     gather_index,
@@ -953,7 +1076,7 @@ impl Gpu {
                     partials,
                     staging,
                     steps,
-                    bind_group,
+                    bind_groups,
                 }
             },
         );
@@ -1001,6 +1124,14 @@ impl Gpu {
             general_h: some(counts[1], "general_h").map(|pipeline| (pipeline, counts[1])),
             copies_h: copy_pipelines(&ranges_h, "h"),
             copies_e: copy_pipelines(&ranges_e, "e"),
+            wraps_h: wraps_h
+                .iter()
+                .map(|(axis, range, ..)| (pipeline(&format!("wrap_h{axis}")), range.len()))
+                .collect(),
+            wraps_e: wraps_e
+                .iter()
+                .map(|(axis, range, ..)| (pipeline(&format!("wrap_e{axis}")), range.len()))
+                .collect(),
             record: pipeline("record"),
         };
         Ok(Self {
@@ -1022,6 +1153,8 @@ impl Gpu {
                 })
                 .collect(),
             sync: lumped.first.iter().any(Option::is_none),
+            parts,
+            samples,
             extras: extra_count,
             aux: (ae, ah),
             gather_capacity,
@@ -1083,27 +1216,44 @@ impl Gpu {
         }
     }
 
+    /// The field sets: 2 for a Bloch-periodic run.
+    pub fn parts(&self) -> usize {
+        self.parts
+    }
+
+    /// Appends a Bloch-periodic run's feed samples that a step's H
+    /// corrections read, or its E corrections (`electric`), from the feeds
+    /// as they are then.
+    pub fn bloch_samples(&self, feeds: &[BlochWave], electric: bool, drives: &mut Vec<f32>) {
+        drives.extend(
+            self.samples[usize::from(electric)]
+                .iter()
+                .map(|&(wave, field, n)| feeds[wave].feed.value(field, n) as f32),
+        );
+    }
+
     /// The sheets' E as step `n`'s update left it, before their own step.
     pub fn sheet_free(&self, n: usize) -> &[f32] {
-        &self.step_extras(n)[..self.sheets]
+        &self.step_extras(n, 0)[..self.sheets]
     }
 
     /// Step `n`'s middle H and wall's E of each surface the energy balance
-    /// takes, in pairs.
-    pub fn surface_losses(&self, n: usize) -> &[f32] {
-        &self.step_extras(n)[self.sheets..]
+    /// takes, in pairs, in field set `part`.
+    pub fn surface_losses(&self, n: usize, part: usize) -> &[f32] {
+        &self.step_extras(n, part)[self.sheets..]
     }
 
-    fn step_extras(&self, n: usize) -> &[f32] {
+    fn step_extras(&self, n: usize, part: usize) -> &[f32] {
         let current = self.current.as_ref().expect("a batch");
-        let at = current.gathered.offsets[n - current.first];
+        let at = current.gathered.offsets[(n - current.first) * self.parts + part];
         &current.gathered.values[at..at + self.extras]
     }
 
     /// Starts stepping the fields from step `first`, one step per entry of
-    /// `reads`, which says what to gather after it; `drives` holds each
-    /// step's sources, a row of every wave's, and `energy` whether to sum
-    /// the energy after it.
+    /// `reads` and field set, which says what to gather after it (step by
+    /// step, each set's in turn); `drives` holds each step's sources, a
+    /// row of every wave's, and `energy` whether to sum the energy after
+    /// it.
     pub fn submit(
         &mut self,
         first: usize,
@@ -1112,7 +1262,8 @@ impl Gpu {
         energy: &[bool],
     ) -> Result<(), String> {
         assert!(self.pending.len() < 2, "two batches at most are pending");
-        let steps = reads.len();
+        let parts = self.parts;
+        let steps = reads.len() / parts;
         assert!(steps <= BATCH);
         let set = self.next_set;
         self.next_set = 1 - set;
@@ -1121,25 +1272,28 @@ impl Gpu {
             self.queue
                 .write_buffer(&buffers.drives, 0, bytemuck::cast_slice(drives));
         }
-        let mut offsets = Vec::with_capacity(steps + 1);
+        let mut offsets = Vec::with_capacity(reads.len() + 1);
         let mut indices: Vec<u32> = Vec::new();
-        let mut uniforms = vec![0u8; STEP_STRIDE as usize * steps];
+        let mut uniforms = vec![0u8; STEP_STRIDE as usize * reads.len()];
         let mut slot = 0;
-        let mut slots = Vec::with_capacity(steps);
-        for (k, step_reads) in reads.iter().enumerate() {
+        let mut slots = Vec::with_capacity(reads.len());
+        for (entry, step_reads) in reads.iter().enumerate() {
+            let k = entry / parts;
             offsets.push(indices.len());
             let info = Step {
                 k: k as u32,
                 gather_offset: indices.len() as u32,
                 gather_count: step_reads.len() as u32,
                 energy_slot: if energy[k] { slot as u32 } else { NONE },
+                part: (entry % parts) as u32,
+                pad: [0; 3],
             };
             indices.extend_from_slice(step_reads);
             slots.push(energy[k].then(|| {
                 slot += 1;
                 slot - 1
             }));
-            let at = k * STEP_STRIDE as usize;
+            let at = entry * STEP_STRIDE as usize;
             uniforms[at..at + std::mem::size_of::<Step>()]
                 .copy_from_slice(bytemuck::bytes_of(&info));
         }
@@ -1172,62 +1326,94 @@ impl Gpu {
             let linear = |count: usize| count.div_ceil(64) as u32;
             let p = &self.pipelines;
             let (jh, je) = self.targets;
-            for (k, (step_reads, slot)) in reads.iter().zip(&slots).enumerate() {
-                let offset = [(k as u64 * STEP_STRIDE) as u32];
-                pass.set_bind_group(0, &buffers.bind_group, &offset);
-                if let Some((pipeline, count)) = &p.solved_e {
+            for k in 0..steps {
+                // Each field set takes its range of the buffers and its
+                // entry of the steps' uniforms.
+                let mut bound = None;
+                let mut bind = |pass: &mut wgpu::ComputePass<'_>, part: usize| {
+                    if bound != Some(part) {
+                        let offset = [((k * parts + part) as u64 * STEP_STRIDE) as u32];
+                        pass.set_bind_group(0, &buffers.bind_groups[part], &offset);
+                        bound = Some(part);
+                    }
+                };
+                for part in 0..parts {
+                    bind(&mut pass, part);
+                    if let Some((pipeline, count)) = &p.solved_e {
+                        pass.set_pipeline(pipeline);
+                        pass.dispatch_workgroups(linear(*count), 1, 1);
+                    }
+                    if let Some((pipeline, count)) = &p.keep {
+                        pass.set_pipeline(pipeline);
+                        pass.dispatch_workgroups(linear(*count), 1, 1);
+                    }
+                    pass.set_pipeline(&p.update_h);
+                    pass.dispatch_workgroups(grid[0], grid[1], z_h);
+                    if let Some((pipeline, count)) = &p.walls_h {
+                        pass.set_pipeline(pipeline);
+                        pass.dispatch_workgroups(linear(*count), 1, 1);
+                    }
+                    if let Some(pipeline) = &p.correct_h {
+                        pass.set_pipeline(pipeline);
+                        pass.dispatch_workgroups(linear(jh), 1, 1);
+                    }
+                    if let Some((pipeline, count)) = &p.surfaces_h {
+                        pass.set_pipeline(pipeline);
+                        pass.dispatch_workgroups(linear(*count), 1, 1);
+                    }
+                    if let Some((pipeline, count)) = &p.general_h {
+                        pass.set_pipeline(pipeline);
+                        pass.dispatch_workgroups(linear(*count), 1, 1);
+                    }
+                    for (pipeline, count) in &p.copies_h {
+                        pass.set_pipeline(pipeline);
+                        pass.dispatch_workgroups(linear(*count), 1, 1);
+                    }
+                }
+                // The wraps read and write both sets, the real part as `f`.
+                for (pipeline, count) in &p.wraps_h {
+                    bind(&mut pass, 0);
                     pass.set_pipeline(pipeline);
                     pass.dispatch_workgroups(linear(*count), 1, 1);
                 }
-                if let Some((pipeline, count)) = &p.keep {
+                for part in 0..parts {
+                    bind(&mut pass, part);
+                    pass.set_pipeline(&p.update_e);
+                    pass.dispatch_workgroups(grid[0], grid[1], z_e);
+                    if let Some(pipeline) = &p.correct_e {
+                        pass.set_pipeline(pipeline);
+                        pass.dispatch_workgroups(linear(je), 1, 1);
+                    }
+                    if let Some((pipeline, count)) = &p.general_e {
+                        pass.set_pipeline(pipeline);
+                        pass.dispatch_workgroups(linear(*count), 1, 1);
+                    }
+                    for (pipeline, count) in &p.copies_e {
+                        pass.set_pipeline(pipeline);
+                        pass.dispatch_workgroups(linear(*count), 1, 1);
+                    }
+                    if let Some((pipeline, count)) = &p.sheets_e {
+                        pass.set_pipeline(pipeline);
+                        pass.dispatch_workgroups(linear(*count), 1, 1);
+                    }
+                }
+                for (pipeline, count) in &p.wraps_e {
+                    bind(&mut pass, 0);
                     pass.set_pipeline(pipeline);
                     pass.dispatch_workgroups(linear(*count), 1, 1);
                 }
-                pass.set_pipeline(&p.update_h);
-                pass.dispatch_workgroups(grid[0], grid[1], z_h);
-                if let Some((pipeline, count)) = &p.walls_h {
-                    pass.set_pipeline(pipeline);
-                    pass.dispatch_workgroups(linear(*count), 1, 1);
-                }
-                if let Some(pipeline) = &p.correct_h {
-                    pass.set_pipeline(pipeline);
-                    pass.dispatch_workgroups(linear(jh), 1, 1);
-                }
-                if let Some((pipeline, count)) = &p.surfaces_h {
-                    pass.set_pipeline(pipeline);
-                    pass.dispatch_workgroups(linear(*count), 1, 1);
-                }
-                if let Some((pipeline, count)) = &p.general_h {
-                    pass.set_pipeline(pipeline);
-                    pass.dispatch_workgroups(linear(*count), 1, 1);
-                }
-                for (pipeline, count) in &p.copies_h {
-                    pass.set_pipeline(pipeline);
-                    pass.dispatch_workgroups(linear(*count), 1, 1);
-                }
-                pass.set_pipeline(&p.update_e);
-                pass.dispatch_workgroups(grid[0], grid[1], z_e);
-                if let Some(pipeline) = &p.correct_e {
-                    pass.set_pipeline(pipeline);
-                    pass.dispatch_workgroups(linear(je), 1, 1);
-                }
-                if let Some((pipeline, count)) = &p.general_e {
-                    pass.set_pipeline(pipeline);
-                    pass.dispatch_workgroups(linear(*count), 1, 1);
-                }
-                for (pipeline, count) in &p.copies_e {
-                    pass.set_pipeline(pipeline);
-                    pass.dispatch_workgroups(linear(*count), 1, 1);
-                }
-                if let Some((pipeline, count)) = &p.sheets_e {
-                    pass.set_pipeline(pipeline);
-                    pass.dispatch_workgroups(linear(*count), 1, 1);
-                }
-                let groups =
-                    if slot.is_some() { self.groups } else { 0 } + step_reads.len().div_ceil(256);
-                if groups > 0 {
-                    pass.set_pipeline(&p.record);
-                    pass.dispatch_workgroups(groups as u32, 1, 1);
+                for part in 0..parts {
+                    let entry = k * parts + part;
+                    let groups = if slots[entry].is_some() {
+                        self.groups
+                    } else {
+                        0
+                    } + reads[entry].len().div_ceil(256);
+                    if groups > 0 {
+                        bind(&mut pass, part);
+                        pass.set_pipeline(&p.record);
+                        pass.dispatch_workgroups(groups as u32, 1, 1);
+                    }
                 }
             }
         }
@@ -1272,7 +1458,7 @@ impl Gpu {
     /// The step the next batch starts at: after the last one submitted.
     pub fn next_start(&self) -> usize {
         match (self.pending.back(), &self.current) {
-            (Some(pending), _) => pending.first + pending.reads.len(),
+            (Some(pending), _) => pending.first + pending.reads.len() / self.parts,
             (None, Some(current)) => current.first + current.count,
             (None, None) => 0,
         }
@@ -1336,7 +1522,7 @@ impl Gpu {
             .collect();
         self.current = Some(Current {
             first: pending.first,
-            count: pending.reads.len(),
+            count: pending.reads.len() / self.parts,
             reads: pending.reads,
             gathered: Gathered {
                 values,
@@ -1347,10 +1533,11 @@ impl Gpu {
         Ok(())
     }
 
-    /// Puts what step `n` gathered into `f`, where the recording reads.
-    pub fn refresh(&self, n: usize, f: &mut [f64]) {
+    /// Puts what step `n` gathered of field set `part` into its `f`, where
+    /// the recording reads.
+    pub fn refresh(&self, n: usize, part: usize, f: &mut [f64]) {
         let current = self.current.as_ref().expect("a batch");
-        let k = n - current.first;
+        let k = (n - current.first) * self.parts + part;
         let at = current.gathered.offsets[k];
         for (&index, &value) in current.reads[k]
             .iter()
@@ -1361,11 +1548,21 @@ impl Gpu {
         }
     }
 
-    /// The energy after step `n`, if its batch summed it.
+    /// The energy after step `n`, every field set's, if its batch summed
+    /// it.
     pub fn energy(&self, n: usize) -> Option<f64> {
         let current = self.current.as_ref()?;
         let k = n.checked_sub(current.first)?;
-        current.gathered.energy.get(k).copied().flatten()
+        (0..self.parts)
+            .map(|part| {
+                current
+                    .gathered
+                    .energy
+                    .get(k * self.parts + part)
+                    .copied()
+                    .flatten()
+            })
+            .sum()
     }
 }
 
@@ -1383,6 +1580,13 @@ struct ShaderSpec<'a> {
     psi_base: [[usize; 3]; 6],
     psi_count: [[usize; 3]; 6],
     copies: (&'a [std::ops::Range<usize>], &'a [std::ops::Range<usize>]),
+    /// A Bloch-periodic run's wraps, H's and E's: per periodic axis its
+    /// range in `copies` and its turn.
+    wraps: (&'a [Wrap], &'a [Wrap]),
+    /// Whether the corrections read a Bloch-periodic run's feed samples,
+    /// which lie from `samples_at` in a step's drives.
+    bloch: bool,
+    samples_at: usize,
     walls: usize,
     /// The general points of E and of H.
     general: (usize, usize),
@@ -1398,6 +1602,85 @@ struct ShaderSpec<'a> {
     dt: f64,
     /// Whether `coef` holds two places to a word.
     narrow: bool,
+}
+
+/// A periodic axis' wrap: the axis, its pairs' range in `copies`, and the
+/// turn (cos φ, ∓ sin φ).
+type Wrap = (usize, std::ops::Range<usize>, f64, f64);
+
+/// A Bloch-periodic run's corrections: the targets, the real part's H's
+/// and E's, then the imaginary part's; their terms, each a feed sample's
+/// place among a step's samples and its factor; the H and E targets' count
+/// per part; and the samples, H's then E's.
+#[allow(clippy::type_complexity)]
+fn bloch_corrections(
+    corrections: &Corrections,
+    waves: &[BlochWave],
+) -> (
+    Vec<[u32; 4]>,
+    Vec<Term>,
+    (usize, usize),
+    [Vec<(usize, Field, f64)>; 2],
+) {
+    let lists = [&corrections.h, &corrections.e];
+    // The samples, which are the same in both parts: H's, then E's.
+    let mut samples: [Vec<(usize, Field, f64)>; 2] = Default::default();
+    let mut places: HashMap<(bool, usize, u8, u64), usize> = HashMap::new();
+    for (electric, list) in [false, true].into_iter().zip(lists) {
+        for correction in list {
+            for (w, wave) in waves.iter().enumerate() {
+                for (field, n, _) in wave.terms(correction.source, correction.at, Part::Real) {
+                    let list = &mut samples[usize::from(electric)];
+                    places
+                        .entry((electric, w, field as u8, n.to_bits()))
+                        .or_insert_with(|| {
+                            list.push((w, field, n));
+                            list.len() - 1
+                        });
+                }
+            }
+        }
+    }
+    let h_count = samples[0].len();
+    let mut targets: Vec<[u32; 4]> = Vec::new();
+    let mut terms: Vec<Term> = Vec::new();
+    let mut counts = [0; 2];
+    for part in [Part::Real, Part::Imaginary] {
+        for (electric, list) in [false, true].into_iter().zip(lists) {
+            // Per target, so that no two invocations add to one point.
+            let mut by_target: Vec<(usize, Term)> = Vec::new();
+            for correction in list {
+                for (w, wave) in waves.iter().enumerate() {
+                    for (field, n, weight) in wave.terms(correction.source, correction.at, part) {
+                        let place = places[&(electric, w, field as u8, n.to_bits())];
+                        by_target.push((
+                            correction.target,
+                            Term {
+                                index: (place + if electric { h_count } else { 0 }) as u32,
+                                weight: 0.0,
+                                factor: (correction.factor * weight) as f32,
+                            },
+                        ));
+                    }
+                }
+            }
+            by_target.sort_by_key(|&(target, _)| target);
+            let first = targets.len();
+            for (target, term) in by_target {
+                if targets.len() == first
+                    || targets
+                        .last()
+                        .is_some_and(|last| last[0] as usize != target)
+                {
+                    targets.push([target as u32, terms.len() as u32, 0, 0]);
+                }
+                targets.last_mut().expect("a target")[2] += 1;
+                terms.push(term);
+            }
+            counts[usize::from(electric)] = targets.len() - first;
+        }
+    }
+    (targets, terms, (counts[0], counts[1]), samples)
 }
 
 /// The update's workgroups along each axis, for arrays of `s` points.
@@ -1503,7 +1786,27 @@ fn copy_{field}{axis}(@builtin(global_invocation_id) id: vec3<u32>) {{
             );
         }
     }
+    for (field, wraps) in [("h", spec.wraps.0), ("e", spec.wraps.1)] {
+        for (axis, range, cos, sin) in wraps {
+            copies += &format!(
+                "@compute @workgroup_size(64)
+fn wrap_{field}{axis}(@builtin(global_invocation_id) id: vec3<u32>) {{
+    if id.x < {count}u {{
+        wrap({start}u + id.x, {cos:e}, {sin:e});
+    }}
+}}
+
+",
+                count = range.len(),
+                start = range.start,
+                cos = *cos as f32,
+                sin = *sin as f32,
+            );
+        }
+    }
     include_str!("gpu.wgsl")
+        .replace("{BLOCH}", &spec.bloch.to_string())
+        .replace("{SAMPLES_AT}", &spec.samples_at.to_string())
         .replace("{NX}", &spec.n[0].to_string())
         .replace("{NY}", &spec.n[1].to_string())
         .replace("{NZ}", &spec.n[2].to_string())
