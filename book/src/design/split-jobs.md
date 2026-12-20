@@ -1,0 +1,162 @@
+# Split jobs
+
+Status: proposed on 2026-12-20; the choices below were made with the user
+that day. Nothing is built yet.
+
+A setup with several ports runs one excitation at a time, so a four-port
+3D run is four solves in a row. With several job services
+([Several job services](job-services.md)) those solves could run side by
+side. A **split job** sends parts of one job to several services and joins
+their results into one job, as if one service had run them all.
+
+## What others do
+
+- **CST**'s distributed computing splits a job "by port and mode" or by
+  frequency, and a parameter sweep by point, across its DC Solver
+  Servers; the Main Controller hands out the parts and the front end
+  gathers every result back into the project.
+- **Tidy3D** runs every simulation in its cloud; a `Batch` of
+  simulations is a client-side list, and a `ComponentModeler` (S-matrix)
+  runs one simulation per port as a batch and assembles the matrix in
+  the client.
+- **openEMS** runs one excitation per simulation and leaves combining
+  them to the user's script.
+
+The S-matrix by columns, one per excited port, is what they all split.
+Odezva's results already keep one column per terminal run, so it needs
+no new physics.
+
+## Decisions
+
+Made on 2026-12-20:
+
+- **A part is one or more runs**: some of the setup's excitations, each
+  with all its modes. Frequency ranges and sweep points come later: the
+  FDTD solvers run the whole band in one go, and sweeps don't exist yet.
+- **A job service coordinates.** The client submits the job once, to one
+  service, with the services to use. That service keeps a **group job**,
+  which sends the parts to the others and to itself, follows them, and
+  joins their results. It survives the GUI or the agent going away. The
+  services then call each other over HTTP, which they did not before.
+- **Small results are joined; large ones stay.** The group job pulls the
+  small arrays (S-matrix columns, probes, port signals, energy balance)
+  and writes them as its own. A field monitor or far field stays on the
+  part that made it, and the group's results point to it there. Nothing
+  passes through the editor.
+- **Only when asked.** A plain Run never splits. The GUI's Run offers
+  **Split across services**, and `run_setup` over MCP takes `split`.
+
+## A part
+
+A job spec gains an optional `excitations`: the excitations this job runs,
+a subset of those its setup runs. The job service builds the model as
+ever, then restricts the setup's run list to them, as the setup's own
+`excitations` does. So a part is an ordinary job:
+
+```json
+{ "project": { … }, "setup": 0, "excitations": [2, 3] }
+```
+
+- Every port is in every part's model, driven or not, so an undriven port
+  absorbs and measures in each part as it would in the whole job.
+- A part's S-matrix holds the columns of the terminals it ran. The
+  others are not zeros but missing: `driven` lists the columns it has.
+- Parts must be meshed alike. A part runs the same project snapshot and
+  setup, so the mesh is the same when the solvers are: the group job
+  refuses to split unless every service has the setup's solver at the
+  same version (`GET /api/solvers`).
+- `excitations` naming one the setup does not run is refused (400).
+
+## The group job
+
+`POST /api/jobs/split` takes a spec and the services:
+
+```json
+{ "spec": { "project": { … }, "setup": 0 },
+  "services": ["http://127.0.0.1:8082", "http://lab:8082"] }
+```
+
+- The coordinating service is one of them if listed; else it runs no
+  part itself.
+- **Dividing**: the setup's excitations go to the services in turn,
+  weighted by their workers, so four ports on two one-worker services make
+  two parts of two. Never more parts than excitations.
+- The group job's state is queued → running (progress: parts finished out
+  of all, and each part's own progress) → finished, failed or cancelled.
+  It holds its parts: `{ service, job, excitations, state }` each.
+- **Failure**: a part that fails fails the group, with the part's
+  message; the other parts are cancelled. Running a failed part again is
+  a later step.
+- **Cancel and delete** go to every part.
+- **A service that goes away** mid-run: its part counts as failed once
+  the service has not answered for a minute.
+
+The coordinator follows each part with `GET /api/jobs/{id}` every second,
+as `odezva-mcp`'s `jobs_wait` does, rather than holding event streams
+open to its peers.
+
+## Joining
+
+Once every part has finished, the group job joins their results:
+
+- **Per-run results** (`terminal` set: probes, port signals, per-run
+  monitors) are listed as they are, each from its part. Small ones are
+  copied; large ones are listed with where they are.
+- **The S-matrix** takes each column from the part that ran it, and the
+  rest of its fields (frequencies, impedances, reference phases, cutoffs)
+  from the first part, after checking they agree.
+- **Active S-parameters, Z, Y and renormalized S** follow from the joined
+  S-matrix, as for any job.
+- **Diagnostics per job** (the mesh) come from the first part; per-run
+  ones from their parts.
+- **Large** means over a limit (1 MB by default): field monitors and far
+  fields mostly. Such an array is listed with a `location`:
+  `{ "service": "http://lab:8082", "job": "…", "dataset": "…" }`.
+  Clients read it there; the GUI already talks to every service.
+
+A joined job's results are then those of one job, so Touchstone export,
+resonances, combining runs and the GUI's views work on it unchanged.
+
+## Services calling services
+
+The coordinator calls the services a client named. A job service is a
+tool on a trusted network, like the rest of Odezva, but it should not
+call any address a request names:
+
+- It calls only `http://` and `https://` addresses of job services, and
+  checks each one's `GET /api/status` first.
+- `--peer <address>` lists the services it may call; without it, it may
+  call any the client names. A service open beyond a trusted network
+  should list its peers.
+
+## In the clients
+
+- **GUI**: Run's menu gets **Split across services**, with a box per
+  connected service (all ticked). The Jobs list shows a group job with
+  its parts beneath, each with its service and progress. Results open as
+  for any job.
+- **MCP**: `run_setup` takes `split`, `true` for every job service or a
+  list of their names. `jobs_wait` waits for the group job.
+- **Scripts**: `POST /api/jobs/split` on any service.
+
+## Phases
+
+1. **Parts**: `excitations` in a job spec, refused when it names an
+   excitation the setup doesn't run; a test that two parts' S-matrix
+   columns equal those of the whole job.
+2. **Joining**, in process: a group job whose parts all run on its own
+   service, and the join, with large arrays left in place. Tested with
+   the test solver and the 1D FDTD.
+3. **Remote parts**: the HTTP client, `--peer`, the version check,
+   following, cancelling and deleting parts, and `location` in results.
+4. **Clients**: the GUI's split run and group jobs, and `run_setup`'s
+   `split`.
+
+## Open questions
+
+- **Weighting by speed.** Dividing by workers ignores a GPU service that
+  runs a part in a tenth of the time. Timing each service's last parts
+  would do better; it waits until splitting is used.
+- **Parts per excitation mode.** A waveguide port with several modes
+  runs them one by one; splitting by mode needs a part to name terminals
+  rather than excitations.
