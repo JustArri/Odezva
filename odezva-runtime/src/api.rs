@@ -96,6 +96,7 @@ pub fn api_router() -> OpenApiRouter<RuntimeState> {
         .routes(routes!(evaluate))
         .routes(routes!(tell))
         .routes(routes!(close_study))
+        .routes(routes!(continue_study))
         .routes(routes!(approve))
         .routes(routes!(snapshot))
         .routes(routes!(material_map))
@@ -1022,6 +1023,42 @@ async fn close_study(
 ) -> JobResult<Json<Study>> {
     let study = blocking(&state, move |jobs| jobs.close_study(job_id)).await?;
     Ok(Json(study))
+}
+
+/// Where a continued study runs its points.
+#[derive(Debug, Default, Deserialize, ToSchema)]
+struct ContinueBody {
+    /// The job services that run the points, as when it started. By
+    /// default those it ran on.
+    #[serde(default)]
+    services: Vec<String>,
+}
+
+#[utoipa::path(
+    post,
+    path = "/{job_id}/continue",
+    params(JobPath),
+    request_body = ContinueBody,
+    description = "Continues a cancelled study on its own snapshot: its record goes on where it \
+        stopped, points the cancel cut off (state `cancelled`) do not count against its budget, \
+        and its algorithm, if it has one, starts over from the best point so far. Returns its \
+        job, running again.",
+    responses(
+        (status = OK, body = Job, description = "The study's job"),
+        (status = BAD_REQUEST, body = ErrorBody, description = "Not a study, not cancelled, its budget has run, or a service cannot take points"),
+        (status = NOT_FOUND, body = ErrorBody, description = "Job not found"),
+    ),
+)]
+async fn continue_study(
+    State(state): State<RuntimeState>,
+    Path(JobPath { job_id }): Path<JobPath>,
+    Json(body): Json<ContinueBody>,
+) -> JobResult<Json<Job>> {
+    let job = blocking(&state, move |jobs| {
+        jobs.continue_study(job_id, &body.services)
+    })
+    .await?;
+    Ok(Json(job))
 }
 
 /// The batch to run of those an algorithm proposed.

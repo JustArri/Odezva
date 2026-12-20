@@ -3,10 +3,17 @@
     import { errorMessage } from '$lib/api/fetch';
     import type { Job, Study } from '$lib/generated/runtime/models';
     import type { ProjectStore } from '$lib/state/project.svelte';
-    import { approveBatch, closeStudy, isActive, studyRecord } from '$lib/state/jobs.svelte';
+    import {
+        approveBatch,
+        cancelJob,
+        closeStudy,
+        continueStudy,
+        isActive,
+        studyRecord
+    } from '$lib/state/jobs.svelte';
+    import { grouped } from '$lib/state/history.svelte';
     import { ask } from '$lib/state/dialog.svelte';
     import { formatValue } from '$lib/units';
-    import LineChart from './LineChart.svelte';
     import Plot from './Plot.svelte';
 
     let { job, store }: { job: Job; store: ProjectStore } = $props();
@@ -52,13 +59,18 @@
     const costs = $derived(
         study?.evaluations.map((evaluation) => evaluation.cost ?? Number.NaN) ?? []
     );
-    const bestSoFar = $derived.by(() => {
+    const verifiedCosts = $derived(
+        study?.evaluations.map((evaluation) => evaluation.verified?.cost ?? Number.NaN) ?? []
+    );
+    /** The lowest of `values` up to each point; `NaN` before the first. */
+    const lowestSoFar = (values: number[]) => {
         let lowest = Infinity;
-        return costs.map((cost) => {
-            if (Number.isFinite(cost)) lowest = Math.min(lowest, cost);
+        return values.map((value) => {
+            if (Number.isFinite(value)) lowest = Math.min(lowest, value);
             return Number.isFinite(lowest) ? lowest : Number.NaN;
         });
-    });
+    };
+    const bestSoFar = $derived(lowestSoFar(costs));
     const names = $derived(
         study?.search?.parameters.map((p) => p.parameter) ??
             study?.evaluations[0]?.values.map((v) => v.parameter) ??
@@ -118,23 +130,47 @@
         });
 
     const close = () => act(() => closeStudy(job.id));
+    const resume = () =>
+        act(async () => {
+            await continueStudy(job.id);
+            return studyRecord(job.id);
+        });
 
-    async function applyBest() {
-        if (!best) return;
-        const list = best.values.map((v) => `${v.parameter} = ${v.value}`).join(', ');
+    /** The point to stop at: the best, or before any is verified, the lowest cost. */
+    const pick = $derived.by(() => {
+        if (study?.best != null) return study.best;
+        let lowest: number | null = null;
+        costs.forEach((cost, index) => {
+            if (Number.isFinite(cost) && (lowest == null || cost < costs[lowest])) lowest = index;
+        });
+        return lowest;
+    });
+
+    /** Applies point `index`'s values to the project; with `stop`, cancels the run first. */
+    async function applyPoint(index: number, stop = false) {
+        const point = study?.evaluations[index];
+        if (!point) return;
+        const list = point.values.map((v) => `${v.parameter} = ${v.value}`).join(', ');
+        const unverified = study?.verify != null && point.verified?.cost == null;
         const answer = await ask(
-            'Apply the best point?',
-            `The project's parameters become ${list}. Undo brings them back.`,
-            [{ label: 'Apply', value: 'apply' }]
+            stop ? `Stop the run and apply point ${index + 1}?` : `Apply point ${index + 1}?`,
+            `${stop ? 'Its running points are cancelled, and the' : 'The'} project's parameters become ${list}.${unverified ? ' The point is not verified.' : ''} Undo brings them back.`,
+            [{ label: stop ? 'Stop and apply' : 'Apply', value: 'apply' }]
         );
         if (answer !== 'apply') return;
         await act(async () => {
-            for (const value of best.values) {
-                const parameter = store.details?.parameters.find((p) => p.name === value.parameter);
-                if (!parameter)
-                    throw new Error(`The project has no parameter ‘${value.parameter}’`);
-                await edits.parameters.update(store, parameter.id, { expression: value.value });
-            }
+            if (stop) await cancelJob(job.id);
+            // One step, which one undo takes back.
+            await grouped(store.id, `Apply point ${index + 1}`, async () => {
+                for (const value of point.values) {
+                    const parameter = store.details?.parameters.find(
+                        (p) => p.name === value.parameter
+                    );
+                    if (!parameter)
+                        throw new Error(`The project has no parameter ‘${value.parameter}’`);
+                    await edits.parameters.update(store, parameter.id, { expression: value.value });
+                }
+            });
         });
     }
 
@@ -185,30 +221,45 @@
         </dl>
 
         {#if costs.some(Number.isFinite)}
-            <LineChart
-                xs={costs.map((_, index) => index + 1)}
-                ys={bestSoFar}
-                xLabel="point"
-                yLabel="best cost" />
+            <div class="grid gap-1">
+                <h5 class="label">Cost per point</h5>
+                <Plot
+                    x={costs.map((_, index) => index + 1)}
+                    series={[
+                        { label: 'cost', values: costs, markers: true },
+                        { label: 'best so far', values: bestSoFar },
+                        ...(study.verify != null
+                            ? [{ label: 'verified', values: verifiedCosts, markers: true }]
+                            : [])
+                    ]}
+                    xLabel="point number"
+                    yLabel="cost"
+                    height={180} />
+            </div>
         {/if}
 
         {#if scatter && parameter != null}
             <div class="grid gap-1">
-                {#if names.length > 1}
-                    <select
-                        class="control justify-self-start text-xs"
-                        aria-label="Cost against"
-                        value={parameter}
-                        onchange={(event) => (against = event.currentTarget.value)}>
-                        {#each names as name (name)}
-                            <option value={name}>{name}</option>
-                        {/each}
-                    </select>
-                {/if}
+                <div class="flex items-center gap-2">
+                    <h5 class="label">Cost against</h5>
+                    {#if names.length > 1}
+                        <select
+                            class="control h-7 text-xs"
+                            aria-label="Cost against"
+                            value={parameter}
+                            onchange={(event) => (against = event.currentTarget.value)}>
+                            {#each names as name (name)}
+                                <option value={name}>{name}</option>
+                            {/each}
+                        </select>
+                    {:else}
+                        <span class="font-mono text-xs">{parameter}</span>
+                    {/if}
+                </div>
                 <Plot
                     x={scatter.x}
                     series={[{ label: 'cost', values: scatter.y, markers: true }]}
-                    xLabel={parameter}
+                    xLabel="value of {parameter}"
                     yLabel="cost"
                     height={180} />
             </div>
@@ -284,7 +335,10 @@
                     </table>
                 {/if}
                 <div>
-                    <button type="button" class="btn btn-secondary btn-sm" onclick={applyBest}>
+                    <button
+                        type="button"
+                        class="btn btn-secondary btn-sm"
+                        onclick={() => applyPoint(study?.best ?? 0)}>
                         Apply to the project
                     </button>
                 </div>
@@ -344,13 +398,32 @@
         {/if}
 
         {#if isActive(job) && !study.closed}
-            <div>
+            <div class="flex flex-wrap gap-2">
+                {#if pick != null}
+                    <button
+                        type="button"
+                        class="btn btn-primary btn-sm"
+                        title="Cancels the run and sets the project's parameters to this point's values"
+                        onclick={() => applyPoint(pick!, true)}>
+                        Stop and apply point {pick + 1}
+                    </button>
+                {/if}
                 <button
                     type="button"
                     class="btn btn-secondary btn-sm"
                     title="Takes no more points; the run ends once those running have"
                     onclick={close}>
                     Close the run
+                </button>
+            </div>
+        {:else if job.state.type === 'cancelled'}
+            <div>
+                <button
+                    type="button"
+                    class="btn btn-secondary btn-sm"
+                    title="Goes on where it stopped, from its best point; points the cancel cut off do not count against the budget"
+                    onclick={resume}>
+                    Continue the run
                 </button>
             </div>
         {/if}

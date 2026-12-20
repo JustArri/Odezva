@@ -30,6 +30,7 @@ The GUI draws 3D projects in a 3D view and edits them in its forms.
 | `cells_per_wavelength` | Mesh | a positive number: cells per shortest wavelength in each material | 15 |
 | `min_cell_size` | Mesh | a length: no cell is smaller; faces closer together merge | 0.01 mm |
 | `max_grading` | Mesh | 1 to 4: how much larger a cell may be than its neighbor | 1.5 |
+| `cells_per_radius` | Mesh | a number ≥ 0: cells across the smallest radius of each curved solid; 0 leaves curves to the wavelength | 4 |
 | `subpixel` | Mesh | 1 to 16: samples per axis over a dual cell where materials meet; 1 staircases | 4 |
 | `pml_cells` | Boundaries | 4 to 100: cells of CPML outside each open face | 12 |
 | `stop` | Stop | `energy_decay` or `duration` | `energy_decay` |
@@ -68,10 +69,15 @@ The mesher is `rectilinear_3d`, whose settings are the Mesh group's;
 2. Each material asks for cells no longer than its shortest wavelength
    over `cells_per_wavelength` across its bounding box; the background
    asks for it everywhere.
-3. Cells grade by `max_grading` at most between neighbors, away from
+3. Each curved solid (sphere, ellipsoid, cylinder, cone, torus, an
+   extrusion of an ellipse or ring), also inside booleans and beveled
+   ones, asks for cells no longer than its smallest radius over
+   `cells_per_radius` across its bounding box, along the axes it curves
+   across: not along a cylinder's or a straight extrusion's axis.
+4. Cells grade by `max_grading` at most between neighbors, away from
    the refined regions and from cells two close breakpoints make small,
    such as a thin substrate's.
-4. Open faces add `pml_cells` cells the size of the last one.
+5. Open faces add `pml_cells` cells the size of the last one.
 
 The time step is 0.95 of the 3D Courant limit on the smallest cells of
 each axis, for the fastest material.
@@ -84,7 +90,9 @@ the shortest wavelength in its own material over its longest side, and
 `cells_per_wavelength_<axis>` gives each slab of cells across that axis
 by its worst cell (the largest finite number where a slab holds no wave:
 only conductor, or PML); `fewest_cells_per_wavelength` is the fewest of
-any cell in the extent, conductors not counted.
+any cell in the extent, conductors not counted. `cell_materials` gives
+each cell's material id, at its center, as runs of `[id, count, …]`
+with x fastest, then y, then z: what the GUI's mesh view fills.
 
 ## Materials
 

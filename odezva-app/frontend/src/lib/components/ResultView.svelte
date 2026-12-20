@@ -1715,6 +1715,7 @@
                         })}
                     unit={network === 's' ? '' : network === 'z' ? 'Ω' : 'S'}
                     views={network === 's' ? scatteringViews(true) : generalViews}
+                    initial={network === 's' ? undefined : 'reim'}
                     frequencyScale={units.frequency.scale}
                     frequencyUnit={units.frequency.name}
                     timeScale={units.time.scale}

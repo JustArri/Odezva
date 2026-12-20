@@ -152,7 +152,8 @@
                     x: {
                         time: false,
                         distr: logX ? 3 : 1,
-                        range: (_u, min, max) => (xRange ? [xRange[0], xRange[1]] : [min, max])
+                        range: (_u, min, max) =>
+                            xRange ? [xRange[0], xRange[1]] : xPadded(min, max)
                     },
                     y: { range: (_u, min, max) => fixedOrPadded(min, max) }
                 },
@@ -182,6 +183,14 @@
             };
         });
     });
+
+    /** The data's x range, widened where markers are drawn, so the first and
+     * last sit inside the plot, whole and under the cursor. */
+    function xPadded(min: number, max: number): uPlot.Range.MinMax {
+        if (logX || !series.some((s) => s.markers)) return [min, max];
+        const pad = max > min ? (max - min) * 0.04 : 1;
+        return [min - pad, max + pad];
+    }
 
     function fixedOrPadded(min: number, max: number): uPlot.Range.MinMax {
         if (yRange) return [yRange[0], yRange[1]];

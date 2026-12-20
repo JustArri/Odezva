@@ -8,6 +8,7 @@
     import type { ProjectStore } from '$lib/state/project.svelte';
     import { domainExtent } from '$lib/geometry';
     import { extent2d } from '$lib/shapes';
+    import { extent3d } from '$lib/solids';
     import { lengthUnits, formatNumber } from '$lib/units';
     import { cssColor } from '$lib/materials';
     import ExprInput from './ExprInput.svelte';
@@ -23,6 +24,7 @@
     const solid = $derived(domain.dimension === 'three');
     const extent = $derived(flat || solid ? null : domainExtent(details));
     const plane = $derived(flat ? extent2d(details) : null);
+    const space = $derived(solid ? extent3d(details) : null);
     const background = $derived(details.materials.find((m) => m.id === domain.background));
     let error = $state<string | null>(null);
 
@@ -115,6 +117,24 @@
                             ({formatNumber(plane.outer.x[1] - plane.outer.x[0])} × {formatNumber(
                                 plane.outer.z[1] - plane.outer.z[0]
                             )}
+                            {unit})
+                        </span>
+                    {:else if space}
+                        {@const size = [0, 1, 2].map(
+                            (i) => space.outer.max[i] - space.outer.min[i]
+                        )}
+                        Extent
+                        <span class="font-mono tabular-nums">
+                            {['x', 'y', 'z']
+                                .map(
+                                    (axis, i) =>
+                                        `${axis} ${span([space.outer.min[i], space.outer.max[i]])}`
+                                )
+                                .join(', ')}
+                            {unit}
+                        </span>
+                        <span class="text-muted">
+                            ({size.map((length) => formatNumber(length)).join(' × ')}
                             {unit})
                         </span>
                     {:else if extent}

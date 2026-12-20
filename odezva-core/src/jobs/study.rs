@@ -306,6 +306,9 @@ pub enum EvaluationState {
     Done,
     /// Its job did not finish, or its goals could not be measured.
     Failed,
+    /// Its job was cancelled before it finished. It does not count
+    /// against the budget.
+    Cancelled,
 }
 
 impl EvaluationState {
@@ -350,9 +353,13 @@ impl Study {
         if self.closed {
             return 0;
         }
-        self.budget.map_or(usize::MAX, |budget| {
-            budget.saturating_sub(self.evaluations.len())
-        })
+        let taken = self
+            .evaluations
+            .iter()
+            .filter(|evaluation| evaluation.state != EvaluationState::Cancelled)
+            .count();
+        self.budget
+            .map_or(usize::MAX, |budget| budget.saturating_sub(taken))
     }
 
     /// Whether it is over: no more points, and every one has run, its

@@ -106,7 +106,12 @@ and blue z, each lettered at its tip.
   mark the slabs of cells whose worst cell has fewer than 20 cells per
   wavelength (amber) or fewer than 10 (red). Above the view it names the
   setup and gives the cells along x, y and z, the cell sizes and the
-  fewest cells per wavelength.
+  fewest cells per wavelength. The lines are drawn over everything, and
+  the half of the scene on the camera's side of the plane is cut away.
+  The layer of cells beside the plane on the kept side is filled with
+  each cell's material, as the solver samples it at the cell's center
+  (the background left clear), so curved and slanted surfaces show the
+  steps the solver sees.
 - In the excitations section the selected plane wave shows as an arrow
   along its travel with a red one along its E, a waveguide port as its
   face; in the outputs section a probe shows as a dot, a monitor as its
@@ -237,7 +242,9 @@ workers of every connected service that runs its solver, joined into one
 job on the least busy. **Split by frequency** runs it in slices of the band
 instead, one per worker. The menu shows as well for one service with
 several workers. A split job lists its parts beneath it, each with its
-excitations. The Jobs panel shows queued and running jobs with their progress;
+excitations, and an optimization run its points (*Point n*, or
+*Verification of point n*, with their parameter values); the chevron
+before a job shows or hides its parts, hidden at first. The Jobs panel shows queued and running jobs with their progress;
 jobs whose project has changed since are marked *outdated*. **Combine**
 on a finished job opens a table of the terminals it solved, each with an
 amplitude and a delay, and queues their
@@ -462,7 +469,8 @@ polar cut at a φ (over θ, the opposite side to the left) or at a θ (over
 plot reads it.
 
 Complex results (spectra, S-parameters, conversions) offer the same views,
-chosen per kind of chart and remembered:
+chosen per kind of chart and remembered (Z- and Y-parameters show their
+real and imaginary parts until another view is chosen):
 
 | View | Shows |
 |---|---|

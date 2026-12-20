@@ -75,10 +75,19 @@ of the bounds), when closed, or when a point meets every goal: with
 goals that all hold a target (`below`, `above`, `equal`), a cost of 0
 cannot be bettered, so it takes no more points (`met` in the record). The study's
 record keeps every point with its values, goal values and cost, and
-the best. In the GUI the Jobs section shows it: the best cost per
-point, the cost against a parameter, the best point's goals, and
-**Apply to the project**, which sets the parameters to the best point
-as an edit that undo takes back.
+the best. In the GUI the Jobs section shows it: each point's cost with
+the best so far (and its verified cost, when it verifies), the cost
+against a parameter, the best point's goals, and **Apply to the
+project**, which sets the parameters to the best point as an edit that
+undo takes back. While it runs, **Stop and apply point n** cancels it
+and applies its best point (before any is verified, the lowest cost):
+for a cost that is good enough.
+
+A cancelled run can be continued (**Continue the run**; `POST
+/api/jobs/{id}/continue`). Its record goes on where it stopped, on its
+own snapshot and job services; points the cancel cut off are
+`cancelled` and do not count against the budget; the search starts over
+from the best point so far.
 
 ### Verifying on a fine mesh
 
@@ -93,7 +102,7 @@ such as the same setup with more cells per wavelength:
 
 Once a batch is scored, its `count` best points run on that setup too,
 if they beat the best verified cost (the first batch's best always
-does), beside the next batch. At each verified point every goal was
+does), queued ahead of the next batch. At each verified point every goal was
 measured twice; the difference, fine − coarse, frequency by frequency,
 is added to the goals of the points scored after it, taken from the
 verified point nearest in the bounds, and the algorithm is told that

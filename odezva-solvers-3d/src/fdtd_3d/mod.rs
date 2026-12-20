@@ -434,6 +434,91 @@ fn mesh_spec() -> DiagnosticSpec {
     )
 }
 
+/// The shapes an outline is made of, inside booleans and beveled ones.
+fn shapes_within(outline: &crate::data::shapes::Outline) -> Vec<&crate::data::shapes::Outline> {
+    use crate::data::shapes::Outline;
+    match outline {
+        Outline::Boolean { operands, .. } => operands.iter().flat_map(shapes_within).collect(),
+        Outline::Beveled { inner, .. } => shapes_within(inner),
+        _ => vec![outline],
+    }
+}
+
+/// A curved solid's smallest radius as placed, and the direction it is
+/// straight along, if any; `None` for a shape with no curved surface.
+fn curvature(outline: &crate::data::shapes::Outline) -> Option<(f64, Option<[f64; 3]>)> {
+    use crate::data::shapes::{Outline, Solid};
+    let Outline::Solid { solid, map, .. } = outline else {
+        return None;
+    };
+    let m = &map.matrix;
+    let apply =
+        |v: [f64; 3]| -> [f64; 3] { std::array::from_fn(|i| (0..3).map(|j| m[i][j] * v[j]).sum()) };
+    let norm = |v: [f64; 3]| v.iter().map(|c| c * c).sum::<f64>().sqrt();
+    let unit = |v: [f64; 3]| {
+        let n = norm(v);
+        (n > 0.0).then(|| v.map(|c| c / n))
+    };
+    // How much the map shrinks a length at most.
+    let scale = (0..3)
+        .map(|j| norm([m[0][j], m[1][j], m[2][j]]))
+        .fold(f64::INFINITY, f64::min);
+    let smallest = |radii: &[f64]| {
+        radii
+            .iter()
+            .copied()
+            .filter(|r| *r > 0.0 && r.is_finite())
+            .fold(f64::INFINITY, f64::min)
+    };
+    let (radius, straight) = match solid {
+        Solid::Ellipsoid { radii, .. } => (smallest(radii), None),
+        Solid::Cylinder {
+            start,
+            end,
+            radius,
+            inner,
+        } => (
+            smallest(&[*radius, *inner]),
+            unit(apply(std::array::from_fn(|i| end[i] - start[i]))),
+        ),
+        Solid::Cone { radii, inner, .. } => {
+            (smallest(&[radii[0], radii[1], inner[0], inner[1]]), None)
+        }
+        Solid::Torus { tube, .. } => (smallest(&[*tube]), None),
+        Solid::Extrusion {
+            axis,
+            profile,
+            taper,
+            ..
+        } => {
+            let semi = |axes: &[[f64; 2]; 2]| {
+                (0..2)
+                    .map(|j| (axes[0][j].powi(2) + axes[1][j].powi(2)).sqrt())
+                    .fold(f64::INFINITY, f64::min)
+            };
+            let radius = match profile.as_ref() {
+                Outline::Ellipse { axes, .. } => semi(axes),
+                Outline::Ring {
+                    axes, inner, outer, ..
+                } => smallest(&[*inner, *outer]) * semi(axes),
+                _ => return None,
+            };
+            let mut along = [0.0; 3];
+            along[axis.index()] = 1.0;
+            (
+                radius,
+                if *taper == 0.0 {
+                    unit(apply(along))
+                } else {
+                    None
+                },
+            )
+        }
+        _ => return None,
+    };
+    (radius.is_finite() && scale.is_finite() && scale > 0.0).then_some((radius * scale, straight))
+}
+
 /// The mesher's settings, which the solver's start with.
 fn mesh_settings() -> Vec<SettingSpec> {
     vec![
@@ -461,6 +546,19 @@ fn mesh_settings() -> Vec<SettingSpec> {
                 "How much larger a cell may be than its neighbor: lines are added where fine \
                  cells meet coarse ones.",
             ),
+        SettingSpec::number(
+            "cells_per_radius",
+            "Cells per radius",
+            Quantity::Dimensionless,
+            4.0,
+        )
+        .min(0.0, true)
+        .grouped("Mesh")
+        .described(
+            "Cells across the smallest radius of each curved solid (sphere, cylinder, cone, \
+                 torus, round extrusion), within its box and across its axis, so the curve is \
+                 resolved. 0 leaves curves to the wavelength alone.",
+        ),
         SettingSpec::integer("subpixel", "Subpixel samples", 4)
             .min(1.0, true)
             .max(16.0, true)
@@ -901,6 +999,7 @@ impl<'a> Problem<'a> {
             max_frequency,
         )?;
         let cells_per_wavelength = settings.number("cells_per_wavelength");
+        let cells_per_radius = settings.number("cells_per_radius");
         let line_settings = LineSettings {
             min_cell_size: settings.number("min_cell_size"),
             max_grading: settings.number("max_grading"),
@@ -946,6 +1045,26 @@ impl<'a> Problem<'a> {
                         let b = leaf.bounds();
                         let along = |p: &crate::data::geometry::Point<f64>| [p.x, p.y, p.z][axis];
                         breakpoints.extend(along(&b.min).into_iter().chain(along(&b.max)));
+                    }
+                }
+                if cells_per_radius > 0.0 {
+                    for leaf in shapes_within(outline) {
+                        let Some((radius, straight)) = curvature(leaf) else {
+                            continue;
+                        };
+                        // Along its axis a cylinder or a straight extrusion does not curve.
+                        if straight.is_some_and(|direction| direction[axis].abs() > 0.99) {
+                            continue;
+                        }
+                        let b = leaf.bounds();
+                        let along = |p: &crate::data::geometry::Point<f64>| [p.x, p.y, p.z][axis];
+                        if let (Some(low), Some(high)) = (along(&b.min), along(&b.max)) {
+                            targets.push(Target {
+                                start: low.max(start),
+                                end: high.min(end),
+                                size: radius / cells_per_radius,
+                            });
+                        }
                     }
                 }
                 let medium = &materials.media[*material];
@@ -1104,7 +1223,65 @@ impl<'a> Problem<'a> {
                     &[&format!("cell_{name}")],
                 );
         }
-        diagnostic
+        diagnostic.array(
+            "cell_materials",
+            Array::real("", self.cell_materials()),
+            &[],
+        )
+    }
+
+    /// The material of each cell, at its center, by id: runs of cells,
+    /// x fastest, then y, then z, as pairs of id and count.
+    fn cell_materials(&self) -> Vec<f64> {
+        let lines = &self.space.lines;
+        let materials = &self.materials;
+        let ids = self.material_ids();
+        let [cx, cy, cz] = [0, 1, 2].map(|a| lines[a].h.len());
+        let threads = std::thread::available_parallelism()
+            .map_or(1, |n| n.get())
+            .min(cz.max(1));
+        let slabs = cz.div_ceil(threads.max(1)).max(1);
+        let parts: Vec<Vec<(f64, f64)>> = std::thread::scope(|scope| {
+            (0..cz)
+                .step_by(slabs)
+                .map(|start| {
+                    let ids = &ids;
+                    scope.spawn(move || {
+                        let mut runs: Vec<(f64, f64)> = Vec::new();
+                        for k in start..(start + slabs).min(cz) {
+                            for j in 0..cy {
+                                for i in 0..cx {
+                                    let at = [
+                                        lines[0].center(i),
+                                        lines[1].center(j),
+                                        lines[2].center(k),
+                                    ];
+                                    let id = ids[materials.at(at)].0 as f64;
+                                    match runs.last_mut() {
+                                        Some((last, count)) if *last == id => *count += 1.0,
+                                        _ => runs.push((id, 1.0)),
+                                    }
+                                }
+                            }
+                        }
+                        runs
+                    })
+                })
+                .collect::<Vec<_>>()
+                .into_iter()
+                .map(|handle| handle.join().expect("a cell materials thread"))
+                .collect()
+        });
+        let mut runs: Vec<(f64, f64)> = Vec::new();
+        for (id, count) in parts.into_iter().flatten() {
+            match runs.last_mut() {
+                Some((last, total)) if *last == id => *total += count,
+                _ => runs.push((id, count)),
+            }
+        }
+        runs.into_iter()
+            .flat_map(|(id, count)| [id, count])
+            .collect()
     }
 
     /// How well the mesh resolves the shortest wavelength at the highest

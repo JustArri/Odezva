@@ -35,8 +35,8 @@ them on the verify setup.
   by default), by corrected cost, are verified if they beat the best
   verified cost; the first batch's best always is. A client's own
   points are considered as they are scored. The search does not wait for
-  a verification: it runs beside the next batch, and its correction
-  applies from when it ends.
+  a verification: it is queued ahead of the next batch and runs beside
+  it, and its correction applies from when it ends.
 - **Correction.** At a verified point each goal's values were measured
   twice. Their difference, fine − coarse, value by value where both runs
   measured the same number of values, or as one mean shift otherwise, is

@@ -75,6 +75,23 @@ impl OpenStudy {
     }
 }
 
+/// The scored points of `study` not yet weighed for verifying, outside
+/// the `batch` that runs.
+fn candidates(study: &Study, batch: &[usize], considered: &HashSet<usize>) -> Vec<usize> {
+    let evaluations = &study.evaluations;
+    (0..evaluations.len())
+        .filter(|index| {
+            let evaluation = &evaluations[*index];
+            evaluation.state == EvaluationState::Done
+                && evaluation.cost.is_some()
+                && !evaluation.cost_told
+                && evaluation.verified.is_none()
+                && !batch.contains(index)
+                && !considered.contains(index)
+        })
+        .collect()
+}
+
 /// Which run of a point.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Run {
@@ -141,14 +158,6 @@ impl JobManager {
         let verify = match &request.verify {
             None => None,
             Some(verify) => {
-                let fine = &verify.spec;
-                if fine.excitations.is_some() || fine.band.is_some() || fine.values.is_some() {
-                    return Err(failed(
-                        "the verify spec runs its setup's whole job; leave out its \
-                         `excitations`, `band` and `values`"
-                            .into(),
-                    ));
-                }
                 if !(1..=MAX_BATCH).contains(&verify.count) {
                     return Err(failed(format!(
                         "it verifies from 1 to {MAX_BATCH} points of a batch"
@@ -157,14 +166,7 @@ impl JobManager {
                 if goals.is_empty() {
                     return Err(failed("a study verifies by its goals; it has none".into()));
                 }
-                let job = Job::queued(fine)?;
-                let solver = self
-                    .infos
-                    .iter()
-                    .find(|info| info.id == job.solver)
-                    .ok_or_else(|| JobsError::NoSolver(job.solver.clone()))?;
-                check_supported(&fine.model()?, fine.setup, solver)?;
-                Some((fine.clone_spec(), self.slots(services, solver)?))
+                Some(self.verify_on(&verify.spec, services)?)
             }
         };
         if let Some(goal) = goals
@@ -185,10 +187,6 @@ impl JobManager {
             .ok_or_else(|| JobsError::NoSolver(job.solver.clone()))?;
         check_supported(&model, spec.setup, solver)?;
         let slots = self.slots(services, solver)?;
-        let manager = self
-            .me
-            .upgrade()
-            .ok_or_else(|| failed("the job service is stopping".into()))?;
 
         job.study = true;
         job.parts = Some(Vec::new());
@@ -207,13 +205,153 @@ impl JobManager {
                 .start(search.start(), search.batch, search.tolerance, search.seed)
         });
         self.store.create(&job, spec)?;
+        if let Some(verify) = &request.verify {
+            self.store.save_verify_spec(job.id, &verify.spec)?;
+        }
+        self.store.save_services(job.id, services)?;
         self.store.save_study(job.id, &study)?;
+        let open = OpenStudy {
+            study,
+            spec: spec.clone_spec(),
+            slots,
+            optimizer,
+            batch: Vec::new(),
+            dropped: Vec::new(),
+            observed: HashSet::new(),
+            verify,
+            considered: HashSet::new(),
+        };
+        self.open_study(job, open, true)
+    }
+
+    /// The verify spec `fine` checked, with the workers of `services` its
+    /// runs go to.
+    fn verify_on(
+        &self,
+        fine: &JobSpec,
+        services: &[String],
+    ) -> Result<(JobSpec, Vec<Service>), JobsError> {
+        if fine.excitations.is_some() || fine.band.is_some() || fine.values.is_some() {
+            return Err(JobsError::Split(
+                "the verify spec runs its setup's whole job; leave out its \
+                 `excitations`, `band` and `values`"
+                    .into(),
+            ));
+        }
+        let job = Job::queued(fine)?;
+        let solver = self
+            .infos
+            .iter()
+            .find(|info| info.id == job.solver)
+            .ok_or_else(|| JobsError::NoSolver(job.solver.clone()))?;
+        check_supported(&fine.model()?, fine.setup, solver)?;
+        Ok((fine.clone_spec(), self.slots(services, solver)?))
+    }
+
+    /// Continues study `id`, which was cancelled, on the workers of
+    /// `services`, by default those it ran on: its record goes on where it stopped, points cut off by
+    /// the cancel not counted against its budget, and its algorithm, if
+    /// it has one, starts over from its best point. Returns its job,
+    /// running.
+    pub fn continue_study(&self, id: JobId, services: &[String]) -> Result<Job, JobsError> {
+        let failed = |message: &str| JobsError::Split(message.into());
+        let mut job = self.study_job(id)?;
+        if !matches!(job.state, JobState::Cancelled { .. }) {
+            return Err(failed("only a cancelled study continues"));
+        }
+        let spec = self.store.spec(id)?;
+        let mut study = self.store.study(id)?;
+        let services = match services {
+            [] => &self.store.services(id)?,
+            given => given,
+        };
+        let verify = match (study.verify, self.store.verify_spec(id)?) {
+            (None, _) => None,
+            (Some(_), Some(fine)) => Some(self.verify_on(&fine, services)?),
+            (Some(_), None) => return Err(failed("the study's verify spec is not kept")),
+        };
+        let solver = self
+            .infos
+            .iter()
+            .find(|info| info.id == job.solver)
+            .ok_or_else(|| JobsError::NoSolver(job.solver.clone()))?;
+        check_supported(&spec.model()?, spec.setup, solver)?;
+        let slots = self.slots(services, solver)?;
+
+        study.closed = false;
+        study.converged = false;
+        study.proposal = None;
+        for evaluation in &mut study.evaluations {
+            if evaluation
+                .verified
+                .as_ref()
+                .is_some_and(|verified| verified.state != EvaluationState::Done)
+            {
+                evaluation.verified = None;
+            }
+        }
+        if study.room() == 0 {
+            return Err(failed("the study's budget has run"));
+        }
+        let optimizer = study.search.as_ref().map(|search| {
+            let best = study.best.or_else(|| {
+                (0..study.evaluations.len())
+                    .filter(|&index| study.evaluations[index].cost.is_some())
+                    .min_by(|&a, &b| {
+                        let cost = |index: usize| study.evaluations[index].cost.unwrap();
+                        cost(a).total_cmp(&cost(b))
+                    })
+            });
+            let start = best
+                .and_then(|index| search.point(&study.evaluations[index].values))
+                .unwrap_or_else(|| search.start());
+            // Another seed, so a random search does not repeat itself.
+            let seed = search.seed.wrapping_add(study.evaluations.len() as u64);
+            search
+                .algorithm
+                .start(start, search.batch, search.tolerance, seed)
+        });
+        job.state = JobState::Running {
+            started_at: Utc::now(),
+            progress: Progress {
+                message: "continuing".into(),
+                ..Progress::new(Phase::Solving)
+            },
+        };
+        self.store.save_study(id, &study)?;
+        let open = OpenStudy {
+            observed: (0..study.evaluations.len()).collect(),
+            study,
+            spec,
+            slots,
+            optimizer,
+            batch: Vec::new(),
+            dropped: Vec::new(),
+            verify,
+            considered: HashSet::new(),
+        };
+        self.open_study(job, open, false)
+    }
+
+    /// Opens study `job`, running, and follows it on its own thread. A
+    /// `new` one is dropped from the store if the service is stopping.
+    fn open_study(&self, job: Job, open: OpenStudy, new: bool) -> Result<Job, JobsError> {
+        let failed = |message: String| JobsError::Split(message);
+        let manager = self
+            .me
+            .upgrade()
+            .ok_or_else(|| failed("the job service is stopping".into()))?;
         let cancel = Arc::new(AtomicBool::new(false));
         {
             let mut queue = self.queue.lock().unwrap();
+            if queue.active.contains_key(&job.id) {
+                return Err(failed(format!("study {} is running", job.id)));
+            }
             if queue.stopping {
                 drop(queue);
-                let _ = self.store.delete(job.id);
+                if new {
+                    let _ = self.store.delete(job.id);
+                }
                 return Err(failed("the job service is stopping".into()));
             }
             queue.active.insert(
@@ -223,20 +361,7 @@ impl JobManager {
                     cancel: cancel.clone(),
                 },
             );
-            self.studies.lock().unwrap().insert(
-                job.id,
-                OpenStudy {
-                    study,
-                    spec: spec.clone_spec(),
-                    slots,
-                    optimizer,
-                    batch: Vec::new(),
-                    dropped: Vec::new(),
-                    observed: HashSet::new(),
-                    verify,
-                    considered: HashSet::new(),
-                },
-            );
+            self.studies.lock().unwrap().insert(job.id, open);
         }
         self.save_and_publish(&job);
         let id = job.id;
@@ -412,7 +537,7 @@ impl JobManager {
         let settled = |evaluation: &Evaluation| {
             matches!(
                 evaluation.state,
-                EvaluationState::Done | EvaluationState::Failed
+                EvaluationState::Done | EvaluationState::Failed | EvaluationState::Cancelled
             )
         };
         let cost = |evaluation: &Evaluation| evaluation.cost.unwrap_or(f64::INFINITY);
@@ -440,10 +565,15 @@ impl JobManager {
                 optimizer.observe(&point, cost(evaluation));
             }
         }
+        // The batch's best are queued for verifying first, ahead of the
+        // next batch, so their corrections come in time for it.
         if !open.batch.is_empty()
             || !open.dropped.is_empty()
             || open.study.proposal.is_some()
             || open.study.closed
+            || (open.verify.is_some()
+                && !open.study.met
+                && !candidates(&open.study, &open.batch, &open.considered).is_empty())
         {
             return;
         }
@@ -518,9 +648,9 @@ impl JobManager {
                 EvaluationState::Queued | EvaluationState::Running => {
                     return Err(failed(format!("evaluation {index} has not run yet")));
                 }
-                EvaluationState::Failed => {
+                EvaluationState::Failed | EvaluationState::Cancelled => {
                     return Err(failed(format!(
-                        "evaluation {index} failed: {}",
+                        "evaluation {index} did not finish: {}",
                         evaluation.error.as_deref().unwrap_or("")
                     )));
                 }
@@ -760,18 +890,8 @@ impl JobManager {
         if open.study.met {
             return;
         }
+        let mut candidates = candidates(&open.study, &open.batch, &open.considered);
         let evaluations = &open.study.evaluations;
-        let mut candidates: Vec<usize> = (0..evaluations.len())
-            .filter(|index| {
-                let evaluation = &evaluations[*index];
-                evaluation.state == EvaluationState::Done
-                    && evaluation.cost.is_some()
-                    && !evaluation.cost_told
-                    && evaluation.verified.is_none()
-                    && !open.batch.contains(index)
-                    && !open.considered.contains(index)
-            })
-            .collect();
         if candidates.is_empty() {
             return;
         }
@@ -960,7 +1080,9 @@ impl JobManager {
                             }
                             JobState::Finished { .. } => self.scored(id, *index, *run),
                             JobState::Failed { error, .. } => fail(format!("failed: {error}")),
-                            JobState::Cancelled { .. } => fail("was cancelled".into()),
+                            JobState::Cancelled { .. } => {
+                                set_state(EvaluationState::Cancelled, Some("was cancelled".into()))
+                            }
                         }
                     }
                     Ok(None) => fail("was deleted".into()),

@@ -21,6 +21,8 @@
         phaseLabels,
         projectJobs,
         nestParts,
+        partLabels,
+        shownJobs,
         rerunJob,
         RunRefused,
         runSetup,
@@ -34,11 +36,13 @@
     import { jobServices } from '$lib/state/jobServices.svelte';
     import JobState from './JobState.svelte';
     import StudyView from './StudyView.svelte';
+    import ExpandJob from './ExpandJob.svelte';
     import { SvelteSet } from 'svelte/reactivity';
 
     let { store }: { store: ProjectStore } = $props();
 
     const jobs = $derived(nestParts(projectJobs(store.id)));
+    const parts = $derived(partLabels(projectJobs(store.id)));
     const selectedJob = $derived(
         jobs.find((job) => job.id === page.url.searchParams.get('id')) ?? null
     );
@@ -185,6 +189,7 @@
     // Ticked jobs, for acting on several at once. Ids of jobs that are gone
     // are ignored rather than pruned.
     const ticked = new SvelteSet<string>();
+    const shown = $derived(shownJobs(jobs, selectedJob?.id));
     const chosen = $derived(jobs.filter((job) => ticked.has(job.id)));
     const chosenActive = $derived(chosen.filter(isActive));
     const chosenDone = $derived(chosen.filter((job) => !isActive(job)));
@@ -333,7 +338,7 @@
                                 aria-label="Select all jobs"
                                 onchange={tickAll} />
                         </th>
-                        <th class="px-2 py-1.5 font-medium">Setup</th>
+                        <th class="min-w-32 px-2 py-1.5 font-medium">Setup</th>
                         <th class="px-2 py-1.5 font-medium">State</th>
                         <th class="px-2 py-1.5 font-medium">Queued</th>
                         <th class="px-2 py-1.5 font-medium">Took</th>
@@ -341,7 +346,7 @@
                     </tr>
                 </thead>
                 <tbody>
-                    {#each jobs as job (job.id)}
+                    {#each shown as job (job.id)}
                         {@const outdated = isOutdated(job)}
                         <tr
                             class={[
@@ -368,8 +373,13 @@
                             </td>
                             <td class={['py-1.5 pr-2', job.part_of ? 'pl-6' : 'pl-2']}>
                                 <div class="flex min-w-0 items-center gap-2">
+                                    {#if job.parts?.length}
+                                        <ExpandJob {job} />
+                                    {/if}
                                     <span class="truncate" title={job.setup_name}>
-                                        {job.part_of ? 'Part' : job.setup_name}
+                                        {job.part_of
+                                            ? (parts.get(job.id) ?? 'Part')
+                                            : job.setup_name}
                                     </span>
                                     <span
                                         class="text-faint hidden shrink-0 font-mono text-xs xl:inline"
@@ -387,6 +397,14 @@
                                 <div class="text-faint truncate text-xs">
                                     {#if job.combination}
                                         combined from {shortId(job.combination.source)}
+                                    {:else if job.part_of && job.values?.length}
+                                        <span class="font-mono">
+                                            {job.values
+                                                .map(
+                                                    (value) => `${value.parameter} = ${value.value}`
+                                                )
+                                                .join(', ')}
+                                        </span>
                                     {:else if job.part_of && job.excitations}
                                         {job.excitations.length === 1
                                             ? 'excitation'
