@@ -34,6 +34,8 @@ use crate::{
     },
     peers::Peers,
 };
+mod goals;
+
 use chrono::Utc;
 use directories::ProjectDirs;
 use odezva_core::waveform::Waveform;
@@ -1015,11 +1017,13 @@ impl JobStore {
         request: &ResonanceRequest,
     ) -> Result<Resonances, StoreError> {
         let owner = Owner::Output(output);
-        let signals: Vec<(ArrayRef, f64, f64, usize)> = self
-            .results(id)?
+        let index = self.results(id)?;
+        check_point(&index, request.point)?;
+        let point_values = request.point.map(|point| index.points[point].clone());
+        let signals: Vec<(ArrayRef, f64, f64, usize)> = index
             .outputs
             .into_iter()
-            .filter(|result| result.output == output)
+            .filter(|result| result.output == output && result.point == request.point)
             .flat_map(|result| match result.data {
                 OutputData::TimeSignal(signal) => {
                     vec![(signal.values, signal.start, signal.step, 1)]
@@ -1085,7 +1089,11 @@ impl JobStore {
             .copied()
             .collect();
 
-        let spec = self.spec(id)?;
+        let mut spec = self.spec(id)?;
+        // A point's drives are its own values'.
+        if point_values.is_some() {
+            spec.values = point_values;
+        }
         let model = spec.build_model();
         let project = spec
             .project()
@@ -1395,6 +1403,8 @@ pub struct ResonanceRequest {
     pub band_end: Option<f64>,
     /// s.
     pub window_start: Option<f64>,
+    /// In a sweep job, the point whose signal is fitted.
+    pub point: Option<usize>,
 }
 
 struct StoredSMatrix {

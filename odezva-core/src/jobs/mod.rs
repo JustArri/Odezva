@@ -3,6 +3,7 @@
 //! `odezva-runtime`'s. See `book/src/design/project-model.md`, "Services".
 
 pub mod bands;
+pub mod goals;
 pub mod network;
 pub mod npy;
 pub mod packed;

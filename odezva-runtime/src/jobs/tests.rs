@@ -1,6 +1,8 @@
 use super::{
     Job, JobSpec, JobState, Phase, SubmitError,
+    goals::{Goal, Measure, Operator, Part, Told},
     network::NetworkParameters,
+    resonances::Span,
     results::{ArrayData, Complex, Dtype, Grid, OutputData},
     solver::{JobError, RunContext, run_job, run_job_into},
     store::{JobStore, Owner, ResonanceRequest, StoreError},
@@ -476,6 +478,110 @@ fn the_store_keeps_jobs_and_results() {
         Err(StoreError::NoSMatrix { .. })
     ));
 
+    // Goals: Z11 is R at every frequency, so an impedance goal misses by
+    // what its target is off, and |S11| against R′ is |R − R′|/(R + R′).
+    let ArrayData::Real(frequencies) = store
+        .dataset(
+            job.id,
+            &Owner::Output(s.output),
+            &matrix.frequencies.dataset,
+        )
+        .unwrap()
+        .data
+    else {
+        panic!("real frequencies expected");
+    };
+    let r = reference[0];
+    let network =
+        |parameters, distance_from, references: Option<Vec<f64>>, part, band| Measure::Network {
+            output: None,
+            parameters,
+            row: 0,
+            column: 0,
+            reference_impedances: references,
+            distance_from,
+            part,
+            band,
+        };
+    let goal = |measure, operator, target| Goal {
+        measure,
+        operator,
+        target,
+        weight: 1.0,
+    };
+    let one = Some(Span {
+        start: frequencies[10],
+        end: frequencies[10],
+    });
+    let goals = [
+        goal(
+            network(NetworkParameters::Z, None, None, Part::Real, None),
+            Operator::Equal,
+            r + 3.0,
+        ),
+        // A dual-band design's second impedance, at one frequency.
+        goal(
+            network(
+                NetworkParameters::Z,
+                Some(Complex::new(r + 3.0, 4.0)),
+                None,
+                Part::Db,
+                one,
+            ),
+            Operator::Below,
+            2.0,
+        ),
+        goal(
+            network(
+                NetworkParameters::S,
+                None,
+                Some(vec![50.0]),
+                Part::Magnitude,
+                None,
+            ),
+            Operator::Below,
+            1.0,
+        ),
+        goal(
+            Measure::Told {
+                name: "mass".into(),
+            },
+            Operator::Below,
+            1.0,
+        ),
+    ];
+    let told = Told::from([("mass".to_owned(), 1.5)]);
+    let report = store.goals(job.id, None, &goals, &told).unwrap();
+    let values = &report.goals;
+    assert_eq!(values[0].count, frequencies.len());
+    assert!((values[0].violation - 3.0).abs() < 1e-9);
+    assert_eq!(values[1].count, 1);
+    assert!((values[1].min - 5.0).abs() < 1e-9 && (values[1].violation - 3.0).abs() < 1e-9);
+    let reflection = ((r - 50.0) / (r + 50.0)).abs();
+    assert!((values[2].max - reflection).abs() < 1e-9 && values[2].cost == 0.0);
+    assert!((values[3].violation - 0.5).abs() < 1e-12);
+    assert!((report.cost - (9.0 + 9.0 + 0.25)).abs() < 1e-6);
+    let refused = |goal: Goal, told: &Told| {
+        matches!(
+            store.goals(job.id, None, &[goal], told),
+            Err(StoreError::Invalid(message)) if message.starts_with("goal 0:")
+        )
+    };
+    let mut beyond = network(NetworkParameters::S, None, None, Part::Db, None);
+    if let Measure::Network { row, .. } = &mut beyond {
+        *row = 2;
+    }
+    assert!(refused(goal(beyond, Operator::Below, 0.0), &told));
+    assert!(refused(goals[3].clone(), &Told::new()));
+    assert!(refused(
+        goal(
+            network(NetworkParameters::Z, None, Some(vec![50.0]), Part::Db, None),
+            Operator::Below,
+            0.0
+        ),
+        &told
+    ));
+
     // Diagnostics are stored apart, their datasets prefixed by the run.
     for (stored, original) in index.diagnostics.iter().zip(&results.diagnostics) {
         for (name, entry) in &stored.arrays {
@@ -550,6 +656,7 @@ fn resonances_are_fitted_to_a_named_time_signal() {
                 band_start: band.map(|band| band.0),
                 band_end: band.map(|band| band.1),
                 window_start: None,
+                point: None,
             },
         )
     };

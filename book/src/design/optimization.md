@@ -1,6 +1,8 @@
 # Optimization
 
-Status: proposed on 2026-12-20; the decisions below wait for the user.
+Status: proposed on 2026-12-20, and the decisions below taken as
+recommended that day: the user chose approval per batch for assisted
+mode, and left the rest to the recommendations.
 
 An optimization looks for parameter values that meet some goals, such as
 |S11| under −10 dB over a band, by running the setup at points an
@@ -106,24 +108,24 @@ operator  below | above | equal | minimize | maximize
 
 ## Decisions
 
-1. **Where an optimization lives.** Recommended: a project entity
+1. **Where an optimization lives.** Taken: a project entity
    beside sweeps (`optimizations`), naming a setup, saved and run like a
    sweep, its studies kept on the job service as jobs. Alternative: a
    study request only, saved nowhere in the project.
-2. **Goals.** Recommended: measured on the job service from the
+2. **Goals.** Taken: measured on the job service from the
    built-in measures above, plus `told` values for anything else.
    Alternative: the client always scores the points itself, and the
    service only runs them.
-3. **First algorithms.** Recommended: Nelder–Mead (few parameters,
+3. **First algorithms.** Taken: Nelder–Mead (few parameters,
    sequential) and CMA-ES (more parameters, batches, noisy costs),
    written here without new packages. Later: a trust region or a
    surrogate (Gaussian-process) model for expensive 3D runs, and adjoint
    gradients, which need solver support.
-4. **Assisted mode.** Recommended: approval per batch, with points that
+4. **Assisted mode.** Taken (the user's choice): approval per batch, with points that
    can be changed before they run, as above. Alternative: the built-in
    algorithm runs alone, and a client can only pause, stop, or evaluate
    extra points.
-5. **Bounds only.** Recommended: box bounds on the parameters, and
+5. **Bounds only.** Taken: box bounds on the parameters, and
    constraints as goals (an `above` goal with a high weight). Hard
    constraints later.
 
@@ -147,3 +149,29 @@ operator  below | above | equal | minimize | maximize
 3. The optimization entity in the editor and the project file; Nelder–
    Mead and CMA-ES, driven built in and assisted.
 4. Clients: GUI and MCP.
+
+## Notes from the user
+
+- **Dual-band impedance.** CST could not hold an antenna's input
+  impedance to one value at one frequency and another at the next.
+  Here each goal has its own band, which may be a single frequency, so
+  that is two goals on Z11 (or on |S11| referred to each impedance).
+  A network goal can measure the distance from a complex target,
+  |Z11 − (25 + j10) Ω|, or S referred to impedances of its own.
+- **Custom cost functions** stay with the client: in external or
+  assisted driving a script tells a point's whole cost, computed however
+  it likes. No cost expressions are built in.
+
+## As built
+
+- **Phase 1** (2026-12-20): goals and their cost in
+  `odezva_core::jobs::goals`; `POST /api/jobs/{id}/goals` (and its MCP
+  tool) measures them on any finished job, a sweep's by point.
+  Measures: a network entry (S, Z or Y; dB, magnitude, phase, real,
+  imaginary, or the distance from a complex value; S optionally
+  referred to other impedances), a far-field pattern in one direction
+  (directivity, gain or realized gain, dBi, interpolated between the
+  pattern's angles), the strongest resonance's frequency or Q, and told
+  values. A band takes the stored frequencies inside it and the values
+  interpolated at its ends.
+
