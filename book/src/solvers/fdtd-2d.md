@@ -70,10 +70,11 @@ red.
    [1D FDTD](fdtd-1d.md#mesh)); the background asks for it everywhere.
    The space is sampled on a 33 × 33 grid over each object's box, kept
    where the object is what a point sees.
-3. Away from a fine region the allowed size grows by `max_grading` − 1
-   per unit of distance, and lines sit where the integral of 1/size
-   reaches whole numbers between breakpoints, so neighboring cells differ
-   by about `max_grading` at most.
+3. Away from a fine region, or a cell two close breakpoints make small,
+   the allowed size grows by `max_grading` − 1 per unit of distance, and
+   lines sit where the integral of 1/size reaches whole numbers between
+   breakpoints, so neighboring cells differ by about `max_grading` at
+   most.
 4. Open faces add `pml_cells` cells the size of the last one.
 
 ## Materials

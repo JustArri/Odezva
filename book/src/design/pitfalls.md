@@ -763,3 +763,18 @@ job solved the whole band and the join doubled the frequencies. The 1D
 tests run their solver in process and did not see it. A part now keeps
 the values, the solver input carries the band, and a test runs a band
 part through a solver program.
+
+## A thin layer next to coarse cells
+
+A flex RFID tag, copper traces on 50 µm of polyimide, did not converge:
+from 60 to 300 cells per wavelength the antenna's reactance at 866 MHz
+rose from 88 to 134 Ω and still moved. The mesh lines across the film
+were −0.05, 0 and 3.06 mm: a 0.05 mm cell beside a 3 mm one, against a
+`max_grading` of 1.5. Grading grew cells away from the regions a
+material asks to refine, but two breakpoints that close are no such
+region, so nothing graded away from them, and the field around the
+traces, which changes over a trace's width, had one cell above them.
+Every close pair of breakpoints is now a region of its own size, and
+cells grade away from it. The tag then agrees within 0.3 % from 30 to
+120 cells per wavelength. Guarded by
+`cells_grade_away_from_close_breakpoints`.

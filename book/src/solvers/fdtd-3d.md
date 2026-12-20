@@ -67,7 +67,9 @@ The mesher is `rectilinear_3d`, whose settings are the Mesh group's;
 2. Each material asks for cells no longer than its shortest wavelength
    over `cells_per_wavelength` across its bounding box; the background
    asks for it everywhere.
-3. Cells grade by `max_grading` at most between neighbors.
+3. Cells grade by `max_grading` at most between neighbors, away from
+   the refined regions and from cells two close breakpoints make small,
+   such as a thin substrate's.
 4. Open faces add `pml_cells` cells the size of the last one.
 
 The time step is 0.95 of the 3D Courant limit on the smallest cells of
