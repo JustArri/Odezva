@@ -15,6 +15,8 @@
 │ Excitations  │  editor of the selected section: a list of entities    │
 │ Outputs      │  and a form for the selected one                       │
 │ Setups       │                                                        │
+│ Sweeps       │                                                        │
+│ Optimizations│                                                        │
 │ Jobs         │                                                        │
 │ Results      │                                                        │
 ├──────────────┴───────────────────────────────────────────────────────┤
@@ -23,7 +25,10 @@
 ```
 
 - **Projects** open as tabs, on their geometry. The start page lists open
-  and saved projects and creates new ones. A tab's × closes its project
+  and saved projects and creates new ones. Saved projects sit in
+  [folders](files.md#folders), with a 1D, 2D or 3D badge each; drag a
+  project or a folder to move it, the pencil renames it, and the filter
+  finds projects by name. A tab's × closes its project
   like **Close**, asking first if it has unsaved edits, and moves on to
   the next open project.
 - **Parameters** are a tab of the bottom panel, next to Issues and Jobs, so
@@ -223,7 +228,8 @@ to pick one by hand; each job shows the service it runs on. **Split
 across services** in the same menu runs the setup as a
 [split job](jobs.md#split-jobs): its excitations divided between the
 workers of every connected service that runs its solver, joined into one
-job on the least busy. The menu shows as well for one service with
+job on the least busy. **Split by frequency** runs it in slices of the band
+instead, one per worker. The menu shows as well for one service with
 several workers. A split job lists its parts beneath it, each with its
 excitations. The Jobs panel shows queued and running jobs with their progress;
 jobs whose project has changed since are marked *outdated*. **Combine**

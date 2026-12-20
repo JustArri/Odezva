@@ -68,7 +68,7 @@ per field component ([ICCS 2024](https://www.iccs-meeting.org/archive/iccs2024/p
   so the recording reads them unchanged, in f64. What a step reads is
   known ahead: every step's ports, flux lines and lossy points, and each
   tap whose output takes a sample then. The recording answers that
-  without its state ([`TimeRun::reads`](../../../odezva-solver/src/recording/mod.rs)),
+  without its state (`TimeRun::reads` in `odezva-solver`),
   so a time monitor costs transfers only on its snapshot steps, and only
   for E, H or both as its field needs.
 - **Energy.** A reduction kernel sums weight · value² per workgroup,

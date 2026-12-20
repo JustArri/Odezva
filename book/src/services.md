@@ -19,6 +19,7 @@ Odezva is split into two independent services and a GUI:
 | `odezva-editor` | 8081 | The project editor: opens, edits, checks and saves projects |
 | `odezva-runtime` | 8082 | The job service: hosts the solvers, queues and runs jobs, keeps results |
 | `odezva-app` | 8080 | The GUI: serves the web front end, nothing else |
+| `odezva-mcp` | none (stdio) | The [MCP server](mcp.md): serves both services' operations as tools to an agent |
 
 ## The project editor
 

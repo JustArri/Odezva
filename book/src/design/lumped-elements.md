@@ -1,6 +1,6 @@
 # Lumped elements
 
-Status: implemented in the 1D FDTD (2026-12-15).
+Status: implemented in the 1D FDTD (2026-12-15); since in the 2D and 3D FDTD and on the 3D GPU too (see each solver's [capabilities](../solvers/capabilities.md)).
 
 A lumped element is a resistor, inductor and capacitor, in series or in
 parallel, at one place in the domain: CST's "RLC" lumped element. Its

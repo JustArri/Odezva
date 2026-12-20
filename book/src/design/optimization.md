@@ -2,7 +2,8 @@
 
 Status: proposed on 2026-12-20, and the decisions below taken as
 recommended that day: the user chose approval per batch for assisted
-mode, and left the rest to the recommendations.
+mode, and left the rest to the recommendations. Built the same day
+([usage](../project/sweeps-optimizations.md#optimizations)).
 
 An optimization looks for parameter values that meet some goals, such as
 |S11| under −10 dB over a band, by running the setup at points an

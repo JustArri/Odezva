@@ -1,6 +1,7 @@
 # Odezva GUI
 
-Status: accepted (2026-12-14); steps 1–7 done.
+Status: accepted (2026-12-14); its steps 1–7 done, and the GUI grown since
+with each feature (see [the GUI](../gui.md)).
 
 The GUI is one more client of the HTTP API that agents and scripts use. It
 adds no endpoints of its own: anything the GUI can do, a script can do the

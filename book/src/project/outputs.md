@@ -15,6 +15,8 @@ kind
 ├── s_parameters  { ports?, conversion? }
 ├── energy_balance {}
 ├── port_signals  { ports?, band? }
+├── voltage       { position, end, band?, conversion? }
+├── current       { region, band?, conversion? }
 └── far_field     { frequency, region?, step? }
 ```
 
@@ -185,7 +187,7 @@ Each gives a time signal and its spectrum as a probe does, and takes a
 
 ## S-parameters
 
-The scattering matrix between [ports](excitations.md#port).
+The scattering matrix between [ports](excitations.md#waveguide-port).
 
 ```json
 { "name": "S", "kind": { "type": "s_parameters" } }

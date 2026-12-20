@@ -2,8 +2,9 @@
 
 Status: proposed on 2026-12-17, designed and started autonomously at the
 user's request ("start the 3D FDTD: design the 3D project model and 3D
-FDTD, then build phase 1"); to review. The [3D FDTD](fdtd-3d.md) is its
-first solver.
+FDTD, then build phase 1"); to review. Built on 2026-12-17, and grown
+since into the [geometry tree](geometry-tree.md). The [3D FDTD](fdtd-3d.md)
+and [its GPU version](fdtd-3d.md#on-a-gpu) solve it.
 
 3D completes the format that 1D, 2D and 3D share (see
 [the project model](project-model.md#dimensions-one-format-for-1d-2d-and-3d)):

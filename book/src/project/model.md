@@ -58,8 +58,8 @@ before running it:
 }
 ```
 
-`target` is the frequencies of interest, the domain, or a material, object, signal, excitation, output
-or setup with its id. `field` names the field when there is one (such as
+`target` is the frequencies of interest, the domain, or a material, geometry node, element, signal,
+excitation, output or setup with its id. `field` names the field when there is one (such as
 `epsilon_r`, `boundaries.z_min` or `excitations`).
 
 | Code | Meaning |
@@ -78,6 +78,9 @@ or setup with its id. `field` names the field when there is one (such as
 | `invalid_reference` | A reference to the wrong kind of entity or to none: S-parameters of a non-port, a setup with no excitations, a port an S-parameter output needs but the setup does not excite |
 | `conflict` | Two things that cannot be used together, such as a [loss tangent](materials.md#loss-tangent) and dispersion terms on the same side |
 | `unsupported` | Something the setup's solver cannot do |
+| `invalid_setting` | A setting the setup's solver does not have, or a value of the wrong kind |
+| `missing_material` | An object or boolean that fills nothing: it has no material and is not inside a boolean that gives one |
+| `unplaceable` | A point that cannot be placed: its [anchor](geometry.md#anchors) names a feature the shape does not have, a transform turns a box or a port's face off the axes, or a gap's faces do not face each other |
 
 ## Warnings
 
@@ -88,6 +91,8 @@ Warnings have the same shape as issues.
 | `band_not_covered` | A signal whose [band](signals.md) does not cover the frequencies of interest: outside it, spectral results are divided by a spectrum more than 20 dB below its peak and may be noisy. Signals whose band is not analyzed (expressions) are not checked |
 | `sidebands_overlap` | A [conversion](outputs.md#conversion) whose modulation frequency is not above the band of a signal an excitation uses: the orders overlap, so one run mixes them |
 | `color_out_of_range` | A constant [preview color](materials.md#preview-color) channel outside 0 to 1: it is drawn clamped. Hue wraps instead, so it is never out of range |
+| `unused_material` | An operand of a [boolean](geometry.md#booleans) has a material, which the boolean's replaces |
+| `empty_boolean` | A boolean with nothing to combine, or nothing left to subtract from: it fills nothing |
 
 Problems with a material's preview color are always warnings, since colors never
 affect a run: a channel that does not evaluate (`unevaluable`) or uses an axis

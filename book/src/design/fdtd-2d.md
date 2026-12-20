@@ -1,6 +1,6 @@
 # The 2D FDTD
 
-Status: agreed on 2026-12-16; built in phases, 1, 2 and 4 done.
+Status: agreed on 2026-12-16; built in five phases, all done by 2026-12-17.
 
 `fdtd_2d` solves [2D projects](project-2d.md): the x–z plane, invariant
 along y. It is the 1D FDTD's method on a 2D Yee grid, built to rehearse

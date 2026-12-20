@@ -36,7 +36,8 @@ The GUI draws 3D projects in a 3D view and edits them in its forms.
 | `level_db` | Stop | negative dB: the energy decay that stops a run | −40 |
 | `extrapolate` | Stop | `off` or `on`, when `stop` is `energy_decay`: stop once the spectra, completed from the modes their signals ring with, settle | `off` |
 | `extrapolation_db` | Stop | a number below 0, in dB, with `extrapolate` on: how little the completed spectra may still change between checks | −40 |
-| `time_limit`, `max_time` | Stop | automatic, or the longest simulated time an energy-decay run may take | automatic |
+| `time_limit` | Stop | `automatic` or `set`, when `stop` is `energy_decay`: when a run whose energy has not decayed ends | `automatic` |
+| `max_time` | Stop | a time above 0, when `time_limit` is `set` | 100 ns |
 | `duration` | Stop | a time, for `duration` | 10 ns |
 | `frequency_points` | Results | frequencies of probe spectra over the frequencies of interest | 1001 |
 | `balance_points` | Results | 1 to 1001: most frequencies the energy balance takes, every k-th of the frequency points | 21 |

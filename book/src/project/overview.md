@@ -10,12 +10,16 @@ Project
 ├── parameters                    named expressions
 ├── materials                     the material library
 ├── domain                        dimension, background, padding, boundaries
-├── geometry                      objects: shapes made of materials
-├── elements                      lumped elements: RLC circuits
+├── geometry                      a tree of objects, sheets, wires, meshes and boards,
+│                                 in groups, booleans and copy nodes
+├── elements                      lumped elements, diodes, Touchstone blocks, circuits
 ├── signals                       waveforms
-├── excitations                   plane waves, waveguide and discrete ports, each with a signal
-├── outputs                       probes, field monitors, S-parameters
-└── setups                        a solver id with its settings, each
+├── excitations                   plane waves, ports, sources, current densities and field
+│                                 sources, each with a signal
+├── outputs                       probes, field monitors, S-parameters, far fields, …
+├── setups                        a solver id with its settings, each
+├── sweeps                        parameter values to run a setup at
+└── optimizations                 parameters' bounds and goals to search a setup over
 ```
 
 Every entity in a collection has a stable numeric **id** and a **name**
@@ -37,8 +41,9 @@ A project describes the physical problem only:
 ## Edits and the model
 
 Editing a project is cheap: every edit is checked on its own (a syntax error
-in an expression, a reference to a material that does not exist) and marks
-the project **dirty**. The full check of the whole project runs when you
+in an expression, a reference to a material that does not exist), and one
+that changes the model marks the project **dirty**. Renaming the project,
+and editing sweeps and optimizations, leaves the model as it was. The full check of the whole project runs when you
 **update the model** (`POST /api/projects/{id}/model/update`). The model is
 the evaluated project in SI units with a list of **issues**, everything that
 would stop a run. See [The model and its issues](model.md).

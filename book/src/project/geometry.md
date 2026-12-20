@@ -1,21 +1,26 @@
 # Geometry
 
 The geometry is a tree of nodes (`geometry` in projects): **objects**,
-each a shape filled with a material; **groups**, which hold nodes; and
-**booleans**, which fill what their children make with a material; and
+each a shape filled with a material; **groups**, which hold nodes;
+**booleans**, which fill what their children make with a material;
 **copy nodes** (arrays, mirrors, polar and symmetric nodes), which hold
-nodes and copy them. All share one kind of id, carry a transform, and
-say their kind in `kind`. Their design is the [geometry tree](../design/geometry-tree.md).
+nodes and copy them; and the thin and imported ones, **sheets**,
+**wires**, **boards** and **meshes**. All share one kind of id, carry a
+transform, and say their kind in `kind`. Their design is the [geometry tree](../design/geometry-tree.md).
 
 ```
-Node { kind, name, enabled?, transform?, parent?, index? } and one of
+Node { kind, name, enabled?, transform?, parent?, index?, tags? } and one of
 ├── group   { }
 ├── object  { shape, material? }
-├── boolean { operation, material? }     union | subtract | intersect
+├── boolean { operation, material?, bevels? }    union | subtract | intersect
 ├── array     { steps: [{ count, step }] }       on a lattice
 ├── mirror    { axis, origin? }                  and the image across a plane
 ├── polar     { axis?, origin?, count }          turned count times about an axis
-└── symmetric { group, axis?, origin? }          a point group's copies of one part
+├── symmetric { group, axis?, origin? }          a point group's copies of one part
+├── sheet   { axis, at, profile, material, thickness? }   a conductor of no thickness
+├── wire    { path, radius, material }           a thin wire, 3D
+├── board   { source, copper, dielectrics?, components?, leave_out? }   a KiCad board
+└── mesh    { source, material, scale? }         a triangle mesh, such as an STL file
 
 shape
 ├── box      { min, max, bevels? }               1D: a segment of z; 2D: a rectangle
@@ -26,6 +31,9 @@ shape
 └── ring     { center, inner_radius, outer_radius,
                start_angle?, end_angle? }        2D: an annulus, or a sector of one
 ```
+
+3D adds solids ([below](#solids-in-3d)): `sphere`, `ellipsoid`, `cylinder`,
+`cone`, `torus`, `extrusion` and `revolve`.
 
 ```json
 { "kind": "object", "name": "slab", "material": 2,
@@ -122,8 +130,24 @@ Solvers list the shapes they take (`shapes` in their
 [capabilities](../solvers/capabilities.md)); a shape a solver does not take is
 an `unsupported` issue for its setups.
 
-3D projects also take spheres, ellipsoids, cylinders and extrusions
-([3D projects](../design/project-3d.md)); imported geometry is to come.
+## Solids in 3D
+
+3D projects take solids besides boxes ([3D projects](../design/project-3d.md));
+imported geometry comes as [boards](#kicad-boards) and
+[triangle meshes](#triangle-meshes).
+
+```
+sphere    { center, radius }
+ellipsoid { center, radii: { x, y, z } }
+cylinder  { start, end, radius, inner_radius? }   a rod, or a tube with an inner radius
+extrusion { axis, from, to, profile, taper? }     a plane shape swept along an axis
+cone      { start, end, radius, end_radius,
+            inner_radius?, inner_end_radius? }    a frustum, hollow with inner radii
+torus     { center, axis, radius, tube_radius }
+revolve   { axis, origin?, profile,
+            start_angle?, end_angle? }            a plane shape turned about an axis
+```
+
 An extrusion's profile may be any plane shape above, paths included.
 Its `taper`, an angle in degrees, leans the sides in by that angle from
 `from` towards `to` (out when negative), as etched sidewalls or a horn's
@@ -132,14 +156,6 @@ least (h − from)·tan(taper) inside the profile, so straight sides stay
 flat and corners become rounded where they move out. It must lie
 between −90° and 90°, and an ellipse profile that is not a circle takes
 none.
-
-```
-cone     { start, end, radius, end_radius,
-           inner_radius?, inner_end_radius? }   a frustum, hollow with inner radii
-torus    { center, axis, radius, tube_radius }
-revolve  { axis, origin?, profile,
-           start_angle?, end_angle? }           a plane shape turned about an axis
-```
 
 - A **cone** runs from `start` (of `radius`) to `end` (of `end_radius`);
   either radius may be 0, for a point. With `inner_radius` it is hollow;
@@ -165,6 +181,8 @@ revolve  { axis, origin?, profile,
                { "x": "2", "z": "0" }, { "x": "3", "z": "0" },
                { "x": "8", "z": "20" }, { "x": "7", "z": "20" }] } } }
 ```
+
+## Box bevels
 
 **Box bevels** round or cut a box's edges: in 3D any of its twelve, in
 2D its four corners (the edges along y). `bevels` lists them, each a

@@ -1,6 +1,7 @@
 # Geometry tree
 
-Status: proposed on 2026-12-19. Phase 1 built on 2026-12-19: nodes,
+Status: proposed on 2026-12-19; all eight phases built by 2026-12-19
+(see the [roadmap](roadmap.md#7-after-the-3d-fdtd)). Phase 1 built on 2026-12-19: nodes,
 booleans, batch edits, paths and the point query, in the editor, the 2D
 and 3D FDTD and the GUI ([Geometry](../project/geometry.md)); what it
 changed from this proposal is marked *built*. It replaces the geometry of

@@ -100,7 +100,7 @@ modes and needs no further field steps.
 | The energy balance's totals | no: the energy each port took away and each source gave stays that up to the stop, like the energy stored and absorbed by then, so that the totals add up |
 | Field monitors at frequencies, the power balance's spectra | no: they need the whole field. They keep the truncated sum, with a warning |
 
-The [energy diagnostic](diagnostics.md) records why the run stopped.
+The [energy diagnostic](../results.md#diagnostics) records why the run stopped.
 
 ## Where we differ
 

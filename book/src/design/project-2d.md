@@ -1,7 +1,8 @@
 # 2D projects
 
-Status: agreed on 2026-12-16; the project model comes first, the 2D solver
-after it.
+Status: agreed on 2026-12-16 and built, the project model first and the
+[2D FDTD](fdtd-2d.md) after it; its geometry has since grown into the
+[geometry tree](geometry-tree.md).
 
 2D extends the format that 1D, 2D and 3D share (see
 [the project model](project-model.md#dimensions-one-format-for-1d-2d-and-3d)):
