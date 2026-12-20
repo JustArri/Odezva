@@ -1,5 +1,7 @@
 <script lang="ts">
     import Icon from '@iconify/svelte';
+    import boxIcon from '@iconify-icons/lucide/box';
+    import squareIcon from '@iconify-icons/lucide/square';
     import pointerBan from '@iconify-icons/lucide/mouse-pointer-ban';
     import pointer from '@iconify-icons/lucide/mouse-pointer';
     import power from '@iconify-icons/lucide/power';
@@ -7,8 +9,6 @@
     import plus from '@iconify-icons/lucide/plus';
     import chevron from '@iconify-icons/lucide/chevron-right';
     import shapes from '@iconify-icons/lucide/shapes';
-    import arrowUp from '@iconify-icons/lucide/arrow-up';
-    import arrowDown from '@iconify-icons/lucide/arrow-down';
     import unite from '@iconify-icons/lucide/squares-unite';
     import subtract from '@iconify-icons/lucide/squares-subtract';
     import intersect from '@iconify-icons/lucide/squares-intersect';
@@ -368,10 +368,6 @@
         return `${formatNumber(span.start)} … ${formatNumber(span.end)} ${unit}`;
     }
 
-    /** Groups and booleans a node may move into: not itself or one inside it. */
-    const parentsFor = (target: { id: number }) =>
-        holders.filter((entry) => !isInside(details, entry.id, target.id));
-
     /** Whether a row is a node that holds others. */
     const holds = (row: Row) => row.kind !== 'object' && row.kind !== 'leaf';
 
@@ -571,52 +567,6 @@
     {/if}
 {/snippet}
 
-{#snippet order(id: number)}
-    <div class="flex flex-col gap-1">
-        <span class="label">Order</span>
-        <div class="flex h-8 items-center">
-            <button
-                type="button"
-                class="btn btn-ghost btn-sm size-8 px-0"
-                title="Move up the list, behind (Alt+↑)"
-                aria-label="Move up"
-                onclick={() => step(id, -1)}>
-                <Icon icon={arrowUp} class="size-3.5" />
-            </button>
-            <button
-                type="button"
-                class="btn btn-ghost btn-sm size-8 px-0"
-                title="Move down the list, in front (Alt+↓)"
-                aria-label="Move down"
-                onclick={() => step(id, 1)}>
-                <Icon icon={arrowDown} class="size-3.5" />
-            </button>
-        </div>
-    </div>
-{/snippet}
-
-{#snippet groupPicker(
-    value: number | null | undefined,
-    options: HolderInfo[],
-    change: (id: number | null) => void
-)}
-    <label class="flex flex-col gap-1">
-        <span class="label">In</span>
-        <select
-            class="control"
-            value={value ?? ''}
-            onchange={(event) => {
-                const raw = event.currentTarget.value;
-                change(raw === '' ? null : Number(raw));
-            }}>
-            <option value="">(top)</option>
-            {#each options as option (option.id)}
-                <option value={option.id}>{option.path}</option>
-            {/each}
-        </select>
-    </label>
-{/snippet}
-
 {#snippet materialPicker(id: number, value: number | null | undefined, holder: boolean)}
     {@const around = booleanAround(details, details.geometry.find((n) => n.id === id)?.parent)}
     {#if around}
@@ -663,26 +613,6 @@
     {/if}
 {/snippet}
 
-{#snippet enabledBox(id: number, enabled: boolean)}
-    <label class="flex h-8 items-center gap-2">
-        <input
-            type="checkbox"
-            checked={enabled}
-            onchange={(event) =>
-                attempt(() => patch(id, { enabled: event.currentTarget.checked }))} />
-        <span>Enabled</span>
-    </label>
-    <label
-        class="flex h-8 items-center gap-2"
-        title="Clicks in the 2D and 3D views pass through it, and all in it, to what lies behind. Kept by this browser; the project does not change.">
-        <input
-            type="checkbox"
-            checked={ui.clickThrough(store.id).includes(id)}
-            onchange={() => ui.toggleClickThrough(store.id, id)} />
-        <span>Ignores clicks in the views</span>
-    </label>
-{/snippet}
-
 <div class="flex h-full min-h-0">
     <div class="border-line flex min-h-0 shrink-0 flex-col border-r" style:width="{ui.listWidth}px">
         <div
@@ -691,11 +621,16 @@
             <span class="label">{details.geometry.length}</span>
             <button
                 type="button"
-                class="btn btn-sm text-accent hover:bg-hover ml-auto gap-1"
+                class="btn btn-sm text-accent hover:bg-hover ml-auto size-7 px-0"
                 title={parent == null ? `Add a ${noun}` : `Add a ${noun} inside`}
+                aria-label="Add a {noun}"
                 onclick={addObject}>
-                <Icon icon={plus} class="size-3.5" />
-                New
+                <span class="relative">
+                    <Icon icon={space ? boxIcon : squareIcon} class="size-3.5" />
+                    <Icon
+                        icon={plus}
+                        class="bg-panel absolute -right-1.5 -bottom-1 size-2.5 rounded-full" />
+                </span>
             </button>
             <button
                 type="button"
@@ -795,8 +730,8 @@
                 {#if combining.length}
                     <span class="mr-auto min-w-0 truncate">
                         {combining.length === 1
-                            ? 'Make a boolean of it'
-                            : `Combine ${combining.length}`}
+                            ? 'New boolean from the selection'
+                            : `New boolean from ${combining.length} nodes`}
                     </span>
                     {#each ['union', 'subtract', 'intersect'] as const as operation (operation)}
                         <button
@@ -820,7 +755,15 @@
         {#if combining.length}
             <div
                 class="border-line text-muted flex h-8 shrink-0 items-center gap-1 border-b px-3 text-xs">
-                <span class="mr-auto min-w-0 truncate">Copy as</span>
+                <span
+                    class="mr-auto min-w-0 truncate"
+                    title="Put the selection in a new node that repeats it: an array, a mirror{booleans
+                        ? ', polar copies or a symmetric set'
+                        : ''}">
+                    {combining.length === 1
+                        ? 'Repeat the selection'
+                        : `Repeat ${combining.length} nodes`}
+                </span>
                 {#each copyKinds as kind (kind)}
                     <button
                         type="button"
@@ -1053,13 +996,6 @@
                             commit={(name) => patch(target.id, { name: name.trim() })} />
                     </div>
                     {@render materialPicker(target.id, target.material, false)}
-                    {@render order(target.id)}
-                    {#if holders.length}
-                        {@render groupPicker(target.parent, holders, (id) =>
-                            attempt(() => patch(target.id, { parent: id }))
-                        )}
-                    {/if}
-                    {@render enabledBox(target.id, target.enabled)}
                     {@render tagsField(target.id, target.tags ?? [])}
                     <button
                         type="button"
@@ -1152,13 +1088,6 @@
                             {/each}
                         </select>
                     </label>
-                    {@render order(target.id)}
-                    {#if holders.length}
-                        {@render groupPicker(target.parent, holders, (id) =>
-                            attempt(() => patch(target.id, { parent: id }))
-                        )}
-                    {/if}
-                    {@render enabledBox(target.id, target.enabled)}
                     {@render tagsField(target.id, target.tags ?? [])}
                     <button
                         type="button"
@@ -1492,13 +1421,6 @@
                             commit={(name) => patch(target.id, { name: name.trim() })} />
                     </div>
                     {@render materialPicker(target.id, target.material, false)}
-                    {@render order(target.id)}
-                    {#if holders.length}
-                        {@render groupPicker(target.parent, holders, (id) =>
-                            attempt(() => patch(target.id, { parent: id }))
-                        )}
-                    {/if}
-                    {@render enabledBox(target.id, target.enabled)}
                     {@render tagsField(target.id, target.tags ?? [])}
                     <button
                         type="button"
@@ -1588,11 +1510,6 @@
                         </label>
                         {@render materialPicker(target.id, target.material, true)}
                     {/if}
-                    {@render order(target.id)}
-                    {@render groupPicker(target.parent, parentsFor(target), (id) =>
-                        attempt(() => patch(target.id, { parent: id }))
-                    )}
-                    {@render enabledBox(target.id, target.enabled)}
                     {@render tagsField(target.id, target.tags ?? [])}
                     <button
                         type="button"

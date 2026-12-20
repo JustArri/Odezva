@@ -78,11 +78,10 @@
 - Escape cancels a drag. The mouse wheel zooms; Shift+wheel, a middle-button
   drag, or a drag on the axis or empty space pans. The view stays where you
   put it until *Reset view* frames the domain again.
-- A **disabled** object (the Enabled box in its form, or the power button
-  on its row in the geometry list) is not drawn; the list marks it
-  "disabled".
-- A node that **ignores clicks** (the box below Enabled, or the pointer
-  button beside the power button on its row) lets clicks in the 2D and 3D
+- A **disabled** object (the power button on its row in the geometry
+  list) is not drawn; the list marks it "disabled".
+- A node that **ignores clicks** (the pointer button beside the power
+  button on its row) lets clicks in the 2D and 3D
   views pass through it, and all in it, to what lies behind: for a box of
   background or a radome around the parts to pick. Both buttons show on a
   row under the pointer, and stay shown while set. The browser remembers
@@ -163,17 +162,19 @@ probe's point, a monitor's region, a voltage's path or a current's loop.
   entry dims (a group with what it holds), a line shows where it lands
   (just below an open group's row is first inside it), and dropping on the
   middle of a group, outlined, puts it last inside. The empty space below
-  the rows puts it last at the top. Alt+↑/↓ in the list and the Order
-  buttons in the form move the selected entry one place.
+  the rows puts it last at the top. Alt+↑/↓ in the list moves the
+  selected entry one place. Dragging is also how a node moves into or out
+  of a group: the forms have no order or group controls.
 - **Delete** (or Backspace) deletes the selected node in every view, the
   3D one included, outside a field. Deleting anything Undo can bring
   back asks nothing; deleting jobs, runs and saved files still asks.
 - **Solids and shapes**: the GUI calls an object node a *solid* in 3D
   and a *shape* in 1D and 2D; the API's kind stays `object`.
 - **Geometry is a tree**: groups (the shapes icon) hold objects and
-  groups, and can be collapsed. *New* and the shapes button add an object
-  or a group to the selected group. *In group* in a form moves an entry to
-  another group.
+  groups, and can be collapsed. The add buttons above the list (a box,
+  or a square in 1D and 2D, then the shapes icon, each with a plus) add a
+  solid or shape and a group to the selected group; dragging a row moves
+  it to another group.
 - **Gizmos**: the selected object or group shows its frame. Drag inside it
   to move, a square handle to scale about the pivot (Shift keeps the
   proportions), the round knob to rotate about the pivot (Shift: 15°
