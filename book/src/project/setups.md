@@ -187,8 +187,8 @@ stopping on energy decay) are ignored otherwise.
 ## In the GUI
 
 The setup form is built from the solver's description: its groups, labels,
-units and defaults. A setting left at its default shows "default …" and a
-**Set a value** button; **Use default** clears it. Values outside the range
+units and defaults. A setting left at its default shows "default …" and
+**Set** beside its label; the × there clears it back to the default. Values outside the range
 are flagged under the input at once, and the job service's check shows
 what the solver does not support. Switching solver keeps the settings the
 new solver also takes; settings no solver of the service takes are listed

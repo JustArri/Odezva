@@ -1,6 +1,7 @@
 <script lang="ts">
     import WorkspaceCanvas from './WorkspaceCanvas.svelte';
-    import { formPane, workspaceCanvas } from '$lib/state/workspace';
+    import { formPane, formWidth, workspaceCanvas } from '$lib/state/workspace';
+    import PaneResizer from './PaneResizer.svelte';
     import { monitorFields, precisions, probeFields, surfaceFields } from '$lib/outputs';
     import * as edits from '$lib/edits';
     import { errorMessage } from '$lib/api/fetch';
@@ -399,7 +400,11 @@
 
     <WorkspaceCanvas />
 
-    <div class={formPane(canvas())}>
+    {#if canvas()}
+        <PaneResizer pane="form" />
+    {/if}
+
+    <div class={formPane(canvas())} style:width={formWidth(canvas())}>
         {#if output}
             {@const target = output}
             {@const kind = target.kind}

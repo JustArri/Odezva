@@ -12,6 +12,7 @@
     import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
     import Icon from '@iconify/svelte';
     import scan from '@iconify-icons/lucide/scan';
+    import locate from '@iconify-icons/lucide/locate-fixed';
     import eye from '@iconify-icons/lucide/eye';
     import gridLinesIcon from '@iconify-icons/lucide/grid-lines';
     import type { Boundary, ExprInfo, Face, PointExprInfo } from '$lib/generated/editor/models';
@@ -34,6 +35,7 @@
     import { beveledSurface } from '$lib/booleanBevels';
     import { isMesh, meshScale } from '$lib/meshes';
     import { isOperand } from '$lib/nodes';
+    import { isWithin } from '$lib/tree';
     import { formatNumber, lengthUnits } from '$lib/units';
     import { select, selectGroup, selectedGroup, selectedId } from '$lib/selection';
     import { meshView3d } from '$lib/meshView';
@@ -53,6 +55,8 @@
     const bodies = $derived(placedBodies(details));
     /** The selected object or boolean, in Geometry. */
     const selectedNode = $derived(selectedGroup() ?? selected);
+    /** Whether a node is the selected one or inside the selected group. */
+    const chosen = (id: number) => selectedNode != null && isWithin(details, id, selectedNode);
 
     let host: HTMLDivElement;
     let width = $state(800);
@@ -204,7 +208,7 @@
             if (surface && beveledDrawn.has(node.id)) continue;
             const material = details.materials.find((m) => m.id === fill);
             const { r, g, b, a } = material?.rgba ?? { r: 160, g: 160, b: 160, a: 255 };
-            const isSelected = inGeometry && node.id === selectedNode;
+            const isSelected = inGeometry && chosen(node.id);
             const opacity = (seeThrough ? 0.3 : 1) * (a / 255);
             // A boolean's surface comes out where it is; an object's, and
             // each of a union of copies, in its own frame.
@@ -234,7 +238,7 @@
                     new THREE.MeshStandardMaterial({
                         color: new THREE.Color(`rgb(${r}, ${g}, ${b})`),
                         emissive: isSelected ? accent : new THREE.Color(0),
-                        emissiveIntensity: isSelected ? 0.35 : 0,
+                        emissiveIntensity: isSelected ? 0.8 : 0,
                         transparent: opacity < 1,
                         opacity,
                         depthWrite: opacity >= 1,
@@ -320,7 +324,7 @@
             geometry.computeVertexNormals();
             const material = details.materials.find((m) => m.id === node.material);
             const { r, g, b, a } = material?.rgba ?? { r: 160, g: 160, b: 160, a: 255 };
-            const isSelected = inGeometry && node.id === selectedNode;
+            const isSelected = inGeometry && chosen(node.id);
             const opacity =
                 (seeThrough || isOperand(details, node) || !view.closed ? 0.3 : 1) * (a / 255);
             const scaling = new THREE.Matrix4().makeScale(scale, scale, scale);
@@ -331,7 +335,7 @@
                     new THREE.MeshStandardMaterial({
                         color: new THREE.Color(`rgb(${r}, ${g}, ${b})`),
                         emissive: isSelected ? accent : new THREE.Color(0),
-                        emissiveIntensity: isSelected ? 0.35 : 0,
+                        emissiveIntensity: isSelected ? 0.8 : 0,
                         transparent: opacity < 1,
                         opacity,
                         depthWrite: opacity >= 1,
@@ -373,7 +377,7 @@
             const toVectors = (loop: number[][]) => loop.map(([x, y]) => new THREE.Vector2(x, y));
             const outline = new THREE.Shape(toVectors(view.outline[0]));
             outline.holes = view.outline.slice(1).map((loop) => new THREE.Path(toVectors(loop)));
-            const isSelected = inGeometry && node.id === selectedNode;
+            const isSelected = inGeometry && chosen(node.id);
             for (const layer of view.layers) {
                 if (layer.copper || left.has(layer.name) || layer.top <= layer.bottom) continue;
                 const id = node.dielectrics?.[layer.name];
@@ -391,7 +395,7 @@
                         new THREE.MeshStandardMaterial({
                             color: new THREE.Color(`rgb(${r}, ${g}, ${b})`),
                             emissive: isSelected ? accent : new THREE.Color(0),
-                            emissiveIntensity: isSelected ? 0.25 : 0,
+                            emissiveIntensity: isSelected ? 0.8 : 0,
                             transparent: true,
                             opacity: 0.45,
                             depthWrite: false,
@@ -415,7 +419,7 @@
             const material = details.materials.find((m) => m.id === conductorMaterial(node));
             const { r, g, b } = material?.rgba ?? { r: 160, g: 160, b: 160 };
             const color = new THREE.Color(`rgb(${r}, ${g}, ${b})`);
-            const isSelected = inGeometry && node.id === selectedNode;
+            const isSelected = inGeometry && chosen(node.id);
             for (const points of pieces) {
                 const vectors = points.map((p) => new THREE.Vector3(...p));
                 if (node.kind === 'wire') {
@@ -447,7 +451,7 @@
                     new THREE.MeshStandardMaterial({
                         color,
                         emissive: isSelected ? accent : new THREE.Color(0),
-                        emissiveIntensity: isSelected ? 0.35 : 0,
+                        emissiveIntensity: isSelected ? 0.8 : 0,
                         side: THREE.DoubleSide,
                         roughness: 0.6,
                         metalness: 0.2
@@ -833,6 +837,42 @@
         render();
     }
 
+    /** Turns the view about the selected node or group, keeping how far
+     * and from where it is seen. */
+    function focus() {
+        if (!camera || !controls || section !== 'geometry' || selectedNode == null) return;
+        const box = new THREE.Box3();
+        content.traverse((object) => {
+            const id = object.userData.id;
+            if (typeof id === 'number' && chosen(id)) box.expandByObject(object);
+        });
+        if (box.isEmpty()) return;
+        const center = box.getCenter(new THREE.Vector3());
+        camera.position.add(center.clone().sub(controls.target));
+        controls.target.copy(center);
+        controls.update();
+        placed = true;
+        remember();
+        render();
+    }
+
+    function keydown(event: KeyboardEvent) {
+        const editing = (event.target as HTMLElement | null)?.closest(
+            'input, textarea, select, [contenteditable]'
+        );
+        if (
+            event.key.toLowerCase() === 'f' &&
+            !editing &&
+            !event.ctrlKey &&
+            !event.altKey &&
+            !event.metaKey &&
+            !event.defaultPrevented
+        ) {
+            event.preventDefault();
+            focus();
+        }
+    }
+
     function remember() {
         if (!camera || !controls || !placed) return;
         views.set(store.id, {
@@ -973,7 +1013,7 @@
                 {/each}
             </span>
         {/if}
-        <span>{unit} · drag turns, right-drag pans, wheel zooms</span>
+        <span>{unit} · drag turns, right-drag pans, wheel zooms, F turns about the selection</span>
     </div>
 
     <div class="absolute top-1.5 right-1.5 flex flex-col gap-1">
@@ -984,6 +1024,15 @@
             aria-label="Fit the view"
             onclick={fit}>
             <Icon icon={scan} class="size-3.5" />
+        </button>
+        <button
+            type="button"
+            class="btn btn-ghost btn-sm bg-panel/80 size-7 px-0"
+            title="Turn the view about the selection (F)"
+            aria-label="Focus on the selection"
+            disabled={section !== 'geometry' || selectedNode == null}
+            onclick={focus}>
+            <Icon icon={locate} class="size-3.5" />
         </button>
         <button
             type="button"
@@ -1056,3 +1105,5 @@
         {/if}
     {/if}
 </div>
+
+<svelte:window onkeydown={keydown} />

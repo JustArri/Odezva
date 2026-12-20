@@ -227,7 +227,7 @@ body {
         @apply border-line-strong bg-raised rounded-md border transition-[border-color,box-shadow] outline-none;
     }
     .control {
-        @apply h-8 px-2;
+        @apply h-8 min-w-0 px-2;
     }
     .control:focus,
     .control-box:focus-within {

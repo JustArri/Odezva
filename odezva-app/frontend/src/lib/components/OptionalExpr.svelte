@@ -3,6 +3,8 @@
     import { errorMessage } from '$lib/api/fetch';
     import ExprInput from './ExprInput.svelte';
     import UnitSymbol from './UnitSymbol.svelte';
+    import Icon from '@iconify/svelte';
+    import x from '@iconify-icons/lucide/x';
 
     let {
         label,
@@ -42,20 +44,31 @@
     }
 </script>
 
-<div class="flex flex-col gap-1">
-    <div class="flex items-baseline gap-2">
-        <span class="label">
+<div class="flex min-w-0 flex-col gap-1">
+    <div class="flex min-w-0 items-center gap-1">
+        <span class="label truncate" title={label}>
             {label}
             {#if symbol}
                 (<UnitSymbol base={symbol[0]} sub={symbol[1]} />)
             {/if}
         </span>
-        <button
-            type="button"
-            class="text-accent ml-auto text-xs hover:underline"
-            onclick={() => send(info ? undefined : initial)}>
-            {info ? clearLabel : 'Set a value'}
-        </button>
+        {#if info}
+            <button
+                type="button"
+                class="text-muted hover:text-danger hover:bg-danger-soft ml-auto shrink-0 rounded p-0.5"
+                title={clearLabel}
+                aria-label={clearLabel}
+                onclick={() => send(undefined)}>
+                <Icon icon={x} class="size-3.5" />
+            </button>
+        {:else}
+            <button
+                type="button"
+                class="text-accent ml-auto shrink-0 text-xs whitespace-nowrap hover:underline"
+                onclick={() => send(initial)}>
+                Set
+            </button>
+        {/if}
     </div>
     {#if info}
         <ExprInput {info} {unit} {commit} />

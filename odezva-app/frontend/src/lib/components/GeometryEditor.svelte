@@ -55,7 +55,9 @@
         treeRows,
         type Row
     } from '$lib/tree';
-    import { formPane, workspaceCanvas } from '$lib/state/workspace';
+    import { formPane, formWidth, workspaceCanvas } from '$lib/state/workspace';
+    import PaneResizer from './PaneResizer.svelte';
+    import { ui } from '$lib/state/ui.svelte';
     import ShapeFields from './ShapeFields.svelte';
     import { solidSummary } from '$lib/solids';
     import BooleanBevels from './BooleanBevels.svelte';
@@ -606,8 +608,9 @@
 {/snippet}
 
 <div class="flex h-full min-h-0">
-    <div class="border-line flex min-h-0 w-72 shrink-0 flex-col border-r">
-        <div class="border-line flex h-9 shrink-0 items-center gap-1 border-b px-3">
+    <div class="border-line flex min-h-0 shrink-0 flex-col border-r" style:width="{ui.listWidth}px">
+        <div
+            class="border-line flex min-h-9 shrink-0 flex-wrap items-center gap-1 border-b px-3 py-1">
             <h2 class="font-semibold">Geometry</h2>
             <span class="label">{details.geometry.length}</span>
             <button
@@ -714,7 +717,7 @@
             <div
                 class="border-line text-muted flex h-8 shrink-0 items-center gap-1 border-b px-3 text-xs">
                 {#if combining.length}
-                    <span class="mr-auto">
+                    <span class="mr-auto min-w-0 truncate">
                         {combining.length === 1
                             ? 'Make a boolean of it'
                             : `Combine ${combining.length}`}
@@ -734,14 +737,14 @@
                         </button>
                     {/each}
                 {:else}
-                    <span>Ctrl-click nodes to combine them</span>
+                    <span class="min-w-0 truncate">Ctrl-click nodes to combine them</span>
                 {/if}
             </div>
         {/if}
         {#if combining.length}
             <div
                 class="border-line text-muted flex h-8 shrink-0 items-center gap-1 border-b px-3 text-xs">
-                <span class="mr-auto">Copy as</span>
+                <span class="mr-auto min-w-0 truncate">Copy as</span>
                 {#each copyKinds as kind (kind)}
                     <button
                         type="button"
@@ -948,10 +951,15 @@
             {/each}
         </ul>
     </div>
+    <PaneResizer pane="list" />
 
     <WorkspaceCanvas />
 
-    <div class={formPane(canvas())}>
+    {#if canvas()}
+        <PaneResizer pane="form" />
+    {/if}
+
+    <div class={formPane(canvas())} style:width={formWidth(canvas())}>
         {#if object}
             {@const target = object}
             {@const local = shapeBounds(target)}
@@ -1090,8 +1098,8 @@
                         : [sheet.axis === 'x' ? 'z' : 'x']}
                     <section class="grid gap-3">
                         <div class="grid grid-cols-3 gap-3">
-                            <label class="flex flex-col gap-1">
-                                <span class="label">Across</span>
+                            <label class="flex min-w-0 flex-col gap-1">
+                                <span class="label truncate">Across</span>
                                 <select
                                     class="control"
                                     value={sheet.axis}

@@ -152,7 +152,7 @@
             <input
                 bind:this={input}
                 id={listId + '-input'}
-                class="h-[30px] min-w-0 flex-1 bg-transparent px-2 font-mono text-[13px] outline-none"
+                class="h-[30px] min-w-[4ch] flex-1 bg-transparent px-2 font-mono text-[13px] outline-none"
                 spellcheck="false"
                 autocomplete="off"
                 role="combobox"
@@ -182,12 +182,14 @@
                 onkeydown={keydown} />
             <span
                 class={[
-                    'shrink-0 px-2 text-xs whitespace-nowrap tabular-nums',
+                    'min-w-0 truncate px-2 text-xs whitespace-nowrap tabular-nums',
                     editing ? 'text-faint' : 'text-muted'
                 ]}
                 title={value.kind === 'varying'
                     ? `Value at $t = 0, the origin and copy 0: ${formatNumber(value.preview)} ${unit}`
-                    : undefined}>
+                    : value.kind === 'value'
+                      ? `= ${formatNumber(value.value)} ${unit}`
+                      : undefined}>
                 {#if value.kind === 'value'}
                     = {formatNumber(value.value)} {unit}
                 {:else if value.kind === 'varying'}

@@ -2,7 +2,8 @@
     import Icon from '@iconify/svelte';
     import trash from '@iconify-icons/lucide/trash-2';
     import WorkspaceCanvas from './WorkspaceCanvas.svelte';
-    import { formPane, workspaceCanvas } from '$lib/state/workspace';
+    import { formPane, formWidth, workspaceCanvas } from '$lib/state/workspace';
+    import PaneResizer from './PaneResizer.svelte';
     import * as edits from '$lib/edits';
     import { errorMessage } from '$lib/api/fetch';
     import type {
@@ -444,7 +445,11 @@
 
     <WorkspaceCanvas />
 
-    <div class={formPane(canvas())}>
+    {#if canvas()}
+        <PaneResizer pane="form" />
+    {/if}
+
+    <div class={formPane(canvas())} style:width={formWidth(canvas())}>
         {#if excitation}
             {@const target = excitation}
             {@const kind = target.kind}

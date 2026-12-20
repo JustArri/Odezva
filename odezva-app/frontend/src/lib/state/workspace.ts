@@ -1,4 +1,5 @@
 import { getContext, setContext, type Snippet } from 'svelte';
+import { ui } from '$lib/state/ui.svelte';
 
 const KEY = Symbol('workspace');
 
@@ -14,9 +15,13 @@ export function workspaceCanvas(): () => Snippet | null {
     return getContext<(() => Snippet | null) | undefined>(KEY) ?? (() => null);
 }
 
-/** The classes of an editor's form: beside a canvas, a fixed-width panel. */
+/** The classes of an editor's form: beside a canvas, a panel of the width
+ * `formWidth` gives. */
 export function formPane(canvas: Snippet | null): string {
-    return canvas
-        ? 'border-line w-[26rem] shrink-0 overflow-auto border-l'
-        : 'min-w-0 flex-1 overflow-auto';
+    return canvas ? 'border-line shrink-0 overflow-auto border-l' : 'min-w-0 flex-1 overflow-auto';
+}
+
+/** The width of an editor's form beside a canvas, as dragged. */
+export function formWidth(canvas: Snippet | null): string | undefined {
+    return canvas ? `${ui.formWidth}px` : undefined;
 }

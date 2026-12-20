@@ -24,6 +24,13 @@ export function isInside(details: ProjectDetails, node: number | null | undefine
     return ancestors(details, node).some((entry) => entry.id === within);
 }
 
+/** Whether node `id`, a leaf or a holder, is `within` or inside it. */
+export function isWithin(details: ProjectDetails, id: number, within: number) {
+    if (id === within) return true;
+    const node = details.geometry.find((entry) => entry.id === id);
+    return node?.parent != null && isInside(details, node.parent, within);
+}
+
 /** What is inside a group or boolean, at any depth. */
 export function descendants(details: ProjectDetails, holder: number) {
     return {
